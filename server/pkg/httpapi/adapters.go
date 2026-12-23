@@ -1290,11 +1290,17 @@ func buildSnapshotProviders(
 			if projectsStore == nil {
 				return json.RawMessage("[]"), json.RawMessage("[]"), nil
 			}
-			active, err := projectsStore.List(ctx, orgID, userID, false)
+			isAdmin := false
+			if authStore != nil {
+				if u, err := authStore.GetUser(ctx, userID); err == nil && u != nil {
+					isAdmin = u.Role == "admin"
+				}
+			}
+			active, err := projectsStore.ListForCaller(ctx, orgID, userID, isAdmin, false)
 			if err != nil {
 				return nil, nil, err
 			}
-			archived, err := projectsStore.List(ctx, orgID, userID, true)
+			archived, err := projectsStore.ListForCaller(ctx, orgID, userID, isAdmin, true)
 			if err != nil {
 				return nil, nil, err
 			}

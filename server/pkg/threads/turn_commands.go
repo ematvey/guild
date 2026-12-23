@@ -229,10 +229,29 @@ func (s *Store) AdmitNextKagent(ctx context.Context, chatID string) (*KagentComm
 			           tc.created_at, tc.position, tc.stop_and_send,
 			           COALESCE(tc.payload->>'user_message', ''),
 			           tc.payload,
-			           (SELECT jsonb_build_object('id', p.id::text, 'name', p.name, 'folder', p.folder, 'machine', m.label)
+			           (SELECT jsonb_build_object(
+			              'id', p.id::text,
+			              'name', p.name,
+			              'folder', CASE WHEN p.user_id = tc.user_id THEN p.folder ELSE '' END,
+			              'machine', CASE WHEN p.user_id = tc.user_id THEN m.label ELSE NULL END
+			            )
 			            FROM projects p LEFT JOIN machines m ON m.machine_id = p.machine_id AND p.machine_id <> ''
 			            WHERE p.id = COALESCE(NULLIF(tc.payload->>'project_id', '')::uuid, c.project_id)
-			              AND p.org_id = tc.org_id AND p.user_id = tc.user_id AND p.archived_at IS NULL)`,
+			              AND p.org_id = tc.org_id
+			              AND p.archived_at IS NULL
+			              AND (
+			                p.user_id = tc.user_id
+			                OR p.visibility = 'org'
+			                OR EXISTS (
+			                  SELECT 1 FROM project_access g
+			                  WHERE g.project_id = p.id AND (
+			                    g.user_id = tc.user_id
+			                    OR (g.team_id IS NOT NULL AND EXISTS (
+			                      SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = tc.user_id
+			                    ))
+			                  )
+			                )
+			              ))`,
 			chatID,
 		).Scan(
 			&cmd.ID, &cmd.ChatID, &cmd.OrgID, &cmd.UserID,

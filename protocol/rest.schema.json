@@ -622,6 +622,15 @@
           "type": ["string", "null"],
           "format": "uuid"
         },
+        "description": { "type": "string", "description": "Short project summary. Omitted when empty." },
+        "instructions": { "type": "string", "description": "Standing instructions injected into Turns in this project. Omitted when empty." },
+        "visibility": { "enum": ["private", "org"], "description": "Project visibility (`private` or `org`)." },
+        "access_level": { "enum": ["owner", "edit", "read"], "description": "Caller's effective access level on this project." },
+        "can_manage": { "type": "boolean", "description": "True when the caller can manage sharing, archive, or delete this project." },
+        "shared": { "type": "boolean", "description": "True when the project is shared with teams, members, or the org." },
+        "share_summary": { "type": "string", "description": "Human-readable sharing summary (e.g. team or member names)." },
+        "member_count": { "type": "integer", "minimum": 0, "description": "Count of members or access entries with access to this project." },
+        "doc_count": { "type": "integer", "minimum": 0, "description": "Count of active documents in this project's workspace Space." },
         "created_at": { "$ref": "#/$defs/DateTime" }
       }
     },
@@ -635,6 +644,8 @@
           "description": "Omitted or null when unset; defaults to the folder's basename when `folder` is provided.",
           "type": ["string", "null"]
         },
+        "description": { "type": ["string", "null"] },
+        "instructions": { "type": ["string", "null"] },
         "folder": {
           "type": "string",
           "description": "Optional machine folder path. Omitted for cloud-only projects."
@@ -1887,6 +1898,8 @@
       "properties": {
         "pinned": { "type": "boolean", "description": "Omitted when unchanged." },
         "name": { "type": "string", "description": "Omitted when unchanged." },
+        "description": { "type": "string", "description": "Omitted when unchanged." },
+        "instructions": { "type": "string", "description": "Omitted when unchanged." },
         "folder": { "type": "string", "description": "Omitted when unchanged." },
         "machine_id": { "type": "string", "description": "Omitted when unchanged." },
         "archived": {

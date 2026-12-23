@@ -46,6 +46,7 @@ export function CreateProjectDialog({
   const [view, setView] = useState<View>({ kind: "sources" });
   const [distros, setDistros] = useState<Distro[] | null>(null);
   const [cloudName, setCloudName] = useState("");
+  const [cloudDescription, setCloudDescription] = useState("");
   const [busy, setBusy] = useState(false);
 
   const localMachine = machines?.find((m) => m.machine_id === localMachineId);
@@ -73,6 +74,7 @@ export function CreateProjectDialog({
       setView({ kind: "sources" });
       setDistros(null);
       setCloudName("");
+      setCloudDescription("");
       return;
     }
     if (hasEngine) {
@@ -123,7 +125,11 @@ export function CreateProjectDialog({
     if (!trimmed || busy) return;
     setBusy(true);
     try {
-      const project = await createProject({ name: trimmed });
+      const desc = cloudDescription.trim();
+      const project = await createProject({
+        name: trimmed,
+        ...(desc ? { description: desc } : {}),
+      });
       onCreated?.(project);
       onOpenChange(false);
     } catch (err) {
@@ -201,19 +207,29 @@ export function CreateProjectDialog({
                   <Cloud className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span>Cloud project</span>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <Input
+                      autoFocus
+                      value={cloudName}
+                      onChange={(e) => setCloudName(e.target.value)}
+                      placeholder="Project name"
+                      aria-label="Project name"
+                      disabled={busy}
+                      className="h-9 flex-1 text-sm"
+                    />
+                    <Button type="submit" size="sm" disabled={!cloudName.trim() || busy} className="h-9 shrink-0">
+                      {busy ? <Spinner className="size-3.5" /> : "Create project"}
+                    </Button>
+                  </div>
                   <Input
-                    autoFocus
-                    value={cloudName}
-                    onChange={(e) => setCloudName(e.target.value)}
-                    placeholder="Project name"
-                    aria-label="Project name"
+                    value={cloudDescription}
+                    onChange={(e) => setCloudDescription(e.target.value)}
+                    placeholder="Short description (optional)"
+                    aria-label="Project description"
                     disabled={busy}
-                    className="h-9 flex-1 text-sm"
+                    className="h-9 text-sm"
                   />
-                  <Button type="submit" size="sm" disabled={!cloudName.trim() || busy} className="h-9 shrink-0">
-                    {busy ? <Spinner className="size-3.5" /> : "Create project"}
-                  </Button>
                 </div>
                 <p className="text-xs text-muted-foreground">
                   Includes a shared document workspace. Works on web, mobile, and desktop with no device required.

@@ -144,9 +144,9 @@ text: the Profile prompt, OpenUI guidance when App tools are enabled, static
 pull-only conversation history guidance when history tools are enabled, sandbox
 guidance, guidance for the visible tool families, and trailing
 platform-hygiene guidance. The Member’s installed Skill catalog and matching
-Skill instructions, the visible Space catalog, the bound Project’s `AGENTS.md`,
-deferred tool groups, and routine execution facts are appended as durable
-`context_message` events when their content changes. Each context message is a
+Skill instructions, the visible Space catalog, the bound Project’s standing
+instructions and `AGENTS.md`, deferred tool groups, and routine execution facts
+are appended as durable `context_message` events when their content changes. Each context message is a
 user-role block with a source and digest. A source that becomes empty appends a
 clearing block so an earlier block does not stay active. This keeps the system
 prompt stable and lets a cold session reproduce the same model history. When a Thread is

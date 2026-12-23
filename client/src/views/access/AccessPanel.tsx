@@ -18,7 +18,7 @@ import type { AccessEntry, AccessLevel, AccessPerson, AccessTeam } from "@guild/
 import { getAccess, listAccessPeople, listAccessTeams, putAccess, type AccessKind } from "./access-api";
 import { FadeText } from "@guild/ui/components/fade-text";
 
-const KIND_NOUN: Record<AccessKind, string> = { agent: "agent", app: "app" };
+const KIND_NOUN: Record<AccessKind, string> = { agent: "agent", app: "app", project: "project" };
 
 function Icon({ entry }: { entry: AccessEntry }) {
   if (entry.subject_kind === "org") return <Globe className="size-4 text-muted-foreground" />;

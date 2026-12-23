@@ -251,6 +251,18 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			}
 			sections.SpacesCatalog = guildTools.BuildSpacesPromptSection(ctx, actor, defaultSpaceIDs, actor.SpaceRefs)
 		}
+		var instructionParts []string
+		if actor.ProjectID != "" && projectsStore != nil {
+			if project, err := projectsStore.Get(ctx, turn.OrgID, actor.ProjectID, turn.UserID); err == nil && project != nil && project.ArchivedAt == nil {
+				if projInstr := strings.TrimSpace(project.Instructions); projInstr != "" {
+					header := "## Project Instructions"
+					if strings.TrimSpace(project.Name) != "" {
+						header = "## Project Instructions (" + strings.TrimSpace(project.Name) + ")"
+					}
+					instructionParts = append(instructionParts, header+"\n\n"+projInstr)
+				}
+			}
+		}
 		if includeMachine {
 			if binding, err := machineTools.RestateProject(ctx, turn.OrgID, turn.UserID, turn.ChatID, turn.MessageID); err == nil {
 				if instructions := projects.ReadProjectAgentsMD(ctx, projectsStore, binding.ProjectID, machineReader); instructions != "" {
@@ -258,9 +270,12 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 					if project, err := projectsStore.Get(ctx, turn.OrgID, binding.ProjectID, turn.UserID); err == nil && project != nil && strings.TrimSpace(project.Name) != "" {
 						header = "## Project Instructions (AGENTS.md — " + strings.TrimSpace(project.Name) + ")"
 					}
-					sections.MachineInstructions = header + "\n\n" + instructions
+					instructionParts = append(instructionParts, header+"\n\n"+instructions)
 				}
 			}
+		}
+		if len(instructionParts) > 0 {
+			sections.MachineInstructions = strings.Join(instructionParts, "\n\n")
 		}
 		WriteJSON(w, http.StatusOK, sections)
 	})

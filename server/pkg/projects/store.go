@@ -37,18 +37,34 @@ func (e *APIError) HTTPStatus() int   { return e.Status }
 func (e *APIError) ErrorCode() string { return e.Code }
 
 func errBadRequest(msg string) *APIError { return &APIError{http.StatusBadRequest, "bad_request", msg} }
+func errForbidden(msg string) *APIError  { return &APIError{http.StatusForbidden, "forbidden", msg} }
 func errNotFound(msg string) *APIError   { return &APIError{http.StatusNotFound, "not_found", msg} }
 func errConflict(code, msg string) *APIError {
 	return &APIError{http.StatusConflict, code, msg}
 }
 func errInternal(msg string) *APIError { return &APIError{http.StatusInternalServerError, "internal", msg} }
 
-// ProjectRow is a Member-owned Project joined with its Machine's durable label and workspace Space ID.
+const (
+	maxProjectDescriptionRunes  = 500
+	maxProjectInstructionsRunes = 32000
+)
+
+// ProjectRow is a Project joined with its Machine's durable label, workspace Space ID,
+// standing description/instructions, and caller-resolved sharing metadata.
 type ProjectRow struct {
 	ID           string  `json:"id"`
 	OrgID        string  `json:"-"`
 	UserID       string  `json:"-"`
 	Name         string  `json:"name"`
+	Description  string  `json:"description,omitempty"`
+	Instructions string  `json:"instructions,omitempty"`
+	Visibility   string  `json:"visibility,omitempty"`
+	AccessLevel  string  `json:"access_level,omitempty"`
+	CanManage    *bool   `json:"can_manage,omitempty"`
+	Shared       bool    `json:"shared,omitempty"`
+	ShareSummary string  `json:"share_summary,omitempty"`
+	MemberCount  int     `json:"member_count,omitempty"`
+	DocCount     int     `json:"doc_count,omitempty"`
 	Folder       string  `json:"folder"`
 	MachineID    string  `json:"machine_id"`
 	MachineLabel *string `json:"machine_label"`
@@ -59,13 +75,24 @@ type ProjectRow struct {
 	PinRank      *int    `json:"pin_rank,omitempty"`
 }
 
+// CreateOptions holds fields for creating a Project.
+type CreateOptions struct {
+	Name         string
+	Description  string
+	Instructions string
+	Folder       string
+	MachineID    string
+}
+
 // UpdatePatch holds optional fields for updating a Project.
 type UpdatePatch struct {
-	Name      *string
-	Folder    *string
-	MachineID *string
-	Archived  *bool
-	Pinned    *bool
+	Name         *string
+	Description  *string
+	Instructions *string
+	Folder       *string
+	MachineID    *string
+	Archived     *bool
+	Pinned       *bool
 }
 
 // MachineFileReader reads a relative file from a paired Machine's bound Project folder.
@@ -104,13 +131,30 @@ func (s *Store) WithObjectPurger(fn func(ctx context.Context, keys []string)) {
 }
 
 const projectSelectColumns = `
-	p.id::text, p.org_id::text, p.user_id::text, p.name, p.folder, p.machine_id,
+	p.id::text, p.org_id::text, p.user_id::text, p.name,
+	p.description, p.instructions, p.visibility,
+	p.folder, p.machine_id,
 	NULLIF(COALESCE(m.label, p.machine_id), '') AS machine_label,
 	p.space_id::text,
+	COALESCE((SELECT COUNT(*)::int FROM space_documents d WHERE d.space_id = p.space_id AND d.deleted_at IS NULL), 0) AS doc_count,
 	p.created_at, p.archived_at, p.pinned_at, p.pin_rank
 `
 
 const projectSelectFrom = `projects p LEFT JOIN machines m ON m.machine_id = p.machine_id AND p.machine_id <> ''`
+
+const projectAccessibleSQL = `(
+	p.user_id = $2
+	OR p.visibility = 'org'
+	OR EXISTS (
+		SELECT 1 FROM project_access g
+		WHERE g.project_id = p.id AND (
+			g.user_id = $2
+			OR (g.team_id IS NOT NULL AND EXISTS (
+				SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $2
+			))
+		)
+	)
+)`
 
 func scanProject(row pgx.Row) (*ProjectRow, error) {
 	var p ProjectRow
@@ -118,8 +162,11 @@ func scanProject(row pgx.Row) (*ProjectRow, error) {
 	var archivedAt *time.Time
 	var pinnedAt *time.Time
 	err := row.Scan(
-		&p.ID, &p.OrgID, &p.UserID, &p.Name, &p.Folder, &p.MachineID,
-		&p.MachineLabel, &p.SpaceID, &createdAt, &archivedAt, &pinnedAt, &p.PinRank,
+		&p.ID, &p.OrgID, &p.UserID, &p.Name,
+		&p.Description, &p.Instructions, &p.Visibility,
+		&p.Folder, &p.MachineID,
+		&p.MachineLabel, &p.SpaceID, &p.DocCount,
+		&createdAt, &archivedAt, &pinnedAt, &p.PinRank,
 	)
 	if err != nil {
 		return nil, err
@@ -134,6 +181,106 @@ func scanProject(row pgx.Row) (*ProjectRow, error) {
 		p.PinnedAt = &s
 	}
 	return &p, nil
+}
+
+func (s *Store) hydrateProjectsAccess(ctx context.Context, userID string, isAdmin bool, list []ProjectRow) error {
+	if len(list) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(list))
+	for i := range list {
+		ids = append(ids, list[i].ID)
+	}
+
+	type grantInfo struct {
+		label   string
+		level   string
+		matches bool
+	}
+	byProject := make(map[string][]grantInfo, len(ids))
+	rows, err := s.pool.Query(ctx,
+		`SELECT g.project_id::text,
+		        g.level,
+		        COALESCE(t.name, COALESCE(NULLIF(u.display_name, ''), u.email), '') AS label,
+		        (
+		          g.user_id = $2::uuid
+		          OR (g.team_id IS NOT NULL AND EXISTS (
+		            SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $2::uuid
+		          ))
+		        ) AS matches_caller
+		 FROM project_access g
+		 LEFT JOIN users u ON u.id = g.user_id
+		 LEFT JOIN teams t ON t.id = g.team_id
+		 WHERE g.project_id = ANY($1::uuid[])
+		 ORDER BY t.name NULLS LAST, u.display_name NULLS LAST, u.email`,
+		ids, userID,
+	)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pid, level, label string
+		var matches bool
+		if err := rows.Scan(&pid, &level, &label, &matches); err != nil {
+			return err
+		}
+		byProject[pid] = append(byProject[pid], grantInfo{label: label, level: level, matches: matches})
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	for i := range list {
+		p := &list[i]
+		grants := byProject[p.ID]
+		isOwner := p.UserID == userID
+		if isOwner {
+			p.AccessLevel = "owner"
+		} else {
+			level := "read"
+			for _, g := range grants {
+				if g.matches && g.level == "edit" {
+					level = "edit"
+					break
+				}
+			}
+			p.AccessLevel = level
+			// Never leak the owner's local Machine or folder path to collaborators.
+			p.Folder = ""
+			p.MachineID = ""
+			p.MachineLabel = nil
+			p.PinnedAt = nil
+			p.PinRank = nil
+		}
+		canManage := isOwner || isAdmin
+		p.CanManage = &canManage
+
+		if p.Visibility == "org" {
+			p.Shared = true
+			p.ShareSummary = "Everyone in org"
+			p.MemberCount = 1 + len(grants)
+		} else if len(grants) > 0 {
+			p.Shared = true
+			p.MemberCount = 1 + len(grants)
+			labels := make([]string, 0, len(grants))
+			for _, g := range grants {
+				if g.label != "" {
+					labels = append(labels, g.label)
+				}
+			}
+			if len(labels) <= 3 {
+				p.ShareSummary = strings.Join(labels, ", ")
+			} else {
+				p.ShareSummary = fmt.Sprintf("%s and %d more", strings.Join(labels[:2], ", "), len(labels)-2)
+			}
+		} else {
+			p.Shared = false
+			p.MemberCount = 1
+			p.ShareSummary = ""
+		}
+	}
+	return nil
 }
 
 func lockBindableMachine(ctx context.Context, tx pgx.Tx, machineID, userID, orgID string) error {
@@ -158,12 +305,15 @@ func notifyProjectsTx(ctx context.Context, tx pgx.Tx, orgID, userID, projectID, 
 	if err := db.Notify(ctx, tx, NotifyChannelProjects, string(payload)); err != nil {
 		return err
 	}
-	wsPayload, _ := json.Marshal(map[string]any{
-		"org_id":  orgID,
-		"user_id": userID,
-		"parts":   []string{"projects"},
-	})
-	return db.Notify(ctx, tx, NotifyChannelWorkspace, string(wsPayload))
+	if userID != "" {
+		wsPayload, _ := json.Marshal(map[string]any{
+			"org_id":  orgID,
+			"user_id": userID,
+			"parts":   []string{"projects"},
+		})
+		return db.Notify(ctx, tx, NotifyChannelWorkspace, string(wsPayload))
+	}
+	return nil
 }
 
 func isUniqueViolation(err error) bool {
@@ -174,9 +324,27 @@ func isUniqueViolation(err error) bool {
 // Create creates a new Member-owned Project (either cloud-only or bound to a paired Machine)
 // together with its dedicated project-owned workspace Space in a single transaction.
 func (s *Store) Create(ctx context.Context, orgID, userID, name, folder, machineID string) (*ProjectRow, error) {
-	folder = strings.TrimSpace(folder)
-	machineID = strings.TrimSpace(machineID)
-	name = strings.TrimSpace(name)
+	return s.CreateWithOptions(ctx, orgID, userID, CreateOptions{
+		Name:      name,
+		Folder:    folder,
+		MachineID: machineID,
+	})
+}
+
+// CreateWithOptions creates a new Project with optional description, instructions, and Machine binding.
+func (s *Store) CreateWithOptions(ctx context.Context, orgID, userID string, opts CreateOptions) (*ProjectRow, error) {
+	folder := strings.TrimSpace(opts.Folder)
+	machineID := strings.TrimSpace(opts.MachineID)
+	name := strings.TrimSpace(opts.Name)
+	description := strings.TrimSpace(opts.Description)
+	instructions := strings.TrimSpace(opts.Instructions)
+
+	if utf8.RuneCountInString(description) > maxProjectDescriptionRunes {
+		return nil, errBadRequest("description is too long")
+	}
+	if utf8.RuneCountInString(instructions) > maxProjectInstructionsRunes {
+		return nil, errBadRequest("instructions are too long")
+	}
 
 	if (folder == "") != (machineID == "") {
 		return nil, errBadRequest("folder and machine_id must both be provided")
@@ -208,9 +376,9 @@ func (s *Store) Create(ctx context.Context, orgID, userID, name, folder, machine
 			return err
 		}
 		_, err := tx.Exec(ctx,
-			`INSERT INTO projects (id, org_id, user_id, name, folder, machine_id, space_id)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7::uuid)`,
-			id, orgID, userID, name, folder, machineID, spaceID,
+			`INSERT INTO projects (id, org_id, user_id, name, description, instructions, folder, machine_id, space_id)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::uuid)`,
+			id, orgID, userID, name, description, instructions, folder, machineID, spaceID,
 		)
 		if err != nil {
 			if isUniqueViolation(err) {
@@ -223,7 +391,7 @@ func (s *Store) Create(ctx context.Context, orgID, userID, name, folder, machine
 	if err != nil {
 		return nil, err
 	}
-	return s.GetByID(ctx, id)
+	return s.Get(ctx, orgID, id, userID)
 }
 
 // EnsureSpace returns the project's workspace space_id, lazily creating and attaching a
@@ -231,14 +399,17 @@ func (s *Store) Create(ctx context.Context, orgID, userID, name, folder, machine
 func (s *Store) EnsureSpace(ctx context.Context, orgID, projectID, userID string) (string, error) {
 	var resolvedSpaceID string
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		var projName string
+		var projName, ownerID, curVis string
 		var existingSpaceID *string
+		var hasAnyGrant bool
 		err := tx.QueryRow(ctx,
-			`SELECT name, space_id::text FROM projects
-			 WHERE org_id = $1 AND id = $2 AND user_id = $3
+			`SELECT p.name, p.user_id::text, p.visibility, p.space_id::text,
+			        EXISTS (SELECT 1 FROM project_access g WHERE g.project_id = p.id) AS has_any_grant
+			 FROM projects p
+			 WHERE p.org_id = $1 AND p.id = $3 AND `+projectAccessibleSQL+`
 			 FOR UPDATE`,
-			orgID, projectID, userID,
-		).Scan(&projName, &existingSpaceID)
+			orgID, userID, projectID,
+		).Scan(&projName, &ownerID, &curVis, &existingSpaceID, &hasAnyGrant)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("no such project")
 		}
@@ -254,18 +425,22 @@ func (s *Store) EnsureSpace(ctx context.Context, orgID, projectID, userID string
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO spaces (id, org_id, owner_user_id, name, description, visibility, auto_search, agent_writable, kind)
 			 VALUES ($1::uuid, $2::uuid, $3::uuid, $4, '', 'private', false, true, 'project')`,
-			spaceID, orgID, userID, projName,
+			spaceID, orgID, ownerID, projName,
 		); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx,
-			`UPDATE projects SET space_id = $1::uuid WHERE org_id = $2 AND id = $3 AND user_id = $4`,
-			spaceID, orgID, projectID, userID,
+			`UPDATE projects SET space_id = $1::uuid, updated_at = now() WHERE org_id = $2 AND id = $3`,
+			spaceID, orgID, projectID,
 		); err != nil {
 			return err
 		}
 		resolvedSpaceID = spaceID
-		return notifyProjectsTx(ctx, tx, orgID, userID, projectID, "updated")
+		notifyTarget := ownerID
+		if curVis == "org" || hasAnyGrant {
+			notifyTarget = ""
+		}
+		return notifyProjectsTx(ctx, tx, orgID, notifyTarget, projectID, "updated")
 	})
 	if err != nil {
 		return "", err
@@ -273,8 +448,13 @@ func (s *Store) EnsureSpace(ctx context.Context, orgID, projectID, userID string
 	return resolvedSpaceID, nil
 }
 
-// List returns the Member's live (or archived) Projects. Strictly owner-scoped.
+// List returns the Member's owned and shared active Projects (or owned archived Projects).
 func (s *Store) List(ctx context.Context, orgID, userID string, archived bool) ([]ProjectRow, error) {
+	return s.ListForCaller(ctx, orgID, userID, false, archived)
+}
+
+// ListForCaller returns Projects visible to (userID, isAdmin), with access metadata hydrated.
+func (s *Store) ListForCaller(ctx context.Context, orgID, userID string, isAdmin, archived bool) ([]ProjectRow, error) {
 	var query string
 	if archived {
 		query = fmt.Sprintf(
@@ -283,8 +463,8 @@ func (s *Store) List(ctx context.Context, orgID, userID string, archived bool) (
 		)
 	} else {
 		query = fmt.Sprintf(
-			`SELECT %s FROM %s WHERE p.org_id = $1 AND p.user_id = $2 AND p.archived_at IS NULL ORDER BY p.created_at DESC`,
-			projectSelectColumns, projectSelectFrom,
+			`SELECT %s FROM %s WHERE p.org_id = $1 AND p.archived_at IS NULL AND %s ORDER BY p.created_at DESC`,
+			projectSelectColumns, projectSelectFrom, projectAccessibleSQL,
 		)
 	}
 	rows, err := s.pool.Query(ctx, query, orgID, userID)
@@ -300,21 +480,40 @@ func (s *Store) List(ctx context.Context, orgID, userID string, archived bool) (
 		}
 		out = append(out, *p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.hydrateProjectsAccess(ctx, userID, isAdmin, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
-// Get fetches one Project owned by the Member. Strictly owner-scoped (no admin bypass).
+// Get fetches one Project accessible to the Member (owned or shared).
 func (s *Store) Get(ctx context.Context, orgID, projectID, userID string) (*ProjectRow, error) {
+	return s.GetForCaller(ctx, orgID, projectID, userID, false)
+}
+
+// GetForCaller fetches one Project accessible to (userID, isAdmin) with sharing metadata hydrated.
+// Private unshared Projects stay strictly owner-scoped (no admin bypass).
+func (s *Store) GetForCaller(ctx context.Context, orgID, projectID, userID string, isAdmin bool) (*ProjectRow, error) {
 	row := s.pool.QueryRow(ctx,
-		fmt.Sprintf(`SELECT %s FROM %s WHERE p.org_id = $1 AND p.id = $2 AND p.user_id = $3`,
-			projectSelectColumns, projectSelectFrom),
-		orgID, projectID, userID,
+		fmt.Sprintf(`SELECT %s FROM %s WHERE p.org_id = $1 AND p.id = $3 AND %s`,
+			projectSelectColumns, projectSelectFrom, projectAccessibleSQL),
+		orgID, userID, projectID,
 	)
 	p, err := scanProject(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound("no such project")
 	}
-	return p, err
+	if err != nil {
+		return nil, err
+	}
+	slice := []ProjectRow{*p}
+	if err := s.hydrateProjectsAccess(ctx, userID, isAdmin, slice); err != nil {
+		return nil, err
+	}
+	return &slice[0], nil
 }
 
 // GetByID fetches a Project by its UUID without an owner filter (for internal lookups).
@@ -330,7 +529,7 @@ func (s *Store) GetByID(ctx context.Context, projectID string) (*ProjectRow, err
 	return p, err
 }
 
-// Update modifies editable fields on an owned Project and keeps bound chats synced.
+// Update modifies editable fields on an owned or edit-shared Project and keeps bound chats synced.
 func (s *Store) Update(ctx context.Context, orgID, projectID, userID string, patch UpdatePatch) (*ProjectRow, error) {
 	if patch.Name != nil {
 		trimmed := strings.TrimSpace(*patch.Name)
@@ -339,6 +538,20 @@ func (s *Store) Update(ctx context.Context, orgID, projectID, userID string, pat
 		} else {
 			patch.Name = &trimmed
 		}
+	}
+	if patch.Description != nil {
+		trimmed := strings.TrimSpace(*patch.Description)
+		if utf8.RuneCountInString(trimmed) > maxProjectDescriptionRunes {
+			return nil, errBadRequest("description is too long")
+		}
+		patch.Description = &trimmed
+	}
+	if patch.Instructions != nil {
+		trimmed := strings.TrimSpace(*patch.Instructions)
+		if utf8.RuneCountInString(trimmed) > maxProjectInstructionsRunes {
+			return nil, errBadRequest("instructions are too long")
+		}
+		patch.Instructions = &trimmed
 	}
 	if patch.Folder != nil {
 		trimmed := strings.TrimSpace(*patch.Folder)
@@ -357,23 +570,42 @@ func (s *Store) Update(ctx context.Context, orgID, projectID, userID string, pat
 	}
 
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		if patch.MachineID != nil {
-			if err := lockBindableMachine(ctx, tx, *patch.MachineID, userID, orgID); err != nil {
-				return err
-			}
-		}
-		var curMachineID, curFolder string
+		var ownerID, curMachineID, curFolder, curVis string
+		var hasEditGrant, hasAnyGrant bool
 		err := tx.QueryRow(ctx,
-			`SELECT machine_id, folder FROM projects
-			 WHERE org_id = $1 AND id = $2 AND user_id = $3
+			`SELECT p.user_id::text, p.machine_id, p.folder, p.visibility,
+			        EXISTS (
+			          SELECT 1 FROM project_access g
+			          WHERE g.project_id = p.id AND g.level = 'edit' AND (
+			            g.user_id = $2
+			            OR (g.team_id IS NOT NULL AND EXISTS (
+			              SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $2
+			            ))
+			          )
+			        ) AS has_edit,
+			        EXISTS (SELECT 1 FROM project_access g WHERE g.project_id = p.id) AS has_any_grant
+			 FROM projects p
+			 WHERE p.org_id = $1 AND p.id = $3 AND `+projectAccessibleSQL+`
 			 FOR UPDATE`,
-			orgID, projectID, userID,
-		).Scan(&curMachineID, &curFolder)
+			orgID, userID, projectID,
+		).Scan(&ownerID, &curMachineID, &curFolder, &curVis, &hasEditGrant, &hasAnyGrant)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("no such project")
 		}
 		if err != nil {
 			return err
+		}
+		isOwner := ownerID == userID
+		if !isOwner && !hasEditGrant {
+			return errForbidden("you do not have permission to edit this project")
+		}
+		if !isOwner && (patch.Folder != nil || patch.MachineID != nil || patch.Archived != nil || patch.Pinned != nil) {
+			return errForbidden("only the project owner can change machine binding, archive, or pin settings")
+		}
+		if patch.MachineID != nil {
+			if err := lockBindableMachine(ctx, tx, *patch.MachineID, userID, orgID); err != nil {
+				return err
+			}
 		}
 		nextMachineID := curMachineID
 		if patch.MachineID != nil {
@@ -415,20 +647,23 @@ func (s *Store) Update(ctx context.Context, orgID, projectID, userID string, pat
 		err = tx.QueryRow(ctx,
 			`UPDATE projects SET
 			   name = COALESCE($3, name),
-			   folder = COALESCE($4, folder),
-			   machine_id = COALESCE($5, machine_id),
+			   description = COALESCE($4, description),
+			   instructions = COALESCE($5, instructions),
+			   folder = COALESCE($6, folder),
+			   machine_id = COALESCE($7, machine_id),
 			   archived_at = CASE
-			     WHEN $6::bool IS NULL THEN archived_at
-			     WHEN $6::bool THEN now()
+			     WHEN $8::bool IS NULL THEN archived_at
+			     WHEN $8::bool THEN now()
 			     ELSE NULL END,
 			   pinned_at = CASE
-			     WHEN $8::bool IS NULL THEN pinned_at
-			     WHEN $8::bool THEN COALESCE(pinned_at, clock_timestamp())
+			     WHEN $9::bool IS NULL THEN pinned_at
+			     WHEN $9::bool THEN COALESCE(pinned_at, clock_timestamp())
 			     ELSE NULL END,
-			   pin_rank = CASE WHEN $8::bool = false THEN NULL ELSE pin_rank END
-			 WHERE org_id = $1 AND id = $2 AND user_id = $7
+			   pin_rank = CASE WHEN $9::bool = false THEN NULL ELSE pin_rank END,
+			   updated_at = now()
+			 WHERE org_id = $1 AND id = $2
 			 RETURNING id::text`,
-			orgID, projectID, patch.Name, patch.Folder, patch.MachineID, patch.Archived, userID, patch.Pinned,
+			orgID, projectID, patch.Name, patch.Description, patch.Instructions, patch.Folder, patch.MachineID, patch.Archived, patch.Pinned,
 		).Scan(&updatedID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("no such project")
@@ -452,18 +687,22 @@ func (s *Store) Update(ctx context.Context, orgID, projectID, userID string, pat
 			if _, err := tx.Exec(ctx,
 				`UPDATE chats SET machine_id = NULLIF(p.machine_id, ''), machine_label = NULLIF(COALESCE(m.label, p.machine_id), '')
 				 FROM projects p LEFT JOIN machines m ON m.machine_id = p.machine_id AND p.machine_id <> ''
-				 WHERE p.id = $1 AND chats.project_id = p.id`,
+				 WHERE p.id = $1 AND chats.project_id = p.id AND chats.user_id = p.user_id`,
 				updatedID,
 			); err != nil {
 				return err
 			}
 		}
-		return notifyProjectsTx(ctx, tx, orgID, userID, updatedID, "updated")
+		notifyTarget := userID
+		if curVis == "org" || hasAnyGrant {
+			notifyTarget = ""
+		}
+		return notifyProjectsTx(ctx, tx, orgID, notifyTarget, updatedID, "updated")
 	})
 	if err != nil {
 		return nil, err
 	}
-	return s.GetByID(ctx, projectID)
+	return s.Get(ctx, orgID, projectID, userID)
 }
 
 // Delete removes a Member-owned Project, its project-owned workspace Space, and unlinks referencing chats in one transaction.
@@ -471,6 +710,12 @@ func (s *Store) Update(ctx context.Context, orgID, projectID, userID string, pat
 func (s *Store) Delete(ctx context.Context, orgID, projectID, userID string) error {
 	var s3Keys []string
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var wasShared bool
+		_ = tx.QueryRow(ctx,
+			`SELECT (visibility = 'org' OR EXISTS (SELECT 1 FROM project_access g WHERE g.project_id = projects.id))
+			 FROM projects WHERE org_id = $1 AND id = $2 AND user_id = $3`,
+			orgID, projectID, userID,
+		).Scan(&wasShared)
 		var spaceID *string
 		err := tx.QueryRow(ctx,
 			`DELETE FROM projects WHERE org_id = $1 AND id = $2 AND user_id = $3 RETURNING space_id::text`,
@@ -507,7 +752,11 @@ func (s *Store) Delete(ctx context.Context, orgID, projectID, userID string) err
 		); err != nil {
 			return err
 		}
-		return notifyProjectsTx(ctx, tx, orgID, userID, projectID, "deleted")
+		notifyTarget := userID
+		if wasShared {
+			notifyTarget = ""
+		}
+		return notifyProjectsTx(ctx, tx, orgID, notifyTarget, projectID, "deleted")
 	})
 	if err != nil {
 		return err

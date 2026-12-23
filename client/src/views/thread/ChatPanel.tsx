@@ -39,6 +39,8 @@ export interface ChatBridge {
   focusComposer: () => void;
   /** Writes the creation prompt into the scratch draft and opens a new chat. */
   openCreationChat: (request: string) => void;
+  /** Starts and sends a new thread directly inside a Project from Project Home. */
+  startProjectChat: (project: PickedProject, prompt: string) => void;
   /** Requests a fresh WebSocket sync (used by Org Activity conversation views). */
   resync: () => void;
 }
@@ -566,6 +568,11 @@ export const ChatPanel = memo(function ChatPanel({
       writeDraft(draftStorage, null, prompt);
       composer.setPrompt(prompt);
       onNewChat();
+    },
+    startProjectChat: (project: PickedProject, prompt: string) => {
+      pickedProjectRef.current = project;
+      setPickedProject(project);
+      void outgoing.send("normal", prompt);
     },
     resync: () => socketRef.current?.resync(),
   };

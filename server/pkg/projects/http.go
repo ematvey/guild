@@ -55,7 +55,7 @@ func (h *Handler) handleList(w http.ResponseWriter, r *http.Request) {
 	}
 	qArchived := r.URL.Query().Get("archived")
 	archived := qArchived == "1" || qArchived == "true"
-	rows, err := h.store.List(r.Context(), c.OrgID, c.UserID, archived)
+	rows, err := h.store.ListForCaller(r.Context(), c.OrgID, c.UserID, c.IsAdmin, archived)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -70,27 +70,33 @@ func (h *Handler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Name      *string `json:"name"`
-		Folder    *string `json:"folder"`
-		MachineID *string `json:"machine_id"`
+		Name         *string `json:"name"`
+		Description  *string `json:"description"`
+		Instructions *string `json:"instructions"`
+		Folder       *string `json:"folder"`
+		MachineID    *string `json:"machine_id"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, err)
 		return
 	}
-	name := ""
+	opts := CreateOptions{}
 	if body.Name != nil {
-		name = *body.Name
+		opts.Name = *body.Name
 	}
-	folder := ""
+	if body.Description != nil {
+		opts.Description = *body.Description
+	}
+	if body.Instructions != nil {
+		opts.Instructions = *body.Instructions
+	}
 	if body.Folder != nil {
-		folder = *body.Folder
+		opts.Folder = *body.Folder
 	}
-	machineID := ""
 	if body.MachineID != nil {
-		machineID = *body.MachineID
+		opts.MachineID = *body.MachineID
 	}
-	created, err := h.store.Create(r.Context(), c.OrgID, c.UserID, name, folder, machineID)
+	created, err := h.store.CreateWithOptions(r.Context(), c.OrgID, c.UserID, opts)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -109,7 +115,7 @@ func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errBadRequest("invalid project id"))
 		return
 	}
-	proj, err := h.store.Get(r.Context(), c.OrgID, id, c.UserID)
+	proj, err := h.store.GetForCaller(r.Context(), c.OrgID, id, c.UserID, c.IsAdmin)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -129,22 +135,26 @@ func (h *Handler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Name      *string `json:"name"`
-		Folder    *string `json:"folder"`
-		MachineID *string `json:"machine_id"`
-		Archived  *bool   `json:"archived"`
-		Pinned    *bool   `json:"pinned"`
+		Name         *string `json:"name"`
+		Description  *string `json:"description"`
+		Instructions *string `json:"instructions"`
+		Folder       *string `json:"folder"`
+		MachineID    *string `json:"machine_id"`
+		Archived     *bool   `json:"archived"`
+		Pinned       *bool   `json:"pinned"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, err)
 		return
 	}
 	updated, err := h.store.Update(r.Context(), c.OrgID, id, c.UserID, UpdatePatch{
-		Name:      body.Name,
-		Folder:    body.Folder,
-		MachineID: body.MachineID,
-		Archived:  body.Archived,
-		Pinned:    body.Pinned,
+		Name:         body.Name,
+		Description:  body.Description,
+		Instructions: body.Instructions,
+		Folder:       body.Folder,
+		MachineID:    body.MachineID,
+		Archived:     body.Archived,
+		Pinned:       body.Pinned,
 	})
 	if err != nil {
 		writeError(w, err)

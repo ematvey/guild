@@ -654,3 +654,94 @@ func TestProjectDeletePurgesSpaceS3Objects(t *testing.T) {
 		t.Fatalf("expected exactly 4 purged keys, got %d: %v", len(purged), purged)
 	}
 }
+
+func TestSharedProjectsAccessInstructionsAndMachineIsolation(t *testing.T) {
+	pool, store, mux, _, orgID, aliceID, bobID, machineID := setupProjectFixture(t)
+	ctx := context.Background()
+
+	carolID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO users (id, org_id, email, display_name, password_hash, role) VALUES ($1, $2, 'carol@example.com', 'Carol', '', 'member')`, carolID, orgID); err != nil {
+		t.Fatalf("insert carol: %v", err)
+	}
+
+	alice := projects.Caller{OrgID: orgID, UserID: aliceID, IsAdmin: false}
+	bob := projects.Caller{OrgID: orgID, UserID: bobID, IsAdmin: false}
+	carol := projects.Caller{OrgID: orgID, UserID: carolID, IsAdmin: false}
+
+	// Alice creates a project with description, instructions, and a local Machine folder.
+	rec := doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
+		"name":         "Q3 Launch",
+		"description":  "Pricing and regional rollout",
+		"instructions": "Always cite baseline figures.",
+		"folder":       "/home/alice/q3-launch",
+		"machine_id":   machineID,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create project: %d %s", rec.Code, rec.Body.String())
+	}
+	var created projects.ProjectRow
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created: %v", err)
+	}
+	if created.Description != "Pricing and regional rollout" || created.Instructions != "Always cite baseline figures." {
+		t.Fatalf("unexpected description/instructions: %+v", created)
+	}
+	if created.AccessLevel != "owner" || created.Shared {
+		t.Fatalf("expected private owner project, got %+v", created)
+	}
+
+	// Grant Bob edit access and Carol read access via project_access.
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO project_access (project_id, user_id, level) VALUES ($1, $2, 'edit'), ($1, $3, 'read')`,
+		created.ID, bobID, carolID,
+	); err != nil {
+		t.Fatalf("insert project_access: %v", err)
+	}
+
+	// Bob sees the shared project in List with edit access, sharing metadata, and NO owner Machine/folder leak.
+	bobList, err := store.List(ctx, orgID, bobID, false)
+	if err != nil {
+		t.Fatalf("bob list: %v", err)
+	}
+	if len(bobList) != 1 || bobList[0].ID != created.ID {
+		t.Fatalf("expected Bob to see shared project, got %+v", bobList)
+	}
+	if bobList[0].AccessLevel != "edit" || !bobList[0].Shared || bobList[0].MemberCount != 3 {
+		t.Fatalf("unexpected Bob access metadata: %+v", bobList[0])
+	}
+	if bobList[0].Folder != "" || bobList[0].MachineID != "" || bobList[0].MachineLabel != nil {
+		t.Fatalf("owner Machine/folder leaked to collaborator: %+v", bobList[0])
+	}
+
+	// Bob (edit) can update instructions and description, but cannot archive or delete.
+	rec = doReq(mux, bob, http.MethodPatch, "/api/v1/projects/"+created.ID, map[string]any{
+		"instructions": "Always cite Q2 and Q3 baseline figures.",
+		"description":  "Updated GTM scope",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bob edit instructions failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(mux, bob, http.MethodPatch, "/api/v1/projects/"+created.ID, map[string]any{
+		"archived": true,
+	})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-owner archive, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Carol (read) can read the project and its updated instructions, but cannot edit.
+	rec = doReq(mux, carol, http.MethodGet, "/api/v1/projects/"+created.ID, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("carol get failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var carolProj projects.ProjectRow
+	_ = json.Unmarshal(rec.Body.Bytes(), &carolProj)
+	if carolProj.AccessLevel != "read" || carolProj.Instructions != "Always cite Q2 and Q3 baseline figures." {
+		t.Fatalf("unexpected carol project view: %+v", carolProj)
+	}
+	rec = doReq(mux, carol, http.MethodPatch, "/api/v1/projects/"+created.ID, map[string]any{
+		"name": "Hijacked",
+	})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for read-only collaborator patch, got %d %s", rec.Code, rec.Body.String())
+	}
+}

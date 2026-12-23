@@ -24,9 +24,14 @@ export function createProject(req: CreateProjectRequest): Promise<Project> {
   return request<Project>("POST", "/api/v1/projects", req);
 }
 
-/** Renames/re-binds a project (PUT /projects/{id}). */
+/** Renames/updates a project (PUT /projects/{id}). */
 export function updateProject(id: string, patch: UpdateProjectRequest): Promise<Project> {
   return request<Project>("PUT", `/api/v1/projects/${encodeURIComponent(id)}`, patch);
+}
+
+/** Deletes a project and its workspace Space (owner-only). */
+export function deleteProject(id: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>("DELETE", `/api/v1/projects/${encodeURIComponent(id)}`);
 }
 
 /** Ensures a project has a linked workspace Space, provisioning one if absent. */

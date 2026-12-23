@@ -890,6 +890,17 @@ export interface Project {
   machine_label: string | null;
   /** Linked Space for this Project, when one is attached. Omitted or null when unset. */
   space_id?: string | null;
+  /** Short project summary. Omitted when empty. */
+  description?: string;
+  /** Standing instructions injected into every Turn in this Project. Omitted when empty. */
+  instructions?: string;
+  visibility?: "private" | "org";
+  access_level?: "owner" | "edit" | "read";
+  can_manage?: boolean;
+  shared?: boolean;
+  share_summary?: string;
+  member_count?: number;
+  doc_count?: number;
   /** RFC 3339 timestamp. */
   created_at: string;
 }
@@ -899,6 +910,8 @@ export interface Project {
 export interface CreateProjectRequest {
   /** Omitted or null when unset. */
   name?: string | null;
+  description?: string | null;
+  instructions?: string | null;
   /** Optional machine folder path. Omitted for cloud-only projects. */
   folder?: string;
   /** Optional paired machine id. Omitted for cloud-only projects. */
@@ -1097,6 +1110,8 @@ export interface UpdateChatRequest {
 export interface UpdateProjectRequest {
   pinned?: boolean;
   name?: string;
+  description?: string;
+  instructions?: string;
   folder?: string;
   machine_id?: string;
   /** `false` unarchives. */

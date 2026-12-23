@@ -467,6 +467,7 @@ function ThreadView(props: ThreadProps) {
         onOpenWorkspace={openProjectWorkspace}
         onOpenChat={openChat}
         onNewChat={newChatInProject}
+        onStartProjectChat={(project, prompt) => chatBridgeRef.current?.startProjectChat(project, prompt)}
         onBackToProjects={backToProjects}
         onOpenChatDeleted={leaveDeletedChat}
       />

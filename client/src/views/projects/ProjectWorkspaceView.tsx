@@ -1,10 +1,28 @@
-// Unified full-width Project view for BOTH `/project/<id>` (Chats tab) and
-// `/project/<id>/workspace[/folder/<fid>|/doc/<did>]` (Workspace tab), shared
-// across all projects (cloud-only and paired-machine alike).
-// Keeps one rock-steady h-11 full-width chrome header (project identity,
-// Chats | Workspace tabs, + New chat) so switching tabs never shifts layout.
-import { useCallback, useMemo, useEffect, useState } from "react";
-import { CaretLeft, Cloud, Folder, Stack, Chat, Plus, MagnifyingGlass, X } from "@phosphor-icons/react";
+// Unified Project surface for BOTH `/project/<id>` (Shared Project Home) and
+// `/project/<id>/workspace[/folder/<fid>|/doc/<did>]` (Workspace Space tab).
+// Matches the borderless liquid-glass top bar, centered auto-resizing composer,
+// Project instructions, Workspace doc strip, Sharing AccessPanel, and private
+// per-member chats list.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Archive,
+  ArrowCounterClockwise,
+  ArrowUp,
+  CaretLeft,
+  CaretRight,
+  Chat,
+  DotsThree,
+  FileText,
+  MagnifyingGlass,
+  PencilSimple,
+  Plus,
+  SlidersHorizontal,
+  Stack,
+  Trash,
+  Users,
+  X,
+} from "@phosphor-icons/react";
+import { toast } from "sonner";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -16,17 +34,30 @@ import {
   AlertDialogTitle,
 } from "@guild/ui/components/alert-dialog";
 import { Button } from "@guild/ui/components/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@guild/ui/components/dropdown-menu";
 import { FadeText } from "@guild/ui/components/fade-text";
+import { Input } from "@guild/ui/components/input";
 import { Skeleton, SkeletonRows } from "@guild/ui/components/skeleton";
-import { ensureProjectSpace } from "../../lib/api/projects";
+import { Textarea } from "@guild/ui/components/textarea";
+import { deleteProject, ensureProjectSpace, updateProject } from "../../lib/api/projects";
+import { getProjectSpace, type SpaceDocument } from "../../lib/api/spaces";
 import { useMachines } from "../../lib/machines-store";
+import { relativeTime } from "../../lib/relative-time";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
+import { AccessPanel } from "../access/AccessPanel";
 import { ChatListItem } from "../sidebar/rows";
 import { SpaceWorkspace, SpaceWorkspaceSkeleton, type SpaceWorkspaceNavigateTarget } from "../spaces/SpacesPage";
 import type { SpacesRoute } from "../spaces/spaces-route";
 import { archivedProjectsStore, projectsStore, useSidebarRows } from "../thread/chat-stores";
 import { useChatActions } from "../thread/hooks/use-chat-actions";
-import type { ProjectWorkspaceRoute } from "../thread/route";
+import { isImeEnter, type ProjectWorkspaceRoute } from "../thread/route";
 import { byRecentActivity, type PickedProject } from "./projects";
 
 export interface ProjectWorkspaceViewProps {
@@ -45,6 +76,7 @@ export interface ProjectWorkspaceViewProps {
   onOpenWorkspace: (projectId: string) => void;
   onOpenChat: (chatId: string) => void;
   onNewChat: (project: PickedProject) => void;
+  onStartProjectChat?: (project: PickedProject, prompt: string) => void;
   onBackToProjects?: () => void;
   onOpenChatDeleted?: () => void;
 }
@@ -61,6 +93,7 @@ export function ProjectWorkspaceView({
   onOpenWorkspace,
   onOpenChat,
   onNewChat,
+  onStartProjectChat,
   onBackToProjects,
   onOpenChatDeleted,
 }: ProjectWorkspaceViewProps) {
@@ -76,20 +109,72 @@ export function ProjectWorkspaceView({
   const isArchived = Boolean(archivedProject && !activeProject);
 
   const [chatQuery, setChatQuery] = useState("");
+  const [filterOpen, setFilterOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
+  const [deleteProjectOpen, setDeleteProjectOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [instructionsOpen, setInstructionsOpen] = useState(false);
+  const [instructionsDraft, setInstructionsDraft] = useState("");
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [nameDraft, setNameDraft] = useState("");
+  const [descDraft, setDescDraft] = useState("");
+  const [savingMeta, setSavingMeta] = useState(false);
+
+  const [homePrompt, setHomePrompt] = useState("");
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const [recentDocs, setRecentDocs] = useState<SpaceDocument[] | null>(null);
+  const [totalDocs, setTotalDocs] = useState<number | null>(null);
   const [provisionedSpaceId, setProvisionedSpaceId] = useState<string | null>(null);
   const [provisionError, setProvisionError] = useState<string | null>(null);
   const [retryToken, setRetryToken] = useState(0);
 
+  const autoGrowHomeComposer = useCallback(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }, []);
+
   // Reset local state when switching projects.
   useEffect(() => {
     setChatQuery("");
+    setFilterOpen(false);
     setDeleteTarget(null);
+    setDeleteProjectOpen(false);
+    setShareOpen(false);
+    setInstructionsOpen(false);
+    setDetailsOpen(false);
+    setHomePrompt("");
+    setRecentDocs(null);
+    setTotalDocs(null);
     setProvisionedSpaceId(null);
     setProvisionError(null);
   }, [projectId]);
 
   const effectiveSpaceId = project?.space_id || provisionedSpaceId;
+
+  // Load recent Space documents for the Project Home Workspace strip.
+  useEffect(() => {
+    if (activeTab !== "chats" || !project) return;
+    let cancelled = false;
+    void getProjectSpace(project.id)
+      .then((detail) => {
+        if (cancelled) return;
+        const activeDocs = (detail.documents ?? [])
+          .filter((d) => !d.deleted_at)
+          .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
+        setTotalDocs(activeDocs.length);
+        setRecentDocs(activeDocs.slice(0, 3));
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setRecentDocs([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, project?.id, project?.doc_count]);
 
   // Older paired-machine projects created before project workspaces may not yet
   // have a linked Space; provision it automatically when the Workspace tab opens.
@@ -124,6 +209,8 @@ export function ProjectWorkspaceView({
     if (!q) return projectChats;
     return projectChats.filter((chat) => (chat.title ?? "New chat").toLowerCase().includes(q));
   }, [projectChats, chatQuery]);
+
+  const onlineMachines = useMemo(() => (machines ?? []).filter((m) => m.connected), [machines]);
 
   const handleWorkspaceNavigate = useCallback(
     (next: SpaceWorkspaceNavigateTarget, opts?: { replace?: boolean }) => {
@@ -183,8 +270,13 @@ export function ProjectWorkspaceView({
         {activeTab === "workspace" ? (
           <SpaceWorkspaceSkeleton surface="project" hasOpenDoc={Boolean(workspace?.docId)} />
         ) : (
-          <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-8 sm:py-8">
-            <SkeletonRows rows={4} className="[&>div]:h-10 [&>div]:px-2" />
+          <div className="mx-auto w-full max-w-[44rem] px-4 py-12 sm:px-6">
+            <Skeleton className="h-7 w-48" />
+            <Skeleton className="mt-3 h-4 w-80" />
+            <Skeleton className="mt-6 h-20 w-full rounded-3xl" />
+            <div className="mt-8">
+              <SkeletonRows rows={4} className="[&>div]:h-10 [&>div]:px-2" />
+            </div>
           </div>
         )}
       </div>
@@ -204,7 +296,11 @@ export function ProjectWorkspaceView({
     );
   }
 
-  const isCloudOnly = !project.machine_id;
+  const isOwner = project.access_level === undefined || project.access_level === "owner";
+  const canEdit = isOwner || project.access_level === "edit";
+  const canManage = project.can_manage ?? isOwner;
+  const docCount = totalDocs ?? project.doc_count ?? 0;
+
   const machine = project.machine_id ? machines?.find((m) => m.machine_id === project.machine_id) : undefined;
   const machineLabel = project.machine_id ? (machine?.name ?? project.machine_label) : null;
   const pickedProject: PickedProject = {
@@ -214,268 +310,651 @@ export function ProjectWorkspaceView({
     folder: project.folder || undefined,
   };
 
+  const openInstructionsModal = () => {
+    setInstructionsDraft(project.instructions ?? "");
+    setInstructionsOpen(true);
+  };
+
+  const openDetailsModal = () => {
+    setNameDraft(project.name);
+    setDescDraft(project.description ?? "");
+    setDetailsOpen(true);
+  };
+
+  const saveInstructions = async () => {
+    if (!canEdit || savingMeta) return;
+    setSavingMeta(true);
+    try {
+      await updateProject(project.id, { instructions: instructionsDraft });
+      setInstructionsOpen(false);
+      toast.success("Project instructions saved");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not save instructions");
+    } finally {
+      setSavingMeta(false);
+    }
+  };
+
+  const saveDetails = async () => {
+    const trimmedName = nameDraft.trim();
+    if (!canEdit || !trimmedName || savingMeta) return;
+    setSavingMeta(true);
+    try {
+      await updateProject(project.id, { name: trimmedName, description: descDraft.trim() });
+      setDetailsOpen(false);
+      toast.success("Project updated");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not update project");
+    } finally {
+      setSavingMeta(false);
+    }
+  };
+
+  const handleArchiveToggle = async () => {
+    if (!isOwner) return;
+    try {
+      await updateProject(project.id, { archived: !isArchived });
+      toast.success(isArchived ? "Project unarchived" : "Project archived");
+      if (!isArchived) onBackToProjects?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not update project");
+    }
+  };
+
+  const handleDeleteProject = async () => {
+    if (!isOwner) return;
+    try {
+      await deleteProject(project.id);
+      setDeleteProjectOpen(false);
+      toast.success("Project deleted");
+      onBackToProjects?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not delete project");
+    }
+  };
+
+  const submitHomePrompt = () => {
+    const text = homePrompt.trim();
+    if (!text || isArchived) return;
+    setHomePrompt("");
+    if (composerRef.current) composerRef.current.style.height = "auto";
+    if (onStartProjectChat) {
+      onStartProjectChat(pickedProject, text);
+    } else {
+      onNewChat(pickedProject);
+    }
+  };
+
+  const sharingButtonLabel = project.shared
+    ? project.visibility === "org"
+      ? "Everyone in org"
+      : `${project.member_count ?? 2} members`
+    : "Share";
+
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-      {/* Unified full-width Project top bar shared identically across Chats & Workspace */}
+      {/* Unified borderless top bar: liquid-glass over Project Home, clean bar over Workspace */}
       <div
         {...titleBarDragDeep}
         className={`${activeTab === "chats" ? "guild-liquid-glass-header" : "relative z-10 bg-background"} flex ${TOP_ROW} shrink-0 items-center justify-between gap-3 px-3 sm:px-4 ${CAPTION_BUTTONS_INSET}`}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {onBackToProjects && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="-ml-1 size-7 shrink-0 text-muted-foreground hover:text-foreground"
-              onClick={onBackToProjects}
-              aria-label="Back to Projects"
-              title="Back to Projects"
-            >
-              <CaretLeft className="size-4" aria-hidden="true" />
-            </Button>
+            <>
+              <button
+                type="button"
+                onClick={onBackToProjects}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md px-1 py-0.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <CaretLeft className="size-3.5" aria-hidden="true" />
+                <span>Projects</span>
+              </button>
+              <span aria-hidden="true" className="shrink-0 text-muted-foreground/50">
+                /
+              </span>
+            </>
           )}
-          <Folder className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <FadeText as="h1" className="max-w-56 text-sm font-semibold text-foreground" fadeWidth={16}>
+          <FadeText as="span" className="max-w-56 text-sm font-medium text-foreground" fadeWidth={16}>
             {project.name}
           </FadeText>
-          {isCloudOnly ? (
-            <span className="inline-flex shrink-0 items-center gap-1 text-sm text-muted-foreground">
-              <Cloud className="size-3.5 shrink-0" aria-hidden="true" />
-              <span>Cloud</span>
-            </span>
-          ) : (
-            (machineLabel || project.folder) && (
-              <span
-                className="hidden min-w-0 items-center gap-2.5 text-sm text-muted-foreground md:flex"
-                title={project.folder || machineLabel || undefined}
-              >
-                {machineLabel && (
-                  <span className="inline-flex shrink-0 items-center gap-1.5">
-                    {machines && (
-                      <span
-                        role="img"
-                        aria-label={machine?.connected ? "Online" : "Offline"}
-                        className={`size-1.5 shrink-0 rounded-full ${machine?.connected ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
-                      />
-                    )}
-                    <span>{machineLabel}</span>
-                  </span>
-                )}
-                {project.folder && (
-                  <FadeText className="max-w-64 font-mono text-sm" fadeWidth={14}>
-                    {project.folder}
-                  </FadeText>
-                )}
-              </span>
-            )
-          )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
-          <div
-            role="tablist"
-            aria-label="Project view"
-            className="inline-flex items-center rounded-lg bg-secondary/70 p-0.5 text-sm"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "chats"}
-              aria-current={activeTab === "chats" ? "page" : undefined}
-              onClick={() => {
-                if (activeTab !== "chats") onOpenChats(project.id);
-              }}
-              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors ${
-                activeTab === "chats"
-                  ? "bg-background text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <Chat className="size-3.5" aria-hidden="true" />
-              <span>Chats</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "workspace"}
-              aria-current={activeTab === "workspace" ? "page" : undefined}
-              onClick={() => {
-                if (activeTab !== "workspace") onOpenWorkspace(project.id);
-              }}
-              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors ${
-                activeTab === "workspace"
-                  ? "bg-background text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <Stack className="size-3.5" aria-hidden="true" />
-              <span>Workspace</span>
-            </button>
-          </div>
-
+        <div className="flex shrink-0 items-center gap-3">
           {!isArchived && (
-            <Button
+            <button
               type="button"
-              size="sm"
-              variant="outline"
-              className="h-7 gap-1 px-2.5 text-sm"
-              onClick={() => onNewChat(pickedProject)}
+              onClick={() => setShareOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-sm text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+              title="Project sharing"
             >
-              <Plus className="size-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">New chat</span>
-            </Button>
+              <Users className="size-4 shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline">{sharingButtonLabel}</span>
+            </button>
           )}
+
+          {activeTab === "chats" ? (
+            <button
+              type="button"
+              onClick={() => onOpenWorkspace(project.id)}
+              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-sm text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+              title="Open project workspace documents"
+            >
+              <Stack className="size-4 shrink-0" aria-hidden="true" />
+              <span>{docCount > 0 ? `${docCount} ${docCount === 1 ? "doc" : "docs"}` : "Workspace"}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onOpenChats(project.id)}
+              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-sm text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+              title="Back to project overview"
+            >
+              <Chat className="size-4 shrink-0" aria-hidden="true" />
+              <span>Overview</span>
+            </button>
+          )}
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-7 rounded-lg text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground"
+                aria-label="Project options"
+                title="Project options"
+              >
+                <DotsThree className="size-4" weight="bold" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-44">
+              {canEdit && !isArchived && (
+                <DropdownMenuItem onSelect={openDetailsModal}>
+                  <PencilSimple />
+                  Edit details
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem onSelect={openInstructionsModal}>
+                <SlidersHorizontal />
+                {canEdit ? "Instructions" : "View instructions"}
+              </DropdownMenuItem>
+              {!isArchived && (
+                <DropdownMenuItem onSelect={() => setShareOpen(true)}>
+                  <Users />
+                  Sharing
+                </DropdownMenuItem>
+              )}
+              {isOwner && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => void handleArchiveToggle()}>
+                    {isArchived ? <ArrowCounterClockwise /> : <Archive />}
+                    {isArchived ? "Unarchive" : "Archive"}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    className="text-destructive focus:text-destructive"
+                    onSelect={() => setDeleteProjectOpen(true)}
+                  >
+                    <Trash />
+                    Delete project
+                  </DropdownMenuItem>
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </div>
 
       {/* Main full-width content surface */}
       {activeTab === "chats" ? (
         <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
-          <div className="mx-auto w-full max-w-5xl px-4 pb-8 pt-16 sm:px-8">
-            {projectChats.length > 0 && (
-              <div className="mb-4 flex items-center gap-2 border-b border-border/60 pb-2">
-                <MagnifyingGlass className="size-3.5 shrink-0 text-muted-foreground/70" aria-hidden="true" />
-                <input
-                  type="text"
-                  value={chatQuery}
-                  onChange={(e) => setChatQuery(e.target.value)}
-                  placeholder="Filter project chats…"
-                  aria-label="Filter project chats"
-                  className="guild-plain-input min-w-0 flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground/60"
-                />
-                {chatQuery && (
+          <div className="mx-auto w-full max-w-[44rem] px-4 pb-16 pt-16 sm:px-6">
+            {/* Project title, description & quiet metadata */}
+            <div>
+              <h1 className="text-2xl font-semibold tracking-tight text-foreground">{project.name}</h1>
+              {project.description ? (
+                <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">{project.description}</p>
+              ) : canEdit && !isArchived ? (
+                <button
+                  type="button"
+                  onClick={openDetailsModal}
+                  className="mt-1.5 text-sm text-muted-foreground/60 transition-colors hover:text-muted-foreground"
+                >
+                  Add a short description…
+                </button>
+              ) : null}
+
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                   <button
                     type="button"
-                    onClick={() => setChatQuery("")}
-                    aria-label="Clear filter"
-                    className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+                    onClick={() => setShareOpen(true)}
+                    className="transition-colors hover:text-foreground"
                   >
-                    <X className="size-3.5" />
+                    {project.shared ? `Shared with ${project.share_summary}` : "Private project"}
+                  </button>
+                  {machineLabel && (
+                    <span className="inline-flex items-center gap-1.5" title={project.folder || machineLabel}>
+                      <span
+                        role="img"
+                        aria-label={machine?.connected ? "Online" : "Offline"}
+                        className={`size-1.5 shrink-0 rounded-full ${machine?.connected ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
+                      />
+                      <span>{machineLabel}</span>
+                      {project.folder && (
+                        <FadeText className="max-w-48 font-mono text-xs text-muted-foreground/80" fadeWidth={12}>
+                          {project.folder}
+                        </FadeText>
+                      )}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={openInstructionsModal}
+                  className="text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  {project.instructions
+                    ? canEdit
+                      ? "Edit instructions"
+                      : "View instructions"
+                    : canEdit
+                      ? "Add instructions"
+                      : "No instructions"}
+                </button>
+              </div>
+            </div>
+
+            {/* Embedded compact auto-resizing composer */}
+            {!isArchived && (
+              <div className="mt-5">
+                <div className="rounded-3xl bg-[var(--chat-composer-background,var(--secondary))] p-2 text-sm">
+                  <Textarea
+                    ref={composerRef}
+                    rows={1}
+                    value={homePrompt}
+                    onChange={(e) => {
+                      setHomePrompt(e.target.value);
+                      autoGrowHomeComposer();
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey && !isImeEnter(e)) {
+                        e.preventDefault();
+                        submitHomePrompt();
+                      }
+                    }}
+                    placeholder={`Start a chat in ${project.name}…`}
+                    aria-label={`Start a chat in ${project.name}`}
+                    className="min-h-9 max-h-40 resize-none border-0 bg-transparent px-3 pb-1 pt-2 font-sans text-base leading-6 text-foreground shadow-none"
+                  />
+                  <div className="flex items-center justify-between gap-2 px-1 pb-0.5 pt-2">
+                    <div className="flex items-center gap-1">
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        className="size-8 rounded-full text-foreground/85 hover:bg-foreground/10 hover:text-foreground"
+                        title="Open full composer with attachments and mentions"
+                        aria-label="Open full composer"
+                        onClick={() => onNewChat(pickedProject)}
+                      >
+                        <Plus className="size-4" />
+                      </Button>
+                    </div>
+                    <Button
+                      type="button"
+                      size="icon"
+                      className="size-8 shrink-0 rounded-full"
+                      disabled={!homePrompt.trim()}
+                      title="Send"
+                      aria-label="Send"
+                      onClick={submitHomePrompt}
+                    >
+                      <ArrowUp />
+                    </Button>
+                  </div>
+                </div>
+                {(onlineMachines.length > 0 || project.shared) && (
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-2 text-xs text-muted-foreground/75">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                      {onlineMachines.map((m) => (
+                        <span key={m.machine_id} className="inline-flex items-center gap-1.5">
+                          <span aria-hidden="true" className="size-1.5 rounded-full bg-emerald-500" />
+                          <span>{m.name} online</span>
+                        </span>
+                      ))}
+                    </div>
+                    {project.shared && <span>Your chats here are private</span>}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Workspace section */}
+            <section className="mt-9" aria-label="Workspace documents">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <h2 className="text-xs font-medium text-muted-foreground">Workspace</h2>
+                <button
+                  type="button"
+                  onClick={() => onOpenWorkspace(project.id)}
+                  className="inline-flex items-center gap-0.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  <span>{docCount > 0 ? `Open all ${docCount}` : "Open workspace"}</span>
+                  <CaretRight className="size-3" aria-hidden="true" />
+                </button>
+              </div>
+              {recentDocs === null ? (
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  <Skeleton className="h-16 rounded-xl" />
+                  <Skeleton className="h-16 rounded-xl" />
+                  <Skeleton className="h-16 rounded-xl" />
+                </div>
+              ) : recentDocs.length > 0 ? (
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  {recentDocs.map((doc) => {
+                    const author = doc.updated_by_name || doc.created_by_name || "";
+                    const updatedLabel = relativeTime(doc.updated_at);
+                    return (
+                      <button
+                        key={doc.id}
+                        type="button"
+                        onClick={() => onNavigateWorkspace({ docId: doc.id })}
+                        className="group flex flex-col rounded-xl border border-foreground/[0.07] bg-card/40 px-3.5 py-3 text-left transition-colors hover:border-foreground/[0.14] hover:bg-foreground/[0.04]"
+                      >
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <FileText
+                            className="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground"
+                            aria-hidden="true"
+                          />
+                          <FadeText className="min-w-0 flex-1 text-sm font-medium text-foreground" fadeWidth={12}>
+                            {doc.title || doc.filename}
+                          </FadeText>
+                        </div>
+                        <FadeText className="mt-1 text-xs text-muted-foreground" fadeWidth={12}>
+                          {`Updated ${updatedLabel}${author ? ` by ${author}` : ""}`}
+                        </FadeText>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="flex items-center justify-between rounded-xl border border-foreground/[0.07] bg-card/25 px-4 py-3 text-sm text-muted-foreground">
+                  <span>No documents in this workspace yet.</span>
+                  <button
+                    type="button"
+                    onClick={() => onOpenWorkspace(project.id)}
+                    className="text-sm font-medium text-foreground/85 transition-colors hover:text-foreground"
+                  >
+                    Add docs
+                  </button>
+                </div>
+              )}
+            </section>
+
+            {/* Your chats section */}
+            <section className="mt-9" aria-label="Your chats">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <h2 className="text-xs font-medium text-muted-foreground">Your chats</h2>
+                {projectChats.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilterOpen((v) => !v);
+                      if (filterOpen) setChatQuery("");
+                    }}
+                    aria-label="Filter chats"
+                    title="Filter chats"
+                    className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+                  >
+                    <MagnifyingGlass className="size-3.5" aria-hidden="true" />
                   </button>
                 )}
               </div>
-            )}
 
-            {chats === null ? (
-              <SkeletonRows rows={4} className="[&>div]:h-10 [&>div]:px-2" />
-            ) : filteredChats.length > 0 ? (
-              <div className="space-y-1">
-                {filteredChats.map((chat) => {
-                  const sharedInbox = chat.shared_agent_inbox === true;
-                  return (
-                    <ChatListItem
-                      key={chat.id}
-                      title={chat.title ?? ""}
-                      routine={chat.routine?.name}
-                      scheduledTask={chat.type === "routine"}
-                      lastActivity={chat.last_activity_at ?? chat.created_at}
-                      active={chat.id === chatId}
-                      status={{
-                        generating: !!chat.generating,
-                        working: !!chat.working,
-                        unread: !!chat.unread && !chat.archived,
-                        blocked: !!chat.blocked,
-                      }}
-                      pinned={!!chat.pinned_at}
-                      onPin={
-                        !isArchived && !chat.archived && !sharedInbox
-                          ? () => pinChat(chat.id, !chat.pinned_at)
-                          : undefined
-                      }
-                      onClick={() => onOpenChat(chat.id)}
-                      onRename={!chat.archived && !sharedInbox ? (title) => void renameChat(chat.id, title) : undefined}
-                      archiveLabel={chat.archived ? "Unarchive" : undefined}
-                      onArchive={
-                        sharedInbox
-                          ? undefined
-                          : chat.archived
-                            ? () => void unarchiveChat(chat.id)
-                            : () => void archiveChat(chat.id)
-                      }
-                      onDelete={
-                        !sharedInbox ? () => setDeleteTarget({ id: chat.id, title: chat.title ?? "" }) : undefined
-                      }
-                    />
-                  );
-                })}
-              </div>
-            ) : projectChats.length > 0 ? (
-              <p className="py-12 text-center text-sm text-muted-foreground">No chats matching “{chatQuery}”.</p>
-            ) : (
-              <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border/80 bg-muted/15 px-6 py-16 text-center">
-                <div className="mb-3 flex size-10 items-center justify-center rounded-xl border border-border bg-background text-muted-foreground">
-                  <Chat className="size-4" aria-hidden="true" />
+              {filterOpen && projectChats.length > 0 && (
+                <div className="mb-3 flex items-center gap-2 border-b border-foreground/[0.08] pb-1.5">
+                  <MagnifyingGlass className="size-3.5 shrink-0 text-muted-foreground/70" aria-hidden="true" />
+                  <input
+                    autoFocus
+                    type="text"
+                    value={chatQuery}
+                    onChange={(e) => setChatQuery(e.target.value)}
+                    placeholder="Filter chats…"
+                    aria-label="Filter project chats"
+                    className="guild-plain-input min-w-0 flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground/60"
+                  />
+                  {chatQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setChatQuery("")}
+                      aria-label="Clear filter"
+                      className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  )}
                 </div>
-                <p className="text-sm font-medium text-foreground">No chats in {project.name} yet</p>
-                <p className="mt-1 max-w-md text-sm text-muted-foreground">
-                  {isCloudOnly
-                    ? "Start a conversation here — agents automatically search and can write to this project's workspace."
-                    : "Start a conversation bound to this folder and project workspace."}
+              )}
+
+              {chats === null ? (
+                <SkeletonRows rows={4} className="[&>div]:h-10 [&>div]:px-2" />
+              ) : filteredChats.length > 0 ? (
+                <div className="divide-y divide-foreground/[0.06]">
+                  {filteredChats.map((chat) => {
+                    const sharedInbox = chat.shared_agent_inbox === true;
+                    return (
+                      <div key={chat.id} className="py-0.5">
+                        <ChatListItem
+                          title={chat.title ?? ""}
+                          routine={chat.routine?.name}
+                          scheduledTask={chat.type === "routine"}
+                          lastActivity={chat.last_activity_at ?? chat.created_at}
+                          active={chat.id === chatId}
+                          status={{
+                            generating: !!chat.generating,
+                            working: !!chat.working,
+                            unread: !!chat.unread && !chat.archived,
+                            blocked: !!chat.blocked,
+                          }}
+                          pinned={!!chat.pinned_at}
+                          onPin={
+                            !isArchived && !chat.archived && !sharedInbox
+                              ? () => pinChat(chat.id, !chat.pinned_at)
+                              : undefined
+                          }
+                          onClick={() => onOpenChat(chat.id)}
+                          onRename={
+                            !chat.archived && !sharedInbox ? (title) => void renameChat(chat.id, title) : undefined
+                          }
+                          archiveLabel={chat.archived ? "Unarchive" : undefined}
+                          onArchive={
+                            sharedInbox
+                              ? undefined
+                              : chat.archived
+                                ? () => void unarchiveChat(chat.id)
+                                : () => void archiveChat(chat.id)
+                          }
+                          onDelete={
+                            !sharedInbox ? () => setDeleteTarget({ id: chat.id, title: chat.title ?? "" }) : undefined
+                          }
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : projectChats.length > 0 ? (
+                <p className="py-10 text-center text-sm text-muted-foreground">No chats matching “{chatQuery}”.</p>
+              ) : (
+                <p className="py-6 text-sm text-muted-foreground">
+                  {isArchived
+                    ? "No chats in this archived project."
+                    : "No chats in this project yet — start one above."}
                 </p>
-                {!isArchived && (
-                  <Button type="button" size="sm" className="mt-4 gap-1.5" onClick={() => onNewChat(pickedProject)}>
-                    <Plus className="size-3.5" aria-hidden="true" />
-                    New chat
-                  </Button>
-                )}
-              </div>
-            )}
+              )}
+            </section>
           </div>
         </div>
-      ) : (
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {effectiveSpaceId ? (
-            <SpaceWorkspace
-              surface="project"
-              spaceId={effectiveSpaceId}
-              projectTitle={project.name}
-              folderId={workspace?.folderId ?? null}
-              docId={workspace?.docId ?? null}
-              versionId={workspace?.versionId ?? null}
-              mode={workspace?.mode}
-              chunk={workspace?.chunk}
-              page={workspace?.page}
-              panel={workspace?.panel}
-              showDeleted={Boolean(workspace?.showDeleted)}
-              onNavigate={handleWorkspaceNavigate}
-            />
-          ) : provisionError ? (
-            <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-              <p className="text-sm text-destructive">{provisionError}</p>
-              <Button variant="outline" size="sm" onClick={() => setRetryToken((n) => n + 1)}>
-                Retry
-              </Button>
-            </div>
-          ) : (
-            <SpaceWorkspaceSkeleton surface="project" hasOpenDoc={Boolean(workspace?.docId)} />
-          )}
+      ) : provisionError ? (
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+          <p className="text-sm text-destructive">{provisionError}</p>
+          <Button variant="outline" size="sm" onClick={() => setRetryToken((t) => t + 1)}>
+            Retry
+          </Button>
         </div>
+      ) : !effectiveSpaceId ? (
+        <SpaceWorkspaceSkeleton surface="project" hasOpenDoc={Boolean(workspace?.docId)} />
+      ) : (
+        <SpaceWorkspace
+          spaceId={effectiveSpaceId}
+          surface="project"
+          folderId={workspace?.folderId ?? null}
+          docId={workspace?.docId ?? null}
+          versionId={workspace?.versionId ?? null}
+          mode={workspace?.mode ?? "view"}
+          chunk={workspace?.chunk ?? null}
+          page={workspace?.page ?? null}
+          panel={workspace?.panel ?? null}
+          showDeleted={Boolean(workspace?.showDeleted)}
+          onNavigate={handleWorkspaceNavigate}
+        />
       )}
 
-      <AlertDialog open={deleteTarget !== null} onOpenChange={(next) => !next && setDeleteTarget(null)}>
+      {/* Share project dialog */}
+      <Dialog open={shareOpen} onOpenChange={setShareOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Share {project.name}</DialogTitle>
+            <DialogDescription>
+              Collaborators share this project’s workspace documents and instructions. Each member’s chats stay private.
+            </DialogDescription>
+          </DialogHeader>
+          <AccessPanel kind="project" id={project.id} disabled={!canManage} />
+        </DialogContent>
+      </Dialog>
+
+      {/* Instructions dialog */}
+      <Dialog open={instructionsOpen} onOpenChange={setInstructionsOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Project instructions</DialogTitle>
+            <DialogDescription>
+              Automatically included in every conversation started in {project.name}.
+            </DialogDescription>
+          </DialogHeader>
+          {canEdit && !isArchived ? (
+            <>
+              <Textarea
+                autoFocus
+                value={instructionsDraft}
+                onChange={(e) => setInstructionsDraft(e.target.value)}
+                placeholder="Describe goals, conventions, tone, or standing rules for agents working in this project…"
+                className="min-h-52 resize-y text-sm leading-relaxed"
+              />
+              <div className="flex justify-end gap-2">
+                <Button variant="ghost" size="sm" onClick={() => setInstructionsOpen(false)} disabled={savingMeta}>
+                  Cancel
+                </Button>
+                <Button size="sm" onClick={() => void saveInstructions()} disabled={savingMeta}>
+                  {savingMeta ? "Saving…" : "Save instructions"}
+                </Button>
+              </div>
+            </>
+          ) : (
+            <div className="max-h-72 overflow-y-auto whitespace-pre-wrap rounded-lg border border-border/70 bg-muted/20 p-3 text-sm leading-relaxed text-foreground/90">
+              {project.instructions || "No instructions have been added to this project yet."}
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit project details dialog */}
+      <Dialog open={detailsOpen} onOpenChange={setDetailsOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Edit project details</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <label htmlFor="project-edit-name" className="text-xs font-medium text-muted-foreground">
+                Name
+              </label>
+              <Input
+                id="project-edit-name"
+                autoFocus
+                value={nameDraft}
+                onChange={(e) => setNameDraft(e.target.value)}
+                placeholder="Project name"
+                className="h-9 text-sm"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="project-edit-desc" className="text-xs font-medium text-muted-foreground">
+                Description
+              </label>
+              <Input
+                id="project-edit-desc"
+                value={descDraft}
+                onChange={(e) => setDescDraft(e.target.value)}
+                placeholder="Short summary of this project"
+                className="h-9 text-sm"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setDetailsOpen(false)} disabled={savingMeta}>
+              Cancel
+            </Button>
+            <Button size="sm" onClick={() => void saveDetails()} disabled={!nameDraft.trim() || savingMeta}>
+              {savingMeta ? "Saving…" : "Save"}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete thread confirmation */}
+      <AlertDialog open={deleteTarget !== null} onOpenChange={(open) => !open && setDeleteTarget(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete chat?</AlertDialogTitle>
+            <AlertDialogTitle>Delete “{deleteTarget?.title || "New thread"}”?</AlertDialogTitle>
             <AlertDialogDescription>
-              {deleteTarget?.title
-                ? `“${deleteTarget.title}” and its messages will be permanently removed.`
-                : "This chat and its messages will be permanently removed."}
+              This removes the thread from your lists and stops any active run. This cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              className="bg-destructive text-white hover:bg-destructive/90"
               onClick={() => {
                 if (!deleteTarget) return;
                 const id = deleteTarget.id;
                 setDeleteTarget(null);
-                void deleteChat(id);
-                if (chatId === id) onOpenChatDeleted?.();
+                void deleteChat(id).then(() => {
+                  if (id === chatId) onOpenChatDeleted?.();
+                });
               }}
             >
               Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Delete project confirmation */}
+      <AlertDialog open={deleteProjectOpen} onOpenChange={setDeleteProjectOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete “{project.name}”?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently deletes the project and its workspace documents. Existing chats remain in your history.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-white hover:bg-destructive/90"
+              onClick={() => void handleDeleteProject()}
+            >
+              Delete project
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

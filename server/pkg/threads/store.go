@@ -56,22 +56,37 @@ func (s *Store) CreateChat(ctx context.Context, orgID, userID string, title *str
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var machineID, machineLabel *string
 		if projectID != nil && *projectID != "" {
+			var ownerID string
 			var mid string
 			var lbl *string
 			err := tx.QueryRow(ctx,
-				`SELECT p.machine_id, m.label
+				`SELECT p.user_id::text, p.machine_id, m.label
 				 FROM projects p
 				 LEFT JOIN machines m ON m.machine_id = p.machine_id AND p.machine_id <> ''
-				 WHERE p.id = $1 AND p.org_id = $2 AND p.user_id = $3 AND p.archived_at IS NULL`,
+				 WHERE p.id = $1 AND p.org_id = $2 AND p.archived_at IS NULL
+				   AND (
+				     p.user_id = $3
+				     OR p.visibility = 'org'
+				     OR EXISTS (
+				       SELECT 1 FROM project_access g
+				       WHERE g.project_id = p.id AND (
+				         g.user_id = $3
+				         OR (g.team_id IS NOT NULL AND EXISTS (
+				           SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $3
+				         ))
+				       )
+				     )
+				   )`,
 				*projectID, orgID, userID,
-			).Scan(&mid, &lbl)
+			).Scan(&ownerID, &mid, &lbl)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNotFound("no such project")
 			}
 			if err != nil {
 				return err
 			}
-			if mid != "" {
+			// Only the Project owner's Threads bind to their paired Machine.
+			if ownerID == userID && mid != "" {
 				machineID = &mid
 				machineLabel = lbl
 			}
@@ -713,14 +728,28 @@ func (s *Store) SetProject(ctx context.Context, orgID, chatID string, user *auth
 				return err
 			}
 		} else {
+			var ownerID string
 			var machineID string
 			var label *string
 			err := tx.QueryRow(ctx,
-				`SELECT p.machine_id, m.label FROM projects p
+				`SELECT p.user_id::text, p.machine_id, m.label FROM projects p
 				 LEFT JOIN machines m ON m.machine_id = p.machine_id AND p.machine_id <> ''
-				 WHERE p.id = $1 AND p.org_id = $2 AND p.user_id = $3 AND p.archived_at IS NULL`,
+				 WHERE p.id = $1 AND p.org_id = $2 AND p.archived_at IS NULL
+				   AND (
+				     p.user_id = $3
+				     OR p.visibility = 'org'
+				     OR EXISTS (
+				       SELECT 1 FROM project_access g
+				       WHERE g.project_id = p.id AND (
+				         g.user_id = $3
+				         OR (g.team_id IS NOT NULL AND EXISTS (
+				           SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $3
+				         ))
+				       )
+				     )
+				   )`,
 				*projectID, orgID, user.ID,
-			).Scan(&machineID, &label)
+			).Scan(&ownerID, &machineID, &label)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNotFound("no such project")
 			}
@@ -729,7 +758,7 @@ func (s *Store) SetProject(ctx context.Context, orgID, chatID string, user *auth
 			}
 			var chatMachineID *string
 			var chatMachineLabel *string
-			if machineID != "" {
+			if ownerID == user.ID && machineID != "" {
 				chatMachineID = &machineID
 				chatMachineLabel = label
 			}
