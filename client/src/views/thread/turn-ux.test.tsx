@@ -146,9 +146,11 @@ describe("ThreadPane phase-in reveal", () => {
 });
 
 describe("TurnRail", () => {
+  const yesterday = new Date(Date.now() - 86_400_000 * 2).toISOString();
+  const today = new Date().toISOString();
   const items: TurnRailItem[] = [
-    { key: "u1", index: 1, preview: "First question", working: false },
-    { key: "u2", index: 2, preview: "Follow-up question", working: true },
+    { key: "u1", index: 1, preview: "First question", working: false, ts: yesterday },
+    { key: "u2", index: 2, preview: "Follow-up question", working: true, ts: today },
   ];
 
   it("returns null when fewer than two turns exist", () => {
@@ -177,7 +179,7 @@ describe("TurnRail", () => {
         toJSON: () => ({}),
       }) as DOMRect;
 
-    // Hovering notch 1 shows ONLY a single floating tooltip for message 1 (not a list of all messages).
+    // Hovering notch 1 (2 days ago) shows a single floating tooltip with date.
     expect(container.querySelector("[data-turn-rail-tooltip]")).toBeNull();
     fireEvent.pointerMove(track, { pointerId: 1, clientY: 133 });
     const tip = container.querySelector("[data-turn-rail-tooltip]");
@@ -185,11 +187,11 @@ describe("TurnRail", () => {
     expect(tip?.textContent).toContain("1/2");
     expect(tip?.textContent).toContain("First question");
     expect(tip?.textContent).not.toContain("Follow-up question");
+    expect(tip?.querySelectorAll("span").length).toBeGreaterThanOrEqual(2);
 
-    // Moving pointer down to notch 2 updates the single tooltip to message 2.
+    // Moving pointer down to notch 2 (today) omits the date.
     fireEvent.pointerMove(track, { pointerId: 1, clientY: 183 });
-    expect(tip?.textContent).toContain("2/2");
-    expect(tip?.textContent).toContain("Follow-up question");
+    expect(tip?.textContent).toBe("2/2Follow-up question");
 
     // Click notch 1 (pointerdown + pointerup without dragging).
     const tick1 = getByLabelText("Jump to message 1: First question");

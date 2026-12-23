@@ -12,6 +12,20 @@ export interface TurnRailItem {
   index: number;
   preview: string;
   working: boolean;
+  ts?: string;
+}
+
+/** Formats a compact date (`Dec 22`, or `Dec 22, 2025` across years) only when
+ *  the timestamp is not from today; today's messages omit the date. */
+function railDateLabel(iso?: string): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return null;
+  const opts: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" };
+  if (d.getFullYear() !== now.getFullYear()) opts.year = "numeric";
+  return d.toLocaleDateString(undefined, opts);
 }
 
 interface RailNotch {
@@ -196,6 +210,7 @@ export const TurnRail = memo(function TurnRail({
   if (items.length < 2) return null;
 
   const focusedItem = focused !== null ? (items[focused.itemIndex] ?? null) : null;
+  const focusedDate = focusedItem ? railDateLabel(focusedItem.ts) : null;
 
   return (
     <nav
@@ -256,7 +271,7 @@ export const TurnRail = memo(function TurnRail({
             role="tooltip"
             data-turn-rail-tooltip
             style={{ top: focused.y }}
-            className={`pointer-events-none absolute left-full ml-1.5 flex w-max max-w-64 -translate-y-1/2 items-center gap-2 rounded-xl border border-border/80 bg-popover/95 px-3 py-1.5 shadow-lg backdrop-blur-md ${
+            className={`pointer-events-none absolute left-full ml-1.5 flex w-max max-w-72 -translate-y-1/2 items-center gap-2 rounded-xl border border-border/80 bg-popover/95 px-3 py-1.5 shadow-lg backdrop-blur-md ${
               dragging ? "transition-none" : "transition-[top] duration-75 ease-out"
             }`}
           >
@@ -264,6 +279,7 @@ export const TurnRail = memo(function TurnRail({
               {focusedItem.index}/{items.length}
             </span>
             <FadeText className="min-w-0 flex-1 text-sm text-foreground">{focusedItem.preview}</FadeText>
+            {focusedDate && <span className="shrink-0 text-xs text-muted-foreground">{focusedDate}</span>}
           </div>
         )}
       </div>

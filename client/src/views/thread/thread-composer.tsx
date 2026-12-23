@@ -382,10 +382,10 @@ export function ThreadComposer({
         </div>
       ) : access.unknown ? (
         <div aria-label="Loading thread composer" className={`${COMPOSER_SURFACE} p-2`}>
-          <div className="min-h-14 px-3 pt-3">
+          <div className="min-h-9 px-3 pt-2">
             <Skeleton className="h-5 w-2/5" />
           </div>
-          <div className="flex items-center justify-between px-1 pt-1">
+          <div className="flex items-center justify-between px-1 pt-0.5">
             <Skeleton className="h-7 w-24 rounded-full" />
             <Skeleton className="size-7 rounded-full" />
           </div>
@@ -580,7 +580,7 @@ export function ThreadComposer({
               <div
                 ref={backdropRef}
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap [overflow-wrap:break-word] px-3 pb-2 pt-3 font-sans text-base leading-6 text-transparent"
+                className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap [overflow-wrap:break-word] px-3 pb-1 pt-2 font-sans text-base leading-6 text-transparent"
               >
                 {highlightedSegments.map((seg) =>
                   seg.highlighted ? (
@@ -694,12 +694,12 @@ export function ThreadComposer({
               // frozen with the sent text until navigation.
               readOnly={holdingFirstSend || navigating}
               aria-label="Message"
-              className="relative z-[1] min-h-14 max-h-40 resize-none border-0 bg-transparent px-3 pb-2 pt-3 font-sans text-base leading-6 text-foreground shadow-none"
+              className="relative z-[1] min-h-9 max-h-40 resize-none border-0 bg-transparent px-3 pb-1 pt-2 font-sans text-base leading-6 text-foreground shadow-none"
             />
           </div>
           {/* One line, never wrapping: on narrow screens the labeled badges
               collapse to their icons (text stays in the title tooltip). */}
-          <div className="flex flex-nowrap items-center justify-between gap-x-2 px-1 pb-0.5 pt-1">
+          <div className="flex flex-nowrap items-center justify-between gap-x-2 px-1 pb-0.5 pt-0.5">
             <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-0.5">
               <DropdownMenu
                 open={addMenuOpen}

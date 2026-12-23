@@ -360,7 +360,7 @@ export function ThreadPane({
       const singleLine = b.text.replace(/\s+/g, " ").trim();
       const preview =
         singleLine || (b.attachments && b.attachments.length > 0 ? `${b.attachments.length} attachment(s)` : "Message");
-      out.push({ key: userTurnId(b), index: out.length + 1, preview, working: false });
+      out.push({ key: userTurnId(b), index: out.length + 1, preview, working: false, ts: b.ts });
     }
     if (busy && out.length > 0) {
       out[out.length - 1]!.working = true;
