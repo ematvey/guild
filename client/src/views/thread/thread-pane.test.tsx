@@ -47,6 +47,7 @@ function render(
     originAsThreadLink?: boolean;
     paneH?: number;
     composerH?: number;
+    atBottom?: boolean;
   },
 ): string {
   return renderToStaticMarkup(
@@ -75,7 +76,7 @@ function render(
         composerH: opts?.composerH ?? 0,
         paneH: opts?.paneH,
         onFrameToggle: () => {},
-        atBottom: true,
+        atBottom: opts?.atBottom ?? true,
         scrollToBottom: () => {},
       }}
     />,
@@ -118,6 +119,15 @@ describe("ThreadPane turn folding", () => {
     const html = render(true, { paneH: 800, composerH: 120 });
     expect(html).toContain('data-turn-section="00000000-0000-4000-8000-000000000001"');
     expect(html).not.toContain("min-height:");
+  });
+
+  it("shows the bottom overflow fade only when content extends below the viewport", () => {
+    const atBottomHtml = render(false, { atBottom: true, composerH: 100 });
+    expect(atBottomHtml).not.toContain('data-overflow-fade="true"');
+
+    const overflowHtml = render(false, { atBottom: false, composerH: 100 });
+    expect(overflowHtml).toContain('data-overflow-fade="true"');
+    expect(overflowHtml).toContain("bottom:76px");
   });
 
   it("renders the left turn rail when at least two user turns exist", () => {

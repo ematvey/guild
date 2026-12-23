@@ -217,7 +217,7 @@ export const TurnRail = memo(function TurnRail({
       aria-label="Conversation messages"
       data-turn-rail
       data-dragging={dragging ? "true" : undefined}
-      className="pointer-events-auto absolute left-2.5 top-1/2 z-10 hidden -translate-y-1/2 select-none items-center md:flex"
+      className="pointer-events-auto absolute left-2.5 top-1/2 z-20 hidden -translate-y-1/2 select-none items-center md:flex"
     >
       <div
         ref={trackRef}
