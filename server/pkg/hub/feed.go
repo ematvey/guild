@@ -258,6 +258,19 @@ func (f *FeedForwarder) refreshMemberConnections(ctx context.Context, orgID, use
 	wg.Wait()
 }
 
+func (f *FeedForwarder) refreshApps(ctx context.Context, orgID string) {
+	for _, uid := range f.hub.MemberUsersOfOrg(orgID) {
+		if uid == "" {
+			continue
+		}
+		pctx, cancel := context.WithTimeout(ctx, catalogProviderTimeout)
+		if raw, err := f.providers.Apps(pctx, orgID, uid); err == nil {
+			f.sendToUser(uid, ServerFrame{Type: "app_list", Apps: raw})
+		}
+		cancel()
+	}
+}
+
 func (f *FeedForwarder) refreshAdminIntegrations(ctx context.Context, orgID string) {
 	for _, m := range f.hub.MembersOfOrg(orgID) {
 		if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "admin_integrations") {
@@ -851,11 +864,10 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 			OrgID string `json:"org_id"`
 		}
 		if json.Unmarshal([]byte(payload), &msg) == nil && msg.OrgID != "" && f.providers.Apps != nil {
-			for _, uid := range f.hub.MemberUsersOfOrg(msg.OrgID) {
-				if raw, err := f.providers.Apps(ctx, msg.OrgID, uid); err == nil {
-					f.sendToUser(uid, ServerFrame{Type: "app_list", Apps: raw})
-				}
-			}
+			orgID := msg.OrgID
+			f.enqueueCatalogRefresh("apps:"+orgID, func(pctx context.Context) {
+				f.refreshApps(pctx, orgID)
+			})
 		}
 	case "guild_spaces":
 		var msg struct {
