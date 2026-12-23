@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"sort"
@@ -1294,8 +1295,11 @@ func (s *Store) UpdateProbeResult(ctx context.Context, orgID, name, status, errM
 	if tools == nil {
 		tools = []DiscoveredTool{}
 	}
-	toolsJSON, _ := json.Marshal(tools)
-	_, err := s.pool.Exec(ctx, `
+	toolsJSON, err := json.Marshal(tools)
+	if err != nil {
+		return err
+	}
+	_, err = s.pool.Exec(ctx, `
 		UPDATE integrations
 		SET discovered_tools = CASE WHEN $4 = 'ok' THEN $5::jsonb ELSE discovered_tools END,
 		    last_probe_status = $4,
@@ -1304,12 +1308,22 @@ func (s *Store) UpdateProbeResult(ctx context.Context, orgID, name, status, errM
 		    updated_at = now()
 		WHERE org_id = $1::uuid AND name = $2
 	`, orgID, name, errMsg, status, toolsJSON)
-	if err == nil {
-		_ = notifyAdminIntegrations(ctx, s.pool, orgID, name, "probe_integration")
-		_ = notifyMemberConnections(ctx, s.pool, orgID, "")
-		_ = s.RefreshCache(ctx)
+	if err != nil {
+		return err
 	}
-	return err
+	if nerr := notifyAdminIntegrations(ctx, s.pool, orgID, name, "probe_integration"); nerr != nil {
+		slog.Warn("notify admin integrations after probe failed", "org_id", orgID, "slug", name, "err", nerr)
+	}
+	if nerr := notifyMemberConnections(ctx, s.pool, orgID, ""); nerr != nil {
+		slog.Warn("notify member connections after probe failed", "org_id", orgID, "slug", name, "err", nerr)
+	}
+	flushCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	if ferr := db.FlushBus(flushCtx, s.pool); ferr != nil {
+		slog.Warn("flush notification bus after probe failed", "org_id", orgID, "slug", name, "err", ferr)
+	}
+	cancel()
+	_ = s.RefreshCache(ctx)
+	return nil
 }
 
 // UpdateSharedConnectionProbeResult persists live discovered tools and probe health on a specific
@@ -1399,6 +1413,11 @@ func (s *Store) UpdateSharedConnectionProbeResult(
 	if err != nil {
 		return err
 	}
+	flushCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	if ferr := db.FlushBus(flushCtx, s.pool); ferr != nil {
+		slog.Warn("flush notification bus after shared probe failed", "org_id", orgID, "slug", slug, "err", ferr)
+	}
+	cancel()
 	_ = s.RefreshCache(ctx)
 	return nil
 }

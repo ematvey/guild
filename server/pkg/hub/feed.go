@@ -90,13 +90,19 @@ type FeedForwarder struct {
 	stopped bool
 
 	// Catalog refreshes that call external providers run off the notification
-	// loop. A slow provider must not stall thread and chat status pushes.
-	catalogMu      sync.Mutex
-	catalogPending map[string]func(context.Context)
-	catalogWake    chan struct{}
-	catalogCtx     context.Context
-	catalogCancel  context.CancelFunc
-	catalogWG      sync.WaitGroup
+	// loop. Member/App refreshes serialize on one worker so app_list updates
+	// never reorder across guild_apps and guild_member_connections; admin
+	// catalog refreshes run independently with per-key coalescing so an
+	// org-wide member fanout cannot stall admin pushes.
+	catalogMu           sync.Mutex
+	catalogPending      map[string]func(context.Context)
+	catalogWake         chan struct{}
+	adminCatalogPending map[string]func(context.Context)
+	adminCatalogActive  map[string]bool
+	catalogStopped      bool
+	catalogCtx          context.Context
+	catalogCancel       context.CancelFunc
+	catalogWG           sync.WaitGroup
 }
 
 // NewFeedForwarder constructs a FeedForwarder connecting db.NotifyHub to LiveHub.
@@ -112,15 +118,17 @@ func NewFeedForwarder(
 	}
 	catalogCtx, catalogCancel := context.WithCancel(context.Background())
 	f := &FeedForwarder{
-		hub:            hub,
-		store:          store,
-		notifyHub:      notifyHub,
-		providers:      providers,
-		logger:         logger,
-		catalogPending: make(map[string]func(context.Context)),
-		catalogWake:    make(chan struct{}, 1),
-		catalogCtx:     catalogCtx,
-		catalogCancel:  catalogCancel,
+		hub:                 hub,
+		store:               store,
+		notifyHub:           notifyHub,
+		providers:           providers,
+		logger:              logger,
+		catalogPending:      make(map[string]func(context.Context)),
+		catalogWake:         make(chan struct{}, 1),
+		adminCatalogPending: make(map[string]func(context.Context)),
+		adminCatalogActive:  make(map[string]bool),
+		catalogCtx:          catalogCtx,
+		catalogCancel:       catalogCancel,
 	}
 	f.catalogWG.Add(1)
 	go f.runCatalogRefreshes()
@@ -174,13 +182,21 @@ func (f *FeedForwarder) Close() {
 		fn()
 	}
 	f.unsubs = nil
-	f.catalogCancel()
 	f.mu.Unlock()
+
+	f.catalogMu.Lock()
+	f.catalogStopped = true
+	f.catalogCancel()
+	f.catalogMu.Unlock()
 	f.catalogWG.Wait()
 }
 
 func (f *FeedForwarder) enqueueCatalogRefresh(key string, fn func(context.Context)) {
 	f.catalogMu.Lock()
+	if f.catalogStopped {
+		f.catalogMu.Unlock()
+		return
+	}
 	f.catalogPending[key] = fn
 	f.catalogMu.Unlock()
 	select {
@@ -213,6 +229,40 @@ func (f *FeedForwarder) runCatalogRefreshes() {
 				fn(f.catalogCtx)
 			}
 		}
+	}
+}
+
+func (f *FeedForwarder) enqueueAdminCatalogRefresh(key string, fn func(context.Context)) {
+	f.catalogMu.Lock()
+	if f.catalogStopped {
+		f.catalogMu.Unlock()
+		return
+	}
+	f.adminCatalogPending[key] = fn
+	if f.adminCatalogActive[key] {
+		f.catalogMu.Unlock()
+		return
+	}
+	f.adminCatalogActive[key] = true
+	f.catalogWG.Add(1)
+	f.catalogMu.Unlock()
+
+	go f.runAdminCatalogKey(key)
+}
+
+func (f *FeedForwarder) runAdminCatalogKey(key string) {
+	defer f.catalogWG.Done()
+	for {
+		f.catalogMu.Lock()
+		fn := f.adminCatalogPending[key]
+		delete(f.adminCatalogPending, key)
+		if fn == nil || f.catalogStopped || f.catalogCtx.Err() != nil {
+			delete(f.adminCatalogActive, key)
+			f.catalogMu.Unlock()
+			return
+		}
+		f.catalogMu.Unlock()
+		fn(f.catalogCtx)
 	}
 }
 
@@ -271,38 +321,105 @@ func (f *FeedForwarder) refreshApps(ctx context.Context, orgID string) {
 	}
 }
 
-func (f *FeedForwarder) refreshAdminIntegrations(ctx context.Context, orgID string) {
+func (f *FeedForwarder) adminTargetsForFrame(orgID, frameType string) []*LiveMember {
+	var targets []*LiveMember
 	for _, m := range f.hub.MembersOfOrg(orgID) {
-		if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "admin_integrations") {
+		if m == nil || m.Sink == nil || !sinkAllows(m.Sink, frameType) {
 			continue
 		}
-		pctx, cancel := context.WithTimeout(ctx, catalogProviderTimeout)
-		if raw, err := f.providers.AdminIntegrations(pctx, m.OrgID, m.UserID); err == nil {
-			if len(raw) == 0 {
-				raw = json.RawMessage("[]")
-			}
-			m.Sink.Send(ServerFrame{Type: "admin_integrations", Integrations: raw})
+		if u := m.CurrentUser(); u != nil && u.Role != "admin" {
+			continue
 		}
+		targets = append(targets, m)
+	}
+	return targets
+}
+
+func (f *FeedForwarder) refreshAdminIntegrations(ctx context.Context, orgID string) {
+	targets := f.adminTargetsForFrame(orgID, "admin_integrations")
+	if len(targets) == 0 {
+		return
+	}
+	callerUserID := targets[0].UserID
+	var (
+		raw json.RawMessage
+		err error
+	)
+	for attempt := 0; ; attempt++ {
+		pctx, cancel := context.WithTimeout(ctx, catalogProviderTimeout)
+		raw, err = f.providers.AdminIntegrations(pctx, orgID, callerUserID)
 		cancel()
+		if err == nil {
+			break
+		}
+		if ctx.Err() != nil || attempt >= len(catalogProviderRetryDelays) {
+			if ctx.Err() == nil {
+				f.logger.Warn("ws admin_integrations refresh failed",
+					"org_id", sanitizeLogField(orgID),
+					"attempts", attempt+1,
+					"err", err,
+				)
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(catalogProviderRetryDelays[attempt]):
+		}
+	}
+	if len(raw) == 0 {
+		raw = json.RawMessage("[]")
+	}
+	frame := ServerFrame{Type: "admin_integrations", Integrations: raw}
+	for _, m := range f.adminTargetsForFrame(orgID, "admin_integrations") {
+		m.Sink.Send(frame)
 	}
 }
 
 func (f *FeedForwarder) refreshAdminLLMConfig(ctx context.Context, orgID string) {
-	for _, m := range f.hub.MembersOfOrg(orgID) {
-		if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "admin_llm_config") {
-			continue
-		}
+	targets := f.adminTargetsForFrame(orgID, "admin_llm_config")
+	if len(targets) == 0 {
+		return
+	}
+	callerUserID := targets[0].UserID
+	var (
+		providers json.RawMessage
+		routes    json.RawMessage
+		err       error
+	)
+	for attempt := 0; ; attempt++ {
 		pctx, cancel := context.WithTimeout(ctx, catalogProviderTimeout)
-		if providers, routes, err := f.providers.AdminLLMConfig(pctx, m.OrgID, m.UserID); err == nil {
-			if len(providers) == 0 {
-				providers = json.RawMessage("[]")
-			}
-			if len(routes) == 0 {
-				routes = json.RawMessage("[]")
-			}
-			m.Sink.Send(ServerFrame{Type: "admin_llm_config", Providers: providers, Routes: routes})
-		}
+		providers, routes, err = f.providers.AdminLLMConfig(pctx, orgID, callerUserID)
 		cancel()
+		if err == nil {
+			break
+		}
+		if ctx.Err() != nil || attempt >= len(catalogProviderRetryDelays) {
+			if ctx.Err() == nil {
+				f.logger.Warn("ws admin_llm_config refresh failed",
+					"org_id", sanitizeLogField(orgID),
+					"attempts", attempt+1,
+					"err", err,
+				)
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(catalogProviderRetryDelays[attempt]):
+		}
+	}
+	if len(providers) == 0 {
+		providers = json.RawMessage("[]")
+	}
+	if len(routes) == 0 {
+		routes = json.RawMessage("[]")
+	}
+	frame := ServerFrame{Type: "admin_llm_config", Providers: providers, Routes: routes}
+	for _, m := range f.adminTargetsForFrame(orgID, "admin_llm_config") {
+		m.Sink.Send(frame)
 	}
 }
 
@@ -997,14 +1114,14 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 	case "guild_admin_integrations":
 		orgID := parseOrgNotifyPayload(payload)
 		if orgID != "" && f.providers.AdminIntegrations != nil {
-			f.enqueueCatalogRefresh("admin_integrations:"+orgID, func(pctx context.Context) {
+			f.enqueueAdminCatalogRefresh("admin_integrations:"+orgID, func(pctx context.Context) {
 				f.refreshAdminIntegrations(pctx, orgID)
 			})
 		}
 	case "guild_admin_llm_config":
 		orgID := parseOrgNotifyPayload(payload)
 		if orgID != "" && f.providers.AdminLLMConfig != nil {
-			f.enqueueCatalogRefresh("admin_llm_config:"+orgID, func(pctx context.Context) {
+			f.enqueueAdminCatalogRefresh("admin_llm_config:"+orgID, func(pctx context.Context) {
 				f.refreshAdminLLMConfig(pctx, orgID)
 			})
 		}

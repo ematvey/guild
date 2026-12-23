@@ -164,12 +164,11 @@ func (r *MCPRouter) ProbeIntegration(
 		useMember        bool
 	)
 
-	persistProbe := func(status, errMsg string, tools []DiscoveredTool) {
+	persistProbe := func(status, errMsg string, tools []DiscoveredTool) error {
 		if targetSharedConn != "" {
-			_ = r.store.UpdateSharedConnectionProbeResult(ctx, orgID, slug, targetSharedConn, status, errMsg, tools)
-			return
+			return r.store.UpdateSharedConnectionProbeResult(ctx, orgID, slug, targetSharedConn, status, errMsg, tools)
 		}
-		_ = r.store.UpdateProbeResult(ctx, orgID, slug, status, errMsg, tools)
+		return r.store.UpdateProbeResult(ctx, orgID, slug, status, errMsg, tools)
 	}
 
 	connName = strings.TrimSpace(connName)
@@ -198,7 +197,7 @@ func (r *MCPRouter) ProbeIntegration(
 			targetURL = firstNonEmpty(found.URLOverride, it.URL)
 			headers, err = r.buildSharedConnectionHeaders(ctx, it, found, caller)
 			if err != nil {
-				persistProbe("error", err.Error(), nil)
+				_ = persistProbe("error", err.Error(), nil)
 				return nil, probedConn, err
 			}
 		}
@@ -218,7 +217,7 @@ func (r *MCPRouter) ProbeIntegration(
 			targetURL = firstNonEmpty(best.URLOverride, it.URL)
 			headers, err = r.buildSharedConnectionHeaders(ctx, it, best, caller)
 			if err != nil {
-				persistProbe("error", err.Error(), nil)
+				_ = persistProbe("error", err.Error(), nil)
 				return nil, probedConn, err
 			}
 		} else if it.MemberAuth.Enabled {
@@ -230,7 +229,7 @@ func (r *MCPRouter) ProbeIntegration(
 			targetURL = it.URL
 			headers, err = r.buildSharedConnectionHeaders(ctx, it, nil, caller)
 			if err != nil {
-				persistProbe("error", err.Error(), nil)
+				_ = persistProbe("error", err.Error(), nil)
 				return nil, probedConn, err
 			}
 		}
@@ -240,7 +239,7 @@ func (r *MCPRouter) ProbeIntegration(
 		return nil, probedConn, errors.New("integration URL is empty")
 	}
 	if _, err := mcp.ValidateURL(ctx, targetURL, r.policy); err != nil {
-		persistProbe("error", err.Error(), nil)
+		_ = persistProbe("error", err.Error(), nil)
 		return nil, probedConn, err
 	}
 
@@ -261,10 +260,12 @@ func (r *MCPRouter) ProbeIntegration(
 						Class:       classifyDefaultTool(tp.Name, nil),
 					})
 				}
-				persistProbe("ok", "", discovered)
+				if err := persistProbe("ok", "", discovered); err != nil {
+					return nil, "catalog_preview", fmt.Errorf("persist probe result: %w", err)
+				}
 				return discovered, "catalog_preview", nil
 			}
-			persistProbe("error", err.Error(), nil)
+			_ = persistProbe("error", err.Error(), nil)
 			return nil, probedConn, err
 		}
 	}
@@ -281,7 +282,7 @@ func (r *MCPRouter) ProbeIntegration(
 		}
 	}
 	if err != nil {
-		persistProbe("error", err.Error(), nil)
+		_ = persistProbe("error", err.Error(), nil)
 		return nil, probedConn, err
 	}
 	discovered := make([]DiscoveredTool, 0, len(tools))
@@ -293,7 +294,9 @@ func (r *MCPRouter) ProbeIntegration(
 			InputSchema: t.InputSchema,
 		})
 	}
-	persistProbe("ok", "", discovered)
+	if err := persistProbe("ok", "", discovered); err != nil {
+		return nil, probedConn, fmt.Errorf("persist probe result: %w", err)
+	}
 	if useMember && caller != nil && !caller.IsBot && caller.UserID != "" {
 		_ = r.store.UpdateMemberConnectionTools(ctx, orgID, caller.UserID, slug, discovered)
 	}
