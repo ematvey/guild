@@ -179,6 +179,36 @@ export function extractSpaceRefsFromPrompt(
   return refs;
 }
 
+/** Returns all Spaces and Project workspaces the caller can `@`-mention. */
+export function useMentionableSpaces(): MentionableSpace[] {
+  const { spaces } = useSpaces();
+  const projects = projectsStore.use();
+  return useMemo<MentionableSpace[]>(() => {
+    const byId = new Map<string, MentionableSpace>();
+    for (const s of spaces) {
+      byId.set(s.id, {
+        id: s.id,
+        name: s.name,
+        description: s.description || undefined,
+        kind: "space",
+        documentCount: s.document_count,
+      });
+    }
+    for (const p of projects ?? []) {
+      if (!p.space_id || byId.has(p.space_id)) continue;
+      byId.set(p.space_id, {
+        id: p.space_id,
+        name: p.name,
+        description: p.description || p.folder || undefined,
+        kind: "project",
+        projectId: p.id,
+        documentCount: p.doc_count,
+      });
+    }
+    return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  }, [spaces, projects]);
+}
+
 export function useComposer({
   email,
   chatId,
@@ -350,31 +380,7 @@ export function useComposer({
   );
 
   // ---- space & project context scoping: inline `@` mentions + `+` picker ----
-  const { spaces } = useSpaces();
-  const projects = projectsStore.use();
-  const mentionableSpaces = useMemo<MentionableSpace[]>(() => {
-    const byId = new Map<string, MentionableSpace>();
-    for (const s of spaces) {
-      byId.set(s.id, {
-        id: s.id,
-        name: s.name,
-        description: s.description || undefined,
-        kind: "space",
-        documentCount: s.document_count,
-      });
-    }
-    for (const p of projects ?? []) {
-      if (!p.space_id || byId.has(p.space_id)) continue;
-      byId.set(p.space_id, {
-        id: p.space_id,
-        name: p.name,
-        description: p.folder || "Project workspace",
-        kind: "project",
-        projectId: p.id,
-      });
-    }
-    return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
-  }, [spaces, projects]);
+  const mentionableSpaces = useMentionableSpaces();
   const mentionableSpacesRef = useRef<MentionableSpace[]>(mentionableSpaces);
   mentionableSpacesRef.current = mentionableSpaces;
 

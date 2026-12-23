@@ -11,9 +11,12 @@ import {
   CaretLeft,
   CaretRight,
   Chat,
+  Check,
   DotsThree,
   FileText,
+  Folder,
   MagnifyingGlass,
+  Paperclip,
   PencilSimple,
   Plus,
   SlidersHorizontal,
@@ -39,6 +42,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@guild/ui/components/dropdown-menu";
@@ -46,17 +50,31 @@ import { FadeText } from "@guild/ui/components/fade-text";
 import { Input } from "@guild/ui/components/input";
 import { Skeleton, SkeletonRows } from "@guild/ui/components/skeleton";
 import { Textarea } from "@guild/ui/components/textarea";
+import type { ChatApprovalMode } from "../../lib/api/approvals";
 import { deleteProject, ensureProjectSpace, updateProject } from "../../lib/api/projects";
 import { getProjectSpace, type SpaceDocument } from "../../lib/api/spaces";
 import { useMachines } from "../../lib/machines-store";
+import type { DraftAttachment } from "../../lib/outgoing-command";
 import { relativeTime } from "../../lib/relative-time";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { AccessPanel } from "../access/AccessPanel";
 import { ChatListItem } from "../sidebar/rows";
 import { SpaceWorkspace, SpaceWorkspaceSkeleton, type SpaceWorkspaceNavigateTarget } from "../spaces/SpacesPage";
 import type { SpacesRoute } from "../spaces/spaces-route";
+import { APPROVAL_MODES } from "../thread/approval";
+import { AttachmentFileChip, AttachmentImageThumb, modalityOf } from "../thread/attachments";
+import type { StartProjectChatOptions } from "../thread/ChatPanel";
 import { archivedProjectsStore, projectsStore, useSidebarRows } from "../thread/chat-stores";
+import { useApprovalMode } from "../thread/hooks/use-approval-mode";
 import { useChatActions } from "../thread/hooks/use-chat-actions";
+import {
+  detectSpaceMention,
+  extractSpaceRefsFromPrompt,
+  findInlineSpaceMentions,
+  useMentionableSpaces,
+  type MentionableSpace,
+  type PickedSpaceMention,
+} from "../thread/hooks/use-composer";
 import { isImeEnter, type ProjectWorkspaceRoute } from "../thread/route";
 import { byRecentActivity, type PickedProject } from "./projects";
 
@@ -76,7 +94,7 @@ export interface ProjectWorkspaceViewProps {
   onOpenWorkspace: (projectId: string) => void;
   onOpenChat: (chatId: string) => void;
   onNewChat: (project: PickedProject) => void;
-  onStartProjectChat?: (project: PickedProject, prompt: string) => void;
+  onStartProjectChat?: (project: PickedProject, opts: StartProjectChatOptions) => void;
   onBackToProjects?: () => void;
   onOpenChatDeleted?: () => void;
 }
@@ -121,7 +139,21 @@ export function ProjectWorkspaceView({
   const [savingMeta, setSavingMeta] = useState(false);
 
   const [homePrompt, setHomePrompt] = useState("");
+  const [homeCaret, setHomeCaret] = useState(0);
+  const [pendingFiles, setPendingFiles] = useState<DraftAttachment[]>([]);
+  const [pickedMentions, setPickedMentions] = useState<PickedSpaceMention[]>([]);
+  const [mentionDismissed, setMentionDismissed] = useState(false);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [plusSubmenu, setPlusSubmenu] = useState<"root" | "spaces">("root");
+  const [spacePickerQuery, setSpacePickerQuery] = useState("");
+  const [composerDragOver, setComposerDragOver] = useState(false);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const backdropRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const approvalNullRef = useRef<string | null>(null);
+  const approval = useApprovalMode({ chatId: null, justCreatedApprovalRef: approvalNullRef });
+  const mentionableSpaces = useMentionableSpaces();
 
   const [recentDocs, setRecentDocs] = useState<SpaceDocument[] | null>(null);
   const [totalDocs, setTotalDocs] = useState<number | null>(null);
@@ -136,6 +168,28 @@ export function ProjectWorkspaceView({
     el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
   }, []);
 
+  const addHomeFiles = useCallback((files: File[]) => {
+    if (files.length === 0) return;
+    const next: DraftAttachment[] = files.map((file) => ({
+      id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      filename: file.name,
+      content_type: file.type || "application/octet-stream",
+      size_bytes: file.size,
+      modality: modalityOf(file.type),
+      file,
+      previewUrl: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
+    }));
+    setPendingFiles((prev) => [...prev, ...next]);
+  }, []);
+
+  const removeHomeFile = useCallback((id: string) => {
+    setPendingFiles((prev) => {
+      const target = prev.find((f) => f.id === id);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((f) => f.id !== id);
+    });
+  }, []);
+
   // Reset local state when switching projects.
   useEffect(() => {
     setChatQuery("");
@@ -146,11 +200,130 @@ export function ProjectWorkspaceView({
     setInstructionsOpen(false);
     setDetailsOpen(false);
     setHomePrompt("");
+    setHomeCaret(0);
+    setPendingFiles((prev) => {
+      for (const f of prev) {
+        if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
+      }
+      return [];
+    });
+    setPickedMentions([]);
+    setPlusMenuOpen(false);
+    setPlusSubmenu("root");
+    setSpacePickerQuery("");
     setRecentDocs(null);
     setTotalDocs(null);
     setProvisionedSpaceId(null);
     setProvisionError(null);
   }, [projectId]);
+
+  const inlineSpaceMatches = useMemo(
+    () => findInlineSpaceMentions(homePrompt, mentionableSpaces, pickedMentions),
+    [homePrompt, mentionableSpaces, pickedMentions],
+  );
+  const selectedSpaceIds = useMemo(() => new Set(inlineSpaceMatches.map((m) => m.item.id)), [inlineSpaceMatches]);
+  const spaceMention = useMemo(
+    () => (!mentionDismissed && mentionableSpaces.length > 0 ? detectSpaceMention(homePrompt, homeCaret) : null),
+    [homePrompt, homeCaret, mentionDismissed, mentionableSpaces.length],
+  );
+  const spaceMentionMatches = useMemo<MentionableSpace[]>(() => {
+    if (!spaceMention) return [];
+    const q = spaceMention.query.trim().toLowerCase();
+    const filtered = q
+      ? mentionableSpaces.filter(
+          (item) => item.name.toLowerCase().includes(q) || item.description?.toLowerCase().includes(q),
+        )
+      : mentionableSpaces;
+    return filtered.slice(0, 8);
+  }, [spaceMention, mentionableSpaces]);
+  useEffect(() => {
+    setMentionDismissed(false);
+    setMentionIndex(0);
+  }, [spaceMention?.start]);
+
+  const filteredPlusSpaces = useMemo(() => {
+    const q = spacePickerQuery.trim().toLowerCase();
+    if (!q) return mentionableSpaces;
+    return mentionableSpaces.filter(
+      (item) => item.name.toLowerCase().includes(q) || item.description?.toLowerCase().includes(q),
+    );
+  }, [mentionableSpaces, spacePickerQuery]);
+
+  const highlightedSegments = useMemo(() => {
+    if (!homePrompt || inlineSpaceMatches.length === 0) return null;
+    const segments: { key: string; text: string; highlighted: boolean }[] = [];
+    let cursor = 0;
+    for (const m of inlineSpaceMatches) {
+      if (m.start > cursor) {
+        segments.push({ key: `t-${cursor}`, text: homePrompt.slice(cursor, m.start), highlighted: false });
+      }
+      segments.push({ key: `m-${m.start}`, text: homePrompt.slice(m.start, m.end), highlighted: true });
+      cursor = m.end;
+    }
+    if (cursor < homePrompt.length) {
+      segments.push({ key: `t-${cursor}`, text: homePrompt.slice(cursor), highlighted: false });
+    }
+    return segments;
+  }, [homePrompt, inlineSpaceMatches]);
+
+  const acceptHomeSpaceMention = useCallback(
+    (item: MentionableSpace) => {
+      const span = detectSpaceMention(homePrompt, homeCaret);
+      const token = `@${item.name} `;
+      let nextText: string;
+      let nextCaret: number;
+      if (span) {
+        nextText = homePrompt.slice(0, span.start) + token + homePrompt.slice(span.end);
+        nextCaret = span.start + token.length;
+      } else {
+        const prefix = homePrompt && !/\s$/.test(homePrompt) ? `${homePrompt} ` : homePrompt;
+        nextText = `${prefix}${token}`;
+        nextCaret = nextText.length;
+      }
+      setPickedMentions((prev) => [
+        ...prev,
+        {
+          spaceId: item.id,
+          name: item.name,
+          kind: item.kind,
+          ...(item.projectId ? { projectId: item.projectId } : {}),
+        },
+      ]);
+      setHomePrompt(nextText);
+      setHomeCaret(nextCaret);
+      setMentionIndex(0);
+      requestAnimationFrame(() => {
+        composerRef.current?.focus();
+        composerRef.current?.setSelectionRange(nextCaret, nextCaret);
+        autoGrowHomeComposer();
+      });
+    },
+    [homePrompt, homeCaret, autoGrowHomeComposer],
+  );
+
+  const toggleHomeSpaceRef = useCallback(
+    (item: MentionableSpace) => {
+      if (selectedSpaceIds.has(item.id)) {
+        const matches = findInlineSpaceMentions(homePrompt, mentionableSpaces, pickedMentions).filter(
+          (m) => m.item.id === item.id,
+        );
+        if (matches.length > 0) {
+          let next = homePrompt;
+          for (let i = matches.length - 1; i >= 0; i -= 1) {
+            const m = matches[i]!;
+            const trimEnd = next[m.end] === " " ? m.end + 1 : m.end;
+            next = next.slice(0, m.start) + next.slice(trimEnd);
+          }
+          setHomePrompt(next);
+          setPickedMentions((prev) => prev.filter((p) => p.spaceId !== item.id));
+          requestAnimationFrame(autoGrowHomeComposer);
+        }
+        return;
+      }
+      acceptHomeSpaceMention(item);
+    },
+    [selectedSpaceIds, homePrompt, mentionableSpaces, pickedMentions, autoGrowHomeComposer, acceptHomeSpaceMention],
+  );
 
   const effectiveSpaceId = project?.space_id || provisionedSpaceId;
 
@@ -259,6 +432,13 @@ export function ProjectWorkspaceView({
   );
 
   if (projects === null) {
+    if (activeTab === "workspace") {
+      return (
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+          <SpaceWorkspaceSkeleton surface="project" hasOpenDoc={Boolean(workspace?.docId)} />
+        </div>
+      );
+    }
     return (
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
         <div
@@ -267,18 +447,14 @@ export function ProjectWorkspaceView({
         >
           <Skeleton className="h-4 w-36" />
         </div>
-        {activeTab === "workspace" ? (
-          <SpaceWorkspaceSkeleton surface="project" hasOpenDoc={Boolean(workspace?.docId)} />
-        ) : (
-          <div className="mx-auto w-full max-w-[44rem] px-4 py-12 sm:px-6">
-            <Skeleton className="h-7 w-48" />
-            <Skeleton className="mt-3 h-4 w-80" />
-            <Skeleton className="mt-6 h-20 w-full rounded-3xl" />
-            <div className="mt-8">
-              <SkeletonRows rows={4} className="[&>div]:h-10 [&>div]:px-2" />
-            </div>
+        <div className="mx-auto w-full max-w-[44rem] px-4 py-12 sm:px-6">
+          <Skeleton className="h-7 w-48" />
+          <Skeleton className="mt-3 h-4 w-80" />
+          <Skeleton className="mt-6 h-20 w-full rounded-3xl" />
+          <div className="mt-8">
+            <SkeletonRows rows={4} className="[&>div]:h-10 [&>div]:px-2" />
           </div>
-        )}
+        </div>
       </div>
     );
   }
@@ -375,11 +551,22 @@ export function ProjectWorkspaceView({
 
   const submitHomePrompt = () => {
     const text = homePrompt.trim();
-    if (!text || isArchived) return;
+    if ((!text && pendingFiles.length === 0) || isArchived) return;
+    const filesToSend = pendingFiles;
+    const refsToSend = extractSpaceRefsFromPrompt(text, mentionableSpaces, pickedMentions);
+    const approvalToSend = approval.approvalMode;
     setHomePrompt("");
+    setHomeCaret(0);
+    setPendingFiles([]);
+    setPickedMentions([]);
     if (composerRef.current) composerRef.current.style.height = "auto";
     if (onStartProjectChat) {
-      onStartProjectChat(pickedProject, text);
+      onStartProjectChat(pickedProject, {
+        prompt: text,
+        attachments: filesToSend,
+        spaceRefs: refsToSend,
+        approvalMode: approvalToSend,
+      });
     } else {
       onNewChat(pickedProject);
     }
@@ -391,48 +578,128 @@ export function ProjectWorkspaceView({
       : `${project.member_count ?? 2} members`
     : "Share";
 
+  const projectOptionsMenu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="size-7 rounded-lg text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground"
+          aria-label="Project options"
+          title="Project options"
+        >
+          <DotsThree className="size-4" weight="bold" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-44">
+        {canEdit && !isArchived && (
+          <DropdownMenuItem onSelect={openDetailsModal}>
+            <PencilSimple />
+            Edit details
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuItem onSelect={openInstructionsModal}>
+          <SlidersHorizontal />
+          {canEdit ? "Instructions" : "View instructions"}
+        </DropdownMenuItem>
+        {!isArchived && (
+          <DropdownMenuItem onSelect={() => setShareOpen(true)}>
+            <Users />
+            Sharing
+          </DropdownMenuItem>
+        )}
+        {isOwner && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => void handleArchiveToggle()}>
+              {isArchived ? <ArrowCounterClockwise /> : <Archive />}
+              {isArchived ? "Unarchive" : "Archive"}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              className="text-destructive focus:text-destructive"
+              onSelect={() => setDeleteProjectOpen(true)}
+            >
+              <Trash />
+              Delete project
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
+  const workspaceHeaderActions = (
+    <div className="flex shrink-0 items-center gap-1.5">
+      {!isArchived && (
+        <button
+          type="button"
+          onClick={() => setShareOpen(true)}
+          className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-sm text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+          title="Project sharing"
+        >
+          <Users className="size-4 shrink-0" aria-hidden="true" />
+          <span className="hidden lg:inline">{sharingButtonLabel}</span>
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={() => onOpenChats(project.id)}
+        className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-sm text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+        title="Back to project overview"
+      >
+        <Chat className="size-4 shrink-0" aria-hidden="true" />
+        <span className="hidden sm:inline">Overview</span>
+      </button>
+      {projectOptionsMenu}
+    </div>
+  );
+
+  const approvalFullLabel =
+    approval.approvalMode === "default" ? approval.accountDefault : APPROVAL_MODES[approval.approvalMode].label;
+
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-      {/* Unified borderless top bar: liquid-glass over Project Home, clean bar over Workspace */}
-      <div
-        {...titleBarDragDeep}
-        className={`${activeTab === "chats" ? "guild-liquid-glass-header" : "relative z-10 bg-background"} flex ${TOP_ROW} shrink-0 items-center justify-between gap-3 px-3 sm:px-4 ${CAPTION_BUTTONS_INSET}`}
-      >
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          {onBackToProjects && (
-            <>
+      {/* Unified borderless liquid-glass top bar on Project Home; Workspace owns its own single top bar */}
+      {activeTab === "chats" && (
+        <div
+          {...titleBarDragDeep}
+          className={`guild-liquid-glass-header flex ${TOP_ROW} shrink-0 items-center justify-between gap-3 px-3 sm:px-4 ${CAPTION_BUTTONS_INSET}`}
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            {onBackToProjects && (
+              <>
+                <button
+                  type="button"
+                  onClick={onBackToProjects}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md px-1 py-0.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  <CaretLeft className="size-3.5" aria-hidden="true" />
+                  <span>Projects</span>
+                </button>
+                <span aria-hidden="true" className="shrink-0 text-muted-foreground/50">
+                  /
+                </span>
+              </>
+            )}
+            <FadeText as="span" className="max-w-56 text-sm font-medium text-foreground" fadeWidth={16}>
+              {project.name}
+            </FadeText>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-3">
+            {!isArchived && (
               <button
                 type="button"
-                onClick={onBackToProjects}
-                className="inline-flex shrink-0 items-center gap-1 rounded-md px-1 py-0.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
+                onClick={() => setShareOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-sm text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+                title="Project sharing"
               >
-                <CaretLeft className="size-3.5" aria-hidden="true" />
-                <span>Projects</span>
+                <Users className="size-4 shrink-0" aria-hidden="true" />
+                <span className="hidden sm:inline">{sharingButtonLabel}</span>
               </button>
-              <span aria-hidden="true" className="shrink-0 text-muted-foreground/50">
-                /
-              </span>
-            </>
-          )}
-          <FadeText as="span" className="max-w-56 text-sm font-medium text-foreground" fadeWidth={16}>
-            {project.name}
-          </FadeText>
-        </div>
+            )}
 
-        <div className="flex shrink-0 items-center gap-3">
-          {!isArchived && (
-            <button
-              type="button"
-              onClick={() => setShareOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-sm text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
-              title="Project sharing"
-            >
-              <Users className="size-4 shrink-0" aria-hidden="true" />
-              <span className="hidden sm:inline">{sharingButtonLabel}</span>
-            </button>
-          )}
-
-          {activeTab === "chats" ? (
             <button
               type="button"
               onClick={() => onOpenWorkspace(project.id)}
@@ -442,68 +709,11 @@ export function ProjectWorkspaceView({
               <Stack className="size-4 shrink-0" aria-hidden="true" />
               <span>{docCount > 0 ? `${docCount} ${docCount === 1 ? "doc" : "docs"}` : "Workspace"}</span>
             </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => onOpenChats(project.id)}
-              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-sm text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
-              title="Back to project overview"
-            >
-              <Chat className="size-4 shrink-0" aria-hidden="true" />
-              <span>Overview</span>
-            </button>
-          )}
 
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="size-7 rounded-lg text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground"
-                aria-label="Project options"
-                title="Project options"
-              >
-                <DotsThree className="size-4" weight="bold" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-44">
-              {canEdit && !isArchived && (
-                <DropdownMenuItem onSelect={openDetailsModal}>
-                  <PencilSimple />
-                  Edit details
-                </DropdownMenuItem>
-              )}
-              <DropdownMenuItem onSelect={openInstructionsModal}>
-                <SlidersHorizontal />
-                {canEdit ? "Instructions" : "View instructions"}
-              </DropdownMenuItem>
-              {!isArchived && (
-                <DropdownMenuItem onSelect={() => setShareOpen(true)}>
-                  <Users />
-                  Sharing
-                </DropdownMenuItem>
-              )}
-              {isOwner && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={() => void handleArchiveToggle()}>
-                    {isArchived ? <ArrowCounterClockwise /> : <Archive />}
-                    {isArchived ? "Unarchive" : "Archive"}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    className="text-destructive focus:text-destructive"
-                    onSelect={() => setDeleteProjectOpen(true)}
-                  >
-                    <Trash />
-                    Delete project
-                  </DropdownMenuItem>
-                </>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
+            {projectOptionsMenu}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Main full-width content surface */}
       {activeTab === "chats" ? (
@@ -565,47 +775,367 @@ export function ProjectWorkspaceView({
               </div>
             </div>
 
-            {/* Embedded compact auto-resizing composer */}
+            {/* Embedded compact auto-resizing composer (full in-place attachments, @ mentions, approval mode) */}
             {!isArchived && (
               <div className="mt-5">
-                <div className="rounded-3xl bg-[var(--chat-composer-background,var(--secondary))] p-2 text-sm">
-                  <Textarea
-                    ref={composerRef}
-                    rows={1}
-                    value={homePrompt}
-                    onChange={(e) => {
-                      setHomePrompt(e.target.value);
-                      autoGrowHomeComposer();
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.shiftKey && !isImeEnter(e)) {
-                        e.preventDefault();
-                        submitHomePrompt();
-                      }
-                    }}
-                    placeholder={`Start a chat in ${project.name}…`}
-                    aria-label={`Start a chat in ${project.name}`}
-                    className="min-h-9 max-h-40 resize-none border-0 bg-transparent px-3 pb-1 pt-2 font-sans text-base leading-6 text-foreground shadow-none"
-                  />
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    const files = Array.from(e.target.files ?? []);
+                    if (files.length > 0) addHomeFiles(files);
+                    e.target.value = "";
+                  }}
+                />
+                <div
+                  onDragOver={(e) => {
+                    if (![...e.dataTransfer.types].includes("Files")) return;
+                    e.preventDefault();
+                    setComposerDragOver(true);
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node)) setComposerDragOver(false);
+                  }}
+                  onDrop={(e) => {
+                    const files = Array.from(e.dataTransfer.files ?? []);
+                    setComposerDragOver(false);
+                    if (files.length === 0) return;
+                    e.preventDefault();
+                    addHomeFiles(files);
+                  }}
+                  className={`rounded-3xl bg-[var(--chat-composer-background,var(--secondary))] p-2 text-sm transition-shadow ${
+                    composerDragOver ? "ring-1 ring-primary/40" : ""
+                  }`}
+                >
+                  {pendingFiles.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 px-1 pb-2">
+                      {pendingFiles
+                        .filter((a) => a.modality === "image")
+                        .map((a) => (
+                          <AttachmentImageThumb key={a.id} att={a} onRemove={() => removeHomeFile(a.id)} />
+                        ))}
+                      {pendingFiles
+                        .filter((a) => a.modality !== "image")
+                        .map((a) => (
+                          <AttachmentFileChip key={a.id} att={a} onRemove={() => removeHomeFile(a.id)} />
+                        ))}
+                    </div>
+                  )}
+
+                  {spaceMentionMatches.length > 0 && (
+                    <div data-scrollable className="mb-1 max-h-52 overflow-y-auto rounded-xl bg-card p-1 shadow-md">
+                      {spaceMentionMatches.map((item, i) => {
+                        const picked = selectedSpaceIds.has(item.id);
+                        const subtitle =
+                          item.kind === "project"
+                            ? item.description && item.description !== "Project workspace"
+                              ? item.description
+                              : undefined
+                            : item.description ||
+                              (typeof item.documentCount === "number"
+                                ? `${item.documentCount} ${item.documentCount === 1 ? "doc" : "docs"}`
+                                : undefined);
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              acceptHomeSpaceMention(item);
+                            }}
+                            onMouseEnter={() => setMentionIndex(i)}
+                            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left ${
+                              i === Math.min(mentionIndex, spaceMentionMatches.length - 1) ? "bg-accent" : ""
+                            }`}
+                          >
+                            {item.kind === "project" ? (
+                              <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                            ) : (
+                              <Stack className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                            )}
+                            <FadeText
+                              className="max-w-[55%] shrink-0 text-sm font-medium text-foreground"
+                              fadeWidth={14}
+                            >
+                              {item.name}
+                            </FadeText>
+                            {item.kind === "project" && (
+                              <span className="shrink-0 text-xs text-muted-foreground/80">Project</span>
+                            )}
+                            {subtitle && (
+                              <FadeText className="flex-1 text-sm text-muted-foreground" fadeWidth={16}>
+                                {subtitle}
+                              </FadeText>
+                            )}
+                            {picked && (
+                              <Check className="ml-auto size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="relative">
+                    {highlightedSegments && (
+                      <div
+                        ref={backdropRef}
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap [overflow-wrap:break-word] px-3 pb-1 pt-2 font-sans text-base leading-6 text-transparent"
+                      >
+                        {highlightedSegments.map((seg) =>
+                          seg.highlighted ? (
+                            <mark
+                              key={seg.key}
+                              className="rounded bg-primary/15 text-transparent ring-1 ring-inset ring-primary/25"
+                            >
+                              {seg.text}
+                            </mark>
+                          ) : (
+                            <span key={seg.key}>{seg.text}</span>
+                          ),
+                        )}
+                        {homePrompt.endsWith("\n") ? "\u200b" : null}
+                      </div>
+                    )}
+                    <Textarea
+                      ref={composerRef}
+                      rows={1}
+                      value={homePrompt}
+                      onChange={(e) => {
+                        setHomePrompt(e.target.value);
+                        setHomeCaret(e.target.selectionStart ?? e.target.value.length);
+                        autoGrowHomeComposer();
+                        if (backdropRef.current) backdropRef.current.scrollTop = e.currentTarget.scrollTop;
+                      }}
+                      onScroll={(e) => {
+                        if (backdropRef.current) backdropRef.current.scrollTop = e.currentTarget.scrollTop;
+                      }}
+                      onSelect={(e) => setHomeCaret(e.currentTarget.selectionStart ?? 0)}
+                      onPaste={(e) => {
+                        const files = Array.from(e.clipboardData?.files ?? []);
+                        if (files.length > 0) {
+                          e.preventDefault();
+                          addHomeFiles(files);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (spaceMentionMatches.length > 0) {
+                          if (e.key === "ArrowDown") {
+                            e.preventDefault();
+                            setMentionIndex((i) => (i + 1) % spaceMentionMatches.length);
+                            return;
+                          }
+                          if (e.key === "ArrowUp") {
+                            e.preventDefault();
+                            setMentionIndex((i) => (i - 1 + spaceMentionMatches.length) % spaceMentionMatches.length);
+                            return;
+                          }
+                          if (e.key === "Enter" || e.key === "Tab") {
+                            e.preventDefault();
+                            acceptHomeSpaceMention(
+                              spaceMentionMatches[Math.min(mentionIndex, spaceMentionMatches.length - 1)]!,
+                            );
+                            return;
+                          }
+                          if (e.key === "Escape") {
+                            e.preventDefault();
+                            setMentionDismissed(true);
+                            return;
+                          }
+                        }
+                        if (e.key === "Enter" && !e.shiftKey && !isImeEnter(e)) {
+                          e.preventDefault();
+                          submitHomePrompt();
+                        }
+                      }}
+                      placeholder={`Start a chat in ${project.name}…`}
+                      aria-label={`Start a chat in ${project.name}`}
+                      className="relative z-10 min-h-9 max-h-40 resize-none border-0 bg-transparent px-3 pb-1 pt-2 font-sans text-base leading-6 text-foreground shadow-none"
+                    />
+                  </div>
+
                   <div className="flex items-center justify-between gap-2 px-1 pb-0.5 pt-2">
                     <div className="flex items-center gap-1">
-                      <Button
-                        type="button"
-                        size="icon"
-                        variant="ghost"
-                        className="size-8 rounded-full text-foreground/85 hover:bg-foreground/10 hover:text-foreground"
-                        title="Open full composer with attachments and mentions"
-                        aria-label="Open full composer"
-                        onClick={() => onNewChat(pickedProject)}
+                      <DropdownMenu
+                        open={plusMenuOpen}
+                        onOpenChange={(open) => {
+                          setPlusMenuOpen(open);
+                          if (!open) {
+                            setPlusSubmenu("root");
+                            setSpacePickerQuery("");
+                          }
+                        }}
                       >
-                        <Plus className="size-4" />
-                      </Button>
+                        <DropdownMenuTrigger asChild>
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            className="size-8 rounded-full text-foreground/85 hover:bg-foreground/10 hover:text-foreground"
+                            title="Add files or reference spaces"
+                            aria-label="Add files or reference spaces"
+                          >
+                            <Plus className="size-4" />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent
+                          align="start"
+                          className={plusSubmenu === "spaces" ? "w-72" : "w-60"}
+                          onCloseAutoFocus={(e) => {
+                            e.preventDefault();
+                            composerRef.current?.focus();
+                          }}
+                        >
+                          {plusSubmenu === "root" ? (
+                            <>
+                              <DropdownMenuItem
+                                onSelect={() => {
+                                  setPlusMenuOpen(false);
+                                  fileInputRef.current?.click();
+                                }}
+                              >
+                                <Paperclip className="size-4" />
+                                Attach files
+                              </DropdownMenuItem>
+                              {mentionableSpaces.length > 0 && (
+                                <DropdownMenuItem
+                                  onSelect={(e) => {
+                                    e.preventDefault();
+                                    setPlusSubmenu("spaces");
+                                  }}
+                                >
+                                  <Stack className="size-4" />
+                                  <span className="flex-1">Reference space or project</span>
+                                  {selectedSpaceIds.size > 0 && (
+                                    <span className="text-xs text-muted-foreground">{selectedSpaceIds.size}</span>
+                                  )}
+                                  <CaretRight className="size-3.5 text-muted-foreground" />
+                                </DropdownMenuItem>
+                              )}
+                            </>
+                          ) : (
+                            <div className="p-1">
+                              <div className="mb-1 flex items-center gap-1 px-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPlusSubmenu("root");
+                                    setSpacePickerQuery("");
+                                  }}
+                                  className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+                                  aria-label="Back"
+                                >
+                                  <CaretLeft className="size-3.5" />
+                                </button>
+                                <span className="text-xs font-medium text-muted-foreground">Spaces &amp; Projects</span>
+                              </div>
+                              <div className="relative mb-1.5 px-1">
+                                <MagnifyingGlass
+                                  className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+                                  aria-hidden="true"
+                                />
+                                <Input
+                                  autoFocus
+                                  value={spacePickerQuery}
+                                  onChange={(e) => setSpacePickerQuery(e.target.value)}
+                                  onKeyDown={(e) => e.stopPropagation()}
+                                  placeholder="Filter spaces & projects…"
+                                  className="h-8 border-border/60 bg-background/60 pl-8 text-sm"
+                                />
+                              </div>
+                              <div data-scrollable className="max-h-56 overflow-y-auto">
+                                {filteredPlusSpaces.length === 0 ? (
+                                  <div className="px-2 py-3 text-center text-xs text-muted-foreground">No matches</div>
+                                ) : (
+                                  filteredPlusSpaces.map((item) => {
+                                    const checked = selectedSpaceIds.has(item.id);
+                                    return (
+                                      <button
+                                        key={item.id}
+                                        type="button"
+                                        onClick={() => toggleHomeSpaceRef(item)}
+                                        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-accent"
+                                      >
+                                        {item.kind === "project" ? (
+                                          <Folder
+                                            className="size-3.5 shrink-0 text-muted-foreground"
+                                            aria-hidden="true"
+                                          />
+                                        ) : (
+                                          <Stack
+                                            className="size-3.5 shrink-0 text-muted-foreground"
+                                            aria-hidden="true"
+                                          />
+                                        )}
+                                        <FadeText className="min-w-0 flex-1 text-foreground" fadeWidth={12}>
+                                          {item.name}
+                                        </FadeText>
+                                        {checked && (
+                                          <Check
+                                            className="size-3.5 shrink-0 text-muted-foreground"
+                                            aria-hidden="true"
+                                          />
+                                        )}
+                                      </button>
+                                    );
+                                  })
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className={`h-8 shrink-0 rounded-full px-2.5 text-sm font-normal hover:bg-foreground/10 ${
+                              approval.approvalMode === "full_access"
+                                ? "text-amber-500 hover:text-amber-400"
+                                : "text-muted-foreground hover:text-foreground"
+                            }`}
+                            title="How tool actions are approved in this chat"
+                          >
+                            <span>{approvalFullLabel}</span>
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="start" className="w-72">
+                          <DropdownMenuLabel>Approval mode</DropdownMenuLabel>
+                          {(Object.keys(APPROVAL_MODES) as (keyof typeof APPROVAL_MODES)[]).map((k) => {
+                            const m = APPROVAL_MODES[k];
+                            const selected = approval.approvalMode === k;
+                            return (
+                              <DropdownMenuItem
+                                key={k}
+                                onSelect={() => approval.pickApprovalMode(k as ChatApprovalMode)}
+                                className={`flex flex-col items-start gap-0.5 py-2 ${selected ? "bg-foreground/[0.06]" : ""}`}
+                              >
+                                <div className="flex w-full items-center justify-between gap-2">
+                                  <span
+                                    className={`text-sm font-medium ${k === "full_access" ? "text-amber-500" : "text-foreground"}`}
+                                  >
+                                    {m.label}
+                                  </span>
+                                  {selected && <Check className="size-3.5 shrink-0 text-foreground" />}
+                                </div>
+                                <span className="text-xs leading-snug text-muted-foreground">{m.hint}</span>
+                              </DropdownMenuItem>
+                            );
+                          })}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                     </div>
                     <Button
                       type="button"
                       size="icon"
                       className="size-8 shrink-0 rounded-full"
-                      disabled={!homePrompt.trim()}
+                      disabled={!homePrompt.trim() && pendingFiles.length === 0}
                       title="Send"
                       aria-label="Send"
                       onClick={submitHomePrompt}
@@ -807,6 +1337,9 @@ export function ProjectWorkspaceView({
         <SpaceWorkspace
           spaceId={effectiveSpaceId}
           surface="project"
+          projectTitle={project.name}
+          headerActions={workspaceHeaderActions}
+          onBack={() => onOpenChats(project.id)}
           folderId={workspace?.folderId ?? null}
           docId={workspace?.docId ?? null}
           versionId={workspace?.versionId ?? null}

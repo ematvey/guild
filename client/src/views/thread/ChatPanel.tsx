@@ -22,6 +22,9 @@ import { SubagentsPanel } from "./components/SubagentsPanel";
 import { NotificationsOffer } from "./notifications-offer";
 import { useChatData } from "./hooks/use-chat-data";
 import { useThreadStore } from "./hooks/use-thread-store";
+import type { SpaceRef } from "@guild/wire/rest";
+import type { ChatApprovalMode } from "../../lib/api/approvals";
+import type { DraftAttachment } from "../../lib/outgoing-command";
 import { useComposer } from "./hooks/use-composer";
 import { useOutgoing } from "./hooks/use-outgoing";
 import { useMemberSocket } from "./hooks/use-member-socket";
@@ -33,6 +36,13 @@ import { PreviewPane, type PreviewTab } from "./preview/PreviewPane";
 import { PreviewProvider, type OpenPreview } from "./preview/PreviewContext";
 import type { PreviewRef } from "./route";
 
+export interface StartProjectChatOptions {
+  prompt: string;
+  attachments?: DraftAttachment[];
+  spaceRefs?: SpaceRef[];
+  approvalMode?: ChatApprovalMode | "default";
+}
+
 /** The chat column's imperative handle for the outer shell: navigation and
  *  route pages call these without subscribing to chat state. */
 export interface ChatBridge {
@@ -40,7 +50,7 @@ export interface ChatBridge {
   /** Writes the creation prompt into the scratch draft and opens a new chat. */
   openCreationChat: (request: string) => void;
   /** Starts and sends a new thread directly inside a Project from Project Home. */
-  startProjectChat: (project: PickedProject, prompt: string) => void;
+  startProjectChat: (project: PickedProject, opts: StartProjectChatOptions) => void;
   /** Requests a fresh WebSocket sync (used by Org Activity conversation views). */
   resync: () => void;
 }
@@ -569,10 +579,17 @@ export const ChatPanel = memo(function ChatPanel({
       composer.setPrompt(prompt);
       onNewChat();
     },
-    startProjectChat: (project: PickedProject, prompt: string) => {
+    startProjectChat: (project: PickedProject, opts: StartProjectChatOptions) => {
       pickedProjectRef.current = project;
       setPickedProject(project);
-      void outgoing.send("normal", prompt);
+      if (opts.approvalMode && opts.approvalMode !== "default") {
+        approval.pickApprovalMode(opts.approvalMode);
+      }
+      void outgoing.send("normal", opts.prompt, {
+        attachments: opts.attachments,
+        spaceRefs: opts.spaceRefs,
+        approvalMode: opts.approvalMode,
+      });
     },
     resync: () => socketRef.current?.resync(),
   };

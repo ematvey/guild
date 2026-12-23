@@ -463,8 +463,8 @@ export function ThreadComposer({
       data-composer-centered={showCentered ? "true" : undefined}
       className={
         showCentered
-          ? "pointer-events-none absolute inset-0 z-10 flex flex-col justify-center px-3 pb-[12vh] sm:px-4 md:px-14"
-          : "pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-background via-background/70 to-transparent px-3 pb-[max(1rem,calc(env(safe-area-inset-bottom)-0.25rem))] pt-3 sm:px-4 md:px-14"
+          ? "pointer-events-none absolute inset-0 z-10 flex flex-col justify-center px-3 pb-[12vh] sm:px-4 md:pl-10 md:pr-4 lg:px-10"
+          : "pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-background via-background/70 to-transparent px-3 pb-[max(1rem,calc(env(safe-area-inset-bottom)-0.25rem))] pt-3 sm:px-4 md:pl-10 md:pr-4 lg:px-10"
       }
     >
       {showCentered && (
@@ -647,7 +647,9 @@ export function ThreadComposer({
                 const picked = selectedSpaceIds.has(item.id);
                 const subtitle =
                   item.kind === "project"
-                    ? `Project${item.description && item.description !== "Project workspace" ? ` · ${item.description}` : ""}`
+                    ? item.description && item.description !== "Project workspace"
+                      ? item.description
+                      : undefined
                     : item.description ||
                       (typeof item.documentCount === "number"
                         ? `${item.documentCount} ${item.documentCount === 1 ? "doc" : "docs"}`
@@ -673,6 +675,9 @@ export function ThreadComposer({
                     <FadeText className="max-w-[55%] shrink-0 text-sm font-medium text-foreground" fadeWidth={14}>
                       {item.name}
                     </FadeText>
+                    {item.kind === "project" && (
+                      <span className="shrink-0 text-xs text-muted-foreground/80">Project</span>
+                    )}
                     {subtitle && (
                       <FadeText className="flex-1 text-sm text-muted-foreground" fadeWidth={16}>
                         {subtitle}

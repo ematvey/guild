@@ -1,6 +1,7 @@
 // Sending: the outgoing command queue, its delivery round trip, recovery of
 // failed sends, and the queued-chip actions.
 import { useCallback, useState, type RefObject } from "react";
+import type { SpaceRef } from "@guild/wire/rest";
 import { toast } from "sonner";
 import {
   createChat,
@@ -24,6 +25,7 @@ import {
   recoveryDraft,
   rememberCommand,
   submitCommand,
+  type DraftAttachment,
   type OutgoingCommand,
 } from "../../../lib/outgoing-command";
 import type { RenderBlock } from "../../../lib/thread-reducer";
@@ -177,7 +179,7 @@ export function useOutgoing(deps: OutgoingDeps) {
     refreshOutgoing((n) => n + 1);
   };
 
-  const deliverOutgoing = async (command: OutgoingCommand) => {
+  const deliverOutgoing = async (command: OutgoingCommand, approvalOverride?: ChatApprovalMode | "default") => {
     if (!mountedRef.current) return;
     if (command.running || command.accepted || deliveringRef.current.has(command.id)) return;
     deliveringRef.current.add(command.id);
@@ -296,9 +298,10 @@ export function useOutgoing(deps: OutgoingDeps) {
         },
         created: (cid) => {
           if (!mountedRef.current) return;
-          if (approvalMode !== "default" && openChatIdRef.current === command.originChatId) {
+          const modeToSave = approvalOverride ?? approvalMode;
+          if (modeToSave !== "default" && openChatIdRef.current === command.originChatId) {
             justCreatedApprovalRef.current = cid;
-            void setChatApproval(cid, approvalMode).catch(() => toast.error("Could not save approval mode"));
+            void setChatApproval(cid, modeToSave).catch(() => toast.error("Could not save approval mode"));
           }
         },
         upload: (cid, attachment) => {
@@ -359,12 +362,20 @@ export function useOutgoing(deps: OutgoingDeps) {
   /** Sends the composer's draft, or `message` in its place: a message
    *  that comes from the transcript (a Generated UI button) leaves the
    *  draft and its files alone, and queues while a turn runs. */
-  const send = async (mode: "normal" | "queue" | "stop_and_send" = "normal", message?: string) => {
+  const send = async (
+    mode: "normal" | "queue" | "stop_and_send" = "normal",
+    message?: string,
+    override?: {
+      attachments?: DraftAttachment[];
+      spaceRefs?: SpaceRef[];
+      approvalMode?: ChatApprovalMode | "default";
+    },
+  ) => {
     if (!mountedRef.current || !filesReady) return;
     const fromComposer = message === undefined;
     const text = fromComposer ? promptRef.current.trim() : message.trim();
-    const attachments = fromComposer ? pendingRef.current : [];
-    const spaceRefs = fromComposer ? getSpaceRefs() : [];
+    const attachments = fromComposer ? pendingRef.current : (override?.attachments ?? []);
+    const spaceRefs = fromComposer ? getSpaceRefs() : (override?.spaceRefs ?? []);
     if (!text && attachments.length === 0) return;
     if (!fromComposer && busy && mode === "normal") mode = "queue";
     if (fromComposer && text.toLowerCase() === "/compact") {
@@ -444,7 +455,7 @@ export function useOutgoing(deps: OutgoingDeps) {
     });
     outgoingRef.current.set(command.id, command);
     // Persist the immutable file snapshot before detaching the composer.
-    await deliverOutgoing(command);
+    await deliverOutgoing(command, override?.approvalMode);
   };
 
   const stopAndSendChip = useCallback(

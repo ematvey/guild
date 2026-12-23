@@ -8,7 +8,7 @@
 //     Shared by both standalone Spaces (`/spaces/...`) and Project Workspaces
 //     (`/project/<id>/workspace/...`) via the `surface` prop.
 
-import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type DragEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   WarningCircle,
@@ -165,6 +165,8 @@ export interface SpaceWorkspaceProps {
   surface?: "space" | "project";
   /** Display title override when embedded inside a Project. */
   projectTitle?: string;
+  /** Optional right-side header actions (e.g. Project Overview / Share buttons). */
+  headerActions?: ReactNode;
   onBack?: () => void;
   onNavigate: (next: SpaceWorkspaceNavigateTarget, opts?: { replace?: boolean }) => void;
 }
@@ -1543,10 +1545,8 @@ export function SpaceWorkspaceSkeleton({
         } min-h-0 shrink-0 flex-col border-r border-border bg-sidebar/40 md:w-[264px]`}
       >
         <div
-          {...(!isProject ? titleBarDragDeep : {})}
-          className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 ${
-            isProject ? "h-11" : TOP_ROW
-          }`}
+          {...titleBarDragDeep}
+          className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 ${TOP_ROW}`}
         >
           <Skeleton className="h-4 w-32" />
         </div>
@@ -1605,6 +1605,7 @@ export function SpaceWorkspace({
   showDeleted = false,
   surface = "space",
   projectTitle,
+  headerActions,
   onBack,
   onNavigate,
 }: SpaceWorkspaceProps) {
@@ -2579,7 +2580,7 @@ export function SpaceWorkspace({
           childrenDocs={childrenDocs}
           uploadProgress={uploadProgress}
           creatingPage={creatingPage}
-          onBack={!isProject ? onBack : undefined}
+          onBack={onBack}
           onNavigate={onNavigate}
           onOpenShare={!isProject && !workspaceFrozen ? () => setShareOpen(true) : undefined}
           onOpenEditSpace={!isProject && !workspaceFrozen ? () => setEditSpaceOpen(true) : undefined}
@@ -2644,15 +2645,14 @@ export function SpaceWorkspace({
               onDeleted={() => void fetchWorkspace()}
               onRestored={() => void fetchWorkspace()}
               onUpdated={() => void fetchWorkspace()}
+              headerActions={headerActions}
             />
           ) : (
             <div className="flex min-h-0 flex-1 flex-col">
               {/* Minimal Space / Folder Top Bar matching ThreadHeader: breadcrumbs + title + single chevron dropdown */}
               <header
-                {...(!isProject ? titleBarDragDeep : {})}
-                className={`flex shrink-0 items-center gap-1.5 border-b border-border/70 px-3 sm:px-4 ${
-                  isProject ? "h-11" : `${TOP_ROW} ${CAPTION_BUTTONS_INSET}`
-                }`}
+                {...titleBarDragDeep}
+                className={`flex shrink-0 items-center gap-1.5 border-b border-border/70 px-3 sm:px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
               >
                 {sidebarCollapsed && (
                   <Button
@@ -2825,6 +2825,7 @@ export function SpaceWorkspace({
                     )}
                   </DropdownMenuContent>
                 </DropdownMenu>
+                {headerActions && <div className="ml-auto flex shrink-0 items-center gap-2">{headerActions}</div>}
               </header>
 
               {/* Folder Overview / Auto-Displayed README */}
