@@ -2,12 +2,10 @@
 // when a member clicks an inline Space document citation link.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { WarningCircle, DownloadSimple, ArrowSquareOut, FileCode, FileText } from "@phosphor-icons/react";
-import { Button } from "@guild/ui/components/button";
+import { WarningCircle } from "@phosphor-icons/react";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { NavigationProgress, Skeleton, SkeletonText } from "@guild/ui/components/skeleton";
 import {
-  downloadSpaceOriginal,
   fetchSpaceOriginalBlob,
   getSpaceDocumentByID,
   listSpaceDocumentChunksByID,
@@ -29,16 +27,24 @@ import {
   setCachedDocumentDetail,
   setCachedOriginalBytes,
 } from "./spaces-store";
-import { DocTypeIcon } from "./SpaceSidebar";
+
+export interface SpaceDocResolvedMeta {
+  docId: string;
+  spaceId: string;
+  spaceName: string;
+  title: string;
+  filename: string;
+  isProjectSpace: boolean;
+}
 
 export interface SpaceDocumentPreviewProps {
   docId: string;
   chunk?: number | null;
   page?: number | null;
-  onOpenInSpace?: (spaceId: string, docId: string, chunk?: number | null, page?: number | null) => void;
+  onResolved?: (meta: SpaceDocResolvedMeta) => void;
 }
 
-export function SpaceDocumentPreview({ docId, chunk, page, onOpenInSpace }: SpaceDocumentPreviewProps) {
+export function SpaceDocumentPreview({ docId, chunk, page, onResolved }: SpaceDocumentPreviewProps) {
   const projects = projectsStore.use();
   const archivedProjects = archivedProjectsStore.use();
   const [detail, setDetail] = useState<DocumentDetail | null>(() => getCachedDocumentDetailById(docId));
@@ -138,6 +144,18 @@ export function SpaceDocumentPreview({ docId, chunk, page, onOpenInSpace }: Spac
     );
   }, [doc?.space_id, projects, archivedProjects]);
 
+  useEffect(() => {
+    if (!detail || !doc || !onResolved) return;
+    onResolved({
+      docId: doc.id,
+      spaceId: doc.space_id,
+      spaceName: detail.space_name,
+      title: doc.title,
+      filename: doc.filename,
+      isProjectSpace: ownerProject !== null,
+    });
+  }, [detail, doc, ownerProject, onResolved]);
+
   const previewCitedChunk = useMemo(() => {
     if (chunk === undefined || chunk === null || !detail) return null;
     return detail.chunks_preview.find((c) => c.chunk_index === chunk) ?? null;
@@ -206,13 +224,11 @@ export function SpaceDocumentPreview({ docId, chunk, page, onOpenInSpace }: Spac
 
   if (loading && !detail) {
     return (
-      <div role="status" aria-label="Loading cited document" className="flex h-full min-h-48 flex-col bg-background">
-        <div className="shrink-0 space-y-2 border-b border-border px-4 py-3">
-          <Skeleton className="h-4 w-44" />
-          <Skeleton className="h-3 w-28" />
-        </div>
-        <div className="min-h-0 flex-1 p-4">
-          <SkeletonText lines={5} />
+      <div role="status" aria-label="Loading cited document" className="flex h-full min-h-48 flex-col px-6 pt-16">
+        <Skeleton className="h-3 w-28" />
+        <Skeleton className="mt-2.5 h-6 w-52" />
+        <div className="mt-6 min-h-0 flex-1">
+          <SkeletonText lines={6} />
         </div>
       </div>
     );
@@ -228,113 +244,73 @@ export function SpaceDocumentPreview({ docId, chunk, page, onOpenInSpace }: Spac
     );
   }
 
-  return (
-    <div className="relative flex h-full min-h-0 flex-col bg-background">
-      {navigating && <NavigationProgress label="Loading cited document" />}
-      {/* Compact Preview Header */}
-      <div className="shrink-0 space-y-2 border-b border-border px-4 py-3">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5">
-              <DocTypeIcon doc={doc} className="size-4" />
-              <FadeText as="h2" className="text-sm font-semibold text-foreground">
-                {doc.title}
-              </FadeText>
-            </div>
-            <FadeText as="p" className="mt-0.5 text-sm text-muted-foreground">
-              {detail.space_name}
-              {page && page >= 1 ? ` · Page ${page}` : ""}
-              {chunk !== undefined && chunk !== null ? ` · Chunk #${chunk}` : ""}
-            </FadeText>
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            {onOpenInSpace && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-7 gap-1 px-2 text-sm"
-                onClick={() => onOpenInSpace(doc.space_id, doc.id, chunk, page)}
-              >
-                <ArrowSquareOut className="size-3" />
-                {ownerProject ? "Open in Workspace" : "Open in Space"}
-              </Button>
-            )}
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="size-7"
-              title="Download original"
-              aria-label="Download original"
-              onClick={() => void downloadSpaceOriginal(doc.id, doc.filename)}
-            >
-              <DownloadSimple className="size-3.5" />
-            </Button>
-          </div>
-        </div>
+  const resolvedPage = citedChunk?.page_number ?? (page && page >= 1 ? page : null);
 
-        {kind === "pdf" && (
-          <div className="inline-flex items-center rounded-md border border-border bg-muted/30 p-0.5">
-            <button
-              type="button"
-              onClick={() => setPdfTab("pdf")}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-sm font-medium transition-colors ${
-                pdfTab === "pdf"
-                  ? "bg-background text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <FileText className="size-3" />
-              Original PDF
-            </button>
-            <button
-              type="button"
-              onClick={() => setPdfTab("markdown")}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-sm font-medium transition-colors ${
-                pdfTab === "markdown"
-                  ? "bg-background text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <FileCode className="size-3" />
-              Cited Markdown
-            </button>
-          </div>
-        )}
+  const pdfSwitcher =
+    kind === "pdf" ? (
+      <div className="flex shrink-0 items-center gap-3 text-xs">
+        <button
+          type="button"
+          onClick={() => setPdfTab("pdf")}
+          className={`transition-colors ${
+            pdfTab === "pdf" ? "font-medium text-foreground" : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          PDF
+        </button>
+        <button
+          type="button"
+          onClick={() => setPdfTab("markdown")}
+          className={`transition-colors ${
+            pdfTab === "markdown" ? "font-medium text-foreground" : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          Markdown
+        </button>
       </div>
+    ) : null;
 
-      {/* Preview Body */}
+  return (
+    <div className="relative flex h-full min-h-0 flex-col">
+      {navigating && <NavigationProgress label="Loading cited document" />}
+
       {kind === "pdf" && pdfTab === "pdf" ? (
-        <PdfViewer
-          data={pdfBytes}
-          loading={pdfLoading}
-          initialPage={citedChunk?.bboxes?.[0]?.page ?? citedChunk?.page_number ?? page}
-          highlights={citedChunk?.bboxes}
-          filename={doc.filename}
-        />
-      ) : (
-        <div className="flex min-h-0 flex-1 flex-col">
-          {citedChunk && (
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-amber-500/10 px-4 py-1.5 text-sm text-amber-800 dark:text-amber-300">
-              <FadeText className="flex-1">
-                Highlighting chunk #{citedChunk.chunk_index}
-                {citedChunk.heading_path ? ` · ${citedChunk.heading_path}` : ""}
-                {citedChunk.page_number !== null ? ` · p. ${citedChunk.page_number}` : ""}
-              </FadeText>
+        <>
+          <div className="flex shrink-0 items-center justify-between gap-3 px-6 pb-2 pt-14 text-xs text-muted-foreground">
+            <div className="flex min-w-0 items-center gap-3">
+              <FadeText>{detail.space_name}</FadeText>
+              {resolvedPage !== null && <span className="shrink-0">Page {resolvedPage}</span>}
             </div>
-          )}
-          <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-            {detail.markdown_content ? (
-              <ProgressiveMarkdown
-                content={detail.markdown_content}
-                highlightText={citedChunk?.content ?? null}
-                className={`min-w-0 space-y-3 break-words text-sm leading-relaxed text-foreground [&_pre]:max-w-full [&_pre]:overflow-x-auto ${MD_CLASS} ${MD_TABLE_CLASS}`}
-              />
-            ) : (
-              <p className="text-sm text-muted-foreground">No text preview available for this document.</p>
-            )}
+            {pdfSwitcher}
           </div>
+          <PdfViewer
+            data={pdfBytes}
+            loading={pdfLoading}
+            initialPage={citedChunk?.bboxes?.[0]?.page ?? citedChunk?.page_number ?? page}
+            highlights={citedChunk?.bboxes}
+            filename={doc.filename}
+          />
+        </>
+      ) : (
+        <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-6 pb-8 pt-16">
+          <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
+              <FadeText>{detail.space_name}</FadeText>
+              {resolvedPage !== null && <span className="shrink-0">Page {resolvedPage}</span>}
+              {citedChunk?.heading_path && <FadeText>{citedChunk.heading_path}</FadeText>}
+            </div>
+            {pdfSwitcher}
+          </div>
+          <h2 className="mb-5 mt-2 text-xl font-semibold tracking-tight text-foreground">{doc.title}</h2>
+          {detail.markdown_content ? (
+            <ProgressiveMarkdown
+              content={detail.markdown_content}
+              highlightText={citedChunk?.content ?? null}
+              className={`min-w-0 space-y-3.5 break-words text-sm leading-[1.75] text-foreground/90 [&_pre]:max-w-full [&_pre]:overflow-x-auto ${MD_CLASS} ${MD_TABLE_CLASS}`}
+            />
+          ) : (
+            <p className="text-sm text-muted-foreground">No text preview available for this document.</p>
+          )}
         </div>
       )}
     </div>

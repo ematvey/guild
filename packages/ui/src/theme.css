@@ -303,3 +303,54 @@ b {
   background: var(--guild-sidebar-selection);
   color: var(--guild-sidebar-selection-text);
 }
+
+@keyframes guild-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.guild-menu-surface[data-state="open"] {
+  animation: guild-menu-in 110ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .guild-menu-surface[data-state="open"] {
+    animation: none;
+  }
+}
+
+/* Floating liquid-glass header: scrolling content passes directly underneath
+   and refracts through a frosted backdrop blur whose feathered mask melts to
+   transparent with no horizontal edge. */
+.guild-liquid-glass-header {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  z-index: 20;
+  background: transparent;
+}
+
+.guild-liquid-glass-header::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 -22px 0;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--guild-header-glass-bg, var(--background)) 96%, transparent) 0%,
+    color-mix(in srgb, var(--guild-header-glass-bg, var(--background)) 82%, transparent) 32%,
+    color-mix(in srgb, var(--guild-header-glass-bg, var(--background)) 46%, transparent) 64%,
+    transparent 100%
+  );
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 42%, rgba(0, 0, 0, 0.58) 72%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 42%, rgba(0, 0, 0, 0.58) 72%, transparent 100%);
+}

@@ -7,6 +7,7 @@ import {
   ArrowUp,
   Stack,
   Check,
+  CaretDown,
   CaretLeft,
   CaretRight,
   ArrowElbowDownRight,
@@ -16,7 +17,6 @@ import {
   Paperclip,
   Plus,
   MagnifyingGlass,
-  ShieldCheck,
   Square,
   Trash,
 } from "@phosphor-icons/react";
@@ -30,6 +30,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@guild/ui/components/dropdown-menu";
 import { Textarea } from "@guild/ui/components/textarea";
@@ -101,6 +102,93 @@ function ProjectChip({
   );
 }
 
+/** Interactive project picker on a new unsent thread; falls back to the
+ *  read-only ProjectChip once the thread exists. */
+function ProjectSelector({
+  project,
+  projects,
+  machineLabel,
+  machineOnline,
+  disabled,
+  onPick,
+}: {
+  project: PickedProject | null;
+  projects?: PickedProject[];
+  machineLabel?: string | null;
+  machineOnline?: boolean;
+  disabled?: boolean;
+  onPick?: (project: PickedProject | null) => void;
+}) {
+  if (!onPick || !projects || projects.length === 0) {
+    return <ProjectChip project={project} machineLabel={machineLabel} machineOnline={machineOnline} />;
+  }
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={disabled}
+          className={`h-8 min-w-0 max-w-44 shrink-0 gap-1.5 rounded-full px-2.5 text-sm font-normal hover:bg-foreground/10 pointer-coarse:h-10 ${
+            project ? "text-foreground/90 hover:text-foreground" : "text-muted-foreground hover:text-foreground"
+          }`}
+          title={project ? `Project: ${project.name}` : "Select a project"}
+        >
+          <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <FadeText className="min-w-0 max-w-28" fadeWidth={12}>
+            {project?.name || "Project"}
+          </FadeText>
+          <CaretDown className="size-3 shrink-0 text-muted-foreground/80" aria-hidden="true" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-64">
+        <DropdownMenuLabel>Project</DropdownMenuLabel>
+        <DropdownMenuItem onSelect={() => onPick(null)} className={!project ? "bg-foreground/[0.06]" : undefined}>
+          <span className="flex-1 text-sm text-foreground">No project</span>
+          {!project && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <div data-scrollable className="max-h-60 overflow-y-auto">
+          {projects.map((p) => {
+            const selected = project?.id === p.id;
+            return (
+              <DropdownMenuItem
+                key={p.id}
+                onSelect={() => onPick(p)}
+                className={selected ? "bg-foreground/[0.06]" : undefined}
+              >
+                <Folder className="size-4 shrink-0" aria-hidden="true" />
+                <div className="min-w-0 flex-1">
+                  <FadeText className="text-sm text-foreground" fadeWidth={12}>
+                    {p.name}
+                  </FadeText>
+                  {p.machine_label && (
+                    <FadeText className="text-xs text-muted-foreground" fadeWidth={12}>
+                      {p.machine_label}
+                    </FadeText>
+                  )}
+                </div>
+                {selected && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
+              </DropdownMenuItem>
+            );
+          })}
+        </div>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function approvalShortLabel(mode: ChatApprovalMode | "default", accountDefault: string): string {
+  if (mode === "ask") return "Ask";
+  if (mode === "approve_for_me") return "Auto";
+  if (mode === "full_access") return "Full";
+  if (accountDefault === "Ask for approval") return "Ask";
+  if (accountDefault === "Full access") return "Full";
+  if (accountDefault === "Deny all") return "Deny";
+  return "Auto";
+}
+
 function ApprovalModeMenu({
   approvalMode,
   accountDefault,
@@ -110,44 +198,44 @@ function ApprovalModeMenu({
   accountDefault: string;
   pickApprovalMode: (mode: keyof typeof APPROVAL_MODES) => void;
 }) {
-  // Icon-only on narrow screens: the icon must say which mode is active,
-  // not always the shield.
-  const ActiveIcon = approvalMode === "default" ? ShieldCheck : APPROVAL_MODES[approvalMode].icon;
+  const fullLabel = approvalMode === "default" ? accountDefault : APPROVAL_MODES[approvalMode].label;
+  const compactLabel = approvalShortLabel(approvalMode, accountDefault);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
           size="sm"
           variant="ghost"
-          className={`h-8 shrink-0 gap-1 rounded-full px-2 hover:bg-foreground/10 pointer-coarse:h-10 ${
+          className={`h-8 shrink-0 rounded-full px-2.5 text-sm font-normal hover:bg-foreground/10 pointer-coarse:h-10 ${
             approvalMode === "full_access"
-              ? "text-orange-500 hover:text-orange-400"
+              ? "text-amber-500 hover:text-amber-400"
               : "text-muted-foreground hover:text-foreground"
           }`}
           title="How tool actions are approved in this chat"
         >
-          <ActiveIcon className="size-4 shrink-0" />
-          <span className="hidden sm:inline">
-            {approvalMode === "default" ? accountDefault : APPROVAL_MODES[approvalMode].label}
-          </span>
+          <span className="sm:hidden">{compactLabel}</span>
+          <span className="hidden sm:inline">{fullLabel}</span>
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-72">
-        <DropdownMenuLabel className="text-sm text-muted-foreground">
-          How should tool actions be approved?
-        </DropdownMenuLabel>
+        <DropdownMenuLabel>Tool approvals</DropdownMenuLabel>
         {(Object.keys(APPROVAL_MODES) as (keyof typeof APPROVAL_MODES)[]).map((m) => {
           const entry = APPROVAL_MODES[m];
-          const Icon = entry.icon;
+          const selected = approvalMode === m;
           return (
-            <DropdownMenuItem key={m} onClick={() => pickApprovalMode(m)}>
+            <DropdownMenuItem
+              key={m}
+              onClick={() => pickApprovalMode(m)}
+              className={selected ? "bg-foreground/[0.06]" : undefined}
+            >
               <div className="flex w-full items-start gap-2.5">
-                <Icon className={`mt-0.5 size-4 shrink-0 ${entry.iconCls ?? "text-muted-foreground"}`} />
                 <div className="min-w-0 flex-1">
-                  <div className="text-sm font-medium">{entry.label}</div>
-                  <div className="text-sm text-muted-foreground">{entry.hint}</div>
+                  <div className={`text-sm font-medium ${m === "full_access" ? "text-amber-500" : "text-foreground"}`}>
+                    {entry.label}
+                  </div>
+                  <div className="mt-0.5 text-xs text-muted-foreground">{entry.hint}</div>
                 </div>
-                {approvalMode === m && <Check className="mt-1 size-3.5 shrink-0" />}
+                {selected && <Check className="mt-0.5 size-3.5 shrink-0 text-foreground" />}
               </div>
             </DropdownMenuItem>
           );
@@ -181,8 +269,13 @@ export function ThreadComposer({
   stopping,
   access,
   currentProject,
+  availableProjects,
+  onPickProject,
   machineLabel,
   machineOnline,
+  centered = false,
+  centeredHeading = "What should we work on?",
+  onlineMachines,
   setComposerEl,
 }: {
   assistantInbox: boolean;
@@ -211,8 +304,15 @@ export function ThreadComposer({
     onUnarchive: () => void;
   };
   currentProject: PickedProject | null;
+  /** Active projects selectable on a new unsent thread. */
+  availableProjects?: PickedProject[];
+  onPickProject?: (project: PickedProject | null) => void;
   machineLabel?: string | null;
   machineOnline?: boolean;
+  /** Vertically center the compact composer on an empty new thread. */
+  centered?: boolean;
+  centeredHeading?: string;
+  onlineMachines?: { name: string }[];
   setComposerEl: (el: HTMLDivElement | null) => void;
 }) {
   const {
@@ -350,17 +450,26 @@ export function ThreadComposer({
     }
   };
 
+  const showCentered = centered && !access.readOnly && !access.unknown && !pendingQuestion;
+
   return (
     // The composer floats over the chat content; the scroll pane runs
-    // full-height behind it and offsets it by its measured height. The
-    // home-indicator inset is padding under the card, not a gap: most of
-    // the inset becomes the strip the indicator sits in, so the card keeps
-    // a short step above the edge instead of a dead band.
+    // full-height behind it and offsets it by its measured height. On a fresh
+    // empty thread, the same mounted composer sits vertically centered and
+    // moves smoothly to the bottom on first send without unmounting the input.
     <div
-      ref={setComposerEl}
+      ref={showCentered ? undefined : setComposerEl}
       data-composer
-      className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-background via-background/70 to-transparent px-3 pb-[max(1rem,calc(env(safe-area-inset-bottom)-0.25rem))] pt-3 sm:px-4 md:px-14"
+      data-composer-centered={showCentered ? "true" : undefined}
+      className={
+        showCentered
+          ? "pointer-events-none absolute inset-0 z-10 flex flex-col justify-center px-3 pb-[12vh] sm:px-4 md:px-14"
+          : "pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-background via-background/70 to-transparent px-3 pb-[max(1rem,calc(env(safe-area-inset-bottom)-0.25rem))] pt-3 sm:px-4 md:px-14"
+      }
     >
+      {showCentered && (
+        <h1 className="mb-5 text-center text-2xl font-medium tracking-tight text-foreground/95">{centeredHeading}</h1>
+      )}
       {access.readOnly ? (
         <div className={`${COMPOSER_SURFACE} flex items-center gap-3 px-5 py-4 text-sm text-muted-foreground`}>
           <span className="min-w-0 flex-1">{readOnlyNotice(facts, foreign, access.deletingAgent)}</span>
@@ -699,7 +808,7 @@ export function ThreadComposer({
           </div>
           {/* One line, never wrapping: on narrow screens the labeled badges
               collapse to their icons (text stays in the title tooltip). */}
-          <div className="flex flex-nowrap items-center justify-between gap-x-2 px-1 pb-0.5 pt-0.5">
+          <div className="flex flex-nowrap items-center justify-between gap-x-2 px-1 pb-0.5 pt-2">
             <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-0.5">
               <DropdownMenu
                 open={addMenuOpen}
@@ -724,38 +833,28 @@ export function ThreadComposer({
                     <Plus className="size-4" />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="min-w-80 w-max max-w-[calc(100vw-2rem)] p-1">
+                <DropdownMenuContent align="start" className="min-w-56 w-max max-w-[calc(100vw-2rem)]">
                   {addMenuView === "root" ? (
                     <>
                       <DropdownMenuItem
-                        className="flex items-center gap-2 px-2.5 py-2"
                         onSelect={() => {
                           setAddMenuOpen(false);
                           fileInput.current?.click();
                         }}
                       >
-                        <Paperclip className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                        <span className="shrink-0 text-sm font-medium text-foreground">Add photos & files</span>
-                        <FadeText className="flex-1 text-sm text-muted-foreground" fadeWidth={14}>
-                          Upload from computer
-                        </FadeText>
+                        <Paperclip aria-hidden="true" />
+                        <span className="text-sm text-foreground">Attach files</span>
                       </DropdownMenuItem>
                       {mentionableSpaces.length > 0 && (
                         <DropdownMenuItem
-                          className="flex items-center gap-2 px-2.5 py-2"
                           onSelect={(e) => {
                             e.preventDefault();
                             setAddMenuView("spaces");
                           }}
                         >
-                          <Stack className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                          <span className="shrink-0 text-sm font-medium text-foreground">
-                            Reference a space or project
-                          </span>
-                          <FadeText className="flex-1 text-sm text-muted-foreground" fadeWidth={14}>
-                            Browse
-                          </FadeText>
-                          <CaretRight className="ml-auto size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                          <Stack aria-hidden="true" />
+                          <span className="flex-1 text-sm text-foreground">Reference space or project</span>
+                          <CaretRight className="ml-2 size-3.5 shrink-0" aria-hidden="true" />
                         </DropdownMenuItem>
                       )}
                     </>
@@ -846,8 +945,15 @@ export function ThreadComposer({
                   )}
                 </DropdownMenuContent>
               </DropdownMenu>
-              <ProjectChip project={currentProject} machineLabel={machineLabel} machineOnline={machineOnline} />
               {!assistantInbox && <ApprovalModeMenu {...approval} />}
+              <ProjectSelector
+                project={currentProject}
+                projects={viewChatId === null ? availableProjects : undefined}
+                machineLabel={machineLabel}
+                machineOnline={machineOnline}
+                disabled={busy || navigating || holdingFirstSend}
+                onPick={viewChatId === null ? onPickProject : undefined}
+              />
             </div>
             <div className="flex min-w-0 max-w-[55%] items-center gap-1">
               {!assistantInbox && <ContextRing chatId={viewChatId} />}
@@ -914,6 +1020,16 @@ export function ThreadComposer({
               </Button>
             </div>
           </div>
+        </div>
+      )}
+      {showCentered && onlineMachines && onlineMachines.length > 0 && (
+        <div className="mt-3.5 flex flex-wrap items-center justify-center gap-x-5 gap-y-1 text-xs text-muted-foreground/75">
+          {onlineMachines.map((m) => (
+            <span key={m.name} className="inline-flex items-center gap-1.5">
+              <span aria-hidden="true" className="size-1.5 rounded-full bg-emerald-500" />
+              <span>{m.name} online</span>
+            </span>
+          ))}
         </div>
       )}
     </div>

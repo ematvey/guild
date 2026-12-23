@@ -277,10 +277,9 @@ func (h *SearchHandler) handleSearch(w http.ResponseWriter, r *http.Request) {
 					title = *hit.ChatTitle
 				}
 				snippet := ""
-				preview := ""
+				preview := hit.Preview
 				if hit.Type != "title" {
 					snippet = hit.Snippet
-					preview = hit.Preview
 					if preview == "" {
 						preview = hit.Snippet
 					}

@@ -27,7 +27,7 @@ export function ThreadSkeleton() {
       aria-label="Loading conversation"
       className="min-h-0 flex-1 overflow-x-clip overflow-y-hidden [scrollbar-gutter:stable] md:px-14"
     >
-      <div className={`${CHAT_COLUMN_CLASS} space-y-8 px-4 py-6`}>
+      <div className={`${CHAT_COLUMN_CLASS} space-y-8 px-4 pb-6 pt-16`}>
         <div className="flex justify-end">
           <Skeleton className="h-4 w-2/5" />
         </div>

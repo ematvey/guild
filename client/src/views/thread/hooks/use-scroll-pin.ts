@@ -270,7 +270,8 @@ export function useScrollPin(input: {
     // Turn just settled with its final response: if the reader stayed at the
     // bottom waiting for it, glide briskly to fit the response — to the exact
     // bottom when it fits on screen, or stopping with the user message docked
-    // 24px from the top when the response overflows the viewport.
+    // 64px from the top (below the 44px floating liquid-glass header) when the
+    // response overflows the viewport.
     if (prev.busy && !busy && lastUserTurnId !== null) {
       const wasFollowing = stick.current;
       if (contentElRef.current) lastObservedContentH.current = contentElRef.current.offsetHeight;
@@ -287,7 +288,7 @@ export function useScrollPin(input: {
       const userTargetTop = node
         ? Math.max(
             0,
-            Math.round(el.scrollTop + (node.getBoundingClientRect().top - el.getBoundingClientRect().top) - 24),
+            Math.round(el.scrollTop + (node.getBoundingClientRect().top - el.getBoundingClientRect().top) - 64),
           )
         : maxScroll;
       const targetTop = Math.min(maxScroll, userTargetTop);
@@ -376,7 +377,7 @@ export function useScrollPin(input: {
       stick.current = false;
       const paneTop = el.getBoundingClientRect().top;
       const nodeTop = node.getBoundingClientRect().top;
-      const targetTop = Math.max(0, Math.round(el.scrollTop + (nodeTop - paneTop) - 24));
+      const targetTop = Math.max(0, Math.round(el.scrollTop + (nodeTop - paneTop) - 64));
       animateScrollTo(el, targetTop, behavior);
       const near = el.scrollHeight - targetTop - el.clientHeight < 64;
       setAtBottom(near);
@@ -399,7 +400,7 @@ export function useScrollPin(input: {
       const paneTop = el.getBoundingClientRect().top;
       const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
       const stops = nodes.map((node) =>
-        Math.min(maxScroll, Math.max(0, el.scrollTop + (node.getBoundingClientRect().top - paneTop) - 24)),
+        Math.min(maxScroll, Math.max(0, el.scrollTop + (node.getBoundingClientRect().top - paneTop) - 64)),
       );
       const lastIdx = stops.length - 1;
       const clamped = Math.max(0, Math.min(lastIdx + 0.5, position));
