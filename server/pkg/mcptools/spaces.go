@@ -582,7 +582,7 @@ func (h *Handler) callSpaceSearch(ctx context.Context, actor *ActorIdentity, arg
 			Score:            hit.Score,
 			RerankScore:      hit.RerankScore,
 			MatchMode:        hit.MatchMode,
-			CitationMarkdown: formatDocumentCitation(hit.Title, hit.SpaceID, hit.DocumentID, hit.ChunkIndex, hit.PageNumber),
+			CitationMarkdown: formatDocumentCitation(hit.Title, hit.SpaceID, hit.DocumentID, &hit.ChunkIndex, hit.PageNumber),
 		}
 		if len(hit.BBoxes) > 0 {
 			out.BBoxes = hit.BBoxes
@@ -643,6 +643,11 @@ func (h *Handler) callSpaceReadDocument(ctx context.Context, actor *ActorIdentit
 	if err != nil {
 		return toolError(err.Error())
 	}
+	var citedChunk *int
+	if startChunk != nil || endChunk != nil {
+		sc := res.StartChunk
+		citedChunk = &sc
+	}
 	return toolJSON(map[string]any{
 		"document_id":       res.DocumentID,
 		"space_id":          res.SpaceID,
@@ -658,7 +663,7 @@ func (h *Handler) callSpaceReadDocument(ctx context.Context, actor *ActorIdentit
 		"end_chunk":         res.EndChunk,
 		"content":           res.Content,
 		"truncated":         res.Truncated,
-		"citation_markdown": formatDocumentCitation(res.Title, res.SpaceID, res.DocumentID, res.StartChunk, nil),
+		"citation_markdown": formatDocumentCitation(res.Title, res.SpaceID, res.DocumentID, citedChunk, nil),
 	})
 }
 
@@ -743,7 +748,7 @@ func (h *Handler) callSpaceCreateDocument(ctx context.Context, actor *ActorIdent
 		"url":               spaceDocumentURL(doc.SpaceID, doc.ID),
 		"version_num":       doc.CurrentVersionNum,
 		"status":            doc.Status,
-		"citation_markdown": formatDocumentCitation(doc.Title, doc.SpaceID, doc.ID, 0, nil),
+		"citation_markdown": formatDocumentCitation(doc.Title, doc.SpaceID, doc.ID, nil, nil),
 	})
 }
 
@@ -811,7 +816,7 @@ func (h *Handler) callSpaceUpdateDocument(ctx context.Context, actor *ActorIdent
 		"url":               spaceDocumentURL(doc.SpaceID, doc.ID),
 		"version_num":       doc.CurrentVersionNum,
 		"status":            doc.Status,
-		"citation_markdown": formatDocumentCitation(doc.Title, doc.SpaceID, doc.ID, 0, nil),
+		"citation_markdown": formatDocumentCitation(doc.Title, doc.SpaceID, doc.ID, nil, nil),
 	})
 }
 
@@ -819,14 +824,21 @@ func spaceDocumentURL(spaceID, docID string) string {
 	return fmt.Sprintf("/spaces/%s/doc/%s", spaceID, docID)
 }
 
-func formatDocumentCitation(title, spaceID, docID string, chunkIndex int, pageNumber *int) string {
+func formatDocumentCitation(title, spaceID, docID string, chunkIndex *int, pageNumber *int) string {
 	label := strings.TrimSpace(strings.NewReplacer("[", "(", "]", ")", "\r", " ", "\n", " ").Replace(title))
 	if label == "" {
 		label = "Document"
 	}
-	uri := fmt.Sprintf("/spaces/%s/doc/%s?chunk=%d", spaceID, docID, chunkIndex)
+	uri := spaceDocumentURL(spaceID, docID)
+	var params []string
+	if chunkIndex != nil && *chunkIndex >= 0 {
+		params = append(params, fmt.Sprintf("chunk=%d", *chunkIndex))
+	}
 	if pageNumber != nil && *pageNumber > 0 {
-		uri = fmt.Sprintf("%s&page=%d", uri, *pageNumber)
+		params = append(params, fmt.Sprintf("page=%d", *pageNumber))
+	}
+	if len(params) > 0 {
+		uri = uri + "?" + strings.Join(params, "&")
 	}
 	return fmt.Sprintf("[%s](%s)", label, uri)
 }
@@ -1003,7 +1015,7 @@ func (h *Handler) BuildSpacesPromptSection(
 		}
 	}
 
-	b.WriteString("\nCitation & presentation rules:\n- When using information from a Space or Project workspace document, cite it inline using a Markdown link in the exact format [Document Title](/spaces/<space_id>/doc/<document_id>?chunk=<chunk_index>&page=<page_number>) (omit page if 0).\n- Refer to Spaces, Project workspaces, and documents by their display names in replies — keep raw IDs strictly inside tool calls and Markdown citation links.")
+	b.WriteString("\nCitation & presentation rules:\n- When referencing a whole Space or Project workspace document (e.g. after listing, reading, creating, or updating it), link it as [Document Title](/spaces/<space_id>/doc/<document_id>) without a `chunk` parameter.\n- Only append `?chunk=<chunk_index>` (and `&page=<page_number>` when > 0) when citing a specific passage returned by `spaces_search` or a targeted chunk-range `space_read_document` call.\n- Refer to Spaces, Project workspaces, and documents by their display names in replies — keep raw IDs strictly inside tool calls and Markdown citation links.")
 	return b.String()
 }
 
