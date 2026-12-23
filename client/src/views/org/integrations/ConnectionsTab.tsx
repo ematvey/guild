@@ -1388,7 +1388,7 @@ export function ConnectionsTab({
           <div className="border-t border-border">
             {sharedConnections.map((conn, idx) => (
               <SharedConnectionEditorRow
-                key={conn.name}
+                key={`${row.name}:${conn.name}`}
                 slug={row.name}
                 teams={teams}
                 conn={conn}

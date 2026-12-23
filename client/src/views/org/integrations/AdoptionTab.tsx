@@ -600,11 +600,15 @@ export function OrgComplianceView({
         </div>
 
         {filteredMembers.length === 0 ? (
-          <p className="py-6 text-sm text-emerald-600 dark:text-emerald-400">
-            {onlyActive
-              ? "Every active member has connected all required integrations."
-              : "All required integrations are connected."}
-          </p>
+          query.trim() ? (
+            <p className="py-6 text-sm text-muted-foreground">No members match your search.</p>
+          ) : (
+            <p className="py-6 text-sm text-emerald-600 dark:text-emerald-400">
+              {onlyActive
+                ? "Every active member has connected all required integrations."
+                : "All required integrations are connected."}
+            </p>
+          )
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left text-sm">
