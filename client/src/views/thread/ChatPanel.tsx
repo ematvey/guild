@@ -570,6 +570,17 @@ export const ChatPanel = memo(function ChatPanel({
     resync: () => socketRef.current?.resync(),
   };
 
+  const isNewThreadCentered =
+    viewChatId === null &&
+    blocks.length === 0 &&
+    !threadLoading &&
+    !holdingFirstSend &&
+    access === "writable" &&
+    !assistantInbox;
+  const onlineMachines = useMemo(
+    () => (machines ?? []).filter((m) => m.connected).map((m) => ({ name: m.name })),
+    [machines],
+  );
   const composerVisible = routePage === null && route.tab === "chats" && !route.previewFull;
   useEffect(() => {
     if (isMobile || !composerVisible || access === "readonly" || navigating || overlay || route.searchOpen) return;
@@ -634,6 +645,8 @@ export const ChatPanel = memo(function ChatPanel({
                 onOpenDrawer={openDrawerFromContent}
                 chatId={viewChatId}
                 title={activeTitle}
+                quiet={isNewThreadCentered && !currentProject}
+                previewOpen={previewRef !== null}
                 project={
                   viewChatId !== null
                     ? currentProject
@@ -760,6 +773,9 @@ export const ChatPanel = memo(function ChatPanel({
                 currentProject={currentProject}
                 machineLabel={projectMachineLabel}
                 machineOnline={machine?.online}
+                centered={isNewThreadCentered}
+                centeredHeading={currentProject ? `Work in ${currentProject.name}` : "What should we work on?"}
+                onlineMachines={onlineMachines}
                 setComposerEl={scroll.setComposerEl}
               />
             </div>

@@ -120,7 +120,7 @@ describe("PreviewPane", () => {
     expect(aside).not.toBeNull();
     expect((aside as HTMLElement).style.width).toBe("700px");
 
-    const handle = aside?.querySelector('[title="Drag to resize · double-click to reset"]');
+    const handle = aside?.querySelector('[title="Drag to resize, double-click to reset"]');
     expect(handle).not.toBeNull();
     expect(handle?.className).toContain("cursor-col-resize");
   });
@@ -128,7 +128,23 @@ describe("PreviewPane", () => {
   it("draws no width and no handle in full screen", () => {
     localStorage.setItem(PREVIEW_WIDTH_KEY, "700");
     const doc = new DOMParser().parseFromString(renderToStaticMarkup(<PreviewPane {...PROPS} full />), "text/html");
-    expect(doc.querySelector('[title="Drag to resize · double-click to reset"]')).toBeNull();
+    expect(doc.querySelector('[title="Drag to resize, double-click to reset"]')).toBeNull();
+  });
+
+  it("renders inline tabs inside the unified borderless top bar when multiple tabs are open", () => {
+    const second = { kind: "space_doc" as const, id: "018f2c4e-0000-7000-8000-000000000002" };
+    const html = renderToStaticMarkup(
+      <PreviewPane
+        {...PROPS}
+        tabs={[
+          { ref: PROPS.active, meta: { filename: "notes.md", contentType: "text/markdown" } },
+          { ref: second, meta: { filename: "Pricing Matrix", contentType: "text/markdown" } },
+        ]}
+      />,
+    );
+    expect(html).toContain("notes.md");
+    expect(html).toContain("Pricing Matrix");
+    expect(html).not.toContain("border-b border-border");
   });
 });
 

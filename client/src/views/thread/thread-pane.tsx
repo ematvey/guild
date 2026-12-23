@@ -703,6 +703,17 @@ export function ThreadPane({
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       {navigating && <ThreadProgress />}
+      {/* Subtle top shading veil below the borderless thread header: scrolled
+          messages dissolve smoothly into the top bar with no hard divider. */}
+      <div
+        aria-hidden="true"
+        data-header-fade
+        className="pointer-events-none absolute inset-x-0 top-0 z-[9] h-7"
+        style={{
+          background:
+            "linear-gradient(to bottom, color-mix(in srgb, var(--chat-background, var(--background)) 92%, transparent) 0%, color-mix(in srgb, var(--chat-background, var(--background)) 42%, transparent) 52%, transparent 100%)",
+        }}
+      />
       <TurnRail
         items={turnItems}
         activeKey={effectiveActiveTurnKey}
@@ -718,7 +729,7 @@ export function ThreadPane({
         >
           <div
             ref={scroll.setContentEl}
-            className={`${CHAT_COLUMN_CLASS} flex flex-col gap-6 px-4 pt-6 text-sm text-[var(--chat-foreground)] [&_strong]:text-foreground [&_b]:text-foreground`}
+            className={`${CHAT_COLUMN_CLASS} flex flex-col gap-6 px-4 pt-7 text-sm text-[var(--chat-foreground)] [&_strong]:text-foreground [&_b]:text-foreground`}
             style={{ paddingBottom: scroll.composerH + 8 }}
           >
             {originLink && originAsThreadLink && (

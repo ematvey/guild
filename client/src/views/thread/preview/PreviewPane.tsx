@@ -3,7 +3,7 @@
 // sandboxed frame (a hostile page gets an opaque origin, not this app's),
 // PDFs in a frame, images as images, and text as text; anything else offers
 // the download. On a narrow screen the pane is a full-window overlay.
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DownloadSimple,
   ArrowSquareOut,
@@ -14,16 +14,18 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
+import { downloadSpaceOriginal } from "../../../lib/api/spaces";
 import { openExternal } from "../../../lib/open-external";
 import { HAS_SHELL } from "../../../lib/session";
 import {
   CAPTION_BUTTONS_INSET,
+  CUSTOM_TITLE_BAR,
   TOP_ROW,
   TRAFFIC_LIGHTS_INSET,
   titleBarDrag,
   titleBarDragDeep,
 } from "../../../lib/titlebar";
-import { SpaceDocumentPreview } from "../../spaces/SpaceDocumentPreview";
+import { SpaceDocumentPreview, type SpaceDocResolvedMeta } from "../../spaces/SpaceDocumentPreview";
 import type { PreviewRef } from "../route";
 import { usePreviewWidth } from "./use-preview-width";
 import { previewViewOf, usePreviewSource, type PreviewMeta, type PreviewSource } from "./use-preview-source";
@@ -122,39 +124,54 @@ function PaneNote({ text }: { text: string }) {
   return <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground">{text}</div>;
 }
 
-/** The tab strip: one entry per open file, the active one raised. */
-function PreviewTabs({
+/** Inline flat tab strip inside the unified borderless top bar. */
+function InlinePreviewTabs({
   tabs,
   active,
+  spaceMetaById,
   onSelect,
   onClose,
-}: Pick<PreviewPaneProps, "tabs" | "active" | "onSelect" | "onClose">) {
+}: Pick<PreviewPaneProps, "tabs" | "active" | "onSelect" | "onClose"> & {
+  spaceMetaById: Record<string, SpaceDocResolvedMeta>;
+}) {
   return (
-    <div className="flex min-w-0 items-stretch gap-1 overflow-x-auto px-2 pt-2">
+    <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
       {tabs.map((tab) => {
         const isActive = sameRef(active, tab.ref);
+        const resolvedTitle =
+          tab.ref.kind === "space_doc"
+            ? (spaceMetaById[tab.ref.id]?.title ?? tab.meta?.filename ?? "Space document")
+            : (tab.meta?.filename ?? "Preview");
         return (
           <div
             key={`${tab.ref.kind}:${tab.ref.id}`}
-            className={`group flex max-w-56 shrink-0 items-center gap-1 rounded-t-md border border-b-0 px-2 py-1 text-sm ${
+            className={`group flex max-w-52 shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-sm transition-colors ${
               isActive
-                ? "border-border bg-background text-foreground"
-                : "border-transparent bg-secondary/50 text-muted-foreground hover:bg-secondary"
+                ? "bg-foreground/[0.08] font-medium text-foreground"
+                : "text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground"
             }`}
           >
+            {tab.ref.kind === "space_doc" ? (
+              <Stack className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            ) : (
+              <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            )}
             <FadeText
               as="button"
               type="button"
               className="min-w-0 flex-1 text-left"
-              title={tab.meta?.filename}
+              title={resolvedTitle}
               onClick={() => onSelect(tab.ref)}
             >
-              {tab.meta?.filename ?? (tab.ref.kind === "space_doc" ? "Space document" : "Preview")}
+              {resolvedTitle}
             </FadeText>
             <button
               type="button"
-              title="Close"
-              className="shrink-0 rounded p-0.5 opacity-60 hover:bg-accent hover:opacity-100"
+              title="Close tab"
+              aria-label={`Close ${resolvedTitle}`}
+              className={`shrink-0 rounded p-0.5 transition-opacity hover:bg-foreground/10 ${
+                isActive ? "opacity-60 hover:opacity-100" : "opacity-0 group-hover:opacity-60 hover:opacity-100"
+              }`}
               onClick={() => onClose(tab.ref)}
             >
               <X className="size-3" />
@@ -170,6 +187,23 @@ export function PreviewPane(props: PreviewPaneProps) {
   const { tabs, active, full, isMobile, onSelect, onClose, onCloseAll, onToggleFull, onOpenSpaceDoc } = props;
   const pane = useRef<HTMLElement | null>(null);
   const { width, resizing, startDrag, resetWidth } = usePreviewWidth(pane);
+  const [spaceMetaById, setSpaceMetaById] = useState<Record<string, SpaceDocResolvedMeta>>({});
+  const handleSpaceMeta = useCallback((meta: SpaceDocResolvedMeta) => {
+    setSpaceMetaById((prev) => {
+      const existing = prev[meta.docId];
+      if (
+        existing &&
+        existing.title === meta.title &&
+        existing.filename === meta.filename &&
+        existing.spaceId === meta.spaceId &&
+        existing.spaceName === meta.spaceName &&
+        existing.isProjectSpace === meta.isProjectSpace
+      ) {
+        return prev;
+      }
+      return { ...prev, [meta.docId]: meta };
+    });
+  }, []);
   // The address can name a file this session never opened — a deep link, a
   // reload, a link from a teammate. The pane shows it as a tab of its own
   // rather than rendering nothing.
@@ -179,6 +213,7 @@ export function PreviewPane(props: PreviewPaneProps) {
   // the same space document updates `chunk` and `page` immediately.
   const activeRef = tab !== undefined && active !== null && sameRef(tab.ref, active) ? active : (tab?.ref ?? null);
   const isSpaceDoc = activeRef?.kind === "space_doc";
+  const activeSpaceMeta = isSpaceDoc && activeRef ? spaceMetaById[activeRef.id] : undefined;
   const source = usePreviewSource(activeRef, tab?.meta);
   const download = useCallback(() => {
     if (source === null || source.url === null) return;
@@ -201,70 +236,125 @@ export function PreviewPane(props: PreviewPaneProps) {
 
   if (tab === undefined) return null;
 
+  const activeTitle = isSpaceDoc
+    ? (activeSpaceMeta?.title ?? tab.meta?.filename ?? "Space document")
+    : (source?.filename ?? "Preview");
+
   const body = (
-    <div className="flex h-full min-h-0 flex-col bg-background">
-      {/* The pane's first row is the window's first row: it drags the window
-          and stops short of the caption buttons. The pane's own controls sit
-          in one bordered group, away from the caption box, so its close
-          cannot be read as the window's. */}
+    <div className="flex h-full min-h-0 flex-col bg-background dark:bg-[#0f0f0f]">
+      {/* Unified borderless top bar: carries inline tabs and quiet unboxed
+          actions while clearing Windows caption buttons (and macOS traffic
+          lights in fullscreen/mobile) via the shared titlebar insets. */}
       <div
         {...titleBarDragDeep}
-        className={`flex ${TOP_ROW} shrink-0 items-center gap-2 border-b border-border px-3 ${CAPTION_BUTTONS_INSET} ${full || isMobile ? TRAFFIC_LIGHTS_INSET : ""}`}
+        className={`relative z-10 flex ${TOP_ROW} shrink-0 items-center gap-2 bg-background px-3 dark:bg-[#0f0f0f] ${CAPTION_BUTTONS_INSET} ${full || isMobile ? TRAFFIC_LIGHTS_INSET : ""}`}
       >
-        {isSpaceDoc ? (
-          <Stack className="size-4 shrink-0 text-muted-foreground" />
+        {shown.length > 1 ? (
+          <InlinePreviewTabs
+            tabs={shown}
+            active={tab.ref}
+            spaceMetaById={spaceMetaById}
+            onSelect={onSelect}
+            onClose={onClose}
+          />
         ) : (
-          <FileText className="size-4 shrink-0 text-muted-foreground" />
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            {isSpaceDoc ? (
+              <Stack className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            ) : (
+              <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            )}
+            <FadeText className="min-w-0 flex-1 text-sm font-medium text-foreground" title={activeTitle}>
+              {activeTitle}
+            </FadeText>
+          </div>
         )}
-        <FadeText
-          className="min-w-0 flex-1 text-sm font-medium"
-          title={isSpaceDoc ? (tab.meta?.filename ?? "Space document") : source?.filename}
-        >
-          {isSpaceDoc ? (tab.meta?.filename ?? "Space document") : (source?.filename ?? "Preview")}
-        </FadeText>
         <div
           role="group"
           aria-label="Preview controls"
-          className="mr-2 flex shrink-0 items-center gap-0.5 rounded-md border border-border bg-secondary/40 p-0.5"
+          className={`flex shrink-0 items-center gap-0.5 ${CUSTOM_TITLE_BAR ? "mr-2" : ""}`}
         >
-          {!isSpaceDoc && (
+          {!isSpaceDoc ? (
             <>
-              <Button variant="ghost" size="sm" className="size-9 px-0" onClick={download} title="Download">
+              <Button
+                variant="ghost"
+                size="sm"
+                className="size-7 rounded-lg px-0 text-muted-foreground hover:bg-foreground/[0.07] hover:text-foreground pointer-coarse:size-9"
+                onClick={download}
+                title="Download"
+              >
                 <DownloadSimple className="size-4" />
               </Button>
               <Button
                 variant="ghost"
                 size="sm"
-                className="size-9 px-0"
+                className="size-7 rounded-lg px-0 text-muted-foreground hover:bg-foreground/[0.07] hover:text-foreground pointer-coarse:size-9"
                 title="Open in a new window"
                 onClick={() => source?.url !== null && source !== null && openExternal(source.url)}
               >
                 <ArrowSquareOut className="size-4" />
               </Button>
             </>
+          ) : (
+            activeSpaceMeta && (
+              <>
+                {onOpenSpaceDoc && activeRef && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="size-7 rounded-lg px-0 text-muted-foreground hover:bg-foreground/[0.07] hover:text-foreground pointer-coarse:size-9"
+                    title={activeSpaceMeta.isProjectSpace ? "Open in Workspace" : "Open in Space"}
+                    onClick={() =>
+                      onOpenSpaceDoc(activeSpaceMeta.spaceId, activeSpaceMeta.docId, activeRef.chunk, activeRef.page)
+                    }
+                  >
+                    <ArrowSquareOut className="size-4" />
+                  </Button>
+                )}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="size-7 rounded-lg px-0 text-muted-foreground hover:bg-foreground/[0.07] hover:text-foreground pointer-coarse:size-9"
+                  title="Download original"
+                  onClick={() => void downloadSpaceOriginal(activeSpaceMeta.docId, activeSpaceMeta.filename)}
+                >
+                  <DownloadSimple className="size-4" />
+                </Button>
+              </>
+            )
           )}
           <Button
             variant="ghost"
             size="sm"
-            className="size-9 px-0"
+            className="size-7 rounded-lg px-0 text-muted-foreground hover:bg-foreground/[0.07] hover:text-foreground pointer-coarse:size-9"
             title={full ? "Leave full screen" : "Full screen"}
             onClick={onToggleFull}
           >
             {full ? <ArrowsInSimple className="size-4" /> : <ArrowsOutSimple className="size-4" />}
           </Button>
-          <Button variant="ghost" size="sm" className="size-9 px-0" title="Close preview" onClick={onCloseAll}>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="size-7 rounded-lg px-0 text-muted-foreground hover:bg-foreground/[0.07] hover:text-foreground pointer-coarse:size-9"
+            title="Close preview"
+            onClick={onCloseAll}
+          >
             <X className="size-4" />
           </Button>
         </div>
       </div>
-      {shown.length > 1 && <PreviewTabs tabs={shown} active={tab.ref} onSelect={onSelect} onClose={onClose} />}
-      <div className="min-h-0 flex-1">
+      <div className="relative min-h-0 flex-1">
+        {/* Soft downward shading veil below the borderless preview top bar. */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 z-[9] h-6 bg-gradient-to-b from-background via-background/45 to-transparent dark:from-[#0f0f0f] dark:via-[#0f0f0f]/45"
+        />
         {activeRef?.kind === "space_doc" ? (
           <SpaceDocumentPreview
             docId={activeRef.id}
             chunk={activeRef.chunk}
             page={activeRef.page}
-            onOpenInSpace={onOpenSpaceDoc}
+            onResolved={handleSpaceMeta}
           />
         ) : (
           <PreviewBody source={source} />
@@ -275,27 +365,26 @@ export function PreviewPane(props: PreviewPaneProps) {
 
   if (full) {
     return (
-      <div {...titleBarDrag} className="fixed inset-0 z-50 bg-background">
+      <div {...titleBarDrag} className="fixed inset-0 z-50 bg-background dark:bg-[#0f0f0f]">
         {body}
       </div>
     );
   }
   if (isMobile) {
     return (
-      <div className="fixed inset-0 z-50 flex flex-col bg-background pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+      <div className="fixed inset-0 z-50 flex flex-col bg-background pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] dark:bg-[#0f0f0f]">
         {body}
       </div>
     );
   }
   // The pane's width is its own: the drag handle on the left edge sets it, and
-  // the chat column keeps the width it has. The 22rem minimum is what the
-  // header needs for the icon and the four size-9 controls beside the 138 px
-  // caption box; the cap stops the pane at 900 px or at the row less 28rem,
-  // so the chat column never falls below that on a wide window.
+  // the chat column keeps the width it has. The 22rem minimum clears the
+  // unified header, inline tabs, action buttons, and 138px Windows caption
+  // buttons inset; the cap stops the pane at 900px or at the row less 28rem.
   return (
     <aside
       ref={pane}
-      className={`relative flex h-full shrink-0 flex-col border-l border-border max-w-[min(900px,calc(100%-28rem))] md:min-w-[22rem] ${
+      className={`relative flex h-full shrink-0 flex-col border-l border-foreground/[0.07] max-w-[min(900px,calc(100%-28rem))] md:min-w-[22rem] ${
         resizing ? "" : "transition-[width] duration-150"
       }`}
       style={{ width }}
@@ -306,7 +395,7 @@ export function PreviewPane(props: PreviewPaneProps) {
           the pane. */}
       <div
         className="absolute bottom-0 left-0 top-[44px] z-10 w-1 cursor-col-resize bg-transparent transition-colors hover:bg-ring"
-        title="Drag to resize · double-click to reset"
+        title="Drag to resize, double-click to reset"
         onMouseDown={startDrag}
         onDoubleClick={resetWidth}
       />

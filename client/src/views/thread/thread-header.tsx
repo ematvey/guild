@@ -47,6 +47,8 @@ export function ThreadHeader({
   chatId,
   title,
   titleLoading,
+  quiet = false,
+  previewOpen = false,
   project,
   machineLabel,
   machineOnline,
@@ -68,6 +70,10 @@ export function ThreadHeader({
   chatId: string | null;
   title: string;
   titleLoading: boolean;
+  /** Empty new-thread surface: keep drag clearance without printing a redundant title. */
+  quiet?: boolean;
+  /** Right-side preview pane reaches the window edge, so it reserves Windows caption buttons. */
+  previewOpen?: boolean;
   project?: PickedProject | null;
   machineLabel?: string | null;
   machineOnline?: boolean;
@@ -156,7 +162,7 @@ export function ThreadHeader({
             }
           : undefined
       }
-      className={`flex items-center gap-2 border-b border-border px-3 ${TOP_ROW} pt-[env(safe-area-inset-top)] text-sm ${CAPTION_BUTTONS_INSET}`}
+      className={`relative z-10 flex shrink-0 items-center gap-2 bg-[var(--chat-background,var(--background))] px-3 ${TOP_ROW} pt-[env(safe-area-inset-top)] text-sm ${previewOpen ? "" : CAPTION_BUTTONS_INSET}`}
     >
       {onOpenDrawer && (
         <Button
@@ -169,7 +175,7 @@ export function ThreadHeader({
           <List />
         </Button>
       )}
-      {isChildThread && childTree?.parent ? (
+      {quiet ? null : isChildThread && childTree?.parent ? (
         <ChildThreadHeader tree={childTree} onBack={onOpenChat} />
       ) : (
         <div className="flex min-w-0 items-center gap-2">
