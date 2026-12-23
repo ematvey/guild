@@ -1,31 +1,45 @@
+// Low-level Connection settings tab (last tab, locked by default):
+// displays read-only endpoint, OAuth app credentials, personal token headers,
+// and shared service credentials until explicitly unlocked via "Unlock to edit"
+// so working credentials and URLs cannot be altered accidentally.
+
 import { useEffect, useState } from "react";
 import {
   ArrowDown,
+  ArrowRight,
   ArrowUp,
-  Robot,
-  Check,
+  ArrowsClockwise,
   CaretDown,
   CaretRight,
+  Check,
   Copy,
-  Info,
   Key,
+  Lock,
+  LockOpen,
   Plus,
+  Robot,
   Trash,
   UserCheck,
 } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
+import { FadeText } from "@guild/ui/components/fade-text";
 import { Input } from "@guild/ui/components/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import { serverUrl } from "../../../lib/session";
 import { Field } from "../../settings/components/field";
 import {
+  CEILING_NONE,
+  MEMBER_AUTH_GUIDANCE,
+  ceilingDisplayLabel,
+  ceilingFromSelectValue,
+  ceilingToSelectValue,
   deleteSharedConnection,
   getDefaultMemberAuthMethod,
   getMemberAuthCapabilityLabel,
   getSupportedMemberAuthModes,
+  integrationTrackKind,
   isMemberAuthAllowed,
-  MEMBER_AUTH_GUIDANCE,
   reorderSharedConnections,
   toMemberAuthInput,
   upsertIntegration,
@@ -36,12 +50,7 @@ import {
   type OrgTeamRow,
   type SharedConnectionRow,
   type ToolCeiling,
-  ceilingDisplayLabel,
-  ceilingFromSelectValue,
-  ceilingToSelectValue,
-  CEILING_NONE,
 } from "./gateway-api";
-import { FadeText } from "@guild/ui/components/fade-text";
 
 export function CapabilityBadge({ label, compact = false }: { label: string; compact?: boolean }) {
   const lower = label.toLowerCase();
@@ -63,8 +72,8 @@ const MEMBER_AUTH_METHOD_OPTIONS: readonly {
 }[] = [
   {
     id: "oauth_dcr",
-    title: "Automatic OAuth (DCR)",
-    desc: "App-less OAuth, zero app setup",
+    title: "App-less OAuth (DCR)",
+    desc: "Zero OAuth app setup",
   },
   {
     id: "oauth_static",
@@ -93,16 +102,16 @@ export function CopyableCode({ value, label }: { value: string; label?: string }
   };
 
   return (
-    <span className="inline-flex max-w-full items-center gap-1 rounded border border-border bg-muted/60 px-2 py-0.5 font-mono text-sm text-foreground">
+    <span className="inline-flex max-w-full items-center gap-1.5 font-mono text-sm text-foreground">
       <FadeText>{value}</FadeText>
       <button
         type="button"
         onClick={() => void copy()}
         title={label ? `Copy ${label}` : "Copy"}
         aria-label={label ? `Copy ${label}` : `Copy ${value}`}
-        className="shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+        className="shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
       >
-        {copied ? <Check className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+        {copied ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
       </button>
     </span>
   );
@@ -149,11 +158,11 @@ export function AllowedTeamsEditor({
   teams: OrgTeamRow[];
 }) {
   return (
-    <div className="space-y-2.5 rounded-md border border-border bg-muted/30 p-3">
+    <div className="space-y-3 border-t border-border/60 pt-3">
       {teams.length > 0 && (
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           <div className="text-sm font-medium text-muted-foreground">Allowed Guild teams</div>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap gap-2">
             {teams.map((t) => {
               const selected = hasTeamInInput(value, t.name);
               return (
@@ -162,13 +171,13 @@ export function AllowedTeamsEditor({
                   type="button"
                   aria-pressed={selected}
                   onClick={() => onChange(toggleTeamInInput(value, t.name))}
-                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-sm transition-colors ${
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-sm transition-colors ${
                     selected
                       ? "border-foreground bg-foreground text-background"
                       : "border-border bg-background text-foreground hover:bg-accent"
                   }`}
                 >
-                  {selected ? <Check className="size-3" /> : <Plus className="size-3 text-muted-foreground" />}
+                  {selected ? <Check className="size-3.5" /> : <Plus className="size-3.5 text-muted-foreground" />}
                   <span>{t.name}</span>
                 </button>
               );
@@ -197,7 +206,13 @@ function audienceLabel(mode: AudienceMode): string {
   return "Specific teams";
 }
 
-function SharedConnectionCard({
+function methodTitle(method?: MemberAuthMethod): string {
+  if (method === "oauth_static") return "OAuth App (Static Client ID & Secret)";
+  if (method === "personal_token") return "Personal API token / header";
+  return "App-less OAuth (Dynamic Client Registration)";
+}
+
+function SharedConnectionEditorRow({
   slug,
   teams,
   conn,
@@ -230,9 +245,6 @@ function SharedConnectionCard({
   const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
-    // Only resync local form inputs when the card is collapsed so live WebSocket
-    // pushes from other admins update headers/order/badges without clobbering
-    // unsaved edits inside an expanded shared-connection editor.
     if (expanded) return;
     setLabel(conn.label);
     setEnabled(conn.enabled);
@@ -290,8 +302,8 @@ function SharedConnectionCard({
   const allowedTeams = conn.allowed_teams ?? [];
 
   return (
-    <div className="rounded-lg border border-border bg-card">
-      <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
+    <div className="border-b border-border py-3 last:border-b-0">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
@@ -304,9 +316,7 @@ function SharedConnectionCard({
           )}
           <span className="shrink-0 font-mono text-sm text-muted-foreground">#{index + 1}</span>
           <FadeText className="text-sm font-medium text-foreground">{conn.label || conn.name}</FadeText>
-          <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-muted-foreground">
-            {conn.name}
-          </code>
+          <code className="shrink-0 font-mono text-sm text-muted-foreground">{conn.name}</code>
           {!conn.enabled && <span className="text-sm text-muted-foreground">· Disabled</span>}
           <span className="text-sm text-muted-foreground">· {ceilingDisplayLabel(conn.ceiling)}</span>
           <FadeText className="hidden text-sm text-muted-foreground sm:inline">
@@ -353,7 +363,7 @@ function SharedConnectionCard({
       </div>
 
       {expanded && (
-        <div className="space-y-4 border-t border-border px-4 py-4">
+        <div className="mt-4 space-y-4 border-t border-border/60 pt-4">
           <div className="grid gap-4 sm:grid-cols-3">
             <Field label="Connection slug">
               <Input value={conn.name} disabled className="font-mono text-sm" />
@@ -404,20 +414,20 @@ function SharedConnectionCard({
                   checked={allowAutonomous}
                   onChange={(e) => setAllowAutonomous(e.target.checked)}
                 />
-                <span>Allow autonomous agents / routines (no user identity)</span>
+                <span>Allow autonomous agents / routines</span>
               </label>
             </div>
           </div>
 
           {audienceMode === "teams" && <AllowedTeamsEditor value={teamsText} onChange={setTeamsText} teams={teams} />}
 
-          <div className="space-y-3 rounded-md border border-border bg-background/60 p-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+          <div className="space-y-3 border-t border-border/60 pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <span className="flex items-center gap-1.5 font-medium text-foreground">
                 <Key className="size-3.5 text-muted-foreground" /> Shared credentials (write-only)
               </span>
               {conn.secret_keys && conn.secret_keys.length > 0 && (
-                <span className="text-sm text-muted-foreground">
+                <span className="text-muted-foreground">
                   Stored: <code className="font-mono text-foreground">{conn.secret_keys.join(", ")}</code>
                 </span>
               )}
@@ -437,23 +447,16 @@ function SharedConnectionCard({
             </div>
           </div>
 
-          <details className="rounded-md border border-border bg-muted/20 px-3.5 py-2.5 text-sm">
-            <summary className="cursor-pointer select-none font-medium text-muted-foreground hover:text-foreground">
-              Advanced: Upstream URL override{urlOverride.trim() ? " (configured)" : ""}
-            </summary>
-            <div className="mt-3">
-              <Field
-                label="Upstream MCP URL override"
-                hint="Optional. Overrides the integration's default MCP URL for this shared connection only."
-              >
-                <Input
-                  value={urlOverride}
-                  onChange={(e) => setUrlOverride(e.target.value)}
-                  placeholder="https://mcp.example.com/mcp"
-                />
-              </Field>
-            </div>
-          </details>
+          <Field
+            label="Upstream MCP URL override (optional)"
+            hint="Overrides the integration's default MCP URL for this shared connection only."
+          >
+            <Input
+              value={urlOverride}
+              onChange={(e) => setUrlOverride(e.target.value)}
+              placeholder="https://mcp.example.com/mcp"
+            />
+          </Field>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <Button type="button" size="sm" onClick={() => void save()} disabled={saving}>
@@ -535,9 +538,9 @@ function AddSharedConnectionForm({
   };
 
   return (
-    <div className="space-y-4 rounded-lg border border-primary/40 bg-card p-4">
+    <div className="space-y-4 border-y border-border py-4">
       <div className="flex items-center justify-between gap-2">
-        <h4 className="text-sm font-medium text-foreground">New shared connection</h4>
+        <h4 className="text-sm font-semibold text-foreground">New shared credential tier</h4>
         <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
           Cancel
         </Button>
@@ -591,14 +594,14 @@ function AddSharedConnectionForm({
           </label>
           <label className="flex items-center gap-2 text-sm text-foreground">
             <input type="checkbox" checked={allowAutonomous} onChange={(e) => setAllowAutonomous(e.target.checked)} />
-            <span>Allow autonomous agents / routines (no user identity)</span>
+            <span>Allow autonomous agents / routines</span>
           </label>
         </div>
       </div>
 
       {audienceMode === "teams" && <AllowedTeamsEditor value={teamsText} onChange={setTeamsText} teams={teams} />}
 
-      <div className="grid gap-3 rounded-md border border-border bg-background/60 p-3.5 sm:grid-cols-2">
+      <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Credential header name">
           <Input value={headerName} onChange={(e) => setHeaderName(e.target.value)} placeholder="Authorization" />
         </Field>
@@ -612,20 +615,13 @@ function AddSharedConnectionForm({
         </Field>
       </div>
 
-      <details className="rounded-md border border-border bg-muted/20 px-3.5 py-2.5 text-sm">
-        <summary className="cursor-pointer select-none font-medium text-muted-foreground hover:text-foreground">
-          Advanced: Upstream URL override
-        </summary>
-        <div className="mt-3">
-          <Field label="Upstream MCP URL override">
-            <Input
-              value={urlOverride}
-              onChange={(e) => setUrlOverride(e.target.value)}
-              placeholder="https://mcp.example.com/mcp"
-            />
-          </Field>
-        </div>
-      </details>
+      <Field label="Upstream MCP URL override (optional)">
+        <Input
+          value={urlOverride}
+          onChange={(e) => setUrlOverride(e.target.value)}
+          placeholder="https://mcp.example.com/mcp"
+        />
+      </Field>
 
       <div className="flex items-center gap-2">
         <Button type="button" size="sm" onClick={() => void create()} disabled={saving}>
@@ -642,12 +638,25 @@ function AddSharedConnectionForm({
 export function ConnectionsTab({
   row,
   teams,
+  siblings = [],
   onChanged,
+  onOpenSibling,
+  onDelete,
+  onTestConnection,
+  testingConnection = false,
 }: {
   row: IntegrationRow;
   teams: OrgTeamRow[];
+  siblings?: IntegrationRow[];
   onChanged: () => Promise<void>;
+  onOpenSibling?: (slug: string) => void;
+  onDelete?: () => Promise<void>;
+  onTestConnection?: () => Promise<void>;
+  testingConnection?: boolean;
 }) {
+  // Low-level plumbing (OAuth credentials, tokens, upstream URL, delete) is locked by default.
+  const [unlocked, setUnlocked] = useState(false);
+
   // Base integration settings
   const [label, setLabel] = useState(row.label);
   const [url, setUrl] = useState(row.url);
@@ -658,7 +667,7 @@ export function ConnectionsTab({
   const [addingShared, setAddingShared] = useState(false);
   const [reordering, setReordering] = useState(false);
 
-  // Member Auth settings
+  // Member Auth low-level credentials
   const ma = row.member_auth;
   const memberAuthAllowed = isMemberAuthAllowed(row);
   const supportedModes = getSupportedMemberAuthModes(row);
@@ -670,6 +679,7 @@ export function ConnectionsTab({
   const selectableModes: MemberAuthMethod[] = unsupportedSavedMethod
     ? [...supportedModes, unsupportedSavedMethod]
     : supportedModes;
+
   const resolveInitialMethod = (target: IntegrationRow): MemberAuthMethod => {
     const nextMa = target.member_auth;
     const modes = getSupportedMemberAuthModes(target);
@@ -680,10 +690,6 @@ export function ConnectionsTab({
 
   const [maEnabled, setMaEnabled] = useState(memberAuthAllowed && Boolean(ma?.enabled));
   const [maMethod, setMaMethod] = useState<MemberAuthMethod>(() => resolveInitialMethod(row));
-  const [maCeiling, setMaCeiling] = useState<ToolCeiling>(ma?.ceiling ?? "");
-  const [maAudienceMode, setMaAudienceMode] = useState<AudienceMode>(ma?.audience_mode ?? "org");
-  const [maTeamsText, setMaTeamsText] = useState((ma?.allowed_teams ?? []).join(", "));
-  const [maRequiredTeams, setMaRequiredTeams] = useState<string[]>(ma?.required_teams ?? []);
   const [maUrlOverride, setMaUrlOverride] = useState(ma?.url_override ?? "");
   const [maTokenHeader, setMaTokenHeader] = useState(ma?.token_header ?? "");
   const [maTokenPrefix, setMaTokenPrefix] = useState(ma?.token_prefix ?? "");
@@ -696,6 +702,8 @@ export function ConnectionsTab({
   const [savingMember, setSavingMember] = useState(false);
 
   useEffect(() => {
+    setUnlocked(false);
+    setAddingShared(false);
     setLabel(row.label);
     setUrl(row.url);
     setBaseDirty(false);
@@ -710,10 +718,6 @@ export function ConnectionsTab({
           ? nextMa.method
           : (modes[0] ?? getDefaultMemberAuthMethod(row)),
     );
-    setMaCeiling(nextMa?.ceiling ?? "");
-    setMaAudienceMode(nextMa?.audience_mode ?? "org");
-    setMaTeamsText((nextMa?.allowed_teams ?? []).join(", "));
-    setMaRequiredTeams(nextMa?.required_teams ?? []);
     setMaUrlOverride(nextMa?.url_override ?? "");
     setMaTokenHeader(nextMa?.token_header ?? "");
     setMaTokenPrefix(nextMa?.token_prefix ?? "");
@@ -745,10 +749,6 @@ export function ConnectionsTab({
           ? nextMa.method
           : (modes[0] ?? getDefaultMemberAuthMethod(row)),
     );
-    setMaCeiling(nextMa?.ceiling ?? "");
-    setMaAudienceMode(nextMa?.audience_mode ?? "org");
-    setMaTeamsText((nextMa?.allowed_teams ?? []).join(", "));
-    setMaRequiredTeams(nextMa?.required_teams ?? []);
     setMaUrlOverride(nextMa?.url_override ?? "");
     setMaTokenHeader(nextMa?.token_header ?? "");
     setMaTokenPrefix(nextMa?.token_prefix ?? "");
@@ -761,6 +761,7 @@ export function ConnectionsTab({
   const sharedConnections = row.shared_connections ?? [];
   const callbackUrl = `${serverUrl().replace(/\/$/, "")}/oauth/mcp/callback`;
   const hasStoredClientSecret = Boolean(ma?.secret_keys?.includes("oauth_client_secret"));
+  const trackKind = integrationTrackKind(row);
 
   const saveBase = async () => {
     if (!url.trim()) {
@@ -782,7 +783,7 @@ export function ConnectionsTab({
           : { ...toMemberAuthInput(row.member_auth), enabled: false },
       });
       setBaseDirty(false);
-      toast.success("Integration settings saved");
+      toast.success("Endpoint and identity saved");
       await onChanged();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
@@ -809,14 +810,6 @@ export function ConnectionsTab({
     }
   };
 
-  const toggleRequiredTeam = (teamName: string, checked: boolean) => {
-    setMemberDirty(true);
-    setMaRequiredTeams((prev) => {
-      if (checked) return prev.includes(teamName) ? prev : [...prev, teamName].sort();
-      return prev.filter((t) => t !== teamName);
-    });
-  };
-
   const saveMemberAuth = async () => {
     setSavingMember(true);
     try {
@@ -834,13 +827,10 @@ export function ConnectionsTab({
         config: row.config,
         tool_curation: row.tool_curation ?? {},
         member_auth: {
+          ...toMemberAuthInput(row.member_auth),
           enabled: maEnabled,
           method: maMethod,
           url_override: maUrlOverride.trim(),
-          ceiling: maCeiling,
-          audience_mode: maAudienceMode,
-          allowed_teams: maAudienceMode === "teams" ? parseTeamsInput(maTeamsText) : [],
-          required_teams: maRequiredTeams,
           token_header: maMethod === "personal_token" ? maTokenHeader.trim() || undefined : undefined,
           token_prefix:
             maMethod === "personal_token" && (maTokenHeader.trim() !== "" || maTokenPrefix !== "")
@@ -861,7 +851,7 @@ export function ConnectionsTab({
       });
       setOauthClientSecret("");
       setMemberDirty(false);
-      toast.success("Member Auth settings saved");
+      toast.success("Member sign-in credentials saved");
       await onChanged();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
@@ -927,52 +917,449 @@ export function ConnectionsTab({
     </div>
   );
 
+  const modelDescription =
+    trackKind === "personal"
+      ? "Personal integration (per-member login)"
+      : trackKind === "both"
+        ? "Personal + Shared (consider splitting into separate integrations)"
+        : "Shared integration (org-managed credentials)";
+
+  /* ---------- Locked Read-Only View (Default) ---------- */
+  if (!unlocked) {
+    return (
+      <div className="space-y-8">
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border bg-muted/20 px-4 py-3.5">
+          <div className="flex items-start gap-3">
+            <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted-foreground">
+              <Lock className="size-4" />
+            </span>
+            <div>
+              <div className="text-sm font-semibold text-foreground">Low-level connection settings are locked</div>
+              <p className="mt-0.5 text-sm text-muted-foreground">
+                OAuth credentials, tokens, and upstream MCP URLs rarely change. Unlock only when rotating secrets or
+                updating endpoints to avoid interrupting active connections.
+              </p>
+            </div>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {onTestConnection && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void onTestConnection()}
+                disabled={testingConnection}
+              >
+                <ArrowsClockwise className={`size-3.5 ${testingConnection ? "animate-spin" : ""}`} /> Test connection
+              </Button>
+            )}
+            <Button type="button" variant="outline" size="sm" onClick={() => setUnlocked(true)}>
+              <LockOpen className="size-3.5" /> Unlock to edit
+            </Button>
+          </div>
+        </div>
+
+        {/* Identity & upstream MCP */}
+        <section className="space-y-3">
+          <h2 className="text-sm font-semibold text-foreground">Identity &amp; upstream MCP</h2>
+          <dl className="divide-y divide-border/60 border-y border-border text-sm">
+            <div className="grid gap-2 py-3 sm:grid-cols-[13rem_minmax(0,1fr)_13rem] sm:items-center">
+              <dt className="text-muted-foreground">Integration model</dt>
+              <dd className="text-foreground">{modelDescription}</dd>
+              <dd className="text-muted-foreground sm:text-right">Credential architecture</dd>
+            </div>
+            <div className="grid gap-2 py-3 sm:grid-cols-[13rem_minmax(0,1fr)_13rem] sm:items-center">
+              <dt className="text-muted-foreground">Display label</dt>
+              <dd className="text-foreground">{row.label || row.name}</dd>
+              <dd className="text-muted-foreground sm:text-right">Shown in Work &amp; Admin</dd>
+            </div>
+            <div className="grid gap-2 py-3 sm:grid-cols-[13rem_minmax(0,1fr)_13rem] sm:items-center">
+              <dt className="text-muted-foreground">Slug &amp; tool namespace</dt>
+              <dd className="font-mono text-foreground">
+                {row.name} <span className="text-muted-foreground">→ {row.name}_*</span>
+              </dd>
+              <dd className="text-muted-foreground sm:text-right">Immutable identifier</dd>
+            </div>
+            <div className="grid gap-2 py-3 sm:grid-cols-[13rem_minmax(0,1fr)_13rem] sm:items-center">
+              <dt className="text-muted-foreground">Upstream MCP URL</dt>
+              <dd className="break-all font-mono text-foreground">{row.url}</dd>
+              <dd className="text-muted-foreground sm:text-right">SSRF-validated by Gateway</dd>
+            </div>
+          </dl>
+        </section>
+
+        {/* Personal OAuth / token credentials summary */}
+        {memberAuthAllowed && ma?.enabled && (
+          <section className="space-y-3">
+            <h2 className="text-sm font-semibold text-foreground">Member sign-in credentials</h2>
+            <dl className="divide-y divide-border/60 border-y border-border text-sm">
+              <div className="grid gap-2 py-3 sm:grid-cols-[13rem_minmax(0,1fr)_13rem] sm:items-center">
+                <dt className="text-muted-foreground">Authentication method</dt>
+                <dd className="text-foreground">{methodTitle(ma.method)}</dd>
+                <dd className="text-muted-foreground sm:text-right">{getMemberAuthCapabilityLabel(row, ma.method)}</dd>
+              </div>
+              {ma.method !== "personal_token" && (
+                <div className="grid gap-2 py-3 sm:grid-cols-[13rem_minmax(0,1fr)_13rem] sm:items-center">
+                  <dt className="text-muted-foreground">Redirect callback URL</dt>
+                  <dd className="min-w-0">
+                    <CopyableCode value={callbackUrl} label="OAuth callback URL" />
+                  </dd>
+                  <dd className="text-muted-foreground sm:text-right">Copyable while locked</dd>
+                </div>
+              )}
+              {ma.method === "oauth_static" && (
+                <>
+                  <div className="grid gap-2 py-3 sm:grid-cols-[13rem_minmax(0,1fr)_13rem] sm:items-center">
+                    <dt className="text-muted-foreground">Client ID</dt>
+                    <dd className="font-mono text-foreground">{ma.oauth_config?.client_id || "Not set"}</dd>
+                    <dd className="text-muted-foreground sm:text-right">Provider OAuth app</dd>
+                  </div>
+                  <div className="grid gap-2 py-3 sm:grid-cols-[13rem_minmax(0,1fr)_13rem] sm:items-center">
+                    <dt className="text-muted-foreground">Client Secret</dt>
+                    <dd className="flex items-center gap-2">
+                      <span className="font-mono text-muted-foreground">
+                        {hasStoredClientSecret ? "••••••••••••••" : "Not stored"}
+                      </span>
+                      {hasStoredClientSecret && (
+                        <span className="text-emerald-600 dark:text-emerald-400">Encrypted in Guild Gateway</span>
+                      )}
+                    </dd>
+                    <dd className="text-muted-foreground sm:text-right">Write-only</dd>
+                  </div>
+                </>
+              )}
+              {ma.method === "personal_token" && (
+                <div className="grid gap-2 py-3 sm:grid-cols-[13rem_minmax(0,1fr)_13rem] sm:items-center">
+                  <dt className="text-muted-foreground">Token header</dt>
+                  <dd className="font-mono text-foreground">
+                    {ma.token_header || "Authorization"}
+                    {ma.token_prefix !== undefined ? ` (${ma.token_prefix || "raw"})` : " (Bearer )"}
+                  </dd>
+                  <dd className="text-muted-foreground sm:text-right">Per-member encrypted vault</dd>
+                </div>
+              )}
+            </dl>
+          </section>
+        )}
+
+        {/* Shared credentials summary */}
+        {sharedConnections.length > 0 && (
+          <section className="space-y-3">
+            <h2 className="text-sm font-semibold text-foreground">
+              Shared service credentials ({sharedConnections.length})
+            </h2>
+            <dl className="divide-y divide-border/60 border-y border-border text-sm">
+              {sharedConnections.map((sc, idx) => (
+                <div key={sc.name} className="grid gap-2 py-3 sm:grid-cols-[13rem_minmax(0,1fr)_13rem] sm:items-center">
+                  <dt className="flex items-center gap-2 text-foreground">
+                    {sharedConnections.length > 1 && (
+                      <span className="font-mono text-muted-foreground">#{idx + 1}</span>
+                    )}
+                    <span className="font-medium">{sc.label || sc.name}</span>
+                    <code className="font-mono text-muted-foreground">{sc.name}</code>
+                  </dt>
+                  <dd className="text-muted-foreground">
+                    {sc.secret_keys?.length > 0 ? (
+                      <span className="text-emerald-600 dark:text-emerald-400">
+                        Stored headers: <code className="font-mono">{sc.secret_keys.join(", ")}</code>
+                      </span>
+                    ) : (
+                      "No credential headers stored"
+                    )}
+                    {sc.url_override ? ` · URL override: ${sc.url_override}` : ""}
+                  </dd>
+                  <dd className="text-muted-foreground sm:text-right">
+                    {ceilingDisplayLabel(sc.ceiling)} · {sc.allow_autonomous ? "Autonomous" : "Interactive"}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+        )}
+
+        {/* Related sibling & locked danger zone */}
+        <section className="space-y-3">
+          <h2 className="text-sm font-semibold text-foreground">Related &amp; danger zone</h2>
+          <div className="divide-y divide-border/60 border-y border-border">
+            {siblings.map((sib) => (
+              <div key={sib.name} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
+                <div>
+                  <div className="font-medium text-foreground">Sibling integration: {sib.label || sib.name}</div>
+                  <div className="mt-0.5 text-muted-foreground">
+                    {integrationTrackKind(sib) === "personal"
+                      ? "Separate personal member-auth integration for this service."
+                      : "Separate shared organization-credential integration for this service."}
+                  </div>
+                </div>
+                {onOpenSibling && (
+                  <Button type="button" variant="outline" size="sm" onClick={() => onOpenSibling(sib.name)}>
+                    Open {sib.label || sib.name} <ArrowRight className="size-3.5" />
+                  </Button>
+                )}
+              </div>
+            ))}
+            {onDelete && (
+              <div className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
+                <div>
+                  <div className="font-medium text-foreground">Delete {row.label || row.name}</div>
+                  <div className="mt-0.5 text-muted-foreground">
+                    Removes this integration and all associated member connections. Unlock above first to enable.
+                  </div>
+                </div>
+                <Button type="button" variant="outline" size="sm" disabled className="text-destructive">
+                  <Trash className="size-3.5" /> Delete integration
+                </Button>
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  /* ---------- Unlocked Edit Mode ---------- */
   return (
     <div className="space-y-8">
-      {/* 1. Integration base fields */}
-      <section className="space-y-4 rounded-lg border border-border bg-card p-4">
-        <div>
-          <h2 className="text-sm font-semibold text-foreground">Endpoint &amp; identity</h2>
-          <p className="text-sm text-muted-foreground">
-            Default upstream MCP URL shared by connections unless overridden individually.
-          </p>
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-amber-500/40 bg-amber-500/5 px-4 py-3 text-sm">
+        <div className="flex items-start gap-2.5">
+          <LockOpen className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+          <div>
+            <div className="font-medium text-foreground">Connection settings unlocked</div>
+            <p className="mt-0.5 text-muted-foreground">
+              Changes to OAuth secrets, headers, or the upstream MCP URL take effect immediately in Guild Gateway.
+            </p>
+          </div>
         </div>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Display label">
-            <Input
-              value={label}
-              onChange={(e) => {
-                setBaseDirty(true);
-                setLabel(e.target.value);
-              }}
-            />
-          </Field>
-          <Field label="Default upstream MCP URL">
-            <Input
-              value={url}
-              onChange={(e) => {
-                setBaseDirty(true);
-                setUrl(e.target.value);
-              }}
-              placeholder="https://mcp.example.com/mcp"
-            />
-          </Field>
+        <Button type="button" variant="outline" size="sm" onClick={() => setUnlocked(false)}>
+          <Lock className="size-3.5" /> Lock settings
+        </Button>
+      </div>
+
+      {/* 1. Integration base fields (v0.7 two-column calm rhythm) */}
+      <section className="space-y-4 border-b border-border pb-8">
+        <h2 className="text-sm font-semibold text-foreground">Identity &amp; upstream MCP</h2>
+        <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_18rem]">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Display label">
+              <Input
+                value={label}
+                onChange={(e) => {
+                  setBaseDirty(true);
+                  setLabel(e.target.value);
+                }}
+              />
+            </Field>
+            <Field label="Default upstream MCP URL">
+              <Input
+                value={url}
+                onChange={(e) => {
+                  setBaseDirty(true);
+                  setUrl(e.target.value);
+                }}
+                placeholder="https://mcp.example.com/mcp"
+                className="font-mono text-sm"
+              />
+            </Field>
+          </div>
+          <p className="text-sm text-muted-foreground xl:pt-6">
+            Tools are namespaced as <code className="font-mono text-foreground">{row.name}_*</code> so separate Personal
+            and Shared integrations never collide.
+          </p>
         </div>
         <Button type="button" size="sm" onClick={() => void saveBase()} disabled={savingBase}>
           {savingBase ? "Saving…" : "Save endpoint"}
         </Button>
       </section>
 
-      {/* 2. Shared connections */}
-      <section className="space-y-3">
+      {/* 2. Member Auth credentials */}
+      {memberAuthAllowed && (
+        <section className="space-y-5 border-b border-border pb-8">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                  <UserCheck className="size-4 text-muted-foreground" /> Member sign-in credentials
+                </h2>
+                <CapabilityBadge label={getMemberAuthCapabilityLabel(row, maMethod)} />
+              </div>
+              <p className="mt-0.5 text-sm text-muted-foreground">
+                Configure how members authenticate their personal account. Team access and onboarding live under Access
+                &amp; Teams.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={maEnabled}
+              aria-label="Enable Member Auth"
+              onClick={() => {
+                setMemberDirty(true);
+                setMaEnabled((prev) => {
+                  const next = !prev;
+                  if (next && supportedModes.length > 0 && !selectableModes.includes(maMethod)) {
+                    setMaMethod(supportedModes[0]);
+                  }
+                  return next;
+                });
+              }}
+              className="flex items-center gap-2 rounded-md px-2 py-1 text-sm outline-none hover:bg-accent"
+            >
+              <span className="text-muted-foreground">{maEnabled ? "Enabled" : "Disabled"}</span>
+              <span
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                  maEnabled ? "bg-foreground" : "bg-muted-foreground/30"
+                }`}
+              >
+                <span
+                  className={`inline-block size-4 rounded-full bg-background shadow-sm transition-transform ${
+                    maEnabled ? "translate-x-4" : "translate-x-0.5"
+                  }`}
+                />
+              </span>
+            </button>
+          </div>
+
+          {maEnabled && (
+            <div className="space-y-5">
+              <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_18rem]">
+                <div
+                  className={`grid gap-2 ${
+                    selectableModes.length === 1
+                      ? "max-w-sm sm:grid-cols-1"
+                      : selectableModes.length === 2
+                        ? "sm:grid-cols-2"
+                        : "sm:grid-cols-3"
+                  }`}
+                >
+                  {MEMBER_AUTH_METHOD_OPTIONS.filter((opt) => selectableModes.includes(opt.id)).map((opt) => {
+                    const active = maMethod === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => {
+                          setMemberDirty(true);
+                          setMaMethod(opt.id);
+                        }}
+                        className={`rounded-md border px-3 py-2.5 text-left transition-colors ${
+                          active
+                            ? "border-foreground bg-accent/50 text-foreground"
+                            : "border-border bg-background text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        <div className="text-sm font-medium text-foreground">{opt.title}</div>
+                        <div className="mt-0.5 text-sm text-muted-foreground">{opt.desc}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-sm text-muted-foreground">{MEMBER_AUTH_GUIDANCE[maMethod]}</p>
+              </div>
+
+              {maMethod === "oauth_static" && (
+                <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_18rem]">
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                      <span>Redirect callback URL:</span>
+                      <CopyableCode value={callbackUrl} label="OAuth callback URL" />
+                    </div>
+                    {oauthFields}
+                  </div>
+                  <p className="text-sm text-muted-foreground">
+                    Register this callback URL in the provider&apos;s OAuth app settings, then paste the Client ID and
+                    Client Secret here. Secrets are encrypted inside Guild Gateway.
+                  </p>
+                </div>
+              )}
+
+              {maMethod === "oauth_dcr" && (
+                <details className="text-sm">
+                  <summary className="cursor-pointer select-none font-medium text-muted-foreground hover:text-foreground">
+                    Advanced: static OAuth override
+                    {oauthClientId.trim() || hasStoredClientSecret ? " (configured)" : ""}
+                  </summary>
+                  <div className="mt-3 space-y-3">
+                    <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                      <span>Callback URL:</span>
+                      <CopyableCode value={callbackUrl} label="OAuth callback URL" />
+                    </div>
+                    {oauthFields}
+                  </div>
+                </details>
+              )}
+
+              {maMethod === "personal_token" && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field
+                    label="Token header name (optional)"
+                    hint="Defaults to Authorization. Use a custom header if required by your gateway."
+                  >
+                    <Input
+                      value={maTokenHeader}
+                      onChange={(e) => {
+                        setMemberDirty(true);
+                        setMaTokenHeader(e.target.value);
+                      }}
+                      placeholder="Authorization"
+                      className="font-mono text-sm"
+                    />
+                  </Field>
+                  <Field
+                    label="Token value prefix (optional)"
+                    hint="Defaults to 'Bearer ' for Authorization, or empty for custom headers."
+                  >
+                    <Input
+                      value={maTokenPrefix}
+                      onChange={(e) => {
+                        setMemberDirty(true);
+                        setMaTokenPrefix(e.target.value);
+                      }}
+                      placeholder={maTokenHeader.trim() ? "(none)" : "Bearer "}
+                      className="font-mono text-sm"
+                    />
+                  </Field>
+                </div>
+              )}
+
+              <details className="text-sm">
+                <summary className="cursor-pointer select-none font-medium text-muted-foreground hover:text-foreground">
+                  Advanced: Member upstream URL override{maUrlOverride.trim() ? " (configured)" : ""}
+                </summary>
+                <div className="mt-3 max-w-lg">
+                  <Field label="Member upstream MCP URL override">
+                    <Input
+                      value={maUrlOverride}
+                      onChange={(e) => {
+                        setMemberDirty(true);
+                        setMaUrlOverride(e.target.value);
+                      }}
+                      placeholder="https://mcp.example.com/mcp"
+                      className="font-mono text-sm"
+                    />
+                  </Field>
+                </div>
+              </details>
+            </div>
+          )}
+
+          <Button type="button" size="sm" onClick={() => void saveMemberAuth()} disabled={savingMember}>
+            {savingMember ? "Saving…" : "Save Member Auth"}
+          </Button>
+        </section>
+      )}
+
+      {/* 3. Shared service credentials */}
+      <section className="space-y-3 border-b border-border pb-8">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold text-foreground">
-              Shared connections (priority order — highest wins)
+            <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
+              <Key className="size-4 text-muted-foreground" /> Shared service credentials
             </h2>
-            <p className="text-sm text-muted-foreground">
-              Org-managed credentials gated by Guild teams. When a member qualifies for multiple shared tiers, the
-              highest-ranked connection is tried first.
+            <p className="mt-0.5 text-sm text-muted-foreground">
+              Org-managed API keys or bot tokens stored encrypted in Guild Gateway. Prefer a separate Shared integration
+              rather than mixing Personal and Shared credentials on one instance.
             </p>
           </div>
           {!addingShared && (
@@ -996,15 +1383,12 @@ export function ConnectionsTab({
         )}
 
         {sharedConnections.length === 0 && !addingShared ? (
-          <div className="rounded-lg border border-dashed border-border bg-muted/20 px-4 py-6 text-center text-sm text-muted-foreground">
-            No shared connections configured. Add one if teams or autonomous routines should access this integration
-            through org-managed credentials.
-          </div>
+          <p className="py-4 text-sm text-muted-foreground">No shared credentials configured on this integration.</p>
         ) : (
-          <div className="space-y-2">
+          <div className="border-t border-border">
             {sharedConnections.map((conn, idx) => (
-              <SharedConnectionCard
-                key={conn.name}
+              <SharedConnectionEditorRow
+                key={`${row.name}:${conn.name}`}
                 slug={row.name}
                 teams={teams}
                 conn={conn}
@@ -1019,310 +1403,24 @@ export function ConnectionsTab({
         )}
       </section>
 
-      {/* 3. Member Auth */}
-      {!memberAuthAllowed ? (
-        <section className="space-y-2 rounded-lg border border-border bg-muted/20 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
-              <UserCheck className="size-4 text-muted-foreground" /> Member connections
-            </h2>
-            <CapabilityBadge label="Shared only" />
+      {/* 4. Danger zone (only enabled while unlocked) */}
+      {onDelete && (
+        <section className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <div className="text-sm font-semibold text-foreground">Delete {row.label || row.name}</div>
+            <p className="mt-0.5 text-sm text-muted-foreground">
+              Permanently removes this integration and all connected member accounts for it.
+            </p>
           </div>
-          <p className="flex items-start gap-2 text-sm text-muted-foreground">
-            <Info className="mt-0.5 size-3.5 shrink-0" />
-            <span>
-              Shared organization integration — personal member connections are not supported for this integration.
-            </span>
-          </p>
-        </section>
-      ) : (
-        <section className="space-y-4 rounded-lg border border-border bg-card p-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="space-y-0.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
-                  <UserCheck className="size-4 text-muted-foreground" /> Members can connect their own account
-                </h2>
-                <CapabilityBadge label={getMemberAuthCapabilityLabel(row, maMethod)} />
-              </div>
-              <p className="text-sm text-muted-foreground">
-                When enabled and connected, a member&apos;s personal connection always takes Priority #1 above shared
-                connections.
-              </p>
-            </div>
-
-            <button
-              type="button"
-              role="switch"
-              aria-checked={maEnabled}
-              aria-label="Enable Member Auth"
-              onClick={() => {
-                setMemberDirty(true);
-                setMaEnabled((prev) => {
-                  const next = !prev;
-                  if (next && supportedModes.length > 0 && !selectableModes.includes(maMethod)) {
-                    setMaMethod(supportedModes[0]);
-                  }
-                  return next;
-                });
-              }}
-              className="flex items-center gap-2 rounded-md px-2 py-1 text-sm outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <span className="text-muted-foreground">{maEnabled ? "Enabled" : "Disabled"}</span>
-              <span
-                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                  maEnabled ? "bg-foreground" : "bg-muted-foreground/30"
-                }`}
-              >
-                <span
-                  className={`inline-block size-4 rounded-full bg-background shadow-sm transition-transform ${
-                    maEnabled ? "translate-x-4" : "translate-x-0.5"
-                  }`}
-                />
-              </span>
-            </button>
-          </div>
-
-          {maEnabled && (
-            <div className="space-y-5 border-t border-border pt-4">
-              {/* Capability-aware authentication method selector */}
-              <div className="space-y-2">
-                <div className="text-sm font-medium text-foreground">Authentication method</div>
-                <div
-                  className={`grid gap-2 ${
-                    selectableModes.length === 1
-                      ? "max-w-sm sm:grid-cols-1"
-                      : selectableModes.length === 2
-                        ? "sm:grid-cols-2"
-                        : "sm:grid-cols-3"
-                  }`}
-                >
-                  {MEMBER_AUTH_METHOD_OPTIONS.filter((opt) => selectableModes.includes(opt.id)).map((opt) => {
-                    const active = maMethod === opt.id;
-                    const legacy = hasModeRestriction && !supportedModes.includes(opt.id);
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => {
-                          setMemberDirty(true);
-                          setMaMethod(opt.id);
-                        }}
-                        className={`rounded-md border px-3 py-2.5 text-left transition-colors ${
-                          active
-                            ? "border-foreground bg-accent/60 text-foreground"
-                            : "border-border bg-background text-muted-foreground hover:border-muted-foreground/50 hover:text-foreground"
-                        }`}
-                      >
-                        <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
-                          <span>{opt.title}</span>
-                          {legacy && <span className="text-sm font-normal text-muted-foreground">· legacy</span>}
-                        </div>
-                        <div className="mt-0.5 text-[11px] text-muted-foreground">{opt.desc}</div>
-                      </button>
-                    );
-                  })}
-                </div>
-                {hasModeRestriction && !supportedModes.includes(maMethod) && (
-                  <p className="text-sm text-amber-700 dark:text-amber-400">
-                    This saved method is not supported by this integration. Select a supported method above and save to
-                    migrate.
-                  </p>
-                )}
-              </div>
-
-              {maMethod === "oauth_dcr" && (
-                <div className="space-y-3">
-                  <div className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3.5 py-2.5 text-sm text-muted-foreground">
-                    <Info className="mt-0.5 size-3.5 shrink-0" />
-                    <span>{MEMBER_AUTH_GUIDANCE.oauth_dcr}</span>
-                  </div>
-                  <details className="rounded-md border border-border bg-muted/20 px-3.5 py-2.5 text-sm">
-                    <summary className="cursor-pointer select-none font-medium text-muted-foreground hover:text-foreground">
-                      Advanced: static OAuth override
-                      {oauthClientId.trim() || hasStoredClientSecret ? " (configured)" : ""}
-                    </summary>
-                    <div className="mt-3 space-y-3">
-                      <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-                        <span>Callback URL:</span>
-                        <CopyableCode value={callbackUrl} label="OAuth callback URL" />
-                      </div>
-                      {oauthFields}
-                    </div>
-                  </details>
-                </div>
-              )}
-
-              {maMethod === "oauth_static" && (
-                <div className="space-y-3 rounded-md border border-border bg-background/60 p-3.5">
-                  <div className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
-                    <Info className="mt-0.5 size-3.5 shrink-0" />
-                    <span>{MEMBER_AUTH_GUIDANCE.oauth_static}</span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-                    <span>Redirect / Callback URL:</span>
-                    <CopyableCode value={callbackUrl} label="OAuth callback URL" />
-                  </div>
-                  {oauthFields}
-                </div>
-              )}
-
-              {maMethod === "personal_token" && (
-                <div className="space-y-3 rounded-md border border-border bg-muted/40 p-3.5">
-                  <div className="flex items-start gap-2 text-sm text-muted-foreground">
-                    <Info className="mt-0.5 size-3.5 shrink-0" />
-                    <span>{MEMBER_AUTH_GUIDANCE.personal_token}</span>
-                  </div>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <Field
-                      label="Token header name (optional)"
-                      hint="Defaults to Authorization. Use e.g. x-posthog-upstream-token for custom gateways."
-                    >
-                      <Input
-                        value={maTokenHeader}
-                        onChange={(e) => {
-                          setMemberDirty(true);
-                          setMaTokenHeader(e.target.value);
-                        }}
-                        placeholder="Authorization"
-                        className="font-mono text-sm"
-                      />
-                    </Field>
-                    <Field
-                      label="Token value prefix (optional)"
-                      hint="Defaults to 'Bearer ' for Authorization, or empty for custom headers."
-                    >
-                      <Input
-                        value={maTokenPrefix}
-                        onChange={(e) => {
-                          setMemberDirty(true);
-                          setMaTokenPrefix(e.target.value);
-                        }}
-                        placeholder={maTokenHeader.trim() ? "(none)" : "Bearer "}
-                        className="font-mono text-sm"
-                      />
-                    </Field>
-                  </div>
-                </div>
-              )}
-
-              <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="Member tool ceiling">
-                  <Select
-                    value={ceilingToSelectValue(maCeiling)}
-                    onValueChange={(v) => {
-                      setMemberDirty(true);
-                      setMaCeiling(ceilingFromSelectValue(v));
-                    }}
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value={CEILING_NONE}>No ceiling</SelectItem>
-                      <SelectItem value="read">Read only</SelectItem>
-                      <SelectItem value="write">Read &amp; write</SelectItem>
-                      <SelectItem value="admin">Admin (all tools)</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </Field>
-
-                <Field label="Who can connect">
-                  <Select
-                    value={maAudienceMode}
-                    onValueChange={(v) => {
-                      setMemberDirty(true);
-                      setMaAudienceMode(v as AudienceMode);
-                    }}
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="org">Everyone in org</SelectItem>
-                      <SelectItem value="teams">Specific teams</SelectItem>
-                      <SelectItem value="admins">Admins only</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </Field>
-              </div>
-
-              {maAudienceMode === "teams" && (
-                <AllowedTeamsEditor
-                  value={maTeamsText}
-                  onChange={(next) => {
-                    setMemberDirty(true);
-                    setMaTeamsText(next);
-                  }}
-                  teams={teams}
-                />
-              )}
-
-              {/* Required for team onboarding */}
-              <div className="space-y-2">
-                <div>
-                  <div className="text-sm font-medium text-foreground">Required for team onboarding (Guild Groups)</div>
-                  <p className="text-sm text-muted-foreground">
-                    Checked teams prompt and badge-notify members in Work until they connect their personal account.
-                  </p>
-                </div>
-                {teams.length === 0 ? (
-                  <p className="rounded-md border border-border bg-muted/20 px-3 py-2.5 text-sm text-muted-foreground">
-                    No identity provider teams synced yet.
-                  </p>
-                ) : (
-                  <ul className="grid gap-1.5 rounded-md border border-border bg-background/60 p-3 sm:grid-cols-2">
-                    {teams.map((t) => {
-                      const checked = maRequiredTeams.includes(t.name);
-                      return (
-                        <li key={t.id}>
-                          <label className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-sm hover:bg-accent/50">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={(e) => toggleRequiredTeam(t.name, e.target.checked)}
-                            />
-                            <FadeText className="font-medium text-foreground">{t.name}</FadeText>
-                            {t.member_count !== undefined && (
-                              <span className="text-muted-foreground">({t.member_count})</span>
-                            )}
-                          </label>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </div>
-
-              <details className="rounded-md border border-border bg-muted/20 px-3.5 py-2.5 text-sm">
-                <summary className="cursor-pointer select-none font-medium text-muted-foreground hover:text-foreground">
-                  Advanced: Member upstream URL override{maUrlOverride.trim() ? " (configured)" : ""}
-                </summary>
-                <div className="mt-3">
-                  <Field
-                    label="Member upstream MCP URL override"
-                    hint="Optional. Overrides the default upstream URL for personal member connections."
-                  >
-                    <Input
-                      value={maUrlOverride}
-                      onChange={(e) => {
-                        setMemberDirty(true);
-                        setMaUrlOverride(e.target.value);
-                      }}
-                      placeholder="https://mcp.example.com/mcp"
-                    />
-                  </Field>
-                </div>
-              </details>
-            </div>
-          )}
-
-          <div className="pt-1">
-            <Button type="button" size="sm" onClick={() => void saveMemberAuth()} disabled={savingMember}>
-              {savingMember ? "Saving…" : "Save Member Auth"}
-            </Button>
-          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+            onClick={() => void onDelete()}
+          >
+            <Trash className="size-3.5" /> Delete integration
+          </Button>
         </section>
       )}
     </div>

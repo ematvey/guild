@@ -329,6 +329,187 @@ type AuditEventRow struct {
 	CreatedAt       time.Time `json:"created_at"`
 }
 
+// IntegrationUsageTotals aggregates tool-call volume, errors, latency percentiles, and active callers.
+type IntegrationUsageTotals struct {
+	Calls  int  `json:"calls"`
+	Errors int  `json:"errors"`
+	P50Ms  *int `json:"p50_ms"`
+	P95Ms  *int `json:"p95_ms"`
+	People int  `json:"people"`
+}
+
+// IntegrationUsageDay is one UTC calendar day bucket of tool calls.
+type IntegrationUsageDay struct {
+	Day    string `json:"day"` // YYYY-MM-DD
+	Calls  int    `json:"calls"`
+	Errors int    `json:"errors"`
+}
+
+// IntegrationUsageTool aggregates calls, errors, and p95 latency for one tool.
+type IntegrationUsageTool struct {
+	Tool   string `json:"tool"`
+	Calls  int    `json:"calls"`
+	Errors int    `json:"errors"`
+	P95Ms  *int   `json:"p95_ms"`
+}
+
+// IntegrationUsagePerson aggregates calls, errors, last call timestamp, and personal connection status for one member.
+type IntegrationUsagePerson struct {
+	UserID           string     `json:"user_id,omitempty"`
+	Email            string     `json:"email"`
+	DisplayName      string     `json:"display_name,omitempty"`
+	AvatarURL        string     `json:"avatar_url,omitempty"`
+	Calls            int        `json:"calls"`
+	Errors           int        `json:"errors"`
+	LastCallAt       *time.Time `json:"last_call_at,omitempty"`
+	ConnectionStatus string     `json:"connection_status,omitempty"`
+}
+
+// IntegrationUsageFailure is one recent failed tool call surfaced on the Usage tab.
+type IntegrationUsageFailure struct {
+	ID             string    `json:"id"`
+	At             time.Time `json:"at"`
+	UserEmail      string    `json:"user_email,omitempty"`
+	DisplayName    string    `json:"display_name,omitempty"`
+	Tool           string    `json:"tool"`
+	ConnectionName string    `json:"connection_name,omitempty"`
+	Via            string    `json:"via"`
+	Outcome        string    `json:"outcome"`
+	Error          string    `json:"error"`
+}
+
+// IntegrationUsageResponse is returned by GET /api/v1/gateway/integrations/{slug}/usage.
+type IntegrationUsageResponse struct {
+	Integration    string                    `json:"integration"`
+	Days           int                       `json:"days"`
+	Totals         IntegrationUsageTotals    `json:"totals"`
+	ByDay          []IntegrationUsageDay     `json:"by_day"`
+	ByTool         []IntegrationUsageTool    `json:"by_tool"`
+	ByPerson       []IntegrationUsagePerson  `json:"by_person"`
+	RecentFailures []IntegrationUsageFailure `json:"recent_failures"`
+}
+
+// IntegrationUsageSummaryItem is one integration's windowed summary for the Integrations index.
+type IntegrationUsageSummaryItem struct {
+	Slug   string                `json:"slug"`
+	Calls  int                   `json:"calls"`
+	Errors int                   `json:"errors"`
+	People int                   `json:"people"`
+	P50Ms  *int                  `json:"p50_ms"`
+	P95Ms  *int                  `json:"p95_ms"`
+	ByDay  []IntegrationUsageDay `json:"by_day"`
+}
+
+// UsageSummaryResponse is returned by GET /api/v1/gateway/usage-summary.
+type UsageSummaryResponse struct {
+	Days   int                           `json:"days"`
+	Totals IntegrationUsageTotals        `json:"totals"`
+	Items  []IntegrationUsageSummaryItem `json:"items"`
+}
+
+// AdoptionTeamRow summarizes personal connection compliance for one Guild team.
+type AdoptionTeamRow struct {
+	Team            string `json:"team"`
+	Required        bool   `json:"required"`
+	ActiveTotal     int    `json:"active_total"`
+	ActiveConnected int    `json:"active_connected"`
+	ActiveExpired   int    `json:"active_expired"`
+	AllTotal        int    `json:"all_total"`
+	AllConnected    int    `json:"all_connected"`
+	AllExpired      int    `json:"all_expired"`
+}
+
+// AdoptionMemberRow describes one member's personal connection compliance state for an integration.
+type AdoptionMemberRow struct {
+	UserID         string     `json:"user_id"`
+	Email          string     `json:"email"`
+	DisplayName    string     `json:"display_name,omitempty"`
+	AvatarURL      string     `json:"avatar_url,omitempty"`
+	Role           string     `json:"role"`
+	Teams          []string   `json:"teams"`
+	Required       bool       `json:"required"`
+	RequiredTeams  []string   `json:"required_teams,omitempty"`
+	Status         string     `json:"status"` // "connected" | "expired" | "error" | "not_connected"
+	LastError      string     `json:"last_error,omitempty"`
+	ConnectedAt    *time.Time `json:"connected_at,omitempty"`
+	LastActiveAt   *time.Time `json:"last_active_at,omitempty"`
+	IsActive       bool       `json:"is_active"`
+	Calls30d       int        `json:"calls_30d"`
+	FailedCalls30d int        `json:"failed_calls_30d"`
+}
+
+// IntegrationAdoptionResponse is returned by GET /api/v1/gateway/integrations/{slug}/adoption.
+type IntegrationAdoptionResponse struct {
+	Integration             string              `json:"integration"`
+	Label                   string              `json:"label"`
+	ActiveDays              int                 `json:"active_days"`
+	MemberAuthEnabled       bool                `json:"member_auth_enabled"`
+	RequiredActiveTotal     int                 `json:"required_active_total"`
+	RequiredActiveConnected int                 `json:"required_active_connected"`
+	RequiredActiveExpired   int                 `json:"required_active_expired"`
+	RequiredActiveMissing   int                 `json:"required_active_missing"`
+	RequiredAllTotal        int                 `json:"required_all_total"`
+	RequiredAllConnected    int                 `json:"required_all_connected"`
+	RequiredAllExpired      int                 `json:"required_all_expired"`
+	RequiredAllMissing      int                 `json:"required_all_missing"`
+	OptionalActiveTotal     int                 `json:"optional_active_total"`
+	OptionalActiveConnected int                 `json:"optional_active_connected"`
+	OptionalAllTotal        int                 `json:"optional_all_total"`
+	OptionalAllConnected    int                 `json:"optional_all_connected"`
+	Teams                   []AdoptionTeamRow   `json:"teams"`
+	Members                 []AdoptionMemberRow `json:"members"`
+}
+
+// OrgComplianceIntegrationSummary summarizes required personal connection compliance for one integration.
+type OrgComplianceIntegrationSummary struct {
+	Slug                    string   `json:"slug"`
+	Label                   string   `json:"label"`
+	Kind                    string   `json:"kind"`
+	RequiredTeams           []string `json:"required_teams"`
+	RequiredActiveTotal     int      `json:"required_active_total"`
+	RequiredActiveConnected int      `json:"required_active_connected"`
+	RequiredActiveExpired   int      `json:"required_active_expired"`
+	RequiredActiveMissing   int      `json:"required_active_missing"`
+	RequiredAllTotal        int      `json:"required_all_total"`
+	RequiredAllConnected    int      `json:"required_all_connected"`
+	RequiredAllExpired      int      `json:"required_all_expired"`
+	RequiredAllMissing      int      `json:"required_all_missing"`
+}
+
+// OrgComplianceIssue names one non-compliant required personal connection for a member.
+type OrgComplianceIssue struct {
+	Integration      string `json:"integration"`
+	IntegrationLabel string `json:"integration_label"`
+	Status           string `json:"status"` // "not_connected" | "expired" | "error"
+	LastError        string `json:"last_error,omitempty"`
+}
+
+// OrgComplianceMemberRow lists one member with at least one missing or expired required integration.
+type OrgComplianceMemberRow struct {
+	UserID       string               `json:"user_id"`
+	Email        string               `json:"email"`
+	DisplayName  string               `json:"display_name,omitempty"`
+	AvatarURL    string               `json:"avatar_url,omitempty"`
+	Teams        []string             `json:"teams"`
+	LastActiveAt *time.Time           `json:"last_active_at,omitempty"`
+	IsActive     bool                 `json:"is_active"`
+	Issues       []OrgComplianceIssue `json:"issues"`
+}
+
+// OrgComplianceResponse is returned by GET /api/v1/gateway/compliance and pushed over admin_compliance WS frames.
+type OrgComplianceResponse struct {
+	ActiveDays              int                                     `json:"active_days"`
+	TotalRequiredActive     int                                     `json:"total_required_active"`
+	ConnectedRequiredActive int                                     `json:"connected_required_active"`
+	TotalRequiredAll        int                                     `json:"total_required_all"`
+	ConnectedRequiredAll    int                                     `json:"connected_required_all"`
+	ActiveMembersNeeding    int                                     `json:"active_members_needing"`
+	AllMembersNeeding       int                                     `json:"all_members_needing"`
+	Integrations            []OrgComplianceIntegrationSummary       `json:"integrations"`
+	Members                 []OrgComplianceMemberRow                `json:"members"`
+	Adoptions               map[string]*IntegrationAdoptionResponse `json:"adoptions,omitempty"`
+}
+
 // LLMProviderRow represents one upstream LLM provider configured in Guild Gateway.
 type LLMProviderRow struct {
 	ID        string    `json:"id"`

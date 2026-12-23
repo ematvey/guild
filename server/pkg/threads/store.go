@@ -2026,6 +2026,11 @@ func recordUsageEvent(ctx context.Context, q db.Querier, in UsageEventInput) (bo
 	if err != nil {
 		return false, err
 	}
+	if tag.RowsAffected() == 1 && strings.TrimSpace(in.OrgID) != "" && in.UserID != nil && strings.TrimSpace(*in.UserID) != "" {
+		if body, merr := json.Marshal(map[string]string{"org_id": in.OrgID}); merr == nil {
+			_ = db.Notify(ctx, q, "guild_admin_compliance", string(body))
+		}
+	}
 	return tag.RowsAffected() == 1, nil
 }
 
@@ -2181,7 +2186,7 @@ func notifyChatMetadataTx(ctx context.Context, tx pgx.Tx, orgID, chatID string, 
 		FROM agent_threads
 		WHERE chat_id <> $1::uuid
 		  AND (
-		    ($2 <> '' AND id = $2::uuid)
+		    ($2 <> '' AND id = NULLIF($2, '')::uuid)
 		    OR parent_thread_id = $3::uuid
 		    OR ($4 IN ('coordinator', 'reflection') AND agent_id = $5::uuid)
 		  )

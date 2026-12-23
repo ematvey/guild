@@ -45,6 +45,7 @@ var DefaultNotifyChannels = []string{
 	"guild_spaces",
 	"guild_member_connections",
 	"guild_admin_integrations",
+	"guild_admin_compliance",
 	"guild_admin_llm_config",
 	"guild_admin_identity",
 	"guild_execution_profiles",
@@ -159,6 +160,16 @@ func Publish(pool *pgxpool.Pool, channel, payload string) error {
 		return nil
 	}
 	return b.PublishString(bus.NotifySubject(channel), payload)
+}
+
+// FlushBus flushes pending Core NATS publications on the bus bound to pool.
+// When no bus is bound, FlushBus returns nil.
+func FlushBus(ctx context.Context, pool *pgxpool.Pool) error {
+	b := busForPool(pool)
+	if b == nil {
+		return nil
+	}
+	return b.Flush(ctx)
 }
 
 // NotifyHandler receives a channel name and notification payload.

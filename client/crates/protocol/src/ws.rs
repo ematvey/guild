@@ -395,6 +395,11 @@ pub enum WsServerMsg {
     AdminIntegrations {
         integrations: Vec<serde_json::Value>,
     },
+    /// Live organization personal-integration connection compliance and per-integration
+    /// adoption snapshot pushed to Control Center admins. Daemons tag-peek and ignore it.
+    AdminCompliance {
+        compliance: serde_json::Value,
+    },
     /// Sanitized Hosted LLM Gateway providers and model routes pushed to Control
     /// Center admins. Daemons tag-peek and ignore it.
     AdminLlmConfig {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"sort"
@@ -25,6 +26,10 @@ var reIntegrationSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 // NotifyChannelAdminIntegrations is the PostgreSQL NOTIFY channel emitted whenever
 // org-level integration configuration, shared connections, priorities, or probe results change.
 const NotifyChannelAdminIntegrations = "guild_admin_integrations"
+
+// NotifyChannelAdminCompliance is emitted whenever member activity or connection state
+// changes in a way that can affect admin connection compliance views.
+const NotifyChannelAdminCompliance = "guild_admin_compliance"
 
 // NotifyChannelAdminLLMConfig is the PostgreSQL NOTIFY channel emitted whenever
 // org-level Hosted LLM Gateway providers or model routes change.
@@ -47,6 +52,19 @@ func notifyAdminIntegrations(ctx context.Context, exec db.Querier, orgID, slug, 
 		return err
 	}
 	return db.Notify(ctx, exec, NotifyChannelAdminIntegrations, string(payload))
+}
+
+func notifyAdminCompliance(ctx context.Context, exec db.Querier, orgID string) error {
+	if exec == nil || strings.TrimSpace(orgID) == "" {
+		return nil
+	}
+	payload, err := json.Marshal(map[string]string{
+		"org_id": orgID,
+	})
+	if err != nil {
+		return err
+	}
+	return db.Notify(ctx, exec, NotifyChannelAdminCompliance, string(payload))
 }
 
 func notifyMemberConnections(ctx context.Context, exec db.Querier, orgID, userID string) error {
@@ -1290,31 +1308,71 @@ func (s *Store) LoadIntegrationSecrets(ctx context.Context, orgID, name string) 
 }
 
 // UpdateProbeResult persists live discovered tools and health status after probing an Integration.
+// last_probed_at is always updated; notifications and cache refreshes fire only when tools or health changed.
 func (s *Store) UpdateProbeResult(ctx context.Context, orgID, name, status, errMsg string, tools []DiscoveredTool) error {
 	if tools == nil {
 		tools = []DiscoveredTool{}
 	}
-	toolsJSON, _ := json.Marshal(tools)
-	_, err := s.pool.Exec(ctx, `
-		UPDATE integrations
-		SET discovered_tools = CASE WHEN $4 = 'ok' THEN $5::jsonb ELSE discovered_tools END,
+	toolsJSON, err := json.Marshal(tools)
+	if err != nil {
+		return err
+	}
+	var changed bool
+	err = s.pool.QueryRow(ctx, `
+		WITH prev AS (
+			SELECT discovered_tools,
+			       COALESCE(last_probe_status, '') AS last_probe_status,
+			       COALESCE(last_probe_error, '') AS last_probe_error
+			FROM integrations
+			WHERE org_id = $1::uuid AND name = $2
+		)
+		UPDATE integrations i
+		SET discovered_tools = CASE WHEN $4 = 'ok' THEN $5::jsonb ELSE i.discovered_tools END,
 		    last_probe_status = $4,
 		    last_probe_error = $3,
 		    last_probed_at = now(),
-		    updated_at = now()
-		WHERE org_id = $1::uuid AND name = $2
-	`, orgID, name, errMsg, status, toolsJSON)
-	if err == nil {
-		_ = notifyAdminIntegrations(ctx, s.pool, orgID, name, "probe_integration")
-		_ = notifyMemberConnections(ctx, s.pool, orgID, "")
-		_ = s.RefreshCache(ctx)
+		    updated_at = CASE
+		        WHEN ($4 = 'ok' AND prev.discovered_tools IS DISTINCT FROM $5::jsonb)
+		          OR prev.last_probe_status IS DISTINCT FROM $4
+		          OR prev.last_probe_error IS DISTINCT FROM $3
+		        THEN now()
+		        ELSE i.updated_at
+		    END
+		FROM prev
+		WHERE i.org_id = $1::uuid AND i.name = $2
+		RETURNING (
+		    ($4 = 'ok' AND prev.discovered_tools IS DISTINCT FROM $5::jsonb)
+		    OR prev.last_probe_status IS DISTINCT FROM $4
+		    OR prev.last_probe_error IS DISTINCT FROM $3
+		)
+	`, orgID, name, errMsg, status, toolsJSON).Scan(&changed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if !changed {
+		return nil
+	}
+	if nerr := notifyAdminIntegrations(ctx, s.pool, orgID, name, "probe_integration"); nerr != nil {
+		slog.Warn("notify admin integrations after probe failed", "org_id", orgID, "slug", name, "err", nerr)
+	}
+	if nerr := notifyMemberConnections(ctx, s.pool, orgID, ""); nerr != nil {
+		slog.Warn("notify member connections after probe failed", "org_id", orgID, "slug", name, "err", nerr)
+	}
+	flushCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	if ferr := db.FlushBus(flushCtx, s.pool); ferr != nil {
+		slog.Warn("flush notification bus after probe failed", "org_id", orgID, "slug", name, "err", ferr)
+	}
+	cancel()
+	_ = s.RefreshCache(ctx)
+	return nil
 }
 
 // UpdateSharedConnectionProbeResult persists live discovered tools and probe health on a specific
 // named shared connection row, keeps the parent integration's summary probe state updated,
-// and immediately refreshes the in-RAM RuntimeCache.
+// and refreshes the in-RAM RuntimeCache and WS subscribers when tools or probe health changed.
 func (s *Store) UpdateSharedConnectionProbeResult(
 	ctx context.Context,
 	orgID, slug, connName, status, errMsg string,
@@ -1327,16 +1385,38 @@ func (s *Store) UpdateSharedConnectionProbeResult(
 	if err != nil {
 		return err
 	}
+	var anyChanged bool
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `
-		UPDATE integration_connections
-		SET discovered_tools = CASE WHEN $5 = 'ok' THEN $6::jsonb ELSE discovered_tools END,
+		var connChanged bool
+		err := tx.QueryRow(ctx, `
+		WITH prev AS (
+			SELECT discovered_tools,
+			       COALESCE(last_probe_status, '') AS last_probe_status,
+			       COALESCE(last_probe_error, '') AS last_probe_error
+			FROM integration_connections
+			WHERE org_id = $1::uuid AND integration_name = $2 AND name = $3
+		)
+		UPDATE integration_connections ic
+		SET discovered_tools = CASE WHEN $5 = 'ok' THEN $6::jsonb ELSE ic.discovered_tools END,
 		    last_probe_status = $5,
 		    last_probe_error = $4,
 		    last_probed_at = now(),
-		    updated_at = now()
-		WHERE org_id = $1::uuid AND integration_name = $2 AND name = $3
-	`, orgID, slug, connName, errMsg, status, toolsJSON); err != nil {
+		    updated_at = CASE
+		        WHEN ($5 = 'ok' AND prev.discovered_tools IS DISTINCT FROM $6::jsonb)
+		          OR prev.last_probe_status IS DISTINCT FROM $5
+		          OR prev.last_probe_error IS DISTINCT FROM $4
+		        THEN now()
+		        ELSE ic.updated_at
+		    END
+		FROM prev
+		WHERE ic.org_id = $1::uuid AND ic.integration_name = $2 AND ic.name = $3
+		RETURNING (
+		    ($5 = 'ok' AND prev.discovered_tools IS DISTINCT FROM $6::jsonb)
+		    OR prev.last_probe_status IS DISTINCT FROM $5
+		    OR prev.last_probe_error IS DISTINCT FROM $4
+		)
+	`, orgID, slug, connName, errMsg, status, toolsJSON).Scan(&connChanged)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 
@@ -1379,18 +1459,43 @@ func (s *Store) UpdateSharedConnectionProbeResult(
 			}
 		}
 
-		if _, err := tx.Exec(ctx, `
-		UPDATE integrations
-		SET discovered_tools = CASE WHEN $4 = 'ok' THEN $5::jsonb ELSE discovered_tools END,
+		var intChanged bool
+		err = tx.QueryRow(ctx, `
+		WITH prev AS (
+			SELECT discovered_tools,
+			       COALESCE(last_probe_status, '') AS last_probe_status,
+			       COALESCE(last_probe_error, '') AS last_probe_error
+			FROM integrations
+			WHERE org_id = $1::uuid AND name = $2
+		)
+		UPDATE integrations i
+		SET discovered_tools = CASE WHEN $4 = 'ok' THEN $5::jsonb ELSE i.discovered_tools END,
 		    last_probe_status = $4,
 		    last_probe_error = $3,
 		    last_probed_at = now(),
-		    updated_at = now()
-		WHERE org_id = $1::uuid AND name = $2
-	`, orgID, slug, errMsg, status, summaryJSON); err != nil {
+		    updated_at = CASE
+		        WHEN ($4 = 'ok' AND prev.discovered_tools IS DISTINCT FROM $5::jsonb)
+		          OR prev.last_probe_status IS DISTINCT FROM $4
+		          OR prev.last_probe_error IS DISTINCT FROM $3
+		        THEN now()
+		        ELSE i.updated_at
+		    END
+		FROM prev
+		WHERE i.org_id = $1::uuid AND i.name = $2
+		RETURNING (
+		    ($4 = 'ok' AND prev.discovered_tools IS DISTINCT FROM $5::jsonb)
+		    OR prev.last_probe_status IS DISTINCT FROM $4
+		    OR prev.last_probe_error IS DISTINCT FROM $3
+		)
+	`, orgID, slug, errMsg, status, summaryJSON).Scan(&intChanged)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 
+		anyChanged = connChanged || intChanged
+		if !anyChanged {
+			return nil
+		}
 		if err := notifyAdminIntegrations(ctx, tx, orgID, slug, "probe_shared_connection"); err != nil {
 			return err
 		}
@@ -1399,6 +1504,14 @@ func (s *Store) UpdateSharedConnectionProbeResult(
 	if err != nil {
 		return err
 	}
+	if !anyChanged {
+		return nil
+	}
+	flushCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	if ferr := db.FlushBus(flushCtx, s.pool); ferr != nil {
+		slog.Warn("flush notification bus after shared probe failed", "org_id", orgID, "slug", slug, "err", ferr)
+	}
+	cancel()
 	_ = s.RefreshCache(ctx)
 	return nil
 }
@@ -1595,6 +1708,120 @@ func (s *Store) ListConnectedOAuthMemberConnections(ctx context.Context, olderTh
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// ListEnabledIntegrationsForToolSync lists all enabled integrations across orgs along with
+// their shared connections so the periodic tool-sync loop can refresh stale tool catalogs.
+func (s *Store) ListEnabledIntegrationsForToolSync(ctx context.Context) ([]IntegrationRow, error) {
+	if s.pool == nil {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT org_id::text, name, kind, label, mode, url, enabled, config,
+		       oauth_config,
+		       tool_curation, discovered_tools, last_probe_status, last_probe_error,
+		       last_probed_at, updated_at,
+		       member_auth_enabled, member_auth_method, member_url_override,
+		       COALESCE(member_ceiling, ''), member_audience_mode, COALESCE(member_allowed_teams, '{}'),
+		       COALESCE(required_teams, '{}')
+		FROM integrations
+		WHERE enabled = true
+		ORDER BY last_probed_at ASC NULLS FIRST, name ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []IntegrationRow
+	byKey := map[string]int{}
+	for rows.Next() {
+		r, err := scanIntegration(rows)
+		if err != nil {
+			return nil, err
+		}
+		byKey[r.OrgID+":"+r.Name] = len(out)
+		out = append(out, *r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	connRows, err := s.pool.Query(ctx, `
+		SELECT ic.org_id::text, ic.integration_name, ic.name, ic.label, ic.priority, ic.enabled, ic.url_override,
+		       COALESCE(ic.ceiling, ''), ic.audience_mode, COALESCE(ic.allowed_teams, '{}'), ic.allow_autonomous,
+		       ic.tool_overrides, ic.config,
+		       ic.discovered_tools, ic.last_probe_status, ic.last_probe_error, ic.last_probed_at,
+		       ic.updated_at
+		FROM integration_connections ic
+		JOIN integrations i ON i.org_id = ic.org_id AND i.name = ic.integration_name
+		WHERE i.enabled = true AND ic.enabled = true
+		ORDER BY ic.org_id ASC, ic.integration_name ASC, ic.priority DESC, ic.name ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer connRows.Close()
+	for connRows.Next() {
+		var orgID, slug string
+		var r SharedConnectionRow
+		var ovRaw, cfgRaw, toolsRaw []byte
+		if err := connRows.Scan(
+			&orgID, &slug, &r.Name, &r.Label, &r.Priority, &r.Enabled, &r.URLOverride,
+			&r.Ceiling, &r.AudienceMode, &r.AllowedTeams, &r.AllowAutonomous,
+			&ovRaw, &cfgRaw,
+			&toolsRaw, &r.LastProbeStatus, &r.LastProbeError, &r.LastProbedAt,
+			&r.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		r.ToolOverrides = map[string]bool{}
+		if len(ovRaw) > 0 {
+			_ = json.Unmarshal(ovRaw, &r.ToolOverrides)
+		}
+		r.Config = map[string]any{}
+		if len(cfgRaw) > 0 {
+			_ = json.Unmarshal(cfgRaw, &r.Config)
+		}
+		r.DiscoveredTools = []DiscoveredTool{}
+		if len(toolsRaw) > 0 {
+			_ = json.Unmarshal(toolsRaw, &r.DiscoveredTools)
+		}
+		if idx, ok := byKey[orgID+":"+slug]; ok {
+			out[idx].SharedConnections = append(out[idx].SharedConnections, r)
+		}
+	}
+	if err := connRows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		normalizeIntegration(&out[i])
+	}
+	return out, nil
+}
+
+// FindHealthyConnectedMemberUserID returns one active connected member's user ID for a
+// personal integration so background org catalog refreshes can sync tools without a shared key.
+func (s *Store) FindHealthyConnectedMemberUserID(ctx context.Context, orgID, integrationName string) (string, error) {
+	if s.pool == nil {
+		return "", nil
+	}
+	var userID string
+	err := s.pool.QueryRow(ctx, `
+		SELECT mic.user_id::text
+		FROM member_integration_connections mic
+		JOIN users u ON u.id = mic.user_id AND u.org_id = mic.org_id
+		WHERE mic.org_id = $1::uuid
+		  AND mic.integration_name = $2
+		  AND mic.status = 'connected'
+		  AND u.active = true
+		ORDER BY (u.role = 'admin') DESC, mic.updated_at DESC
+		LIMIT 1
+	`, orgID, integrationName).Scan(&userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return userID, err
 }
 
 // DeleteMemberConnection disconnects a Member's personal account for an Integration
@@ -3010,12 +3237,16 @@ func (s *Store) RecordAudit(ctx context.Context, ev AuditEventRow) {
 	if ev.Outcome == "" {
 		ev.Outcome = "ok"
 	}
-	_, _ = s.pool.Exec(ctx, `
+	if _, err := s.pool.Exec(ctx, `
 		INSERT INTO integration_audit_events (
 			id, org_id, user_id, integration_name, connection_name, tool_name, via, outcome, latency_ms, error_text
 		)
 		VALUES ($1::uuid, $2::uuid, NULLIF($3, '')::uuid, $4, $5, $6, $7, $8, $9, $10)
-	`, ev.ID, ev.OrgID, derefStr(ev.UserID), ev.IntegrationName, ev.ConnectionName, ev.ToolName, ev.Via, ev.Outcome, ev.LatencyMs, ev.ErrorText)
+	`, ev.ID, ev.OrgID, derefStr(ev.UserID), ev.IntegrationName, ev.ConnectionName, ev.ToolName, ev.Via, ev.Outcome, ev.LatencyMs, ev.ErrorText); err == nil {
+		if strings.TrimSpace(ev.OrgID) != "" && strings.TrimSpace(derefStr(ev.UserID)) != "" {
+			_ = notifyAdminCompliance(ctx, s.pool, ev.OrgID)
+		}
+	}
 }
 
 // ListAudit returns recent integration.tool_called audit events for an Org or one Integration.
@@ -3550,6 +3781,9 @@ func (s *Store) RecordLLMUsageForChatRun(
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		err = runOnce()
 		if err == nil {
+			if strings.TrimSpace(orgID) != "" && strings.TrimSpace(userID) != "" {
+				_ = notifyAdminCompliance(ctx, s.pool, orgID)
+			}
 			return nil
 		}
 		var pgErr *pgconn.PgError

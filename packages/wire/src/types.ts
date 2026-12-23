@@ -265,6 +265,8 @@ export type ServerFrame =
   | { type: "harnesses"; harnesses: HarnessRow[] }
   /** Organization integrations and shared connections pushed to Control Center admins. */
   | { type: "admin_integrations"; integrations: AdminIntegrationRow[] }
+  /** Live organization personal-integration compliance and adoption snapshot pushed to Control Center admins. */
+  | { type: "admin_compliance"; compliance: Record<string, unknown> }
   /** Sanitized Hosted LLM Gateway providers and model routes pushed to Control Center admins. */
   | { type: "admin_llm_config"; providers: AdminLLMProviderRow[]; routes: AdminLLMModelRouteRow[] }
   /** Sanitized identity providers and SCIM bearer tokens pushed to Control Center admins. */

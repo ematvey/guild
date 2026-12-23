@@ -1222,6 +1222,61 @@ func TestFinding5_6_12_13_24_SyncAndNotifyChannels(t *testing.T) {
 		t.Fatalf("guild_workspace member part did not push app_list")
 	}
 
+	// Live UpdateChat rename and pin/unpin must push updated thread_list frames over WS.
+	renamedTitle := "Renamed live chat"
+	pinnedTrue := true
+	if _, err := store.UpdateChat(ctx, orgID, activeChat.ID, alice, true, &renamedTitle, nil, &pinnedTrue); err != nil {
+		t.Fatalf("UpdateChat rename+pin: %v", err)
+	}
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("barrier rename+pin: %v", err)
+	}
+	items, _, _, _, _, _ = sink.Drain()
+	var renamedRow *threads.ChatRow
+	for _, it := range items {
+		if it.Frame.Type != "thread_list" {
+			continue
+		}
+		for i := range it.Frame.Chats {
+			if it.Frame.Chats[i].ID == activeChat.ID {
+				row := it.Frame.Chats[i]
+				renamedRow = &row
+			}
+		}
+	}
+	if renamedRow == nil {
+		t.Fatalf("UpdateChat rename+pin did not push thread_list for chat %s", activeChat.ID)
+	}
+	if renamedRow.Title == nil || *renamedRow.Title != renamedTitle {
+		t.Fatalf("expected pushed title %q, got %v", renamedTitle, renamedRow.Title)
+	}
+	if renamedRow.PinnedAt == nil || *renamedRow.PinnedAt == "" {
+		t.Fatalf("expected pushed pinned_at to be set after pin")
+	}
+	pinnedFalse := false
+	if _, err := store.UpdateChat(ctx, orgID, activeChat.ID, alice, false, nil, nil, &pinnedFalse); err != nil {
+		t.Fatalf("UpdateChat unpin: %v", err)
+	}
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("barrier unpin: %v", err)
+	}
+	items, _, _, _, _, _ = sink.Drain()
+	var unpinnedRow *threads.ChatRow
+	for _, it := range items {
+		if it.Frame.Type != "thread_list" {
+			continue
+		}
+		for i := range it.Frame.Chats {
+			if it.Frame.Chats[i].ID == activeChat.ID {
+				row := it.Frame.Chats[i]
+				unpinnedRow = &row
+			}
+		}
+	}
+	if unpinnedRow == nil || unpinnedRow.PinnedAt != nil {
+		t.Fatalf("expected pushed pinned_at to clear after unpin, got %+v", unpinnedRow)
+	}
+
 	// 3. Dedicated channels guild_projects, guild_machines, guild_machine_status (#13).
 	_ = db.Notify(ctx, pool, "guild_projects", `{"org_id":"`+orgID+`","user_id":"`+aliceID+`","project_id":"p1","action":"created"}`)
 	_ = db.Notify(ctx, pool, "guild_machines", `{"org_id":"`+orgID+`","user_id":"`+aliceID+`","machine_id":"m-1","action":"created"}`)
@@ -2842,6 +2897,187 @@ func TestFeedForwarderPushesAdminIntegrationsToControlOnlyOnSyncNotifyRoleAndRec
 	}
 }
 
+func TestFeedForwarderPushesAdminComplianceToControlOnlyOnSyncNotifyRoleAndReconnect(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewTestDB(t)
+
+	b, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(pool, b))
+	notifyHub := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(notifyHub.Close)
+	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelWait()
+	if err := notifyHub.WaitReady(waitCtx); err != nil {
+		t.Fatalf("NotifyHub ready: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	adminID := crypto.UUIDv7()
+	memberID := crypto.UUIDv7()
+	adminUser := &auth.User{ID: adminID, OrgID: orgID, Email: "admin@example.com", Role: "admin"}
+	regularUser := &auth.User{ID: memberID, OrgID: orgID, Email: "member@example.com", Role: "member"}
+
+	var currentCompliance atomic.Value
+	currentCompliance.Store(json.RawMessage(`{"active_days":14,"total_required_active":2,"connected_required_active":1,"integrations":[{"slug":"hubspot-personal","required_active_total":2,"required_active_connected":1}],"members":[],"adoptions":{}}`))
+
+	liveHub := hub.NewLiveHub()
+	feed := hub.NewFeedForwarder(liveHub, nil, notifyHub, hub.SnapshotProviders{
+		AdminCompliance: func(_ context.Context, _, userID string) (json.RawMessage, error) {
+			if userID == memberID {
+				return json.RawMessage(`{}`), nil
+			}
+			return currentCompliance.Load().(json.RawMessage), nil
+		},
+	}, nil)
+	feed.Start()
+	defer feed.Close()
+
+	controlSink := hub.NewSocketSink("control", nil)
+	controlMember := &hub.LiveMember{
+		ConnID: "conn-control-compliance-1",
+		UserID: adminID,
+		OrgID:  orgID,
+		Sink:   controlSink,
+	}
+	controlMember.SetUser(adminUser)
+	liveHub.RegisterMember(controlMember)
+	defer liveHub.UnregisterMember(adminID, "conn-control-compliance-1")
+
+	workSink := hub.NewSocketSink("work", nil)
+	workMember := &hub.LiveMember{
+		ConnID: "conn-work-compliance-1",
+		UserID: adminID,
+		OrgID:  orgID,
+		Sink:   workSink,
+	}
+	workMember.SetUser(adminUser)
+	liveHub.RegisterMember(workMember)
+	defer liveHub.UnregisterMember(adminID, "conn-work-compliance-1")
+
+	nonAdminSink := hub.NewSocketSink("control", nil)
+	nonAdminMember := &hub.LiveMember{
+		ConnID: "conn-member-compliance-1",
+		UserID: memberID,
+		OrgID:  orgID,
+		Sink:   nonAdminSink,
+	}
+	nonAdminMember.SetUser(regularUser)
+	liveHub.RegisterMember(nonAdminMember)
+	defer liveHub.UnregisterMember(memberID, "conn-member-compliance-1")
+
+	drainAdminCompliance := func(s *hub.SocketSink) []hub.ServerFrame {
+		var out []hub.ServerFrame
+		items, _, _, _, _, _ := s.Drain()
+		for _, it := range items {
+			if it.Frame.Type == "admin_compliance" {
+				out = append(out, it.Frame)
+			}
+		}
+		return out
+	}
+
+	// 1. SyncMember pushes admin_compliance strictly to Control admin socket, never Work socket.
+	if err := feed.SyncMember(ctx, controlMember, adminUser, hub.SyncRequest{}); err != nil {
+		t.Fatalf("SyncMember(control): %v", err)
+	}
+	if err := feed.SyncMember(ctx, workMember, adminUser, hub.SyncRequest{}); err != nil {
+		t.Fatalf("SyncMember(work): %v", err)
+	}
+	got := drainAdminCompliance(controlSink)
+	if len(got) != 1 || !strings.Contains(string(got[0].Compliance), `"connected_required_active":1`) {
+		t.Fatalf("expected initial admin_compliance frame on Control socket, got %+v", got)
+	}
+	if gotWork := drainAdminCompliance(workSink); len(gotWork) != 0 {
+		t.Fatalf("expected Work socket never to receive admin_compliance, got %+v", gotWork)
+	}
+
+	// 2. Real PostgreSQL NOTIFY guild_member_connections pushes updated compliance live to Control admin only.
+	currentCompliance.Store(json.RawMessage(`{"active_days":14,"total_required_active":2,"connected_required_active":2,"integrations":[{"slug":"hubspot-personal","required_active_total":2,"required_active_connected":2}],"members":[],"adoptions":{}}`))
+	if err := db.Notify(ctx, pool, "guild_member_connections", `{"org_id":"`+orgID+`","user_id":"`+memberID+`"}`); err != nil {
+		t.Fatalf("db.Notify guild_member_connections: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	var notified []hub.ServerFrame
+	for time.Now().Before(deadline) {
+		notified = append(notified, drainAdminCompliance(controlSink)...)
+		if len(notified) > 0 && strings.Contains(string(notified[len(notified)-1].Compliance), `"connected_required_active":2`) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if len(notified) == 0 || !strings.Contains(string(notified[len(notified)-1].Compliance), `"connected_required_active":2`) {
+		t.Fatalf("expected updated admin_compliance frame on guild_member_connections NOTIFY, got %+v", notified)
+	}
+	if gotWork := drainAdminCompliance(workSink); len(gotWork) != 0 {
+		t.Fatalf("expected Work socket never to receive admin_compliance NOTIFY, got %+v", gotWork)
+	}
+	if gotNonAdmin := drainAdminCompliance(nonAdminSink); len(gotNonAdmin) != 0 {
+		t.Fatalf("expected non-admin socket never to receive admin_compliance NOTIFY, got %+v", gotNonAdmin)
+	}
+
+	// 3. guild_admin_integrations NOTIFY also refreshes compliance (e.g. required_teams changed).
+	currentCompliance.Store(json.RawMessage(`{"active_days":14,"total_required_active":3,"connected_required_active":2,"integrations":[{"slug":"hubspot-personal","required_active_total":3,"required_active_connected":2}],"members":[],"adoptions":{}}`))
+	if err := db.Notify(ctx, pool, "guild_admin_integrations", `{"org_id":"`+orgID+`","slug":"hubspot-personal","action":"upsert"}`); err != nil {
+		t.Fatalf("db.Notify guild_admin_integrations: %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	notified = nil
+	for time.Now().Before(deadline) {
+		notified = append(notified, drainAdminCompliance(controlSink)...)
+		if len(notified) > 0 && strings.Contains(string(notified[len(notified)-1].Compliance), `"total_required_active":3`) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if len(notified) == 0 || !strings.Contains(string(notified[len(notified)-1].Compliance), `"total_required_active":3`) {
+		t.Fatalf("expected updated admin_compliance frame on guild_admin_integrations NOTIFY, got %+v", notified)
+	}
+
+	// 3b. guild_admin_compliance NOTIFY (emitted on member tool/LLM activity) refreshes compliance live.
+	currentCompliance.Store(json.RawMessage(`{"active_days":14,"total_required_active":4,"connected_required_active":2,"integrations":[{"slug":"hubspot-personal","required_active_total":4,"required_active_connected":2}],"members":[],"adoptions":{}}`))
+	if err := db.Notify(ctx, pool, "guild_admin_compliance", `{"org_id":"`+orgID+`"}`); err != nil {
+		t.Fatalf("db.Notify guild_admin_compliance: %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	notified = nil
+	for time.Now().Before(deadline) {
+		notified = append(notified, drainAdminCompliance(controlSink)...)
+		if len(notified) > 0 && strings.Contains(string(notified[len(notified)-1].Compliance), `"total_required_active":4`) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if len(notified) == 0 || !strings.Contains(string(notified[len(notified)-1].Compliance), `"total_required_active":4`) {
+		t.Fatalf("expected updated admin_compliance frame on guild_admin_compliance NOTIFY, got %+v", notified)
+	}
+	if gotWork := drainAdminCompliance(workSink); len(gotWork) != 0 {
+		t.Fatalf("expected Work socket never to receive guild_admin_compliance NOTIFY, got %+v", gotWork)
+	}
+	if gotNonAdmin := drainAdminCompliance(nonAdminSink); len(gotNonAdmin) != 0 {
+		t.Fatalf("expected non-admin socket never to receive guild_admin_compliance NOTIFY, got %+v", gotNonAdmin)
+	}
+
+	// 4. HandleRoleChange demotion clears admin_compliance on Control socket; promotion restores it.
+	demoted := &auth.User{ID: adminID, OrgID: orgID, Email: "admin@example.com", Role: "member"}
+	feed.HandleRoleChange(ctx, controlMember, adminUser, demoted)
+	got = drainAdminCompliance(controlSink)
+	if len(got) != 1 || string(got[0].Compliance) != "{}" {
+		t.Fatalf("expected empty admin_compliance frame on admin demotion, got %+v", got)
+	}
+	feed.HandleRoleChange(ctx, controlMember, demoted, adminUser)
+	got = drainAdminCompliance(controlSink)
+	if len(got) != 1 || !strings.Contains(string(got[0].Compliance), `"total_required_active":4`) {
+		t.Fatalf("expected restored admin_compliance frame on admin promotion, got %+v", got)
+	}
+
+	// 5. HandleReconnect republishes admin_compliance snapshot.
+	feed.HandleReconnect()
+	got = drainAdminCompliance(controlSink)
+	if len(got) != 1 || !strings.Contains(string(got[0].Compliance), `"total_required_active":4`) {
+		t.Fatalf("expected admin_compliance frame on HandleReconnect, got %+v", got)
+	}
+}
+
 func TestFeedForwarderPushesAdminLLMConfigToControlOnlyOnSyncNotifyRoleAndReconnect(t *testing.T) {
 	ctx := context.Background()
 	pool, _ := testutil.NewTestDB(t)
@@ -4062,4 +4298,131 @@ func (v *transientMockValidator) ValidateSession(_ context.Context, sessionHash 
 	}
 	cp := *v.user
 	return &cp, v.expiresAt, nil
+}
+
+func TestFeedForwarderAdminIntegrationsRefreshSkipsMembersFetchesOnceRetriesAndDoesNotQueueBehindConnections(t *testing.T) {
+	ctx := context.Background()
+	b, _ := bustest.Start(t)
+	t.Cleanup(db.SetDefaultBus(b))
+
+	notifyHub := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(notifyHub.Close)
+	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelWait()
+	if err := notifyHub.WaitReady(waitCtx); err != nil {
+		t.Fatalf("NotifyHub ready: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	adminID := crypto.UUIDv7()
+	memberID := crypto.UUIDv7()
+	adminUser := &auth.User{ID: adminID, OrgID: orgID, Email: "admin@example.com", Role: "admin"}
+	memberUser := &auth.User{ID: memberID, OrgID: orgID, Email: "alice@example.com", Role: "member"}
+
+	blockConnRefresh := make(chan struct{})
+	connRefreshStarted := make(chan struct{}, 4)
+	var adminCalls atomic.Int32
+	var memberCalledForAdmin atomic.Bool
+
+	liveHub := hub.NewLiveHub()
+	feed := hub.NewFeedForwarder(liveHub, nil, notifyHub, hub.SnapshotProviders{
+		MemberConnections: func(pctx context.Context, _, _ string) (int, json.RawMessage, error) {
+			select {
+			case connRefreshStarted <- struct{}{}:
+			default:
+			}
+			select {
+			case <-blockConnRefresh:
+			case <-pctx.Done():
+				return 0, nil, pctx.Err()
+			}
+			return 0, json.RawMessage(`[]`), nil
+		},
+		AdminIntegrations: func(_ context.Context, _, userID string) (json.RawMessage, error) {
+			if userID == memberID {
+				memberCalledForAdmin.Store(true)
+			}
+			n := adminCalls.Add(1)
+			if n == 1 {
+				return nil, errors.New("transient gateway error")
+			}
+			return json.RawMessage(`[{"name":"crm","discovered_tools":[{"name":"t1"},{"name":"t2"}]}]`), nil
+		},
+	}, nil)
+	feed.Start()
+	defer func() {
+		close(blockConnRefresh)
+		feed.Close()
+	}()
+
+	// Register two unified admin sockets (e.g., desktop + browser tab) and one unified non-admin socket.
+	adminSink1 := hub.NewSocketSink("", nil)
+	adminMember1 := &hub.LiveMember{ConnID: "conn-admin-1", UserID: adminID, OrgID: orgID, Sink: adminSink1}
+	adminMember1.SetUser(adminUser)
+	liveHub.RegisterMember(adminMember1)
+	defer liveHub.UnregisterMember(adminID, "conn-admin-1")
+
+	adminSink2 := hub.NewSocketSink("control", nil)
+	adminMember2 := &hub.LiveMember{ConnID: "conn-admin-2", UserID: adminID, OrgID: orgID, Sink: adminSink2}
+	adminMember2.SetUser(adminUser)
+	liveHub.RegisterMember(adminMember2)
+	defer liveHub.UnregisterMember(adminID, "conn-admin-2")
+
+	memberSink := hub.NewSocketSink("", nil)
+	normalMember := &hub.LiveMember{ConnID: "conn-member-1", UserID: memberID, OrgID: orgID, Sink: memberSink}
+	normalMember.SetUser(memberUser)
+	liveHub.RegisterMember(normalMember)
+	defer liveHub.UnregisterMember(memberID, "conn-member-1")
+
+	// Start a blocked org-wide member_connections refresh first, then emit guild_admin_integrations.
+	if err := db.Notify(ctx, nil, "guild_member_connections", `{"org_id":"`+orgID+`"}`); err != nil {
+		t.Fatalf("publish guild_member_connections: %v", err)
+	}
+	select {
+	case <-connRefreshStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected blocked member_connections refresh to start")
+	}
+
+	if err := db.Notify(ctx, nil, "guild_admin_integrations", `{"org_id":"`+orgID+`","slug":"crm","action":"probe_integration"}`); err != nil {
+		t.Fatalf("publish guild_admin_integrations: %v", err)
+	}
+
+	drainType := func(s *hub.SocketSink, frameType string) []hub.ServerFrame {
+		var out []hub.ServerFrame
+		items, _, _, _, _, _ := s.Drain()
+		for _, it := range items {
+			if it.Frame.Type == frameType {
+				out = append(out, it.Frame)
+			}
+		}
+		return out
+	}
+
+	var got1, got2 []hub.ServerFrame
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		got1 = append(got1, drainType(adminSink1, "admin_integrations")...)
+		got2 = append(got2, drainType(adminSink2, "admin_integrations")...)
+		if len(got1) > 0 && len(got2) > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if len(got1) != 1 || len(got2) != 1 {
+		t.Fatalf("expected admin_integrations pushed to both admin sockets while member_connections is blocked; got1=%d got2=%d", len(got1), len(got2))
+	}
+	if !strings.Contains(string(got1[0].Integrations), `"t2"`) || !strings.Contains(string(got2[0].Integrations), `"t2"`) {
+		t.Fatalf("expected retried discovered_tools payload on both admin sockets, got1=%s got2=%s", string(got1[0].Integrations), string(got2[0].Integrations))
+	}
+	if memberCalledForAdmin.Load() {
+		t.Fatal("AdminIntegrations must never be called for non-admin member sockets")
+	}
+	if gotMember := drainType(memberSink, "admin_integrations"); len(gotMember) != 0 {
+		t.Fatalf("non-admin unified socket must never receive admin_integrations frames, got %+v", gotMember)
+	}
+	// Exactly 2 calls total: 1 transient failure + 1 retry fetched once and fanned out to both admin sockets.
+	if calls := adminCalls.Load(); calls != 2 {
+		t.Fatalf("expected exactly 2 AdminIntegrations calls (1 failed + 1 single-org retry), got %d", calls)
+	}
 }
