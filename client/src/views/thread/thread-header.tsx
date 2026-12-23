@@ -2,16 +2,7 @@
 // thread's back link), and the chat menu with its rename
 // and delete dialogs.
 import { useState } from "react";
-import {
-  Archive,
-  ArrowCounterClockwise,
-  CaretDown,
-  Clock,
-  Link,
-  List,
-  PencilSimple,
-  Trash,
-} from "@phosphor-icons/react";
+import { Archive, ArrowCounterClockwise, CaretDown, Link, List, PencilSimple, Trash } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
@@ -63,7 +54,6 @@ export function ThreadHeader({
   onOpenChat,
   onRename,
   onArchiveToggle,
-  onMakeRecurring,
   onDelete,
 }: {
   onOpenDrawer?: () => void;
@@ -91,7 +81,6 @@ export function ThreadHeader({
   onOpenChat: (chatId: string) => void;
   onRename: (title: string) => Promise<void>;
   onArchiveToggle: () => Promise<void>;
-  onMakeRecurring?: () => void;
   onDelete: () => Promise<void>;
 }) {
   // The menu's rename: a popup dialog around the sidebar's rename
@@ -105,7 +94,7 @@ export function ThreadHeader({
   // Deletion is not archiving: a confirmation gates the click.
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [contextPoint, setContextPoint] = useState<ContextMenuPoint | null>(null);
-  const hasHeaderMenu = Boolean(showMenu || onMakeRecurring);
+  const hasHeaderMenu = Boolean(showMenu);
 
   const headerMenuItems = (
     <>
@@ -126,12 +115,6 @@ export function ThreadHeader({
           </DropdownMenuItem>
           <DropdownMenuSeparator />
         </>
-      )}
-      {onMakeRecurring && (
-        <DropdownMenuItem onSelect={onMakeRecurring}>
-          <Clock className="size-4" />
-          Schedule as a task
-        </DropdownMenuItem>
       )}
       <DropdownMenuItem
         onSelect={() => void navigator.clipboard?.writeText(shareableUrl()).then(() => toast("Thread URL copied"))}

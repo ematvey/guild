@@ -697,28 +697,6 @@ export const ChatPanel = memo(function ChatPanel({
                 onOpenChat={onOpenChat}
                 onRename={renameOpenChat}
                 onArchiveToggle={headerArchive}
-                onMakeRecurring={
-                  viewChatId !== null && access === "writable" && facts.type === "user" && !assistantInbox
-                    ? () => {
-                        const request =
-                          "Help me turn the work in this conversation into a scheduled task. Ask me to confirm what it should do, when it should run, and the timezone before creating it.";
-                        const draft = composer.promptRef.current;
-                        const next =
-                          draft === request || draft?.endsWith(`\n\n${request}`)
-                            ? draft
-                            : draft
-                              ? `${draft}\n\n${request}`
-                              : request;
-                        composer.promptRef.current = next;
-                        composer.setPrompt(next);
-                        requestAnimationFrame(() => {
-                          composer.autoGrow();
-                          ta.current?.focus();
-                        });
-                        ta.current?.focus();
-                      }
-                    : undefined
-                }
                 onDelete={headerDelete}
               />
 

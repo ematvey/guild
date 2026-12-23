@@ -339,17 +339,18 @@ b {
 .guild-liquid-glass-header::before {
   content: "";
   position: absolute;
-  inset: 0 0 -18px 0;
+  inset: 0 0 -22px 0;
   z-index: -1;
   pointer-events: none;
   background: linear-gradient(
     to bottom,
-    color-mix(in srgb, var(--guild-header-glass-bg, var(--background)) 74%, transparent) 0%,
-    color-mix(in srgb, var(--guild-header-glass-bg, var(--background)) 48%, transparent) 60%,
+    color-mix(in srgb, var(--guild-header-glass-bg, var(--background)) 96%, transparent) 0%,
+    color-mix(in srgb, var(--guild-header-glass-bg, var(--background)) 82%, transparent) 32%,
+    color-mix(in srgb, var(--guild-header-glass-bg, var(--background)) 46%, transparent) 64%,
     transparent 100%
   );
   backdrop-filter: blur(22px) saturate(180%);
   -webkit-backdrop-filter: blur(22px) saturate(180%);
-  mask-image: linear-gradient(to bottom, #000 0%, #000 58%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 58%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 42%, rgba(0, 0, 0, 0.58) 72%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 42%, rgba(0, 0, 0, 0.58) 72%, transparent 100%);
 }
