@@ -455,38 +455,57 @@ html.dark .guild-cited-block {
 }
 
 /* Smooth top-to-bottom phase-in when a settled final agent response appears.
-   Uses only GPU-composited opacity, transform, and mask-position so layout
-   height is final from frame 0 with zero scroll jitter. */
-@keyframes guild-message-phase-in {
-  0% {
+   Animates only GPU-composited opacity + transform on each top-level block in
+   a tight cascade so layout height is final from frame 0 with zero mask
+   repaints and zero scroll jitter. */
+@keyframes guild-block-phase-in {
+  from {
     opacity: 0;
-    transform: translateY(6px);
-    -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 42%, transparent 62%, transparent 100%);
-    mask-image: linear-gradient(to bottom, #000 0%, #000 42%, transparent 62%, transparent 100%);
-    -webkit-mask-size: 100% 260%;
-    mask-size: 100% 260%;
-    -webkit-mask-position: 0 100%;
-    mask-position: 0 100%;
+    transform: translateY(8px);
   }
-  100% {
+  to {
     opacity: 1;
     transform: translateY(0);
-    -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 42%, transparent 62%, transparent 100%);
-    mask-image: linear-gradient(to bottom, #000 0%, #000 42%, transparent 62%, transparent 100%);
-    -webkit-mask-size: 100% 260%;
-    mask-size: 100% 260%;
-    -webkit-mask-position: 0 0%;
-    mask-position: 0 0%;
   }
 }
 
-.guild-message-reveal {
-  animation: guild-message-phase-in 680ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+.guild-message-reveal > .guild-message-body > * {
+  animation: guild-block-phase-in 480ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
   will-change: opacity, transform;
+}
+.guild-message-reveal > .guild-message-body > :nth-child(1) {
+  animation-delay: 0ms;
+}
+.guild-message-reveal > .guild-message-body > :nth-child(2) {
+  animation-delay: 45ms;
+}
+.guild-message-reveal > .guild-message-body > :nth-child(3) {
+  animation-delay: 90ms;
+}
+.guild-message-reveal > .guild-message-body > :nth-child(4) {
+  animation-delay: 135ms;
+}
+.guild-message-reveal > .guild-message-body > :nth-child(5) {
+  animation-delay: 180ms;
+}
+.guild-message-reveal > .guild-message-body > :nth-child(6) {
+  animation-delay: 225ms;
+}
+.guild-message-reveal > .guild-message-body > :nth-child(7) {
+  animation-delay: 270ms;
+}
+.guild-message-reveal > .guild-message-body > :nth-child(8) {
+  animation-delay: 315ms;
+}
+.guild-message-reveal > .guild-message-body > :nth-child(n + 9) {
+  animation-delay: 360ms;
+}
+.guild-message-reveal > .guild-message-stamp {
+  animation: guild-block-phase-in 360ms cubic-bezier(0.22, 1, 0.36, 1) 240ms backwards;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  @keyframes guild-message-phase-in-reduced {
+  @keyframes guild-block-phase-in-reduced {
     from {
       opacity: 0;
     }
@@ -494,8 +513,10 @@ html.dark .guild-cited-block {
       opacity: 1;
     }
   }
-  .guild-message-reveal {
-    animation: guild-message-phase-in-reduced 160ms ease-out backwards;
+  .guild-message-reveal > .guild-message-body > *,
+  .guild-message-reveal > .guild-message-stamp {
+    animation: guild-block-phase-in-reduced 160ms ease-out backwards;
+    animation-delay: 0ms;
     will-change: opacity;
   }
 }

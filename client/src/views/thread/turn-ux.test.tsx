@@ -80,6 +80,48 @@ describe("ThreadPane phase-in reveal", () => {
     expect(container.textContent).toContain("Here is the final answer.");
     expect(container.querySelector('[data-agent-reveal="true"]')).toBeNull();
   });
+
+  it("keeps the staged turn and prior turn DOM mounted when the server echoes the user message or a new turn starts", () => {
+    const turn1: RenderBlock[] = [
+      { kind: "user", text: "First prompt", key: "1:0", eventId: "evt-1", ts: "2026-10-15T12:00:00.000Z" },
+      { kind: "text", text: "Large previous response", key: "2:0", ts: "2026-10-15T12:00:05.000Z" },
+    ];
+    const optimisticTurn2: RenderBlock = {
+      kind: "user",
+      text: "Follow up",
+      key: "cmd-2",
+      eventId: "cmd-2",
+      pending: true,
+      ts: "2026-10-15T12:01:00.000Z",
+    };
+    const echoedTurn2: RenderBlock = {
+      kind: "user",
+      text: "Follow up",
+      key: "3:0",
+      eventId: "cmd-2",
+      ts: "2026-10-15T12:01:00.000Z",
+    };
+
+    const { container, rerender } = render(
+      <ThreadPane {...baseProps} blocks={turn1} busy={false} phase={null} stagedTurnKey="evt-1" />,
+    );
+    const turn1Section = container.querySelector('[data-turn-section="evt-1"]');
+    expect(turn1Section).not.toBeNull();
+
+    // Submit turn 2 optimistically: turn 1 stays the exact same DOM node, turn 2 stages.
+    rerender(
+      <ThreadPane {...baseProps} blocks={[...turn1, optimisticTurn2]} busy phase="working" stagedTurnKey="cmd-2" />,
+    );
+    expect(container.querySelector('[data-turn-section="evt-1"]')).toBe(turn1Section);
+    const turn2Section = container.querySelector('[data-staged-turn="true"]');
+    expect(turn2Section).not.toBeNull();
+
+    // Server echoes turn 2 (`key` changes from "cmd-2" to "3:0", `eventId` stays "cmd-2"):
+    // staged turn DOM node and min-height stay continuous with zero collapse.
+    rerender(<ThreadPane {...baseProps} blocks={[...turn1, echoedTurn2]} busy phase="working" stagedTurnKey="cmd-2" />);
+    expect(container.querySelector('[data-staged-turn="true"]')).toBe(turn2Section);
+    expect((turn2Section as HTMLElement).style.minHeight).toBe("668px");
+  });
 });
 
 describe("TurnRail", () => {

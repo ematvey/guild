@@ -117,7 +117,11 @@ describe("ThreadPane turn folding", () => {
   });
 
   it("reserves a viewport-height stage around the staged turn", () => {
-    const html = render(true, { stagedTurnKey: "u", paneH: 800, composerH: 120 });
+    const html = render(true, {
+      stagedTurnKey: "00000000-0000-4000-8000-000000000001",
+      paneH: 800,
+      composerH: 120,
+    });
     expect(html).toContain('data-staged-turn="true"');
     expect(html).toContain("min-height:648px");
   });

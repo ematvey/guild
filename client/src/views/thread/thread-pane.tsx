@@ -1,7 +1,17 @@
 // The transcript pane: the scrolling message column of the open chat, its
 // empty and loading states, the older-page button, the running subagents and
 // the jump-to-bottom button.
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject, type UIEvent } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+  type UIEvent,
+} from "react";
 import Markdown from "react-markdown";
 import { ArrowDown, ArrowElbowUpLeft, SpinnerGap } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
@@ -92,8 +102,8 @@ const TextBlock = memo(function TextBlock({
       <div
         className={
           inWorkRun
-            ? `max-w-none space-y-2.5 text-base leading-[1.75] text-muted-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`
-            : `max-w-none space-y-4 text-base leading-[1.85] transition-colors duration-200 ${intermediate ? "text-muted-foreground" : ""} ${MD_CLASS} ${MD_TABLE_CLASS}`
+            ? `guild-message-body max-w-none space-y-2.5 text-base leading-[1.75] text-muted-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`
+            : `guild-message-body max-w-none space-y-4 text-base leading-[1.85] transition-colors duration-200 ${intermediate ? "text-muted-foreground" : ""} ${MD_CLASS} ${MD_TABLE_CLASS}`
         }
       >
         <GenuiPlacementContext.Provider value={placement}>
@@ -128,10 +138,21 @@ const TextBlock = memo(function TextBlock({
         )}
         {b.interrupted && showInterrupted && <div className="text-sm text-muted-foreground">stopped</div>}
       </div>
-      {showStamp && !intermediate ? <MessageStamp ts={b.ts} copyText={b.text} /> : null}
+      {showStamp && !intermediate ? (
+        <div className="guild-message-stamp">
+          <MessageStamp ts={b.ts} copyText={b.text} />
+        </div>
+      ) : null}
     </div>
   );
 });
+
+/** Stable identifier for a non-queued user turn: `eventId` is identical across
+ *  optimistic send and durable server echo, so DOM containers and scroll
+ *  anchors never reset mid-turn. */
+function userTurnId(b: RenderBlock): string {
+  return b.eventId ?? b.key;
+}
 
 /** A single agent turn container: uniform 12px gap between its work rows,
  *  prose blocks, and live phase slot, with a subtle divider between
@@ -238,30 +259,36 @@ export function ThreadPane({
     return undefined;
   }, [blocks]);
 
-  // Trigger the phase-in reveal strictly when a live turn settles into its
-  // final answer — never on historical chat opens or reloads.
-  const [revealKey, setRevealKey] = useState<string | null>(null);
-  const prevRevealBusyRef = useRef(busy);
-  const prevRevealChatRef = useRef(viewChatId);
-  useEffect(() => {
-    const chatChanged = prevRevealChatRef.current !== viewChatId;
-    const wasBusy = prevRevealBusyRef.current;
-    prevRevealChatRef.current = viewChatId;
-    prevRevealBusyRef.current = busy;
-    if (chatChanged || busy) {
-      setRevealKey(null);
+  // Arm the phase-in reveal while a turn is live so that on frame 0 when
+  // `busy` flips false, `.guild-message-reveal` is already attached before the
+  // browser paints (zero 1-frame opacity pop). Never fires on historical opens.
+  const [armedReveal, setArmedReveal] = useState<{ chatId: string | null; active: boolean }>({
+    chatId: viewChatId,
+    active: busy,
+  });
+  useLayoutEffect(() => {
+    if (busy) {
+      setArmedReveal((prev) =>
+        prev.chatId === viewChatId && prev.active ? prev : { chatId: viewChatId, active: true },
+      );
       return;
     }
-    if (wasBusy && !busy) {
-      for (let i = displayEntries.length - 1; i >= 0; i -= 1) {
-        const entry = displayEntries[i]!;
-        if (entry.kind === "plain" && entry.b.kind === "text" && !entry.b.posted && !entry.intermediate) {
-          setRevealKey(entry.b.key);
-          return;
-        }
+    if (armedReveal.chatId !== viewChatId) {
+      setArmedReveal({ chatId: viewChatId, active: false });
+    }
+  }, [viewChatId, busy, armedReveal.chatId]);
+
+  const revealKey = useMemo(() => {
+    if (busy || !armedReveal.active || armedReveal.chatId !== viewChatId) return null;
+    for (let i = displayEntries.length - 1; i >= 0; i -= 1) {
+      const entry = displayEntries[i]!;
+      if (entry.kind === "plain" && entry.b.kind === "user" && !entry.b.queued) return null;
+      if (entry.kind === "plain" && entry.b.kind === "text" && !entry.b.posted && !entry.intermediate) {
+        return entry.b.key;
       }
     }
-  }, [viewChatId, busy, displayEntries]);
+    return null;
+  }, [busy, armedReveal, viewChatId, displayEntries]);
 
   // Ordered user turns for the left-side message-to-message rail.
   const turnItems = useMemo<TurnRailItem[]>(() => {
@@ -271,7 +298,7 @@ export function ThreadPane({
       const singleLine = b.text.replace(/\s+/g, " ").trim();
       const preview =
         singleLine || (b.attachments && b.attachments.length > 0 ? `${b.attachments.length} attachment(s)` : "Message");
-      out.push({ key: b.key, index: out.length + 1, preview, working: false });
+      out.push({ key: userTurnId(b), index: out.length + 1, preview, working: false });
     }
     if (busy && out.length > 0) {
       out[out.length - 1]!.working = true;
@@ -359,23 +386,64 @@ export function ThreadPane({
   const lastEntry = displayEntries.length > 0 ? displayEntries[displayEntries.length - 1] : undefined;
   const firstEntry = displayEntries.length > 0 ? displayEntries[0] : undefined;
 
-  const stagedStartIdx = useMemo(() => {
-    if (!stagedTurnKey) return -1;
-    for (let i = transcriptGroups.length - 1; i >= 0; i -= 1) {
-      const g = transcriptGroups[i]!;
-      if (
-        g.kind === "item" &&
-        g.entry.kind === "plain" &&
-        g.entry.b.kind === "user" &&
-        g.entry.b.key === stagedTurnKey
-      ) {
-        return i;
+  // Partition transcript groups into stable per-turn sections (each starting
+  // at a non-queued user message) so every turn keeps its own DOM container
+  // across submits and server echoes — earlier turns never unmount/remount
+  // when a new turn stages.
+  const turnSections = useMemo(() => {
+    const sections: { key: string; userTurnId: string | null; groups: typeof transcriptGroups }[] = [];
+    let current: { key: string; userTurnId: string | null; groups: typeof transcriptGroups } | null = null;
+    for (const g of transcriptGroups) {
+      if (g.kind === "item" && g.entry.kind === "plain" && g.entry.b.kind === "user") {
+        const id = userTurnId(g.entry.b);
+        current = { key: `turn-section-${id}`, userTurnId: id, groups: [g] };
+        sections.push(current);
+      } else {
+        if (!current) {
+          current = { key: "turn-section-leading", userTurnId: null, groups: [] };
+          sections.push(current);
+        }
+        current.groups.push(g);
       }
     }
-    return -1;
-  }, [transcriptGroups, stagedTurnKey]);
+    return sections;
+  }, [transcriptGroups]);
 
-  const { leadingElements, stagedElements } = useMemo(() => {
+  const stageMinH =
+    stagedTurnKey !== null && scroll.paneH && scroll.paneH > 0
+      ? Math.max(0, scroll.paneH - scroll.composerH - 32)
+      : undefined;
+
+  const sectionElements = useMemo(() => {
+    const trailingElements = (
+      <>
+        {showTrailingLivePhase && !trailingGroupIsActiveTurn && (
+          <div data-agent-turn className={AGENT_TURN_CLASS}>
+            <div className="min-h-7">
+              <LivePhaseRow
+                phase={phase}
+                stopping={isStopping}
+                turnStart={activeTurnStart}
+                phaseStartedAt={phaseStartedAt}
+              />
+            </div>
+          </div>
+        )}
+        {/* The running part of the chat's thread subtree; the nodes
+            arrive on the member socket. */}
+        <RunningSubagents nodes={subagentNodes} onOpen={onOpenChildChat} />
+        {/* in-progress /compact line: replaced by the durable
+            "Context compacted" card when the event lands. Uses the
+            exact FRAME_ROW_CLASS 28px chrome geometry as CompactionCard. */}
+        {compacting && (
+          <div className={`${FRAME_ROW_CLASS} text-muted-foreground`}>
+            <SpinnerGap className="size-3.5 shrink-0 animate-spin" />
+            <span>Compacting thread…</span>
+          </div>
+        )}
+      </>
+    );
+
     const renderEntry = (e: ViewEntry) => {
       if (e.kind === "work") {
         const containsExpandTarget = expandSeq !== null && e.run.some((b) => b.seq === expandSeq);
@@ -427,10 +495,11 @@ export function ThreadPane({
       }
       if (e.b.kind === "user") {
         const isHighlighted = highlightedSeq !== null && e.b.seq === highlightedSeq;
+        const turnId = userTurnId(e.b);
         return (
           <div
-            key={e.b.key}
-            data-user-turn={e.b.key}
+            key={turnId}
+            data-user-turn={turnId}
             data-message-seq={e.b.seq}
             className={
               isHighlighted
@@ -520,16 +589,30 @@ export function ThreadPane({
       );
     };
 
-    if (stagedStartIdx < 0) {
-      return { leadingElements: transcriptGroups.map(renderGroup), stagedElements: null };
-    }
-    return {
-      leadingElements: transcriptGroups.slice(0, stagedStartIdx).map(renderGroup),
-      stagedElements: transcriptGroups.slice(stagedStartIdx).map(renderGroup),
-    };
+    const lastIdx = turnSections.length - 1;
+    return turnSections.map((section, idx) => {
+      const isLast = idx === lastIdx;
+      const isStaged = isLast && stagedTurnKey !== null && section.userTurnId === stagedTurnKey;
+      return (
+        <div
+          key={section.key}
+          data-turn-section={section.userTurnId ?? undefined}
+          data-staged-turn={isStaged ? "true" : undefined}
+          className="flex flex-col gap-6"
+          style={isStaged && stageMinH !== undefined ? { minHeight: stageMinH } : undefined}
+        >
+          {section.groups.map(renderGroup)}
+          {isLast ? trailingElements : null}
+        </div>
+      );
+    });
   }, [
-    transcriptGroups,
-    stagedStartIdx,
+    turnSections,
+    stagedTurnKey,
+    stageMinH,
+    trailingGroupIsActiveTurn,
+    subagentNodes,
+    compacting,
     hasMore,
     busy,
     working,
@@ -564,40 +647,6 @@ export function ThreadPane({
       </div>
     );
   }
-
-  const stageMinH =
-    stagedElements !== null && scroll.paneH && scroll.paneH > 0
-      ? Math.max(0, scroll.paneH - scroll.composerH - 32)
-      : undefined;
-
-  const trailingElements = (
-    <>
-      {showTrailingLivePhase && !trailingGroupIsActiveTurn && (
-        <div data-agent-turn className={AGENT_TURN_CLASS}>
-          <div className="min-h-7">
-            <LivePhaseRow
-              phase={phase}
-              stopping={isStopping}
-              turnStart={activeTurnStart}
-              phaseStartedAt={phaseStartedAt}
-            />
-          </div>
-        </div>
-      )}
-      {/* The running part of the chat's thread subtree; the nodes
-          arrive on the member socket. */}
-      <RunningSubagents nodes={subagentNodes} onOpen={onOpenChildChat} />
-      {/* in-progress /compact line: replaced by the durable
-          "Context compacted" card when the event lands. Uses the
-          exact FRAME_ROW_CLASS 28px chrome geometry as CompactionCard. */}
-      {compacting && (
-        <div className={`${FRAME_ROW_CLASS} text-muted-foreground`}>
-          <SpinnerGap className="size-3.5 shrink-0 animate-spin" />
-          <span>Compacting thread…</span>
-        </div>
-      )}
-    </>
-  );
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -641,19 +690,7 @@ export function ThreadPane({
                 </Button>
               </div>
             )}
-            {leadingElements}
-            {stagedElements !== null ? (
-              <div
-                data-staged-turn="true"
-                className="flex flex-col gap-6"
-                style={stageMinH !== undefined ? { minHeight: stageMinH } : undefined}
-              >
-                {stagedElements}
-                {trailingElements}
-              </div>
-            ) : (
-              trailingElements
-            )}
+            {sectionElements}
           </div>
         </div>
       </FrameToggleContext.Provider>
