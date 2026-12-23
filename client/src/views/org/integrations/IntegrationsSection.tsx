@@ -602,6 +602,7 @@ export function IntegrationsSection({
 
       return (
         <InstalledDetail
+          key={selectedInstalled.name}
           row={effectiveRow}
           tab={parsed.tab}
           iconUrl={catalogEntry?.icon_url}
