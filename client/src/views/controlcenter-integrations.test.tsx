@@ -4,7 +4,12 @@ import type { AdminIntegrationRow } from "@guild/wire/rest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { IntegrationsSection } from "./org/integrations/IntegrationsSection";
-import { applyAdminIntegrations, resetAdminIntegrations } from "./org/integrations/integrations-store";
+import {
+  applyAdminCompliance,
+  applyAdminIntegrations,
+  resetAdminCompliance,
+  resetAdminIntegrations,
+} from "./org/integrations/integrations-store";
 import { routeMessage } from "../lib/socket-client";
 
 const sampleAdminIntegration = (overrides: Partial<AdminIntegrationRow> = {}): AdminIntegrationRow => ({
@@ -107,27 +112,8 @@ function mockGatewayFetch(extra?: (url: string, method: string, init?: RequestIn
     if (url.includes("/usage")) {
       return jsonResponse(emptyUsageResponse("docs"));
     }
-    if (url.includes("/adoption")) {
-      return jsonResponse({
-        integration: "docs",
-        label: "Docs MCP",
-        active_days: 14,
-        member_auth_enabled: true,
-        required_active_total: 2,
-        required_active_connected: 1,
-        required_active_expired: 0,
-        required_active_missing: 1,
-        required_all_total: 3,
-        required_all_connected: 1,
-        required_all_expired: 0,
-        required_all_missing: 2,
-        optional_active_total: 0,
-        optional_active_connected: 0,
-        optional_all_total: 0,
-        optional_all_connected: 0,
-        teams: [],
-        members: [],
-      });
+    if (url.includes("/audit")) {
+      return jsonResponse({ events: [] });
     }
     if (method === "PUT" && url.includes("/api/v1/gateway/integrations/")) {
       return jsonResponse({ integration: sampleAdminIntegration() });
@@ -140,6 +126,7 @@ describe("Control Center Integrations live WebSocket push", () => {
   afterEach(() => {
     cleanup();
     resetAdminIntegrations();
+    resetAdminCompliance();
     vi.restoreAllMocks();
   });
 
@@ -232,6 +219,7 @@ describe("Control Center optional tool ceilings and locked Connection tab", () =
   afterEach(() => {
     cleanup();
     resetAdminIntegrations();
+    resetAdminCompliance();
     vi.restoreAllMocks();
   });
 
@@ -434,10 +422,41 @@ describe("Control Center optional tool ceilings and locked Connection tab", () =
     });
   });
 
-  it("renders Adoption compliance metrics surfacing active non-connecting required members", async () => {
-    mockGatewayFetch((url) => {
-      if (url.includes("/adoption")) {
-        return jsonResponse({
+  it("renders Adoption compliance live from admin_compliance WS frames, updates without HTTP polling, and copies the canonical /connections/<slug> URL", async () => {
+    const fetchSpy = mockGatewayFetch();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const initialCompliancePayload = {
+      active_days: 14,
+      total_required_active: 14,
+      connected_required_active: 12,
+      total_required_all: 16,
+      connected_required_all: 13,
+      active_members_needing: 2,
+      all_members_needing: 3,
+      integrations: [
+        {
+          slug: "hubspot-personal",
+          label: "HubSpot · Personal",
+          kind: "hubspot",
+          required_teams: ["Sales"],
+          required_active_total: 14,
+          required_active_connected: 12,
+          required_active_expired: 1,
+          required_active_missing: 1,
+          required_all_total: 16,
+          required_all_connected: 13,
+          required_all_expired: 1,
+          required_all_missing: 2,
+        },
+      ],
+      members: [],
+      adoptions: {
+        "hubspot-personal": {
           integration: "hubspot-personal",
           label: "HubSpot · Personal",
           active_days: 14,
@@ -482,12 +501,21 @@ describe("Control Center optional tool ceilings and locked Connection tab", () =
               failed_calls_30d: 0,
             },
           ],
-        });
-      }
-      return null;
-    });
+        },
+      },
+    };
 
     render(<IntegrationsSection detail="hubspot-personal/adoption" onDetailChange={() => {}} />);
+
+    const frame = parseServerFrame(
+      JSON.stringify({
+        type: "admin_compliance",
+        compliance: initialCompliancePayload,
+      }),
+    );
+    expect(frame).not.toBeNull();
+    if (!frame) throw new Error("expected admin_compliance frame");
+    expect(frame.type).toBe("admin_compliance");
 
     act(() => {
       applyAdminIntegrations([
@@ -510,6 +538,13 @@ describe("Control Center optional tool ceilings and locked Connection tab", () =
           },
         }),
       ]);
+      routeMessage(frame, {
+        onAdminCompliance: applyAdminCompliance,
+        onThreadList: () => {},
+        onChatStatus: () => {},
+        onFrame: () => {},
+        onSync: () => {},
+      });
     });
 
     await waitFor(() => {
@@ -518,6 +553,91 @@ describe("Control Center optional tool ceilings and locked Connection tab", () =
       expect(screen.getByText("Marcus Cole")).toBeTruthy();
       expect(screen.getByText(/Not connected or expired/)).toBeTruthy();
     });
+
+    // Must not issue HTTP GET to /compliance or /adoption
+    const fetchedUrls = fetchSpy.mock.calls.map(([arg]) =>
+      typeof arg === "string" ? arg : arg instanceof URL ? arg.toString() : arg.url,
+    );
+    expect(fetchedUrls.some((u) => u.includes("/compliance") || u.includes("/adoption"))).toBe(false);
+
+    // Clicking "Copy connect link" copies the canonical /connections/<slug> route
+    fireEvent.click(screen.getByRole("button", { name: /Copy connect link/i }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(String(writeText.mock.calls[0]?.[0])).toMatch(/\/connections\/hubspot-personal$/);
+    });
+
+    // Push a live WS update when Marcus connects — UI updates without HTTP refetch
+    act(() => {
+      applyAdminCompliance({
+        ...initialCompliancePayload,
+        connected_required_active: 13,
+        adoptions: {
+          "hubspot-personal": {
+            ...initialCompliancePayload.adoptions["hubspot-personal"],
+            required_active_connected: 13,
+            required_active_missing: 0,
+            members: [
+              {
+                ...initialCompliancePayload.adoptions["hubspot-personal"].members[0],
+                status: "connected",
+              },
+            ],
+          },
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("93%")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /Copy connect link/i })).toBeNull();
+      expect(screen.getAllByText("Healthy").length).toBeGreaterThanOrEqual(2);
+    });
+  });
+
+  it("keeps the Raw audit log sub-view in URL state under <slug>/audit", async () => {
+    mockGatewayFetch((url) => {
+      if (url.includes("/integrations/docs/audit")) {
+        return jsonResponse({
+          events: [
+            {
+              id: "ev-1",
+              created_at: "2026-01-01T12:00:00Z",
+              user_email: "alice@example.com",
+              integration_name: "docs",
+              connection_name: "primary",
+              tool_name: "list_items",
+              via: "actor_mcp",
+              outcome: "ok",
+              latency_ms: 42,
+              error_text: "",
+            },
+          ],
+        });
+      }
+      return null;
+    });
+
+    const onDetailChange = vi.fn();
+    const { rerender } = render(<IntegrationsSection detail="docs/usage" onDetailChange={onDetailChange} />);
+
+    act(() => {
+      applyAdminIntegrations([sampleAdminIntegration({ name: "docs" })]);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Raw audit log/i }));
+    expect(onDetailChange).toHaveBeenCalledWith("docs/audit");
+
+    // Deep link or reload directly at docs/audit renders the raw audit table and keeps Usage tab selected.
+    rerender(<IntegrationsSection detail="docs/audit" onDetailChange={onDetailChange} />);
+    await waitFor(() => {
+      expect(screen.getByText("list_items")).toBeTruthy();
+      expect(screen.getByText("alice@example.com")).toBeTruthy();
+    });
+    expect(screen.getByRole("tab", { name: "Usage" }).getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.click(screen.getByRole("button", { name: "Analytics" }));
+    expect(onDetailChange).toHaveBeenCalledWith("docs/usage");
   });
 
   it("auto-refreshes stale tools when opening an enabled integration, skips disabled ones, and removes the Probe tools header button", async () => {

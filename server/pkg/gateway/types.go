@@ -496,17 +496,18 @@ type OrgComplianceMemberRow struct {
 	Issues       []OrgComplianceIssue `json:"issues"`
 }
 
-// OrgComplianceResponse is returned by GET /api/v1/gateway/compliance.
+// OrgComplianceResponse is returned by GET /api/v1/gateway/compliance and pushed over admin_compliance WS frames.
 type OrgComplianceResponse struct {
-	ActiveDays              int                               `json:"active_days"`
-	TotalRequiredActive     int                               `json:"total_required_active"`
-	ConnectedRequiredActive int                               `json:"connected_required_active"`
-	TotalRequiredAll        int                               `json:"total_required_all"`
-	ConnectedRequiredAll    int                               `json:"connected_required_all"`
-	ActiveMembersNeeding    int                               `json:"active_members_needing"`
-	AllMembersNeeding       int                               `json:"all_members_needing"`
-	Integrations            []OrgComplianceIntegrationSummary `json:"integrations"`
-	Members                 []OrgComplianceMemberRow          `json:"members"`
+	ActiveDays              int                                     `json:"active_days"`
+	TotalRequiredActive     int                                     `json:"total_required_active"`
+	ConnectedRequiredActive int                                     `json:"connected_required_active"`
+	TotalRequiredAll        int                                     `json:"total_required_all"`
+	ConnectedRequiredAll    int                                     `json:"connected_required_all"`
+	ActiveMembersNeeding    int                                     `json:"active_members_needing"`
+	AllMembersNeeding       int                                     `json:"all_members_needing"`
+	Integrations            []OrgComplianceIntegrationSummary       `json:"integrations"`
+	Members                 []OrgComplianceMemberRow                `json:"members"`
+	Adoptions               map[string]*IntegrationAdoptionResponse `json:"adoptions,omitempty"`
 }
 
 // LLMProviderRow represents one upstream LLM provider configured in Guild Gateway.

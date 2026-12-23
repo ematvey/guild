@@ -6,7 +6,7 @@
 import type { AdminIntegrationRow } from "@guild/wire/rest";
 import { registerSessionReset } from "../../../lib/session-reset";
 import { createStore } from "../../../lib/store";
-import type { IntegrationRow } from "./gateway-api";
+import type { IntegrationRow, OrgComplianceResponse } from "./gateway-api";
 
 export interface AdminIntegrationsState {
   integrations: IntegrationRow[];
@@ -34,3 +34,31 @@ export const resetAdminIntegrations = (): void => {
 registerSessionReset(resetAdminIntegrations);
 
 export const useAdminIntegrations = () => store.use();
+
+export interface AdminComplianceState {
+  compliance: OrgComplianceResponse | null;
+  loaded: boolean;
+}
+
+const INITIAL_COMPLIANCE: AdminComplianceState = {
+  compliance: null,
+  loaded: false,
+};
+
+const complianceStore = createStore<AdminComplianceState>(INITIAL_COMPLIANCE);
+
+export const applyAdminCompliance = (raw: Record<string, unknown>): void => {
+  const isSnapshot = raw && typeof raw === "object" && Array.isArray(raw.integrations);
+  complianceStore.set({
+    compliance: isSnapshot ? (raw as unknown as OrgComplianceResponse) : null,
+    loaded: true,
+  });
+};
+
+export const resetAdminCompliance = (): void => {
+  complianceStore.set(INITIAL_COMPLIANCE);
+};
+
+registerSessionReset(resetAdminCompliance);
+
+export const useAdminCompliance = () => complianceStore.use();

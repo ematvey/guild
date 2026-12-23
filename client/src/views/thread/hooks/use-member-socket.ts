@@ -55,7 +55,7 @@ import { applySpaceEvent, applySpaceList } from "../../spaces/spaces-store";
 import { applyMemberConnections } from "../../connections/connections-store";
 import { applyWorkProfiles } from "../work-profiles-store";
 import { applyAdminProfiles } from "../../org/runtime/profiles-store";
-import { applyAdminIntegrations } from "../../org/integrations/integrations-store";
+import { applyAdminCompliance, applyAdminIntegrations } from "../../org/integrations/integrations-store";
 import { applyAdminLLMConfig } from "../../org/integrations/llm-config-store";
 import { applyAdminIdentity } from "../../org/settings/identity-store";
 
@@ -293,6 +293,7 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       onProfiles: applyWorkProfiles,
       onAdminProfiles: applyAdminProfiles,
       onAdminIntegrations: applyAdminIntegrations,
+      onAdminCompliance: applyAdminCompliance,
       onAdminLLMConfig: applyAdminLLMConfig,
       onAdminIdentity: applyAdminIdentity,
       onOrgEvent: applyOrgEvent,

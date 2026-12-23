@@ -48,9 +48,7 @@ import {
   getAccessMatrix,
   getAuthCapabilityLabel,
   getDefaultMemberAuthMethod,
-  getIntegrationAdoption,
   getIntegrationUsage,
-  getOrgCompliance,
   getSupportedMemberAuthModes,
   getUsageSummary,
   integrationTrackKind,
@@ -69,16 +67,15 @@ import {
   type IntegrationUsageSummaryItem,
   type MemberAuthMethod,
   type OrgComplianceIntegrationSummary,
-  type OrgComplianceResponse,
   type OrgTeamRow,
   type ToolCeiling,
   type UsageSummaryResponse,
 } from "./gateway-api";
-import { useAdminIntegrations } from "./integrations-store";
+import { useAdminCompliance, useAdminIntegrations } from "./integrations-store";
 import { ToolsTab } from "./ToolsTab";
 import { CallsChart, Sparkline, UsageStats, UsageTab, compactCount, formatErrorRate } from "./UsageTab";
 
-type InstalledTab = "overview" | "access" | "tools" | "usage" | "adoption" | "connection";
+type InstalledTab = "overview" | "access" | "tools" | "usage" | "audit" | "adoption" | "connection";
 
 type ParsedDetail =
   | { kind: "index" }
@@ -106,11 +103,9 @@ function parseDetail(detail: string | null): ParsedDetail {
   const tab: InstalledTab =
     rawTab === "connection" || rawTab === "connections" || rawTab === "configuration"
       ? "connection"
-      : rawTab === "access" || rawTab === "tools" || rawTab === "usage" || rawTab === "adoption"
+      : rawTab === "access" || rawTab === "tools" || rawTab === "usage" || rawTab === "audit" || rawTab === "adoption"
         ? rawTab
-        : rawTab === "audit"
-          ? "usage"
-          : "overview";
+        : "overview";
   return { kind: "installed", slug, tab };
 }
 
@@ -268,11 +263,11 @@ export function IntegrationsSection({
   onDetailChange: (detail: string | null) => void;
 }) {
   const { integrations: liveIntegrations, loaded: integrationsLoaded } = useAdminIntegrations();
+  const { compliance } = useAdminCompliance();
   const integrations: IntegrationRow[] | null = integrationsLoaded ? liveIntegrations : null;
   const [catalog, setCatalog] = useState<CatalogEntry[] | null>(null);
   const [teams, setTeams] = useState<OrgTeamRow[]>([]);
   const [usageSummary, setUsageSummary] = useState<UsageSummaryResponse | null>(null);
-  const [compliance, setCompliance] = useState<OrgComplianceResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
 
@@ -293,12 +288,8 @@ export function IntegrationsSection({
   }, []);
 
   const loadIndexAnalytics = useCallback(async () => {
-    const [sumRes, compRes] = await Promise.all([
-      getUsageSummary(30).catch(() => null),
-      getOrgCompliance(14).catch(() => null),
-    ]);
+    const sumRes = await getUsageSummary(30).catch(() => null);
     if (sumRes) setUsageSummary(sumRes);
-    if (compRes) setCompliance(compRes);
   }, []);
 
   useEffect(() => {
@@ -869,31 +860,24 @@ function InstalledDetail({
 }) {
   const [probing, setProbing] = useState(false);
   const [usage, setUsage] = useState<IntegrationUsageResponse | null>(null);
-  const [adoption, setAdoption] = useState<IntegrationAdoptionResponse | null>(null);
+  const { compliance } = useAdminCompliance();
 
   const hasPersonal = isMemberAuthAllowed(row) && Boolean(row.member_auth?.enabled);
   const trackKind = integrationTrackKind(row);
+  const adoption: IntegrationAdoptionResponse | null = hasPersonal ? (compliance?.adoptions?.[row.name] ?? null) : null;
 
   useEffect(() => {
     let active = true;
     setUsage(null);
-    setAdoption(null);
     void getIntegrationUsage(row.name, 30)
       .then((res) => {
         if (active) setUsage(res);
       })
       .catch(() => {});
-    if (hasPersonal) {
-      void getIntegrationAdoption(row.name, 14)
-        .then((res) => {
-          if (active) setAdoption(res);
-        })
-        .catch(() => {});
-    }
     return () => {
       active = false;
     };
-  }, [row.name, hasPersonal]);
+  }, [row.name]);
 
   // Automatically refresh stale tool catalogs in the background when opening an enabled integration.
   // The server enforces the 5-minute freshness window, single-flight deduplication, and diff-before-write.
@@ -1012,7 +996,7 @@ function InstalledDetail({
         className="flex flex-wrap items-center gap-1 border-b border-border"
       >
         {leftTabs.map(([id, label]) => {
-          const active = tab === id;
+          const active = tab === id || (id === "usage" && tab === "audit");
           return (
             <button
               key={id}
@@ -1080,7 +1064,14 @@ function InstalledDetail({
           refreshing={probing}
         />
       )}
-      {tab === "usage" && <UsageTab slug={row.name} initialUsage={usage} />}
+      {(tab === "usage" || tab === "audit") && (
+        <UsageTab
+          slug={row.name}
+          initialUsage={usage}
+          view={tab === "audit" ? "audit" : "analytics"}
+          onViewChange={(next) => onTabChange(next === "audit" ? "audit" : "usage")}
+        />
+      )}
       {tab === "adoption" && (
         <AdoptionTab slug={row.name} initialAdoption={adoption} onOpenAccess={() => onTabChange("access")} />
       )}

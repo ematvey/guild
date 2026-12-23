@@ -4,21 +4,17 @@
 // - OrgComplianceView: org-wide compliance view across all required personal
 //   integrations.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowsClockwise, Check, Link, MagnifyingGlass, WarningCircle } from "@phosphor-icons/react";
+import { useMemo, useState } from "react";
+import { Check, Link, MagnifyingGlass } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import { UserIdentity } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
 import { EmptyState } from "@guild/ui/components/empty-state";
 import { Input } from "@guild/ui/components/input";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
-import {
-  getIntegrationAdoption,
-  getOrgCompliance,
-  type AdoptionMemberRow,
-  type IntegrationAdoptionResponse,
-  type OrgComplianceResponse,
-} from "./gateway-api";
+import { serverUrl } from "../../../lib/session";
+import type { AdoptionMemberRow, IntegrationAdoptionResponse } from "./gateway-api";
+import { useAdminCompliance } from "./integrations-store";
 
 type AdoptionFilter = "required" | "needs_action" | "connected" | "optional";
 
@@ -55,7 +51,8 @@ function statusMeta(status: string): { label: string; dot: string; tone: string 
 function CopyConnectLinkButton({ slug, label }: { slug: string; label?: string }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
-    const url = `${window.location.origin}/connections?connect=${encodeURIComponent(slug)}`;
+    const base = serverUrl().replace(/\/$/, "");
+    const url = `${base}/connections/${encodeURIComponent(slug)}`;
     try {
       await navigator.clipboard.writeText(url);
       setCopied(true);
@@ -133,34 +130,11 @@ export function AdoptionTab({
   initialAdoption?: IntegrationAdoptionResponse | null;
   onOpenAccess: () => void;
 }) {
-  const [data, setData] = useState<IntegrationAdoptionResponse | null>(initialAdoption ?? null);
-  const [loading, setLoading] = useState(!initialAdoption);
-  const [error, setError] = useState<string | null>(null);
+  const { compliance, loaded } = useAdminCompliance();
+  const data = compliance?.adoptions?.[slug] ?? (initialAdoption?.integration === slug ? initialAdoption : null);
   const [filter, setFilter] = useState<AdoptionFilter>("required");
   const [activeFirst, setActiveFirst] = useState(true);
   const [query, setQuery] = useState("");
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await getIntegrationAdoption(slug, 14);
-      setData(res);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoading(false);
-    }
-  }, [slug]);
-
-  useEffect(() => {
-    if (initialAdoption && initialAdoption.integration === slug) {
-      setData(initialAdoption);
-      setLoading(false);
-      return;
-    }
-    void load();
-  }, [slug, initialAdoption, load]);
 
   const members = data?.members ?? [];
 
@@ -183,15 +157,7 @@ export function AdoptionTab({
   const needingAction = useMemo(() => filtered.filter((m) => m.required && m.status !== "connected"), [filtered]);
   const otherRows = useMemo(() => filtered.filter((m) => !(m.required && m.status !== "connected")), [filtered]);
 
-  if (loading && !data) return <SkeletonRows rows={5} />;
-  if (error) {
-    return (
-      <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
-        <WarningCircle className="size-4 shrink-0" />
-        <span>{error}</span>
-      </div>
-    );
-  }
+  if (!loaded && !data) return <SkeletonRows rows={5} />;
   if (!data?.member_auth_enabled) {
     return (
       <EmptyState
@@ -386,9 +352,6 @@ export function AdoptionTab({
               className="h-8 pl-8 text-sm"
             />
           </div>
-          <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
-            <ArrowsClockwise className={`size-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
-          </Button>
         </div>
       </div>
 
@@ -470,28 +433,9 @@ export function OrgComplianceView({
 }: {
   onOpenIntegration: (slug: string, tab: "adoption" | "overview") => void;
 }) {
-  const [data, setData] = useState<OrgComplianceResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const { compliance: data, loaded } = useAdminCompliance();
   const [onlyActive, setOnlyActive] = useState(true);
   const [query, setQuery] = useState("");
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await getOrgCompliance(14);
-      setData(res);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
 
   const filteredMembers = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -504,15 +448,7 @@ export function OrgComplianceView({
     });
   }, [data, onlyActive, query]);
 
-  if (loading && !data) return <SkeletonRows rows={5} />;
-  if (error) {
-    return (
-      <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
-        <WarningCircle className="size-4 shrink-0" />
-        <span>{error}</span>
-      </div>
-    );
-  }
+  if (!loaded && !data) return <SkeletonRows rows={5} />;
   if (!data || data.integrations.length === 0) {
     return (
       <EmptyState
@@ -531,9 +467,6 @@ export function OrgComplianceView({
             Track who has connected required personal integrations across active Guild users and all org members.
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
-          <ArrowsClockwise className={`size-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
-        </Button>
       </div>
 
       <dl className="grid grid-cols-2 gap-x-8 gap-y-4 border-b border-border pb-6 sm:grid-cols-4">

@@ -300,6 +300,33 @@ func (c *Client) AdminIntegrations(ctx context.Context, caller CallerIdentity) (
 	return raw, nil
 }
 
+// AdminCompliance fetches the authoritative org-wide connection compliance and per-integration
+// adoption snapshot for an admin caller from guild-gateway.
+func (c *Client) AdminCompliance(ctx context.Context, caller CallerIdentity) (json.RawMessage, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/v1/gateway/compliance?active_days=14", nil)
+	if err != nil {
+		return nil, err
+	}
+	StampCallerHeaders(req.Header, c.internalKey, caller)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("guild-gateway admin compliance returned HTTP %d", resp.StatusCode)
+	}
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return json.RawMessage("{}"), nil
+	}
+	return json.RawMessage(trimmed), nil
+}
+
 // AdminLLMConfig fetches the authoritative committed list of org LLM providers
 // (never returning API key material) and model routes for an admin caller from guild-gateway.
 func (c *Client) AdminLLMConfig(ctx context.Context, caller CallerIdentity) (providers json.RawMessage, routes json.RawMessage, err error) {

@@ -805,6 +805,21 @@
     ]
   },
   {
+    "type": "admin_compliance",
+    "compliance": {
+      "active_days": 14,
+      "total_required_active": 1,
+      "connected_required_active": 1,
+      "total_required_all": 1,
+      "connected_required_all": 1,
+      "active_members_needing": 0,
+      "all_members_needing": 0,
+      "integrations": [],
+      "members": [],
+      "adoptions": {}
+    }
+  },
+  {
     "type": "admin_llm_config",
     "providers": [
       {
