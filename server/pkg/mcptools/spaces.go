@@ -11,12 +11,17 @@ import (
 	"guild.dev/server/pkg/spaces"
 )
 
-// SpaceRefPrompt describes a Space or SpaceDocument explicitly attached
-// to a Turn via @-mention for prompt and search scoping.
+// SpaceRefPrompt describes a Space, Project workspace, or SpaceDocument explicitly
+// attached to a Turn via @-mention for prompt and search scoping.
 type SpaceRefPrompt struct {
-	Kind  string
-	ID    string
-	Label string
+	Kind                string
+	ID                  string
+	Label               string
+	ProjectID           string
+	ProjectName         string
+	ProjectFolder       string
+	ProjectMachineLabel string
+	IsCurrentProject    bool
 }
 
 func isSpaceTool(name string) bool {
@@ -996,7 +1001,40 @@ func (h *Handler) BuildSpacesPromptSection(
 				continue
 			}
 			label := sanitizePromptLine(ref.Label, 120)
-			if kind == "space" {
+			if kind == "space" && strings.TrimSpace(ref.ProjectID) != "" {
+				projName := sanitizePromptLine(ref.ProjectName, 80)
+				if projName == "" {
+					projName = label
+				}
+				if projName == "" {
+					projName = id
+				}
+				docCount := 0
+				if sp, ok := visibleByID[id]; ok {
+					docCount = sp.DocumentCount
+				} else if crypto.IsUUID(id) {
+					if ps, perr := h.deps.Spaces.GetSummary(ctx, viewer, id); perr == nil && ps != nil {
+						docCount = ps.DocumentCount
+					}
+				}
+				docWord := "documents"
+				if docCount == 1 {
+					docWord = "document"
+				}
+				fmt.Fprintf(&b, "- Project: **%s** (project workspace Space `%s`, %d %s) — scope `spaces_search` with `space_ids: [\"%s\"]` or browse with `space_list_documents(space_id: \"%s\")`\n", projName, id, docCount, docWord, id, id)
+				if folder := sanitizePromptLine(ref.ProjectFolder, 160); folder != "" {
+					machine := sanitizePromptLine(ref.ProjectMachineLabel, 80)
+					if machine != "" {
+						fmt.Fprintf(&b, "  - Local folder: `%s` on `%s`", folder, machine)
+					} else {
+						fmt.Fprintf(&b, "  - Local folder: `%s`", folder)
+					}
+					if !ref.IsCurrentProject {
+						b.WriteString(" (this chat is not bound to this Project, so local filesystem tools for that folder are not attached here — you can still inspect its Project workspace documents or tell the user to start a chat inside this Project for local file access)")
+					}
+					b.WriteString("\n")
+				}
+			} else if kind == "space" {
 				if sp, ok := visibleByID[id]; ok && label == "" {
 					label = sanitizePromptLine(sp.Name, 80)
 				}
