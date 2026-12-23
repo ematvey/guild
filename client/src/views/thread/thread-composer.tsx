@@ -382,12 +382,12 @@ export function ThreadComposer({
         </div>
       ) : access.unknown ? (
         <div aria-label="Loading thread composer" className={`${COMPOSER_SURFACE} p-2`}>
-          <div className="min-h-9 px-3 pt-2">
+          <div className="min-h-9 px-3 pb-1 pt-2">
             <Skeleton className="h-5 w-2/5" />
           </div>
-          <div className="flex items-center justify-between px-1 pt-0.5">
-            <Skeleton className="h-7 w-24 rounded-full" />
-            <Skeleton className="size-7 rounded-full" />
+          <div className="flex items-center justify-between px-1 pb-0.5 pt-0.5">
+            <Skeleton className="h-8 w-24 rounded-full" />
+            <Skeleton className="size-8 rounded-full" />
           </div>
         </div>
       ) : (

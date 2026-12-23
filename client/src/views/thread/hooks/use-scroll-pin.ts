@@ -118,7 +118,7 @@ export function useScrollPin(input: {
   const lastObservedContentH = useRef<number | null>(null);
   const anchorGuard = useRef(false);
   const anchorGuardRafs = useRef<[number, number]>([0, 0]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!composerEl) return;
     const ro = new ResizeObserver(() => setComposerH(composerEl.offsetHeight));
     ro.observe(composerEl);
@@ -265,9 +265,10 @@ export function useScrollPin(input: {
   }, [...repinKeys, composerH, displayedChatId]);
 
   // Geometry pin: observe the content column and the pane. The observer
-  // catches late blocks, removed tail blocks, window/sidebar/column resizes
-  // and the mobile keyboard's visual-viewport shrink. One rAF coalesces a
-  // burst of resize callbacks into one scroll write.
+  // catches late blocks (including OpenUI mounts), removed tail blocks,
+  // window/sidebar/column resizes, and the mobile keyboard's visual-viewport
+  // shrink. Writing `scrollTop` synchronously inside ResizeObserver updates
+  // scroll before the browser paints, avoiding a 1-frame jump on reload.
   const empty = blocks.length === 0;
   useEffect(() => {
     const paneEl = pane.current;
@@ -275,7 +276,6 @@ export function useScrollPin(input: {
     lastObservedContentH.current = contentEl.offsetHeight;
     let lastPaneH = paneEl.clientHeight;
     setPaneH(lastPaneH);
-    let raf = 0;
     const pin = () => {
       const nextContentH = contentEl.offsetHeight;
       const nextPaneH = paneEl.clientHeight;
@@ -291,18 +291,12 @@ export function useScrollPin(input: {
         setAtBottom(near);
         return;
       }
-      if (raf) cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => {
-        raf = 0;
-        if (!stick.current || anchorGuard.current) return;
-        paneEl.scrollTop = paneEl.scrollHeight;
-      });
+      paneEl.scrollTop = paneEl.scrollHeight;
     };
     const observer = new ResizeObserver(pin);
     observer.observe(contentEl);
     observer.observe(paneEl);
     return () => {
-      if (raf) cancelAnimationFrame(raf);
       observer.disconnect();
     };
   }, [contentEl, displayedChatId, empty, setAtBottom]);
