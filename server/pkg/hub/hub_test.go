@@ -1677,6 +1677,9 @@ func TestLiveToolFramesAndResetSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateChat: %v", err)
 	}
+	if err := store.SetGenerating(ctx, orgID, aliceID, chat.ID, true); err != nil {
+		t.Fatalf("SetGenerating: %v", err)
+	}
 
 	aliceSink := hub.NewSocketSink("work", nil)
 	aliceMember := &hub.LiveMember{ConnID: crypto.UUIDv7(), UserID: aliceID, OrgID: orgID, Sink: aliceSink}

@@ -508,9 +508,12 @@ export function startSocket(
                 ? -1
                 : (viewWatermarks.get(message.chat_id) ?? -1);
             if (message.seq <= knownWatermark) return;
-            viewWatermarks.set(message.chat_id, message.seq);
           }
           routeMessage(message, opts);
+          if (message.type === "thread_state") {
+            const current = viewWatermarks.get(message.chat_id) ?? -1;
+            if (message.seq > current) viewWatermarks.set(message.chat_id, message.seq);
+          }
         } catch {
           /* malformed server message — ignore */
         }

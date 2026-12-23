@@ -149,6 +149,14 @@ describe("applyState: replay-during-generating (incremental, not re-derived)", (
     expect(next.blocks.filter((b) => b.kind === "text").map((b) => b.text)).toEqual(["hello!"]);
   });
 
+  it("ignores live buffers from an idle state and strips stale buffer blocks", () => {
+    const r = createThreadReducer();
+    r.open("c1");
+    r.applyState(state("c1", 2, [], "partial answer", "partial thought"));
+    const idle = r.applyState(state("c1", 3, [], "stale answer", "stale thought", false));
+    expect(idle.blocks).toHaveLength(0);
+  });
+
   it("keeps the in-flight thinking block's key stable and its buffer full-replaced", () => {
     const r = createThreadReducer();
     r.open("c1");

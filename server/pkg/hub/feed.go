@@ -88,6 +88,15 @@ type FeedForwarder struct {
 	mu      sync.Mutex
 	unsubs  []func()
 	stopped bool
+
+	// Catalog refreshes that call external providers run off the notification
+	// loop. A slow provider must not stall thread and chat status pushes.
+	catalogMu      sync.Mutex
+	catalogPending map[string]func(context.Context)
+	catalogWake    chan struct{}
+	catalogCtx     context.Context
+	catalogCancel  context.CancelFunc
+	catalogWG      sync.WaitGroup
 }
 
 // NewFeedForwarder constructs a FeedForwarder connecting db.NotifyHub to LiveHub.
@@ -101,13 +110,20 @@ func NewFeedForwarder(
 	if logger == nil {
 		logger = slog.Default()
 	}
+	catalogCtx, catalogCancel := context.WithCancel(context.Background())
 	f := &FeedForwarder{
-		hub:       hub,
-		store:     store,
-		notifyHub: notifyHub,
-		providers: providers,
-		logger:    logger,
+		hub:            hub,
+		store:          store,
+		notifyHub:      notifyHub,
+		providers:      providers,
+		logger:         logger,
+		catalogPending: make(map[string]func(context.Context)),
+		catalogWake:    make(chan struct{}, 1),
+		catalogCtx:     catalogCtx,
+		catalogCancel:  catalogCancel,
 	}
+	f.catalogWG.Add(1)
+	go f.runCatalogRefreshes()
 	if store != nil && hub.ChatOwnerLookup == nil {
 		hub.ChatOwnerLookup = func(ctx context.Context, chatID string) (string, string, bool) {
 			sess, err := store.GetSessionByChatID(ctx, chatID)
@@ -150,15 +166,129 @@ func (f *FeedForwarder) Start() {
 	)
 }
 
-// Close unsubscribes all notification handlers.
+// Close unsubscribes all notification handlers and stops catalog refreshes.
 func (f *FeedForwarder) Close() {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.stopped = true
 	for _, fn := range f.unsubs {
 		fn()
 	}
 	f.unsubs = nil
+	f.catalogCancel()
+	f.mu.Unlock()
+	f.catalogWG.Wait()
+}
+
+func (f *FeedForwarder) enqueueCatalogRefresh(key string, fn func(context.Context)) {
+	f.catalogMu.Lock()
+	f.catalogPending[key] = fn
+	f.catalogMu.Unlock()
+	select {
+	case f.catalogWake <- struct{}{}:
+	default:
+	}
+}
+
+func (f *FeedForwarder) runCatalogRefreshes() {
+	defer f.catalogWG.Done()
+	for {
+		select {
+		case <-f.catalogCtx.Done():
+			return
+		case <-f.catalogWake:
+		}
+		for {
+			f.catalogMu.Lock()
+			if len(f.catalogPending) == 0 {
+				f.catalogMu.Unlock()
+				break
+			}
+			batch := f.catalogPending
+			f.catalogPending = make(map[string]func(context.Context))
+			f.catalogMu.Unlock()
+			for _, fn := range batch {
+				if f.catalogCtx.Err() != nil {
+					return
+				}
+				fn(f.catalogCtx)
+			}
+		}
+	}
+}
+
+func (f *FeedForwarder) refreshMemberConnections(ctx context.Context, orgID, userID string) {
+	users := []string{userID}
+	if userID == "" {
+		users = f.hub.MemberUsersOfOrg(orgID)
+	}
+	const maxConcurrentUsers = 8
+	sem := make(chan struct{}, maxConcurrentUsers)
+	var wg sync.WaitGroup
+	for _, uid := range users {
+		if uid == "" {
+			continue
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(uid string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			pctx, cancel := context.WithTimeout(ctx, catalogProviderTimeout)
+			defer cancel()
+			if f.providers.MemberConnections != nil {
+				if missing, conns, err := f.providers.MemberConnections(pctx, orgID, uid); err == nil {
+					m := missing
+					f.sendToUser(uid, ServerFrame{
+						Type:                 "member_connections",
+						RequiredMissingCount: &m,
+						Connections:          conns,
+					})
+				}
+			}
+			// Integration or personal OAuth connection changes also affect Member App readiness badges.
+			if f.providers.Apps != nil {
+				if raw, err := f.providers.Apps(pctx, orgID, uid); err == nil {
+					f.sendToUser(uid, ServerFrame{Type: "app_list", Apps: raw})
+				}
+			}
+		}(uid)
+	}
+	wg.Wait()
+}
+
+func (f *FeedForwarder) refreshAdminIntegrations(ctx context.Context, orgID string) {
+	for _, m := range f.hub.MembersOfOrg(orgID) {
+		if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "admin_integrations") {
+			continue
+		}
+		pctx, cancel := context.WithTimeout(ctx, catalogProviderTimeout)
+		if raw, err := f.providers.AdminIntegrations(pctx, m.OrgID, m.UserID); err == nil {
+			if len(raw) == 0 {
+				raw = json.RawMessage("[]")
+			}
+			m.Sink.Send(ServerFrame{Type: "admin_integrations", Integrations: raw})
+		}
+		cancel()
+	}
+}
+
+func (f *FeedForwarder) refreshAdminLLMConfig(ctx context.Context, orgID string) {
+	for _, m := range f.hub.MembersOfOrg(orgID) {
+		if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "admin_llm_config") {
+			continue
+		}
+		pctx, cancel := context.WithTimeout(ctx, catalogProviderTimeout)
+		if providers, routes, err := f.providers.AdminLLMConfig(pctx, m.OrgID, m.UserID); err == nil {
+			if len(providers) == 0 {
+				providers = json.RawMessage("[]")
+			}
+			if len(routes) == 0 {
+				routes = json.RawMessage("[]")
+			}
+			m.Sink.Send(ServerFrame{Type: "admin_llm_config", Providers: providers, Routes: routes})
+		}
+		cancel()
+	}
 }
 
 func (f *FeedForwarder) liveBuffers(ctx context.Context, chatID string) threads.LiveBuffers {
@@ -802,31 +932,14 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 			UserID string `json:"user_id"`
 		}
 		if json.Unmarshal([]byte(payload), &msg) == nil && msg.OrgID != "" {
-			users := []string{msg.UserID}
-			if msg.UserID == "" {
-				users = f.hub.MemberUsersOfOrg(msg.OrgID)
+			key := "member_connections:" + msg.OrgID
+			if msg.UserID != "" {
+				key += ":" + msg.UserID
 			}
-			for _, uid := range users {
-				if uid == "" {
-					continue
-				}
-				if f.providers.MemberConnections != nil {
-					if missing, conns, err := f.providers.MemberConnections(ctx, msg.OrgID, uid); err == nil {
-						m := missing
-						f.sendToUser(uid, ServerFrame{
-							Type:                 "member_connections",
-							RequiredMissingCount: &m,
-							Connections:          conns,
-						})
-					}
-				}
-				// Integration or personal OAuth connection changes also affect Member App readiness badges.
-				if f.providers.Apps != nil {
-					if raw, err := f.providers.Apps(ctx, msg.OrgID, uid); err == nil {
-						f.sendToUser(uid, ServerFrame{Type: "app_list", Apps: raw})
-					}
-				}
-			}
+			orgID, userID := msg.OrgID, msg.UserID
+			f.enqueueCatalogRefresh(key, func(pctx context.Context) {
+				f.refreshMemberConnections(pctx, orgID, userID)
+			})
 		}
 	case "guild_execution_profiles":
 		orgID := parseOrgNotifyPayload(payload)
@@ -871,35 +984,16 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 	case "guild_admin_integrations":
 		orgID := parseOrgNotifyPayload(payload)
 		if orgID != "" && f.providers.AdminIntegrations != nil {
-			for _, m := range f.hub.MembersOfOrg(orgID) {
-				if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "admin_integrations") {
-					continue
-				}
-				if raw, err := f.providers.AdminIntegrations(ctx, m.OrgID, m.UserID); err == nil {
-					if len(raw) == 0 {
-						raw = json.RawMessage("[]")
-					}
-					m.Sink.Send(ServerFrame{Type: "admin_integrations", Integrations: raw})
-				}
-			}
+			f.enqueueCatalogRefresh("admin_integrations:"+orgID, func(pctx context.Context) {
+				f.refreshAdminIntegrations(pctx, orgID)
+			})
 		}
 	case "guild_admin_llm_config":
 		orgID := parseOrgNotifyPayload(payload)
 		if orgID != "" && f.providers.AdminLLMConfig != nil {
-			for _, m := range f.hub.MembersOfOrg(orgID) {
-				if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "admin_llm_config") {
-					continue
-				}
-				if providers, routes, err := f.providers.AdminLLMConfig(ctx, m.OrgID, m.UserID); err == nil {
-					if len(providers) == 0 {
-						providers = json.RawMessage("[]")
-					}
-					if len(routes) == 0 {
-						routes = json.RawMessage("[]")
-					}
-					m.Sink.Send(ServerFrame{Type: "admin_llm_config", Providers: providers, Routes: routes})
-				}
-			}
+			f.enqueueCatalogRefresh("admin_llm_config:"+orgID, func(pctx context.Context) {
+				f.refreshAdminLLMConfig(pctx, orgID)
+			})
 		}
 	case "guild_admin_identity":
 		orgID := parseOrgNotifyPayload(payload)
