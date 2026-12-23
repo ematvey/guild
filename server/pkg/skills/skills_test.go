@@ -588,3 +588,38 @@ func TestSkillFrontmatterValidationOnCreateAndUpdate(t *testing.T) {
 		t.Fatalf("expected unclosed frontmatter rejection, got %v", err)
 	}
 }
+
+func TestRejectedRepublishKeepsSkillTombstoned(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	fx := seedSkillsFixture(t, pool)
+	svc := skills.NewService(skills.NewStore(pool), s3.NewMemoryStore())
+	alice := skills.Actor{
+		OrgID:  fx.orgID,
+		UserID: fx.alice.ID,
+		Role:   "member",
+		Label:  "Alice",
+	}
+
+	good := "---\nname: ontology\ndescription: Ontology\n---\n# Ontology\n"
+	if _, err := svc.PublishSkill(ctx, alice, "ontology", "Ontology", good, nil, nil); err != nil {
+		t.Fatalf("PublishSkill: %v", err)
+	}
+	if err := svc.Unpublish(ctx, alice, "ontology"); err != nil {
+		t.Fatalf("Unpublish: %v", err)
+	}
+	bad := "---\nname: ontology\ndescription:\n  - bad\n---\n# Ontology\n"
+	if _, err := svc.PublishSkill(ctx, alice, "ontology", "Ontology", bad, nil, nil); err == nil || !strings.Contains(err.Error(), "must be a string") {
+		t.Fatalf("expected invalid republish rejection, got %v", err)
+	}
+	detail, err := svc.GetDetail(ctx, fx.orgID, fx.alice.ID, "ontology")
+	if err != nil {
+		t.Fatalf("GetDetail: %v", err)
+	}
+	if !detail.Tombstoned {
+		t.Fatal("rejected republish cleared the tombstone")
+	}
+}
