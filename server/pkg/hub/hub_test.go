@@ -4118,3 +4118,130 @@ func (v *transientMockValidator) ValidateSession(_ context.Context, sessionHash 
 	cp := *v.user
 	return &cp, v.expiresAt, nil
 }
+
+func TestFeedForwarderAdminIntegrationsRefreshSkipsMembersFetchesOnceRetriesAndDoesNotQueueBehindConnections(t *testing.T) {
+	ctx := context.Background()
+	b, _ := bustest.Start(t)
+	t.Cleanup(db.SetDefaultBus(b))
+
+	notifyHub := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(notifyHub.Close)
+	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelWait()
+	if err := notifyHub.WaitReady(waitCtx); err != nil {
+		t.Fatalf("NotifyHub ready: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	adminID := crypto.UUIDv7()
+	memberID := crypto.UUIDv7()
+	adminUser := &auth.User{ID: adminID, OrgID: orgID, Email: "admin@example.com", Role: "admin"}
+	memberUser := &auth.User{ID: memberID, OrgID: orgID, Email: "alice@example.com", Role: "member"}
+
+	blockConnRefresh := make(chan struct{})
+	connRefreshStarted := make(chan struct{}, 4)
+	var adminCalls atomic.Int32
+	var memberCalledForAdmin atomic.Bool
+
+	liveHub := hub.NewLiveHub()
+	feed := hub.NewFeedForwarder(liveHub, nil, notifyHub, hub.SnapshotProviders{
+		MemberConnections: func(pctx context.Context, _, _ string) (int, json.RawMessage, error) {
+			select {
+			case connRefreshStarted <- struct{}{}:
+			default:
+			}
+			select {
+			case <-blockConnRefresh:
+			case <-pctx.Done():
+				return 0, nil, pctx.Err()
+			}
+			return 0, json.RawMessage(`[]`), nil
+		},
+		AdminIntegrations: func(_ context.Context, _, userID string) (json.RawMessage, error) {
+			if userID == memberID {
+				memberCalledForAdmin.Store(true)
+			}
+			n := adminCalls.Add(1)
+			if n == 1 {
+				return nil, errors.New("transient gateway error")
+			}
+			return json.RawMessage(`[{"name":"crm","discovered_tools":[{"name":"t1"},{"name":"t2"}]}]`), nil
+		},
+	}, nil)
+	feed.Start()
+	defer func() {
+		close(blockConnRefresh)
+		feed.Close()
+	}()
+
+	// Register two unified admin sockets (e.g., desktop + browser tab) and one unified non-admin socket.
+	adminSink1 := hub.NewSocketSink("", nil)
+	adminMember1 := &hub.LiveMember{ConnID: "conn-admin-1", UserID: adminID, OrgID: orgID, Sink: adminSink1}
+	adminMember1.SetUser(adminUser)
+	liveHub.RegisterMember(adminMember1)
+	defer liveHub.UnregisterMember(adminID, "conn-admin-1")
+
+	adminSink2 := hub.NewSocketSink("control", nil)
+	adminMember2 := &hub.LiveMember{ConnID: "conn-admin-2", UserID: adminID, OrgID: orgID, Sink: adminSink2}
+	adminMember2.SetUser(adminUser)
+	liveHub.RegisterMember(adminMember2)
+	defer liveHub.UnregisterMember(adminID, "conn-admin-2")
+
+	memberSink := hub.NewSocketSink("", nil)
+	normalMember := &hub.LiveMember{ConnID: "conn-member-1", UserID: memberID, OrgID: orgID, Sink: memberSink}
+	normalMember.SetUser(memberUser)
+	liveHub.RegisterMember(normalMember)
+	defer liveHub.UnregisterMember(memberID, "conn-member-1")
+
+	// Start a blocked org-wide member_connections refresh first, then emit guild_admin_integrations.
+	if err := db.Notify(ctx, nil, "guild_member_connections", `{"org_id":"`+orgID+`"}`); err != nil {
+		t.Fatalf("publish guild_member_connections: %v", err)
+	}
+	select {
+	case <-connRefreshStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected blocked member_connections refresh to start")
+	}
+
+	if err := db.Notify(ctx, nil, "guild_admin_integrations", `{"org_id":"`+orgID+`","slug":"crm","action":"probe_integration"}`); err != nil {
+		t.Fatalf("publish guild_admin_integrations: %v", err)
+	}
+
+	drainType := func(s *hub.SocketSink, frameType string) []hub.ServerFrame {
+		var out []hub.ServerFrame
+		items, _, _, _, _, _ := s.Drain()
+		for _, it := range items {
+			if it.Frame.Type == frameType {
+				out = append(out, it.Frame)
+			}
+		}
+		return out
+	}
+
+	var got1, got2 []hub.ServerFrame
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		got1 = append(got1, drainType(adminSink1, "admin_integrations")...)
+		got2 = append(got2, drainType(adminSink2, "admin_integrations")...)
+		if len(got1) > 0 && len(got2) > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if len(got1) != 1 || len(got2) != 1 {
+		t.Fatalf("expected admin_integrations pushed to both admin sockets while member_connections is blocked; got1=%d got2=%d", len(got1), len(got2))
+	}
+	if !strings.Contains(string(got1[0].Integrations), `"t2"`) || !strings.Contains(string(got2[0].Integrations), `"t2"`) {
+		t.Fatalf("expected retried discovered_tools payload on both admin sockets, got1=%s got2=%s", string(got1[0].Integrations), string(got2[0].Integrations))
+	}
+	if memberCalledForAdmin.Load() {
+		t.Fatal("AdminIntegrations must never be called for non-admin member sockets")
+	}
+	if gotMember := drainType(memberSink, "admin_integrations"); len(gotMember) != 0 {
+		t.Fatalf("non-admin unified socket must never receive admin_integrations frames, got %+v", gotMember)
+	}
+	// Exactly 2 calls total: 1 transient failure + 1 retry fetched once and fanned out to both admin sockets.
+	if calls := adminCalls.Load(); calls != 2 {
+		t.Fatalf("expected exactly 2 AdminIntegrations calls (1 failed + 1 single-org retry), got %d", calls)
+	}
+}

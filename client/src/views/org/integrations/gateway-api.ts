@@ -284,6 +284,181 @@ export interface AuditEventRow {
   created_at: string;
 }
 
+export interface IntegrationUsageTotals {
+  calls: number;
+  errors: number;
+  p50_ms: number | null;
+  p95_ms: number | null;
+  people: number;
+}
+
+export interface IntegrationUsageDay {
+  day: string;
+  calls: number;
+  errors: number;
+}
+
+export interface IntegrationUsageTool {
+  tool: string;
+  calls: number;
+  errors: number;
+  p95_ms: number | null;
+}
+
+export interface IntegrationUsagePerson {
+  user_id?: string;
+  email: string;
+  display_name?: string;
+  avatar_url?: string;
+  calls: number;
+  errors: number;
+  last_call_at?: string | null;
+  connection_status?: string;
+}
+
+export interface IntegrationUsageFailure {
+  id: string;
+  at: string;
+  user_email?: string;
+  display_name?: string;
+  tool: string;
+  connection_name?: string;
+  via: string;
+  outcome: string;
+  error: string;
+}
+
+export interface IntegrationUsageResponse {
+  integration: string;
+  days: number;
+  totals: IntegrationUsageTotals;
+  by_day: IntegrationUsageDay[];
+  by_tool: IntegrationUsageTool[];
+  by_person: IntegrationUsagePerson[];
+  recent_failures: IntegrationUsageFailure[];
+}
+
+export interface IntegrationUsageSummaryItem {
+  slug: string;
+  calls: number;
+  errors: number;
+  people: number;
+  p50_ms: number | null;
+  p95_ms: number | null;
+  by_day: IntegrationUsageDay[];
+}
+
+export interface UsageSummaryResponse {
+  days: number;
+  totals: IntegrationUsageTotals;
+  items: IntegrationUsageSummaryItem[];
+}
+
+export interface AdoptionTeamRow {
+  team: string;
+  required: boolean;
+  active_total: number;
+  active_connected: number;
+  active_expired: number;
+  all_total: number;
+  all_connected: number;
+  all_expired: number;
+}
+
+export interface AdoptionMemberRow {
+  user_id: string;
+  email: string;
+  display_name?: string;
+  avatar_url?: string;
+  role: string;
+  teams: string[];
+  required: boolean;
+  required_teams?: string[];
+  status: "connected" | "expired" | "error" | "not_connected" | string;
+  last_error?: string;
+  connected_at?: string | null;
+  last_active_at?: string | null;
+  is_active: boolean;
+  calls_30d: number;
+  failed_calls_30d: number;
+}
+
+export interface IntegrationAdoptionResponse {
+  integration: string;
+  label: string;
+  active_days: number;
+  member_auth_enabled: boolean;
+  required_active_total: number;
+  required_active_connected: number;
+  required_active_expired: number;
+  required_active_missing: number;
+  required_all_total: number;
+  required_all_connected: number;
+  required_all_expired: number;
+  required_all_missing: number;
+  optional_active_total: number;
+  optional_active_connected: number;
+  optional_all_total: number;
+  optional_all_connected: number;
+  teams: AdoptionTeamRow[];
+  members: AdoptionMemberRow[];
+}
+
+export interface OrgComplianceIntegrationSummary {
+  slug: string;
+  label: string;
+  kind: string;
+  required_teams: string[];
+  required_active_total: number;
+  required_active_connected: number;
+  required_active_expired: number;
+  required_active_missing: number;
+  required_all_total: number;
+  required_all_connected: number;
+  required_all_expired: number;
+  required_all_missing: number;
+}
+
+export interface OrgComplianceIssue {
+  integration: string;
+  integration_label: string;
+  status: string;
+  last_error?: string;
+}
+
+export interface OrgComplianceMemberRow {
+  user_id: string;
+  email: string;
+  display_name?: string;
+  avatar_url?: string;
+  teams: string[];
+  last_active_at?: string | null;
+  is_active: boolean;
+  issues: OrgComplianceIssue[];
+}
+
+export interface OrgComplianceResponse {
+  active_days: number;
+  total_required_active: number;
+  connected_required_active: number;
+  total_required_all: number;
+  connected_required_all: number;
+  active_members_needing: number;
+  all_members_needing: number;
+  integrations: OrgComplianceIntegrationSummary[];
+  members: OrgComplianceMemberRow[];
+}
+
+export type IntegrationTrackKind = "personal" | "shared" | "both";
+
+export function integrationTrackKind(row: IntegrationRow): IntegrationTrackKind {
+  const hasPersonal = isMemberAuthAllowed(row) && Boolean(row.member_auth?.enabled);
+  const hasShared = (row.shared_connections ?? []).length > 0;
+  if (hasPersonal && hasShared) return "both";
+  if (hasPersonal || (isMemberAuthAllowed(row) && row.mode === "per_user_oauth")) return "personal";
+  return "shared";
+}
+
 export interface LLMProviderRow {
   id: string;
   provider: string;
@@ -513,12 +688,20 @@ export const reorderSharedConnections = (slug: string, order: string[]) =>
     { order },
   );
 
-export const probeIntegration = (slug: string, connection?: string) =>
-  request<{ ok: boolean; tools: DiscoveredTool[]; probed_connection?: string; error?: string }>(
-    "POST",
-    `${BASE}/integrations/${encodeURIComponent(slug)}/probe`,
-    connection ? { connection } : undefined,
-  );
+export const probeIntegration = (slug: string, connection?: string, opts?: { ifStaleSeconds?: number }) => {
+  const body: { connection?: string; if_stale_seconds?: number } = {};
+  if (connection) body.connection = connection;
+  if (opts?.ifStaleSeconds && opts.ifStaleSeconds > 0) body.if_stale_seconds = opts.ifStaleSeconds;
+  return request<{
+    ok: boolean;
+    tools?: DiscoveredTool[];
+    probed_connection?: string;
+    fresh?: boolean;
+    skipped?: boolean;
+    reason?: string;
+    error?: string;
+  }>("POST", `${BASE}/integrations/${encodeURIComponent(slug)}/probe`, Object.keys(body).length > 0 ? body : undefined);
+};
 
 export const getAccessTestDirectory = (slug: string) =>
   request<AccessTestDirectoryResponse>("GET", `${BASE}/integrations/${encodeURIComponent(slug)}/access-test`);
@@ -549,6 +732,21 @@ export const listAudit = (slug = "", limit = 100) =>
     "GET",
     slug ? `${BASE}/integrations/${encodeURIComponent(slug)}/audit?limit=${limit}` : `${BASE}/audit?limit=${limit}`,
   );
+
+export const getUsageSummary = (days = 30) =>
+  request<UsageSummaryResponse>("GET", `${BASE}/usage-summary?days=${days}`);
+
+export const getIntegrationUsage = (slug: string, days = 30) =>
+  request<IntegrationUsageResponse>("GET", `${BASE}/integrations/${encodeURIComponent(slug)}/usage?days=${days}`);
+
+export const getIntegrationAdoption = (slug: string, activeDays = 14) =>
+  request<IntegrationAdoptionResponse>(
+    "GET",
+    `${BASE}/integrations/${encodeURIComponent(slug)}/adoption?active_days=${activeDays}`,
+  );
+
+export const getOrgCompliance = (activeDays = 14) =>
+  request<OrgComplianceResponse>("GET", `${BASE}/compliance?active_days=${activeDays}`);
 
 export const listOrgTeams = () => request<{ teams: OrgTeamRow[] }>("GET", "/api/v1/admin/teams");
 

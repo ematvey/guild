@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"guild.dev/server/pkg/auth"
@@ -43,14 +44,15 @@ type ServerConfig struct {
 
 // Server serves the complete semi-independent Guild Gateway (Hosted LLM + Integrations/Tool Gateway).
 type Server struct {
-	cfg           ServerConfig
-	store         *Store
-	oauth         *OAuthManager
-	mcp           *MCPRouter
-	llm           *LLMProxy
-	verifier      *JWKSVerifier
-	actorVerifier *JWKSVerifier
-	mux           *http.ServeMux
+	cfg             ServerConfig
+	store           *Store
+	oauth           *OAuthManager
+	mcp             *MCPRouter
+	llm             *LLMProxy
+	verifier        *JWKSVerifier
+	actorVerifier   *JWKSVerifier
+	mux             *http.ServeMux
+	autoSyncEnabled atomic.Bool
 }
 
 // NewServer constructs a Gateway Server with its own isolated Store and encryption key.
@@ -128,6 +130,15 @@ func (s *Server) StartOAuthKeepAlive(ctx context.Context, interval time.Duration
 	}
 }
 
+// StartToolSync enables event-triggered background tool sync on integration/connection saves
+// and starts the staggered periodic tool-catalog sync loop for enabled integrations.
+func (s *Server) StartToolSync(ctx context.Context, interval time.Duration, logger *slog.Logger) {
+	s.autoSyncEnabled.Store(true)
+	if s.mcp != nil && interval > 0 {
+		s.mcp.StartToolSync(ctx, interval, logger)
+	}
+}
+
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "service": "guild-gateway"})
@@ -198,9 +209,13 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/gateway/integrations/{slug}/connections/reorder", s.withAdmin(s.handleReorderSharedConnections))
 	s.mux.HandleFunc("POST /api/v1/gateway/integrations/{slug}/probe", s.withAdmin(s.handleProbeIntegration))
 	s.mux.HandleFunc("GET /api/v1/gateway/integrations/{slug}/access-test", s.withAdmin(s.handleAccessTest))
+	s.mux.HandleFunc("GET /api/v1/gateway/integrations/{slug}/usage", s.withAdmin(s.handleIntegrationUsage))
+	s.mux.HandleFunc("GET /api/v1/gateway/integrations/{slug}/adoption", s.withAdmin(s.handleIntegrationAdoption))
 	s.mux.HandleFunc("GET /api/v1/gateway/integrations/{slug}/audit", s.withAdmin(s.handleIntegrationAudit))
 	s.mux.HandleFunc("GET /api/v1/gateway/teams/{team}/onboarding", s.withAdmin(s.handleGetTeamOnboarding))
 	s.mux.HandleFunc("PUT /api/v1/gateway/teams/{team}/onboarding", s.withAdmin(s.handleSetTeamOnboarding))
+	s.mux.HandleFunc("GET /api/v1/gateway/usage-summary", s.withAdmin(s.handleUsageSummary))
+	s.mux.HandleFunc("GET /api/v1/gateway/compliance", s.withAdmin(s.handleOrgCompliance))
 	s.mux.HandleFunc("GET /api/v1/gateway/audit", s.withAdmin(s.handleAudit))
 	s.mux.HandleFunc("GET /api/v1/gateway/access-matrix", s.withAdmin(s.handleAccessMatrix))
 
@@ -1224,6 +1239,9 @@ func (s *Server) handleUpsertIntegration(w http.ResponseWriter, r *http.Request,
 		writeJSONError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
+	if s.autoSyncEnabled.Load() && row != nil && row.Enabled {
+		s.mcp.TriggerBackgroundSync(row.OrgID, row.Name, "", c)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"integration": row})
 }
 
@@ -1248,6 +1266,9 @@ func (s *Server) handleUpsertSharedConnection(w http.ResponseWriter, r *http.Req
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
+	}
+	if s.autoSyncEnabled.Load() && it != nil && it.Enabled && conn != nil && conn.Enabled {
+		s.mcp.TriggerBackgroundSync(it.OrgID, it.Name, conn.Name, c)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"connection": conn, "integration": it})
 }
@@ -1286,10 +1307,34 @@ func (s *Server) handleReorderSharedConnections(w http.ResponseWriter, r *http.R
 
 func (s *Server) handleProbeIntegration(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
 	var body struct {
-		Connection string `json:"connection"`
+		Connection     string `json:"connection"`
+		IfStaleSeconds int    `json:"if_stale_seconds"`
 	}
 	if r.Body != nil {
 		_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body)
+	}
+	if body.IfStaleSeconds > 0 {
+		res, err := s.mcp.ProbeIntegrationIfStale(
+			r.Context(),
+			c.OrgID,
+			r.PathValue("slug"),
+			body.Connection,
+			time.Duration(body.IfStaleSeconds)*time.Second,
+			c,
+		)
+		if err != nil {
+			writeJSONError(w, http.StatusBadGateway, "probe_failed", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":                true,
+			"fresh":             res.Fresh,
+			"skipped":           res.Skipped,
+			"reason":            res.Reason,
+			"tools":             res.Tools,
+			"probed_connection": res.ProbedConnection,
+		})
+		return
 	}
 	tools, probedConn, err := s.mcp.ProbeIntegration(r.Context(), c.OrgID, r.PathValue("slug"), body.Connection, c)
 	if err != nil {
@@ -1384,6 +1429,46 @@ func (s *Server) handleAccessMatrix(w http.ResponseWriter, r *http.Request, c *C
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"members": entries})
+}
+
+func (s *Server) handleUsageSummary(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
+	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
+	res, err := s.store.GetUsageSummary(r.Context(), c.OrgID, days)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleIntegrationUsage(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
+	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
+	res, err := s.store.GetIntegrationUsage(r.Context(), c.OrgID, r.PathValue("slug"), days)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleIntegrationAdoption(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
+	activeDays, _ := strconv.Atoi(r.URL.Query().Get("active_days"))
+	res, err := s.store.GetIntegrationAdoption(r.Context(), c.OrgID, r.PathValue("slug"), activeDays)
+	if err != nil {
+		writeJSONError(w, http.StatusNotFound, "not_found", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleOrgCompliance(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
+	activeDays, _ := strconv.Atoi(r.URL.Query().Get("active_days"))
+	res, err := s.store.GetOrgCompliance(r.Context(), c.OrgID, activeDays)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 // --- Admin Hosted LLM Gateway handlers ---

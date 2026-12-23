@@ -86,11 +86,11 @@ For each tool call, Guild Gateway resolves the executing connection deterministi
 
 Control Center hosts the **Admin Integrations UI** backed by Guild Gateway:
 
-- Admins browse the catalog, create Integration containers, manage priority-ordered Shared Connections and optional Member Auth (Automatic OAuth DCR, Static OAuth App, or Personal API token/header), test connections, and inspect `integration.tool_called` audit logs (including executing connection `personal` or `shared:<name>`).
-- Admins curate discovered Tools (enabled/disabled, `read`/`write`/`admin` class, approval rule, optional per-connection ceilings and overrides), set Guild Team authorization per connection (`org`, `teams`, or `admins`), and configure per-team personal-connection onboarding prompts.
-- **Control Center Access Tester:** Each Integration includes an interactive Access Tester (by User or Team) showing synced Guild Teams, connection qualification, winning priority connection, onboarding requirement, and effective per-tool allow/block reasons.
+- The single-pane service-grouped directory separates Personal (per-member login) and Shared (org service credential) integrations underneath each vendor with 30-day tool-call sparklines, error rates, and required active-user adoption counts, plus an org-wide **Compliance** view surfacing active and all members missing required personal connections.
+- Each integration detail page leads with day-to-day governance (**Overview**, **Access & Teams** with Guild Team authorization, per-team onboarding requirements, and the interactive Access Tester by User or Team, **Tools** with 30-day call counts, `read`/`write`/`admin` class, `always_ask`, and App-safety policy), followed by **Usage** (windowed call volume, failure rate, p50/p95 latency, daily chart, per-tool/per-person breakdowns, recent failures, and raw `integration.tool_called` audit log) and **Adoption** (required active vs. all member compliance, per-team bars, and non-connecting/expired members surfaced first).
+- Low-level credentials and endpoints (OAuth Client ID/Secret, personal token headers, shared API keys, upstream MCP URL, and deletion) live on the right-aligned **Connection** tab, locked in read-only mode by default until explicitly unlocked to edit.
 
-The slugs `catalog`, `connect`, and `sources` are reserved addresses of the Control Center Integrations page.
+The slugs `catalog`, `compliance`, `access`, `new`, `connect`, and `sources` are reserved addresses of the Control Center Integrations page.
 
 ### Work Member Connections & Onboarding UI
 
@@ -101,7 +101,7 @@ Work hosts the **Member Connections & Onboarding UI** focused on helping Members
 - Browser OAuth callbacks land directly on Guild Gateway (`/oauth/mcp/callback`), which validates state/PKCE, stores encrypted refresh/access tokens in its isolated vault, probes live tool discovery, notifies Guild Server to push updated connection status and badge counts to the Member's sockets, and renders a lightweight standalone completion page (attempting `window.close()` with a manual link back to Guild) instead of redirecting into the Work SPA and opening another persistent WebSocket.
 - Connected personal accounts are available automatically to that Member's hosted Turns (through Guild Gateway's Actor MCP endpoint) and to that Member's direct OIDC MCP clients (through Guild Gateway's direct OIDC MCP endpoint), strictly scoped to that Member. Non-human (`bot`) Actors never receive personal connections.
 
-Each Integration namespaces its Tools as `<slug>_<tool>` and propagates runtime trace context so connector spans join the Task trace.
+Each Integration namespaces its Tools as `<slug>_<tool>` and propagates runtime trace context so connector spans join the Task trace. Guild Gateway keeps discovered tool catalogs synchronized automatically for enabled Integrations via event-triggered sync on configuration save and OAuth connect, stale-while-revalidate refresh on active use and when opening an enabled Integration's settings, and staggered periodic background sync; unchanged tool lists are skipped without emitting redundant notifications.
 
 ## Spaces
 
