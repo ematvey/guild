@@ -715,11 +715,10 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 					f.refreshActivityListsForOrg(ctx, msg.OrgID)
 					if p == "member" && msg.OrgID != "" {
 						if f.providers.Apps != nil {
-							for _, uid := range f.hub.MemberUsersOfOrg(msg.OrgID) {
-								if raw, err := f.providers.Apps(ctx, msg.OrgID, uid); err == nil {
-									f.sendToUser(uid, ServerFrame{Type: "app_list", Apps: raw})
-								}
-							}
+							orgID := msg.OrgID
+							f.enqueueCatalogRefresh("apps:"+orgID, func(pctx context.Context) {
+								f.refreshApps(pctx, orgID)
+							})
 						}
 						if f.providers.Spaces != nil {
 							for _, uid := range f.hub.MemberUsersOfOrg(msg.OrgID) {
