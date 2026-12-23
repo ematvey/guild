@@ -554,7 +554,7 @@ describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
     expect(screen.getByText("list_messages")).toBeTruthy();
   });
 
-  it("displays No ceiling when a connection has an empty ceiling", async () => {
+  it("hides the ceiling label when a connection has an empty ceiling", async () => {
     const noCeilingConn = {
       integration: "noceil",
       kind: "custom",
@@ -590,7 +590,7 @@ describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
     const onSelectDetail = vi.fn();
     const { rerender } = render(<ConnectionsPage selectedDetail={null} onSelectDetail={onSelectDetail} />);
     expect(await screen.findByText("No Ceiling Integration")).toBeTruthy();
-    expect(screen.getByText(/No ceiling/)).toBeTruthy();
+    expect(screen.queryByText(/No ceiling/)).toBeNull();
 
     rerender(
       <ConnectionsPage
@@ -598,8 +598,9 @@ describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
         onSelectDetail={onSelectDetail}
       />,
     );
-    expect(await screen.findByText("Access level")).toBeTruthy();
-    expect(screen.getAllByText("No ceiling").length).toBeGreaterThanOrEqual(1);
+    expect(await screen.findByText("list_items")).toBeTruthy();
+    expect(screen.queryByText("Access level")).toBeNull();
+    expect(screen.queryByText(/No ceiling/)).toBeNull();
   });
 
   it("renders personal and multiple shared connections of the same integration in separate sections with isolated detail scopes", async () => {
