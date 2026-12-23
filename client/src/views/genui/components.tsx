@@ -65,15 +65,15 @@ const SERIES_COLORS = ["--chart-1", "--chart-2", "--chart-3", "--chart-4", "--ch
 const seriesColor = (i: number) => `var(${SERIES_COLORS[i % SERIES_COLORS.length]})`;
 
 const Stack: R<"Stack"> = ({ props, renderNode }) => (
-  <div className={props.direction === "row" ? "flex flex-wrap items-start gap-3" : "flex flex-col gap-3"}>
+  <div className={props.direction === "row" ? "flex flex-wrap items-start gap-4" : "flex flex-col gap-5"}>
     {renderNode(props.children)}
   </div>
 );
 
 const Card: R<"Card"> = ({ props, renderNode }) => (
-  <section className="flex min-w-0 flex-1 flex-col gap-3 rounded-xl border border-border bg-card p-4 text-card-foreground">
+  <section className="flex min-w-0 flex-1 flex-col gap-4 rounded-xl border border-border bg-card p-5 text-card-foreground">
     {(props.title || props.description) && (
-      <header className="space-y-0.5">
+      <header className="space-y-1">
         {props.title && <h3 className="text-base font-semibold text-foreground">{props.title}</h3>}
         {props.description && <p className="text-base text-muted-foreground">{props.description}</p>}
       </header>
@@ -86,7 +86,7 @@ const Grid: R<"Grid"> = ({ props, renderNode }) => {
   const columns = Math.min(Math.max(Math.round(props.columns ?? 3), 1), 6);
   return (
     <div
-      className="grid grid-cols-1 gap-3 sm:grid-cols-[repeat(var(--genui-cols),minmax(0,1fr))]"
+      className="grid grid-cols-1 gap-4 sm:grid-cols-[repeat(var(--genui-cols),minmax(0,1fr))]"
       style={{ ["--genui-cols" as string]: columns }}
     >
       {renderNode(props.children)}
@@ -99,7 +99,7 @@ const Tabs: R<"Tabs"> = ({ props, renderNode }) => {
   const items = props.items as unknown as { props: { label: string; children: unknown } }[];
   const current = Math.min(active, Math.max(items.length - 1, 0));
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-4">
       <div role="tablist" className="flex flex-wrap gap-1 border-b border-border">
         {items.map((tab, i) => (
           <button
@@ -118,14 +118,14 @@ const Tabs: R<"Tabs"> = ({ props, renderNode }) => {
           </button>
         ))}
       </div>
-      {items[current] && <div className="flex flex-col gap-3">{renderNode(items[current].props.children)}</div>}
+      {items[current] && <div className="flex flex-col gap-4">{renderNode(items[current].props.children)}</div>}
     </div>
   );
 };
 
 // Tab renders through Tabs; standing alone it shows its content.
 const Tab: R<"Tab"> = ({ props, renderNode }) => (
-  <div className="flex flex-col gap-3">{renderNode(props.children)}</div>
+  <div className="flex flex-col gap-4">{renderNode(props.children)}</div>
 );
 
 const Separator: R<"Separator"> = () => <hr className="border-border" />;
@@ -164,7 +164,7 @@ const Metric: R<"Metric"> = ({ props }) => {
 };
 
 const Callout: R<"Callout"> = ({ props }) => (
-  <div className={`rounded-lg border px-3 py-2 ${TONE[props.tone ?? "info"]}`}>
+  <div className={`space-y-1.5 rounded-xl border px-4 py-3.5 ${TONE[props.tone ?? "info"]}`}>
     {props.title && <p className="text-base font-semibold">{props.title}</p>}
     <div className={`${MD_CLASS} text-base [&_p]:m-0`}>
       <Markdown remarkPlugins={[remarkGfm]} components={mdComponents}>
@@ -177,9 +177,9 @@ const Callout: R<"Callout"> = ({ props }) => (
 const List: R<"List"> = ({ props }) => {
   const items = props.items.map((item, i) => <li key={i}>{item}</li>);
   return props.ordered ? (
-    <ol className="list-decimal space-y-1 pl-6 text-base">{items}</ol>
+    <ol className="list-decimal space-y-2 pl-6 text-base">{items}</ol>
   ) : (
-    <ul className="list-disc space-y-1 pl-6 text-base">{items}</ul>
+    <ul className="list-disc space-y-2 pl-6 text-base">{items}</ul>
   );
 };
 
@@ -441,7 +441,7 @@ const GenButton: R<"Button"> = ({ props }) => {
 };
 
 const Buttons: R<"Buttons"> = ({ props, renderNode }) => (
-  <div className="flex flex-wrap gap-2">{renderNode(props.items)}</div>
+  <div className="flex flex-wrap gap-2.5">{renderNode(props.items)}</div>
 );
 
 const Form: R<"Form"> = ({ props, renderNode }) => {
@@ -449,7 +449,7 @@ const Form: R<"Form"> = ({ props, renderNode }) => {
   return (
     <FormValidationContext.Provider value={validation}>
       <FormNameContext.Provider value={props.name}>
-        <div role="form" className="flex flex-col gap-3">
+        <div role="form" className="flex flex-col gap-4">
           {renderNode(props.fields)}
           {renderNode(props.buttons)}
         </div>
@@ -471,7 +471,7 @@ const Field: R<"Field"> = ({ props, renderNode }) => {
   const error = name ? validation?.errors[name] : undefined;
   const isCheckbox = input?.typeName === "Checkbox";
   return (
-    <div className="flex flex-col gap-1.5">
+    <div className="flex flex-col gap-2">
       {!isCheckbox && (
         <label htmlFor={name} className="text-base font-medium text-foreground">
           {props.label}

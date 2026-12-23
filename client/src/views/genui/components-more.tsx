@@ -67,7 +67,7 @@ export const AccordionItem: R<"AccordionItem"> = ({ props, renderNode }) => (
       <CaretRight className="size-4 shrink-0 transition-transform group-open/acc:rotate-90" aria-hidden />
       {props.title}
     </summary>
-    <div className="flex flex-col gap-3 px-4 pb-4">{renderNode(props.children)}</div>
+    <div className="flex flex-col gap-4 px-4 pb-4">{renderNode(props.children)}</div>
   </details>
 );
 
@@ -82,13 +82,13 @@ export const Modal: R<"Modal"> = ({ props, renderNode }) => (
       <DialogHeader>
         <DialogTitle>{props.title}</DialogTitle>
       </DialogHeader>
-      <div className="flex flex-col gap-3 text-base">{renderNode(props.children)}</div>
+      <div className="flex flex-col gap-4 text-base">{renderNode(props.children)}</div>
     </DialogContent>
   </Dialog>
 );
 
 export const Carousel: R<"Carousel"> = ({ props, renderNode }) => (
-  <div className="-mx-1 flex snap-x snap-mandatory gap-3 overflow-x-auto px-1 pb-2">
+  <div className="-mx-1 flex snap-x snap-mandatory gap-4 overflow-x-auto px-1 pb-2">
     {nodes<unknown>(props.children).map((child, i) => (
       <div key={i} className="flex w-72 shrink-0 snap-start flex-col [&>*]:flex-1">
         {renderNode(child)}
@@ -364,7 +364,7 @@ export const FollowUps: R<"FollowUps"> = ({ props }) => {
   const inert = useInert();
   const answer = useContext(GenuiAnswerContext);
   return (
-    <div className="flex flex-wrap gap-2">
+    <div className="flex flex-wrap gap-2.5">
       {props.items.map((text) => {
         const chosen = answeredBy(answer, text);
         return (
@@ -374,7 +374,7 @@ export const FollowUps: R<"FollowUps"> = ({ props }) => {
             disabled={inert}
             aria-pressed={chosen || undefined}
             onClick={() => void triggerAction(text)}
-            className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-base transition-colors disabled:cursor-default ${
+            className={`flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-base transition-colors disabled:cursor-default ${
               chosen
                 ? "border-foreground text-foreground"
                 : "border-border text-muted-foreground enabled:hover:bg-accent enabled:hover:text-foreground disabled:opacity-60"
@@ -396,7 +396,7 @@ export const RadioGroup: R<"RadioGroup"> = ({ props }) => {
   const field = useStateField<string>(props.name, props.value);
   const inert = useInert();
   return (
-    <div role="radiogroup" className="flex flex-col gap-1.5">
+    <div role="radiogroup" className="flex flex-col gap-2">
       {props.options.map((o) => (
         <label key={o} className="flex cursor-pointer items-center gap-2 text-base">
           <input
@@ -419,7 +419,7 @@ export const CheckBoxGroup: R<"CheckBoxGroup"> = ({ props }) => {
   const inert = useInert();
   const selected = Array.isArray(field.value) ? (field.value as string[]) : [];
   return (
-    <div className="flex flex-col gap-1.5">
+    <div className="flex flex-col gap-2">
       {props.options.map((o) => (
         <label key={o} className="flex cursor-pointer items-center gap-2 text-base">
           <input
@@ -524,7 +524,7 @@ export const OptionCards: R<"OptionCards"> = ({ props }) => {
   const selected = selection(field.value);
   const options = nodes<GenuiProps<"OptionCard">>(props.options);
   return (
-    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       {options.map(({ props: o }) => {
         const on = selected.includes(o.value);
         return (
@@ -534,7 +534,7 @@ export const OptionCards: R<"OptionCards"> = ({ props }) => {
             aria-pressed={on}
             disabled={inert}
             onClick={() => field.setValue(toggle(selected, o.value, !!props.multiple))}
-            className={`flex flex-col items-start gap-0.5 rounded-lg border px-3 py-2.5 text-left transition-colors disabled:cursor-default ${
+            className={`flex flex-col items-start gap-1 rounded-lg border px-3.5 py-3 text-left transition-colors disabled:cursor-default ${
               on ? "border-foreground bg-accent" : "border-border enabled:hover:bg-accent/50"
             } ${inert && !on ? "opacity-60" : ""}`}
           >
@@ -559,7 +559,7 @@ export const Chips: R<"Chips"> = ({ props }) => {
   const inert = useInert();
   const selected = selection(field.value);
   return (
-    <div className="flex flex-wrap gap-1.5">
+    <div className="flex flex-wrap gap-2">
       {props.options.map((o) => {
         const on = selected.includes(o);
         return (
