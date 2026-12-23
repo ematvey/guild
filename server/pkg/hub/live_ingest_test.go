@@ -380,3 +380,42 @@ func TestMemberConnectionsNotifyDoesNotBlockDispatcher(t *testing.T) {
 		return false
 	}, time.Second, 10*time.Millisecond)
 }
+
+func TestMemberConnectionsTimeoutDoesNotStarveAppsRefresh(t *testing.T) {
+	h := NewLiveHub()
+	orgID, userID := crypto.UUIDv7(), crypto.UUIDv7()
+	sink := NewSocketSink("work", nil)
+	member := &LiveMember{ConnID: crypto.UUIDv7(), OrgID: orgID, UserID: userID, Sink: sink}
+	member.SetUser(&auth.User{ID: userID, OrgID: orgID, Role: "member"})
+	h.RegisterMember(member)
+	defer h.UnregisterMember(userID, member.ConnID)
+
+	providers := SnapshotProviders{
+		MemberConnections: func(ctx context.Context, org, uid string) (int, json.RawMessage, error) {
+			<-ctx.Done()
+			return 0, nil, ctx.Err()
+		},
+		Apps: func(ctx context.Context, org, uid string) (json.RawMessage, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return json.RawMessage(`[{"id":"app-1"}]`), nil
+		},
+	}
+	feed := NewFeedForwarder(h, nil, nil, providers, nil)
+	defer feed.Close()
+
+	payload, err := json.Marshal(map[string]string{"org_id": orgID, "user_id": userID})
+	require.NoError(t, err)
+	feed.handleNotify("guild_member_connections", string(payload))
+
+	require.Eventually(t, func() bool {
+		items, _, _, _, _, _ := sink.Drain()
+		for _, it := range items {
+			if it.Frame.Type == "app_list" {
+				return true
+			}
+		}
+		return false
+	}, catalogProviderTimeout+2*time.Second, 50*time.Millisecond)
+}
