@@ -670,12 +670,12 @@ export function ThreadPane({
         <div
           ref={scroll.pane}
           data-scrollable
-          className="min-h-0 flex-1 overflow-x-clip overflow-y-auto overscroll-none [overflow-anchor:none] [scrollbar-gutter:stable]"
+          className="min-h-0 flex-1 overflow-x-clip overflow-y-auto overscroll-none [overflow-anchor:none] [scrollbar-gutter:stable] md:px-14"
           onScroll={handlePaneScroll}
         >
           <div
             ref={scroll.setContentEl}
-            className={`${CHAT_COLUMN_CLASS} flex flex-col gap-6 px-4 pt-6 text-sm text-[var(--chat-foreground)] [&_strong]:text-foreground [&_b]:text-foreground ${turnItems.length >= 2 ? "md:pl-12 md:pr-6" : ""}`}
+            className={`${CHAT_COLUMN_CLASS} flex flex-col gap-6 px-4 pt-6 text-sm text-[var(--chat-foreground)] [&_strong]:text-foreground [&_b]:text-foreground`}
             style={{ paddingBottom: scroll.composerH + 8 }}
           >
             {originLink && originAsThreadLink && (
@@ -712,7 +712,7 @@ export function ThreadPane({
           above the composer so it never covers it. */}
       {!scroll.atBottom && (
         <div
-          className="pointer-events-none absolute inset-x-0 z-20 px-3 sm:px-4"
+          className="pointer-events-none absolute inset-x-0 z-20 px-3 sm:px-4 md:px-14"
           style={{ bottom: scroll.composerH - 12 }}
         >
           <div className={`${CHAT_COLUMN_CLASS} flex justify-end`}>
