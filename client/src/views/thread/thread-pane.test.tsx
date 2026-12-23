@@ -1,6 +1,7 @@
-// Markup contracts for the transcript pane's turn folding: the open turn
-// shows every agent message; a settled turn keeps only its last one and the
-// rest sit behind the worked-for row.
+// Markup contracts for the transcript pane's turn folding, staged viewport
+// wrapper, and left-side turn rail: while a turn is running its prose folds
+// behind the active worked-for row; once settled, the final answer emerges
+// underneath while earlier intermediate prose stays tucked in the work run.
 import { createRef } from "react";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -44,6 +45,9 @@ function render(
     phaseStartedAt?: number | null;
     originLink?: { chat_id: string; title: string } | null;
     originAsThreadLink?: boolean;
+    stagedTurnKey?: string | null;
+    paneH?: number;
+    composerH?: number;
   },
 ): string {
   return renderToStaticMarkup(
@@ -65,11 +69,13 @@ function render(
       originAsThreadLink={opts?.originAsThreadLink ?? false}
       onOpenChat={() => {}}
       onOpenChildChat={() => {}}
+      stagedTurnKey={opts?.stagedTurnKey ?? null}
       scroll={{
         pane: createRef<HTMLDivElement>(),
         onScroll: () => {},
         setContentEl: () => {},
-        composerH: 0,
+        composerH: opts?.composerH ?? 0,
+        paneH: opts?.paneH,
         onFrameToggle: () => {},
         atBottom: true,
         scrollToBottom: () => {},
@@ -79,18 +85,12 @@ function render(
 }
 
 describe("ThreadPane turn folding", () => {
-  it("shows every message of the open turn as it arrives", () => {
+  it("folds active-turn streaming text behind the worked-for row until the turn settles", () => {
     const html = render(true);
-    expect(html).toContain("first message");
-    expect(html).toContain("final message");
-  });
-
-  it("dims the open turn's intermediate message via color only (zero reflow) with no copy or timestamp", () => {
-    const html = render(true);
-    expect(html).toContain('data-agent-intermediate="" class="group"');
-    expect(html).not.toContain('data-agent-intermediate="" class="group py-2"');
-    expect(html).toContain("text-base leading-[1.85] transition-colors duration-200 text-muted-foreground");
-    // Only the user message has a copy button; neither live agent message has one.
+    expect(html).toContain("Agent is working");
+    expect(html).not.toContain("first message");
+    expect(html).not.toContain("final message");
+    // Only the user message has a copy button while the turn is running.
     expect(html.match(/aria-label="Copy message"/g)?.length).toBe(1);
   });
 
@@ -112,6 +112,29 @@ describe("ThreadPane turn folding", () => {
     expect(html).not.toContain("first message");
     expect(html).toContain("final message");
     expect(html).toContain("Agent worked for 4s");
+    // Initial settled render never triggers a phase-in animation.
+    expect(html).not.toContain("data-agent-reveal");
+  });
+
+  it("reserves a viewport-height stage around the staged turn", () => {
+    const html = render(true, { stagedTurnKey: "u", paneH: 800, composerH: 120 });
+    expect(html).toContain('data-staged-turn="true"');
+    expect(html).toContain("min-height:648px");
+  });
+
+  it("renders the left turn rail when at least two user turns exist", () => {
+    const oneTurnHtml = render(false);
+    expect(oneTurnHtml).not.toContain("data-turn-rail");
+
+    const twoTurns: RenderBlock[] = [
+      ...blocks,
+      { kind: "user", text: "second prompt", key: "u2", ts: "2026-10-15T12:01:00.000Z" },
+      { kind: "text", text: "second answer", key: "x4", ts: "2026-10-15T12:01:05.000Z" },
+    ];
+    const twoTurnHtml = render(false, { blocks: twoTurns });
+    expect(twoTurnHtml).toContain("data-turn-rail");
+    expect(twoTurnHtml).toContain("Jump to message 1: go");
+    expect(twoTurnHtml).toContain("Jump to message 2: second prompt");
   });
 
   it("hides partial duration on a leading work run while earlier pages remain", () => {
@@ -150,8 +173,8 @@ describe("ThreadPane runtime phase row", () => {
     expect(html).toContain("Agent is working");
   });
 
-  it("renders trailing LivePhaseRow inside the active turn with fixed min-h-7 chrome row geometry", () => {
-    const html = render(true, { phase: "working" });
+  it("renders LivePhaseRow with fixed min-h-7 chrome row geometry before work blocks arrive", () => {
+    const html = render(true, { blocks: userOnly, phase: "working" });
     expect(html).toContain('<div class="min-h-7"><div role="status" data-live-phase="working"');
     expect(html).toContain("min-h-7 w-full items-center gap-2 py-1 text-left text-sm leading-tight");
   });

@@ -446,6 +446,40 @@ export const ChatPanel = memo(function ChatPanel({
   const loadEarlierNearTop = useCallback(() => {
     void loadEarlier();
   }, [loadEarlier]);
+
+  const lastUserKey = useMemo(() => {
+    for (let i = blocks.length - 1; i >= 0; i -= 1) {
+      const b = blocks[i]!;
+      if (b.kind === "user" && !b.queued) return b.key;
+    }
+    return null;
+  }, [blocks]);
+
+  // Stage-anchor the latest turn when the user sends a new message or while a
+  // turn is actively running. Opening an already-settled historical chat leaves
+  // `stagedTurnKey` null so it opens at its saved bottom/reading position.
+  const [stagedTurnKey, setStagedTurnKey] = useState<string | null>(null);
+  const prevStageChatRef = useRef<string | null>(viewChatId);
+  const prevStageUserRef = useRef<string | null>(lastUserKey);
+  const prevStageBusyRef = useRef<boolean>(busy);
+  useEffect(() => {
+    const chatChanged = prevStageChatRef.current !== viewChatId;
+    const prevUser = prevStageUserRef.current;
+    prevStageChatRef.current = viewChatId;
+    prevStageUserRef.current = lastUserKey;
+    if (chatChanged) {
+      setStagedTurnKey(busy && lastUserKey ? lastUserKey : null);
+      return;
+    }
+    if (lastUserKey === null) {
+      setStagedTurnKey(null);
+      return;
+    }
+    if (busy || (prevUser !== null && lastUserKey !== prevUser)) {
+      setStagedTurnKey(lastUserKey);
+    }
+  }, [viewChatId, lastUserKey, busy]);
+
   const scroll = useScrollPin({
     pane,
     stick,
@@ -457,7 +491,43 @@ export const ChatPanel = memo(function ChatPanel({
     blocks,
     repinKeys: [subagentNodes, compacting, busy, hasMore, phase],
     onNearTop: loadEarlierNearTop,
+    stageAnchored: stagedTurnKey !== null,
   });
+
+  // Smoothly glide the newly submitted user message to the top of the viewport,
+  // and re-anchor cleanly if needed right as the turn settles so the final
+  // answer phases in underneath without scrolling.
+  const anchoredTurnRef = useRef<string | null>(null);
+  useEffect(() => {
+    const wasBusy = prevStageBusyRef.current;
+    prevStageBusyRef.current = busy;
+    if (stagedTurnKey === null) {
+      anchoredTurnRef.current = null;
+      return;
+    }
+    const isNewStage = anchoredTurnRef.current !== stagedTurnKey;
+    const justSettled = wasBusy && !busy;
+    if (!isNewStage && !justSettled) return;
+    anchoredTurnRef.current = stagedTurnKey;
+    const key = stagedTurnKey;
+    const raf = requestAnimationFrame(() => {
+      if (justSettled) {
+        // Only re-position on settle if the reader did not scroll far up to read
+        // earlier conversation history.
+        const el = pane.current;
+        if (el) {
+          const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(key) : key;
+          const node = el.querySelector<HTMLElement>(`[data-user-turn="${escaped}"]`);
+          if (node) {
+            const delta = node.getBoundingClientRect().top - el.getBoundingClientRect().top;
+            if (delta > el.clientHeight * 0.85) return;
+          }
+        }
+      }
+      scroll.scrollToTurn(key, "smooth");
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [stagedTurnKey, busy, pane, scroll.scrollToTurn]);
 
   // Jump-to-message (`?seq=<n>`): load earlier pages if the matched message
   // predates the loaded window, scroll it to the center, and briefly highlight.
@@ -708,14 +778,17 @@ export const ChatPanel = memo(function ChatPanel({
                     originAsThreadLink={childTree?.type === "user"}
                     onOpenChat={onOpenChat}
                     onOpenChildChat={openChildChat}
+                    stagedTurnKey={stagedTurnKey}
                     scroll={{
                       pane,
                       onScroll: scroll.onScroll,
                       setContentEl: scroll.setContentEl,
                       composerH: scroll.composerH,
+                      paneH: scroll.paneH,
                       onFrameToggle: scroll.onFrameToggle,
                       atBottom,
                       scrollToBottom: scroll.scrollToBottom,
+                      scrollToTurn: scroll.scrollToTurn,
                     }}
                   />
                 </GenuiHostContext.Provider>

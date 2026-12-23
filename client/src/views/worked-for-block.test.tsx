@@ -79,7 +79,7 @@ describe("workPhaseLabel and LivePhaseRow", () => {
 });
 
 describe("groupTranscriptEntries", () => {
-  it("groups contiguous agent work runs and prose into one turn, while separating user and posted entries", () => {
+  it("folds an active turn's work and prose into one live agent_turn, and keeps settled work + final answer grouped", () => {
     const blocks: RenderBlock[] = [
       { kind: "user", text: "hi", key: "u1", ts: "2026-10-15T12:00:00.000Z" },
       tool(1, "2026-10-15T12:00:01.000Z", "2026-10-15T12:00:02.000Z"),
@@ -87,10 +87,15 @@ describe("groupTranscriptEntries", () => {
       tool(2, "2026-10-15T12:00:04.000Z", "2026-10-15T12:00:05.000Z"),
       { kind: "text", text: "step 2", key: "m2", ts: "2026-10-15T12:00:06.000Z" },
     ];
-    const groups = groupTranscriptEntries(viewEntries(blocks, true), true);
-    expect(groups.map((g) => g.kind)).toEqual(["item", "agent_turn"]);
-    expect(groups[1]?.kind === "agent_turn" ? groups[1].entries.length : 0).toBe(4);
-    expect(groups[1]?.kind === "agent_turn" ? groups[1].active : false).toBe(true);
+    const activeGroups = groupTranscriptEntries(viewEntries(blocks, true), true);
+    expect(activeGroups.map((g) => g.kind)).toEqual(["item", "agent_turn"]);
+    expect(activeGroups[1]?.kind === "agent_turn" ? activeGroups[1].entries.length : 0).toBe(1);
+    expect(activeGroups[1]?.kind === "agent_turn" ? activeGroups[1].active : false).toBe(true);
+
+    const settledGroups = groupTranscriptEntries(viewEntries(blocks, false), false);
+    expect(settledGroups.map((g) => g.kind)).toEqual(["item", "agent_turn"]);
+    expect(settledGroups[1]?.kind === "agent_turn" ? settledGroups[1].entries.length : 0).toBe(2);
+    expect(settledGroups[1]?.kind === "agent_turn" ? settledGroups[1].active : false).toBe(false);
   });
 
   it("puts each posted delivery message in its own agent_turn group", () => {

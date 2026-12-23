@@ -539,4 +539,70 @@ describe("useScrollPin and older-page history loading", () => {
     });
     expect(dom.pane.scrollTop).toBe(670);
   });
+
+  it("keeps scroll fixed when stageAnchored is true, updates atBottom on overflow, and aligns turns cleanly", () => {
+    const dom = makeScrollPane({ scrollHeight: 1600, clientHeight: 600, scrollTop: 900 });
+    setRect(dom.pane, 100, 600);
+
+    const turnNode = document.createElement("div");
+    turnNode.setAttribute("data-user-turn", "u2");
+    setRect(turnNode, 324, 60);
+    dom.content.appendChild(turnNode);
+
+    const scrollToSpy = vi.fn(({ top }: { top: number }) => {
+      dom.pane.scrollTop = top;
+    });
+    dom.pane.scrollTo = scrollToSpy as unknown as typeof dom.pane.scrollTo;
+
+    const { result } = renderHook(() => {
+      const pane = useRef<HTMLDivElement | null>(dom.pane);
+      const stick = useRef(true);
+      const [atBottom, setAtBottom] = useState(true);
+      const scrollRestoreRef = useRef<{ chatId: string | null; top: number; atBottom: boolean } | null>(null);
+      const earlierAnchor = useRef<EarlierAnchor | null>(null);
+      const scroll = useScrollPin({
+        pane,
+        stick,
+        setAtBottom,
+        scrollRestoreRef,
+        earlierAnchor,
+        displayedChatId: CHAT_A,
+        blocks: [{ kind: "user", text: "hi", key: "u2" }],
+        repinKeys: [],
+        onNearTop: () => {},
+        stageAnchored: true,
+      });
+      return { stick, atBottom, scroll };
+    });
+
+    act(() => {
+      result.current.scroll.setContentEl(dom.content);
+    });
+
+    // scrollToTurn aligns turnNode 24px below pane top: 900 + (324 - 100) - 24 = 1100.
+    act(() => {
+      result.current.scroll.scrollToTurn("u2", "smooth");
+    });
+    expect(scrollToSpy).toHaveBeenCalledWith({ top: 1100, behavior: "smooth" });
+    expect(dom.pane.scrollTop).toBe(1100);
+    expect(result.current.stick.current).toBe(false);
+
+    // Calling scrollToTurn again when already aligned within 2px is a no-op.
+    setRect(turnNode, 124, 60);
+    scrollToSpy.mockClear();
+    act(() => {
+      result.current.scroll.scrollToTurn("u2", "smooth");
+    });
+    expect(scrollToSpy).not.toHaveBeenCalled();
+
+    // Final message overflows the viewport while stageAnchored=true:
+    // scrollTop must stay fixed at 1100 and atBottom must flip to false.
+    dom.setGeometry({ scrollHeight: 2600, contentOffsetH: 2600 });
+    act(() => {
+      for (const ro of FakeResizeObserver.instances) ro.trigger();
+      flushRaf();
+    });
+    expect(dom.pane.scrollTop).toBe(1100);
+    expect(result.current.atBottom).toBe(false);
+  });
 });

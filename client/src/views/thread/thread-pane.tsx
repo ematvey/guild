@@ -1,7 +1,7 @@
 // The transcript pane: the scrolling message column of the open chat, its
 // empty and loading states, the older-page button, the running subagents and
 // the jump-to-bottom button.
-import { memo, useMemo, type RefObject, type UIEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject, type UIEvent } from "react";
 import Markdown from "react-markdown";
 import { ArrowDown, ArrowElbowUpLeft, SpinnerGap } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
@@ -24,6 +24,7 @@ import {
 import { ToolFrame } from "./tool-blocks";
 import { ApprovalCard } from "./approval-card";
 import { QuestionCard } from "./question-card";
+import { TurnRail, type TurnRailItem } from "./components/TurnRail";
 import { GenuiPlacementContext, answersAfter } from "../genui/actions";
 import { AttachmentImageThumb, AttachmentFileChip } from "./attachments";
 import { FadeText } from "@guild/ui/components/fade-text";
@@ -40,6 +41,7 @@ const TextBlock = memo(function TextBlock({
   inWorkRun = false,
   showStamp = true,
   highlighted = false,
+  reveal = false,
   origin,
   onOpenOrigin,
 }: {
@@ -63,6 +65,8 @@ const TextBlock = memo(function TextBlock({
   showStamp?: boolean;
   /** Temporary highlight when jumped to from search. */
   highlighted?: boolean;
+  /** Smooth top-to-bottom phase-in when a settled final message first appears. */
+  reveal?: boolean;
   /** The run this message was delivered from. Rendered in the body so the
    *  timestamp stays under the link. */
   origin?: { chat_id: string; title: string } | null;
@@ -74,12 +78,15 @@ const TextBlock = memo(function TextBlock({
       data-agent-message
       data-message-seq={b.seq}
       data-agent-intermediate={intermediate ? "" : undefined}
+      data-agent-reveal={reveal ? "true" : undefined}
       className={
         highlighted
-          ? `${inWorkRun ? "group py-1.5" : "group"} guild-message-highlight -mx-2.5 px-2.5 py-2`
+          ? `${inWorkRun ? "group py-1.5" : "group"} guild-message-highlight -mx-2.5 px-2.5 py-2${reveal ? " guild-message-reveal" : ""}`
           : inWorkRun
             ? "group py-1.5"
-            : "group"
+            : reveal
+              ? "group guild-message-reveal"
+              : "group"
       }
     >
       <div
@@ -146,9 +153,11 @@ export interface ThreadPaneScroll {
   onScroll: (e: UIEvent<HTMLDivElement>) => void;
   setContentEl: (el: HTMLDivElement | null) => void;
   composerH: number;
+  paneH?: number;
   onFrameToggle: () => void;
   atBottom: boolean;
   scrollToBottom: () => void;
+  scrollToTurn?: (turnKey: string, behavior?: ScrollBehavior) => void;
 }
 
 export function ThreadPane({
@@ -174,6 +183,7 @@ export function ThreadPane({
   readOnly = false,
   highlightedSeq = null,
   expandSeq = null,
+  stagedTurnKey = null,
 }: {
   blocks: RenderBlock[];
   loading: boolean;
@@ -202,6 +212,8 @@ export function ThreadPane({
   highlightedSeq?: number | null;
   /** Message sequence that should auto-expand a collapsed worked-for run. */
   expandSeq?: number | null;
+  /** User turn key whose response area reserves a full-viewport stage. */
+  stagedTurnKey?: string | null;
 }) {
   const displayEntries = useDisplayEntries(blocks, busy);
   const isStopping = !!(viewChatId && stopping[viewChatId]);
@@ -226,6 +238,111 @@ export function ThreadPane({
     return undefined;
   }, [blocks]);
 
+  // Trigger the phase-in reveal strictly when a live turn settles into its
+  // final answer — never on historical chat opens or reloads.
+  const [revealKey, setRevealKey] = useState<string | null>(null);
+  const prevRevealBusyRef = useRef(busy);
+  const prevRevealChatRef = useRef(viewChatId);
+  useEffect(() => {
+    const chatChanged = prevRevealChatRef.current !== viewChatId;
+    const wasBusy = prevRevealBusyRef.current;
+    prevRevealChatRef.current = viewChatId;
+    prevRevealBusyRef.current = busy;
+    if (chatChanged || busy) {
+      setRevealKey(null);
+      return;
+    }
+    if (wasBusy && !busy) {
+      for (let i = displayEntries.length - 1; i >= 0; i -= 1) {
+        const entry = displayEntries[i]!;
+        if (entry.kind === "plain" && entry.b.kind === "text" && !entry.b.posted && !entry.intermediate) {
+          setRevealKey(entry.b.key);
+          return;
+        }
+      }
+    }
+  }, [viewChatId, busy, displayEntries]);
+
+  // Ordered user turns for the left-side message-to-message rail.
+  const turnItems = useMemo<TurnRailItem[]>(() => {
+    const out: TurnRailItem[] = [];
+    for (const b of blocks) {
+      if (b.kind !== "user" || b.queued) continue;
+      const singleLine = b.text.replace(/\s+/g, " ").trim();
+      const preview =
+        singleLine || (b.attachments && b.attachments.length > 0 ? `${b.attachments.length} attachment(s)` : "Message");
+      out.push({ key: b.key, index: out.length + 1, preview, working: false });
+    }
+    if (busy && out.length > 0) {
+      out[out.length - 1]!.working = true;
+    }
+    return out;
+  }, [blocks, busy]);
+
+  const [activeTurnKey, setActiveTurnKey] = useState<string | null>(null);
+  const effectiveActiveTurnKey = useMemo(() => {
+    if (activeTurnKey && turnItems.some((item) => item.key === activeTurnKey)) return activeTurnKey;
+    return turnItems.length > 0 ? turnItems[turnItems.length - 1]!.key : null;
+  }, [activeTurnKey, turnItems]);
+
+  const syncActiveTurnFromScroll = useCallback(() => {
+    const paneEl = scroll.pane.current;
+    if (!paneEl || turnItems.length < 2) return;
+    const paneTop = paneEl.getBoundingClientRect().top;
+    const nodes = paneEl.querySelectorAll<HTMLElement>("[data-user-turn]");
+    let best: string | null = null;
+    for (const node of nodes) {
+      const key = node.getAttribute("data-user-turn");
+      if (!key) continue;
+      const top = node.getBoundingClientRect().top - paneTop;
+      if (top <= 112 || best === null) {
+        best = key;
+      } else {
+        break;
+      }
+    }
+    if (best !== null) {
+      setActiveTurnKey((prev) => (prev === best ? prev : best));
+    }
+  }, [scroll.pane, turnItems.length]);
+
+  useEffect(() => {
+    if (stagedTurnKey) {
+      setActiveTurnKey(stagedTurnKey);
+      return;
+    }
+    const raf = requestAnimationFrame(syncActiveTurnFromScroll);
+    return () => cancelAnimationFrame(raf);
+  }, [stagedTurnKey, viewChatId, turnItems.length, syncActiveTurnFromScroll]);
+
+  const activeTurnRafRef = useRef(0);
+  useEffect(
+    () => () => {
+      if (activeTurnRafRef.current) cancelAnimationFrame(activeTurnRafRef.current);
+    },
+    [],
+  );
+
+  const handlePaneScroll = useCallback(
+    (e: UIEvent<HTMLDivElement>) => {
+      scroll.onScroll(e);
+      if (turnItems.length < 2 || activeTurnRafRef.current) return;
+      activeTurnRafRef.current = requestAnimationFrame(() => {
+        activeTurnRafRef.current = 0;
+        syncActiveTurnFromScroll();
+      });
+    },
+    [scroll.onScroll, turnItems.length, syncActiveTurnFromScroll],
+  );
+
+  const handleRailSelect = useCallback(
+    (turnKey: string) => {
+      setActiveTurnKey(turnKey);
+      scroll.scrollToTurn?.(turnKey, "smooth");
+    },
+    [scroll.scrollToTurn],
+  );
+
   // The transcript is the expensive subtree: every keystroke in the
   // composer re-renders the view, and a long thread holds thousands of
   // markdown blocks. Memoizing the element list keeps those elements
@@ -242,7 +359,23 @@ export function ThreadPane({
   const lastEntry = displayEntries.length > 0 ? displayEntries[displayEntries.length - 1] : undefined;
   const firstEntry = displayEntries.length > 0 ? displayEntries[0] : undefined;
 
-  const transcriptElements = useMemo(() => {
+  const stagedStartIdx = useMemo(() => {
+    if (!stagedTurnKey) return -1;
+    for (let i = transcriptGroups.length - 1; i >= 0; i -= 1) {
+      const g = transcriptGroups[i]!;
+      if (
+        g.kind === "item" &&
+        g.entry.kind === "plain" &&
+        g.entry.b.kind === "user" &&
+        g.entry.b.key === stagedTurnKey
+      ) {
+        return i;
+      }
+    }
+    return -1;
+  }, [transcriptGroups, stagedTurnKey]);
+
+  const { leadingElements, stagedElements } = useMemo(() => {
     const renderEntry = (e: ViewEntry) => {
       if (e.kind === "work") {
         const containsExpandTarget = expandSeq !== null && e.run.some((b) => b.seq === expandSeq);
@@ -264,12 +397,12 @@ export function ThreadPane({
                   live={working && b.key === blocks[lastBlockIndex]?.key}
                 />
               ) : b.kind === "text" ? (
-                // An intermediate message of a settled turn: it sits in the
-                // run, behind the worked-for row, in arrival order.
+                // An intermediate or in-flight message tucked behind the
+                // worked-for row, in arrival order.
                 <TextBlock
                   key={b.key}
                   b={b}
-                  live={false}
+                  live={working && b.key === blocks[lastBlockIndex]?.key}
                   answer={answers.get(b.key) ?? null}
                   showInterrupted={!busy}
                   intermediate
@@ -297,6 +430,7 @@ export function ThreadPane({
         return (
           <div
             key={e.b.key}
+            data-user-turn={e.b.key}
             data-message-seq={e.b.seq}
             className={
               isHighlighted
@@ -359,13 +493,14 @@ export function ThreadPane({
           intermediate={e.intermediate}
           showStamp={!e.unsettled}
           highlighted={highlightedSeq !== null && e.b.seq === highlightedSeq}
+          reveal={revealKey !== null && e.b.key === revealKey}
           origin={!originAsThreadLink && e.b.key === firstTextKey ? originLink : null}
           onOpenOrigin={onOpenChat}
         />
       );
     };
 
-    return transcriptGroups.map((group) => {
+    const renderGroup = (group: (typeof transcriptGroups)[number]) => {
       if (group.kind === "item") return renderEntry(group.entry);
       const showLiveRowInGroup = showTrailingLivePhase && group.active;
       return (
@@ -383,9 +518,18 @@ export function ThreadPane({
           )}
         </div>
       );
-    });
+    };
+
+    if (stagedStartIdx < 0) {
+      return { leadingElements: transcriptGroups.map(renderGroup), stagedElements: null };
+    }
+    return {
+      leadingElements: transcriptGroups.slice(0, stagedStartIdx).map(renderGroup),
+      stagedElements: transcriptGroups.slice(stagedStartIdx).map(renderGroup),
+    };
   }, [
     transcriptGroups,
+    stagedStartIdx,
     hasMore,
     busy,
     working,
@@ -408,6 +552,7 @@ export function ThreadPane({
     answers,
     highlightedSeq,
     expandSeq,
+    revealKey,
   ]);
 
   if (blocks.length === 0) {
@@ -420,19 +565,54 @@ export function ThreadPane({
     );
   }
 
+  const stageMinH =
+    stagedElements !== null && scroll.paneH && scroll.paneH > 0
+      ? Math.max(0, scroll.paneH - scroll.composerH - 32)
+      : undefined;
+
+  const trailingElements = (
+    <>
+      {showTrailingLivePhase && !trailingGroupIsActiveTurn && (
+        <div data-agent-turn className={AGENT_TURN_CLASS}>
+          <div className="min-h-7">
+            <LivePhaseRow
+              phase={phase}
+              stopping={isStopping}
+              turnStart={activeTurnStart}
+              phaseStartedAt={phaseStartedAt}
+            />
+          </div>
+        </div>
+      )}
+      {/* The running part of the chat's thread subtree; the nodes
+          arrive on the member socket. */}
+      <RunningSubagents nodes={subagentNodes} onOpen={onOpenChildChat} />
+      {/* in-progress /compact line: replaced by the durable
+          "Context compacted" card when the event lands. Uses the
+          exact FRAME_ROW_CLASS 28px chrome geometry as CompactionCard. */}
+      {compacting && (
+        <div className={`${FRAME_ROW_CLASS} text-muted-foreground`}>
+          <SpinnerGap className="size-3.5 shrink-0 animate-spin" />
+          <span>Compacting thread…</span>
+        </div>
+      )}
+    </>
+  );
+
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       {navigating && <ThreadProgress />}
+      <TurnRail items={turnItems} activeKey={effectiveActiveTurnKey} onSelect={handleRailSelect} />
       <FrameToggleContext.Provider value={scroll.onFrameToggle}>
         <div
           ref={scroll.pane}
           data-scrollable
           className="min-h-0 flex-1 overflow-x-clip overflow-y-auto overscroll-none [overflow-anchor:none] [scrollbar-gutter:stable]"
-          onScroll={scroll.onScroll}
+          onScroll={handlePaneScroll}
         >
           <div
             ref={scroll.setContentEl}
-            className={`${CHAT_COLUMN_CLASS} flex flex-col gap-6 px-4 pt-6 text-sm text-[var(--chat-foreground)] [&_strong]:text-foreground [&_b]:text-foreground`}
+            className={`${CHAT_COLUMN_CLASS} flex flex-col gap-6 px-4 pt-6 text-sm text-[var(--chat-foreground)] [&_strong]:text-foreground [&_b]:text-foreground ${turnItems.length >= 2 ? "md:pl-12 md:pr-6" : ""}`}
             style={{ paddingBottom: scroll.composerH + 8 }}
           >
             {originLink && originAsThreadLink && (
@@ -461,30 +641,18 @@ export function ThreadPane({
                 </Button>
               </div>
             )}
-            {transcriptElements}
-            {showTrailingLivePhase && !trailingGroupIsActiveTurn && (
-              <div data-agent-turn className={AGENT_TURN_CLASS}>
-                <div className="min-h-7">
-                  <LivePhaseRow
-                    phase={phase}
-                    stopping={isStopping}
-                    turnStart={activeTurnStart}
-                    phaseStartedAt={phaseStartedAt}
-                  />
-                </div>
+            {leadingElements}
+            {stagedElements !== null ? (
+              <div
+                data-staged-turn="true"
+                className="flex flex-col gap-6"
+                style={stageMinH !== undefined ? { minHeight: stageMinH } : undefined}
+              >
+                {stagedElements}
+                {trailingElements}
               </div>
-            )}
-            {/* The running part of the chat's thread subtree; the nodes
-                arrive on the member socket. */}
-            <RunningSubagents nodes={subagentNodes} onOpen={onOpenChildChat} />
-            {/* in-progress /compact line: replaced by the durable
-                "Context compacted" card when the event lands. Uses the
-                exact FRAME_ROW_CLASS 28px chrome geometry as CompactionCard. */}
-            {compacting && (
-              <div className={`${FRAME_ROW_CLASS} text-muted-foreground`}>
-                <SpinnerGap className="size-3.5 shrink-0 animate-spin" />
-                <span>Compacting thread…</span>
-              </div>
+            ) : (
+              trailingElements
             )}
           </div>
         </div>

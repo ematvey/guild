@@ -78,6 +78,10 @@ export function useScrollPin(input: {
   repinKeys: readonly unknown[];
   /** The reader scrolled near the top of the loaded window. */
   onNearTop: () => void;
+  /** When true, the latest turn is top-anchored in a reserved viewport stage
+   *  and bottom-pinning must stay off so the viewport stays fixed while the
+   *  agent works and while the final answer phases in. */
+  stageAnchored?: boolean;
 }) {
   const {
     pane,
@@ -90,7 +94,10 @@ export function useScrollPin(input: {
     blocks,
     repinKeys,
     onNearTop,
+    stageAnchored = false,
   } = input;
+  const stageAnchoredRef = useRef(stageAnchored);
+  stageAnchoredRef.current = stageAnchored;
   // The composer floats over the chat content; the scroll pane needs its
   // live height as bottom padding — a fixed guess breaks as soon as the
   // composer stack grows (queued chips, attachments, a taller textarea).
@@ -100,6 +107,7 @@ export function useScrollPin(input: {
   // padding froze at a stale height.
   const [composerEl, setComposerEl] = useState<HTMLDivElement | null>(null);
   const [composerH, setComposerH] = useState(128);
+  const [paneH, setPaneH] = useState(0);
   // The content column is observed together with the pane: any change in
   // either height re-pins the bottom while the reader is at the bottom.
   const [contentEl, setContentEl] = useState<HTMLDivElement | null>(null);
@@ -177,7 +185,7 @@ export function useScrollPin(input: {
   // State-only height changes have no block change to trigger the observer.
   // Re-pin them explicitly; the observer covers the rest.
   useLayoutEffect(() => {
-    if (!stick.current || anchorGuard.current) return;
+    if (!stick.current || anchorGuard.current || stageAnchoredRef.current) return;
     const el = pane.current;
     if (el) el.scrollTop = el.scrollHeight;
     // The caller's repin keys are a dependency list of their own, spread in.
@@ -194,18 +202,27 @@ export function useScrollPin(input: {
     if (!paneEl || !contentEl) return;
     lastObservedContentH.current = contentEl.offsetHeight;
     let lastPaneH = paneEl.clientHeight;
+    setPaneH(lastPaneH);
     let raf = 0;
     const pin = () => {
       const nextContentH = contentEl.offsetHeight;
       const nextPaneH = paneEl.clientHeight;
       const changed = nextContentH !== lastObservedContentH.current || nextPaneH !== lastPaneH;
       lastObservedContentH.current = nextContentH;
-      lastPaneH = nextPaneH;
-      if (!changed || !stick.current || anchorGuard.current) return;
+      if (nextPaneH !== lastPaneH) {
+        lastPaneH = nextPaneH;
+        setPaneH(nextPaneH);
+      }
+      if (!changed || anchorGuard.current) return;
+      if (stageAnchoredRef.current || !stick.current) {
+        const near = paneEl.scrollHeight - paneEl.scrollTop - paneEl.clientHeight < 64;
+        setAtBottom(near);
+        return;
+      }
       if (raf) cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
         raf = 0;
-        if (!stick.current || anchorGuard.current) return;
+        if (!stick.current || anchorGuard.current || stageAnchoredRef.current) return;
         paneEl.scrollTop = paneEl.scrollHeight;
       });
     };
@@ -216,14 +233,14 @@ export function useScrollPin(input: {
       if (raf) cancelAnimationFrame(raf);
       observer.disconnect();
     };
-  }, [contentEl, displayedChatId, empty]);
+  }, [contentEl, displayedChatId, empty, setAtBottom]);
 
   const onScroll = useCallback(() => {
     const el = pane.current;
     if (!el) return;
     // near-bottom counts as bottom (sub-pixel/rounding slack)
     const near = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
-    stick.current = near;
+    if (!stageAnchoredRef.current) stick.current = near;
     setAtBottom(near);
     if (!anchorGuard.current && el.scrollTop < nearTopThreshold(el)) onNearTop();
   }, [pane, stick, setAtBottom, onNearTop]);
@@ -231,10 +248,44 @@ export function useScrollPin(input: {
   const scrollToBottom = useCallback(() => {
     const el = pane.current;
     if (!el) return;
-    stick.current = true;
+    stick.current = !stageAnchoredRef.current;
     setAtBottom(true);
-    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    if (typeof el.scrollTo === "function") {
+      el.scrollTo({ top: el.scrollHeight, behavior: reduced ? "instant" : "smooth" });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
   }, [pane, stick, setAtBottom]);
+
+  /** Scrolls a specific user turn (`data-user-turn="<key>"`) cleanly to the
+   *  top of the scroll pane (with 24px breathing room) and keeps the viewport
+   *  fixed there instead of chasing the bottom. */
+  const scrollToTurn = useCallback(
+    (turnKey: string, behavior: ScrollBehavior = "smooth") => {
+      const el = pane.current;
+      if (!el) return;
+      const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(turnKey) : turnKey;
+      const node = el.querySelector<HTMLElement>(`[data-user-turn="${escaped}"]`);
+      if (!node) return;
+      stick.current = false;
+      const paneTop = el.getBoundingClientRect().top;
+      const nodeTop = node.getBoundingClientRect().top;
+      const targetTop = Math.max(0, Math.round(el.scrollTop + (nodeTop - paneTop) - 24));
+      if (Math.abs(targetTop - el.scrollTop) > 2) {
+        const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+        const effective: ScrollBehavior = reduced ? "instant" : behavior;
+        if (typeof el.scrollTo === "function") {
+          el.scrollTo({ top: targetTop, behavior: effective });
+        } else {
+          el.scrollTop = targetTop;
+        }
+      }
+      const near = el.scrollHeight - targetTop - el.clientHeight < 64;
+      setAtBottom(near);
+    },
+    [pane, stick, setAtBottom],
+  );
 
   // A frame toggle grows the content under the reader. Stop following the
   // bottom, or the pin scrolls the row that was just clicked out from under
@@ -244,5 +295,5 @@ export function useScrollPin(input: {
     setAtBottom(false);
   }, [stick, setAtBottom]);
 
-  return { composerH, setComposerEl, setContentEl, onScroll, scrollToBottom, onFrameToggle };
+  return { composerH, paneH, setComposerEl, setContentEl, onScroll, scrollToBottom, scrollToTurn, onFrameToggle };
 }
