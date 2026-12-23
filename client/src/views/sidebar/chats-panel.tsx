@@ -226,6 +226,8 @@ export const ChatsPanel = memo(function ChatsPanel({
     const activeIndex = open && projectId === project.id ? history.findIndex((chat) => chat.id === chatId) : -1;
     const limit = Math.max(limits[project.id] ?? PROJECT_PAGE_INITIAL, activeIndex + 1);
     const machine = project.machine_id ? machines?.find((item) => item.machine_id === project.machine_id) : undefined;
+    const isOwner = project.access_level === undefined || project.access_level === "owner";
+    const canEdit = isOwner || project.access_level === "edit";
     return (
       <div key={project.id}>
         <div ref={projectId === project.id ? activeProjectHeader : undefined}>
@@ -233,6 +235,9 @@ export const ChatsPanel = memo(function ChatsPanel({
             name={project.name}
             folder={project.folder}
             createdAt={project.created_at}
+            shared={project.shared}
+            shareSummary={project.share_summary}
+            docCount={project.doc_count}
             machine={
               project.machine_id
                 ? { name: machine?.name ?? project.machine_label, online: machine?.connected }
@@ -249,12 +254,16 @@ export const ChatsPanel = memo(function ChatsPanel({
               if (mode === "projects") onOpenProject?.(project.id);
               else setExpanded((current) => ({ ...current, [project.id]: !open }));
             }}
-            onRename={(name) => onRenameProject?.(project.id, name)}
-            onArchive={() => (archived ? onUnarchiveProject : onArchiveProject)?.(project.id)}
+            onRename={canEdit && onRenameProject ? (name) => onRenameProject(project.id, name) : undefined}
+            onArchive={isOwner ? () => (archived ? onUnarchiveProject : onArchiveProject)?.(project.id) : undefined}
             archiveLabel={archived ? "Unarchive" : undefined}
-            dragProps={!archived && onPinProject ? dragProps(project.id, "project", !!project.pinned_at) : undefined}
+            dragProps={
+              isOwner && !archived && onPinProject ? dragProps(project.id, "project", !!project.pinned_at) : undefined
+            }
             pinned={!!project.pinned_at}
-            onPin={!archived && onPinProject ? () => onPinProject(project.id, !project.pinned_at) : undefined}
+            onPin={
+              isOwner && !archived && onPinProject ? () => onPinProject(project.id, !project.pinned_at) : undefined
+            }
             onNewChat={!archived && onNewChatInProject ? () => onNewChatInProject(project) : undefined}
             onOpenWorkspace={onOpenProjectWorkspace ? () => onOpenProjectWorkspace(project.id) : undefined}
           />

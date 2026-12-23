@@ -16,6 +16,7 @@ import {
   Plus,
   Repeat,
   Trash,
+  Users,
 } from "@phosphor-icons/react";
 import {
   DropdownMenu,
@@ -315,6 +316,9 @@ export function ProjectHeader({
   folder,
   createdAt,
   machine,
+  shared,
+  shareSummary,
+  docCount,
   status,
   open,
   onToggle,
@@ -332,13 +336,16 @@ export function ProjectHeader({
   createdAt?: string;
   /** Machine and presence displayed on the standalone Projects page. */
   machine?: { name: string | null; online: boolean | undefined };
+  shared?: boolean;
+  shareSummary?: string;
+  docCount?: number;
   /** Aggregate over the project's chats: the same status treatment the
    * chat rows use (generating spinner wins over the unread dot). */
   status: RowState;
   open?: boolean;
   onToggle: () => void;
-  onRename: (name: string) => void;
-  onArchive: () => void;
+  onRename?: (name: string) => void;
+  onArchive?: () => void;
   /** Row-menu label for the archive action ("Unarchive" in the Archived
    *  section); defaults to "Archive". */
   archiveLabel?: string;
@@ -406,7 +413,7 @@ export function ProjectHeader({
           initial={name}
           onDone={(v) => {
             setEditing(false);
-            if (v) onRename(v);
+            if (v) onRename?.(v);
           }}
         />
       </div>
@@ -435,9 +442,23 @@ export function ProjectHeader({
         ) : (
           <Folder data-icon="folder" aria-hidden="true" className="size-4 shrink-0" />
         )}
-        <span className="flex min-w-10 flex-1">
+        <span className="flex min-w-10 flex-1 items-center gap-2">
           <FadeTitle text={name} fadeWidth={10} />
+          {standalone && shared && (
+            <span
+              className="hidden shrink-0 items-center gap-1 text-xs text-muted-foreground sm:inline-flex"
+              title={shareSummary ? `Shared with ${shareSummary}` : "Shared project"}
+            >
+              <Users aria-hidden="true" className="size-3.5 shrink-0" />
+              <span>{shareSummary || "Shared"}</span>
+            </span>
+          )}
         </span>
+        {standalone && typeof docCount === "number" && docCount > 0 && (
+          <span className="hidden shrink-0 text-xs text-muted-foreground md:inline">
+            {docCount} {docCount === 1 ? "doc" : "docs"}
+          </span>
+        )}
         <RowStatus status={status} />
         {standalone && createdAt && (
           <time dateTime={createdAt} className="shrink-0 whitespace-nowrap text-muted-foreground">
@@ -453,7 +474,7 @@ export function ProjectHeader({
           open={menuOpen}
           onOpenChange={setMenuOpen}
           onOpenWorkspace={onOpenWorkspace}
-          onRename={() => setEditing(true)}
+          onRename={onRename ? () => setEditing(true) : undefined}
           onArchive={onArchive}
           archiveLabel={archiveLabel}
           pinned={pinned}

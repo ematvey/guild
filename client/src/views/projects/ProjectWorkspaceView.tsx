@@ -8,6 +8,7 @@ import {
   Archive,
   ArrowCounterClockwise,
   ArrowUp,
+  CalendarDot,
   CaretLeft,
   CaretRight,
   Chat,
@@ -19,7 +20,10 @@ import {
   Paperclip,
   PencilSimple,
   Plus,
+  PushPin,
+  Repeat,
   SlidersHorizontal,
+  SpinnerGap,
   Stack,
   Trash,
   Users,
@@ -50,6 +54,7 @@ import { FadeText } from "@guild/ui/components/fade-text";
 import { Input } from "@guild/ui/components/input";
 import { Skeleton, SkeletonRows } from "@guild/ui/components/skeleton";
 import { Textarea } from "@guild/ui/components/textarea";
+import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import type { ChatApprovalMode } from "../../lib/api/approvals";
 import { deleteProject, ensureProjectSpace, updateProject } from "../../lib/api/projects";
 import { getProjectSpace, type SpaceDocument } from "../../lib/api/spaces";
@@ -58,7 +63,6 @@ import type { DraftAttachment } from "../../lib/outgoing-command";
 import { relativeTime } from "../../lib/relative-time";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { AccessPanel } from "../access/AccessPanel";
-import { ChatListItem } from "../sidebar/rows";
 import { SpaceWorkspace, SpaceWorkspaceSkeleton, type SpaceWorkspaceNavigateTarget } from "../spaces/SpacesPage";
 import type { SpacesRoute } from "../spaces/spaces-route";
 import { APPROVAL_MODES } from "../thread/approval";
@@ -77,6 +81,180 @@ import {
 } from "../thread/hooks/use-composer";
 import { isImeEnter, type ProjectWorkspaceRoute } from "../thread/route";
 import { byRecentActivity, type PickedProject } from "./projects";
+
+/** Airy full-width thread row for Project Home (`Your chats`), using compact
+ *  relative timestamps and hover-revealed actions instead of sidebar chrome. */
+function ProjectChatRow({
+  title,
+  routine,
+  scheduledTask,
+  lastActivity,
+  active,
+  status,
+  pinned,
+  onClick,
+  onPin,
+  onRename,
+  archiveLabel,
+  onArchive,
+  onDelete,
+}: {
+  title: string;
+  routine?: string;
+  scheduledTask?: boolean;
+  lastActivity?: string;
+  active: boolean;
+  status: { generating: boolean; working?: boolean; unread: boolean; blocked?: boolean };
+  pinned?: boolean;
+  onClick: () => void;
+  onPin?: () => void;
+  onRename?: (title: string) => void;
+  archiveLabel?: string;
+  onArchive?: () => void;
+  onDelete?: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const settledRef = useRef(false);
+  const displayTitle = stripMarkdown(title);
+  const hasActions = Boolean(onPin || onRename || onArchive || onDelete);
+
+  const commitRename = (save: boolean) => {
+    if (settledRef.current) return;
+    settledRef.current = true;
+    const next = inputRef.current?.value.trim();
+    setEditing(false);
+    if (save && next && next !== title) onRename?.(next);
+  };
+
+  if (editing) {
+    return (
+      <div className="flex h-11 items-center gap-2 px-2">
+        <input
+          ref={inputRef}
+          autoFocus
+          defaultValue={title}
+          onFocus={(e) => e.currentTarget.select()}
+          onBlur={() => commitRename(true)}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Enter") commitRename(true);
+            else if (e.key === "Escape") {
+              e.preventDefault();
+              commitRename(false);
+            }
+          }}
+          className="guild-plain-input min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1 text-sm text-foreground"
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      onContextMenu={
+        hasActions
+          ? (e) => {
+              e.preventDefault();
+              setMenuOpen(true);
+            }
+          : undefined
+      }
+      className={`group/chat flex h-11 items-center gap-2 rounded-lg px-2 transition-colors ${
+        active ? "bg-foreground/[0.06]" : "hover:bg-foreground/[0.04]"
+      }`}
+    >
+      <button type="button" onClick={onClick} className="flex h-full min-w-0 flex-1 items-center gap-2.5 text-left">
+        <FadeText
+          className={`min-w-0 flex-1 text-sm ${displayTitle ? "text-foreground/95" : "text-muted-foreground"}`}
+          fadeWidth={16}
+        >
+          {displayTitle || "New thread"}
+        </FadeText>
+        {status.blocked ? (
+          <span
+            role="img"
+            aria-label="Blocked"
+            title="Waiting for your input"
+            className="size-2 shrink-0 rounded-full bg-red-500"
+          />
+        ) : status.generating || status.working ? (
+          <SpinnerGap className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-label="Working" />
+        ) : status.unread ? (
+          <span
+            role="img"
+            aria-label="Unread"
+            title="Unseen replies"
+            className="size-2 shrink-0 rounded-full bg-amber-400"
+          />
+        ) : null}
+        {routine !== undefined ? (
+          <Repeat className="size-3.5 shrink-0 text-muted-foreground" aria-label={`Scheduled task: ${routine}`} />
+        ) : scheduledTask ? (
+          <CalendarDot className="size-3.5 shrink-0 text-muted-foreground" aria-label="Scheduled task run" />
+        ) : null}
+        {lastActivity && (
+          <time
+            dateTime={lastActivity}
+            title={new Date(lastActivity).toLocaleString()}
+            className="shrink-0 whitespace-nowrap text-xs text-muted-foreground/80"
+          >
+            {relativeTime(lastActivity)}
+          </time>
+        )}
+      </button>
+      {hasActions && (
+        <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              aria-label="Chat options"
+              title="Chat options"
+              className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-foreground/[0.06] hover:text-foreground group-hover/chat:opacity-100 group-focus-within/chat:opacity-100 data-[state=open]:opacity-100 pointer-coarse:opacity-100"
+            >
+              <DotsThree className="size-4" weight="bold" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="min-w-36">
+            {onPin && (
+              <DropdownMenuItem onSelect={onPin}>
+                <PushPin />
+                {pinned ? "Unpin" : "Pin"}
+              </DropdownMenuItem>
+            )}
+            {onRename && (
+              <DropdownMenuItem
+                onSelect={() => {
+                  settledRef.current = false;
+                  setEditing(true);
+                }}
+              >
+                <PencilSimple />
+                Rename
+              </DropdownMenuItem>
+            )}
+            {onArchive && (
+              <DropdownMenuItem onSelect={onArchive}>
+                {archiveLabel === "Unarchive" ? <ArrowCounterClockwise /> : <Archive />}
+                {archiveLabel ?? "Archive"}
+              </DropdownMenuItem>
+            )}
+            {onDelete && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={onDelete}>
+                  <Trash />
+                  Delete
+                </DropdownMenuItem>
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </div>
+  );
+}
 
 export interface ProjectWorkspaceViewProps {
   projectId: string;
@@ -664,28 +842,27 @@ export function ProjectWorkspaceView({
       {activeTab === "chats" && (
         <div
           {...titleBarDragDeep}
-          className={`guild-liquid-glass-header flex ${TOP_ROW} shrink-0 items-center justify-between gap-3 px-3 sm:px-4 ${CAPTION_BUTTONS_INSET}`}
+          className={`guild-liquid-glass-header flex ${TOP_ROW} shrink-0 items-center justify-between gap-3 px-4 ${CAPTION_BUTTONS_INSET}`}
         >
-          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
             {onBackToProjects && (
               <>
                 <button
                   type="button"
                   onClick={onBackToProjects}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-md px-1 py-0.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
+                  className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
                 >
-                  <CaretLeft className="size-3.5" aria-hidden="true" />
-                  <span>Projects</span>
+                  Projects
                 </button>
                 <span aria-hidden="true" className="shrink-0 text-muted-foreground/50">
                   /
                 </span>
               </>
             )}
-            <FadeText as="span" className="max-w-56 text-sm font-medium text-foreground" fadeWidth={16}>
+            <FadeText as="span" className="max-w-64 font-semibold text-foreground" fadeWidth={16}>
               {project.name}
             </FadeText>
-          </div>
+          </nav>
 
           <div className="flex shrink-0 items-center gap-3">
             {!isArchived && (
@@ -1189,7 +1366,7 @@ export function ProjectWorkspaceView({
                         key={doc.id}
                         type="button"
                         onClick={() => onNavigateWorkspace({ docId: doc.id })}
-                        className="group flex flex-col rounded-xl border border-foreground/[0.07] bg-card/40 px-3.5 py-3 text-left transition-colors hover:border-foreground/[0.14] hover:bg-foreground/[0.04]"
+                        className="group flex flex-col rounded-xl border border-foreground/[0.08] bg-card/55 px-3.5 py-3 text-left transition-colors hover:border-foreground/[0.15] hover:bg-card/85"
                       >
                         <div className="flex min-w-0 items-center gap-1.5">
                           <FileText
@@ -1274,7 +1451,7 @@ export function ProjectWorkspaceView({
                     const sharedInbox = chat.shared_agent_inbox === true;
                     return (
                       <div key={chat.id} className="py-0.5">
-                        <ChatListItem
+                        <ProjectChatRow
                           title={chat.title ?? ""}
                           routine={chat.routine?.name}
                           scheduledTask={chat.type === "routine"}
