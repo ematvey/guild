@@ -7,6 +7,7 @@ import {
   ArrowUp,
   Stack,
   Check,
+  CaretDown,
   CaretLeft,
   CaretRight,
   ArrowElbowDownRight,
@@ -29,6 +30,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@guild/ui/components/dropdown-menu";
 import { Textarea } from "@guild/ui/components/textarea";
@@ -97,6 +99,83 @@ function ProjectChip({
       )}
       <FadeTitle text={label} />
     </span>
+  );
+}
+
+/** Interactive project picker on a new unsent thread; falls back to the
+ *  read-only ProjectChip once the thread exists. */
+function ProjectSelector({
+  project,
+  projects,
+  machineLabel,
+  machineOnline,
+  disabled,
+  onPick,
+}: {
+  project: PickedProject | null;
+  projects?: PickedProject[];
+  machineLabel?: string | null;
+  machineOnline?: boolean;
+  disabled?: boolean;
+  onPick?: (project: PickedProject | null) => void;
+}) {
+  if (!onPick || !projects || projects.length === 0) {
+    return <ProjectChip project={project} machineLabel={machineLabel} machineOnline={machineOnline} />;
+  }
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={disabled}
+          className={`h-8 min-w-0 max-w-44 shrink-0 gap-1.5 rounded-full px-2.5 text-sm font-normal hover:bg-foreground/10 pointer-coarse:h-10 ${
+            project ? "text-foreground/90 hover:text-foreground" : "text-muted-foreground hover:text-foreground"
+          }`}
+          title={project ? `Project: ${project.name}` : "Select a project"}
+        >
+          <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <FadeText className="min-w-0 max-w-28" fadeWidth={12}>
+            {project?.name || "Project"}
+          </FadeText>
+          <CaretDown className="size-3 shrink-0 text-muted-foreground/80" aria-hidden="true" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-64">
+        <DropdownMenuLabel>Project</DropdownMenuLabel>
+        <DropdownMenuItem onSelect={() => onPick(null)} className={!project ? "bg-foreground/[0.06]" : undefined}>
+          <span className="flex-1 text-sm text-foreground">No project</span>
+          {!project && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <div data-scrollable className="max-h-60 overflow-y-auto">
+          {projects.map((p) => {
+            const selected = project?.id === p.id;
+            return (
+              <DropdownMenuItem
+                key={p.id}
+                onSelect={() => onPick(p)}
+                className={selected ? "bg-foreground/[0.06]" : undefined}
+              >
+                <Folder className="size-4 shrink-0" aria-hidden="true" />
+                <div className="min-w-0 flex-1">
+                  <FadeText className="text-sm text-foreground" fadeWidth={12}>
+                    {p.name}
+                  </FadeText>
+                  {p.machine_label && (
+                    <FadeText className="text-xs text-muted-foreground" fadeWidth={12}>
+                      {p.machine_label}
+                    </FadeText>
+                  )}
+                </div>
+                {selected && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
+              </DropdownMenuItem>
+            );
+          })}
+        </div>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -190,6 +269,8 @@ export function ThreadComposer({
   stopping,
   access,
   currentProject,
+  availableProjects,
+  onPickProject,
   machineLabel,
   machineOnline,
   centered = false,
@@ -223,6 +304,9 @@ export function ThreadComposer({
     onUnarchive: () => void;
   };
   currentProject: PickedProject | null;
+  /** Active projects selectable on a new unsent thread. */
+  availableProjects?: PickedProject[];
+  onPickProject?: (project: PickedProject | null) => void;
   machineLabel?: string | null;
   machineOnline?: boolean;
   /** Vertically center the compact composer on an empty new thread. */
@@ -861,8 +945,15 @@ export function ThreadComposer({
                   )}
                 </DropdownMenuContent>
               </DropdownMenu>
-              <ProjectChip project={currentProject} machineLabel={machineLabel} machineOnline={machineOnline} />
               {!assistantInbox && <ApprovalModeMenu {...approval} />}
+              <ProjectSelector
+                project={currentProject}
+                projects={viewChatId === null ? availableProjects : undefined}
+                machineLabel={machineLabel}
+                machineOnline={machineOnline}
+                disabled={busy || navigating || holdingFirstSend}
+                onPick={viewChatId === null ? onPickProject : undefined}
+              />
             </div>
             <div className="flex min-w-0 max-w-[55%] items-center gap-1">
               {!assistantInbox && <ContextRing chatId={viewChatId} />}
