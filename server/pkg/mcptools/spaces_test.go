@@ -347,7 +347,7 @@ func TestSpaceMCPTools_DefinitionsSearchReadAccessAndPrompt(t *testing.T) {
 	handbookURL := "/spaces/" + orgSpace.ID + "/doc/" + handbookDoc.ID
 	if !strings.Contains(readRes.Content, "helm rollback guild") ||
 		!strings.Contains(readRes.Content, `"url":"`+handbookURL+`"`) ||
-		!strings.Contains(readRes.Content, "[Deployment Runbook]("+handbookURL+"?chunk=0)") {
+		!strings.Contains(readRes.Content, `"[Deployment Runbook](`+handbookURL+`)"`) {
 		t.Fatalf("unexpected read output: %s", readRes.Content)
 	}
 
@@ -375,7 +375,8 @@ func TestSpaceMCPTools_DefinitionsSearchReadAccessAndPrompt(t *testing.T) {
 		"[profile default]",
 		"Deployment Runbook",
 		handbookDoc.ID,
-		"[Document Title](/spaces/<space_id>/doc/<document_id>?chunk=<chunk_index>&page=<page_number>)",
+		"[Document Title](/spaces/<space_id>/doc/<document_id>)",
+		"?chunk=<chunk_index>",
 	} {
 		if !strings.Contains(promptSection, want) {
 			t.Fatalf("prompt section missing %q:\n%s", want, promptSection)
@@ -916,7 +917,7 @@ func TestSpaceMCPTools_AgentWritableDoubleGateAndVersioning(t *testing.T) {
 	}
 	wantCreateURL := "/spaces/" + sp.ID + "/doc/" + createdOut.DocumentID
 	if createdOut.DocumentID == "" || createdOut.VersionNum != 1 || createdOut.Title != "Incident Checklist" ||
-		createdOut.URL != wantCreateURL || createdOut.CitationMarkdown != "[Incident Checklist]("+wantCreateURL+"?chunk=0)" {
+		createdOut.URL != wantCreateURL || createdOut.CitationMarkdown != "[Incident Checklist]("+wantCreateURL+")" {
 		t.Fatalf("unexpected create output: %+v", createdOut)
 	}
 
@@ -945,7 +946,7 @@ func TestSpaceMCPTools_AgentWritableDoubleGateAndVersioning(t *testing.T) {
 		t.Fatalf("decode update output: %v", err)
 	}
 	if updatedOut.VersionNum != 2 || updatedOut.Title != "Incident Checklist v2" ||
-		updatedOut.URL != wantCreateURL || updatedOut.CitationMarkdown != "[Incident Checklist v2]("+wantCreateURL+"?chunk=0)" {
+		updatedOut.URL != wantCreateURL || updatedOut.CitationMarkdown != "[Incident Checklist v2]("+wantCreateURL+")" {
 		t.Fatalf("expected immutable v2 with updated title and url, got %+v", updatedOut)
 	}
 
@@ -1515,9 +1516,11 @@ func TestSpaceReadDocument_ChunkZeroDistinctFromOmitted(t *testing.T) {
 		t.Fatalf("space_read_document(0,0) error: %s", zeroRes.Content)
 	}
 	var out struct {
-		StartChunk int    `json:"start_chunk"`
-		EndChunk   int    `json:"end_chunk"`
-		Content    string `json:"content"`
+		StartChunk       int    `json:"start_chunk"`
+		EndChunk         int    `json:"end_chunk"`
+		Content          string `json:"content"`
+		URL              string `json:"url"`
+		CitationMarkdown string `json:"citation_markdown"`
 	}
 	if err := json.Unmarshal([]byte(zeroRes.Content), &out); err != nil {
 		t.Fatalf("decode space_read_document(0,0): %v", err)
@@ -1528,8 +1531,11 @@ func TestSpaceReadDocument_ChunkZeroDistinctFromOmitted(t *testing.T) {
 	if !strings.Contains(out.Content, "Alpha chunk zero.") || strings.Contains(out.Content, "Beta chunk one.") {
 		t.Fatalf("expected only chunk 0 content, got %q", out.Content)
 	}
+	if out.CitationMarkdown != "["+doc.Title+"]("+out.URL+"?chunk=0)" {
+		t.Fatalf("expected explicit chunk-range read to include ?chunk=0, got %q", out.CitationMarkdown)
+	}
 
-	// Omitted start_chunk and end_chunk returns full document (end_chunk == 2).
+	// Omitted start_chunk and end_chunk returns full document (end_chunk == 2) and omits ?chunk= in citation.
 	fullArgs, _ := json.Marshal(map[string]any{
 		"document_id": doc.ID,
 	})
@@ -1541,9 +1547,11 @@ func TestSpaceReadDocument_ChunkZeroDistinctFromOmitted(t *testing.T) {
 		t.Fatalf("space_read_document(full) error: %s", fullRes.Content)
 	}
 	out = struct {
-		StartChunk int    `json:"start_chunk"`
-		EndChunk   int    `json:"end_chunk"`
-		Content    string `json:"content"`
+		StartChunk       int    `json:"start_chunk"`
+		EndChunk         int    `json:"end_chunk"`
+		Content          string `json:"content"`
+		URL              string `json:"url"`
+		CitationMarkdown string `json:"citation_markdown"`
 	}{}
 	if err := json.Unmarshal([]byte(fullRes.Content), &out); err != nil {
 		t.Fatalf("decode space_read_document(full): %v", err)
@@ -1553,6 +1561,9 @@ func TestSpaceReadDocument_ChunkZeroDistinctFromOmitted(t *testing.T) {
 	}
 	if !strings.Contains(out.Content, "Alpha chunk zero.") || !strings.Contains(out.Content, "Gamma chunk two.") {
 		t.Fatalf("expected full document content, got %q", out.Content)
+	}
+	if out.CitationMarkdown != "["+doc.Title+"]("+out.URL+")" {
+		t.Fatalf("expected full-document read citation to omit ?chunk=, got %q", out.CitationMarkdown)
 	}
 }
 
