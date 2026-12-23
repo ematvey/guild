@@ -446,6 +446,17 @@ export const ChatPanel = memo(function ChatPanel({
   const loadEarlierNearTop = useCallback(() => {
     void loadEarlier();
   }, [loadEarlier]);
+
+  // Stable identity for the latest non-queued user turn: `eventId` is shared
+  // between an optimistic send and its echoed durable row.
+  const lastUserTurnId = useMemo(() => {
+    for (let i = blocks.length - 1; i >= 0; i -= 1) {
+      const b = blocks[i]!;
+      if (b.kind === "user" && !b.queued) return b.eventId ?? b.key;
+    }
+    return null;
+  }, [blocks]);
+
   const scroll = useScrollPin({
     pane,
     stick,
@@ -455,8 +466,10 @@ export const ChatPanel = memo(function ChatPanel({
     prependVersion,
     displayedChatId,
     blocks,
-    repinKeys: [subagentNodes, compacting, busy, hasMore, phase],
+    repinKeys: [subagentNodes, compacting, hasMore, phase],
     onNearTop: loadEarlierNearTop,
+    busy,
+    lastUserTurnId,
   });
 
   // Jump-to-message (`?seq=<n>`): load earlier pages if the matched message
@@ -713,9 +726,12 @@ export const ChatPanel = memo(function ChatPanel({
                       onScroll: scroll.onScroll,
                       setContentEl: scroll.setContentEl,
                       composerH: scroll.composerH,
+                      paneH: scroll.paneH,
                       onFrameToggle: scroll.onFrameToggle,
                       atBottom,
                       scrollToBottom: scroll.scrollToBottom,
+                      scrollToTurn: scroll.scrollToTurn,
+                      scrubToTurn: scroll.scrubToTurn,
                     }}
                   />
                 </GenuiHostContext.Provider>

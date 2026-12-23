@@ -26,11 +26,13 @@ export type ViewEntry =
 /// The pending run is flushed when a non-run block arrives, so a work entry
 /// sits where its run was and never trails the text that followed it.
 ///
-/// A turn's own messages fold into the run only once the turn is settled.
-/// While the turn runs, every message stays in the transcript as it arrives;
-/// when it ends, all but the turn's final message move under the worked-for
-/// row. A posted message — a Routine's `send_message`, an agent's message to
-/// another thread — belongs to no turn: it stays where it landed.
+/// While a turn is running, all of its non-posted assistant text stays folded
+/// inside the active work run alongside thinking and tool calls so partial
+/// streaming text never jitters in the main transcript. Once the turn settles,
+/// its final message emerges below the worked-for row while earlier
+/// intermediate messages remain tucked inside the run. A posted message — a
+/// Routine's `send_message`, an agent's message to another thread — belongs to
+/// no turn and always stays where it landed.
 ///
 /// The live "Agent is working Ns" clock anchors to the TURN's user message,
 /// not the run's own open-time: the turn is what the user is waiting on, so
@@ -72,16 +74,17 @@ export function viewEntries(blocks: RenderBlock[], busy = false): ViewEntry[] {
     // A queued send is a chip above the composer, not a transcript entry:
     // it never opens a turn and never breaks the run it sits in.
     if (b.kind === "user" && b.queued) return;
-    // The open turn shows every message as it arrives; a settled turn keeps
-    // only its last message and folds the earlier ones into the run.
+    // While the active turn runs, fold all of its non-posted assistant text
+    // into the active work run. Once settled, keep only its final message out
+    // in the transcript and fold earlier intermediate messages into the run.
     const settled = t !== lastTurn || !busy;
-    const folds = settled && b.kind === "text" && !b.posted && finalText.get(t) !== i;
+    const isTurnText = b.kind === "text" && !b.posted;
+    const folds = isTurnText && (!settled || finalText.get(t) !== i);
     if (isWorkBlock(b) || folds) {
       run.push(b);
       return;
     }
     flush();
-    const isTurnText = b.kind === "text" && !b.posted;
     const isFinalText = isTurnText && finalText.get(t) === i;
     entries.push({
       kind: "plain",

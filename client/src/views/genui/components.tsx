@@ -53,29 +53,37 @@ import { FadeText } from "@guild/ui/components/fade-text";
 type R<N extends GenuiComponentName> = ComponentRenderer<GenuiProps<N>>;
 type Tone = "neutral" | "info" | "success" | "warning" | "danger";
 
-const TONE: Record<Tone, string> = {
-  neutral: "border-border bg-muted/50 text-foreground",
-  info: "border-sky-500/40 bg-sky-500/10 text-sky-800 dark:text-sky-200",
-  success: "border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200",
-  warning: "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200",
-  danger: "border-destructive/40 bg-destructive/10 text-destructive",
+const CALLOUT_ACCENT: Record<Tone, { border: string; title: string }> = {
+  neutral: { border: "border-l-border", title: "text-foreground" },
+  info: { border: "border-l-sky-500/70", title: "text-sky-700 dark:text-sky-300" },
+  success: { border: "border-l-emerald-500/70", title: "text-emerald-700 dark:text-emerald-300" },
+  warning: { border: "border-l-amber-500/70", title: "text-amber-700 dark:text-amber-300" },
+  danger: { border: "border-l-destructive/75", title: "text-destructive" },
+};
+
+const TAG_TEXT: Record<Tone, string> = {
+  neutral: "text-muted-foreground",
+  info: "text-sky-700 dark:text-sky-300",
+  success: "text-emerald-700 dark:text-emerald-300",
+  warning: "text-amber-700 dark:text-amber-300",
+  danger: "text-destructive",
 };
 
 const SERIES_COLORS = ["--chart-1", "--chart-2", "--chart-3", "--chart-4", "--chart-5", "--chart-6"];
 const seriesColor = (i: number) => `var(${SERIES_COLORS[i % SERIES_COLORS.length]})`;
 
 const Stack: R<"Stack"> = ({ props, renderNode }) => (
-  <div className={props.direction === "row" ? "flex flex-wrap items-start gap-3" : "flex flex-col gap-3"}>
+  <div className={props.direction === "row" ? "flex flex-wrap items-start gap-4" : "flex flex-col gap-5"}>
     {renderNode(props.children)}
   </div>
 );
 
 const Card: R<"Card"> = ({ props, renderNode }) => (
-  <section className="flex min-w-0 flex-1 flex-col gap-3 rounded-xl border border-border bg-card p-4 text-card-foreground">
+  <section className="flex min-w-0 flex-1 flex-col gap-3.5 rounded-xl bg-muted/30 px-5 py-4 text-card-foreground">
     {(props.title || props.description) && (
       <header className="space-y-0.5">
-        {props.title && <h3 className="text-base font-semibold text-foreground">{props.title}</h3>}
-        {props.description && <p className="text-base text-muted-foreground">{props.description}</p>}
+        {props.title && <h3 className="text-sm font-medium text-foreground">{props.title}</h3>}
+        {props.description && <p className="text-sm text-muted-foreground">{props.description}</p>}
       </header>
     )}
     {renderNode(props.children)}
@@ -86,7 +94,7 @@ const Grid: R<"Grid"> = ({ props, renderNode }) => {
   const columns = Math.min(Math.max(Math.round(props.columns ?? 3), 1), 6);
   return (
     <div
-      className="grid grid-cols-1 gap-3 sm:grid-cols-[repeat(var(--genui-cols),minmax(0,1fr))]"
+      className="grid grid-cols-1 gap-4 sm:grid-cols-[repeat(var(--genui-cols),minmax(0,1fr))]"
       style={{ ["--genui-cols" as string]: columns }}
     >
       {renderNode(props.children)}
@@ -99,7 +107,7 @@ const Tabs: R<"Tabs"> = ({ props, renderNode }) => {
   const items = props.items as unknown as { props: { label: string; children: unknown } }[];
   const current = Math.min(active, Math.max(items.length - 1, 0));
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-4">
       <div role="tablist" className="flex flex-wrap gap-1 border-b border-border">
         {items.map((tab, i) => (
           <button
@@ -118,14 +126,14 @@ const Tabs: R<"Tabs"> = ({ props, renderNode }) => {
           </button>
         ))}
       </div>
-      {items[current] && <div className="flex flex-col gap-3">{renderNode(items[current].props.children)}</div>}
+      {items[current] && <div className="flex flex-col gap-4">{renderNode(items[current].props.children)}</div>}
     </div>
   );
 };
 
 // Tab renders through Tabs; standing alone it shows its content.
 const Tab: R<"Tab"> = ({ props, renderNode }) => (
-  <div className="flex flex-col gap-3">{renderNode(props.children)}</div>
+  <div className="flex flex-col gap-4">{renderNode(props.children)}</div>
 );
 
 const Separator: R<"Separator"> = () => <hr className="border-border" />;
@@ -150,11 +158,13 @@ const TREND_ICON = { up: ArrowUpRight, down: ArrowDownRight, flat: ArrowRight } 
 const Metric: R<"Metric"> = ({ props }) => {
   const Icon = props.trend ? TREND_ICON[props.trend] : null;
   return (
-    <div className="flex min-w-0 flex-1 flex-col gap-1 rounded-xl border border-border bg-card px-4 py-3">
-      <FadeText className="text-base text-muted-foreground">{props.label}</FadeText>
-      <FadeText className="text-base font-semibold tabular-nums text-foreground">{String(props.value)}</FadeText>
+    <div className="flex min-w-0 flex-1 flex-col gap-1 rounded-lg bg-muted/25 px-4 py-3">
+      <FadeText className="text-sm text-muted-foreground">{props.label}</FadeText>
+      <FadeText className="text-xl font-semibold tabular-nums tracking-tight text-foreground">
+        {String(props.value)}
+      </FadeText>
       {(props.delta || Icon) && (
-        <span className="flex items-center gap-1 text-base text-muted-foreground">
+        <span className="flex items-center gap-1 text-sm text-muted-foreground">
           {Icon && <Icon className="size-3.5 shrink-0" aria-hidden />}
           {props.delta}
         </span>
@@ -163,23 +173,26 @@ const Metric: R<"Metric"> = ({ props }) => {
   );
 };
 
-const Callout: R<"Callout"> = ({ props }) => (
-  <div className={`rounded-lg border px-3 py-2 ${TONE[props.tone ?? "info"]}`}>
-    {props.title && <p className="text-base font-semibold">{props.title}</p>}
-    <div className={`${MD_CLASS} text-base [&_p]:m-0`}>
-      <Markdown remarkPlugins={[remarkGfm]} components={mdComponents}>
-        {props.text}
-      </Markdown>
+const Callout: R<"Callout"> = ({ props }) => {
+  const tone = CALLOUT_ACCENT[props.tone ?? "info"];
+  return (
+    <div className={`space-y-1 border-l-2 py-0.5 pl-4 ${tone.border}`}>
+      {props.title && <p className={`text-sm font-medium ${tone.title}`}>{props.title}</p>}
+      <div className={`${MD_CLASS} text-base text-foreground/90 [&_p]:m-0`}>
+        <Markdown remarkPlugins={[remarkGfm]} components={mdComponents}>
+          {props.text}
+        </Markdown>
+      </div>
     </div>
-  </div>
-);
+  );
+};
 
 const List: R<"List"> = ({ props }) => {
   const items = props.items.map((item, i) => <li key={i}>{item}</li>);
   return props.ordered ? (
-    <ol className="list-decimal space-y-1 pl-6 text-base">{items}</ol>
+    <ol className="list-decimal space-y-2 pl-6 text-base">{items}</ol>
   ) : (
-    <ul className="list-disc space-y-1 pl-6 text-base">{items}</ul>
+    <ul className="list-disc space-y-2 pl-6 text-base">{items}</ul>
   );
 };
 
@@ -205,8 +218,8 @@ const Progress: R<"Progress"> = ({ props }) => {
 };
 
 const Fact: R<"Fact"> = ({ props }) => (
-  <div className="flex justify-between gap-4 border-b border-border py-1.5 last:border-b-0">
-    <dt className="text-base text-muted-foreground">{props.label}</dt>
+  <div className="flex justify-between gap-4 border-b border-border/60 py-2 last:border-b-0">
+    <dt className="text-sm text-muted-foreground">{props.label}</dt>
     <dd className="text-right text-base text-foreground">{String(props.value)}</dd>
   </div>
 );
@@ -214,23 +227,26 @@ const Fact: R<"Fact"> = ({ props }) => (
 const Facts: R<"Facts"> = ({ props, renderNode }) => <dl className="flex flex-col">{renderNode(props.items)}</dl>;
 
 const Tag: R<"Tag"> = ({ props }) => (
-  <span className={`inline-flex items-center rounded-md border px-2 py-0.5 text-base ${TONE[props.tone ?? "neutral"]}`}>
-    {props.text}
-  </span>
+  <span className={`text-sm ${TAG_TEXT[props.tone ?? "neutral"]}`}>{props.text}</span>
 );
 
 const Tags: R<"Tags"> = ({ props, renderNode }) => (
-  <div className="flex flex-wrap gap-1.5">{renderNode(props.items)}</div>
+  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 [&>*:not(:last-child)]:after:ml-2.5 [&>*:not(:last-child)]:after:text-muted-foreground/50 [&>*:not(:last-child)]:after:content-['·']">
+    {renderNode(props.items)}
+  </div>
 );
 
 const Table: R<"Table"> = ({ props }) => (
-  <div className="max-w-full overflow-x-auto rounded-lg border border-border">
-    <table className="w-full text-base [overflow-wrap:break-word]">
-      {props.caption && <caption className="px-3 py-1.5 text-left text-muted-foreground">{props.caption}</caption>}
+  <div className="max-w-full overflow-x-auto">
+    <table className="w-full text-sm [overflow-wrap:break-word]">
+      {props.caption && <caption className="pb-2 text-left text-sm text-muted-foreground">{props.caption}</caption>}
       <thead>
         <tr>
           {props.columns.map((c, i) => (
-            <th key={i} className="border-b-2 border-border px-3 py-1.5 text-left text-base font-semibold">
+            <th
+              key={i}
+              className="border-b border-border px-3 py-2 text-left text-sm font-medium text-muted-foreground first:pl-0"
+            >
               {c}
             </th>
           ))}
@@ -238,13 +254,13 @@ const Table: R<"Table"> = ({ props }) => (
       </thead>
       <tbody>
         {props.rows.map((row, r) => (
-          <tr key={r} className="even:bg-muted/40">
+          <tr key={r} className="border-b border-border/50 last:border-b-0">
             {props.columns.map((_, c) => {
               const v = row[c];
               return (
                 <td
                   key={c}
-                  className={`border-t border-border px-3 py-1.5 align-top ${typeof v === "number" ? "text-right tabular-nums" : ""}`}
+                  className={`px-3 py-2 align-top text-base first:pl-0 ${typeof v === "number" ? "text-right tabular-nums" : ""}`}
                 >
                   {v === null || v === undefined ? "" : typeof v === "boolean" ? (v ? "yes" : "no") : String(v)}
                 </td>
@@ -441,7 +457,7 @@ const GenButton: R<"Button"> = ({ props }) => {
 };
 
 const Buttons: R<"Buttons"> = ({ props, renderNode }) => (
-  <div className="flex flex-wrap gap-2">{renderNode(props.items)}</div>
+  <div className="flex flex-wrap gap-2.5">{renderNode(props.items)}</div>
 );
 
 const Form: R<"Form"> = ({ props, renderNode }) => {
@@ -449,7 +465,7 @@ const Form: R<"Form"> = ({ props, renderNode }) => {
   return (
     <FormValidationContext.Provider value={validation}>
       <FormNameContext.Provider value={props.name}>
-        <div role="form" className="flex flex-col gap-3">
+        <div role="form" className="flex flex-col gap-4">
           {renderNode(props.fields)}
           {renderNode(props.buttons)}
         </div>
@@ -473,16 +489,16 @@ const Field: R<"Field"> = ({ props, renderNode }) => {
   return (
     <div className="flex flex-col gap-1.5">
       {!isCheckbox && (
-        <label htmlFor={name} className="text-base font-medium text-foreground">
+        <label htmlFor={name} className="text-sm font-medium text-foreground">
           {props.label}
           {input?.props?.rules?.required && <span className="text-destructive"> *</span>}
         </label>
       )}
       {renderNode(props.input)}
       {error ? (
-        <span className="text-base text-destructive">{error}</span>
+        <span className="text-sm text-destructive">{error}</span>
       ) : props.hint ? (
-        <span className="text-base text-muted-foreground">{props.hint}</span>
+        <span className="text-sm text-muted-foreground">{props.hint}</span>
       ) : null}
     </div>
   );

@@ -10,6 +10,10 @@ import type { RenderBlock } from "../../../lib/thread-reducer";
  *  prefetching so the reader does not hit the top edge mid-gesture. */
 const MIN_TOP_LOAD_PX = 400;
 
+/** Duration of animated transcript jumps (submit, settle fit, notch click,
+ *  jump-to-bottom): brisker and more responsive than browser-native smooth scroll. */
+const FAST_SCROLL_MS = 200;
+
 export function nearTopThreshold(el: Pick<HTMLElement, "clientHeight">): number {
   return Math.max(MIN_TOP_LOAD_PX, Math.round(el.clientHeight * 0.5));
 }
@@ -78,6 +82,13 @@ export function useScrollPin(input: {
   repinKeys: readonly unknown[];
   /** The reader scrolled near the top of the loaded window. */
   onNearTop: () => void;
+  /** Whether the displayed chat currently has a live running turn. When a turn
+   *  submits, the pane scrolls naturally to the bottom; when it settles, the
+   *  pane fits the response (scrolling to the bottom if it fits, or stopping
+   *  with the user message docked at the top if the response overflows). */
+  busy?: boolean;
+  /** Stable identifier (`eventId ?? key`) of the latest non-queued user turn. */
+  lastUserTurnId?: string | null;
 }) {
   const {
     pane,
@@ -90,6 +101,8 @@ export function useScrollPin(input: {
     blocks,
     repinKeys,
     onNearTop,
+    busy = false,
+    lastUserTurnId = null,
   } = input;
   // The composer floats over the chat content; the scroll pane needs its
   // live height as bottom padding — a fixed guess breaks as soon as the
@@ -100,6 +113,7 @@ export function useScrollPin(input: {
   // padding froze at a stale height.
   const [composerEl, setComposerEl] = useState<HTMLDivElement | null>(null);
   const [composerH, setComposerH] = useState(128);
+  const [paneH, setPaneH] = useState(0);
   // The content column is observed together with the pane: any change in
   // either height re-pins the bottom while the reader is at the bottom.
   const [contentEl, setContentEl] = useState<HTMLDivElement | null>(null);
@@ -108,7 +122,58 @@ export function useScrollPin(input: {
   const lastObservedContentH = useRef<number | null>(null);
   const anchorGuard = useRef(false);
   const anchorGuardRafs = useRef<[number, number]>([0, 0]);
-  useEffect(() => {
+  const cancelScrollAnimRef = useRef<(() => void) | null>(null);
+
+  const cancelScrollAnim = useCallback(() => {
+    cancelScrollAnimRef.current?.();
+    cancelScrollAnimRef.current = null;
+  }, []);
+
+  /** Animates `el.scrollTop` smoothly to `targetTop` in ~200ms (ease-out cubic),
+   *  canceling immediately if the user touches the wheel, trackpad, or touch. */
+  const animateScrollTo = useCallback(
+    (el: HTMLDivElement, rawTargetTop: number, behavior: ScrollBehavior = "smooth") => {
+      cancelScrollAnim();
+      const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+      const targetTop = Math.max(0, Math.min(maxScroll, Math.round(rawTargetTop)));
+      const startTop = el.scrollTop;
+      const delta = targetTop - startTop;
+      if (Math.abs(delta) <= 2) return;
+      const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+      if (behavior === "instant" || reduced) {
+        el.scrollTop = targetTop;
+        return;
+      }
+      let raf = 0;
+      const start = performance.now();
+      const stop = () => {
+        if (raf) cancelAnimationFrame(raf);
+        raf = 0;
+        el.removeEventListener("wheel", stop);
+        el.removeEventListener("touchstart", stop);
+        el.removeEventListener("pointerdown", stop);
+        if (cancelScrollAnimRef.current === stop) cancelScrollAnimRef.current = null;
+      };
+      cancelScrollAnimRef.current = stop;
+      el.addEventListener("wheel", stop, { passive: true, once: true });
+      el.addEventListener("touchstart", stop, { passive: true, once: true });
+      el.addEventListener("pointerdown", stop, { passive: true, once: true });
+      const step = (now: number) => {
+        const t = Math.min(1, (now - start) / FAST_SCROLL_MS);
+        const eased = 1 - (1 - t) ** 3;
+        el.scrollTop = Math.round(startTop + delta * eased);
+        if (t < 1) {
+          raf = requestAnimationFrame(step);
+        } else {
+          stop();
+        }
+      };
+      raf = requestAnimationFrame(step);
+    },
+    [cancelScrollAnim],
+  );
+
+  useLayoutEffect(() => {
     if (!composerEl) return;
     const ro = new ResizeObserver(() => setComposerH(composerEl.offsetHeight));
     ro.observe(composerEl);
@@ -118,10 +183,11 @@ export function useScrollPin(input: {
 
   useEffect(
     () => () => {
+      cancelScrollAnim();
       if (anchorGuardRafs.current[0]) cancelAnimationFrame(anchorGuardRafs.current[0]);
       if (anchorGuardRafs.current[1]) cancelAnimationFrame(anchorGuardRafs.current[1]);
     },
-    [],
+    [cancelScrollAnim],
   );
 
   // Restore the visible chat's saved reading position once per swap. A chat
@@ -174,10 +240,68 @@ export function useScrollPin(input: {
     });
   }, [blocks, prependVersion, displayedChatId, earlierAnchor]);
 
-  // State-only height changes have no block change to trigger the observer.
-  // Re-pin them explicitly; the observer covers the rest.
+  // Track turn lifecycle (submit -> working -> settle) per displayed chat so
+  // submitting scrolls naturally to the bottom, and settling fits the final
+  // response cleanly without snapping past the start of an overflowing answer.
+  const prevTurnRef = useRef<{ chatId: string | null; busy: boolean; turnId: string | null }>({
+    chatId: displayedChatId,
+    busy,
+    turnId: lastUserTurnId,
+  });
+  const settlingTurn = prevTurnRef.current.chatId === displayedChatId && prevTurnRef.current.busy && !busy;
+
   useLayoutEffect(() => {
-    if (!stick.current || anchorGuard.current) return;
+    const prev = prevTurnRef.current;
+    const sameChat = prev.chatId === displayedChatId;
+    prevTurnRef.current = { chatId: displayedChatId, busy, turnId: lastUserTurnId };
+    const el = pane.current;
+    if (!el || !sameChat) return;
+
+    // A newly submitted user turn: scroll briskly to the bottom so the new
+    // message and live working indicator appear naturally above the composer.
+    if (busy && lastUserTurnId !== null && lastUserTurnId !== prev.turnId) {
+      if (contentElRef.current) lastObservedContentH.current = contentElRef.current.offsetHeight;
+      stick.current = true;
+      setAtBottom(true);
+      animateScrollTo(el, el.scrollHeight, "smooth");
+      return;
+    }
+
+    // Turn just settled with its final response: if the reader stayed at the
+    // bottom waiting for it, glide briskly to fit the response — to the exact
+    // bottom when it fits on screen, or stopping with the user message docked
+    // 24px from the top when the response overflows the viewport.
+    if (prev.busy && !busy && lastUserTurnId !== null) {
+      const wasFollowing = stick.current;
+      if (contentElRef.current) lastObservedContentH.current = contentElRef.current.offsetHeight;
+      stick.current = false;
+      if (!wasFollowing) {
+        const near = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+        setAtBottom(near);
+        return;
+      }
+      const escaped =
+        typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(lastUserTurnId) : lastUserTurnId;
+      const node = el.querySelector<HTMLElement>(`[data-user-turn="${escaped}"]`);
+      const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+      const userTargetTop = node
+        ? Math.max(
+            0,
+            Math.round(el.scrollTop + (node.getBoundingClientRect().top - el.getBoundingClientRect().top) - 24),
+          )
+        : maxScroll;
+      const targetTop = Math.min(maxScroll, userTargetTop);
+      animateScrollTo(el, targetTop, "smooth");
+      const near = el.scrollHeight - targetTop - el.clientHeight < 64;
+      setAtBottom(near);
+    }
+  }, [displayedChatId, busy, lastUserTurnId, pane, stick, setAtBottom, animateScrollTo]);
+
+  // State-only height changes have no block change to trigger the observer.
+  // Re-pin them explicitly; the observer covers the rest. Skip on the settle
+  // frame so the fit-to-response scroll above owns scrollTop.
+  useLayoutEffect(() => {
+    if (!stick.current || anchorGuard.current || settlingTurn) return;
     const el = pane.current;
     if (el) el.scrollTop = el.scrollHeight;
     // The caller's repin keys are a dependency list of their own, spread in.
@@ -185,38 +309,41 @@ export function useScrollPin(input: {
   }, [...repinKeys, composerH, displayedChatId]);
 
   // Geometry pin: observe the content column and the pane. The observer
-  // catches late blocks, removed tail blocks, window/sidebar/column resizes
-  // and the mobile keyboard's visual-viewport shrink. One rAF coalesces a
-  // burst of resize callbacks into one scroll write.
+  // catches late blocks (including OpenUI mounts), removed tail blocks,
+  // window/sidebar/column resizes, and the mobile keyboard's visual-viewport
+  // shrink. Writing `scrollTop` synchronously inside ResizeObserver updates
+  // scroll before the browser paints, avoiding a 1-frame jump on reload.
   const empty = blocks.length === 0;
   useEffect(() => {
     const paneEl = pane.current;
     if (!paneEl || !contentEl) return;
     lastObservedContentH.current = contentEl.offsetHeight;
     let lastPaneH = paneEl.clientHeight;
-    let raf = 0;
+    setPaneH(lastPaneH);
     const pin = () => {
       const nextContentH = contentEl.offsetHeight;
       const nextPaneH = paneEl.clientHeight;
       const changed = nextContentH !== lastObservedContentH.current || nextPaneH !== lastPaneH;
       lastObservedContentH.current = nextContentH;
-      lastPaneH = nextPaneH;
-      if (!changed || !stick.current || anchorGuard.current) return;
-      if (raf) cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => {
-        raf = 0;
-        if (!stick.current || anchorGuard.current) return;
-        paneEl.scrollTop = paneEl.scrollHeight;
-      });
+      if (nextPaneH !== lastPaneH) {
+        lastPaneH = nextPaneH;
+        setPaneH(nextPaneH);
+      }
+      if (!changed || anchorGuard.current) return;
+      if (!stick.current) {
+        const near = paneEl.scrollHeight - paneEl.scrollTop - paneEl.clientHeight < 64;
+        setAtBottom(near);
+        return;
+      }
+      paneEl.scrollTop = paneEl.scrollHeight;
     };
     const observer = new ResizeObserver(pin);
     observer.observe(contentEl);
     observer.observe(paneEl);
     return () => {
-      if (raf) cancelAnimationFrame(raf);
       observer.disconnect();
     };
-  }, [contentEl, displayedChatId, empty]);
+  }, [contentEl, displayedChatId, empty, setAtBottom]);
 
   const onScroll = useCallback(() => {
     const el = pane.current;
@@ -233,8 +360,68 @@ export function useScrollPin(input: {
     if (!el) return;
     stick.current = true;
     setAtBottom(true);
-    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-  }, [pane, stick, setAtBottom]);
+    animateScrollTo(el, el.scrollHeight, "smooth");
+  }, [pane, stick, setAtBottom, animateScrollTo]);
+
+  /** Scrolls a specific user turn (`data-user-turn="<key>"`) cleanly to the
+   *  top of the scroll pane (with 24px breathing room) and keeps the viewport
+   *  fixed there instead of chasing the bottom. */
+  const scrollToTurn = useCallback(
+    (turnKey: string, behavior: ScrollBehavior = "smooth") => {
+      const el = pane.current;
+      if (!el) return;
+      const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(turnKey) : turnKey;
+      const node = el.querySelector<HTMLElement>(`[data-user-turn="${escaped}"]`);
+      if (!node) return;
+      stick.current = false;
+      const paneTop = el.getBoundingClientRect().top;
+      const nodeTop = node.getBoundingClientRect().top;
+      const targetTop = Math.max(0, Math.round(el.scrollTop + (nodeTop - paneTop) - 24));
+      animateScrollTo(el, targetTop, behavior);
+      const near = el.scrollHeight - targetTop - el.clientHeight < 64;
+      setAtBottom(near);
+    },
+    [pane, stick, setAtBottom, animateScrollTo],
+  );
+
+  /** Continuously scrubs scroll position along user turns during a drag on
+   *  the left turn rail. Integer values `0..N-1` align squarely with turn `i`
+   *  (24px inset); fractional values interpolate smoothly between consecutive
+   *  turns; values in `(N-1, N-0.5]` interpolate from the last turn down to
+   *  the bottom of the pane. */
+  const scrubToTurn = useCallback(
+    (position: number): string | null => {
+      const el = pane.current;
+      if (!el) return null;
+      cancelScrollAnim();
+      const nodes = Array.from(el.querySelectorAll<HTMLElement>("[data-user-turn]"));
+      if (nodes.length === 0) return null;
+      const paneTop = el.getBoundingClientRect().top;
+      const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+      const stops = nodes.map((node) =>
+        Math.min(maxScroll, Math.max(0, el.scrollTop + (node.getBoundingClientRect().top - paneTop) - 24)),
+      );
+      const lastIdx = stops.length - 1;
+      const clamped = Math.max(0, Math.min(lastIdx + 0.5, position));
+      let targetTop: number;
+      if (clamped <= lastIdx) {
+        const lo = Math.floor(clamped);
+        const hi = Math.min(lastIdx, lo + 1);
+        const frac = clamped - lo;
+        targetTop = stops[lo]! + (stops[hi]! - stops[lo]!) * frac;
+      } else {
+        const tailFrac = (clamped - lastIdx) / 0.5;
+        targetTop = stops[lastIdx]! + (maxScroll - stops[lastIdx]!) * tailFrac;
+      }
+      stick.current = false;
+      el.scrollTop = Math.round(targetTop);
+      const near = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+      setAtBottom(near);
+      const nearestIdx = Math.min(lastIdx, Math.max(0, Math.round(clamped)));
+      return nodes[nearestIdx]?.getAttribute("data-user-turn") ?? null;
+    },
+    [pane, stick, setAtBottom, cancelScrollAnim],
+  );
 
   // A frame toggle grows the content under the reader. Stop following the
   // bottom, or the pin scrolls the row that was just clicked out from under
@@ -244,5 +431,15 @@ export function useScrollPin(input: {
     setAtBottom(false);
   }, [stick, setAtBottom]);
 
-  return { composerH, setComposerEl, setContentEl, onScroll, scrollToBottom, onFrameToggle };
+  return {
+    composerH,
+    paneH,
+    setComposerEl,
+    setContentEl,
+    onScroll,
+    scrollToBottom,
+    scrollToTurn,
+    scrubToTurn,
+    onFrameToggle,
+  };
 }
