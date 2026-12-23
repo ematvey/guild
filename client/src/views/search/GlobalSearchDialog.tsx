@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -37,7 +38,7 @@ import { searchGlobal, type GlobalSearchHit, type GlobalSearchKind } from "../..
 import { relativeTime } from "../../lib/relative-time";
 import { HAS_SHELL } from "../../lib/session";
 import { byRecentActivity } from "../projects/projects";
-import { archivedProjectsStore, projectsStore, useSidebarRows } from "../thread/chat-stores";
+import { projectsStore, useSidebarRows } from "../thread/chat-stores";
 import { CHAT_ROOT, isImeEnter, type ConnectionDetailRef, type RoutePatch } from "../thread/route";
 
 const SEARCH_DEBOUNCE_MS = 140;
@@ -85,6 +86,7 @@ interface PaletteItem {
   subtitle?: string;
   preview?: string;
   previewKindLabel?: string;
+  previewFromLatest?: boolean;
   actionLabel?: string;
   ts?: string;
   shortcut?: string;
@@ -196,21 +198,15 @@ export interface GlobalSearchDialogProps {
 }
 
 export function GlobalSearchDialog(props: GlobalSearchDialogProps) {
-  const [hasPreviewPane, setHasPreviewPane] = useState(false);
-  useEffect(() => {
-    if (!props.open) setHasPreviewPane(false);
-  }, [props.open]);
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
       <DialogContent
         hideClose
         aria-describedby={undefined}
-        className={`top-[12dvh] flex max-h-[calc(88dvh-1rem)] w-[calc(100vw-2rem)] translate-y-0 flex-col gap-0 overflow-hidden rounded-2xl border border-border bg-card p-0 shadow-2xl max-sm:top-4 max-sm:max-h-[calc(100dvh-2rem)] ${
-          hasPreviewPane ? "max-w-4xl" : "max-w-2xl"
-        }`}
+        className="top-1/2 flex h-[min(560px,78dvh)] w-[calc(100vw-2rem)] max-w-4xl -translate-y-1/2 flex-col gap-0 overflow-hidden rounded-2xl border border-foreground/[0.08] bg-card/95 p-0 shadow-2xl backdrop-blur-xl dark:bg-[#161616]/96 max-sm:h-[min(540px,84dvh)]"
       >
         <DialogTitle className="sr-only">Search Guild</DialogTitle>
-        {props.open ? <GlobalSearchPalette {...props} onPreviewPaneChange={setHasPreviewPane} /> : null}
+        {props.open ? <GlobalSearchPalette {...props} /> : null}
       </DialogContent>
     </Dialog>
   );
@@ -227,11 +223,9 @@ export function GlobalSearchPalette({
   onNewChat,
   onNewProject,
   onNavigate,
-  onPreviewPaneChange,
-}: GlobalSearchDialogProps & { onPreviewPaneChange?: (visible: boolean) => void }) {
+}: GlobalSearchDialogProps) {
   const { chats, grouping, archivedRows } = useSidebarRows();
   const projects = projectsStore.use();
-  const archivedProjects = archivedProjectsStore.use();
   const loadingChats = chats === null;
 
   const [query, setQuery] = useState("");
@@ -240,6 +234,7 @@ export function GlobalSearchPalette({
   const [serverHits, setServerHits] = useState<GlobalSearchHit[]>([]);
   const [serverCounts, setServerCounts] = useState<Partial<Record<GlobalSearchKind, number>>>({});
   const [searching, setSearching] = useState(false);
+  const [previewHasMore, setPreviewHasMore] = useState(false);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listboxRef = useRef<HTMLDivElement | null>(null);
@@ -255,37 +250,34 @@ export function GlobalSearchPalette({
 
   const trimmedQuery = query.trim();
   const normalizedQuery = trimmedQuery.toLocaleLowerCase();
-  const activeTabSpec = FILTER_TABS.find((t) => t.id === tab) ?? FILTER_TABS[0]!;
-  const tabKindsKey = activeTabSpec.kinds ? activeTabSpec.kinds.join(",") : "";
 
+  // Execute one authoritative backend search across all domains per query
+  // string. Category tabs filter this exact result set client-side so counts,
+  // ordering, and items never mutate when switching tabs.
   useEffect(() => {
-    if (trimmedQuery === "" || tab === "actions") {
+    if (trimmedQuery === "") {
       setServerHits([]);
-      if (trimmedQuery === "") setServerCounts({});
+      setServerCounts({});
       setSearching(false);
       return;
     }
     const controller = new AbortController();
     setSearching(true);
-    const types = tabKindsKey ? (tabKindsKey.split(",") as GlobalSearchKind[]) : undefined;
     const timer = setTimeout(() => {
       searchGlobal(trimmedQuery, {
-        ...(types ? { types, limit: 20 } : { limit: 6 }),
+        limit: 20,
         signal: controller.signal,
       })
         .then((res) => {
           if (controller.signal.aborted) return;
           setServerHits(res.hits);
-          if (!types) {
-            setServerCounts(res.counts);
-          } else {
-            setServerCounts((prev) => ({ ...prev, ...res.counts }));
-          }
+          setServerCounts(res.counts);
           setSearching(false);
         })
         .catch(() => {
           if (controller.signal.aborted) return;
           setServerHits([]);
+          setServerCounts({});
           setSearching(false);
         });
     }, SEARCH_DEBOUNCE_MS);
@@ -293,7 +285,7 @@ export function GlobalSearchPalette({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [trimmedQuery, tab, tabKindsKey]);
+  }, [trimmedQuery]);
 
   const closeAnd = useCallback(
     (fn: () => void) => {
@@ -448,15 +440,6 @@ export function GlobalSearchPalette({
       archivedLoaded: Array.isArray(archivedRows),
     };
   }, [grouping, archivedRows, projects]);
-
-  const { allLiveProjects, archivedProjectIds } = useMemo(() => {
-    const active = projects ?? [];
-    const archived = archivedProjects ?? [];
-    return {
-      allLiveProjects: [...active, ...archived],
-      archivedProjectIds: new Set(archived.map((p) => p.id)),
-    };
-  }, [projects, archivedProjects]);
 
   const openHit = useCallback(
     (hit: GlobalSearchHit) => {
@@ -644,11 +627,10 @@ export function GlobalSearchPalette({
       pushSection("actions", "Quick actions", matchedActions);
     }
 
-    // 2. Chats & messages (reconcile server hits with live socket store + local-only title hits).
+    // 2. Chats & messages (authoritative backend results reconciled against live socket renames/deletes).
     if (includeTab("chats")) {
       const serverChatHits = serverHits.filter((h) => h.kind === "chat");
       const reconciledServerChats: PaletteItem[] = [];
-      const seenChatIds = new Set<string>();
       for (const hit of serverChatHits) {
         const live = liveChatsById.get(hit.id);
         const archived = live ? Boolean(live.archived) : readMetaBoolean(hit.meta, "archived");
@@ -662,8 +644,7 @@ export function GlobalSearchPalette({
         const matchType = readMetaString(hit.meta, "match_type");
         const seq = readMetaNumber(hit.meta, "seq") ?? 0;
         const isMessageHit = matchType !== "title" && seq >= 1;
-        const previewText = matchType !== "title" ? hit.preview || hit.snippet || undefined : undefined;
-        seenChatIds.add(hit.id);
+        const previewText = hit.preview || hit.snippet || undefined;
         reconciledServerChats.push({
           key: `chat:${hit.id}:${seq}`,
           section: "chats",
@@ -671,6 +652,7 @@ export function GlobalSearchPalette({
           title: displayTitle === "" ? "New thread" : displayTitle,
           untitled: displayTitle === "",
           preview: previewText,
+          previewFromLatest: matchType === "title" && Boolean(previewText),
           previewKindLabel:
             matchType === "user_message"
               ? "Your message"
@@ -685,50 +667,26 @@ export function GlobalSearchPalette({
           onSelect: () => openHit(hit),
         });
       }
-      const localChatMatches = [...liveChatsById.values()]
-        .filter((c) => !seenChatIds.has(c.id) && (c.title ?? "").toLocaleLowerCase().includes(normalizedQuery))
-        .sort(byRecentActivity)
-        .slice(0, tab === "all" ? 4 : 10)
-        .map(chatToItem);
-      pushSection("chats", "Chats", [...localChatMatches, ...reconciledServerChats]);
+      pushSection("chats", "Chats", reconciledServerChats);
     }
 
-    // 3. Projects (server hits + instant local project fallback).
+    // 3. Projects (authoritative backend results).
     if (includeTab("projects")) {
-      const serverProjects = serverHits.filter((h) => h.kind === "project");
-      const seenProjectIds = new Set(serverProjects.map((h) => h.id));
-      const localProjects: PaletteItem[] = allLiveProjects
-        .filter(
-          (p) =>
-            !seenProjectIds.has(p.id) &&
-            `${p.name} ${p.folder} ${p.machine_label ?? ""}`.toLocaleLowerCase().includes(normalizedQuery),
-        )
-        .slice(0, tab === "all" ? 4 : 10)
-        .map((p) => ({
-          key: `project:${p.id}`,
+      const mappedServerProjects: PaletteItem[] = serverHits
+        .filter((h) => h.kind === "project")
+        .map((hit) => ({
+          key: `project:${hit.id}`,
           section: "projects",
           icon: Folder,
-          title: p.name,
-          subtitle: p.machine_label ?? (p.folder || undefined),
-          preview: p.folder || undefined,
+          title: hit.title,
+          subtitle: hit.subtitle,
+          preview: hit.preview || hit.snippet || readMetaString(hit.meta, "folder") || undefined,
           previewKindLabel: "Project",
           actionLabel: "Open project",
-          archivedBadge: archivedProjectIds.has(p.id),
-          onSelect: () => closeAnd(() => onOpenProject(p.id)),
+          archivedBadge: readMetaBoolean(hit.meta, "archived"),
+          onSelect: () => openHit(hit),
         }));
-      const mappedServerProjects: PaletteItem[] = serverProjects.map((hit) => ({
-        key: `project:${hit.id}`,
-        section: "projects",
-        icon: Folder,
-        title: hit.title,
-        subtitle: hit.subtitle,
-        preview: hit.preview || hit.snippet || readMetaString(hit.meta, "folder") || undefined,
-        previewKindLabel: "Project",
-        actionLabel: "Open project",
-        archivedBadge: readMetaBoolean(hit.meta, "archived"),
-        onSelect: () => openHit(hit),
-      }));
-      pushSection("projects", "Projects", [...mappedServerProjects, ...localProjects]);
+      pushSection("projects", "Projects", mappedServerProjects);
     }
 
     // 4. Spaces & Space documents.
@@ -842,8 +800,6 @@ export function GlobalSearchPalette({
     quickActions,
     recentChats,
     projects,
-    allLiveProjects,
-    archivedProjectIds,
     serverHits,
     liveChatsById,
     loadingChats,
@@ -856,17 +812,6 @@ export function GlobalSearchPalette({
   ]);
 
   const flatItems = useMemo(() => sections.flatMap((s) => s.items), [sections]);
-
-  // Show the right-side preview pane steadily whenever a search query has at
-  // least one result with preview content (keeps dialog width steady on hover).
-  const showPreviewPane = useMemo(
-    () => normalizedQuery !== "" && flatItems.some((item) => Boolean(item.preview)),
-    [normalizedQuery, flatItems],
-  );
-
-  useEffect(() => {
-    onPreviewPaneChange?.(showPreviewPane);
-  }, [showPreviewPane, onPreviewPaneChange]);
 
   // Clamp active highlight when the visible item list changes.
   useEffect(() => {
@@ -898,9 +843,24 @@ export function GlobalSearchPalette({
   );
   const activeTimestamp = activeItem?.ts ? formatSearchTimestamp(activeItem.ts) : null;
 
-  useEffect(() => {
-    if (previewScrollRef.current) previewScrollRef.current.scrollTop = 0;
-  }, [activeItem?.key]);
+  const updatePreviewOverflow = useCallback(() => {
+    const el = previewScrollRef.current;
+    if (!el) {
+      setPreviewHasMore(false);
+      return;
+    }
+    setPreviewHasMore(el.scrollHeight - el.scrollTop - el.clientHeight > 6);
+  }, []);
+
+  useLayoutEffect(() => {
+    const el = previewScrollRef.current;
+    if (el) el.scrollTop = 0;
+    updatePreviewOverflow();
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(updatePreviewOverflow);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [activeItem?.key, activePreviewParagraphs, updatePreviewOverflow]);
 
   const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "ArrowDown") {
@@ -981,8 +941,8 @@ export function GlobalSearchPalette({
         )}
       </div>
 
-      {/* Body: left results list + right content preview pane */}
-      <div className="flex min-h-0 flex-1" style={{ maxHeight: "min(56dvh, 440px)" }}>
+      {/* Body: left results list + right fixed-box content preview pane */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
         <div
           ref={listboxRef}
           id={listboxId}
@@ -1084,52 +1044,88 @@ export function GlobalSearchPalette({
           )}
         </div>
 
-        {/* Right-side content preview pane */}
-        {showPreviewPane && activeItem && (
-          <aside
-            aria-label="Result preview"
-            className="hidden min-h-0 w-[44%] shrink-0 flex-col border-l border-border/70 bg-muted/20 sm:flex"
-          >
-            <div ref={previewScrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-none px-4 py-3.5">
-              <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                <activeItem.icon aria-hidden="true" className="size-3.5 shrink-0" />
-                <FadeText className="min-w-0 flex-1">{activeItem.previewKindLabel ?? "Result"}</FadeText>
-                {activeTimestamp && (
-                  <time
-                    dateTime={activeItem.ts}
-                    title={activeTimestamp.full}
-                    className="shrink-0 whitespace-nowrap text-sm text-muted-foreground"
-                  >
-                    {activeTimestamp.label}
-                  </time>
-                )}
-              </div>
-              <div className="mt-1.5 text-sm font-semibold text-foreground">{activeItem.title}</div>
-              {activeItem.subtitle && <div className="mt-0.5 text-sm text-muted-foreground">{activeItem.subtitle}</div>}
-              {activePreviewParagraphs.length > 0 ? (
-                <div className="mt-3 space-y-2.5 text-sm leading-relaxed text-foreground/90">
-                  {activePreviewParagraphs.map((para, i) => (
-                    <p key={i} className="whitespace-pre-wrap break-words">
-                      {highlightMatches(para, trimmedQuery)}
+        {/* Right-side content preview pane — fixed share of modal, never resizes dialog */}
+        <aside
+          aria-label="Result preview"
+          className="hidden min-h-0 w-[46%] shrink-0 flex-col overflow-hidden border-l border-foreground/[0.07] bg-muted/15 sm:flex"
+        >
+          {activeItem ? (
+            <>
+              <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+                <div
+                  ref={previewScrollRef}
+                  data-scrollable
+                  onScroll={updatePreviewOverflow}
+                  className="min-h-0 flex-1 overflow-y-auto overscroll-none px-4 py-3.5"
+                >
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <activeItem.icon aria-hidden="true" className="size-3.5 shrink-0" />
+                    <FadeText className="min-w-0 flex-1">{activeItem.previewKindLabel ?? "Result"}</FadeText>
+                    {activeTimestamp && (
+                      <time
+                        dateTime={activeItem.ts}
+                        title={activeTimestamp.full}
+                        className="shrink-0 whitespace-nowrap text-xs text-muted-foreground"
+                      >
+                        {activeTimestamp.label}
+                      </time>
+                    )}
+                  </div>
+                  <div className="mt-1.5 text-sm font-semibold text-foreground">{activeItem.title}</div>
+                  {activeItem.subtitle && (
+                    <div className="mt-0.5 text-xs text-muted-foreground">{activeItem.subtitle}</div>
+                  )}
+                  {activePreviewParagraphs.length > 0 ? (
+                    <div className="mt-3 space-y-2.5 text-sm leading-relaxed text-foreground/90">
+                      {activeItem.previewFromLatest && (
+                        <div className="text-xs font-medium text-muted-foreground">Latest messages</div>
+                      )}
+                      {activePreviewParagraphs.map((para, i) => (
+                        <p key={i} className="whitespace-pre-wrap break-words">
+                          {activeItem.previewFromLatest ? para : highlightMatches(para, trimmedQuery)}
+                        </p>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="mt-3 text-sm text-muted-foreground">
+                      {activeItem.section === "chats" && normalizedQuery !== ""
+                        ? "No messages in this thread yet."
+                        : activeItem.section === "actions"
+                          ? "Press Enter to run this action."
+                          : "Press Enter to open."}
                     </p>
-                  ))}
+                  )}
                 </div>
-              ) : (
-                <p className="mt-3 text-sm text-muted-foreground">Matched by title.</p>
-              )}
+                {/* Subtle bottom overflow shading when preview extends below the box */}
+                <div
+                  aria-hidden="true"
+                  data-preview-overflow-fade={previewHasMore ? "true" : undefined}
+                  className={`pointer-events-none absolute inset-x-0 bottom-0 h-8 transition-opacity duration-150 ${
+                    previewHasMore ? "opacity-100" : "opacity-0"
+                  }`}
+                  style={{
+                    background:
+                      "linear-gradient(to top, color-mix(in srgb, var(--card) 75%, transparent) 0%, color-mix(in srgb, var(--card) 28%, transparent) 55%, transparent 100%)",
+                  }}
+                />
+              </div>
+              <div className="flex shrink-0 items-center justify-between border-t border-foreground/[0.07] px-4 py-2">
+                <button
+                  type="button"
+                  onClick={activeItem.onSelect}
+                  className="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  <ArrowElbowDownLeft aria-hidden="true" className="size-3.5 shrink-0" />
+                  <span>{activeItem.actionLabel ?? "Open"}</span>
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="flex flex-1 items-center justify-center px-4 text-center text-sm text-muted-foreground">
+              {searching ? "Searching…" : "Select a result to preview."}
             </div>
-            <div className="flex shrink-0 items-center justify-between border-t border-border/60 px-4 py-2">
-              <button
-                type="button"
-                onClick={activeItem.onSelect}
-                className="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
-              >
-                <ArrowElbowDownLeft aria-hidden="true" className="size-3.5 shrink-0" />
-                <span>{activeItem.actionLabel ?? "Open"}</span>
-              </button>
-            </div>
-          </aside>
-        )}
+          )}
+        </aside>
       </div>
 
       {/* Bottom category filter bar */}

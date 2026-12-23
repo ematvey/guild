@@ -463,7 +463,83 @@ func (s *Store) ThreadSearch(ctx context.Context, orgID, userID, chatID, query s
 	if truncated {
 		hits = hits[:limit]
 	}
+	s.hydrateTitleHitPreviews(ctx, hits)
 	return &SearchResult{Hits: hits, Truncated: truncated}, nil
+}
+
+// hydrateTitleHitPreviews populates Preview on title-matched threads with up
+// to the latest three non-empty user/assistant messages in a single batched query.
+func (s *Store) hydrateTitleHitPreviews(ctx context.Context, hits []SearchHit) {
+	if s.pool == nil || len(hits) == 0 {
+		return
+	}
+	seen := make(map[string]struct{})
+	chatIDs := make([]string, 0)
+	for _, h := range hits {
+		if h.Type != "title" || h.Preview != "" || h.ChatID == "" {
+			continue
+		}
+		if _, ok := seen[h.ChatID]; ok {
+			continue
+		}
+		seen[h.ChatID] = struct{}{}
+		chatIDs = append(chatIDs, h.ChatID)
+	}
+	if len(chatIDs) == 0 {
+		return
+	}
+
+	rows, err := s.pool.Query(ctx,
+		`WITH ranked AS (
+		   SELECT
+		     e.chat_id::text AS chat_id,
+		     e.type,
+		     btrim(guild_thread_event_text(e.type, e.payload)) AS body,
+		     e.seq,
+		     ROW_NUMBER() OVER (PARTITION BY e.chat_id ORDER BY e.seq DESC) AS rn
+		   FROM thread_events e
+		   WHERE e.chat_id = ANY($1::uuid[])
+		     AND e.type IN ('user_message', 'assistant_message')
+		     AND btrim(guild_thread_event_text(e.type, e.payload)) <> ''
+		 )
+		 SELECT chat_id, type, body
+		 FROM ranked
+		 WHERE rn <= 3
+		 ORDER BY chat_id, seq ASC`,
+		chatIDs,
+	)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+
+	byChat := make(map[string][]string, len(chatIDs))
+	for rows.Next() {
+		var cid, evType, body string
+		if err := rows.Scan(&cid, &evType, &body); err != nil {
+			continue
+		}
+		body = strings.TrimSpace(body)
+		if body == "" {
+			continue
+		}
+		if runes := []rune(body); len(runes) > 320 {
+			body = strings.TrimSpace(string(runes[:320])) + "…"
+		}
+		prefix := "Assistant: "
+		if evType == "user_message" {
+			prefix = "You: "
+		}
+		byChat[cid] = append(byChat[cid], prefix+body)
+	}
+	for i := range hits {
+		if hits[i].Type != "title" || hits[i].Preview != "" {
+			continue
+		}
+		if parts := byChat[hits[i].ChatID]; len(parts) > 0 {
+			hits[i].Preview = strings.Join(parts, "\n\n")
+		}
+	}
 }
 
 func (s *Store) ftsSearch(

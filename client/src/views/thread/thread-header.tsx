@@ -2,16 +2,7 @@
 // thread's back link), and the chat menu with its rename
 // and delete dialogs.
 import { useState } from "react";
-import {
-  Archive,
-  ArrowCounterClockwise,
-  CaretDown,
-  Clock,
-  Link,
-  List,
-  PencilSimple,
-  Trash,
-} from "@phosphor-icons/react";
+import { Archive, ArrowCounterClockwise, CaretDown, Link, List, PencilSimple, Trash } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
@@ -47,6 +38,8 @@ export function ThreadHeader({
   chatId,
   title,
   titleLoading,
+  quiet = false,
+  previewOpen = false,
   project,
   machineLabel,
   machineOnline,
@@ -61,13 +54,16 @@ export function ThreadHeader({
   onOpenChat,
   onRename,
   onArchiveToggle,
-  onMakeRecurring,
   onDelete,
 }: {
   onOpenDrawer?: () => void;
   chatId: string | null;
   title: string;
   titleLoading: boolean;
+  /** Empty new-thread surface: keep drag clearance without printing a redundant title. */
+  quiet?: boolean;
+  /** Right-side preview pane reaches the window edge, so it reserves Windows caption buttons. */
+  previewOpen?: boolean;
   project?: PickedProject | null;
   machineLabel?: string | null;
   machineOnline?: boolean;
@@ -85,7 +81,6 @@ export function ThreadHeader({
   onOpenChat: (chatId: string) => void;
   onRename: (title: string) => Promise<void>;
   onArchiveToggle: () => Promise<void>;
-  onMakeRecurring?: () => void;
   onDelete: () => Promise<void>;
 }) {
   // The menu's rename: a popup dialog around the sidebar's rename
@@ -99,7 +94,7 @@ export function ThreadHeader({
   // Deletion is not archiving: a confirmation gates the click.
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [contextPoint, setContextPoint] = useState<ContextMenuPoint | null>(null);
-  const hasHeaderMenu = Boolean(showMenu || onMakeRecurring);
+  const hasHeaderMenu = Boolean(showMenu);
 
   const headerMenuItems = (
     <>
@@ -120,12 +115,6 @@ export function ThreadHeader({
           </DropdownMenuItem>
           <DropdownMenuSeparator />
         </>
-      )}
-      {onMakeRecurring && (
-        <DropdownMenuItem onSelect={onMakeRecurring}>
-          <Clock className="size-4" />
-          Schedule as a task
-        </DropdownMenuItem>
       )}
       <DropdownMenuItem
         onSelect={() => void navigator.clipboard?.writeText(shareableUrl()).then(() => toast("Thread URL copied"))}
@@ -156,7 +145,7 @@ export function ThreadHeader({
             }
           : undefined
       }
-      className={`flex items-center gap-2 border-b border-border px-3 ${TOP_ROW} pt-[env(safe-area-inset-top)] text-sm ${CAPTION_BUTTONS_INSET}`}
+      className={`${quiet ? "absolute inset-x-0 top-0 z-20 bg-transparent" : "guild-liquid-glass-header [--guild-header-glass-bg:var(--chat-background,var(--background))]"} flex shrink-0 items-center gap-2 px-3 ${TOP_ROW} pt-[env(safe-area-inset-top)] text-sm ${previewOpen ? "" : CAPTION_BUTTONS_INSET}`}
     >
       {onOpenDrawer && (
         <Button
@@ -169,7 +158,7 @@ export function ThreadHeader({
           <List />
         </Button>
       )}
-      {isChildThread && childTree?.parent ? (
+      {quiet ? null : isChildThread && childTree?.parent ? (
         <ChildThreadHeader tree={childTree} onBack={onOpenChat} />
       ) : (
         <div className="flex min-w-0 items-center gap-2">

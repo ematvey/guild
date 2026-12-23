@@ -558,12 +558,12 @@ describe("useScrollPin and older-page history loading", () => {
 
       const turnNode1 = document.createElement("div");
       turnNode1.setAttribute("data-user-turn", "u1");
-      setRect(turnNode1, -876, 60); // absolute stop: 1000 + (-876 - 100) - 24 = 0
+      setRect(turnNode1, -836, 60); // absolute stop: 1000 + (-836 - 100) - 64 = 0
       dom.content.appendChild(turnNode1);
 
       const turnNode2 = document.createElement("div");
       turnNode2.setAttribute("data-user-turn", "u2");
-      setRect(turnNode2, 524, 60); // near bottom: 1000 + (524 - 100) - 24 = 1400
+      setRect(turnNode2, 564, 60); // near bottom: 1000 + (564 - 100) - 64 = 1400
       dom.content.appendChild(turnNode2);
 
       const { result, rerender } = renderHook(
@@ -607,7 +607,7 @@ describe("useScrollPin and older-page history loading", () => {
 
       // 2. Short answer arrives (+140px -> scrollHeight 1820, maxScroll = 1220 < userTargetTop 1400):
       //    glides ONLY up to maxScroll (1220), keeping prior context visible above u2!
-      setRect(turnNode2, 444, 60); // 1080 + (444 - 100) - 24 = 1400
+      setRect(turnNode2, 484, 60); // 1080 + (484 - 100) - 64 = 1400
       dom.setGeometry({ scrollHeight: 1820, contentOffsetH: 1820 });
       act(() => {
         rerender({ busy: false, turnId: "u2" });
@@ -633,7 +633,7 @@ describe("useScrollPin and older-page history loading", () => {
       });
       expect(dom.pane.scrollTop).toBe(1320);
 
-      setRect(turnNode3, 604, 60); // 1320 + (604 - 100) - 24 = 1800
+      setRect(turnNode3, 644, 60); // 1320 + (644 - 100) - 64 = 1800
       dom.setGeometry({ scrollHeight: 3420, contentOffsetH: 3420 }); // maxScroll = 2820
       act(() => {
         rerender({ busy: false, turnId: "u3" });
@@ -652,9 +652,9 @@ describe("useScrollPin and older-page history loading", () => {
       expect(dom.pane.scrollTop).toBe(1800);
 
       // 4. Continuous rail scrubbing interpolates smoothly between turns and to maxScroll.
-      setRect(turnNode1, -1676, 60); // stop 0: 1800 + (-1676 - 100) - 24 = 0
-      setRect(turnNode2, -276, 60); // stop 1: 1800 + (-276 - 100) - 24 = 1400
-      setRect(turnNode3, 124, 60); // stop 2: 1800 + (124 - 100) - 24 = 1800
+      setRect(turnNode1, -1636, 60); // stop 0: 1800 + (-1636 - 100) - 64 = 0
+      setRect(turnNode2, -236, 60); // stop 1: 1800 + (-236 - 100) - 64 = 1400
+      setRect(turnNode3, 164, 60); // stop 2: 1800 + (164 - 100) - 64 = 1800
       let hit: string | null = null;
       act(() => {
         hit = result.current.scroll.scrubToTurn(0.5);

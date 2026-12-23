@@ -570,6 +570,37 @@ export const ChatPanel = memo(function ChatPanel({
     resync: () => socketRef.current?.resync(),
   };
 
+  const isNewThreadCentered =
+    viewChatId === null &&
+    blocks.length === 0 &&
+    !threadLoading &&
+    !holdingFirstSend &&
+    access === "writable" &&
+    !assistantInbox;
+  const onlineMachines = useMemo(
+    () => (machines ?? []).filter((m) => m.connected).map((m) => ({ name: m.name })),
+    [machines],
+  );
+  const availableProjects = useMemo<PickedProject[]>(
+    () =>
+      (projects ?? []).map((p) => ({
+        id: p.id,
+        name: p.name,
+        machine_label: p.machine_label,
+        folder: p.folder || undefined,
+      })),
+    [projects],
+  );
+  const handlePickProject = useCallback(
+    (project: PickedProject | null) => {
+      if (project) {
+        pushRoute({ ...CHAT_ROOT, projectId: project.id, newChat: true });
+      } else {
+        pushRoute(CHAT_ROOT);
+      }
+    },
+    [pushRoute],
+  );
   const composerVisible = routePage === null && route.tab === "chats" && !route.previewFull;
   useEffect(() => {
     if (isMobile || !composerVisible || access === "readonly" || navigating || overlay || route.searchOpen) return;
@@ -634,6 +665,8 @@ export const ChatPanel = memo(function ChatPanel({
                 onOpenDrawer={openDrawerFromContent}
                 chatId={viewChatId}
                 title={activeTitle}
+                quiet={isNewThreadCentered && !currentProject}
+                previewOpen={previewRef !== null}
                 project={
                   viewChatId !== null
                     ? currentProject
@@ -664,39 +697,19 @@ export const ChatPanel = memo(function ChatPanel({
                 onOpenChat={onOpenChat}
                 onRename={renameOpenChat}
                 onArchiveToggle={headerArchive}
-                onMakeRecurring={
-                  viewChatId !== null && access === "writable" && facts.type === "user" && !assistantInbox
-                    ? () => {
-                        const request =
-                          "Help me turn the work in this conversation into a scheduled task. Ask me to confirm what it should do, when it should run, and the timezone before creating it.";
-                        const draft = composer.promptRef.current;
-                        const next =
-                          draft === request || draft?.endsWith(`\n\n${request}`)
-                            ? draft
-                            : draft
-                              ? `${draft}\n\n${request}`
-                              : request;
-                        composer.promptRef.current = next;
-                        composer.setPrompt(next);
-                        requestAnimationFrame(() => {
-                          composer.autoGrow();
-                          ta.current?.focus();
-                        });
-                        ta.current?.focus();
-                      }
-                    : undefined
-                }
                 onDelete={headerDelete}
               />
 
-              <NotificationsOffer />
+              <div className="relative z-10 shrink-0 [&:not(:empty)]:pt-11">
+                <NotificationsOffer />
 
-              <SubagentsPanel
-                chatId={viewChatId}
-                nodes={subagentNodes}
-                readOnly={access === "readonly"}
-                onOpenChat={openChildChat}
-              />
+                <SubagentsPanel
+                  chatId={viewChatId}
+                  nodes={subagentNodes}
+                  readOnly={access === "readonly"}
+                  onOpenChat={openChildChat}
+                />
+              </div>
 
               <PreviewProvider value={openPreview}>
                 <GenuiHostContext.Provider value={genuiHost}>
@@ -758,8 +771,13 @@ export const ChatPanel = memo(function ChatPanel({
                   onUnarchive: () => void headerArchive(),
                 }}
                 currentProject={currentProject}
+                availableProjects={availableProjects}
+                onPickProject={handlePickProject}
                 machineLabel={projectMachineLabel}
                 machineOnline={machine?.online}
+                centered={isNewThreadCentered}
+                centeredHeading={currentProject ? `Work in ${currentProject.name}` : "What should we work on?"}
+                onlineMachines={onlineMachines}
                 setComposerEl={scroll.setComposerEl}
               />
             </div>

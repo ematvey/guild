@@ -64,10 +64,11 @@ describe("GlobalSearchPalette", () => {
 
     const { props } = renderPalette();
 
+    const listbox = screen.getByRole("listbox", { name: "Search results" });
     expect(screen.getByText("Quick actions")).toBeDefined();
     expect(screen.getByText("Recent chats")).toBeDefined();
-    expect(screen.getByText("New chat")).toBeDefined();
-    expect(screen.getByText("Nebula architecture")).toBeDefined();
+    expect(within(listbox).getByText("New chat")).toBeDefined();
+    expect(within(listbox).getByText("Nebula architecture")).toBeDefined();
 
     const input = screen.getByRole("combobox", { name: "Search Guild" });
 
@@ -189,7 +190,7 @@ describe("GlobalSearchPalette", () => {
     expect(searchSpy).toHaveBeenCalledTimes(1);
     expect(searchSpy).toHaveBeenCalledWith(
       "nebula",
-      expect.objectContaining({ limit: 6, signal: expect.any(AbortSignal) }),
+      expect.objectContaining({ limit: 20, signal: expect.any(AbortSignal) }),
     );
 
     // Every section renders in compact left rows; hovered/selected hit shows content in right preview pane.
@@ -335,12 +336,22 @@ describe("GlobalSearchPalette", () => {
     expect(screen.queryByText("Renamed live title")).toBeNull();
   });
 
-  it("filters by bottom category tabs and passes narrowed types to server search", async () => {
+  it("filters by bottom category tabs client-side without re-fetching or changing counts, and shows latest-message preview for title matches", async () => {
     vi.useFakeTimers();
+    chatsStore.set([makeChat("c-title", "Engineering Guide Thread")]);
     projectsStore.set([makeProject("p-1", "Codex")]);
     const searchSpy = vi.spyOn(searchApi, "searchGlobal").mockResolvedValue({
       query: "guide",
       hits: [
+        {
+          kind: "chat",
+          id: "c-title",
+          title: "Engineering Guide Thread",
+          preview: "You: Summarize the guide\n\nAssistant: Here are the key rules.",
+          ts: "2026-04-01T10:00:00Z",
+          score: 3,
+          meta: { seq: 0, match_type: "title", archived: false },
+        },
         {
           kind: "space",
           id: "sp-1",
@@ -349,7 +360,7 @@ describe("GlobalSearchPalette", () => {
           score: 4,
         },
       ],
-      counts: { space: 1 },
+      counts: { chat: 1, space: 1 },
       truncated: false,
     });
 
@@ -358,10 +369,9 @@ describe("GlobalSearchPalette", () => {
 
     // Switching to Projects tab with empty query lists live projects immediately.
     fireEvent.click(within(tablist).getByRole("tab", { name: "Projects" }));
-    expect(screen.getByText("Codex")).toBeDefined();
+    expect(within(screen.getByRole("listbox", { name: "Search results" })).getByText("Codex")).toBeDefined();
 
-    // Switching to Spaces tab and typing requests types=["space","space_doc"] with higher limit.
-    fireEvent.click(within(tablist).getByRole("tab", { name: "Spaces" }));
+    // Typing a query triggers a single unified backend search (no per-tab re-fetch).
     const input = screen.getByRole("combobox", { name: "Search Guild" });
     fireEvent.change(input, { target: { value: "guide" } });
 
@@ -370,10 +380,21 @@ describe("GlobalSearchPalette", () => {
       await Promise.resolve();
     });
 
+    expect(searchSpy).toHaveBeenCalledTimes(1);
     expect(searchSpy).toHaveBeenCalledWith(
       "guide",
-      expect.objectContaining({ types: ["space", "space_doc"], limit: 20 }),
+      expect.objectContaining({ limit: 20, signal: expect.any(AbortSignal) }),
     );
+
+    // Switching between All, Chats, and Spaces never re-fetches and preserves exact counts/items.
+    fireEvent.click(within(tablist).getByRole("tab", { name: /Chats/ }));
+    expect(searchSpy).toHaveBeenCalledTimes(1);
+    const preview = screen.getByLabelText("Result preview");
+    expect(within(preview).getByText("Latest messages")).toBeDefined();
+    expect(within(preview).getByText("Assistant: Here are the key rules.")).toBeDefined();
+
+    fireEvent.click(within(tablist).getByRole("tab", { name: /Spaces/ }));
+    expect(searchSpy).toHaveBeenCalledTimes(1);
     expect(
       within(screen.getByRole("listbox", { name: "Search results" })).getByText("Engineering Guide"),
     ).toBeDefined();
