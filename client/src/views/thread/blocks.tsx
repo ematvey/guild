@@ -22,7 +22,11 @@ export const CHAT_COLUMN_CLASS = "mx-auto w-full max-w-[var(--chat-column-width,
 /// new-thread hero would flash for the whole fetch duration.
 export function ThreadSkeleton() {
   return (
-    <div role="status" aria-label="Loading conversation" className="min-h-0 flex-1 overflow-hidden">
+    <div
+      role="status"
+      aria-label="Loading conversation"
+      className="min-h-0 flex-1 overflow-x-clip overflow-y-hidden [scrollbar-gutter:stable] md:px-14"
+    >
       <div className={`${CHAT_COLUMN_CLASS} space-y-8 px-4 py-6`}>
         <div className="flex justify-end">
           <Skeleton className="h-4 w-2/5" />
@@ -146,7 +150,8 @@ export function prettyStamp(iso: string): string {
   return text;
 }
 
-/// The message footer: an always-visible timestamp and copy button.
+/// The message footer: timestamp and copy button, revealed on message hover
+/// (stays hidden on touch/mobile where hover does not trigger).
 export function MessageStamp({ ts, copyText }: { ts?: string; copyText?: string }) {
   const text = ts ? prettyStamp(ts) : "";
   const canCopy = copyText !== undefined && copyText !== "";
@@ -158,7 +163,7 @@ export function MessageStamp({ ts, copyText }: { ts?: string; copyText?: string 
   }, [copied]);
   if (!text && !canCopy) return null;
   return (
-    <div className="flex h-7 items-center gap-2 pt-3 text-sm leading-none text-muted-foreground">
+    <div className="flex h-7 items-center gap-2 pt-3 text-sm leading-none text-muted-foreground opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
       {canCopy && (
         <button
           type="button"

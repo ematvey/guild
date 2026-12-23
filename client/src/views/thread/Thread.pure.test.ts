@@ -1368,14 +1368,15 @@ describe("viewEntries (collapsed work runs)", () => {
   const shape = (blocks: RenderBlock[], busy = false) =>
     viewEntries(blocks, busy).map((e) => (e.kind === "work" ? `work(${e.run.map((b) => b.key).join(",")})` : e.b.key));
 
-  it("keeps every message of the open turn in the transcript", () => {
+  it("folds all active-turn tools and text inside one live work run until the turn settles", () => {
     const blocks = [user, tool(1), tool(2), text(3), tool(4), tool(5), text(6)];
-    expect(shape(blocks, true)).toEqual(["u", "work(t1,t2)", "x3", "work(t4,t5)", "x6"]);
+    expect(shape(blocks, true)).toEqual(["u", "work(t1,t2,x3,t4,t5,x6)"]);
+    expect(shape(blocks, false)).toEqual(["u", "work(t1,t2,x3,t4,t5)", "x6"]);
   });
 
-  it("never leaves a work entry trailing the text that followed its run", () => {
+  it("places a settled turn's final message after its work run", () => {
     const blocks = [user, tool(1), text(2), tool(3), text(4)];
-    const entries = viewEntries(blocks, true);
+    const entries = viewEntries(blocks, false);
     expect(entries[entries.length - 1]).toMatchObject({ kind: "plain", b: { key: "x4" } });
   });
 
@@ -1384,9 +1385,9 @@ describe("viewEntries (collapsed work runs)", () => {
     expect(shape(blocks, false)).toEqual(["u", "work(x1,t2,x3,t4)", "x5"]);
   });
 
-  it("folds earlier turns while the last turn still runs", () => {
+  it("keeps earlier settled turns revealed while the active last turn stays folded", () => {
     const blocks = [user, text(1), tool(2), text(3), user2, tool(4), text(5)];
-    expect(shape(blocks, true)).toEqual(["u", "work(x1,t2)", "x3", "u2", "work(t4)", "x5"]);
+    expect(shape(blocks, true)).toEqual(["u", "work(x1,t2)", "x3", "u2", "work(t4,x5)"]);
   });
 
   it("keeps a settled turn's only message out of the run", () => {
@@ -1434,7 +1435,7 @@ describe("viewEntries (collapsed work runs)", () => {
       }),
     ]);
     expect(shape(blocks)).toEqual(["1:0", "2:0", "work(3:0,4:0)", "5:0"]);
-    expect(shape(blocks, true)).toEqual(["1:0", "2:0", "work(3:0)", "4:0", "5:0"]);
+    expect(shape(blocks, true)).toEqual(["1:0", "2:0", "work(3:0,4:0,5:0)"]);
   });
 
   it("folds messages across a steer within the same server turn", () => {
@@ -1445,7 +1446,7 @@ describe("viewEntries (collapsed work runs)", () => {
   it("passes a queued send through without opening a turn", () => {
     const queued: RenderBlock = { kind: "user", text: "steer", key: "q", queued: true };
     const blocks = [user, text(1), queued, tool(2), text(3)];
-    expect(shape(blocks, true)).toEqual(["u", "x1", "work(t2)", "x3"]);
+    expect(shape(blocks, true)).toEqual(["u", "work(x1,t2,x3)"]);
     expect(shape(blocks, false)).toEqual(["u", "work(x1,t2)", "x3"]);
   });
 
@@ -1465,7 +1466,7 @@ describe("viewEntries (collapsed work runs)", () => {
     });
     const blocks = [user, text(1), tool(2), posted(3), text(4), tool(5), text(6)];
     expect(shape(blocks, false)).toEqual(["u", "work(x1,t2)", "p3", "work(x4,t5)", "x6"]);
-    expect(shape(blocks, true)).toEqual(["u", "x1", "work(t2)", "p3", "x4", "work(t5)", "x6"]);
+    expect(shape(blocks, true)).toEqual(["u", "work(x1,t2)", "p3", "work(x4,t5,x6)"]);
   });
 
   it("a posted message is never the turn's final message", () => {
@@ -1482,16 +1483,13 @@ describe("viewEntries (collapsed work runs)", () => {
     ]);
   });
 
-  it("marks intermediate turn messages and leaves the live last message unsettled", () => {
+  it("keeps in-flight turn text folded until settle, then reveals only the final message", () => {
     const blocks = [user, text(1), tool(2), text(3)];
     const textFlags = (busy: boolean) =>
       viewEntries(blocks, busy)
         .filter((e) => e.kind === "plain" && e.b.kind === "text")
         .map((e) => (e.kind === "plain" ? [e.b.key, !!e.intermediate, !!e.unsettled] : []));
-    expect(textFlags(true)).toEqual([
-      ["x1", true, false],
-      ["x3", false, true],
-    ]);
+    expect(textFlags(true)).toEqual([]);
     expect(textFlags(false)).toEqual([["x3", false, false]]);
   });
 
@@ -1508,7 +1506,7 @@ describe("viewEntries (collapsed work runs)", () => {
       },
     };
     const blocks = [user, tool(1), child, text(2), tool(3), text(4)];
-    expect(shape(blocks, true)).toEqual(["u", "work(t1,c1)", "x2", "work(t3)", "x4"]);
+    expect(shape(blocks, true)).toEqual(["u", "work(t1,c1,x2,t3,x4)"]);
     expect(shape(blocks, false)).toEqual(["u", "work(t1,c1,x2,t3)", "x4"]);
   });
 });
