@@ -540,90 +540,112 @@ describe("useScrollPin and older-page history loading", () => {
     expect(dom.pane.scrollTop).toBe(670);
   });
 
-  it("keeps scroll fixed when stageAnchored is true, updates atBottom on overflow, and aligns turns cleanly", () => {
-    const dom = makeScrollPane({ scrollHeight: 1600, clientHeight: 600, scrollTop: 900 });
+  it("scrolls to bottom on submit, fits short answers at exact height, and docks overflowing answers at the user turn", () => {
+    const dom = makeScrollPane({ scrollHeight: 1600, clientHeight: 600, scrollTop: 1000 });
     setRect(dom.pane, 100, 600);
 
-    const turnNode = document.createElement("div");
-    turnNode.setAttribute("data-user-turn", "u2");
-    setRect(turnNode, 324, 60);
-    dom.content.appendChild(turnNode);
+    const turnNode1 = document.createElement("div");
+    turnNode1.setAttribute("data-user-turn", "u1");
+    setRect(turnNode1, -876, 60); // absolute stop: 1000 + (-876 - 100) - 24 = 0
+    dom.content.appendChild(turnNode1);
+
+    const turnNode2 = document.createElement("div");
+    turnNode2.setAttribute("data-user-turn", "u2");
+    setRect(turnNode2, 524, 60); // near bottom: 1000 + (524 - 100) - 24 = 1400
+    dom.content.appendChild(turnNode2);
 
     const scrollToSpy = vi.fn(({ top }: { top: number }) => {
-      dom.pane.scrollTop = top;
+      dom.pane.scrollTop = Math.min(Math.max(0, dom.pane.scrollHeight - dom.pane.clientHeight), top);
     });
     dom.pane.scrollTo = scrollToSpy as unknown as typeof dom.pane.scrollTo;
 
-    const { result } = renderHook(() => {
-      const pane = useRef<HTMLDivElement | null>(dom.pane);
-      const stick = useRef(true);
-      const [atBottom, setAtBottom] = useState(true);
-      const scrollRestoreRef = useRef<{ chatId: string | null; top: number; atBottom: boolean } | null>(null);
-      const earlierAnchor = useRef<EarlierAnchor | null>(null);
-      const scroll = useScrollPin({
-        pane,
-        stick,
-        setAtBottom,
-        scrollRestoreRef,
-        earlierAnchor,
-        displayedChatId: CHAT_A,
-        blocks: [{ kind: "user", text: "hi", key: "u2" }],
-        repinKeys: [],
-        onNearTop: () => {},
-        stageAnchored: true,
-      });
-      return { stick, atBottom, scroll };
-    });
+    const { result, rerender } = renderHook(
+      ({ busy, turnId }: { busy: boolean; turnId: string | null }) => {
+        const pane = useRef<HTMLDivElement | null>(dom.pane);
+        const stick = useRef(true);
+        const [atBottom, setAtBottom] = useState(true);
+        const scrollRestoreRef = useRef<{ chatId: string | null; top: number; atBottom: boolean } | null>(null);
+        const earlierAnchor = useRef<EarlierAnchor | null>(null);
+        const scroll = useScrollPin({
+          pane,
+          stick,
+          setAtBottom,
+          scrollRestoreRef,
+          earlierAnchor,
+          displayedChatId: CHAT_A,
+          blocks: [{ kind: "user", text: "hi", key: "u2" }],
+          repinKeys: [],
+          onNearTop: () => {},
+          busy,
+          lastUserTurnId: turnId,
+        });
+        return { stick, atBottom, scroll };
+      },
+      { initialProps: { busy: false, turnId: "u1" as string | null } },
+    );
 
     act(() => {
       result.current.scroll.setContentEl(dom.content);
     });
 
-    // scrollToTurn aligns turnNode 24px below pane top: 900 + (324 - 100) - 24 = 1100.
+    // 1. User submits u2: scrolls smoothly to bottom (1600 -> clamped 1000).
+    dom.setGeometry({ scrollHeight: 1680, contentOffsetH: 1680 });
     act(() => {
-      result.current.scroll.scrollToTurn("u2", "smooth");
+      rerender({ busy: true, turnId: "u2" });
     });
-    expect(scrollToSpy).toHaveBeenCalledWith({ top: 1100, behavior: "smooth" });
-    expect(dom.pane.scrollTop).toBe(1100);
-    expect(result.current.stick.current).toBe(false);
+    expect(scrollToSpy).toHaveBeenLastCalledWith({ top: 1680, behavior: "smooth" });
+    expect(dom.pane.scrollTop).toBe(1080);
 
-    // Calling scrollToTurn again when already aligned within 2px is a no-op.
-    setRect(turnNode, 124, 60);
+    // 2. Short answer arrives (+140px -> scrollHeight 1820, maxScroll = 1220 < userTargetTop 1400):
+    //    glides smoothly ONLY up to maxScroll (1220), keeping prior context visible above u2!
+    setRect(turnNode2, 444, 60); // 1080 + (444 - 100) - 24 = 1400
+    dom.setGeometry({ scrollHeight: 1820, contentOffsetH: 1820 });
     scrollToSpy.mockClear();
     act(() => {
-      result.current.scroll.scrollToTurn("u2", "smooth");
+      rerender({ busy: false, turnId: "u2" });
     });
-    expect(scrollToSpy).not.toHaveBeenCalled();
+    expect(scrollToSpy).toHaveBeenCalledWith({ top: 1220, behavior: "smooth" });
+    expect(dom.pane.scrollTop).toBe(1220);
+    expect(result.current.atBottom).toBe(true);
 
-    // Final message overflows the viewport while stageAnchored=true:
-    // scrollTop must stay fixed at 1100 and atBottom must flip to false.
-    dom.setGeometry({ scrollHeight: 2600, contentOffsetH: 2600 });
+    // 3. Submit u3, then a LONG overflowing answer arrives (+1400px -> maxScroll 2820 > userTargetTop 1800):
+    //    glides up until u3 docks at top (1800) and STOPS there, with atBottom=false!
+    const turnNode3 = document.createElement("div");
+    turnNode3.setAttribute("data-user-turn", "u3");
+    dom.content.appendChild(turnNode3);
+    result.current.stick.current = true;
+    dom.setGeometry({ scrollHeight: 1920, contentOffsetH: 1920 });
+    act(() => {
+      rerender({ busy: true, turnId: "u3" });
+    });
+    expect(dom.pane.scrollTop).toBe(1320);
+
+    setRect(turnNode3, 604, 60); // 1320 + (604 - 100) - 24 = 1800
+    dom.setGeometry({ scrollHeight: 3420, contentOffsetH: 3420 }); // maxScroll = 2820
+    scrollToSpy.mockClear();
+    act(() => {
+      rerender({ busy: false, turnId: "u3" });
+    });
+    expect(scrollToSpy).toHaveBeenCalledWith({ top: 1800, behavior: "smooth" });
+    expect(dom.pane.scrollTop).toBe(1800);
+    expect(result.current.atBottom).toBe(false);
+
+    // ResizeObserver firing right after settle must NOT yank scrollTop to bottom.
     act(() => {
       for (const ro of FakeResizeObserver.instances) ro.trigger();
       flushRaf();
     });
-    expect(dom.pane.scrollTop).toBe(1100);
-    expect(result.current.atBottom).toBe(false);
+    expect(dom.pane.scrollTop).toBe(1800);
 
-    // Continuous rail scrubbing interpolates smoothly between turns and to maxScroll.
-    const turnNode1 = document.createElement("div");
-    turnNode1.setAttribute("data-user-turn", "u1");
-    setRect(turnNode1, -876, 60); // stop 0: 1100 + (-876 - 100) - 24 = 100
-    dom.content.insertBefore(turnNode1, turnNode);
-    // turnNode ("u2") is at rect.top = 124 -> stop 1: 1100 + (124 - 100) - 24 = 1100
+    // 4. Continuous rail scrubbing interpolates smoothly between turns and to maxScroll.
+    setRect(turnNode1, -1676, 60); // stop 0: 1800 + (-1676 - 100) - 24 = 0
+    setRect(turnNode2, -276, 60); // stop 1: 1800 + (-276 - 100) - 24 = 1400
+    setRect(turnNode3, 124, 60); // stop 2: 1800 + (124 - 100) - 24 = 1800
     let hit: string | null = null;
     act(() => {
       hit = result.current.scroll.scrubToTurn(0.5);
     });
-    expect(dom.pane.scrollTop).toBe(600);
+    expect(dom.pane.scrollTop).toBe(700);
     expect(hit).toBe("u2");
-
-    // Dragging to the bottom edge (1.5) reaches maxScroll = 2600 - 600 = 2000.
-    setRect(turnNode1, -376, 60);
-    setRect(turnNode, 624, 60);
-    act(() => {
-      result.current.scroll.scrubToTurn(1.5);
-    });
-    expect(dom.pane.scrollTop).toBe(2000);
   });
 });

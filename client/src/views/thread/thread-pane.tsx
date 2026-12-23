@@ -83,18 +83,30 @@ const TextBlock = memo(function TextBlock({
   onOpenOrigin?: (chatId: string) => void;
 }) {
   const placement = useMemo(() => ({ streaming: live, answer }), [live, answer]);
+  const [revealDone, setRevealDone] = useState(false);
+  useEffect(() => {
+    if (!reveal) {
+      setRevealDone(false);
+      return;
+    }
+    // Safety fallback so a background tab never keeps a long message masked.
+    const timer = window.setTimeout(() => setRevealDone(true), 800);
+    return () => window.clearTimeout(timer);
+  }, [reveal]);
+  const revealing = reveal && !revealDone;
   return (
     <div
       data-agent-message
       data-message-seq={b.seq}
       data-agent-intermediate={intermediate ? "" : undefined}
-      data-agent-reveal={reveal ? "true" : undefined}
+      data-agent-reveal={revealing ? "true" : undefined}
+      onAnimationEnd={revealing ? () => setRevealDone(true) : undefined}
       className={
         highlighted
-          ? `${inWorkRun ? "group py-1.5" : "group"} guild-message-highlight -mx-2.5 px-2.5 py-2${reveal ? " guild-message-reveal" : ""}`
+          ? `${inWorkRun ? "group py-1.5" : "group"} guild-message-highlight -mx-2.5 px-2.5 py-2${revealing ? " guild-message-reveal" : ""}`
           : inWorkRun
             ? "group py-1.5"
-            : reveal
+            : revealing
               ? "group guild-message-reveal"
               : "group"
       }
@@ -205,7 +217,6 @@ export function ThreadPane({
   readOnly = false,
   highlightedSeq = null,
   expandSeq = null,
-  stagedTurnKey = null,
 }: {
   blocks: RenderBlock[];
   loading: boolean;
@@ -234,8 +245,6 @@ export function ThreadPane({
   highlightedSeq?: number | null;
   /** Message sequence that should auto-expand a collapsed worked-for run. */
   expandSeq?: number | null;
-  /** User turn key whose response area reserves a full-viewport stage. */
-  stagedTurnKey?: string | null;
 }) {
   const displayEntries = useDisplayEntries(blocks, busy);
   const isStopping = !!(viewChatId && stopping[viewChatId]);
@@ -335,13 +344,9 @@ export function ThreadPane({
   }, [scroll.pane, turnItems.length]);
 
   useEffect(() => {
-    if (stagedTurnKey) {
-      setActiveTurnKey(stagedTurnKey);
-      return;
-    }
     const raf = requestAnimationFrame(syncActiveTurnFromScroll);
     return () => cancelAnimationFrame(raf);
-  }, [stagedTurnKey, viewChatId, turnItems.length, syncActiveTurnFromScroll]);
+  }, [viewChatId, turnItems.length, busy, syncActiveTurnFromScroll]);
 
   const activeTurnRafRef = useRef(0);
   useEffect(
@@ -417,11 +422,6 @@ export function ThreadPane({
     }
     return sections;
   }, [transcriptGroups]);
-
-  const stageMinH =
-    stagedTurnKey !== null && scroll.paneH && scroll.paneH > 0
-      ? Math.max(0, scroll.paneH - scroll.composerH - 32)
-      : undefined;
 
   const sectionElements = useMemo(() => {
     const trailingElements = (
@@ -601,15 +601,8 @@ export function ThreadPane({
     const lastIdx = turnSections.length - 1;
     return turnSections.map((section, idx) => {
       const isLast = idx === lastIdx;
-      const isStaged = isLast && stagedTurnKey !== null && section.userTurnId === stagedTurnKey;
       return (
-        <div
-          key={section.key}
-          data-turn-section={section.userTurnId ?? undefined}
-          data-staged-turn={isStaged ? "true" : undefined}
-          className="flex flex-col gap-6"
-          style={isStaged && stageMinH !== undefined ? { minHeight: stageMinH } : undefined}
-        >
+        <div key={section.key} data-turn-section={section.userTurnId ?? undefined} className="flex flex-col gap-6">
           {section.groups.map(renderGroup)}
           {isLast ? trailingElements : null}
         </div>
@@ -617,8 +610,6 @@ export function ThreadPane({
     });
   }, [
     turnSections,
-    stagedTurnKey,
-    stageMinH,
     trailingGroupIsActiveTurn,
     subagentNodes,
     compacting,

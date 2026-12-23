@@ -45,7 +45,6 @@ function render(
     phaseStartedAt?: number | null;
     originLink?: { chat_id: string; title: string } | null;
     originAsThreadLink?: boolean;
-    stagedTurnKey?: string | null;
     paneH?: number;
     composerH?: number;
   },
@@ -69,7 +68,6 @@ function render(
       originAsThreadLink={opts?.originAsThreadLink ?? false}
       onOpenChat={() => {}}
       onOpenChildChat={() => {}}
-      stagedTurnKey={opts?.stagedTurnKey ?? null}
       scroll={{
         pane: createRef<HTMLDivElement>(),
         onScroll: () => {},
@@ -116,14 +114,10 @@ describe("ThreadPane turn folding", () => {
     expect(html).not.toContain("data-agent-reveal");
   });
 
-  it("reserves a viewport-height stage around the staged turn", () => {
-    const html = render(true, {
-      stagedTurnKey: "00000000-0000-4000-8000-000000000001",
-      paneH: 800,
-      composerH: 120,
-    });
-    expect(html).toContain('data-staged-turn="true"');
-    expect(html).toContain("min-height:648px");
+  it("renders stable per-turn containers without artificial blank spacer height", () => {
+    const html = render(true, { paneH: 800, composerH: 120 });
+    expect(html).toContain('data-turn-section="00000000-0000-4000-8000-000000000001"');
+    expect(html).not.toContain("min-height:");
   });
 
   it("renders the left turn rail when at least two user turns exist", () => {

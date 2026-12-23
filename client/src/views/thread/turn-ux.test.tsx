@@ -48,7 +48,6 @@ describe("ThreadPane phase-in reveal", () => {
     originLink: null,
     onOpenChat: () => {},
     onOpenChildChat: () => {},
-    stagedTurnKey: "u1",
     scroll: {
       pane: createRef<HTMLDivElement>(),
       onScroll: () => {},
@@ -61,7 +60,7 @@ describe("ThreadPane phase-in reveal", () => {
     },
   };
 
-  it("hides streaming prose while busy and phases in the final answer on settle", () => {
+  it("hides streaming prose while busy, reveals on settle, and drops the mask on animationEnd", () => {
     const { container, rerender } = render(<ThreadPane {...baseProps} busy />);
 
     expect(container.textContent).not.toContain("Here is the final answer.");
@@ -73,15 +72,19 @@ describe("ThreadPane phase-in reveal", () => {
     const revealed = container.querySelector('[data-agent-reveal="true"]');
     expect(revealed).not.toBeNull();
     expect(revealed?.className).toContain("guild-message-reveal");
+
+    // Once the curtain finishes, the reveal class clears so tall answers stay unmasked.
+    fireEvent.animationEnd(revealed!);
+    expect(container.querySelector('[data-agent-reveal="true"]')).toBeNull();
   });
 
   it("does not trigger phase-in reveal when opening an already-settled thread", () => {
-    const { container } = render(<ThreadPane {...baseProps} busy={false} phase={null} stagedTurnKey={null} />);
+    const { container } = render(<ThreadPane {...baseProps} busy={false} phase={null} />);
     expect(container.textContent).toContain("Here is the final answer.");
     expect(container.querySelector('[data-agent-reveal="true"]')).toBeNull();
   });
 
-  it("keeps the staged turn and prior turn DOM mounted when the server echoes the user message or a new turn starts", () => {
+  it("keeps turn containers mounted when the server echoes the user message or a new turn starts", () => {
     const turn1: RenderBlock[] = [
       { kind: "user", text: "First prompt", key: "1:0", eventId: "evt-1", ts: "2026-10-15T12:00:00.000Z" },
       { kind: "text", text: "Large previous response", key: "2:0", ts: "2026-10-15T12:00:05.000Z" },
@@ -102,25 +105,20 @@ describe("ThreadPane phase-in reveal", () => {
       ts: "2026-10-15T12:01:00.000Z",
     };
 
-    const { container, rerender } = render(
-      <ThreadPane {...baseProps} blocks={turn1} busy={false} phase={null} stagedTurnKey="evt-1" />,
-    );
+    const { container, rerender } = render(<ThreadPane {...baseProps} blocks={turn1} busy={false} phase={null} />);
     const turn1Section = container.querySelector('[data-turn-section="evt-1"]');
     expect(turn1Section).not.toBeNull();
 
-    // Submit turn 2 optimistically: turn 1 stays the exact same DOM node, turn 2 stages.
-    rerender(
-      <ThreadPane {...baseProps} blocks={[...turn1, optimisticTurn2]} busy phase="working" stagedTurnKey="cmd-2" />,
-    );
+    // Submit turn 2 optimistically: turn 1 stays the exact same DOM node, turn 2 mounts cleanly.
+    rerender(<ThreadPane {...baseProps} blocks={[...turn1, optimisticTurn2]} busy phase="working" />);
     expect(container.querySelector('[data-turn-section="evt-1"]')).toBe(turn1Section);
-    const turn2Section = container.querySelector('[data-staged-turn="true"]');
+    const turn2Section = container.querySelector('[data-turn-section="cmd-2"]');
     expect(turn2Section).not.toBeNull();
 
     // Server echoes turn 2 (`key` changes from "cmd-2" to "3:0", `eventId` stays "cmd-2"):
-    // staged turn DOM node and min-height stay continuous with zero collapse.
-    rerender(<ThreadPane {...baseProps} blocks={[...turn1, echoedTurn2]} busy phase="working" stagedTurnKey="cmd-2" />);
-    expect(container.querySelector('[data-staged-turn="true"]')).toBe(turn2Section);
-    expect((turn2Section as HTMLElement).style.minHeight).toBe("668px");
+    // turn 2 container stays the exact same DOM node with zero remount.
+    rerender(<ThreadPane {...baseProps} blocks={[...turn1, echoedTurn2]} busy phase="working" />);
+    expect(container.querySelector('[data-turn-section="cmd-2"]')).toBe(turn2Section);
   });
 });
 

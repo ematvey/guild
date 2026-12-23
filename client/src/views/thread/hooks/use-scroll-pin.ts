@@ -78,10 +78,13 @@ export function useScrollPin(input: {
   repinKeys: readonly unknown[];
   /** The reader scrolled near the top of the loaded window. */
   onNearTop: () => void;
-  /** When true, the latest turn is top-anchored in a reserved viewport stage
-   *  and bottom-pinning must stay off so the viewport stays fixed while the
-   *  agent works and while the final answer phases in. */
-  stageAnchored?: boolean;
+  /** Whether the displayed chat currently has a live running turn. When a turn
+   *  submits, the pane scrolls naturally to the bottom; when it settles, the
+   *  pane fits the response (scrolling to the bottom if it fits, or stopping
+   *  with the user message docked at the top if the response overflows). */
+  busy?: boolean;
+  /** Stable identifier (`eventId ?? key`) of the latest non-queued user turn. */
+  lastUserTurnId?: string | null;
 }) {
   const {
     pane,
@@ -94,10 +97,9 @@ export function useScrollPin(input: {
     blocks,
     repinKeys,
     onNearTop,
-    stageAnchored = false,
+    busy = false,
+    lastUserTurnId = null,
   } = input;
-  const stageAnchoredRef = useRef(stageAnchored);
-  stageAnchoredRef.current = stageAnchored;
   // The composer floats over the chat content; the scroll pane needs its
   // live height as bottom padding — a fixed guess breaks as soon as the
   // composer stack grows (queued chips, attachments, a taller textarea).
@@ -182,10 +184,80 @@ export function useScrollPin(input: {
     });
   }, [blocks, prependVersion, displayedChatId, earlierAnchor]);
 
-  // State-only height changes have no block change to trigger the observer.
-  // Re-pin them explicitly; the observer covers the rest.
+  // Track turn lifecycle (submit -> working -> settle) per displayed chat so
+  // submitting scrolls naturally to the bottom, and settling fits the final
+  // response cleanly without snapping past the start of an overflowing answer.
+  const prevTurnRef = useRef<{ chatId: string | null; busy: boolean; turnId: string | null }>({
+    chatId: displayedChatId,
+    busy,
+    turnId: lastUserTurnId,
+  });
+  const settlingTurn = prevTurnRef.current.chatId === displayedChatId && prevTurnRef.current.busy && !busy;
+
   useLayoutEffect(() => {
-    if (!stick.current || anchorGuard.current || stageAnchoredRef.current) return;
+    const prev = prevTurnRef.current;
+    const sameChat = prev.chatId === displayedChatId;
+    prevTurnRef.current = { chatId: displayedChatId, busy, turnId: lastUserTurnId };
+    const el = pane.current;
+    if (!el || !sameChat) return;
+
+    // A newly submitted user turn: scroll smoothly to the bottom so the new
+    // message and live working indicator appear naturally above the composer.
+    if (busy && lastUserTurnId !== null && lastUserTurnId !== prev.turnId) {
+      if (contentElRef.current) lastObservedContentH.current = contentElRef.current.offsetHeight;
+      stick.current = true;
+      setAtBottom(true);
+      const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+      if (typeof el.scrollTo === "function") {
+        el.scrollTo({ top: el.scrollHeight, behavior: reduced ? "instant" : "smooth" });
+      } else {
+        el.scrollTop = el.scrollHeight;
+      }
+      return;
+    }
+
+    // Turn just settled with its final response: if the reader stayed at the
+    // bottom waiting for it, glide smoothly to fit the response — to the exact
+    // bottom when it fits on screen, or stopping with the user message docked
+    // 24px from the top when the response overflows the viewport.
+    if (prev.busy && !busy && lastUserTurnId !== null) {
+      const wasFollowing = stick.current;
+      if (contentElRef.current) lastObservedContentH.current = contentElRef.current.offsetHeight;
+      stick.current = false;
+      if (!wasFollowing) {
+        const near = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+        setAtBottom(near);
+        return;
+      }
+      const escaped =
+        typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(lastUserTurnId) : lastUserTurnId;
+      const node = el.querySelector<HTMLElement>(`[data-user-turn="${escaped}"]`);
+      const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+      const userTargetTop = node
+        ? Math.max(
+            0,
+            Math.round(el.scrollTop + (node.getBoundingClientRect().top - el.getBoundingClientRect().top) - 24),
+          )
+        : maxScroll;
+      const targetTop = Math.min(maxScroll, userTargetTop);
+      if (Math.abs(targetTop - el.scrollTop) > 2) {
+        const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+        if (typeof el.scrollTo === "function") {
+          el.scrollTo({ top: targetTop, behavior: reduced ? "instant" : "smooth" });
+        } else {
+          el.scrollTop = targetTop;
+        }
+      }
+      const near = el.scrollHeight - targetTop - el.clientHeight < 64;
+      setAtBottom(near);
+    }
+  }, [displayedChatId, busy, lastUserTurnId, pane, stick, setAtBottom]);
+
+  // State-only height changes have no block change to trigger the observer.
+  // Re-pin them explicitly; the observer covers the rest. Skip on the settle
+  // frame so the fit-to-response scroll above owns scrollTop.
+  useLayoutEffect(() => {
+    if (!stick.current || anchorGuard.current || settlingTurn) return;
     const el = pane.current;
     if (el) el.scrollTop = el.scrollHeight;
     // The caller's repin keys are a dependency list of their own, spread in.
@@ -214,7 +286,7 @@ export function useScrollPin(input: {
         setPaneH(nextPaneH);
       }
       if (!changed || anchorGuard.current) return;
-      if (stageAnchoredRef.current || !stick.current) {
+      if (!stick.current) {
         const near = paneEl.scrollHeight - paneEl.scrollTop - paneEl.clientHeight < 64;
         setAtBottom(near);
         return;
@@ -222,7 +294,7 @@ export function useScrollPin(input: {
       if (raf) cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
         raf = 0;
-        if (!stick.current || anchorGuard.current || stageAnchoredRef.current) return;
+        if (!stick.current || anchorGuard.current) return;
         paneEl.scrollTop = paneEl.scrollHeight;
       });
     };
@@ -240,7 +312,7 @@ export function useScrollPin(input: {
     if (!el) return;
     // near-bottom counts as bottom (sub-pixel/rounding slack)
     const near = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
-    if (!stageAnchoredRef.current) stick.current = near;
+    stick.current = near;
     setAtBottom(near);
     if (!anchorGuard.current && el.scrollTop < nearTopThreshold(el)) onNearTop();
   }, [pane, stick, setAtBottom, onNearTop]);
@@ -248,7 +320,7 @@ export function useScrollPin(input: {
   const scrollToBottom = useCallback(() => {
     const el = pane.current;
     if (!el) return;
-    stick.current = !stageAnchoredRef.current;
+    stick.current = true;
     setAtBottom(true);
     const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
     if (typeof el.scrollTo === "function") {

@@ -2,7 +2,7 @@
 // This component owns the chat's own state (thread store, composer, draft,
 // outgoing queue and socket reconciliation) so the sidebar is a sibling that
 // never re-renders when the member types or a turn streams.
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { readDraft, writeDraft } from "../../lib/drafts";
 import { HAS_ENGINE, HAS_SHELL, apiUrl } from "../../lib/session";
@@ -448,8 +448,7 @@ export const ChatPanel = memo(function ChatPanel({
   }, [loadEarlier]);
 
   // Stable identity for the latest non-queued user turn: `eventId` is shared
-  // between an optimistic send and its echoed durable row, so the staged turn
-  // never loses its anchor when the server echoes the message.
+  // between an optimistic send and its echoed durable row.
   const lastUserTurnId = useMemo(() => {
     for (let i = blocks.length - 1; i >= 0; i -= 1) {
       const b = blocks[i]!;
@@ -457,35 +456,6 @@ export const ChatPanel = memo(function ChatPanel({
     }
     return null;
   }, [blocks]);
-
-  // Stage-anchor the latest turn synchronously on frame 0 when the user sends
-  // a new message or while a turn is running, and keep it anchored once that
-  // turn settles so the final answer phases in underneath without shifting.
-  // Opening an already-settled historical chat leaves `stagedTurnKey` null.
-  const [stagedTurn, setStagedTurn] = useState<{ chatId: string | null; turnId: string | null }>({
-    chatId: viewChatId,
-    turnId: busy ? lastUserTurnId : null,
-  });
-  useLayoutEffect(() => {
-    if (busy && lastUserTurnId !== null) {
-      setStagedTurn((prev) =>
-        prev.chatId === viewChatId && prev.turnId === lastUserTurnId
-          ? prev
-          : { chatId: viewChatId, turnId: lastUserTurnId },
-      );
-      return;
-    }
-    if (stagedTurn.chatId !== viewChatId) {
-      setStagedTurn({ chatId: viewChatId, turnId: null });
-    }
-  }, [viewChatId, lastUserTurnId, busy, stagedTurn.chatId]);
-
-  const stagedTurnKey =
-    busy && lastUserTurnId !== null
-      ? lastUserTurnId
-      : stagedTurn.chatId === viewChatId && stagedTurn.turnId !== null && stagedTurn.turnId === lastUserTurnId
-        ? stagedTurn.turnId
-        : null;
 
   const scroll = useScrollPin({
     pane,
@@ -496,41 +466,11 @@ export const ChatPanel = memo(function ChatPanel({
     prependVersion,
     displayedChatId,
     blocks,
-    repinKeys: [subagentNodes, compacting, busy, hasMore, phase],
+    repinKeys: [subagentNodes, compacting, hasMore, phase],
     onNearTop: loadEarlierNearTop,
-    stageAnchored: stagedTurnKey !== null,
+    busy,
+    lastUserTurnId,
   });
-
-  // Smoothly glide the newly submitted user message to the top of the viewport
-  // starting on frame 0 (before paint), and gently confirm alignment on settle
-  // unless the reader scrolled far up into earlier conversation history.
-  const anchoredTurnRef = useRef<string | null>(null);
-  const prevStageBusyRef = useRef<boolean>(busy);
-  useLayoutEffect(() => {
-    const wasBusy = prevStageBusyRef.current;
-    prevStageBusyRef.current = busy;
-    if (stagedTurnKey === null) {
-      anchoredTurnRef.current = null;
-      return;
-    }
-    const isNewStage = anchoredTurnRef.current !== stagedTurnKey;
-    const justSettled = wasBusy && !busy;
-    if (!isNewStage && !justSettled) return;
-    anchoredTurnRef.current = stagedTurnKey;
-    const key = stagedTurnKey;
-    if (justSettled) {
-      const el = pane.current;
-      if (el) {
-        const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(key) : key;
-        const node = el.querySelector<HTMLElement>(`[data-user-turn="${escaped}"]`);
-        if (node) {
-          const delta = node.getBoundingClientRect().top - el.getBoundingClientRect().top;
-          if (delta > el.clientHeight * 0.85) return;
-        }
-      }
-    }
-    scroll.scrollToTurn(key, "smooth");
-  }, [stagedTurnKey, busy, pane, scroll.scrollToTurn]);
 
   // Jump-to-message (`?seq=<n>`): load earlier pages if the matched message
   // predates the loaded window, scroll it to the center, and briefly highlight.
@@ -781,7 +721,6 @@ export const ChatPanel = memo(function ChatPanel({
                     originAsThreadLink={childTree?.type === "user"}
                     onOpenChat={onOpenChat}
                     onOpenChildChat={openChildChat}
-                    stagedTurnKey={stagedTurnKey}
                     scroll={{
                       pane,
                       onScroll: scroll.onScroll,
