@@ -10,6 +10,10 @@ import type { RenderBlock } from "../../../lib/thread-reducer";
  *  prefetching so the reader does not hit the top edge mid-gesture. */
 const MIN_TOP_LOAD_PX = 400;
 
+/** Duration of animated transcript jumps (submit, settle fit, notch click,
+ *  jump-to-bottom): brisker and more responsive than browser-native smooth scroll. */
+const FAST_SCROLL_MS = 200;
+
 export function nearTopThreshold(el: Pick<HTMLElement, "clientHeight">): number {
   return Math.max(MIN_TOP_LOAD_PX, Math.round(el.clientHeight * 0.5));
 }
@@ -118,6 +122,57 @@ export function useScrollPin(input: {
   const lastObservedContentH = useRef<number | null>(null);
   const anchorGuard = useRef(false);
   const anchorGuardRafs = useRef<[number, number]>([0, 0]);
+  const cancelScrollAnimRef = useRef<(() => void) | null>(null);
+
+  const cancelScrollAnim = useCallback(() => {
+    cancelScrollAnimRef.current?.();
+    cancelScrollAnimRef.current = null;
+  }, []);
+
+  /** Animates `el.scrollTop` smoothly to `targetTop` in ~200ms (ease-out cubic),
+   *  canceling immediately if the user touches the wheel, trackpad, or touch. */
+  const animateScrollTo = useCallback(
+    (el: HTMLDivElement, rawTargetTop: number, behavior: ScrollBehavior = "smooth") => {
+      cancelScrollAnim();
+      const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+      const targetTop = Math.max(0, Math.min(maxScroll, Math.round(rawTargetTop)));
+      const startTop = el.scrollTop;
+      const delta = targetTop - startTop;
+      if (Math.abs(delta) <= 2) return;
+      const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+      if (behavior === "instant" || reduced) {
+        el.scrollTop = targetTop;
+        return;
+      }
+      let raf = 0;
+      const start = performance.now();
+      const stop = () => {
+        if (raf) cancelAnimationFrame(raf);
+        raf = 0;
+        el.removeEventListener("wheel", stop);
+        el.removeEventListener("touchstart", stop);
+        el.removeEventListener("pointerdown", stop);
+        if (cancelScrollAnimRef.current === stop) cancelScrollAnimRef.current = null;
+      };
+      cancelScrollAnimRef.current = stop;
+      el.addEventListener("wheel", stop, { passive: true, once: true });
+      el.addEventListener("touchstart", stop, { passive: true, once: true });
+      el.addEventListener("pointerdown", stop, { passive: true, once: true });
+      const step = (now: number) => {
+        const t = Math.min(1, (now - start) / FAST_SCROLL_MS);
+        const eased = 1 - (1 - t) ** 3;
+        el.scrollTop = Math.round(startTop + delta * eased);
+        if (t < 1) {
+          raf = requestAnimationFrame(step);
+        } else {
+          stop();
+        }
+      };
+      raf = requestAnimationFrame(step);
+    },
+    [cancelScrollAnim],
+  );
+
   useLayoutEffect(() => {
     if (!composerEl) return;
     const ro = new ResizeObserver(() => setComposerH(composerEl.offsetHeight));
@@ -128,10 +183,11 @@ export function useScrollPin(input: {
 
   useEffect(
     () => () => {
+      cancelScrollAnim();
       if (anchorGuardRafs.current[0]) cancelAnimationFrame(anchorGuardRafs.current[0]);
       if (anchorGuardRafs.current[1]) cancelAnimationFrame(anchorGuardRafs.current[1]);
     },
-    [],
+    [cancelScrollAnim],
   );
 
   // Restore the visible chat's saved reading position once per swap. A chat
@@ -201,23 +257,18 @@ export function useScrollPin(input: {
     const el = pane.current;
     if (!el || !sameChat) return;
 
-    // A newly submitted user turn: scroll smoothly to the bottom so the new
+    // A newly submitted user turn: scroll briskly to the bottom so the new
     // message and live working indicator appear naturally above the composer.
     if (busy && lastUserTurnId !== null && lastUserTurnId !== prev.turnId) {
       if (contentElRef.current) lastObservedContentH.current = contentElRef.current.offsetHeight;
       stick.current = true;
       setAtBottom(true);
-      const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-      if (typeof el.scrollTo === "function") {
-        el.scrollTo({ top: el.scrollHeight, behavior: reduced ? "instant" : "smooth" });
-      } else {
-        el.scrollTop = el.scrollHeight;
-      }
+      animateScrollTo(el, el.scrollHeight, "smooth");
       return;
     }
 
     // Turn just settled with its final response: if the reader stayed at the
-    // bottom waiting for it, glide smoothly to fit the response — to the exact
+    // bottom waiting for it, glide briskly to fit the response — to the exact
     // bottom when it fits on screen, or stopping with the user message docked
     // 24px from the top when the response overflows the viewport.
     if (prev.busy && !busy && lastUserTurnId !== null) {
@@ -240,18 +291,11 @@ export function useScrollPin(input: {
           )
         : maxScroll;
       const targetTop = Math.min(maxScroll, userTargetTop);
-      if (Math.abs(targetTop - el.scrollTop) > 2) {
-        const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-        if (typeof el.scrollTo === "function") {
-          el.scrollTo({ top: targetTop, behavior: reduced ? "instant" : "smooth" });
-        } else {
-          el.scrollTop = targetTop;
-        }
-      }
+      animateScrollTo(el, targetTop, "smooth");
       const near = el.scrollHeight - targetTop - el.clientHeight < 64;
       setAtBottom(near);
     }
-  }, [displayedChatId, busy, lastUserTurnId, pane, stick, setAtBottom]);
+  }, [displayedChatId, busy, lastUserTurnId, pane, stick, setAtBottom, animateScrollTo]);
 
   // State-only height changes have no block change to trigger the observer.
   // Re-pin them explicitly; the observer covers the rest. Skip on the settle
@@ -316,13 +360,8 @@ export function useScrollPin(input: {
     if (!el) return;
     stick.current = true;
     setAtBottom(true);
-    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-    if (typeof el.scrollTo === "function") {
-      el.scrollTo({ top: el.scrollHeight, behavior: reduced ? "instant" : "smooth" });
-    } else {
-      el.scrollTop = el.scrollHeight;
-    }
-  }, [pane, stick, setAtBottom]);
+    animateScrollTo(el, el.scrollHeight, "smooth");
+  }, [pane, stick, setAtBottom, animateScrollTo]);
 
   /** Scrolls a specific user turn (`data-user-turn="<key>"`) cleanly to the
    *  top of the scroll pane (with 24px breathing room) and keeps the viewport
@@ -338,19 +377,11 @@ export function useScrollPin(input: {
       const paneTop = el.getBoundingClientRect().top;
       const nodeTop = node.getBoundingClientRect().top;
       const targetTop = Math.max(0, Math.round(el.scrollTop + (nodeTop - paneTop) - 24));
-      if (Math.abs(targetTop - el.scrollTop) > 2) {
-        const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-        const effective: ScrollBehavior = reduced ? "instant" : behavior;
-        if (typeof el.scrollTo === "function") {
-          el.scrollTo({ top: targetTop, behavior: effective });
-        } else {
-          el.scrollTop = targetTop;
-        }
-      }
+      animateScrollTo(el, targetTop, behavior);
       const near = el.scrollHeight - targetTop - el.clientHeight < 64;
       setAtBottom(near);
     },
-    [pane, stick, setAtBottom],
+    [pane, stick, setAtBottom, animateScrollTo],
   );
 
   /** Continuously scrubs scroll position along user turns during a drag on
@@ -362,6 +393,7 @@ export function useScrollPin(input: {
     (position: number): string | null => {
       const el = pane.current;
       if (!el) return null;
+      cancelScrollAnim();
       const nodes = Array.from(el.querySelectorAll<HTMLElement>("[data-user-turn]"));
       if (nodes.length === 0) return null;
       const paneTop = el.getBoundingClientRect().top;
@@ -388,7 +420,7 @@ export function useScrollPin(input: {
       const nearestIdx = Math.min(lastIdx, Math.max(0, Math.round(clamped)));
       return nodes[nearestIdx]?.getAttribute("data-user-turn") ?? null;
     },
-    [pane, stick, setAtBottom],
+    [pane, stick, setAtBottom, cancelScrollAnim],
   );
 
   // A frame toggle grows the content under the reader. Stop following the

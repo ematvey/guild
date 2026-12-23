@@ -58,16 +58,19 @@ function useInert(): boolean {
 // Structure.
 
 export const Accordion: R<"Accordion"> = ({ props, renderNode }) => (
-  <div className="divide-y divide-border rounded-xl border border-border">{renderNode(props.items)}</div>
+  <div className="divide-y divide-border/70 border-y border-border/70">{renderNode(props.items)}</div>
 );
 
 export const AccordionItem: R<"AccordionItem"> = ({ props, renderNode }) => (
   <details className="group/acc" open={props.open}>
-    <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-2.5 text-base font-medium text-foreground [&::-webkit-details-marker]:hidden">
-      <CaretRight className="size-4 shrink-0 transition-transform group-open/acc:rotate-90" aria-hidden />
+    <summary className="flex cursor-pointer list-none items-center gap-2 py-3 text-base font-medium text-foreground [&::-webkit-details-marker]:hidden">
+      <CaretRight
+        className="size-4 shrink-0 text-muted-foreground transition-transform group-open/acc:rotate-90"
+        aria-hidden
+      />
       {props.title}
     </summary>
-    <div className="flex flex-col gap-4 px-4 pb-4">{renderNode(props.children)}</div>
+    <div className="flex flex-col gap-4 pb-4 pl-6">{renderNode(props.children)}</div>
   </details>
 );
 
@@ -167,30 +170,27 @@ export const ImageGallery: R<"ImageGallery"> = ({ props }) => (
 );
 
 export const EntityList: R<"EntityList"> = ({ props, renderNode }) => (
-  <div className="divide-y divide-border rounded-xl border border-border">{renderNode(props.items)}</div>
+  <div className="divide-y divide-border/60 border-y border-border/60">{renderNode(props.items)}</div>
 );
 
 export const Entity: R<"Entity"> = ({ props }) => (
-  <div className="flex items-start gap-3 px-4 py-3">
+  <div className="flex items-start gap-3 py-3">
     {props.image && (
-      <ContentImage
-        src={props.image}
-        alt={props.title}
-        className="size-10 shrink-0 rounded-md border border-border object-cover"
-      />
+      <ContentImage src={props.image} alt={props.title} className="size-10 shrink-0 rounded-md object-cover" />
     )}
     <div className="min-w-0 flex-1">
       <div className="flex items-baseline justify-between gap-3">
         <FadeText as="p" className="text-base font-medium text-foreground">
           {props.title}
         </FadeText>
-        {props.meta && <span className="shrink-0 text-base text-muted-foreground">{props.meta}</span>}
+        {props.meta && <span className="shrink-0 text-sm text-muted-foreground">{props.meta}</span>}
       </div>
-      {props.description && <p className="text-base text-muted-foreground">{props.description}</p>}
+      {props.description && <p className="text-sm text-muted-foreground">{props.description}</p>}
       {props.tags && props.tags.length > 0 && (
-        <div className="mt-1.5 flex flex-wrap gap-1">
-          {props.tags.map((t) => (
-            <span key={t} className="rounded-md border border-border px-1.5 py-0.5 text-base text-muted-foreground">
+        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm text-muted-foreground">
+          {props.tags.map((t, i) => (
+            <span key={t}>
+              {i > 0 && <span className="mr-2 opacity-50">·</span>}
               {t}
             </span>
           ))}
@@ -364,7 +364,7 @@ export const FollowUps: R<"FollowUps"> = ({ props }) => {
   const inert = useInert();
   const answer = useContext(GenuiAnswerContext);
   return (
-    <div className="flex flex-wrap gap-2.5">
+    <div className="flex flex-wrap gap-2">
       {props.items.map((text) => {
         const chosen = answeredBy(answer, text);
         return (
@@ -374,10 +374,10 @@ export const FollowUps: R<"FollowUps"> = ({ props }) => {
             disabled={inert}
             aria-pressed={chosen || undefined}
             onClick={() => void triggerAction(text)}
-            className={`flex items-center gap-1.5 rounded-2xl border px-3.5 py-1.5 text-left text-base leading-snug transition-colors disabled:cursor-default ${
+            className={`flex items-center gap-1.5 rounded-2xl px-3.5 py-1.5 text-left text-sm leading-snug transition-colors disabled:cursor-default ${
               chosen
-                ? "border-foreground text-foreground"
-                : "border-border text-muted-foreground enabled:hover:bg-accent enabled:hover:text-foreground disabled:opacity-60"
+                ? "bg-muted font-medium text-foreground"
+                : "bg-muted/45 text-foreground/85 enabled:hover:bg-muted enabled:hover:text-foreground disabled:opacity-55"
             }`}
           >
             {chosen && <Check className="size-3.5 shrink-0" aria-hidden />}
@@ -534,15 +534,15 @@ export const OptionCards: R<"OptionCards"> = ({ props }) => {
             aria-pressed={on}
             disabled={inert}
             onClick={() => field.setValue(toggle(selected, o.value, !!props.multiple))}
-            className={`flex flex-col items-start gap-1 rounded-lg border px-3.5 py-3 text-left transition-colors disabled:cursor-default ${
-              on ? "border-foreground bg-accent" : "border-border enabled:hover:bg-accent/50"
-            } ${inert && !on ? "opacity-60" : ""}`}
+            className={`flex flex-col items-start gap-1 rounded-xl border px-3.5 py-3 text-left transition-colors disabled:cursor-default ${
+              on ? "border-foreground/60 bg-muted/60" : "border-border/70 bg-muted/20 enabled:hover:bg-muted/45"
+            } ${inert && !on ? "opacity-55" : ""}`}
           >
-            <span className="flex w-full items-center justify-between gap-2 text-base font-medium text-foreground">
+            <span className="flex w-full items-center justify-between gap-2 text-sm font-medium text-foreground">
               {o.title}
               {on && <Check className="size-4 shrink-0" aria-hidden />}
             </span>
-            {o.description && <span className="text-base text-muted-foreground">{o.description}</span>}
+            {o.description && <span className="text-sm text-muted-foreground">{o.description}</span>}
           </button>
         );
       })}
@@ -551,7 +551,7 @@ export const OptionCards: R<"OptionCards"> = ({ props }) => {
 };
 
 export const OptionCard: R<"OptionCard"> = ({ props }) => (
-  <div className="rounded-lg border border-border px-3 py-2 text-base">{props.title}</div>
+  <div className="rounded-xl bg-muted/30 px-3.5 py-2.5 text-sm">{props.title}</div>
 );
 
 export const Chips: R<"Chips"> = ({ props }) => {
@@ -569,11 +569,11 @@ export const Chips: R<"Chips"> = ({ props }) => {
             aria-pressed={on}
             disabled={inert}
             onClick={() => field.setValue(toggle(selected, o, !!props.multiple))}
-            className={`rounded-2xl border px-3 py-1 text-left text-base leading-snug transition-colors disabled:cursor-default ${
+            className={`rounded-2xl px-3 py-1.5 text-left text-sm leading-snug transition-colors disabled:cursor-default ${
               on
-                ? "border-foreground bg-foreground text-background"
-                : "border-border text-muted-foreground enabled:hover:bg-accent"
-            } ${inert && !on ? "opacity-60" : ""}`}
+                ? "bg-foreground text-background"
+                : "bg-muted/45 text-muted-foreground enabled:hover:bg-muted enabled:hover:text-foreground"
+            } ${inert && !on ? "opacity-55" : ""}`}
           >
             {o}
           </button>
@@ -597,16 +597,19 @@ export const EditableTable: R<"EditableTable"> = ({ props }) => {
   };
   return (
     <div className="flex flex-col gap-2">
-      <div className="max-w-full overflow-x-auto rounded-lg border border-border">
-        <table className="w-full text-base">
+      <div className="max-w-full overflow-x-auto">
+        <table className="w-full text-sm">
           <thead>
             <tr>
               {props.columns.map((c, i) => (
-                <th key={i} className="border-b-2 border-border px-2 py-1.5 text-left text-base font-semibold">
+                <th
+                  key={i}
+                  className="border-b border-border px-2 py-2 text-left text-sm font-medium text-muted-foreground"
+                >
                   {c}
                 </th>
               ))}
-              {props.addRows && !inert && <th className="w-8 border-b-2 border-border" />}
+              {props.addRows && !inert && <th className="w-8 border-b border-border" />}
             </tr>
           </thead>
           <tbody>

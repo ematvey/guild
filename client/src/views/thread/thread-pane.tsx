@@ -751,19 +751,19 @@ export function ThreadPane({
           </div>
         </div>
       </FrameToggleContext.Provider>
-      {/* Soft bottom overflow veil: fades the lower edge into the chat surface
-          whenever content extends below the viewport above the composer, then
-          dissolves cleanly once the reader reaches the bottom. */}
+      {/* Subtle bottom overflow veil: whisper-light fade above the composer
+          whenever content extends below the viewport, dissolving cleanly once
+          the reader reaches the bottom. */}
       <div
         aria-hidden="true"
         data-overflow-fade={!scroll.atBottom ? "true" : undefined}
-        className={`pointer-events-none absolute inset-x-0 z-[9] h-12 transition-opacity duration-200 ${
+        className={`pointer-events-none absolute inset-x-0 z-[9] h-8 transition-opacity duration-200 ${
           scroll.atBottom ? "opacity-0" : "opacity-100"
         }`}
         style={{
-          bottom: Math.max(0, scroll.composerH - 24),
+          bottom: Math.max(0, scroll.composerH - 12),
           background:
-            "linear-gradient(to top, color-mix(in srgb, var(--chat-background, var(--background)) 85%, transparent) 0%, color-mix(in srgb, var(--chat-background, var(--background)) 42%, transparent) 48%, transparent 100%)",
+            "linear-gradient(to top, color-mix(in srgb, var(--chat-background, var(--background)) 52%, transparent) 0%, color-mix(in srgb, var(--chat-background, var(--background)) 18%, transparent) 55%, transparent 100%)",
         }}
       />
       {/* Floating jump-to-bottom: only while the user reads above the tail,

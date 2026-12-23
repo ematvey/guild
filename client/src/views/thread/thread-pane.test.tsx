@@ -127,7 +127,7 @@ describe("ThreadPane turn folding", () => {
 
     const overflowHtml = render(false, { atBottom: false, composerH: 100 });
     expect(overflowHtml).toContain('data-overflow-fade="true"');
-    expect(overflowHtml).toContain("bottom:76px");
+    expect(overflowHtml).toContain("bottom:88px");
   });
 
   it("renders the left turn rail when at least two user turns exist", () => {
