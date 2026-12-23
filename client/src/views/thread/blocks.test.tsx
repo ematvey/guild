@@ -82,10 +82,11 @@ describe("MessageStamp", () => {
     expect(html).not.toContain("Copy message");
   });
 
-  it("shows the time without a hover", () => {
+  it("reveals the footer only on hover or focus", () => {
     const html = renderToStaticMarkup(<MessageStamp ts={new Date().toISOString()} />);
-    expect(html).not.toContain("opacity-0");
-    expect(html).not.toContain("group-hover");
+    expect(html).toContain("opacity-0");
+    expect(html).toContain("group-hover:opacity-100");
+    expect(html).toContain("focus-within:opacity-100");
   });
 
   it("puts the copy button before the time", () => {

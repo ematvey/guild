@@ -214,7 +214,7 @@ describe("TurnRail", () => {
     fireEvent.pointerLeave(track);
     expect(container.querySelector("[data-turn-rail-tooltip]")).toBeNull();
 
-    // Long thread (120 turns) caps rendered notches at 48 so the rail never overflows.
+    // Long thread (120 turns) caps rendered notches at 64 so the rail never overflows.
     unmount();
     const manyItems: TurnRailItem[] = Array.from({ length: 120 }, (_, i) => ({
       key: `u${i + 1}`,
@@ -225,6 +225,6 @@ describe("TurnRail", () => {
     const { container: longContainer } = render(
       <TurnRail items={manyItems} activeKey="u60" onSelect={onSelect} onScrub={onScrub} />,
     );
-    expect(longContainer.querySelectorAll("[data-rail-turn]").length).toBe(48);
+    expect(longContainer.querySelectorAll("[data-rail-turn]").length).toBe(64);
   });
 });

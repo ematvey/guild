@@ -150,7 +150,8 @@ export function prettyStamp(iso: string): string {
   return text;
 }
 
-/// The message footer: an always-visible timestamp and copy button.
+/// The message footer: timestamp and copy button, revealed on message hover
+/// (stays hidden on touch/mobile where hover does not trigger).
 export function MessageStamp({ ts, copyText }: { ts?: string; copyText?: string }) {
   const text = ts ? prettyStamp(ts) : "";
   const canCopy = copyText !== undefined && copyText !== "";
@@ -162,7 +163,7 @@ export function MessageStamp({ ts, copyText }: { ts?: string; copyText?: string 
   }, [copied]);
   if (!text && !canCopy) return null;
   return (
-    <div className="flex h-7 items-center gap-2 pt-3 text-sm leading-none text-muted-foreground">
+    <div className="flex h-7 items-center gap-2 pt-3 text-sm leading-none text-muted-foreground opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
       {canCopy && (
         <button
           type="button"

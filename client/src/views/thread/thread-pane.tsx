@@ -102,7 +102,7 @@ const TextBlock = memo(function TextBlock({
     const viewH = Math.round((window.innerHeight || 800) * 0.85);
     const targetH = Math.max(60, Math.min(el.offsetHeight || 160, viewH));
     const feather = Math.min(200, Math.max(80, Math.round(targetH * 0.45)));
-    const duration = reduced ? 160 : Math.round(Math.min(920, Math.max(540, 440 + targetH * 0.6)));
+    const duration = reduced ? 160 : Math.round(Math.min(1150, Math.max(720, 560 + targetH * 0.75)));
 
     const applyMask = (mask: string) => {
       el.style.maskImage = mask;
@@ -126,9 +126,9 @@ const TextBlock = memo(function TextBlock({
       if (reduced) {
         el.style.opacity = String(t);
       } else {
-        const eased = 1 - (1 - t) ** 2.2;
+        const eased = 1 - (1 - t) ** 1.85;
         const y = -feather + eased * (targetH + feather * 2);
-        const op = Math.min(1, t / 0.28);
+        const op = Math.min(1, t / 0.35);
         el.style.opacity = String(op);
         applyMask(
           `linear-gradient(to bottom, #000 0px, #000 ${Math.round(y - feather)}px, transparent ${Math.round(y + feather)}px, transparent 100%)`,
@@ -757,13 +757,13 @@ export function ThreadPane({
       <div
         aria-hidden="true"
         data-overflow-fade={!scroll.atBottom ? "true" : undefined}
-        className={`pointer-events-none absolute inset-x-0 z-[9] h-24 transition-opacity duration-200 ${
+        className={`pointer-events-none absolute inset-x-0 z-[9] h-12 transition-opacity duration-200 ${
           scroll.atBottom ? "opacity-0" : "opacity-100"
         }`}
         style={{
           bottom: Math.max(0, scroll.composerH - 24),
           background:
-            "linear-gradient(to top, var(--chat-background, var(--background)) 0%, color-mix(in srgb, var(--chat-background, var(--background)) 82%, transparent) 38%, color-mix(in srgb, var(--chat-background, var(--background)) 32%, transparent) 72%, transparent 100%)",
+            "linear-gradient(to top, color-mix(in srgb, var(--chat-background, var(--background)) 85%, transparent) 0%, color-mix(in srgb, var(--chat-background, var(--background)) 42%, transparent) 48%, transparent 100%)",
         }}
       />
       {/* Floating jump-to-bottom: only while the user reads above the tail,

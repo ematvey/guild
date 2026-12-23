@@ -34,12 +34,12 @@ interface RailNotch {
 }
 
 const DRAG_THRESHOLD_PX = 4;
-const COMPACT_THRESHOLD = 24;
-const MAX_NOTCHES = 48;
+const COMPACT_THRESHOLD = 32;
+const MAX_NOTCHES = 64;
 
 /** Builds the visible notches so the rail always fits vertically on screen
- *  without clipping or hidden scrolling. Up to 48 turns render 1:1; longer
- *  threads sample 48 evenly-spaced milestones while scrubbing still covers
+ *  without clipping or hidden scrolling. Up to 64 turns render 1:1; longer
+ *  threads sample 64 evenly-spaced milestones while scrubbing still covers
  *  every single turn continuously. */
 function buildNotches(items: TurnRailItem[]): RailNotch[] {
   if (items.length <= MAX_NOTCHES) {
@@ -227,9 +227,9 @@ export const TurnRail = memo(function TurnRail({
         onPointerUp={(e) => finishDrag(e, false)}
         onPointerCancel={(e) => finishDrag(e, true)}
         onPointerLeave={handleTrackPointerLeave}
-        className={`relative flex max-h-[55vh] touch-none flex-col items-start py-2 pr-2 ${
-          compact ? "gap-0" : "gap-0.5"
-        } ${dragging ? "cursor-grabbing" : "cursor-grab"}`}
+        className={`relative flex max-h-[55vh] touch-none flex-col items-start gap-0 py-2 pr-2 ${
+          dragging ? "cursor-grabbing" : "cursor-grab"
+        }`}
       >
         {notches.map((notch, notchIdx) => {
           const isActive = notchIdx === activeNotchIndex;
@@ -247,7 +247,7 @@ export const TurnRail = memo(function TurnRail({
                 // keep click handler for keyboard activation (Enter/Space, detail === 0).
                 if (e.detail === 0) onSelect(notch.item.key);
               }}
-              className={`group/tick flex w-7 items-center outline-none ${compact ? "h-2 py-0.5" : "h-3.5 py-1"} ${
+              className={`group/tick flex w-7 items-center outline-none ${compact ? "h-1.5" : "h-2.5 py-0.5"} ${
                 dragging ? "cursor-grabbing" : "cursor-grab"
               }`}
             >
