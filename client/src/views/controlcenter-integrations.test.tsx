@@ -681,4 +681,164 @@ describe("Control Center optional tool ceilings and locked Connection tab", () =
     rerender(<IntegrationsSection detail="docs/connection" onDetailChange={() => {}} />);
     expect(screen.getByRole("button", { name: /Test connection/i })).toBeTruthy();
   });
+
+  it("preserves collision-safe unique slugs when switching installation tracks and rejects duplicate slugs on submit", async () => {
+    const fetchSpy = mockGatewayFetch((url) => {
+      if (url.includes("/api/v1/gateway/catalog")) {
+        return jsonResponse({
+          entries: [
+            {
+              key: "hubspot",
+              name: "HubSpot",
+              short_description: "CRM",
+              category: "CRM",
+              runtime: "remote",
+              default_mode: "per_user_oauth",
+              allow_member_auth: true,
+              fixed_url: "https://mcp.hubspot.com",
+              source: "catalog",
+            },
+          ],
+        });
+      }
+      return null;
+    });
+
+    render(<IntegrationsSection detail="new/hubspot:shared" onDetailChange={() => {}} />);
+
+    act(() => {
+      applyAdminIntegrations([
+        sampleAdminIntegration({ name: "hubspot-shared", kind: "hubspot", label: "HubSpot · Shared" }),
+      ]);
+    });
+
+    await waitFor(() => {
+      expect((screen.getByLabelText("Slug") as HTMLInputElement).value).toBe("hubspot-shared-2");
+    });
+
+    // Clicking the already-selected Shared model button must keep a collision-safe slug, never reverting to hubspot-shared.
+    fireEvent.click(screen.getByRole("button", { name: /Shared integration/i }));
+    expect((screen.getByLabelText("Slug") as HTMLInputElement).value).toBe("hubspot-shared-2");
+
+    // Switching to Personal and back to Shared still picks a collision-safe slug.
+    fireEvent.click(screen.getByRole("button", { name: /Personal integration/i }));
+    expect((screen.getByLabelText("Slug") as HTMLInputElement).value).toBe("hubspot-personal");
+    fireEvent.click(screen.getByRole("button", { name: /Shared integration/i }));
+    expect((screen.getByLabelText("Slug") as HTMLInputElement).value).toBe("hubspot-shared-2");
+
+    // Manually entering an existing slug must block submission rather than overwriting the existing integration.
+    fireEvent.change(screen.getByLabelText("Slug"), { target: { value: "hubspot-shared" } });
+    fireEvent.click(screen.getByRole("button", { name: "Install & save" }));
+
+    await new Promise((r) => setTimeout(r, 30));
+    const putCalls = fetchSpy.mock.calls.filter(([, init]) => init?.method === "PUT");
+    expect(putCalls.length).toBe(0);
+  });
+
+  it("refreshes the audit table when Refresh is clicked in audit view and ignores stale period analytics responses", async () => {
+    let auditFetchCount = 0;
+    let resolve7d: ((res: Response) => void) | null = null;
+    let resolve90d: ((res: Response) => void) | null = null;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/v1/gateway/catalog")) return jsonResponse({ entries: [] });
+      if (url.includes("/api/v1/admin/teams") || url.includes("/api/v1/org/teams")) return jsonResponse({ teams: [] });
+      if (url.includes("/probe")) return jsonResponse({ ok: true, fresh: true, tools: [] });
+      if (url.includes("/integrations/docs/audit")) {
+        auditFetchCount += 1;
+        return jsonResponse({
+          events: [
+            {
+              id: `ev-${auditFetchCount}`,
+              created_at: "2026-01-01T12:00:00Z",
+              user_email: "alice@example.com",
+              integration_name: "docs",
+              connection_name: "primary",
+              tool_name: auditFetchCount === 1 ? "first_tool" : "refreshed_tool",
+              via: "actor_mcp",
+              outcome: "ok",
+              latency_ms: 12,
+              error_text: "",
+            },
+          ],
+        });
+      }
+      if (url.includes("/integrations/docs/usage?days=7")) {
+        return await new Promise<Response>((resolve) => {
+          resolve7d = resolve;
+        });
+      }
+      if (url.includes("/integrations/docs/usage?days=90")) {
+        return await new Promise<Response>((resolve) => {
+          resolve90d = resolve;
+        });
+      }
+      if (url.includes("/integrations/docs/usage")) {
+        return jsonResponse(emptyUsageResponse("docs"));
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { rerender } = render(<IntegrationsSection detail="docs/audit" onDetailChange={() => {}} />);
+    act(() => {
+      applyAdminIntegrations([sampleAdminIntegration({ name: "docs" })]);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("first_tool")).toBeTruthy();
+    });
+
+    // Clicking Refresh while in Raw audit log view must re-fetch audit events.
+    fireEvent.click(screen.getByRole("button", { name: /Refresh/i }));
+    await waitFor(() => {
+      expect(screen.getByText("refreshed_tool")).toBeTruthy();
+      expect(auditFetchCount).toBe(2);
+    });
+
+    // Switch to Analytics view, select 7 days then 90 days, resolve 90d first and 7d last — 90d must win!
+    rerender(<IntegrationsSection detail="docs/usage" onDetailChange={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "7 days" }));
+    fireEvent.click(screen.getByRole("button", { name: "90 days" }));
+
+    await waitFor(() => {
+      expect(resolve7d).not.toBeNull();
+      expect(resolve90d).not.toBeNull();
+    });
+
+    act(() => {
+      resolve90d?.(
+        jsonResponse({
+          integration: "docs",
+          days: 90,
+          totals: { calls: 900, errors: 0, p50_ms: 50, p95_ms: 100, people: 3 },
+          by_day: [],
+          by_tool: [{ tool: "ninety_day_tool", calls: 900, errors: 0, p95_ms: 100 }],
+          by_person: [],
+          recent_failures: [],
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(screen.getByText("ninety_day_tool")).toBeTruthy();
+    });
+
+    // Stale 7d response arrives late — must NOT overwrite 90d data.
+    act(() => {
+      resolve7d?.(
+        jsonResponse({
+          integration: "docs",
+          days: 7,
+          totals: { calls: 7, errors: 0, p50_ms: 10, p95_ms: 20, people: 1 },
+          by_day: [],
+          by_tool: [{ tool: "stale_seven_day_tool", calls: 7, errors: 0, p95_ms: 20 }],
+          by_person: [],
+          recent_failures: [],
+        }),
+      );
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.getByText("ninety_day_tool")).toBeTruthy();
+    expect(screen.queryByText("stale_seven_day_tool")).toBeNull();
+  });
 });

@@ -1492,17 +1492,24 @@ function CreateIntegrationForm({
         ? "personal"
         : "shared";
 
-  const suggestSlug = (track: "personal" | "shared"): string => {
+  const existingSlugSet = useMemo(() => new Set(existingSlugs.map((s) => s.toLowerCase())), [existingSlugs]);
+
+  const suggestSlug = (targetTrack: "personal" | "shared", preferTrackSuffix = false): string => {
     if (!seed) return "";
-    if (!existingSlugs.includes(seed.key) && !presetTrack) return seed.key;
-    const candidate = `${seed.key}-${track}`;
-    return existingSlugs.includes(candidate) ? `${candidate}-2` : candidate;
+    if (!preferTrackSuffix && !presetTrack && !existingSlugSet.has(seed.key.toLowerCase())) return seed.key;
+    const base = `${seed.key}-${targetTrack}`;
+    if (!existingSlugSet.has(base.toLowerCase())) return base;
+    for (let n = 2; n < 1000; n++) {
+      const candidate = `${base}-${n}`;
+      if (!existingSlugSet.has(candidate.toLowerCase())) return candidate;
+    }
+    return base;
   };
 
-  const suggestLabel = (track: "personal" | "shared"): string => {
+  const suggestLabel = (targetTrack: "personal" | "shared", preferTrackSuffix = false): string => {
     if (!seed) return "";
-    if (!existingSlugs.includes(seed.key) && !presetTrack) return seed.name;
-    return `${seed.name} · ${track === "personal" ? "Personal" : "Shared"}`;
+    if (!preferTrackSuffix && !presetTrack && !existingSlugSet.has(seed.key.toLowerCase())) return seed.name;
+    return `${seed.name} · ${targetTrack === "personal" ? "Personal" : "Shared"}`;
   };
 
   const [track, setTrack] = useState<"personal" | "shared">(initialTrack);
@@ -1531,8 +1538,8 @@ function CreateIntegrationForm({
   const switchTrack = (next: "personal" | "shared") => {
     setTrack(next);
     if (seed) {
-      setSlug(`${seed.key}-${next}`);
-      setLabel(`${seed.name} · ${next === "personal" ? "Personal" : "Shared"}`);
+      setSlug(suggestSlug(next, true));
+      setLabel(suggestLabel(next, true));
     }
   };
 
@@ -1548,6 +1555,10 @@ function CreateIntegrationForm({
     const isPersonal = memberAuthAllowed && track === "personal";
     if (!cleanSlug || !url.trim()) {
       toast.error("Slug and upstream MCP URL are required");
+      return;
+    }
+    if (existingSlugSet.has(cleanSlug)) {
+      toast.error(`An integration with slug "${cleanSlug}" already exists. Choose a unique slug.`);
       return;
     }
     setSaving(true);

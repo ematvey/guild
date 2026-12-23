@@ -2026,6 +2026,11 @@ func recordUsageEvent(ctx context.Context, q db.Querier, in UsageEventInput) (bo
 	if err != nil {
 		return false, err
 	}
+	if tag.RowsAffected() == 1 && strings.TrimSpace(in.OrgID) != "" && in.UserID != nil && strings.TrimSpace(*in.UserID) != "" {
+		if body, merr := json.Marshal(map[string]string{"org_id": in.OrgID}); merr == nil {
+			_ = db.Notify(ctx, q, "guild_admin_compliance", string(body))
+		}
+	}
 	return tag.RowsAffected() == 1, nil
 }
 

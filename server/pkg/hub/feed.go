@@ -1192,6 +1192,13 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 				f.refreshAdminCompliance(pctx, orgID)
 			})
 		}
+	case "guild_admin_compliance":
+		orgID := parseOrgNotifyPayload(payload)
+		if orgID != "" && f.providers.AdminCompliance != nil {
+			f.enqueueAdminCatalogRefresh("admin_compliance:"+orgID, func(pctx context.Context) {
+				f.refreshAdminCompliance(pctx, orgID)
+			})
+		}
 	case "guild_admin_llm_config":
 		orgID := parseOrgNotifyPayload(payload)
 		if orgID != "" && f.providers.AdminLLMConfig != nil {

@@ -27,6 +27,10 @@ var reIntegrationSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 // org-level integration configuration, shared connections, priorities, or probe results change.
 const NotifyChannelAdminIntegrations = "guild_admin_integrations"
 
+// NotifyChannelAdminCompliance is emitted whenever member activity or connection state
+// changes in a way that can affect admin connection compliance views.
+const NotifyChannelAdminCompliance = "guild_admin_compliance"
+
 // NotifyChannelAdminLLMConfig is the PostgreSQL NOTIFY channel emitted whenever
 // org-level Hosted LLM Gateway providers or model routes change.
 const NotifyChannelAdminLLMConfig = "guild_admin_llm_config"
@@ -48,6 +52,19 @@ func notifyAdminIntegrations(ctx context.Context, exec db.Querier, orgID, slug, 
 		return err
 	}
 	return db.Notify(ctx, exec, NotifyChannelAdminIntegrations, string(payload))
+}
+
+func notifyAdminCompliance(ctx context.Context, exec db.Querier, orgID string) error {
+	if exec == nil || strings.TrimSpace(orgID) == "" {
+		return nil
+	}
+	payload, err := json.Marshal(map[string]string{
+		"org_id": orgID,
+	})
+	if err != nil {
+		return err
+	}
+	return db.Notify(ctx, exec, NotifyChannelAdminCompliance, string(payload))
 }
 
 func notifyMemberConnections(ctx context.Context, exec db.Querier, orgID, userID string) error {
@@ -3220,12 +3237,16 @@ func (s *Store) RecordAudit(ctx context.Context, ev AuditEventRow) {
 	if ev.Outcome == "" {
 		ev.Outcome = "ok"
 	}
-	_, _ = s.pool.Exec(ctx, `
+	if _, err := s.pool.Exec(ctx, `
 		INSERT INTO integration_audit_events (
 			id, org_id, user_id, integration_name, connection_name, tool_name, via, outcome, latency_ms, error_text
 		)
 		VALUES ($1::uuid, $2::uuid, NULLIF($3, '')::uuid, $4, $5, $6, $7, $8, $9, $10)
-	`, ev.ID, ev.OrgID, derefStr(ev.UserID), ev.IntegrationName, ev.ConnectionName, ev.ToolName, ev.Via, ev.Outcome, ev.LatencyMs, ev.ErrorText)
+	`, ev.ID, ev.OrgID, derefStr(ev.UserID), ev.IntegrationName, ev.ConnectionName, ev.ToolName, ev.Via, ev.Outcome, ev.LatencyMs, ev.ErrorText); err == nil {
+		if strings.TrimSpace(ev.OrgID) != "" && strings.TrimSpace(derefStr(ev.UserID)) != "" {
+			_ = notifyAdminCompliance(ctx, s.pool, ev.OrgID)
+		}
+	}
 }
 
 // ListAudit returns recent integration.tool_called audit events for an Org or one Integration.
@@ -3760,6 +3781,9 @@ func (s *Store) RecordLLMUsageForChatRun(
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		err = runOnce()
 		if err == nil {
+			if strings.TrimSpace(orgID) != "" && strings.TrimSpace(userID) != "" {
+				_ = notifyAdminCompliance(ctx, s.pool, orgID)
+			}
 			return nil
 		}
 		var pgErr *pgconn.PgError
