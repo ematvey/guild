@@ -133,10 +133,10 @@ describe("TurnRail", () => {
     expect(container.querySelector("[data-turn-rail]")).toBeNull();
   });
 
-  it("jumps when clicking a tick or a hover preview entry, and scrubs on pointer drag", () => {
+  it("jumps on click, scrubs on drag, shows a single floating tooltip on hover, and caps notches for long threads", () => {
     const onSelect = vi.fn();
     const onScrub = vi.fn();
-    const { container, getByLabelText, getByText } = render(
+    const { container, getByLabelText, unmount } = render(
       <TurnRail items={items} activeKey="u2" onSelect={onSelect} onScrub={onScrub} />,
     );
 
@@ -144,37 +144,62 @@ describe("TurnRail", () => {
     track.getBoundingClientRect = () =>
       ({
         top: 100,
-        bottom: 200,
+        bottom: 216,
         left: 0,
         right: 28,
         width: 28,
-        height: 100,
+        height: 116, // pad=8 -> innerH=100, notch 0 center at y=133, notch 1 center at y=183
         x: 0,
         y: 100,
         toJSON: () => ({}),
       }) as DOMRect;
 
-    // Click a tick (pointerdown + pointerup without dragging).
+    // Hovering notch 1 shows ONLY a single floating tooltip for message 1 (not a list of all messages).
+    expect(container.querySelector("[data-turn-rail-tooltip]")).toBeNull();
+    fireEvent.pointerMove(track, { pointerId: 1, clientY: 133 });
+    const tip = container.querySelector("[data-turn-rail-tooltip]");
+    expect(tip).not.toBeNull();
+    expect(tip?.textContent).toContain("1/2");
+    expect(tip?.textContent).toContain("First question");
+    expect(tip?.textContent).not.toContain("Follow-up question");
+
+    // Moving pointer down to notch 2 updates the single tooltip to message 2.
+    fireEvent.pointerMove(track, { pointerId: 1, clientY: 183 });
+    expect(tip?.textContent).toContain("2/2");
+    expect(tip?.textContent).toContain("Follow-up question");
+
+    // Click notch 1 (pointerdown + pointerup without dragging).
     const tick1 = getByLabelText("Jump to message 1: First question");
-    fireEvent.pointerDown(tick1, { pointerId: 1, button: 0, clientY: 125 });
-    fireEvent.pointerUp(track, { pointerId: 1, button: 0, clientY: 125 });
+    fireEvent.pointerDown(tick1, { pointerId: 2, button: 0, clientY: 133 });
+    fireEvent.pointerUp(track, { pointerId: 2, button: 0, clientX: 10, clientY: 133 });
     expect(onSelect).toHaveBeenCalledWith("u1");
     expect(onScrub).not.toHaveBeenCalled();
 
-    // Drag along the rail from tick 1 center (y=125) down to tick 2 center (y=175).
+    // Drag along the rail from notch 1 center (y=133) to midpoint (y=158) and notch 2 center (y=183).
     onSelect.mockClear();
-    fireEvent.pointerDown(track, { pointerId: 2, button: 0, clientY: 125 });
-    fireEvent.pointerMove(track, { pointerId: 2, button: 0, clientY: 150 });
-    fireEvent.pointerMove(track, { pointerId: 2, button: 0, clientY: 175 });
-    fireEvent.pointerUp(track, { pointerId: 2, button: 0, clientY: 175 });
+    fireEvent.pointerDown(track, { pointerId: 3, button: 0, clientY: 133 });
+    fireEvent.pointerMove(track, { pointerId: 3, button: 0, clientY: 158 });
+    fireEvent.pointerMove(track, { pointerId: 3, button: 0, clientY: 183 });
+    fireEvent.pointerUp(track, { pointerId: 3, button: 0, clientX: 10, clientY: 183 });
     expect(onScrub).toHaveBeenCalledWith(0.5);
     expect(onScrub).toHaveBeenCalledWith(1);
     expect(onSelect).not.toHaveBeenCalled();
 
-    // Hover preview list click still jumps cleanly.
-    const nav = container.querySelector("[data-turn-rail]")!;
-    fireEvent.mouseEnter(nav);
-    fireEvent.click(getByText("Follow-up question"));
-    expect(onSelect).toHaveBeenCalledWith("u2");
+    // Leaving the track hides the tooltip cleanly.
+    fireEvent.pointerLeave(track);
+    expect(container.querySelector("[data-turn-rail-tooltip]")).toBeNull();
+
+    // Long thread (120 turns) caps rendered notches at 48 so the rail never overflows.
+    unmount();
+    const manyItems: TurnRailItem[] = Array.from({ length: 120 }, (_, i) => ({
+      key: `u${i + 1}`,
+      index: i + 1,
+      preview: `Message ${i + 1}`,
+      working: false,
+    }));
+    const { container: longContainer } = render(
+      <TurnRail items={manyItems} activeKey="u60" onSelect={onSelect} onScrub={onScrub} />,
+    );
+    expect(longContainer.querySelectorAll("[data-rail-turn]").length).toBe(48);
   });
 });

@@ -1,9 +1,10 @@
 // Message-to-message navigation rail floating along the left edge of the
-// transcript pane. Each horizontal notch represents one user turn: clicking
-// jumps smoothly to that message, clicking and dragging scrubs continuously
-// across the conversation, and hovering reveals a compact prompt preview list.
+// transcript pane. Renders an adaptive, non-scrolling track of horizontal
+// notches across all loaded user turns: clicking jumps smoothly to a turn,
+// clicking and dragging scrubs continuously across the whole conversation, and
+// hovering or dragging shows a single compact tooltip aligned to that notch.
 
-import { memo, useCallback, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useCallback, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { FadeText } from "@guild/ui/components/fade-text";
 
 export interface TurnRailItem {
@@ -13,7 +14,31 @@ export interface TurnRailItem {
   working: boolean;
 }
 
+interface RailNotch {
+  item: TurnRailItem;
+  itemIndex: number;
+}
+
 const DRAG_THRESHOLD_PX = 4;
+const COMPACT_THRESHOLD = 24;
+const MAX_NOTCHES = 48;
+
+/** Builds the visible notches so the rail always fits vertically on screen
+ *  without clipping or hidden scrolling. Up to 48 turns render 1:1; longer
+ *  threads sample 48 evenly-spaced milestones while scrubbing still covers
+ *  every single turn continuously. */
+function buildNotches(items: TurnRailItem[]): RailNotch[] {
+  if (items.length <= MAX_NOTCHES) {
+    return items.map((item, itemIndex) => ({ item, itemIndex }));
+  }
+  const out: RailNotch[] = [];
+  const last = items.length - 1;
+  for (let k = 0; k < MAX_NOTCHES; k += 1) {
+    const itemIndex = Math.round((k / (MAX_NOTCHES - 1)) * last);
+    out.push({ item: items[itemIndex]!, itemIndex });
+  }
+  return out;
+}
 
 export const TurnRail = memo(function TurnRail({
   items,
@@ -27,64 +52,115 @@ export const TurnRail = memo(function TurnRail({
   /** Continuous scrub position across turns (`0..items.length - 0.5`). */
   onScrub?: (position: number) => void;
 }) {
-  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState<{ itemIndex: number; y: number } | null>(null);
   const [dragging, setDragging] = useState(false);
   const trackRef = useRef<HTMLDivElement>(null);
   const pointerRef = useRef<{
     id: number;
     startY: number;
     moved: boolean;
-    clickedKey: string | null;
+    clickedItemIndex: number | null;
   } | null>(null);
 
-  const positionFromClientY = useCallback(
-    (clientY: number): number => {
+  const notches = useMemo(() => buildNotches(items), [items]);
+  const compact = items.length > COMPACT_THRESHOLD;
+
+  const activeItemIndex = useMemo(() => {
+    if (!activeKey) return items.length - 1;
+    const idx = items.findIndex((it) => it.key === activeKey);
+    return idx >= 0 ? idx : items.length - 1;
+  }, [items, activeKey]);
+
+  const activeNotchIndex = useMemo(() => {
+    if (notches.length === 0) return -1;
+    let best = 0;
+    let bestDist = Math.abs(notches[0]!.itemIndex - activeItemIndex);
+    for (let i = 1; i < notches.length; i += 1) {
+      const dist = Math.abs(notches[i]!.itemIndex - activeItemIndex);
+      if (dist < bestDist) {
+        best = i;
+        bestDist = dist;
+      }
+    }
+    return best;
+  }, [notches, activeItemIndex]);
+
+  const measurePointer = useCallback(
+    (clientY: number): { pos: number; itemIndex: number; notchY: number; clampedY: number } => {
       const track = trackRef.current;
-      if (!track || items.length === 0) return 0;
+      if (!track || items.length === 0) return { pos: 0, itemIndex: 0, notchY: 0, clampedY: 0 };
       const rect = track.getBoundingClientRect();
-      if (rect.height <= 0) return 0;
-      const step = rect.height / items.length;
-      const raw = (clientY - (rect.top + step * 0.5)) / step;
-      return Math.max(0, Math.min(items.length - 0.5, raw));
+      if (rect.height <= 0) return { pos: 0, itemIndex: 0, notchY: 0, clampedY: 0 };
+      // Account for py-2 (8px top/bottom track padding) so centers align with notches.
+      const pad = 8;
+      const innerH = Math.max(1, rect.height - pad * 2);
+      const count = notches.length;
+      const notchStep = innerH / count;
+      const relY = clientY - (rect.top + pad);
+      const clampedY = Math.max(pad, Math.min(rect.height - pad, clientY - rect.top));
+      // Continuous position in [0, items.length - 0.5] across the whole thread.
+      const firstCenter = notchStep * 0.5;
+      const lastCenter = innerH - notchStep * 0.5;
+      const span = Math.max(1, lastCenter - firstCenter);
+      const norm = (relY - firstCenter) / span;
+      let pos: number;
+      if (norm <= 1) {
+        pos = Math.max(0, norm * (items.length - 1));
+      } else {
+        // Bottom half of the last notch scrubs smoothly down to the tail of the last response.
+        const extra = Math.min(1, (relY - lastCenter) / Math.max(1, notchStep * 0.5));
+        pos = items.length - 1 + extra * 0.5;
+      }
+      const itemIndex = Math.min(items.length - 1, Math.max(0, Math.round(pos)));
+      const notchIdx = Math.min(count - 1, Math.max(0, Math.round(Math.max(0, Math.min(1, norm)) * (count - 1))));
+      const notchY = pad + (notchIdx + 0.5) * notchStep;
+      return { pos, itemIndex, notchY, clampedY };
     },
-    [items.length],
+    [items.length, notches.length],
   );
 
   const handleTrackPointerDown = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>) => {
       if (e.button !== 0 || items.length < 2) return;
-      const targetBtn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>("[data-rail-turn]");
-      const clickedKey = targetBtn?.getAttribute("data-rail-turn") ?? null;
+      const targetBtn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>("[data-rail-item-index]");
+      const parsed = targetBtn ? Number(targetBtn.getAttribute("data-rail-item-index")) : Number.NaN;
+      const clickedItemIndex = Number.isFinite(parsed) ? parsed : null;
+      const m = measurePointer(e.clientY);
       pointerRef.current = {
         id: e.pointerId,
         startY: e.clientY,
         moved: false,
-        clickedKey,
+        clickedItemIndex,
       };
+      setFocused({ itemIndex: clickedItemIndex ?? m.itemIndex, y: m.notchY });
       e.currentTarget.setPointerCapture?.(e.pointerId);
     },
-    [items.length],
+    [items.length, measurePointer],
   );
 
   const handleTrackPointerMove = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>) => {
       const state = pointerRef.current;
-      if (!state || state.id !== e.pointerId) return;
+      const m = measurePointer(e.clientY);
+      if (!state) {
+        setFocused({ itemIndex: m.itemIndex, y: m.notchY });
+        return;
+      }
+      if (state.id !== e.pointerId) return;
       if (!state.moved && Math.abs(e.clientY - state.startY) >= DRAG_THRESHOLD_PX) {
         state.moved = true;
         setDragging(true);
       }
       if (!state.moved) return;
-      const pos = positionFromClientY(e.clientY);
+      setFocused({ itemIndex: m.itemIndex, y: m.clampedY });
       if (onScrub) {
-        onScrub(pos);
+        onScrub(m.pos);
       } else {
-        const idx = Math.min(items.length - 1, Math.max(0, Math.round(pos)));
-        const item = items[idx];
+        const item = items[m.itemIndex];
         if (item) onSelect(item.key);
       }
     },
-    [items, onScrub, onSelect, positionFromClientY],
+    [items, measurePointer, onScrub, onSelect],
   );
 
   const finishDrag = useCallback(
@@ -97,30 +173,35 @@ export const TurnRail = memo(function TurnRail({
       }
       setDragging(false);
       if (!cancelled && !state.moved) {
-        if (state.clickedKey) {
-          onSelect(state.clickedKey);
-        } else {
-          const pos = positionFromClientY(e.clientY);
-          const idx = Math.min(items.length - 1, Math.max(0, Math.round(pos)));
-          const item = items[idx];
-          if (item) onSelect(item.key);
-        }
+        const idx = state.clickedItemIndex ?? measurePointer(e.clientY).itemIndex;
+        const item = items[idx];
+        if (item) onSelect(item.key);
+      }
+      // Clear tooltip if pointer ended outside the track bounds.
+      const track = trackRef.current;
+      if (track) {
+        const rect = track.getBoundingClientRect();
+        const inside =
+          e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
+        if (!inside) setFocused(null);
       }
     },
-    [items, onSelect, positionFromClientY],
+    [items, measurePointer, onSelect],
   );
+
+  const handleTrackPointerLeave = useCallback(() => {
+    if (!pointerRef.current) setFocused(null);
+  }, []);
 
   if (items.length < 2) return null;
 
-  const showPreview = hovered || dragging;
+  const focusedItem = focused !== null ? (items[focused.itemIndex] ?? null) : null;
 
   return (
     <nav
       aria-label="Conversation messages"
       data-turn-rail
       data-dragging={dragging ? "true" : undefined}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
       className="pointer-events-auto absolute left-2.5 top-1/2 z-10 hidden -translate-y-1/2 select-none items-center md:flex"
     >
       <div
@@ -130,25 +211,28 @@ export const TurnRail = memo(function TurnRail({
         onPointerMove={handleTrackPointerMove}
         onPointerUp={(e) => finishDrag(e, false)}
         onPointerCancel={(e) => finishDrag(e, true)}
-        className={`flex max-h-[60vh] touch-none flex-col items-start gap-0.5 overflow-y-auto py-2 pr-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
-          dragging ? "cursor-grabbing" : "cursor-grab"
-        }`}
+        onPointerLeave={handleTrackPointerLeave}
+        className={`relative flex max-h-[55vh] touch-none flex-col items-start py-2 pr-2 ${
+          compact ? "gap-0" : "gap-0.5"
+        } ${dragging ? "cursor-grabbing" : "cursor-grab"}`}
       >
-        {items.map((item) => {
-          const isActive = item.key === activeKey;
+        {notches.map((notch, notchIdx) => {
+          const isActive = notchIdx === activeNotchIndex;
+          const isFocused = focused !== null && notch.itemIndex === focused.itemIndex;
           return (
             <button
-              key={item.key}
+              key={notch.item.key}
               type="button"
-              data-rail-turn={item.key}
-              aria-label={`Jump to message ${item.index}: ${item.preview}`}
+              data-rail-turn={notch.item.key}
+              data-rail-item-index={notch.itemIndex}
+              aria-label={`Jump to message ${notch.item.index}: ${notch.item.preview}`}
               aria-current={isActive ? "true" : undefined}
               onClick={(e) => {
                 // Pointer interactions are handled on the track (click vs drag);
                 // keep click handler for keyboard activation (Enter/Space, detail === 0).
-                if (e.detail === 0) onSelect(item.key);
+                if (e.detail === 0) onSelect(notch.item.key);
               }}
-              className={`group/tick flex h-3.5 w-7 items-center py-1 outline-none ${
+              className={`group/tick flex w-7 items-center outline-none ${compact ? "h-2 py-0.5" : "h-3.5 py-1"} ${
                 dragging ? "cursor-grabbing" : "cursor-grab"
               }`}
             >
@@ -156,54 +240,33 @@ export const TurnRail = memo(function TurnRail({
                 className={`block rounded-full transition-all duration-150 ${
                   isActive
                     ? "h-[2.5px] w-5 bg-foreground/85"
-                    : item.working
-                      ? "h-[2px] w-3.5 animate-pulse bg-foreground/65"
-                      : "h-[2px] w-2.5 bg-muted-foreground/35 group-hover/tick:w-4 group-hover/tick:bg-foreground/70"
+                    : isFocused
+                      ? "h-[2px] w-4 bg-foreground/75"
+                      : notch.item.working
+                        ? "h-[2px] w-3.5 animate-pulse bg-foreground/65"
+                        : "h-[2px] w-2.5 bg-muted-foreground/35 group-hover/tick:w-4 group-hover/tick:bg-foreground/70"
                 }`}
               />
             </button>
           );
         })}
-      </div>
 
-      {showPreview && (
-        <div
-          role="list"
-          className="ml-1 flex max-h-[60vh] w-64 flex-col gap-0.5 overflow-y-auto rounded-xl border border-border/80 bg-popover/95 p-1.5 shadow-lg backdrop-blur-md"
-        >
-          {items.map((item) => {
-            const isActive = item.key === activeKey;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                role="listitem"
-                onClick={() => {
-                  onSelect(item.key);
-                  setHovered(false);
-                }}
-                className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors outline-none ${
-                  isActive
-                    ? "bg-muted/80 font-medium text-foreground"
-                    : "text-muted-foreground hover:bg-muted/50 hover:text-foreground"
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className={`block h-[2px] shrink-0 rounded-full transition-colors ${
-                    isActive
-                      ? "w-3 bg-foreground/85"
-                      : item.working
-                        ? "w-2.5 animate-pulse bg-foreground/60"
-                        : "w-2 bg-muted-foreground/40"
-                  }`}
-                />
-                <FadeText className="min-w-0 flex-1">{item.preview}</FadeText>
-              </button>
-            );
-          })}
-        </div>
-      )}
+        {focusedItem && focused && (
+          <div
+            role="tooltip"
+            data-turn-rail-tooltip
+            style={{ top: focused.y }}
+            className={`pointer-events-none absolute left-full ml-1.5 flex w-max max-w-64 -translate-y-1/2 items-center gap-2 rounded-xl border border-border/80 bg-popover/95 px-3 py-1.5 shadow-lg backdrop-blur-md ${
+              dragging ? "transition-none" : "transition-[top] duration-75 ease-out"
+            }`}
+          >
+            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+              {focusedItem.index}/{items.length}
+            </span>
+            <FadeText className="min-w-0 flex-1 text-sm text-foreground">{focusedItem.preview}</FadeText>
+          </div>
+        )}
+      </div>
     </nav>
   );
 });
