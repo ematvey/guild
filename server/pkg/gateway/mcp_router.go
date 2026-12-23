@@ -477,12 +477,26 @@ func (r *MCPRouter) ProbeIntegrationIfStale(
 	if !it.Enabled {
 		return ProbeIfStaleResult{Skipped: true, Reason: "disabled", Tools: it.DiscoveredTools}, nil
 	}
-	if maxAge > 0 && it.LastProbeStatus == "ok" && len(it.DiscoveredTools) > 0 &&
-		it.LastProbedAt != nil && time.Since(*it.LastProbedAt) < maxAge {
-		return ProbeIfStaleResult{Fresh: true, Tools: it.DiscoveredTools}, nil
+	probeKey := "admin:" + orgID + ":" + slug + ":" + strings.TrimSpace(connName)
+	if maxAge > 0 && it.LastProbeStatus == "ok" && len(it.DiscoveredTools) > 0 {
+		var baseline time.Time
+		if it.LastProbedAt != nil {
+			baseline = *it.LastProbedAt
+		}
+		if r.isFreshlySynced(probeKey, baseline, maxAge) {
+			return ProbeIfStaleResult{Fresh: true, Tools: it.DiscoveredTools}, nil
+		}
 	}
 
-	probeKey := "admin:" + orgID + ":" + slug + ":" + strings.TrimSpace(connName)
+	hasEnabledShared := false
+	for i := range it.SharedConnections {
+		if it.SharedConnections[i].Enabled {
+			hasEnabledShared = true
+			break
+		}
+	}
+	personalOnly := !hasEnabledShared && strings.TrimSpace(connName) == "" && it.MemberAuth.Enabled
+
 	r.probeMu.Lock()
 	if until := r.emptyProbeUntil[probeKey]; !until.IsZero() && time.Now().Before(until) {
 		r.probeMu.Unlock()
@@ -506,6 +520,35 @@ func (r *MCPRouter) ProbeIntegrationIfStale(
 		close(call.done)
 	}()
 
+	if personalOnly {
+		targetUserID := ""
+		if caller != nil && !caller.IsBot && caller.UserID != "" {
+			if mc, mcErr := r.store.GetMemberConnection(ctx, orgID, caller.UserID, slug); mcErr == nil && mc != nil && mc.Status == "connected" {
+				targetUserID = caller.UserID
+			}
+		}
+		if targetUserID == "" {
+			if uid, uerr := r.store.FindHealthyConnectedMemberUserID(ctx, orgID, slug); uerr == nil && uid != "" {
+				targetUserID = uid
+			}
+		}
+		if targetUserID == "" {
+			return ProbeIfStaleResult{Skipped: true, Reason: "no_connected_member", Tools: it.DiscoveredTools}, nil
+		}
+		tools, err := r.ProbeMemberConnection(ctx, it, &CallerIdentity{OrgID: orgID, UserID: targetUserID})
+		if err != nil {
+			r.probeMu.Lock()
+			if r.emptyProbeUntil == nil {
+				r.emptyProbeUntil = make(map[string]time.Time)
+			}
+			r.emptyProbeUntil[probeKey] = time.Now().Add(adminAutoProbeCooldown)
+			r.probeMu.Unlock()
+			return ProbeIfStaleResult{ProbedConnection: "personal"}, err
+		}
+		r.recordLastSynced(probeKey)
+		return ProbeIfStaleResult{Tools: tools, ProbedConnection: "personal"}, nil
+	}
+
 	tools, probedConn, err := r.ProbeIntegration(ctx, orgID, slug, connName, caller)
 	if err != nil {
 		r.probeMu.Lock()
@@ -516,6 +559,7 @@ func (r *MCPRouter) ProbeIntegrationIfStale(
 		r.probeMu.Unlock()
 		return ProbeIfStaleResult{ProbedConnection: probedConn}, err
 	}
+	r.recordLastSynced(probeKey)
 	return ProbeIfStaleResult{Tools: tools, ProbedConnection: probedConn}, nil
 }
 

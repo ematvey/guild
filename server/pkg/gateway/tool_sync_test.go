@@ -270,4 +270,47 @@ func TestProbeMemberConnectionUpdatesOrgCatalogOnToolChangeAndSyncPass(t *testin
 	if len(it.DiscoveredTools) != 3 {
 		t.Fatalf("expected org catalog to auto-update from 1 -> 3 tools after SyncStaleToolsPass, got %d", len(it.DiscoveredTools))
 	}
+
+	// Unconnected admin triggering ProbeIntegrationIfStale (e.g. opening settings or saving config)
+	// must probe via Alice's healthy connection rather than failing or overwriting with static previews.
+	currentTools.Store([]map[string]any{
+		{"name": "account_info", "description": "Account info", "inputSchema": map[string]any{"type": "object"}},
+		{"name": "list_leads", "description": "List leads", "inputSchema": map[string]any{"type": "object"}},
+		{"name": "list_deals", "description": "List deals", "inputSchema": map[string]any{"type": "object"}},
+		{"name": "list_contacts", "description": "List contacts", "inputSchema": map[string]any{"type": "object"}},
+	})
+	if _, err := pool.Exec(ctx, `UPDATE integrations SET last_probed_at = now() - interval '2 hours' WHERE org_id = $1::uuid AND name = 'crm-personal'`, org.orgID); err != nil {
+		t.Fatalf("backdate last_probed_at(2): %v", err)
+	}
+	unconnectedAdmin := &gateway.CallerIdentity{OrgID: org.orgID, UserID: org.adminID, Email: "admin@example.com", Role: "admin"}
+	res, err := router.ProbeIntegrationIfStale(ctx, org.orgID, "crm-personal", "", 5*time.Minute, unconnectedAdmin)
+	if err != nil {
+		t.Fatalf("ProbeIntegrationIfStale(unconnected admin with connected member): %v", err)
+	}
+	if len(res.Tools) != 4 {
+		t.Fatalf("expected 4 tools synced via connected member, got %+v", res)
+	}
+	it, _ = store.GetIntegration(ctx, org.orgID, "crm-personal")
+	if it.LastProbeStatus != "ok" || len(it.DiscoveredTools) != 4 {
+		t.Fatalf("expected org catalog ok with 4 tools, got status=%q count=%d", it.LastProbeStatus, len(it.DiscoveredTools))
+	}
+
+	// When NO member is connected, ProbeIntegrationIfStale skips cleanly and preserves the live catalog.
+	if err := store.DeleteMemberConnection(ctx, org.orgID, org.aliceID, "crm-personal"); err != nil {
+		t.Fatalf("DeleteMemberConnection: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE integrations SET last_probed_at = now() - interval '2 hours' WHERE org_id = $1::uuid AND name = 'crm-personal'`, org.orgID); err != nil {
+		t.Fatalf("backdate last_probed_at(3): %v", err)
+	}
+	res, err = router.ProbeIntegrationIfStale(ctx, org.orgID, "crm-personal", "", 0, unconnectedAdmin)
+	if err != nil {
+		t.Fatalf("ProbeIntegrationIfStale(no connected members): %v", err)
+	}
+	if !res.Skipped || res.Reason != "no_connected_member" {
+		t.Fatalf("expected skipped no_connected_member, got %+v", res)
+	}
+	it, _ = store.GetIntegration(ctx, org.orgID, "crm-personal")
+	if it.LastProbeStatus != "ok" || len(it.DiscoveredTools) != 4 {
+		t.Fatalf("expected existing live catalog preserved, got status=%q count=%d", it.LastProbeStatus, len(it.DiscoveredTools))
+	}
 }

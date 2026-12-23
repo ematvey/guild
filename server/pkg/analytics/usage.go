@@ -2,6 +2,7 @@ package analytics
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/db"
 )
 
 // APIError is a structured HTTP error for analytics endpoints.
@@ -152,7 +154,7 @@ func (s *Store) RecordUsageEvent(ctx context.Context, in UsageEventInput) error 
 	if in.CreatedAt != nil {
 		createdAt = in.CreatedAt.UTC()
 	}
-	_, err := s.pool.Exec(ctx,
+	tag, err := s.pool.Exec(ctx,
 		`INSERT INTO usage_events
 		   (id, org_id, user_id, team_id, chat_id, run_id, execution_key, model,
 		    input_tokens, output_tokens, reasoning_tokens, cached_tokens, token_known, created_at)
@@ -161,6 +163,11 @@ func (s *Store) RecordUsageEvent(ctx context.Context, in UsageEventInput) error 
 		id, in.OrgID, in.UserID, in.TeamID, in.ChatID, in.RunID, in.ExecutionKey, in.Model,
 		in.InputTokens, in.OutputTokens, in.ReasoningTokens, in.CachedTokens, in.TokenKnown, createdAt,
 	)
+	if err == nil && tag.RowsAffected() == 1 && strings.TrimSpace(in.OrgID) != "" && in.UserID != nil && strings.TrimSpace(*in.UserID) != "" {
+		if body, merr := json.Marshal(map[string]string{"org_id": in.OrgID}); merr == nil {
+			_ = db.Notify(ctx, s.pool, "guild_admin_compliance", string(body))
+		}
+	}
 	return err
 }
 

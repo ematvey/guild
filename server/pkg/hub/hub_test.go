@@ -3033,6 +3033,30 @@ func TestFeedForwarderPushesAdminComplianceToControlOnlyOnSyncNotifyRoleAndRecon
 		t.Fatalf("expected updated admin_compliance frame on guild_admin_integrations NOTIFY, got %+v", notified)
 	}
 
+	// 3b. guild_admin_compliance NOTIFY (emitted on member tool/LLM activity) refreshes compliance live.
+	currentCompliance.Store(json.RawMessage(`{"active_days":14,"total_required_active":4,"connected_required_active":2,"integrations":[{"slug":"hubspot-personal","required_active_total":4,"required_active_connected":2}],"members":[],"adoptions":{}}`))
+	if err := db.Notify(ctx, pool, "guild_admin_compliance", `{"org_id":"`+orgID+`"}`); err != nil {
+		t.Fatalf("db.Notify guild_admin_compliance: %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	notified = nil
+	for time.Now().Before(deadline) {
+		notified = append(notified, drainAdminCompliance(controlSink)...)
+		if len(notified) > 0 && strings.Contains(string(notified[len(notified)-1].Compliance), `"total_required_active":4`) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if len(notified) == 0 || !strings.Contains(string(notified[len(notified)-1].Compliance), `"total_required_active":4`) {
+		t.Fatalf("expected updated admin_compliance frame on guild_admin_compliance NOTIFY, got %+v", notified)
+	}
+	if gotWork := drainAdminCompliance(workSink); len(gotWork) != 0 {
+		t.Fatalf("expected Work socket never to receive guild_admin_compliance NOTIFY, got %+v", gotWork)
+	}
+	if gotNonAdmin := drainAdminCompliance(nonAdminSink); len(gotNonAdmin) != 0 {
+		t.Fatalf("expected non-admin socket never to receive guild_admin_compliance NOTIFY, got %+v", gotNonAdmin)
+	}
+
 	// 4. HandleRoleChange demotion clears admin_compliance on Control socket; promotion restores it.
 	demoted := &auth.User{ID: adminID, OrgID: orgID, Email: "admin@example.com", Role: "member"}
 	feed.HandleRoleChange(ctx, controlMember, adminUser, demoted)
@@ -3042,14 +3066,14 @@ func TestFeedForwarderPushesAdminComplianceToControlOnlyOnSyncNotifyRoleAndRecon
 	}
 	feed.HandleRoleChange(ctx, controlMember, demoted, adminUser)
 	got = drainAdminCompliance(controlSink)
-	if len(got) != 1 || !strings.Contains(string(got[0].Compliance), `"total_required_active":3`) {
+	if len(got) != 1 || !strings.Contains(string(got[0].Compliance), `"total_required_active":4`) {
 		t.Fatalf("expected restored admin_compliance frame on admin promotion, got %+v", got)
 	}
 
 	// 5. HandleReconnect republishes admin_compliance snapshot.
 	feed.HandleReconnect()
 	got = drainAdminCompliance(controlSink)
-	if len(got) != 1 || !strings.Contains(string(got[0].Compliance), `"total_required_active":3`) {
+	if len(got) != 1 || !strings.Contains(string(got[0].Compliance), `"total_required_active":4`) {
 		t.Fatalf("expected admin_compliance frame on HandleReconnect, got %+v", got)
 	}
 }

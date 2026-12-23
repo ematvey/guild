@@ -2,7 +2,7 @@
 // UsageStats, CallsChart, and Sparkline components. Windowed analytics read
 // on open and Refresh, with an inline toggle to inspect raw audit events.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowsClockwise, WarningCircle } from "@phosphor-icons/react";
 import { Bar, BarChart, XAxis } from "recharts";
 import { UserIdentity } from "@guild/ui/components/avatar";
@@ -166,27 +166,44 @@ export function CallsChart({
   );
 }
 
-function AuditLogTable({ slug }: { slug: string }) {
+function AuditLogTable({
+  slug,
+  refreshKey,
+  onLoadingChange,
+}: {
+  slug: string;
+  refreshKey: number;
+  onLoadingChange?: (loading: boolean) => void;
+}) {
   const [events, setEvents] = useState<AuditEventRow[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const reqIdRef = useRef(0);
 
   const load = useCallback(async () => {
+    const reqId = ++reqIdRef.current;
     setLoading(true);
+    onLoadingChange?.(true);
     setError(null);
     try {
       const res = await listAudit(slug, 100);
+      if (reqId !== reqIdRef.current) return;
       setEvents(res.events ?? []);
     } catch (e) {
+      if (reqId !== reqIdRef.current) return;
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setLoading(false);
+      if (reqId === reqIdRef.current) {
+        setLoading(false);
+        onLoadingChange?.(false);
+      }
     }
-  }, [slug]);
+  }, [slug, onLoadingChange]);
 
   useEffect(() => {
+    void refreshKey;
     void load();
-  }, [load]);
+  }, [load, refreshKey]);
 
   if (loading && events === null) return <SkeletonRows rows={5} />;
   if (error) {
@@ -265,18 +282,26 @@ export function UsageTab({
   const [usage, setUsage] = useState<IntegrationUsageResponse | null>(initialUsage ?? null);
   const [loading, setLoading] = useState(!initialUsage);
   const [error, setError] = useState<string | null>(null);
+  const [auditRefreshKey, setAuditRefreshKey] = useState(0);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const reqIdRef = useRef(0);
 
   const load = useCallback(
     async (targetDays: number) => {
+      const reqId = ++reqIdRef.current;
       setLoading(true);
       setError(null);
       try {
         const res = await getIntegrationUsage(slug, targetDays);
+        if (reqId !== reqIdRef.current) return;
         setUsage(res);
       } catch (e) {
+        if (reqId !== reqIdRef.current) return;
         setError(e instanceof Error ? e.message : String(e));
       } finally {
-        setLoading(false);
+        if (reqId === reqIdRef.current) {
+          setLoading(false);
+        }
       }
     },
     [slug],
@@ -284,12 +309,23 @@ export function UsageTab({
 
   useEffect(() => {
     if (days === 30 && initialUsage && initialUsage.integration === slug) {
+      reqIdRef.current += 1;
       setUsage(initialUsage);
+      setError(null);
       setLoading(false);
       return;
     }
     void load(days);
   }, [slug, days, initialUsage, load]);
+
+  const handleRefresh = () => {
+    if (effectiveView === "audit") {
+      setAuditRefreshKey((k) => k + 1);
+    } else {
+      void load(days);
+    }
+  };
+  const activeLoading = effectiveView === "audit" ? auditLoading : loading;
 
   const maxToolCalls = useMemo(() => Math.max(...(usage?.by_tool ?? []).map((t) => t.calls), 1), [usage]);
 
@@ -337,14 +373,14 @@ export function UsageTab({
           >
             Raw audit log{usage ? ` (${compactCount(usage.totals.calls)})` : ""}
           </button>
-          <Button variant="outline" size="sm" onClick={() => void load(days)} disabled={loading}>
-            <ArrowsClockwise className={`size-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
+          <Button variant="outline" size="sm" onClick={handleRefresh} disabled={activeLoading}>
+            <ArrowsClockwise className={`size-3.5 ${activeLoading ? "animate-spin" : ""}`} /> Refresh
           </Button>
         </div>
       </div>
 
       {effectiveView === "audit" ? (
-        <AuditLogTable slug={slug} />
+        <AuditLogTable slug={slug} refreshKey={auditRefreshKey} onLoadingChange={setAuditLoading} />
       ) : error ? (
         <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
           <WarningCircle className="size-4 shrink-0" />
