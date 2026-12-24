@@ -54,42 +54,52 @@ function ChatSection({
   children: ReactNode;
 }) {
   return (
-    <section aria-label={label} className="space-y-0.5 pb-3.5" onDragOver={onDragOver} onDrop={onDrop}>
-      <div className={`flex h-8 items-center gap-0.5 rounded-md ${dropTarget ? "ring-1 ring-inset ring-ring/60" : ""}`}>
+    <section aria-label={label} className="space-y-0.5 pb-3" onDragOver={onDragOver} onDrop={onDrop}>
+      <div
+        className={`flex h-8 items-center rounded-md px-2 pointer-coarse:h-9 ${active ? "bg-sidebar-accent" : ""} ${dropTarget ? "ring-1 ring-inset ring-ring/60" : ""}`}
+      >
         {onLabelClick ? (
-          <>
+          <div className="flex h-full min-w-0 flex-1 items-center gap-2.5">
             <button
               type="button"
               aria-expanded={open}
               aria-label={open ? `Collapse ${label}` : `Expand ${label}`}
               onClick={onToggle}
-              className="inline-flex h-full w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/80 hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
+              className="inline-flex h-full w-4 shrink-0 items-center justify-center text-muted-foreground transition-colors hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
             >
-              <CaretRight aria-hidden="true" className={`size-3 shrink-0 transition-transform ${open ? "rotate-90" : ""}`} />
+              <CaretRight
+                aria-hidden="true"
+                className={`size-3.5 shrink-0 transition-transform ${open ? "rotate-90" : ""}`}
+              />
             </button>
             <button
               type="button"
               onClick={onLabelClick}
               aria-current={active ? "page" : undefined}
-              className={`flex h-full min-w-0 flex-1 items-center rounded-md px-1 text-left text-xs font-medium transition-colors hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring ${
+              className={`flex h-full min-w-0 flex-1 items-center text-left text-xs font-medium tracking-wide transition-colors hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring ${
                 active ? "text-sidebar-foreground" : "text-muted-foreground"
               }`}
             >
               <FadeText className="whitespace-nowrap">{label}</FadeText>
             </button>
-          </>
+          </div>
         ) : (
           <button
             type="button"
             aria-expanded={open}
             onClick={onToggle}
-            className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 text-left text-xs font-medium text-muted-foreground hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
+            className="flex h-full min-w-0 flex-1 items-center gap-2.5 text-left text-xs font-medium tracking-wide text-muted-foreground transition-colors hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
           >
-            <CaretRight aria-hidden="true" className={`size-3 shrink-0 transition-transform ${open ? "rotate-90" : ""}`} />
+            <span className="inline-flex w-4 shrink-0 items-center justify-center">
+              <CaretRight
+                aria-hidden="true"
+                className={`size-3.5 shrink-0 transition-transform ${open ? "rotate-90" : ""}`}
+              />
+            </span>
             <FadeText className="whitespace-nowrap">{label}</FadeText>
           </button>
         )}
-        {action}
+        {action && <div className="-mr-1 flex shrink-0 items-center">{action}</div>}
       </div>
       {open && children}
     </section>
@@ -517,7 +527,7 @@ export const ChatsPanel = memo(function ChatsPanel({
   const unpinnedProjects = (projects ?? []).filter((project) => !project.pinned_at);
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col text-sm">
-      <div className="pl-1.5 pr-0.5">
+      <div className="px-2">
         {(pins.length > 0 || dragged !== null) && (
           <ChatSection
             label="Pinned"
@@ -576,7 +586,7 @@ export const ChatsPanel = memo(function ChatsPanel({
                 onClick={onNewProject}
                 aria-label="New project"
                 title="New project"
-                className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground pointer-coarse:size-9"
+                className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground pointer-coarse:size-8"
               >
                 <Plus className="size-3.5" aria-hidden="true" />
               </button>
@@ -605,7 +615,7 @@ export const ChatsPanel = memo(function ChatsPanel({
               >
                 <SelectTrigger
                   aria-label="Filter history"
-                  className="size-8 shrink-0 justify-center border-0 bg-transparent p-0 shadow-none hover:bg-sidebar-accent"
+                  className="size-7 shrink-0 justify-center border-0 bg-transparent p-0 text-muted-foreground shadow-none hover:bg-sidebar-accent hover:text-sidebar-foreground pointer-coarse:size-8"
                 />
                 <SelectContent>
                   <SelectItem value="all" className="text-sm">

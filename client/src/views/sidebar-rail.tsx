@@ -132,10 +132,22 @@ export function WorkSidebarHeader({
     );
   }
 
+  if (onClose) {
+    return (
+      <div
+        {...titleBarDragDeep}
+        className={`flex shrink-0 items-center justify-between gap-2 px-2 ${TOP_ROW} ${showDivider ? "border-b border-border/60" : "border-b border-transparent"}`}
+      >
+        <div className="flex shrink-0 items-center gap-0.5">{actionButtons}</div>
+        <CloseSidebarButton onClose={onClose} />
+      </div>
+    );
+  }
+
   return (
     <div
       {...titleBarDragDeep}
-      className={`flex shrink-0 items-center gap-1 px-1.5 ${TOP_ROW} ${TRAFFIC_LIGHTS_INSET} ${!onClose ? CAPTION_BUTTONS_INSET : ""} ${showDivider ? "border-b border-border/60" : "border-b border-transparent"}`}
+      className={`flex shrink-0 items-center gap-1 px-2 ${TOP_ROW} ${TRAFFIC_LIGHTS_INSET} ${CAPTION_BUTTONS_INSET} ${showDivider ? "border-b border-border/60" : "border-b border-transparent"}`}
     >
       <CollapseButton onCollapse={onToggle} expanded={expanded} />
       {onToggle && (
@@ -162,8 +174,7 @@ export function WorkSidebarHeader({
           </Button>
         </div>
       )}
-      {actionButtons && <div className={onClose ? "flex items-center gap-0.5" : "ml-1"}>{actionButtons}</div>}
-      {onClose && <CloseSidebarButton onClose={onClose} />}
+      {actionButtons && <div className="ml-1">{actionButtons}</div>}
     </div>
   );
 }
@@ -208,23 +219,25 @@ export function WorkNavigation({
   ];
 
   return (
-    <nav aria-label="Guild navigation" className="shrink-0 space-y-0.5 pl-1.5 pr-0.5 pb-3 pt-1">
+    <nav aria-label="Guild navigation" className="shrink-0 space-y-0.5 px-2 pb-3 pt-1">
       {primaryItems.map(({ id, label, icon: Icon, open, badge }) => (
         <Button
           key={label}
           variant="ghost"
           size="sm"
-          className="guild-sidebar-current group h-8 w-full justify-start px-2 text-sm font-normal pointer-coarse:h-10"
+          className="guild-sidebar-current group h-8 w-full justify-start gap-2.5 px-2 text-sm font-normal text-sidebar-foreground/90 hover:text-sidebar-foreground pointer-coarse:h-10"
           aria-current={id === active ? "page" : undefined}
           onClick={open}
           disabled={!open}
         >
-          <Icon aria-hidden="true" />
+          <span className="inline-flex w-4 shrink-0 items-center justify-center text-muted-foreground group-hover:text-sidebar-foreground">
+            <Icon aria-hidden="true" className="size-4" />
+          </span>
           <FadeText>{label}</FadeText>
           {badge !== undefined && (
             <span
               aria-label={`${badge} required integrations not connected`}
-              className="ml-auto tabular-nums text-sm font-medium text-amber-600 dark:text-amber-400"
+              className="ml-auto tabular-nums text-xs font-medium text-amber-600 dark:text-amber-400"
             >
               {badge}
             </span>
@@ -236,32 +249,36 @@ export function WorkNavigation({
           type="button"
           aria-expanded={moreOpen}
           onClick={() => setMoreOpen((v) => !v)}
-          className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground pointer-coarse:h-10"
+          className="flex h-8 w-full items-center gap-2.5 rounded-md px-2 text-left text-sm text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground pointer-coarse:h-10"
         >
-          <CaretRight
-            aria-hidden="true"
-            className={`size-3.5 shrink-0 transition-transform ${moreOpen ? "rotate-90" : ""}`}
-          />
+          <span className="inline-flex w-4 shrink-0 items-center justify-center">
+            <CaretRight
+              aria-hidden="true"
+              className={`size-3.5 shrink-0 transition-transform ${moreOpen ? "rotate-90" : ""}`}
+            />
+          </span>
           <span>More</span>
           {!moreOpen && (
-            <FadeText className="ml-auto text-xs text-muted-foreground/75" fadeWidth={10}>
+            <FadeText className="ml-auto text-xs text-muted-foreground/65" fadeWidth={10}>
               Tasks, Customize
             </FadeText>
           )}
         </button>
         {moreOpen && (
-          <div className="ml-3.5 mt-0.5 space-y-0.5 border-l border-foreground/[0.08] pl-2">
+          <div className="ml-4 mt-0.5 space-y-0.5 border-l border-foreground/[0.08] pl-2">
             {secondaryItems.map(({ id, label, icon: Icon, open }) => (
               <Button
                 key={label}
                 variant="ghost"
                 size="sm"
-                className="guild-sidebar-current group h-8 w-full justify-start px-2 text-sm font-normal pointer-coarse:h-10"
+                className="guild-sidebar-current group h-8 w-full justify-start gap-2.5 px-2 text-sm font-normal text-sidebar-foreground/90 hover:text-sidebar-foreground pointer-coarse:h-10"
                 aria-current={id === active ? "page" : undefined}
                 onClick={open}
                 disabled={!open}
               >
-                <Icon aria-hidden="true" />
+                <span className="inline-flex w-4 shrink-0 items-center justify-center text-muted-foreground group-hover:text-sidebar-foreground">
+                  <Icon aria-hidden="true" className="size-4" />
+                </span>
                 <FadeText>{label}</FadeText>
               </Button>
             ))}
@@ -298,7 +315,7 @@ export function SidebarMenu({
   const machines = useMachines();
   const onlineCount = (machines ?? []).filter((m) => m.connected).length;
   return (
-    <div className="flex shrink-0 items-center gap-1 border-t border-border/60 px-1.5 py-2">
+    <div className="flex shrink-0 items-center gap-1 border-t border-border/60 px-2 py-2">
       <div className="min-w-0 flex-1">
         <UserBadge email={email} displayName={displayName} avatarUrl={avatarUrl}>
           {onAddWorkspace ? (

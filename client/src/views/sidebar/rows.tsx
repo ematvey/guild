@@ -521,7 +521,7 @@ export function ProjectHeader({
           onClick={onToggle}
           aria-expanded={open}
           aria-label={open ? `Collapse ${name}` : `Expand ${name}`}
-          className="inline-flex h-8 w-6 shrink-0 items-center justify-center pl-1 text-muted-foreground/75 transition-colors hover:text-foreground pointer-coarse:h-10 pointer-coarse:w-7"
+          className="ml-2 inline-flex h-8 w-4 shrink-0 items-center justify-center text-muted-foreground/75 transition-colors hover:text-foreground pointer-coarse:h-10"
         >
           <CaretRight
             aria-hidden="true"
@@ -535,7 +535,7 @@ export function ProjectHeader({
         onClick={onOpenProject ?? onToggle}
         aria-expanded={standalone || onOpenProject ? undefined : open}
         title={name}
-        className={`flex min-w-0 flex-1 items-center gap-2 text-left outline-none ${standalone ? "h-9 pl-2" : "h-8 pl-0.5 pointer-coarse:h-10"}`}
+        className={`flex min-w-0 flex-1 items-center gap-2 text-left outline-none ${standalone ? "h-9 pl-2" : "h-8 pl-2.5 pointer-coarse:h-10"}`}
       >
         {open ? (
           <FolderOpen data-icon="folder-open" aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
