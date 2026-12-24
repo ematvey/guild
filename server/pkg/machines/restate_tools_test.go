@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -71,10 +72,15 @@ func TestExecuteRestateToolReadDoesNotRequireReceipt(t *testing.T) {
 	}
 	disp := machines.NewDispatcher(transport, 5*time.Second)
 	transport.disp = disp
+	policy, err := machines.LoadExecPolicy(filepath.Join("..", "..", "assets", "exec_policy_base.rules"), nil)
+	if err != nil {
+		t.Fatalf("LoadExecPolicy: %v", err)
+	}
 	mcpHandler := machines.NewMCPHandler(machines.MCPConfig{
 		Pool:       pool,
 		Dispatcher: disp,
 		Approvals:  machines.NewApprovalStore(pool),
+		Policy:     policy,
 	})
 
 	binding := &machines.ActiveProjectBinding{
@@ -221,7 +227,18 @@ func TestExecuteRestateToolReadDoesNotRequireReceipt(t *testing.T) {
 		t.Fatalf("expected reused machine_write receipt to fail, got %s", out)
 	}
 
-	// 6e. RemoveRoot removes the approved folder.
+	// 6e. machine_exec with a policy-allowlisted read-only command (`ls`) runs
+	// without an approval receipt, while non-allowlisted commands still require one.
+	allowExecJSON, _ := json.Marshal(map[string]any{"root_id": root.ID, "command": "ls -la --time-style=long-iso"})
+	if out, isErr := mcpHandler.ExecuteDynamicRestateTool(ctx, orgID, userID, chatID, turnID, "machine_exec", string(allowExecJSON), "", nil, nil); isErr {
+		t.Fatalf("expected policy-allowed machine_exec (ls) without receipt to succeed, got error: %s", out)
+	}
+	unlistedExecJSON, _ := json.Marshal(map[string]any{"root_id": root.ID, "command": "rm -rf tmp"})
+	if out, isErr := mcpHandler.ExecuteDynamicRestateTool(ctx, orgID, userID, chatID, turnID, "machine_exec", string(unlistedExecJSON), "", nil, nil); !isErr || out != "Missing tool approval receipt." {
+		t.Fatalf("expected non-allowlisted machine_exec without receipt to fail, got isErr=%v out=%q", isErr, out)
+	}
+
+	// 6f. RemoveRoot removes the approved folder.
 	if err := store.RemoveRoot(ctx, orgID, userID, machineID, root.ID); err != nil {
 		t.Fatalf("RemoveRoot: %v", err)
 	}

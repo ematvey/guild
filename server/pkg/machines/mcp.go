@@ -54,10 +54,11 @@ type ActiveProjectBinding struct {
 	MachineID       string
 	Folder          string
 	TaskID          string
-	WriteBound      bool
-	DynamicRoot     bool
-	toolName        string
-	approvalEventID string
+	WriteBound        bool
+	DynamicRoot       bool
+	toolName          string
+	approvalEventID   string
+	execPolicyAllowed bool
 }
 
 func (b *ActiveProjectBinding) effectiveTool(fallback string) string {
@@ -1044,20 +1045,26 @@ func (h *MCPHandler) execProjectExec(ctx context.Context, b *ActiveProjectBindin
 		timeoutMs = 30_000
 	}
 
+	policyAllowed := false
 	if h.policy != nil {
 		decision := h.policy.EvaluateCommand(args.Command)
-		if decision.Kind == DecisionDeny {
+		switch decision.Kind {
+		case DecisionDeny:
 			return mcpText("exec_policy_denied: "+decision.Reason, true)
+		case DecisionAllow:
+			policyAllowed = true
 		}
 	}
 
-	execTool := b.effectiveTool("project_exec")
-	claimed, err := h.claimWriteApproval(ctx, b, execTool, origArgs)
-	if err != nil {
-		return mcpText("Failed to verify approval for "+execTool+".", true)
-	}
-	if !claimed {
-		return mcpText("approval_required: project_exec requires an unused approval for this exact Project and command.", true)
+	if !(b.execPolicyAllowed && policyAllowed && b.approvalEventID == "") {
+		execTool := b.effectiveTool("project_exec")
+		claimed, err := h.claimWriteApproval(ctx, b, execTool, origArgs)
+		if err != nil {
+			return mcpText("Failed to verify approval for "+execTool+".", true)
+		}
+		if !claimed {
+			return mcpText("approval_required: project_exec requires an unused approval for this exact Project and command.", true)
+		}
 	}
 
 	out, err := h.dispatcher.Dispatch(ctx, ToolDispatchRequest{

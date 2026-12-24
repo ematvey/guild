@@ -285,6 +285,19 @@ func (h *MCPHandler) resolveDynamicRoot(ctx context.Context, orgID, userID, root
 	return machineID, folder, nil
 }
 
+func (h *MCPHandler) execPolicyAllows(rawArgs json.RawMessage) bool {
+	if h.policy == nil {
+		return false
+	}
+	var args struct {
+		Command string `json:"command"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.Command) == "" {
+		return false
+	}
+	return h.policy.EvaluateCommand(args.Command).Kind == DecisionAllow
+}
+
 // ExecuteDynamicRestateTool runs a root-addressed paired-Machine tool call
 // (`machine_list`, `machine_read`, `machine_write`, `machine_edit`, `machine_exec`)
 // strictly scoped to the calling Member's own paired Machines and approved roots.
@@ -301,7 +314,8 @@ func (h *MCPHandler) ExecuteDynamicRestateTool(
 	if !mcp.ToolPermitted(allow, deny, slug, name) {
 		return "Tool is disabled by profile policy.", true
 	}
-	if slug != "guild-machine" && receipt == "" {
+	execAllowed := name == "machine_exec" && h.execPolicyAllows(args)
+	if slug != "guild-machine" && receipt == "" && !execAllowed {
 		return "Missing tool approval receipt.", true
 	}
 
@@ -379,16 +393,17 @@ func (h *MCPHandler) ExecuteDynamicRestateTool(
 		return err.Error(), true
 	}
 	b := ActiveProjectBinding{
-		OrgID:           orgID,
-		UserID:          userID,
-		ChatID:          chatID,
-		TaskID:          turnID,
-		MachineID:       machineID,
-		Folder:          folder,
-		WriteBound:      true,
-		DynamicRoot:     true,
-		toolName:        name,
-		approvalEventID: receipt,
+		OrgID:             orgID,
+		UserID:            userID,
+		ChatID:            chatID,
+		TaskID:            turnID,
+		MachineID:         machineID,
+		Folder:            folder,
+		WriteBound:        true,
+		DynamicRoot:       true,
+		toolName:          name,
+		approvalEventID:   receipt,
+		execPolicyAllowed: execAllowed,
 	}
 	if slug == "guild-machine" && receipt != "" {
 		raw, err := decodeRawArgsMap(args)
@@ -431,8 +446,10 @@ func (h *MCPHandler) ExecuteRestateTool(ctx context.Context, binding *ActiveProj
 	if !mcp.ToolPermitted(allow, deny, slug, name) {
 		return "Tool is disabled by profile policy.", true
 	}
+	execAllowed := name == "project_exec" && h.execPolicyAllows(args)
+	b.execPolicyAllowed = execAllowed
 	if slug != "guild-machine" {
-		if receipt == "" {
+		if receipt == "" && !execAllowed {
 			return "Missing tool approval receipt.", true
 		}
 	} else if receipt != "" {

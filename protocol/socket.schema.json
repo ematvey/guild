@@ -1067,7 +1067,8 @@
         "type": { "const": "approval_requested" },
         "call_id": { "type": "string" },
         "name": { "type": "string" },
-        "arguments": { "type": "string" }
+        "arguments": { "type": "string" },
+        "summary": { "type": "string" }
       }
     },
     "StreamApprovalResolved": {

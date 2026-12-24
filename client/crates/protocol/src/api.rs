@@ -555,6 +555,8 @@ pub enum StreamEvent {
         call_id: String,
         name: String,
         arguments: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
     },
     /// The approval for `call_id` was decided (by any attached client, or by
     /// the timeout). Updates the card on every client.
@@ -767,6 +769,8 @@ pub enum ThreadEvent {
         call_id: String,
         name: String,
         arguments: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subagent_run_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

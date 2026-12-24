@@ -99,6 +99,7 @@ export type StreamEvent =
       call_id: string;
       name: string;
       arguments: string;
+      summary?: string;
     }
   | {
       type: "approval_resolved";

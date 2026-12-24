@@ -1,7 +1,9 @@
-// The approval card: a tool call waiting for the user's decision. Pending
-// cards offer Approve/Deny wired to the approvals endpoint.
+// The approval card: a tool call waiting for the user's decision. Presents a
+// plain-English explanation of the action (and why the approval judge escalated
+// it, when applicable), with raw tool arguments tucked behind a collapsible
+// Details toggle.
 import { useState } from "react";
-import { ShieldWarning, ShieldCheck } from "@phosphor-icons/react";
+import { CaretDown, CaretUp, ShieldWarning, ShieldCheck } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { Frame } from "../frame";
 import { postApproval } from "../../lib/api/approvals";
@@ -19,18 +21,71 @@ function ApprovalPill({ status }: { status: "pending" | "approved" | "denied" | 
     denied: "text-destructive",
     expired: "text-muted-foreground",
   }[status];
-  return <span className={`shrink-0 text-sm font-medium ${cls}`}>{status}</span>;
+  const label = {
+    pending: "Waiting for approval",
+    approved: "Approved",
+    denied: "Denied",
+    expired: "Expired",
+  }[status];
+  return <span className={`shrink-0 text-sm font-medium ${cls}`}>{label}</span>;
+}
+
+function readArgString(args: Record<string, unknown> | null, ...keys: string[]): string | null {
+  if (!args) return null;
+  for (const k of keys) {
+    const v = args[k];
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  return null;
+}
+
+/** Readable client-side fallback explanation when a historical or un-summarized
+ *  approval_request arrives without a server-provided summary. */
+function fallbackActionSummary(
+  name: string,
+  parsedArgs: Record<string, unknown> | null,
+  locationLabel: string | null,
+): string {
+  const where = locationLabel ? ` on ${locationLabel}` : "";
+  const path = readArgString(parsedArgs, "path", "file_path", "file");
+  const cwd = readArgString(parsedArgs, "cwd");
+  switch (name) {
+    case "machine_exec":
+    case "project_exec":
+    case "execute":
+    case "exec":
+    case "bash":
+    case "shell":
+      if (cwd && locationLabel) return `Run a shell command in ${cwd} on ${locationLabel}.`;
+      if (cwd) return `Run a shell command in ${cwd}.`;
+      return `Run a shell command${where}.`;
+    case "machine_write":
+    case "project_write":
+      return path ? `Write to ${path}${where}.` : `Write a file${where}.`;
+    case "machine_edit":
+    case "project_edit":
+      return path ? `Edit ${path}${where}.` : `Edit a file${where}.`;
+    case "machine_read":
+    case "project_read":
+      return path ? `Read ${path}${where}.` : `Read a file${where}.`;
+    case "app_call_function": {
+      const app = readArgString(parsedArgs, "app", "app_slug", "slug");
+      const fn = readArgString(parsedArgs, "fn", "function", "name");
+      if (app && fn) return `Run ${fn} in ${app}.`;
+      if (fn) return `Run app action ${fn}.`;
+      if (app) return `Run an action in ${app}.`;
+      return "Run an app action.";
+    }
+    default:
+      return `Run ${toolDisplayName(name)}${where}.`;
+  }
 }
 
 /// Collapsible approval card (design spec section F), styled like the tool
 /// frames. Pending cards offer Approve/Deny wired to the approvals endpoint;
 /// the buttons optimistically disable on click and the card flips to the
-/// resolved pill when the approval_resolved frame (or a thread reload)
-/// confirms the decision. A settled response (recorded decision echoed, or
-/// the call journaled expired) settles the card directly from the POST —
-/// no frame is coming for those paths. A click whose POST hangs or lands
-/// during the gate's own settle re-enables after 15 s so it can be retried;
-/// retries are idempotent (the endpoint echoes the recorded decision).
+/// resolved status when the approval_resolved frame (or a thread reload)
+/// confirms the decision.
 export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string | null }) {
   // The optimistic click: it re-enables after 15 s if no answer settles it.
   const {
@@ -40,6 +95,7 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
     clear: clearActed,
   } = useTransient<null | "approved" | "denied">(null, 15_000);
   const [remote, setRemote] = useState<null | { status: "approved" | "denied" | "expired"; reason?: string }>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const status = remote?.status ?? a.status;
   const settled = status !== "pending";
   const busy = !settled && acted !== null;
@@ -56,9 +112,6 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
           });
           clearActed();
         }
-        // settled=false: the gate took the decision and is journaling it —
-        // the resolved frame (or a reload) lands the pill; keep the
-        // optimistic state until then.
       })
       .catch(() => clearActed());
   };
@@ -92,8 +145,6 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
       prettyArgs = JSON.stringify({ location: locationLabel, ...rest }, null, 2);
     }
   }
-  // Shell-like tools get a terminal-style command line instead of the raw
-  // JSON argument dump.
   let commandLine: string | null = null;
   if (
     a.name === "execute" ||
@@ -106,6 +157,10 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
     const cmd = parsedArgs?.command ?? parsedArgs?.cmd ?? parsedArgs?.script;
     if (typeof cmd === "string" && cmd) commandLine = cmd;
   }
+
+  const actionExplanation = a.summary?.trim() || fallbackActionSummary(a.name, parsedArgs, locationLabel);
+  const hasDetails = Boolean(prettyArgs && prettyArgs.trim() !== "" && prettyArgs.trim() !== "{}");
+
   return (
     <Frame
       icon={
@@ -117,13 +172,13 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
       }
       title={
         <>
-          <span className="font-medium text-foreground/80">{toolDisplayName(a.name)}</span>
+          <span className="font-medium text-foreground/85">{toolDisplayName(a.name)}</span>
           {locationLabel && (
             <span className="ml-2 text-muted-foreground" title={locationTitle}>
               on {locationLabel}
             </span>
           )}
-          <span className="ml-2 text-muted-foreground">{a.askedBy ? `approval for ${a.askedBy}` : "approval"}</span>
+          {a.askedBy && <span className="ml-2 text-muted-foreground">for {a.askedBy}</span>}
         </>
       }
       badge={
@@ -144,43 +199,72 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
       }
       defaultOpen={status === "pending"}
     >
-      <div className="space-y-2">
-        {commandLine !== null ? (
-          <pre className="overflow-x-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2.5 text-sm leading-relaxed">
+      <div className="space-y-2.5">
+        <p className="text-sm leading-relaxed text-foreground/95">{actionExplanation}</p>
+
+        {commandLine !== null && (
+          <pre className="overflow-x-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2 text-sm leading-relaxed">
             <span className="select-none text-muted-foreground/60">$ </span>
             {commandLine}
           </pre>
-        ) : (
-          prettyArgs && (
-            <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-md bg-muted p-2 text-muted-foreground">
-              {prettyArgs}
-            </pre>
-          )
         )}
+
         {a.judge?.reason && (
-          <p className="rounded-md border border-border bg-muted/60 px-2.5 py-2 text-muted-foreground">
-            <span className="font-medium text-foreground/70">Approval judge:</span> {a.judge.reason}
+          <p className="text-sm leading-relaxed text-muted-foreground">
+            <span className="font-medium text-foreground/75">Why it asked:</span> {a.judge.reason}
           </p>
         )}
-        {settled ? (
-          status === "expired" ? (
-            <p className="text-muted-foreground">expired — the turn was no longer waiting for this approval</p>
-          ) : status === "denied" && (remote?.reason ?? a.reason) ? (
-            <p className="text-muted-foreground">denied: {remote?.reason ?? a.reason}</p>
-          ) : status === "denied" ? (
-            <p className="text-muted-foreground">denied by user</p>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+          {settled ? (
+            status === "expired" ? (
+              <p className="text-sm text-muted-foreground">
+                Expired — the turn was no longer waiting for this approval.
+              </p>
+            ) : status === "denied" && (remote?.reason ?? a.reason) ? (
+              <p className="text-sm text-muted-foreground">Denied: {remote?.reason ?? a.reason}</p>
+            ) : status === "denied" ? (
+              <p className="text-sm text-muted-foreground">Denied by user.</p>
+            ) : (
+              <p className="text-sm text-muted-foreground">Approved — the action was allowed to run.</p>
+            )
+          ) : chatId === null ? (
+            <span />
           ) : (
-            <p className="text-muted-foreground">approved — the tool was allowed to run</p>
-          )
-        ) : chatId === null ? null : (
-          <div className="flex items-center gap-2">
-            <Button size="sm" onClick={() => act(true)} disabled={busy}>
-              Approve
-            </Button>
-            <Button size="sm" variant="outline" onClick={() => act(false)} disabled={busy}>
-              Deny
-            </Button>
-            {busy && <span className="text-muted-foreground">sending…</span>}
+            <div className="flex items-center gap-2">
+              <Button size="sm" onClick={() => act(true)} disabled={busy}>
+                Approve
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => act(false)} disabled={busy}>
+                Deny
+              </Button>
+              {busy && <span className="text-sm text-muted-foreground">Sending…</span>}
+            </div>
+          )}
+
+          {hasDetails && (
+            <button
+              type="button"
+              onClick={() => setDetailsOpen((open) => !open)}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+              aria-expanded={detailsOpen}
+            >
+              <span>{detailsOpen ? "Hide details" : "Details"}</span>
+              {detailsOpen ? (
+                <CaretUp className="size-3 shrink-0" aria-hidden="true" />
+              ) : (
+                <CaretDown className="size-3 shrink-0" aria-hidden="true" />
+              )}
+            </button>
+          )}
+        </div>
+
+        {detailsOpen && hasDetails && (
+          <div className="space-y-1.5 rounded-lg border border-border/60 bg-muted/40 p-2.5">
+            <div className="font-mono text-xs text-muted-foreground">{a.name}</div>
+            <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap font-mono text-xs text-muted-foreground">
+              {prettyArgs}
+            </pre>
           </div>
         )}
       </div>

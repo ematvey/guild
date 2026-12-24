@@ -448,11 +448,10 @@ type Deps struct {
 	Live               LivePublisher
 	Stops              *StopRegistry
 	StopPublisher      StopPublisher
-	LLM                *agentloop.LLMClient
-	MCP                *agentloop.MCPBridge
-	GatewayKey         string
-	ApprovalJudgeModel string
-	TitleModel         *config.TitleModelConfig
+	LLM               *agentloop.LLMClient
+	MCP               *agentloop.MCPBridge
+	GatewayKey        string
+	TitleModel        *config.TitleModelConfig
 	Telemetry          Telemetry
 	Push               PushNotifier
 }

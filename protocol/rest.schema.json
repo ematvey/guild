@@ -294,6 +294,10 @@
         "call_id": { "type": "string" },
         "name": { "type": "string" },
         "arguments": { "type": "string" },
+        "summary": {
+          "type": "string",
+          "description": "Omitted when absent. Plain-English explanation of what the proposed action will do."
+        },
         "subagent_run_id": { "type": "string" },
         "child_chat_id": { "type": "string" },
         "asked_by": { "type": "string" },

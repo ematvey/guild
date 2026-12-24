@@ -325,6 +325,7 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 	if machine && w.deps.Machine == nil {
 		return toolError("paired Machine is unavailable"), nil, nil
 	}
+	execPolicyAllowed := false
 	if machine && (call.Name == "project_exec" || call.Name == "machine_exec") {
 		if w.deps.MachineExecPolicy == nil {
 			return toolError("paired Machine shell execution is disabled"), nil, nil
@@ -333,13 +334,17 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 		if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil || args.Command == "" {
 			return toolError(call.Name + " requires a command"), nil, nil
 		}
-		if decision := w.deps.MachineExecPolicy.EvaluateCommand(args.Command); decision.Kind == machines.DecisionDeny {
+		decision := w.deps.MachineExecPolicy.EvaluateCommand(args.Command)
+		switch decision.Kind {
+		case machines.DecisionDeny:
 			return toolError(decision.Reason), nil, nil
+		case machines.DecisionAllow:
+			execPolicyAllowed = true
 		}
 	}
 	forceHuman := (builtin && settings.Policy.RequiresApproval("", name)) ||
 		(!builtin && (settings.Policy.RequiresApproval(server, name) || prepared.Route.RequiresApproval))
-	required := forceHuman || machineWrite
+	required := forceHuman || (machineWrite && !execPolicyAllowed)
 	approvalToolName := call.Name
 	if prepareErr == nil && prepared.Route.GatewayName != "" {
 		approvalToolName = prepared.Route.GatewayName
@@ -592,6 +597,71 @@ func isSandboxTool(name string) bool {
 	return false
 }
 
+// summarizeBuiltinApproval returns a deterministic plain-English sentence for
+// well-known Guild tools so human approval cards stay clear without extra LLM
+// round-trips. Returns "" for tools that benefit from an LLM explanation (such
+// as external MCP integrations or complex shell commands).
+func summarizeBuiltinApproval(toolName, argsJSON string) string {
+	var args map[string]any
+	_ = json.Unmarshal([]byte(argsJSON), &args)
+	str := func(keys ...string) string {
+		for _, k := range keys {
+			if v, ok := args[k].(string); ok && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+		return ""
+	}
+	switch toolName {
+	case "machine_write", "project_write":
+		if path := str("path"); path != "" {
+			return fmt.Sprintf("Write file %q on your paired device.", path)
+		}
+		return "Write a file on your paired device."
+	case "machine_edit", "project_edit":
+		if path := str("path"); path != "" {
+			return fmt.Sprintf("Edit file %q on your paired device.", path)
+		}
+		return "Edit a file on your paired device."
+	case "app_call_function":
+		app := str("app", "app_slug", "slug")
+		fn := str("fn", "function", "name")
+		switch {
+		case app != "" && fn != "":
+			return fmt.Sprintf("Run %q in app %q.", fn, app)
+		case fn != "":
+			return fmt.Sprintf("Run app action %q.", fn)
+		case app != "":
+			return fmt.Sprintf("Run an action in app %q.", app)
+		default:
+			return "Run an app function."
+		}
+	case "project_read", "machine_read":
+		if path := str("path"); path != "" {
+			return fmt.Sprintf("Read file %q from your paired device.", path)
+		}
+		return "Read a file from your paired device."
+	case "project_status", "machine_list":
+		return "Inspect files on your paired device."
+	}
+	return ""
+}
+
+// fallbackBuiltinApproval supplies a readable non-empty fallback when both
+// deterministic formatting and ExplainToolApproval return empty.
+func fallbackBuiltinApproval(toolName, argsJSON string) string {
+	var args map[string]any
+	_ = json.Unmarshal([]byte(argsJSON), &args)
+	switch toolName {
+	case "machine_exec", "project_exec", "exec", "execute", "bash", "shell":
+		if cwd, ok := args["cwd"].(string); ok && strings.TrimSpace(cwd) != "" {
+			return fmt.Sprintf("Run a shell command in %q.", strings.TrimSpace(cwd))
+		}
+		return "Run a shell command on your paired device."
+	}
+	return ""
+}
+
 func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, result *TurnResult, step int, call agentloop.ToolCall, origName string, stop restate.DurablePromise[bool], forceHuman bool) (bool, error) {
 	id := eventID(in.MessageID, step, call.ID, "approval")
 	var arguments any
@@ -620,17 +690,22 @@ func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settin
 	if !forceHuman && (mode == "full_access" || mode == "allow") {
 		decision.Approved = true
 	}
-	if !forceHuman && mode == "approve_for_me" && w.deps.ApprovalJudgeModel != "" {
+	judgeProtocol := settings.Protocol
+	if judgeProtocol == "" {
+		judgeProtocol = agentloop.OpenAIChat
+	}
+	var verdict *agentloop.JudgeVerdict
+	if !forceHuman && mode == "approve_for_me" && strings.TrimSpace(settings.Model) != "" && w.deps.LLM != nil {
 		toolSpanID := eventID(in.MessageID, step, call.ID, "tool")
 		judgeSpanID := eventID(in.MessageID, step, call.ID, "judge")
-		verdict, _ := restate.Run(ctx, func(rc restate.RunContext) (*agentloop.JudgeVerdict, error) {
+		verdict, _ = restate.Run(ctx, func(rc restate.RunContext) (*agentloop.JudgeVerdict, error) {
 			auth, err := w.deps.auth(rc, in.SubmitRequest, settings)
 			if err != nil {
 				return nil, err
 			}
 			req := agentloop.LLMStepRequest{
-				Model:       w.deps.ApprovalJudgeModel,
-				Protocol:    agentloop.OpenAIChat,
+				Model:       settings.Model,
+				Protocol:    judgeProtocol,
 				ChatID:      in.ChatID,
 				TurnID:      in.MessageID,
 				Traceparent: w.deps.traceparent(RootTraceID(in.SubmitRequest), judgeSpanID),
@@ -683,8 +758,51 @@ func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settin
 			decision.Approved = verdict.Approve
 		}
 	}
+	var actionSummary string
+	if verdict != nil && strings.TrimSpace(verdict.Summary) != "" {
+		actionSummary = strings.TrimSpace(verdict.Summary)
+	}
+	if actionSummary == "" && !decision.Approved && waitForMember {
+		actionSummary = summarizeBuiltinApproval(call.Name, call.Arguments)
+		if actionSummary == "" && strings.TrimSpace(settings.Model) != "" && w.deps.LLM != nil {
+			explainSpanID := eventID(in.MessageID, step, call.ID, "explain")
+			explained, _ := restate.Run(ctx, func(rc restate.RunContext) (string, error) {
+				auth, err := w.deps.auth(rc, in.SubmitRequest, settings)
+				if err != nil {
+					return "", nil
+				}
+				req := agentloop.LLMStepRequest{
+					Model:       settings.Model,
+					Protocol:    judgeProtocol,
+					ChatID:      in.ChatID,
+					TurnID:      in.MessageID,
+					Traceparent: w.deps.traceparent(RootTraceID(in.SubmitRequest), explainSpanID),
+				}
+				return agentloop.ExplainToolApproval(rc, func(ctx context.Context, stepReq agentloop.LLMStepRequest) (agentloop.LLMStepResult, error) {
+					return w.deps.llm(in.SubmitRequest).Step(ctx, stepReq, auth, nil, nil)
+				}, req, call.Name, call.Arguments), nil
+			}, restate.WithName("explain-tool-approval"), restate.WithMaxRetryAttempts(1))
+			actionSummary = strings.TrimSpace(explained)
+		}
+		if actionSummary == "" {
+			actionSummary = fallbackBuiltinApproval(call.Name, call.Arguments)
+		}
+	}
 	chat, callID, subagentID := in.ChatID, id, ""
 	payload := map[string]any{"type": "approval_request", "name": call.Name, "arguments": call.Arguments}
+	if actionSummary != "" {
+		payload["summary"] = actionSummary
+	}
+	if verdict != nil {
+		judgePayload := map[string]any{"approve": verdict.Approve}
+		if verdict.Reason != "" {
+			judgePayload["reason"] = verdict.Reason
+		}
+		if verdict.MS > 0 {
+			judgePayload["ms"] = verdict.MS
+		}
+		payload["judge"] = judgePayload
+	}
 	if !decision.Approved && waitForMember && in.SubagentID != "" && in.ApprovalChatID != "" {
 		chat, subagentID = in.ApprovalChatID, in.SubagentID
 		payload["subagent_run_id"], payload["child_chat_id"] = in.SubagentID, in.ChatID
