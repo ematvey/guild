@@ -779,16 +779,17 @@ func loadExecPolicy(cfg *config.Config, logger *slog.Logger) *machines.ExecPolic
 }
 
 type wireMachineInfo struct {
-	MachineID        string  `json:"machine_id"`
-	Name             string  `json:"name"`
-	OS               *string `json:"os,omitempty"`
-	OSVersion        *string `json:"os_version,omitempty"`
-	AppVersion       *string `json:"app_version,omitempty"`
-	LastIP           *string `json:"last_ip,omitempty"`
-	FirstConnectedAt string  `json:"first_connected_at"`
-	LastConnectedAt  string  `json:"last_connected_at"`
-	LastSeenAt       string  `json:"last_seen_at"`
-	Connected        bool    `json:"connected"`
+	MachineID        string                 `json:"machine_id"`
+	Name             string                 `json:"name"`
+	OS               *string                `json:"os,omitempty"`
+	OSVersion        *string                `json:"os_version,omitempty"`
+	AppVersion       *string                `json:"app_version,omitempty"`
+	LastIP           *string                `json:"last_ip,omitempty"`
+	FirstConnectedAt string                 `json:"first_connected_at"`
+	LastConnectedAt  string                 `json:"last_connected_at"`
+	LastSeenAt       string                 `json:"last_seen_at"`
+	Connected        bool                   `json:"connected"`
+	Roots            []machines.MachineRoot `json:"roots,omitempty"`
 }
 
 type wireRoutine struct {
@@ -1345,6 +1346,7 @@ func buildSnapshotProviders(
 					LastConnectedAt:  r.LastConnectedAt,
 					LastSeenAt:       r.LastSeenAt,
 					Connected:        connected,
+					Roots:            r.Roots,
 				})
 			}
 			sort.SliceStable(infos, func(i, j int) bool {

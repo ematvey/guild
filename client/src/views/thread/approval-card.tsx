@@ -241,7 +241,7 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
             <button
               type="button"
               onClick={() => setDetailsOpen((open) => !open)}
-              className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+              className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus:outline-none focus-visible:outline-none"
               aria-expanded={detailsOpen}
             >
               <span>{detailsOpen ? "Hide details" : "Details"}</span>
