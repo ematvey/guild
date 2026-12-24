@@ -1025,6 +1025,10 @@ export interface Chat {
   blocked: boolean;
   /** The latest thread event, falling back to created_at. */
   last_activity_at: string;
+  /** Short plain-text excerpt of the latest user or assistant message. */
+  last_message_preview?: string;
+  /** Author role of `last_message_preview`. */
+  last_message_role?: "user" | "assistant";
   /** Omitted when the chat is folderless. */
   project_id?: string;
   project_name?: string;

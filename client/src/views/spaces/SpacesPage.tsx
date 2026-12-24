@@ -2830,7 +2830,7 @@ export function SpaceWorkspace({
 
               {/* Folder Overview / Auto-Displayed README */}
               <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-6 py-8 sm:px-10 sm:py-10">
-                <div className="mx-auto max-w-4xl space-y-8">
+                <div className="mx-auto max-w-[var(--work-column-width,56rem)] space-y-8">
                   {/* Calm Folder Title & Quick Actions */}
                   <div className="flex flex-wrap items-start justify-between gap-4">
                     <div className="min-w-0 space-y-1">

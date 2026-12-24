@@ -1,4 +1,5 @@
-import { useRef, useState, type HTMLAttributes } from "react";
+import { useEffect, useRef, useState, type HTMLAttributes } from "react";
+import { createPortal } from "react-dom";
 import { FadeTitle } from "./chrome";
 import {
   Archive,
@@ -68,6 +69,7 @@ const ROW_ACTIONS =
 
 function RowActions({
   onOpenWorkspace,
+  onMoveToProject,
   onRename,
   onArchive,
   onDelete,
@@ -78,6 +80,7 @@ function RowActions({
   onOpenChange,
 }: {
   onOpenWorkspace?: () => void;
+  onMoveToProject?: () => void;
   onRename?: () => void;
   onArchive?: () => void;
   onDelete?: () => void;
@@ -87,7 +90,7 @@ function RowActions({
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }) {
-  if (!onOpenWorkspace && !onRename && !onArchive && !onDelete && !onPin) return null;
+  if (!onOpenWorkspace && !onMoveToProject && !onRename && !onArchive && !onDelete && !onPin) return null;
   return (
     <DropdownMenu modal={false} open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>
@@ -106,6 +109,12 @@ function RowActions({
           <DropdownMenuItem onSelect={onPin}>
             <PushPin aria-hidden="true" className="size-4" />
             {pinned ? "Unpin" : "Pin"}
+          </DropdownMenuItem>
+        )}
+        {onMoveToProject && (
+          <DropdownMenuItem onSelect={onMoveToProject}>
+            <Folder aria-hidden="true" className="size-4" />
+            Move to project
           </DropdownMenuItem>
         )}
         {onRename && (
@@ -179,6 +188,23 @@ function RowStatus({ status }: { status: RowState }) {
   }
 }
 
+/** Formats a readable date/time stamp for the sidebar thread hover popover
+ *  (`Today, 12:08 PM`, `Yesterday, 9:39 PM`, or `Dec 22, 9:39 PM`). */
+function formatHoverDateTime(iso?: string): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const now = new Date();
+  const time = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  if (d.toDateString() === now.toDateString()) return `Today, ${time}`;
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (d.toDateString() === yesterday.toDateString()) return `Yesterday, ${time}`;
+  const dateOpts: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" };
+  if (d.getFullYear() !== now.getFullYear()) dateOpts.year = "numeric";
+  return `${d.toLocaleDateString(undefined, dateOpts)}, ${time}`;
+}
+
 export function ChatListItem({
   title,
   active,
@@ -187,6 +213,7 @@ export function ChatListItem({
   onRename,
   onArchive,
   onDelete,
+  onMoveToProject,
   pinned,
   dragProps,
   onPin,
@@ -195,7 +222,11 @@ export function ChatListItem({
   routine,
   scheduledTask,
   project,
+  projectName,
   lastActivity,
+  hoverActivity,
+  lastMessagePreview,
+  lastMessageRole,
 }: {
   title: string;
   active: boolean;
@@ -205,11 +236,17 @@ export function ChatListItem({
   routine?: string;
   scheduledTask?: boolean;
   project?: boolean;
+  projectName?: string;
   lastActivity?: string;
+  /** Timestamp shown inside the frosted hover popover (even when row hides inline time). */
+  hoverActivity?: string;
+  lastMessagePreview?: string;
+  lastMessageRole?: "user" | "assistant";
   onClick: () => void;
   onRename?: (title: string) => void;
   onArchive?: () => void;
   onDelete?: () => void;
+  onMoveToProject?: () => void;
   pinned?: boolean;
   dragProps?: Pick<HTMLAttributes<HTMLButtonElement>, "draggable" | "onDragStart" | "onDragEnd">;
   onPin?: () => void;
@@ -219,8 +256,30 @@ export function ChatListItem({
 }) {
   const [editing, setEditing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const hasActions = Boolean(onRename || onArchive || onDelete || onPin);
+  const [hoverPos, setHoverPos] = useState<{ top: number; left: number } | null>(null);
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
+  const hasActions = Boolean(onRename || onArchive || onDelete || onPin || onMoveToProject);
   const displayTitle = stripMarkdown(title);
+  const previewText = lastMessagePreview ? stripMarkdown(lastMessagePreview) : "";
+  const hoverStamp = formatHoverDateTime(hoverActivity ?? lastActivity);
+  const canHoverPreview = Boolean(!editing && !menuOpen && (displayTitle || previewText || hoverStamp));
+
+  const clearHover = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHoverPos(null);
+  };
+
+  useEffect(() => {
+    if (editing || menuOpen) clearHover();
+    return () => {
+      if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+    };
+  }, [editing, menuOpen]);
+
   if (editing) {
     return (
       <div className="flex h-8 w-full items-center gap-2 rounded-md px-2">
@@ -236,10 +295,24 @@ export function ChatListItem({
   }
   return (
     <div
+      ref={rowRef}
+      onPointerEnter={(e) => {
+        if (e.pointerType !== "mouse" || !canHoverPreview) return;
+        const rect = rowRef.current?.getBoundingClientRect();
+        if (!rect) return;
+        const left = Math.min(rect.right + 10, window.innerWidth - 304);
+        const top = Math.max(12, Math.min(rect.top + rect.height / 2, window.innerHeight - 88));
+        if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = window.setTimeout(() => {
+          setHoverPos({ top, left });
+        }, 260);
+      }}
+      onPointerLeave={clearHover}
       onContextMenu={
         hasActions
           ? (event) => {
               event.preventDefault();
+              clearHover();
               setMenuOpen(true);
             }
           : undefined
@@ -252,8 +325,10 @@ export function ChatListItem({
     >
       <button
         {...dragProps}
-        onClick={onClick}
-        title={displayTitle}
+        onClick={() => {
+          clearHover();
+          onClick();
+        }}
         aria-current={active ? "page" : undefined}
         type="button"
         className="flex h-8 min-w-0 flex-1 items-center gap-1.5 pl-2 text-left outline-none"
@@ -296,6 +371,7 @@ export function ChatListItem({
           <RowActions
             open={menuOpen}
             onOpenChange={setMenuOpen}
+            onMoveToProject={onMoveToProject}
             onRename={onRename ? () => setEditing(true) : undefined}
             onArchive={onArchive}
             onDelete={onDelete}
@@ -305,6 +381,42 @@ export function ChatListItem({
           />
         </div>
       )}
+      {hoverPos &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            role="tooltip"
+            data-sidebar-thread-tooltip
+            style={{ top: hoverPos.top, left: hoverPos.left }}
+            className="pointer-events-none fixed z-50 w-72 -translate-y-1/2 rounded-xl border border-border/80 bg-popover/95 px-3 py-2.5 shadow-lg backdrop-blur-md"
+          >
+            <div className="line-clamp-2 text-sm font-medium leading-snug text-foreground">
+              {displayTitle || "New thread"}
+            </div>
+            {(projectName || hoverStamp) && (
+              <div className="mt-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                {projectName ? (
+                  <span className="inline-flex min-w-0 items-center gap-1">
+                    <Folder className="size-3 shrink-0" aria-hidden="true" />
+                    <FadeText className="min-w-0 flex-1" fadeWidth={10}>
+                      {projectName}
+                    </FadeText>
+                  </span>
+                ) : (
+                  <span />
+                )}
+                {hoverStamp && <span className="shrink-0 tabular-nums">{hoverStamp}</span>}
+              </div>
+            )}
+            {previewText && (
+              <p className="mt-1.5 line-clamp-3 text-xs leading-relaxed text-muted-foreground">
+                {lastMessageRole === "user" && <span className="font-medium text-foreground/80">You: </span>}
+                {previewText}
+              </p>
+            )}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

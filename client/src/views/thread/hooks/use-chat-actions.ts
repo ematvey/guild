@@ -3,7 +3,7 @@
 // workspace lists, so no list is re-read here.
 import { useCallback } from "react";
 import { toast } from "sonner";
-import { deleteChat as deleteChatRequest, reorderSidebarPin, updateChat } from "../../../lib/api/chats";
+import { deleteChat as deleteChatRequest, reorderSidebarPin, setChatProject, updateChat } from "../../../lib/api/chats";
 import { updateProject } from "../../../lib/api/projects";
 import { ApiError } from "../../../lib/api/request";
 
@@ -89,6 +89,16 @@ export function useChatActions() {
     }
   }, []);
 
+  const moveChatToProject = useCallback(async (id: string, projectId: string | null): Promise<boolean> => {
+    try {
+      await setChatProject(id, projectId);
+      return true;
+    } catch (error) {
+      failed(projectId ? "Could not move the chat to project" : "Could not remove the chat from project", error);
+      return false;
+    }
+  }, []);
+
   return {
     reorderPin,
     pinChat,
@@ -97,6 +107,7 @@ export function useChatActions() {
     archiveChat,
     unarchiveChat,
     deleteChat,
+    moveChatToProject,
     renameProject,
     archiveProject,
     unarchiveProject,

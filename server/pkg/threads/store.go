@@ -175,6 +175,20 @@ const chatBlockedSQL = `(EXISTS (
             AND a.payload->>'request_id' = q.payload->>'request_id')
     ))) AS blocked`
 
+// chatLastMessageJoinSQL resolves the latest non-empty user or assistant message
+// snippet for sidebar hover previews using the (chat_id, seq DESC) index.
+const chatLastMessageJoinSQL = `LEFT JOIN LATERAL (
+		  SELECT
+		    CASE WHEN e.type = 'user_message' THEN 'user' ELSE 'assistant' END AS role,
+		    left(regexp_replace(trim(COALESCE(e.payload->>'text', e.payload->>'content', '')), '\s+', ' ', 'g'), 180) AS preview
+		  FROM thread_events e
+		  WHERE e.chat_id = c.id
+		    AND e.type IN ('user_message', 'assistant_message')
+		    AND trim(COALESCE(e.payload->>'text', e.payload->>'content', '')) <> ''
+		  ORDER BY e.seq DESC
+		  LIMIT 1
+		) lm ON true`
+
 func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID string, includeDeleted, sidebarOnly bool) (*ChatRow, error) {
 	extraClause := ""
 	if sidebarOnly {
@@ -191,6 +205,7 @@ func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID str
 		       c.kagent_agent, c.kagent_session_id,
 		       c.type,
 		       COALESCE((SELECT MAX(e.created_at) FROM thread_events e WHERE e.chat_id = c.id), c.created_at),
+		       NULLIF(lm.preview, ''), lm.role,
 		       EXISTS (
 		         SELECT 1 FROM thread_events e
 		         WHERE e.chat_id = c.id AND e.type = 'assistant_message'
@@ -200,8 +215,9 @@ func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID str
 		FROM chats c
 		LEFT JOIN projects p ON p.id = c.project_id
 		LEFT JOIN machines pm ON pm.machine_id = p.machine_id AND p.machine_id <> ''
+		%s
 		WHERE c.id = $1 AND c.org_id = $2 %s
-	`, chatBlockedSQL, extraClause)
+	`, chatBlockedSQL, chatLastMessageJoinSQL, extraClause)
 
 	var r ChatRow
 	var createdAt, lastActivity time.Time
@@ -213,7 +229,7 @@ func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID str
 		&r.ProjectID, &r.ProjectName, &r.ProjectMachineLabel,
 		&r.Archived, &r.Deleted, &pinnedAt, &r.PinRank,
 		&r.KagentAgent, &r.KagentSessionID, &r.Type,
-		&lastActivity, &unread, &r.Blocked,
+		&lastActivity, &r.LastMessagePreview, &r.LastMessageRole, &unread, &r.Blocked,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound("no such thread")
@@ -250,6 +266,7 @@ func (s *Store) ListChats(ctx context.Context, orgID, userID string, archived bo
 		       c.kagent_agent, c.kagent_session_id,
 		       c.type,
 		       COALESCE((SELECT MAX(e.created_at) FROM thread_events e WHERE e.chat_id = c.id), c.created_at) AS last_activity,
+		       NULLIF(lm.preview, ''), lm.role,
 		       EXISTS (
 		         SELECT 1 FROM thread_events e
 		         WHERE e.chat_id = c.id AND e.type = 'assistant_message'
@@ -259,6 +276,7 @@ func (s *Store) ListChats(ctx context.Context, orgID, userID string, archived bo
 		FROM chats c
 		LEFT JOIN projects p ON p.id = c.project_id
 		LEFT JOIN machines pm ON pm.machine_id = p.machine_id AND p.machine_id <> ''
+		%s
 		WHERE c.org_id = $1 AND c.user_id = $2
 		  AND c.deleted_at IS NULL
 		  AND c.internal = FALSE
@@ -267,7 +285,7 @@ func (s *Store) ListChats(ctx context.Context, orgID, userID string, archived bo
 		  AND c.parent_chat_id IS NULL
 		  AND c.subagent_run_id IS NULL
 		ORDER BY (c.pinned_at IS NOT NULL) DESC, c.pin_rank ASC NULLS FIRST, c.pinned_at DESC, last_activity DESC
-	`, chatBlockedSQL, archiveFilter), orgID, userID)
+	`, chatBlockedSQL, chatLastMessageJoinSQL, archiveFilter), orgID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -285,7 +303,7 @@ func (s *Store) ListChats(ctx context.Context, orgID, userID string, archived bo
 			&r.ProjectID, &r.ProjectName, &r.ProjectMachineLabel,
 			&r.Archived, &r.Deleted, &pinnedAt, &r.PinRank,
 			&r.KagentAgent, &r.KagentSessionID, &r.Type,
-			&lastActivity, &unread, &r.Blocked,
+			&lastActivity, &r.LastMessagePreview, &r.LastMessageRole, &unread, &r.Blocked,
 		); err != nil {
 			return nil, err
 		}

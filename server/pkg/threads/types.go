@@ -63,6 +63,8 @@ type ChatRow struct {
 	Working             bool    `json:"working"`
 	Blocked             bool    `json:"blocked"`
 	LastActivityAt      string  `json:"last_activity_at"`
+	LastMessagePreview  *string `json:"last_message_preview,omitempty"`
+	LastMessageRole     *string `json:"last_message_role,omitempty"`
 	ProjectID           *string `json:"project_id,omitempty"`
 	ProjectName         *string `json:"project_name,omitempty"`
 	ProjectMachineLabel *string `json:"project_machine_label,omitempty"`

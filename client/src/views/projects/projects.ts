@@ -76,11 +76,11 @@ export interface PickedProject {
   folder?: string;
 }
 
-/** Label on the composer's chip: the project name (plus its machine) when a
- * project is set, "Choose project" in the default projectless state. */
+/** Label on the composer's chip: the project name when a project is set,
+ *  "Choose project" in the default projectless state. */
 export function projectChipLabel(p: PickedProject | null | undefined): string {
   if (!p?.name) return "Choose project";
-  return p.machine_label ? `${p.machine_label} / ${p.name}` : p.name;
+  return p.name;
 }
 
 /** Fallback chip state for an open chat, derived from the sidebar row. */

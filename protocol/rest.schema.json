@@ -910,6 +910,15 @@
           "$ref": "#/$defs/DateTime",
           "description": "The latest thread event, falling back to created_at: the sidebar's sort key."
         },
+        "last_message_preview": {
+          "type": "string",
+          "description": "Short plain-text excerpt of the latest user or assistant message. Omitted when empty."
+        },
+        "last_message_role": {
+          "type": "string",
+          "enum": ["user", "assistant"],
+          "description": "Author role of last_message_preview. Omitted when unset."
+        },
         "project_id": {
           "$ref": "#/$defs/Uuid",
           "description": "Omitted when the chat is folderless."

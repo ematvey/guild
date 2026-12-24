@@ -621,7 +621,7 @@ export function ProjectWorkspaceView({
         >
           <Skeleton className="h-4 w-36" />
         </div>
-        <div className="mx-auto w-full max-w-[44rem] px-4 py-12 sm:px-6">
+        <div className="work-page-content py-12">
           <Skeleton className="h-7 w-48" />
           <Skeleton className="mt-3 h-4 w-80" />
           <Skeleton className="mt-6 h-20 w-full rounded-3xl" />
@@ -887,7 +887,7 @@ export function ProjectWorkspaceView({
       {/* Main full-width content surface */}
       {activeTab === "chats" ? (
         <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
-          <div className="mx-auto w-full max-w-[44rem] px-4 pb-16 pt-16 sm:px-6">
+          <div className="work-page-content pb-16 pt-16">
             {/* Project title, description & quiet metadata */}
             <div>
               <h1 className="text-2xl font-semibold tracking-tight text-foreground">{project.name}</h1>

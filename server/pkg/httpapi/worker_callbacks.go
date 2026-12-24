@@ -280,12 +280,23 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 		var instructionParts []string
 		if actor.ProjectID != "" && projectsStore != nil {
 			if project, err := projectsStore.Get(ctx, turn.OrgID, actor.ProjectID, turn.UserID); err == nil && project != nil && project.ArchivedAt == nil {
-				if projInstr := strings.TrimSpace(project.Instructions); projInstr != "" {
-					header := "## Project Instructions"
-					if strings.TrimSpace(project.Name) != "" {
-						header = "## Project Instructions (" + strings.TrimSpace(project.Name) + ")"
+				projName := strings.TrimSpace(project.Name)
+				projDesc := strings.TrimSpace(project.Description)
+				projInstr := strings.TrimSpace(project.Instructions)
+				if projDesc != "" || projInstr != "" {
+					var projBuf strings.Builder
+					if projName != "" {
+						projBuf.WriteString("## Project Context (" + projName + ")")
+					} else {
+						projBuf.WriteString("## Project Context")
 					}
-					instructionParts = append(instructionParts, header+"\n\n"+projInstr)
+					if projDesc != "" {
+						projBuf.WriteString("\n\nDescription: " + projDesc)
+					}
+					if projInstr != "" {
+						projBuf.WriteString("\n\n" + projInstr)
+					}
+					instructionParts = append(instructionParts, projBuf.String())
 				}
 			}
 		}

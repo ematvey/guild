@@ -2,7 +2,16 @@
 // thread's back link), and the chat menu with its rename
 // and delete dialogs.
 import { useState } from "react";
-import { Archive, ArrowCounterClockwise, CaretDown, Link, List, PencilSimple, Trash } from "@phosphor-icons/react";
+import {
+  Archive,
+  ArrowCounterClockwise,
+  CaretDown,
+  Folder,
+  Link,
+  List,
+  PencilSimple,
+  Trash,
+} from "@phosphor-icons/react";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
@@ -31,7 +40,9 @@ import type { ChatTree } from "../../lib/api/chats";
 import { shareableUrl } from "../../lib/session";
 import { FadeTitle } from "../sidebar/chrome";
 import { ThreadTitle } from "./blocks";
+import { MoveToProjectDialog } from "../projects/CreateProjectDialog";
 import type { PickedProject } from "../projects/projects";
+import type { Project } from "../../lib/api/projects";
 
 export function ThreadHeader({
   onOpenDrawer,
@@ -55,6 +66,8 @@ export function ThreadHeader({
   onRename,
   onArchiveToggle,
   onDelete,
+  projects,
+  onMoveToProject,
 }: {
   onOpenDrawer?: () => void;
   chatId: string | null;
@@ -82,6 +95,8 @@ export function ThreadHeader({
   onRename: (title: string) => Promise<void>;
   onArchiveToggle: () => Promise<void>;
   onDelete: () => Promise<void>;
+  projects?: readonly Project[];
+  onMoveToProject?: (projectId: string | null) => Promise<void>;
 }) {
   // The menu's rename: a popup dialog around the sidebar's rename
   // transport. Enter or Save commits, Esc/cancel discards.
@@ -93,6 +108,7 @@ export function ThreadHeader({
   };
   // Deletion is not archiving: a confirmation gates the click.
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [moveOpen, setMoveOpen] = useState(false);
   const [contextPoint, setContextPoint] = useState<ContextMenuPoint | null>(null);
   const hasHeaderMenu = Boolean(showMenu);
 
@@ -109,6 +125,12 @@ export function ThreadHeader({
             <PencilSimple className="size-4" />
             Rename
           </DropdownMenuItem>
+          {onMoveToProject && !archived && (
+            <DropdownMenuItem onSelect={() => setMoveOpen(true)}>
+              <Folder className="size-4" />
+              {project ? "Move to project…" : "Move to project"}
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem onSelect={() => void onArchiveToggle()}>
             {archived ? <ArrowCounterClockwise className="size-4" /> : <Archive className="size-4" />}
             {archived ? "Unarchive" : "Archive"}
@@ -288,6 +310,16 @@ export function ThreadHeader({
           </div>
         </DialogContent>
       </Dialog>
+      {onMoveToProject && (
+        <MoveToProjectDialog
+          open={moveOpen}
+          onOpenChange={setMoveOpen}
+          chatTitle={renameSeed}
+          currentProjectId={project?.id ?? null}
+          projects={projects ?? []}
+          onSelect={onMoveToProject}
+        />
+      )}
     </header>
   );
 }

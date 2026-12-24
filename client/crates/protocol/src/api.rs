@@ -186,6 +186,10 @@ pub struct Chat {
     /// The chat's latest thread event, falling back to created_at for a chat
     /// with no events: the sidebar's recent-activity sort key.
     pub last_activity_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message_role: Option<String>,
     /// The project (named workspace folder) the chat runs in; None =
     /// folderless. Defaults for old clients.
     #[serde(default, skip_serializing_if = "Option::is_none")]

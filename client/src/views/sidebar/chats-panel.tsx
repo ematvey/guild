@@ -16,6 +16,7 @@ import {
   type PickedProject,
   type SidebarGrouping,
 } from "../projects/projects";
+import { MoveToProjectDialog } from "../projects/CreateProjectDialog";
 import { ChatListItem, ProjectHeader } from "./rows";
 import {
   AlertDialog,
@@ -95,6 +96,7 @@ export const ChatsPanel = memo(function ChatsPanel({
   onArchiveChat,
   onUnarchiveChat,
   onDeleteChat,
+  onMoveChatToProject,
 }: {
   grouping: SidebarGrouping;
   mode?: "history" | "projects";
@@ -125,9 +127,11 @@ export const ChatsPanel = memo(function ChatsPanel({
   onArchiveChat?: (id: string) => void;
   onUnarchiveChat?: (id: string) => void;
   onDeleteChat?: (id: string) => void;
+  onMoveChatToProject?: (id: string, projectId: string | null) => Promise<void> | void;
 }) {
   const [sections, setSections] = useState({ pinned: true, recent: true, archived: false });
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [moveTarget, setMoveTarget] = useState<{ id: string; title: string; projectId: string | null } | null>(null);
   const [limits, setLimits] = useState<Record<string, number>>({});
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
 
@@ -185,7 +189,11 @@ export const ChatsPanel = memo(function ChatsPanel({
         routine={chat.routine?.name}
         scheduledTask={chat.type === "routine"}
         project={mode !== "projects" && Boolean(chat.project_id)}
+        projectName={chat.project_name}
         lastActivity={showActivity ? (chat.last_activity_at ?? chat.created_at) : undefined}
+        hoverActivity={chat.last_activity_at ?? chat.created_at}
+        lastMessagePreview={chat.last_message_preview}
+        lastMessageRole={chat.last_message_role}
         active={chat.id === chatId}
         status={{
           generating: !!chat.generating,
@@ -200,6 +208,11 @@ export const ChatsPanel = memo(function ChatsPanel({
         }
         pinned={!!chat.pinned_at}
         onPin={!restricted && !sharedInbox && onPinChat ? () => onPinChat(chat.id, !chat.pinned_at) : undefined}
+        onMoveToProject={
+          !chat.archived && !sharedInbox && onMoveChatToProject && projects && projects.length > 0
+            ? () => setMoveTarget({ id: chat.id, title: chat.title ?? "", projectId: chat.project_id ?? null })
+            : undefined
+        }
         onClick={() => onOpenChat(chat.id)}
         onRename={!chat.archived && !sharedInbox && onRenameChat ? (title) => onRenameChat(chat.id, title) : undefined}
         archiveLabel={chat.archived ? "Unarchive" : undefined}
@@ -590,6 +603,19 @@ export const ChatsPanel = memo(function ChatsPanel({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      {onMoveChatToProject && (
+        <MoveToProjectDialog
+          open={moveTarget !== null}
+          onOpenChange={(open) => !open && setMoveTarget(null)}
+          chatTitle={moveTarget?.title ?? ""}
+          currentProjectId={moveTarget?.projectId ?? null}
+          projects={projects ?? []}
+          onSelect={async (nextProjectId) => {
+            if (!moveTarget) return;
+            await onMoveChatToProject(moveTarget.id, nextProjectId);
+          }}
+        />
+      )}
     </div>
   );
 });

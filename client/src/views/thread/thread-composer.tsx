@@ -268,7 +268,6 @@ export function ThreadComposer({
   machineOnline,
   centered = false,
   centeredHeading = "What should we work on?",
-  onlineMachines,
   setComposerEl,
 }: {
   assistantInbox: boolean;
@@ -1018,16 +1017,6 @@ export function ThreadComposer({
               </Button>
             </div>
           </div>
-        </div>
-      )}
-      {showCentered && onlineMachines && onlineMachines.length > 0 && (
-        <div className="mt-3.5 flex flex-wrap items-center justify-center gap-x-5 gap-y-1 text-xs text-muted-foreground/75">
-          {onlineMachines.map((m) => (
-            <span key={m.name} className="inline-flex items-center gap-1.5">
-              <span aria-hidden="true" className="size-1.5 rounded-full bg-emerald-500" />
-              <span>{m.name} online</span>
-            </span>
-          ))}
         </div>
       )}
     </div>

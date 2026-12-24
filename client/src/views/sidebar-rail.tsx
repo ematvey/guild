@@ -9,13 +9,22 @@ import {
   MagnifyingGlass,
   NotePencil,
   Gear,
+  Plus,
   SquaresFour,
   Package,
   Plug,
 } from "@phosphor-icons/react";
-import { DropdownMenuItem, DropdownMenuSeparator } from "@guild/ui/components/dropdown-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@guild/ui/components/dropdown-menu";
 import { Button } from "@guild/ui/components/button";
 import { modKey } from "../components/hotkey-hint";
+import { useMachines } from "../lib/machines-store";
 import { HAS_SHELL } from "../lib/session";
 import { UserBadge } from "../components/user-badge";
 import { ServerMenuItems } from "./server-menu";
@@ -168,6 +177,8 @@ export function SidebarMenu({
   onAddWorkspace?: (baseUrl?: string) => void;
   workspaceName?: string;
 }) {
+  const machines = useMachines();
+  const onlineCount = (machines ?? []).filter((m) => m.connected).length;
   return (
     <div className="flex shrink-0 items-center gap-1 border-t border-border/60 px-1.5 py-2">
       <div className="min-w-0 flex-1">
@@ -213,17 +224,71 @@ export function SidebarMenu({
           </DropdownMenuItem>
         </UserBadge>
       </div>
-      <Button
-        variant="ghost"
-        size="icon"
-        aria-label="Set up a device"
-        title="Set up a device"
-        aria-haspopup="dialog"
-        className="shrink-0 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
-        onClick={onSetupDevice}
-      >
-        <Devices />
-      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={onlineCount > 0 ? `Devices (${onlineCount} online)` : "Devices"}
+            title={onlineCount > 0 ? `Devices (${onlineCount} online)` : "Devices"}
+            className="relative shrink-0 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <Devices />
+            {onlineCount > 0 && (
+              <span
+                aria-hidden="true"
+                className="absolute right-1.5 top-1.5 size-2 rounded-full bg-emerald-500 ring-2 ring-sidebar"
+              />
+            )}
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent side="top" align="end" sideOffset={8} className="w-64">
+          <DropdownMenuLabel>Devices</DropdownMenuLabel>
+          {machines && machines.length > 0 ? (
+            <div data-scrollable className="max-h-56 overflow-y-auto py-0.5">
+              {machines.map((m) => {
+                const rootCount = m.roots?.length ?? 0;
+                return (
+                  <DropdownMenuItem
+                    key={m.machine_id}
+                    onSelect={() => onOpenSettings("machine")}
+                    className="flex flex-col items-start gap-0.5 py-1.5"
+                  >
+                    <div className="flex w-full items-center gap-2">
+                      <span
+                        aria-hidden="true"
+                        className={`size-1.5 shrink-0 rounded-full ${m.connected ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
+                      />
+                      <FadeText className="min-w-0 flex-1 text-sm font-medium text-foreground" fadeWidth={12}>
+                        {m.name}
+                      </FadeText>
+                      <span className="shrink-0 text-xs text-muted-foreground">
+                        {m.connected ? "online" : "offline"}
+                      </span>
+                    </div>
+                    {rootCount > 0 && (
+                      <span className="pl-3.5 text-xs text-muted-foreground">
+                        {rootCount} {rootCount === 1 ? "allowed folder" : "allowed folders"}
+                      </span>
+                    )}
+                  </DropdownMenuItem>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="px-2 py-2 text-xs text-muted-foreground">No paired devices yet.</div>
+          )}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem className="text-sm" onSelect={() => onOpenSettings("machine")}>
+            <Gear />
+            Manage devices &amp; folders
+          </DropdownMenuItem>
+          <DropdownMenuItem className="text-sm" onSelect={onSetupDevice}>
+            <Plus />
+            Set up a device
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   );
 }

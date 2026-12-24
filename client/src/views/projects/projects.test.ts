@@ -119,9 +119,9 @@ describe("projectChipLabel", () => {
     expect(projectChipLabel({ id: "x", name: "" })).toBe("Choose project");
   });
 
-  it("a project shows its name, plus the machine when known", () => {
+  it("a project shows its name without any machine prefix", () => {
     expect(projectChipLabel({ id: "p", name: "web" })).toBe("web");
-    expect(projectChipLabel({ id: "p", name: "web", machine_label: "devbox" })).toBe("devbox / web");
+    expect(projectChipLabel({ id: "p", name: "web", machine_label: "devbox" })).toBe("web");
   });
 });
 

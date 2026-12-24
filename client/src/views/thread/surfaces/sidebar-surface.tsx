@@ -47,6 +47,7 @@ export const SidebarSurface = memo(function SidebarSurface({
     archiveChat,
     unarchiveChat,
     deleteChat,
+    moveChatToProject,
     renameProject,
     archiveProject,
     unarchiveProject,
@@ -95,6 +96,13 @@ export const SidebarSurface = memo(function SidebarSurface({
     [unarchiveProject],
   );
 
+  const moveChatRow = useCallback(
+    async (id: string, nextProjectId: string | null) => {
+      await moveChatToProject(id, nextProjectId);
+    },
+    [moveChatToProject],
+  );
+
   return (
     <ChatsPanel
       mode={mode}
@@ -124,6 +132,7 @@ export const SidebarSurface = memo(function SidebarSurface({
       onArchiveChat={archiveChatRow}
       onUnarchiveChat={unarchiveChatRow}
       onDeleteChat={deleteChatRow}
+      onMoveChatToProject={moveChatRow}
     />
   );
 });

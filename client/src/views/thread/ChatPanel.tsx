@@ -5,13 +5,12 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { readDraft, writeDraft } from "../../lib/drafts";
-import { HAS_ENGINE, HAS_SHELL, apiUrl } from "../../lib/session";
+import { HAS_SHELL, apiUrl } from "../../lib/session";
 import { runningWebBundle, useWorkspaceIdentity, webBundleOutdated } from "../../lib/workspace-store";
-import { machineId } from "../../lib/machine-rpc";
 import { chatProjectOf, type PickedProject } from "../projects/projects";
 import { titleBarDrag } from "../../lib/titlebar";
 import { ThreadOverlays } from "./ThreadOverlays";
-import { agentDeleting, busyFrom, remoteMachine, pruneStopping, threadAccess, threadFacts } from "./status";
+import { agentDeleting, busyFrom, pruneStopping, threadAccess, threadFacts } from "./status";
 import { CHAT_ROOT, type ChatRoute } from "./route";
 import type { PushRoute } from "./hooks/use-thread-route";
 import { ThreadPane } from "./thread-pane";
@@ -102,7 +101,7 @@ export const ChatPanel = memo(function ChatPanel({
   bridgeRef,
 }: ChatPanelProps) {
   const { chats, chatStatus, subagentTrees, archivedChats, projects, machines } = useChatData();
-  const { renameChat, archiveChat, unarchiveChat, deleteChat } = useChatActions();
+  const { renameChat, archiveChat, unarchiveChat, deleteChat, moveChatToProject } = useChatActions();
   const [previewTabs, setPreviewTabs] = useState<PreviewTab[]>([]);
   const previewRef = route.preview ?? null;
   const openPreview = useCallback<OpenPreview>(
@@ -227,9 +226,6 @@ export const ChatPanel = memo(function ChatPanel({
   // survives navigation, so returning to a chat renders its tree at once.
   const subagentNodes = viewChatId ? (subagentTrees[viewChatId] ?? []) : [];
   const currentProject = pickedProject ?? chatProjectOf(openRow);
-  // This client's own engine: its machine runs its own tools, so it is never
-  // a remote machine with presence to show.
-  const localMachineId = HAS_ENGINE ? machineId() : undefined;
   const outgoing = useOutgoing({
     composer,
     thread,
@@ -445,15 +441,17 @@ export const ChatPanel = memo(function ChatPanel({
     await deleteChat(viewChatId);
     pushRoute(CHAT_ROOT);
   }, [viewChatId, deleteChat, pushRoute]);
-  const boundProject = projects?.find((project) => project.id === currentProject?.id);
-  const projectChat = currentProject && openRow?.project_id === currentProject.id ? openRow : undefined;
-  const isCloudOnlyProject = boundProject !== undefined && !boundProject.machine_id;
-  const projectMachineId = isCloudOnlyProject
-    ? undefined
-    : (projectChat?.machine_id ?? (boundProject?.machine_id || undefined));
-  const machineLabel = isCloudOnlyProject ? null : (projectChat?.machine_label ?? currentProject?.machine_label);
-  const machine = remoteMachine({ machineId: projectMachineId, rowLabel: machineLabel, machines, localMachineId });
-  const projectMachineLabel = isCloudOnlyProject ? null : (machine?.label ?? machineLabel);
+  const headerMoveToProject = useCallback(
+    async (projectId: string | null) => {
+      if (!viewChatId) return;
+      const ok = await moveChatToProject(viewChatId, projectId);
+      if (ok) {
+        pushRoute({ projectId }, { replace: true });
+      }
+    },
+    [viewChatId, moveChatToProject, pushRoute],
+  );
+  const projectMachineLabel = null;
 
   const loadEarlierNearTop = useCallback(() => {
     void loadEarlier();
@@ -601,10 +599,6 @@ export const ChatPanel = memo(function ChatPanel({
     !holdingFirstSend &&
     access === "writable" &&
     !assistantInbox;
-  const onlineMachines = useMemo(
-    () => (machines ?? []).filter((m) => m.connected).map((m) => ({ name: m.name })),
-    [machines],
-  );
   const availableProjects = useMemo<PickedProject[]>(
     () =>
       (projects ?? []).map((p) => ({
@@ -699,7 +693,7 @@ export const ChatPanel = memo(function ChatPanel({
                       : null
                 }
                 machineLabel={projectMachineLabel}
-                machineOnline={machine?.online}
+                machineOnline={undefined}
                 onOpenDevices={() => onOpenSettingsSection("machine")}
                 onOpenProject={(projectId) => {
                   pushRoute({ ...CHAT_ROOT, projectId });
@@ -722,6 +716,8 @@ export const ChatPanel = memo(function ChatPanel({
                 onRename={renameOpenChat}
                 onArchiveToggle={headerArchive}
                 onDelete={headerDelete}
+                projects={projects ?? []}
+                onMoveToProject={headerMoveToProject}
               />
 
               <div className="relative z-10 shrink-0 [&:not(:empty)]:pt-11">
@@ -798,10 +794,9 @@ export const ChatPanel = memo(function ChatPanel({
                 availableProjects={availableProjects}
                 onPickProject={handlePickProject}
                 machineLabel={projectMachineLabel}
-                machineOnline={machine?.online}
+                machineOnline={undefined}
                 centered={isNewThreadCentered}
                 centeredHeading={currentProject ? `Work in ${currentProject.name}` : "What should we work on?"}
-                onlineMachines={onlineMachines}
                 setComposerEl={scroll.setComposerEl}
               />
             </div>

@@ -2,9 +2,11 @@
 // documents, optional description, and optional standing instructions. Paired
 // devices and allowed local folders live in Settings → Devices.
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { Check, Folder, MagnifyingGlass } from "@phosphor-icons/react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
 import { Button } from "@guild/ui/components/button";
+import { FadeText } from "@guild/ui/components/fade-text";
 import { Input } from "@guild/ui/components/input";
 import { Textarea } from "@guild/ui/components/textarea";
 import { toast } from "sonner";
@@ -123,6 +125,126 @@ export function CreateProjectDialog({
             </Button>
           </div>
         </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Compact project picker dialog used to move an existing thread into or out of a Project. */
+export function MoveToProjectDialog({
+  open,
+  onOpenChange,
+  chatTitle,
+  currentProjectId,
+  projects,
+  onSelect,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  chatTitle: string;
+  currentProjectId: string | null;
+  projects: readonly Project[];
+  onSelect: (projectId: string | null) => Promise<void> | void;
+}) {
+  const [query, setQuery] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setQuery("");
+      setSaving(false);
+    }
+  }, [open]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return projects;
+    return projects.filter((p) => p.name.toLowerCase().includes(q) || p.description?.toLowerCase().includes(q));
+  }, [projects, query]);
+
+  const choose = async (projectId: string | null) => {
+    if (saving) return;
+    if (projectId === currentProjectId) {
+      onOpenChange(false);
+      return;
+    }
+    setSaving(true);
+    try {
+      await onSelect(projectId);
+      onOpenChange(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>Move to project</DialogTitle>
+          <DialogDescription>
+            Choose a project for “{chatTitle || "New thread"}”. Project instructions and workspace docs apply on the
+            next turn.
+          </DialogDescription>
+        </DialogHeader>
+        {projects.length > 6 && (
+          <div className="relative">
+            <MagnifyingGlass
+              className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <Input
+              autoFocus
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Filter projects…"
+              className="h-8 pl-8 text-sm"
+            />
+          </div>
+        )}
+        <div data-scrollable className="-mx-1 max-h-64 space-y-0.5 overflow-y-auto px-1">
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void choose(null)}
+            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors hover:bg-accent ${
+              currentProjectId === null ? "bg-foreground/[0.06]" : ""
+            }`}
+          >
+            <span className="min-w-0 flex-1 text-foreground">No project</span>
+            {currentProjectId === null && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
+          </button>
+          {filtered.map((p) => {
+            const selected = currentProjectId === p.id;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                disabled={saving}
+                onClick={() => void choose(p.id)}
+                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors hover:bg-accent ${
+                  selected ? "bg-foreground/[0.06]" : ""
+                }`}
+              >
+                <Folder className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <div className="min-w-0 flex-1">
+                  <FadeText className="text-sm text-foreground" fadeWidth={12}>
+                    {p.name}
+                  </FadeText>
+                  {p.description && (
+                    <FadeText className="text-xs text-muted-foreground" fadeWidth={12}>
+                      {p.description}
+                    </FadeText>
+                  )}
+                </div>
+                {selected && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
+              </button>
+            );
+          })}
+          {filtered.length === 0 && (
+            <p className="py-4 text-center text-xs text-muted-foreground">No matching projects.</p>
+          )}
+        </div>
       </DialogContent>
     </Dialog>
   );

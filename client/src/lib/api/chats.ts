@@ -100,6 +100,11 @@ export async function updateChat(id: string, patch: UpdateChatRequest): Promise<
   await request<unknown>("PATCH", thread(id), patch);
 }
 
+/** Moves an idle thread into a Project, or removes it from its current Project (`null`). */
+export async function setChatProject(id: string, projectId: string | null): Promise<ChatSummary> {
+  return request<ChatSummary>("POST", `${thread(id)}/project`, { project_id: projectId });
+}
+
 /** Soft-deletes a chat. The thread leaves every list; its transcript stays.
  *  Deletion is separate from archiving and cannot be undone in the app. */
 export async function deleteChat(id: string): Promise<void> {
