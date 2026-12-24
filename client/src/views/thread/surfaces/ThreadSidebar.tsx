@@ -277,7 +277,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
           <SheetContent
             id="work-sidebar"
             side="left"
-            className="guild-sidebar-theme w-72 gap-0 bg-sidebar p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+            className="guild-sidebar-theme w-72 max-w-[85vw] gap-0 bg-sidebar p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
             hideClose
           >
             <SheetTitle className="sr-only">Guild sidebar</SheetTitle>

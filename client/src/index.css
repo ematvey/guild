@@ -245,13 +245,13 @@ html:hover .work-sidebar-scroll,
    UI elements use text-sm (14 px default), content uses text-base (15 px
    default), and page titles use text-lg, one step larger than content
    (17 px default). The middle size (Medium) is the default. Each step is a
-   fixed grid, and the narrow-screen shift adds 2 px to each font size and
-   3 px to each line height.
+   fixed grid, and the mobile shift (<= 767 px, matching useIsMobile) adds
+   4 px to each font size and 6 px to each line height.
 
-   Layout spacing, radii, content column width and dialog width scale follow
-   the same --ui-scale value, so controls, gaps and containers grow or shrink
-   with the text. The chrome row beside native window controls resets these
-   tokens in titlebar.ts and stays fixed. */
+   Layout spacing, radii, icons, content column width and dialog width scale
+   follow the same --ui-scale value, so controls, icons, gaps and containers
+   grow or shrink with the text. The chrome row beside native window controls
+   resets these tokens in titlebar.ts and stays fixed on desktop. */
 :root {
   --spacing: calc(0.25rem * var(--ui-scale));
   --container-xs: calc(20rem * var(--ui-scale));
@@ -329,35 +329,8 @@ html[data-work-text-size="xxxl"] {
   --text-lg: 25px;
   --text-lg--line-height: 37.5px;
 }
-@media (max-width: 640px) {
+@media (max-width: 767px) {
   :root {
-    --ui-scale: 1.1429;
-    --text-sm: 16px;
-    --text-sm--line-height: 23px;
-    --text-base: 17px;
-    --text-base--line-height: 25.5px;
-    --text-lg: 19px;
-    --text-lg--line-height: 28.5px;
-  }
-  html[data-work-text-size="xs"] {
-    --ui-scale: 0.8571;
-    --text-sm: 12px;
-    --text-sm--line-height: 17.5px;
-    --text-base: 13px;
-    --text-base--line-height: 19.5px;
-    --text-lg: 15px;
-    --text-lg--line-height: 22.5px;
-  }
-  html[data-work-text-size="sm"] {
-    --ui-scale: 1;
-    --text-sm: 14px;
-    --text-sm--line-height: 20px;
-    --text-base: 15px;
-    --text-base--line-height: 22.5px;
-    --text-lg: 17px;
-    --text-lg--line-height: 25.5px;
-  }
-  html[data-work-text-size="lg"] {
     --ui-scale: 1.2857;
     --text-sm: 18px;
     --text-sm--line-height: 26px;
@@ -366,7 +339,25 @@ html[data-work-text-size="xxxl"] {
     --text-lg: 21px;
     --text-lg--line-height: 31.5px;
   }
-  html[data-work-text-size="xl"] {
+  html[data-work-text-size="xs"] {
+    --ui-scale: 1;
+    --text-sm: 14px;
+    --text-sm--line-height: 20px;
+    --text-base: 15px;
+    --text-base--line-height: 22.5px;
+    --text-lg: 17px;
+    --text-lg--line-height: 25.5px;
+  }
+  html[data-work-text-size="sm"] {
+    --ui-scale: 1.1429;
+    --text-sm: 16px;
+    --text-sm--line-height: 23px;
+    --text-base: 17px;
+    --text-base--line-height: 25.5px;
+    --text-lg: 19px;
+    --text-lg--line-height: 28.5px;
+  }
+  html[data-work-text-size="lg"] {
     --ui-scale: 1.4286;
     --text-sm: 20px;
     --text-sm--line-height: 29px;
@@ -375,7 +366,7 @@ html[data-work-text-size="xxxl"] {
     --text-lg: 23px;
     --text-lg--line-height: 34.5px;
   }
-  html[data-work-text-size="xxl"] {
+  html[data-work-text-size="xl"] {
     --ui-scale: 1.5714;
     --text-sm: 22px;
     --text-sm--line-height: 31.5px;
@@ -384,7 +375,7 @@ html[data-work-text-size="xxxl"] {
     --text-lg: 25px;
     --text-lg--line-height: 37.5px;
   }
-  html[data-work-text-size="xxxl"] {
+  html[data-work-text-size="xxl"] {
     --ui-scale: 1.7143;
     --text-sm: 24px;
     --text-sm--line-height: 34.5px;
@@ -392,6 +383,15 @@ html[data-work-text-size="xxxl"] {
     --text-base--line-height: 37.5px;
     --text-lg: 27px;
     --text-lg--line-height: 40.5px;
+  }
+  html[data-work-text-size="xxxl"] {
+    --ui-scale: 1.8571;
+    --text-sm: 26px;
+    --text-sm--line-height: 37.5px;
+    --text-base: 27px;
+    --text-base--line-height: 40.5px;
+    --text-lg: 29px;
+    --text-lg--line-height: 43.5px;
   }
 }
 
