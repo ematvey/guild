@@ -122,79 +122,92 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
             const roots = m.roots ?? [];
             const canPickFolder = m.connected || (HAS_ENGINE && m.machine_id === localMachineId);
             return (
-              <div key={m.machine_id} className="space-y-2 py-3 text-sm">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
-                    {m.connected ? (
-                      <span className="inline-flex size-2 shrink-0 rounded-full bg-emerald-500" />
-                    ) : (
-                      <span className="size-2 shrink-0 rounded-full bg-muted-foreground/40" />
-                    )}
-                    <Cpu className="size-3.5 shrink-0 text-muted-foreground" />
-                    <span className="min-w-0 flex-1">
-                      <span className="flex flex-wrap items-baseline gap-x-2">
-                        <span className="min-w-0 break-words font-medium text-foreground">{m.name}</span>
-                        {!m.connected && (
-                          <span className="shrink-0 text-xs text-muted-foreground">
-                            last seen {relativeTime(m.last_seen_at)}
-                          </span>
-                        )}
-                      </span>
-                      {!m.connected && meta && (
-                        <span className="mt-0.5 block break-words text-xs text-muted-foreground">{meta}</span>
+              <div key={m.machine_id} className="space-y-2.5 py-3.5 text-sm">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex min-w-0 items-center justify-between gap-2 sm:flex-1 sm:justify-start">
+                    <div className="flex min-w-0 items-center gap-2">
+                      {m.connected ? (
+                        <span className="inline-flex size-2 shrink-0 rounded-full bg-emerald-500" />
+                      ) : (
+                        <span className="size-2 shrink-0 rounded-full bg-muted-foreground/40" />
                       )}
+                      <Cpu className="size-3.5 shrink-0 text-muted-foreground" />
+                      <FadeText className="min-w-0 font-medium text-foreground" fadeWidth={12}>
+                        {m.name}
+                      </FadeText>
+                    </div>
+                    <span className="shrink-0 text-xs text-muted-foreground sm:hidden">
+                      {m.connected ? "connected" : `last seen ${relativeTime(m.last_seen_at)}`}
                     </span>
+                    {!m.connected && (
+                      <span className="hidden shrink-0 text-xs text-muted-foreground sm:inline">
+                        last seen {relativeTime(m.last_seen_at)}
+                      </span>
+                    )}
                   </div>
-                  <div className="flex shrink-0 items-center gap-2 pl-3">
+                  {!m.connected && meta && (
+                    <span className="block break-words pl-5 text-xs text-muted-foreground sm:hidden">{meta}</span>
+                  )}
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5 pl-4 sm:gap-2 sm:pl-3">
                     {canPickFolder && (
                       <Button
                         type="button"
                         variant="ghost"
                         size="sm"
                         disabled={addingRoot}
-                        className="h-7 gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+                        className="h-8 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground sm:h-7 pointer-coarse:h-9"
                         onClick={() => void handleAddFolder(m)}
                       >
                         <FolderPlus className="size-3.5" />
                         <span>Add folder</span>
                       </Button>
                     )}
-                    <span className="text-xs text-muted-foreground">{m.connected ? "connected" : ""}</span>
+                    <span className="hidden text-xs text-muted-foreground sm:inline">
+                      {m.connected ? "connected" : ""}
+                    </span>
                     <Button
                       variant="ghost"
                       size="sm"
-                      className="h-7 text-xs text-destructive"
+                      className="h-8 px-2 text-xs text-destructive sm:h-7 pointer-coarse:h-9"
                       onClick={() => setTarget(m)}
                     >
                       Deauthorize
                     </Button>
                   </div>
                 </div>
+                {!m.connected && meta && (
+                  <span className="hidden break-words pl-6 text-xs text-muted-foreground sm:block">{meta}</span>
+                )}
 
                 {/* Approved local folders on this device */}
-                <div className="pl-6">
+                <div className="pl-3 sm:pl-6">
                   {roots.length > 0 ? (
                     <div className="space-y-1">
                       {roots.map((r) => (
                         <div
                           key={r.id}
-                          className="group flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs hover:bg-foreground/[0.04]"
+                          className="group flex items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-xs hover:bg-foreground/[0.04] sm:items-center sm:py-1"
                         >
-                          <div className="flex min-w-0 flex-1 items-center gap-2">
-                            <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                            <span className="shrink-0 font-medium text-foreground">{r.label}</span>
-                            <FadeText className="min-w-0 flex-1 font-mono text-muted-foreground" fadeWidth={14}>
-                              {r.folder}
-                            </FadeText>
+                          <div className="flex min-w-0 flex-1 items-start gap-2 sm:items-center">
+                            <Folder
+                              className="mt-0.5 size-3.5 shrink-0 text-muted-foreground sm:mt-0"
+                              aria-hidden="true"
+                            />
+                            <div className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-center sm:gap-2">
+                              <span className="shrink-0 font-medium text-foreground">{r.label}</span>
+                              <FadeText className="min-w-0 flex-1 font-mono text-muted-foreground" fadeWidth={14}>
+                                {r.folder}
+                              </FadeText>
+                            </div>
                           </div>
                           <button
                             type="button"
                             onClick={() => void handleRemoveRoot(m, r.id)}
                             aria-label={`Remove ${r.label}`}
                             title={`Remove ${r.label}`}
-                            className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-foreground/[0.08] hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
+                            className="inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-foreground/[0.08] hover:text-foreground sm:size-5 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:size-8 pointer-coarse:opacity-100"
                           >
-                            <X className="size-3" />
+                            <X className="size-3.5 sm:size-3" />
                           </button>
                         </div>
                       ))}
@@ -231,12 +244,12 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
       </Dialog>
 
       <Dialog open={target !== null} onOpenChange={(open) => !open && setTarget(null)}>
-        <DialogContent>
+        <DialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Deauthorize {target?.name}?</DialogTitle>
             <DialogDescription>
-              The machine is removed from this list and its app is signed out. Chats that ran there continue on the
-              server. A machine with projects bound to it refuses — delete those projects first.
+              This device and its allowed folders are removed from your list and its app is signed out. Your projects
+              and chats remain untouched.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

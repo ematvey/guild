@@ -27,7 +27,7 @@ function ApprovalPill({ status }: { status: "pending" | "approved" | "denied" | 
     denied: "Denied",
     expired: "Expired",
   }[status];
-  return <span className={`shrink-0 text-sm font-medium ${cls}`}>{label}</span>;
+  return <span className={`shrink-0 text-xs font-medium sm:text-sm ${cls}`}>{label}</span>;
 }
 
 function readArgString(args: Record<string, unknown> | null, ...keys: string[]): string | null {
@@ -227,10 +227,10 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
             <span />
           ) : (
             <div className="flex items-center gap-2">
-              <Button size="sm" onClick={() => act(true)} disabled={busy}>
+              <Button size="sm" className="pointer-coarse:h-9" onClick={() => act(true)} disabled={busy}>
                 Approve
               </Button>
-              <Button size="sm" variant="outline" onClick={() => act(false)} disabled={busy}>
+              <Button size="sm" variant="outline" className="pointer-coarse:h-9" onClick={() => act(false)} disabled={busy}>
                 Deny
               </Button>
               {busy && <span className="text-sm text-muted-foreground">Sending…</span>}
@@ -241,7 +241,7 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
             <button
               type="button"
               onClick={() => setDetailsOpen((open) => !open)}
-              className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus:outline-none focus-visible:outline-none"
+              className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus:outline-none focus-visible:outline-none pointer-coarse:py-1.5"
               aria-expanded={detailsOpen}
             >
               <span>{detailsOpen ? "Hide details" : "Details"}</span>

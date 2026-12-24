@@ -453,7 +453,7 @@ const GenButton: R<"Button"> = ({ props }) => {
       variant="ghost"
       disabled={disabled}
       aria-pressed={chosen || undefined}
-      className={`h-8 rounded-lg px-3 text-sm font-normal shadow-none transition-colors ${GENUI_BUTTON_TONE[variant]} ${chosen ? "border-foreground/30 bg-foreground/[0.14] text-foreground disabled:opacity-100" : ""}`}
+      className={`h-auto min-h-8 whitespace-normal rounded-lg px-3 py-1.5 text-left text-sm font-normal shadow-none transition-colors pointer-coarse:min-h-9 ${GENUI_BUTTON_TONE[variant]} ${chosen ? "border-foreground/30 bg-foreground/[0.14] text-foreground disabled:opacity-100" : ""}`}
       onClick={() => {
         if (validation && variant === "primary" && !validation.validateForm()) return;
         void triggerAction(props.label, formName, props.action as Parameters<typeof triggerAction>[2]);

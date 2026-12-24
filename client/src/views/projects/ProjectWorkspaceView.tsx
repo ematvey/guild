@@ -1013,7 +1013,7 @@ export function ProjectWorkspaceView({
             event.preventDefault();
             setHeaderContextPoint({ x: event.clientX, y: event.clientY });
           }}
-          className={`guild-liquid-glass-header flex ${TOP_ROW} shrink-0 items-center justify-between gap-3 px-4 ${CAPTION_BUTTONS_INSET}`}
+          className={`guild-liquid-glass-header flex ${TOP_ROW} shrink-0 items-center justify-between gap-2 px-3 sm:gap-3 sm:px-4 ${CAPTION_BUTTONS_INSET}`}
         >
           <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
             {onBackToProjects && (
@@ -1030,17 +1030,17 @@ export function ProjectWorkspaceView({
                 </span>
               </>
             )}
-            <FadeText as="span" className="max-w-64 font-semibold text-foreground" fadeWidth={16}>
+            <FadeText as="span" className="min-w-0 max-w-64 flex-1 font-semibold text-foreground" fadeWidth={16}>
               {project.name}
             </FadeText>
           </nav>
 
-          <div className="flex shrink-0 items-center gap-3">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
             {!isArchived && (
               <button
                 type="button"
                 onClick={() => setShareOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-sm text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-sm text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground sm:h-7"
                 title="Project sharing"
               >
                 <Users className="size-4 shrink-0" aria-hidden="true" />
@@ -1048,15 +1048,17 @@ export function ProjectWorkspaceView({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => onOpenWorkspace(project.id)}
-              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-sm text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
-              title="Open project workspace documents"
-            >
-              <Stack className="size-4 shrink-0" aria-hidden="true" />
-              <span>{docCount > 0 ? `${docCount} ${docCount === 1 ? "doc" : "docs"}` : "Workspace"}</span>
-            </button>
+            {docCount > 0 && (
+              <button
+                type="button"
+                onClick={() => onOpenWorkspace(project.id)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-sm text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground sm:h-7"
+                title="Open project files"
+              >
+                <Stack className="size-4 shrink-0" aria-hidden="true" />
+                <span>{`${docCount} ${docCount === 1 ? "doc" : "docs"}`}</span>
+              </button>
+            )}
 
             {projectOptionsMenu}
           </div>
@@ -1073,7 +1075,7 @@ export function ProjectWorkspaceView({
       {/* Main full-width content surface */}
       {activeTab === "chats" ? (
         <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
-          <div className="work-page-content pb-16 pt-16">
+          <div className="work-page-content pb-12 pt-8 sm:pb-16 sm:pt-16">
             {/* Project title, description & quiet metadata */}
             <div>
               <h1 className="text-2xl font-semibold tracking-tight text-foreground">{project.name}</h1>
@@ -1607,7 +1609,7 @@ export function ProjectWorkspaceView({
                               onClick={() => void handleUnlinkSpace(sp)}
                               title={`Unlink ${sp.name}`}
                               aria-label={`Unlink ${sp.name}`}
-                              className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 opacity-0 transition-opacity hover:bg-foreground/[0.06] hover:text-foreground group-hover:opacity-100 focus:opacity-100"
+                              className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 opacity-100 transition-opacity hover:bg-foreground/[0.06] hover:text-foreground sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 pointer-coarse:size-8 pointer-coarse:opacity-100"
                             >
                               <X className="size-3.5" aria-hidden="true" />
                             </button>
@@ -1633,7 +1635,7 @@ export function ProjectWorkspaceView({
                   })}
                 </div>
               ) : (
-                <div className="flex items-center justify-between gap-3 rounded-xl border border-foreground/[0.07] bg-card/25 px-4 py-3 text-sm text-muted-foreground">
+                <div className="flex flex-col items-start justify-between gap-2 rounded-xl border border-foreground/[0.07] bg-card/25 px-4 py-3 text-sm text-muted-foreground sm:flex-row sm:items-center sm:gap-3">
                   <span>No spaces linked yet. Agents can still read any space you have access to.</span>
                   {canEdit && !isArchived && (
                     <button
@@ -1881,7 +1883,7 @@ export function ProjectWorkspaceView({
 
       {/* Edit project details dialog */}
       <Dialog open={detailsOpen} onOpenChange={setDetailsOpen}>
-        <DialogContent className="max-w-md">
+        <DialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Edit project details</DialogTitle>
           </DialogHeader>
@@ -1925,7 +1927,7 @@ export function ProjectWorkspaceView({
 
       {/* Create & link standalone Space dialog */}
       <Dialog open={createSpaceOpen} onOpenChange={setCreateSpaceOpen}>
-        <DialogContent className="max-w-md">
+        <DialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-md">
           <DialogHeader>
             <DialogTitle>New space</DialogTitle>
             <DialogDescription>

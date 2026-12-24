@@ -242,7 +242,7 @@ export function SidebarMenu({
             )}
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent side="top" align="end" sideOffset={8} className="w-64">
+        <DropdownMenuContent side="top" align="end" sideOffset={8} className="w-64 max-w-[calc(100vw-2rem)]">
           <DropdownMenuLabel>Devices</DropdownMenuLabel>
           {machines && machines.length > 0 ? (
             <div data-scrollable className="max-h-56 overflow-y-auto py-0.5">
