@@ -903,6 +903,7 @@ export interface Project {
   member_count?: number;
   doc_count?: number;
   linked_space_count?: number;
+  chat_count?: number;
   /** RFC 3339 timestamp. */
   created_at: string;
 }

@@ -90,6 +90,49 @@ export async function listChats(): Promise<ChatSummary[] | null> {
   }
 }
 
+export interface ChatListCursor {
+  before_activity: string;
+  before_id: string;
+}
+
+export interface ListChatsPageOptions {
+  archived?: boolean;
+  /** Filter to one project's threads (UUID). Mutually exclusive with `ungroupedOnly`. */
+  projectId?: string;
+  /** Filter to ungrouped threads (`project_id=none`). */
+  ungroupedOnly?: boolean;
+  limit: number;
+  beforeActivity?: string;
+  beforeId?: string;
+}
+
+export interface ChatListPage {
+  chats: ChatSummary[];
+  hasMore: boolean;
+  nextCursor: ChatListCursor | null;
+}
+
+/** Loads one server-paginated slice of threads for sidebar "Show more". */
+export async function listChatsPage(opts: ListChatsPageOptions): Promise<ChatListPage> {
+  const params = new URLSearchParams();
+  if (opts.archived) params.set("archived", "1");
+  if (opts.ungroupedOnly) params.set("project_id", "none");
+  else if (opts.projectId) params.set("project_id", opts.projectId);
+  params.set("limit", String(opts.limit));
+  if (opts.beforeActivity) params.set("before_activity", opts.beforeActivity);
+  if (opts.beforeId) params.set("before_id", opts.beforeId);
+  const res = await request<{
+    chats?: ChatSummary[];
+    has_more?: boolean;
+    next_cursor?: ChatListCursor | null;
+  }>("GET", `/api/v1/threads?${params.toString()}`);
+  return {
+    chats: res?.chats ?? [],
+    hasMore: Boolean(res?.has_more),
+    nextCursor: res?.next_cursor ?? null,
+  };
+}
+
 /// Renames and/or archives a chat. Archived chats drop out of `listChats`
 /// but direct links still resolve; `archived: false` unarchives.
 export async function reorderSidebarPin(id: string, anchorId: string, after: boolean): Promise<void> {

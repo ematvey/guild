@@ -235,4 +235,60 @@ describe("ChatsPanel history pagination", () => {
     expect(screen.getByText(active.title!)).toBeDefined();
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
+
+  it("triggers server pagination callbacks and shows loading state for Chats, Projects, and Archived", () => {
+    const onLoadMoreRecent = vi.fn();
+    const onLoadMoreProject = vi.fn();
+    const onLoadMoreArchived = vi.fn();
+    const proj = project("p-big", "Big project");
+    const chats = [
+      { ...chat("u-1", "Recent 1", null), archived: false },
+      { ...chat("p-1", "Proj chat 1", proj.id), archived: false },
+    ];
+    const { rerender } = render(
+      <ChatsPanel
+        grouping={sidebarGrouping(chats)}
+        projects={[proj]}
+        archivedChats={[chat("a-1", "Archived 1", null)]}
+        loadingChats={false}
+        chatId={null}
+        onOpenChat={() => {}}
+        hasMoreRecent
+        onLoadMoreRecent={onLoadMoreRecent}
+        hasMoreProject={(id) => id === proj.id}
+        onLoadMoreProject={onLoadMoreProject}
+        hasMoreArchived
+        onLoadMoreArchived={onLoadMoreArchived}
+      />,
+    );
+
+    const recentRegion = within(screen.getByRole("region", { name: "Chats" }));
+    fireEvent.click(recentRegion.getByRole("button", { name: "Show more" }));
+    expect(onLoadMoreRecent).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand Big project" }));
+    const projectsRegion = within(screen.getByRole("region", { name: "Projects" }));
+    fireEvent.click(projectsRegion.getByRole("button", { name: "Show more" }));
+    expect(onLoadMoreProject).toHaveBeenCalledWith(proj.id);
+
+    fireEvent.click(screen.getByText("Archived"));
+    const archivedRegion = within(screen.getByRole("region", { name: "Archived" }));
+    fireEvent.click(archivedRegion.getByRole("button", { name: "Show more" }));
+    expect(onLoadMoreArchived).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <ChatsPanel
+        grouping={sidebarGrouping(chats)}
+        projects={[proj]}
+        archivedChats={[chat("a-1", "Archived 1", null)]}
+        loadingChats={false}
+        chatId={null}
+        onOpenChat={() => {}}
+        hasMoreRecent
+        loadingMoreRecent
+        onLoadMoreRecent={onLoadMoreRecent}
+      />,
+    );
+    expect(within(screen.getByRole("region", { name: "Chats" })).getByRole("button", { name: "Loading…" })).toBeDefined();
+  });
 });

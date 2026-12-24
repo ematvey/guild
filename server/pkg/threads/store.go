@@ -23,6 +23,14 @@ const (
 	ThreadStateByteBudget = 512 * 1024
 	// SessionRestoredSummary is the canonical durable event summary on Session replacement.
 	SessionRestoredSummary = "Session was restored from transcript"
+	// SidebarUngroupedInitialLimit bounds the initial ungrouped active threads pushed over WS.
+	SidebarUngroupedInitialLimit = 30
+	// SidebarProjectInitialLimit bounds the initial active threads per project pushed over WS.
+	SidebarProjectInitialLimit = 5
+	// SidebarArchivedInitialLimit bounds the initial archived threads pushed over WS.
+	SidebarArchivedInitialLimit = 30
+	// MaxListChatsLimit caps a single REST thread list page.
+	MaxListChatsLimit = 100
 )
 
 // Store manages Threads, durable events, Turn commands, attachments, tool artifacts,
@@ -251,6 +259,301 @@ func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID str
 	return &r, nil
 }
 
+// ListChatsOptions controls filtered, cursor-paginated thread listing.
+type ListChatsOptions struct {
+	Archived       bool
+	ProjectID      string
+	UngroupedOnly  bool
+	Limit          int
+	BeforeActivity *time.Time
+	BeforeID       string
+}
+
+// ChatListCursor identifies the last row of a thread list page for keyset pagination.
+type ChatListCursor struct {
+	BeforeActivity string `json:"before_activity"`
+	BeforeID       string `json:"before_id"`
+}
+
+// ChatListPage is one server-paginated slice of a member's threads.
+type ChatListPage struct {
+	Chats      []ChatRow
+	HasMore    bool
+	NextCursor *ChatListCursor
+}
+
+// SidebarChatsSnapshot is the bounded initial payload pushed over the member socket.
+type SidebarChatsSnapshot struct {
+	Chats          []ChatRow
+	HasMore        bool
+	ProjectHasMore []string
+}
+
+func (s *Store) scanChatRow(rows pgx.Rows, extra ...any) (ChatRow, error) {
+	var r ChatRow
+	var createdAt, lastActivity time.Time
+	var pinnedAt *time.Time
+	var unread bool
+	dest := make([]any, 0, 23+len(extra))
+	dest = append(dest,
+		&r.ID, &r.OrgID, &r.UserID, &r.Title, &createdAt,
+		&r.MachineID, &r.MachineLabel, &r.Generating,
+		&r.ProjectID, &r.ProjectName, &r.ProjectMachineLabel,
+		&r.Archived, &r.Deleted, &pinnedAt, &r.PinRank,
+		&r.KagentAgent, &r.KagentSessionID, &r.Type,
+		&lastActivity, &r.LastMessagePreview, &r.LastMessageRole, &unread, &r.Blocked,
+	)
+	dest = append(dest, extra...)
+	if err := rows.Scan(dest...); err != nil {
+		return ChatRow{}, err
+	}
+	r.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
+	r.LastActivityAt = lastActivity.UTC().Format(time.RFC3339Nano)
+	if pinnedAt != nil {
+		str := pinnedAt.UTC().Format(time.RFC3339Nano)
+		r.PinnedAt = &str
+	}
+	r.Unread = unread && !r.Generating
+	r.Working = r.Generating
+	if r.MachineID != nil && *r.MachineID != "" && s.online != nil {
+		r.MachineOnline = s.online.MachineOnline(*r.MachineID)
+	}
+	return r, nil
+}
+
+// ListSidebarChats returns the bounded initial active-thread snapshot for the sidebar:
+// all pinned or generating threads, the newest ungroupedLimit ungrouped threads, and the
+// newest perProjectLimit threads per project, together with exact has_more metadata.
+func (s *Store) ListSidebarChats(ctx context.Context, orgID, userID string, ungroupedLimit, perProjectLimit int) (*SidebarChatsSnapshot, error) {
+	if ungroupedLimit <= 0 {
+		ungroupedLimit = SidebarUngroupedInitialLimit
+	}
+	if perProjectLimit <= 0 {
+		perProjectLimit = SidebarProjectInitialLimit
+	}
+	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
+		WITH base AS (
+		  SELECT c.id,
+		         c.project_id,
+		         c.pinned_at,
+		         c.pin_rank,
+		         c.generating,
+		         COALESCE((SELECT MAX(e.created_at) FROM thread_events e WHERE e.chat_id = c.id), c.created_at) AS last_activity
+		  FROM chats c
+		  WHERE c.org_id = $1 AND c.user_id = $2
+		    AND c.deleted_at IS NULL
+		    AND c.internal = FALSE
+		    AND c.type = 'user'
+		    AND c.archived_at IS NULL
+		    AND c.parent_chat_id IS NULL
+		    AND c.subagent_run_id IS NULL
+		),
+		ranked AS (
+		  SELECT id, project_id, pinned_at, pin_rank, generating, last_activity,
+		         ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY last_activity DESC, id DESC) AS rn,
+		         COUNT(*) OVER (PARTITION BY project_id) AS part_total
+		  FROM base
+		)
+		SELECT c.id::text, c.org_id::text, c.user_id::text, c.title, c.created_at,
+		       c.machine_id, c.machine_label, c.generating,
+		       c.project_id::text, p.name, pm.label,
+		       c.archived_at IS NOT NULL, c.deleted_at IS NOT NULL,
+		       c.pinned_at, c.pin_rank,
+		       c.kagent_agent, c.kagent_session_id,
+		       c.type,
+		       r.last_activity,
+		       NULLIF(lm.preview, ''), lm.role,
+		       EXISTS (
+		         SELECT 1 FROM thread_events e
+		         WHERE e.chat_id = c.id AND e.type = 'assistant_message'
+		           AND e.seq > COALESCE((SELECT cr.last_read_seq FROM chat_reads cr WHERE cr.chat_id = c.id AND cr.user_id = $2), 0)
+		       ) AS unread,
+		       %s,
+		       r.part_total
+		FROM ranked r
+		JOIN chats c ON c.id = r.id
+		LEFT JOIN projects p ON p.id = c.project_id
+		LEFT JOIN machines pm ON pm.machine_id = p.machine_id AND p.machine_id <> ''
+		%s
+		WHERE (r.project_id IS NULL AND r.rn <= $3)
+		   OR (r.project_id IS NOT NULL AND r.rn <= $4)
+		   OR r.pinned_at IS NOT NULL
+		   OR r.generating = TRUE
+		ORDER BY (c.pinned_at IS NOT NULL) DESC, c.pin_rank ASC NULLS FIRST, c.pinned_at DESC, r.last_activity DESC, c.id DESC
+	`, chatBlockedSQL, chatLastMessageJoinSQL), orgID, userID, ungroupedLimit, perProjectLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]ChatRow, 0)
+	totalUngrouped := 0
+	returnedUngrouped := 0
+	totalByProject := make(map[string]int)
+	returnedByProject := make(map[string]int)
+	projectOrder := make([]string, 0)
+
+	for rows.Next() {
+		var partTotal int
+		r, err := s.scanChatRow(rows, &partTotal)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+		if r.ProjectID == nil || *r.ProjectID == "" {
+			totalUngrouped = partTotal
+			returnedUngrouped++
+		} else {
+			pid := *r.ProjectID
+			if _, seen := totalByProject[pid]; !seen {
+				projectOrder = append(projectOrder, pid)
+			}
+			totalByProject[pid] = partTotal
+			returnedByProject[pid]++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	var projectHasMore []string
+	for _, pid := range projectOrder {
+		if totalByProject[pid] > returnedByProject[pid] {
+			projectHasMore = append(projectHasMore, pid)
+		}
+	}
+	return &SidebarChatsSnapshot{
+		Chats:          out,
+		HasMore:        totalUngrouped > returnedUngrouped,
+		ProjectHasMore: projectHasMore,
+	}, nil
+}
+
+// ListChatsPage lists a filtered, keyset-paginated page of non-deleted Threads for (orgID, userID).
+// Rows are ordered by last_activity DESC, id DESC so keyset pagination stays stable as new messages arrive.
+func (s *Store) ListChatsPage(ctx context.Context, orgID, userID string, opts ListChatsOptions) (*ChatListPage, error) {
+	args := []any{orgID, userID}
+	nextArg := func(v any) string {
+		args = append(args, v)
+		return fmt.Sprintf("$%d", len(args))
+	}
+
+	var baseConds []string
+	baseConds = append(baseConds,
+		"c.org_id = $1",
+		"c.user_id = $2",
+		"c.deleted_at IS NULL",
+		"c.internal = FALSE",
+		"c.type = 'user'",
+		"c.parent_chat_id IS NULL",
+		"c.subagent_run_id IS NULL",
+	)
+	if opts.Archived {
+		baseConds = append(baseConds, "c.archived_at IS NOT NULL")
+	} else {
+		baseConds = append(baseConds, "c.archived_at IS NULL")
+	}
+	if opts.UngroupedOnly {
+		baseConds = append(baseConds, "c.project_id IS NULL")
+	} else if opts.ProjectID != "" {
+		baseConds = append(baseConds, fmt.Sprintf("c.project_id = %s::uuid", nextArg(opts.ProjectID)))
+	}
+
+	cursorWhere := ""
+	if opts.BeforeActivity != nil {
+		tsArg := nextArg(opts.BeforeActivity.UTC())
+		if opts.BeforeID != "" {
+			idArg := nextArg(opts.BeforeID)
+			cursorWhere = fmt.Sprintf("WHERE (b.last_activity < %s) OR (b.last_activity = %s AND b.id < %s::uuid)", tsArg, tsArg, idArg)
+		} else {
+			cursorWhere = fmt.Sprintf("WHERE b.last_activity < %s", tsArg)
+		}
+	}
+
+	limit := opts.Limit
+	if limit > MaxListChatsLimit {
+		limit = MaxListChatsLimit
+	}
+	limitClause := ""
+	if limit > 0 {
+		limitClause = fmt.Sprintf("LIMIT %s", nextArg(limit+1))
+	}
+
+	query := fmt.Sprintf(`
+		WITH base AS (
+		  SELECT c.id,
+		         COALESCE((SELECT MAX(e.created_at) FROM thread_events e WHERE e.chat_id = c.id), c.created_at) AS last_activity
+		  FROM chats c
+		  WHERE %s
+		),
+		page AS (
+		  SELECT b.id, b.last_activity
+		  FROM base b
+		  %s
+		  ORDER BY b.last_activity DESC, b.id DESC
+		  %s
+		)
+		SELECT c.id::text, c.org_id::text, c.user_id::text, c.title, c.created_at,
+		       c.machine_id, c.machine_label, c.generating,
+		       c.project_id::text, p.name, pm.label,
+		       c.archived_at IS NOT NULL, c.deleted_at IS NOT NULL,
+		       c.pinned_at, c.pin_rank,
+		       c.kagent_agent, c.kagent_session_id,
+		       c.type,
+		       pg.last_activity,
+		       NULLIF(lm.preview, ''), lm.role,
+		       EXISTS (
+		         SELECT 1 FROM thread_events e
+		         WHERE e.chat_id = c.id AND e.type = 'assistant_message'
+		           AND e.seq > COALESCE((SELECT cr.last_read_seq FROM chat_reads cr WHERE cr.chat_id = c.id AND cr.user_id = $2), 0)
+		       ) AS unread,
+		       %s
+		FROM page pg
+		JOIN chats c ON c.id = pg.id
+		LEFT JOIN projects p ON p.id = c.project_id
+		LEFT JOIN machines pm ON pm.machine_id = p.machine_id AND p.machine_id <> ''
+		%s
+		ORDER BY pg.last_activity DESC, c.id DESC
+	`, strings.Join(baseConds, " AND "), cursorWhere, limitClause, chatBlockedSQL, chatLastMessageJoinSQL)
+
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]ChatRow, 0)
+	for rows.Next() {
+		r, err := s.scanChatRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	hasMore := false
+	if limit > 0 && len(out) > limit {
+		hasMore = true
+		out = out[:limit]
+	}
+	var nextCursor *ChatListCursor
+	if hasMore && len(out) > 0 {
+		last := out[len(out)-1]
+		nextCursor = &ChatListCursor{
+			BeforeActivity: last.LastActivityAt,
+			BeforeID:       last.ID,
+		}
+	}
+	return &ChatListPage{
+		Chats:      out,
+		HasMore:    hasMore,
+		NextCursor: nextCursor,
+	}, nil
+}
+
 // ListChats lists active or archived non-deleted Threads for (orgID, userID).
 func (s *Store) ListChats(ctx context.Context, orgID, userID string, archived bool) ([]ChatRow, error) {
 	archiveFilter := "c.archived_at IS NULL"
@@ -293,30 +596,9 @@ func (s *Store) ListChats(ctx context.Context, orgID, userID string, archived bo
 
 	out := make([]ChatRow, 0)
 	for rows.Next() {
-		var r ChatRow
-		var createdAt, lastActivity time.Time
-		var pinnedAt *time.Time
-		var unread bool
-		if err := rows.Scan(
-			&r.ID, &r.OrgID, &r.UserID, &r.Title, &createdAt,
-			&r.MachineID, &r.MachineLabel, &r.Generating,
-			&r.ProjectID, &r.ProjectName, &r.ProjectMachineLabel,
-			&r.Archived, &r.Deleted, &pinnedAt, &r.PinRank,
-			&r.KagentAgent, &r.KagentSessionID, &r.Type,
-			&lastActivity, &r.LastMessagePreview, &r.LastMessageRole, &unread, &r.Blocked,
-		); err != nil {
+		r, err := s.scanChatRow(rows)
+		if err != nil {
 			return nil, err
-		}
-		r.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
-		r.LastActivityAt = lastActivity.UTC().Format(time.RFC3339Nano)
-		if pinnedAt != nil {
-			s := pinnedAt.UTC().Format(time.RFC3339Nano)
-			r.PinnedAt = &s
-		}
-		r.Unread = unread && !r.Generating
-		r.Working = r.Generating
-		if r.MachineID != nil && *r.MachineID != "" && s.online != nil {
-			r.MachineOnline = s.online.MachineOnline(*r.MachineID)
 		}
 		out = append(out, r)
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -2928,5 +2929,204 @@ func TestCaptureThreadStateOmitsLiveBuffersWhenIdle(t *testing.T) {
 	}
 	if !running.Generating || running.Text != buffers.Text || running.Thinking != buffers.Thinking || running.Phase != buffers.Phase {
 		t.Fatalf("running thread state lost live buffers: %+v", running)
+	}
+}
+
+func TestSidebarBootstrapAndCursorPagination(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+	pool := f.store.Pool()
+
+	// Create a project for per-project pagination checks.
+	projectID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO projects (id, org_id, user_id, name, folder, machine_id)
+		 VALUES ($1, $2, $3, 'Alpha', '', '')`,
+		projectID, f.orgID, f.alice.ID,
+	); err != nil {
+		t.Fatalf("insert project: %v", err)
+	}
+
+	base := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+	// Create 5 ungrouped active chats (u0 oldest .. u4 newest); pin u0 (oldest) to verify pinned inclusion.
+	ungroupedIDs := make([]string, 5)
+	for i := 0; i < 5; i++ {
+		title := fmt.Sprintf("Ungrouped %d", i)
+		c, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, &title, nil)
+		if err != nil {
+			t.Fatalf("CreateChat u%d: %v", i, err)
+		}
+		ungroupedIDs[i] = c.ID
+		ts := base.Add(time.Duration(i) * time.Minute)
+		if _, err := pool.Exec(ctx, `UPDATE chats SET created_at = $2 WHERE id = $1`, c.ID, ts); err != nil {
+			t.Fatalf("set created_at u%d: %v", i, err)
+		}
+	}
+	pinned := true
+	if _, err := f.store.UpdateChat(ctx, f.orgID, ungroupedIDs[0], f.alice, false, nil, nil, &pinned); err != nil {
+		t.Fatalf("pin u0: %v", err)
+	}
+
+	// Create 4 project chats (p0 oldest .. p3 newest).
+	projectChatIDs := make([]string, 4)
+	for i := 0; i < 4; i++ {
+		title := fmt.Sprintf("Proj %d", i)
+		c, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, &title, &projectID)
+		if err != nil {
+			t.Fatalf("CreateChat p%d: %v", i, err)
+		}
+		projectChatIDs[i] = c.ID
+		ts := base.Add(time.Duration(10+i) * time.Minute)
+		if _, err := pool.Exec(ctx, `UPDATE chats SET created_at = $2 WHERE id = $1`, c.ID, ts); err != nil {
+			t.Fatalf("set created_at p%d: %v", i, err)
+		}
+	}
+
+	// Create 3 archived chats (a0 oldest .. a2 newest).
+	archivedIDs := make([]string, 3)
+	for i := 0; i < 3; i++ {
+		title := fmt.Sprintf("Arch %d", i)
+		c, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, &title, nil)
+		if err != nil {
+			t.Fatalf("CreateChat a%d: %v", i, err)
+		}
+		archivedIDs[i] = c.ID
+		ts := base.Add(time.Duration(20+i) * time.Minute)
+		if _, err := pool.Exec(ctx, `UPDATE chats SET created_at = $2, archived_at = $2 WHERE id = $1`, c.ID, ts); err != nil {
+			t.Fatalf("set archived a%d: %v", i, err)
+		}
+	}
+
+	// 1. ListSidebarChats(ungrouped=2, perProject=2):
+	//    ungrouped should return u4, u3 (top 2) + u0 (pinned) => 3 of 5 returned => HasMore=true.
+	//    project should return p3, p2 (top 2) => 2 of 4 returned => ProjectHasMore=[projectID].
+	snap, err := f.store.ListSidebarChats(ctx, f.orgID, f.alice.ID, 2, 2)
+	if err != nil {
+		t.Fatalf("ListSidebarChats: %v", err)
+	}
+	if !snap.HasMore {
+		t.Fatalf("expected snap.HasMore=true")
+	}
+	if len(snap.ProjectHasMore) != 1 || snap.ProjectHasMore[0] != projectID {
+		t.Fatalf("expected ProjectHasMore=[%s], got %+v", projectID, snap.ProjectHasMore)
+	}
+	gotIDs := make(map[string]bool, len(snap.Chats))
+	for _, r := range snap.Chats {
+		gotIDs[r.ID] = true
+	}
+	for _, want := range []string{ungroupedIDs[4], ungroupedIDs[3], ungroupedIDs[0], projectChatIDs[3], projectChatIDs[2]} {
+		if !gotIDs[want] {
+			t.Fatalf("missing expected chat %s in sidebar snapshot", want)
+		}
+	}
+	if gotIDs[ungroupedIDs[2]] || gotIDs[ungroupedIDs[1]] || gotIDs[projectChatIDs[1]] || gotIDs[projectChatIDs[0]] {
+		t.Fatalf("unexpected overflow chat in sidebar snapshot: %+v", gotIDs)
+	}
+
+	// 2. When ungrouped limit covers all remaining unpinned rows (limit=4 + 1 pinned = all 5), HasMore must be false.
+	snapFull, err := f.store.ListSidebarChats(ctx, f.orgID, f.alice.ID, 4, 4)
+	if err != nil {
+		t.Fatalf("ListSidebarChats(4,4): %v", err)
+	}
+	if snapFull.HasMore {
+		t.Fatalf("expected HasMore=false when all ungrouped chats are returned")
+	}
+	if len(snapFull.ProjectHasMore) != 0 {
+		t.Fatalf("expected empty ProjectHasMore, got %+v", snapFull.ProjectHasMore)
+	}
+
+	// 3. HTTP cursor pagination on GET /api/v1/threads?project_id=none&limit=2 walks all 5 ungrouped chats with zero skips/dups.
+	handler := threads.NewHandler(f.store, f.objs, f.cfg, &stubTurnRuntime{}, nil)
+	mux := http.NewServeMux()
+	requireUser := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), f.alice)))
+		})
+	}
+	handler.RegisterRoutes(mux, requireUser)
+
+	type listResp struct {
+		Chats      []threads.ChatRow       `json:"chats"`
+		HasMore    bool                    `json:"has_more"`
+		NextCursor *threads.ChatListCursor `json:"next_cursor"`
+	}
+	getPage := func(rawURL string) listResp {
+		req := httptest.NewRequest(http.MethodGet, rawURL, nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", rawURL, rec.Code, rec.Body.String())
+		}
+		var out listResp
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode %s: %v", rawURL, err)
+		}
+		return out
+	}
+
+	var walked []string
+	p1 := getPage("/api/v1/threads?project_id=none&limit=2")
+	if len(p1.Chats) != 2 || !p1.HasMore || p1.NextCursor == nil {
+		t.Fatalf("page 1 unexpected: len=%d has_more=%v cursor=%+v", len(p1.Chats), p1.HasMore, p1.NextCursor)
+	}
+	for _, c := range p1.Chats {
+		walked = append(walked, c.ID)
+	}
+	p2 := getPage(fmt.Sprintf("/api/v1/threads?project_id=none&limit=2&before_activity=%s&before_id=%s",
+		p1.NextCursor.BeforeActivity, p1.NextCursor.BeforeID))
+	if len(p2.Chats) != 2 || !p2.HasMore || p2.NextCursor == nil {
+		t.Fatalf("page 2 unexpected: len=%d has_more=%v cursor=%+v", len(p2.Chats), p2.HasMore, p2.NextCursor)
+	}
+	for _, c := range p2.Chats {
+		walked = append(walked, c.ID)
+	}
+	p3 := getPage(fmt.Sprintf("/api/v1/threads?project_id=none&limit=2&before_activity=%s&before_id=%s",
+		p2.NextCursor.BeforeActivity, p2.NextCursor.BeforeID))
+	if len(p3.Chats) != 1 || p3.HasMore || p3.NextCursor != nil {
+		t.Fatalf("page 3 unexpected: len=%d has_more=%v cursor=%+v", len(p3.Chats), p3.HasMore, p3.NextCursor)
+	}
+	walked = append(walked, p3.Chats[0].ID)
+
+	wantOrder := []string{ungroupedIDs[4], ungroupedIDs[3], ungroupedIDs[2], ungroupedIDs[1], ungroupedIDs[0]}
+	for i := range wantOrder {
+		if walked[i] != wantOrder[i] {
+			t.Fatalf("walked[%d] = %s, want %s (full=%v)", i, walked[i], wantOrder[i], walked)
+		}
+	}
+
+	// 4. Project-scoped pagination & archived pagination via HTTP.
+	projP1 := getPage(fmt.Sprintf("/api/v1/threads?project_id=%s&limit=2", projectID))
+	if len(projP1.Chats) != 2 || !projP1.HasMore || projP1.Chats[0].ID != projectChatIDs[3] || projP1.Chats[1].ID != projectChatIDs[2] {
+		t.Fatalf("project page 1 unexpected: %+v", projP1)
+	}
+	projP2 := getPage(fmt.Sprintf("/api/v1/threads?project_id=%s&limit=2&before_activity=%s&before_id=%s",
+		projectID, projP1.NextCursor.BeforeActivity, projP1.NextCursor.BeforeID))
+	if len(projP2.Chats) != 2 || projP2.HasMore || projP2.Chats[0].ID != projectChatIDs[1] || projP2.Chats[1].ID != projectChatIDs[0] {
+		t.Fatalf("project page 2 unexpected: %+v", projP2)
+	}
+
+	archP1 := getPage("/api/v1/threads?archived=1&limit=2")
+	if len(archP1.Chats) != 2 || !archP1.HasMore || archP1.Chats[0].ID != archivedIDs[2] || archP1.Chats[1].ID != archivedIDs[1] {
+		t.Fatalf("archived page 1 unexpected: %+v", archP1)
+	}
+	archP2 := getPage(fmt.Sprintf("/api/v1/threads?archived=1&limit=2&before_activity=%s&before_id=%s",
+		archP1.NextCursor.BeforeActivity, archP1.NextCursor.BeforeID))
+	if len(archP2.Chats) != 1 || archP2.HasMore || archP2.Chats[0].ID != archivedIDs[0] {
+		t.Fatalf("archived page 2 unexpected: %+v", archP2)
+	}
+
+	// 5. Validation errors return 400.
+	for _, bad := range []string{
+		"/api/v1/threads?limit=0",
+		"/api/v1/threads?project_id=not-a-uuid",
+		"/api/v1/threads?before_id=" + crypto.UUIDv7(),
+		"/api/v1/threads?before_activity=not-a-date",
+	} {
+		req := httptest.NewRequest(http.MethodGet, bad, nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("GET %s: status=%d, want 400", bad, rec.Code)
+		}
 	}
 }

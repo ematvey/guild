@@ -1589,21 +1589,38 @@ func (f *FeedForwarder) pushChatRow(ctx context.Context, orgID, userID, chatID s
 	f.sendToUser(userID, ServerFrame{Type: "chat_row", Chat: row})
 }
 
+func boolPtrIfTrue(v bool) *bool {
+	if !v {
+		return nil
+	}
+	t := true
+	return &t
+}
+
 func (f *FeedForwarder) pushWorkspaceParts(ctx context.Context, orgID, userID string, parts []string) {
 	for _, p := range parts {
 		switch p {
 		case "chats":
 			if f.store != nil {
-				if chats, err := f.store.ListChats(ctx, orgID, userID, false); err == nil {
-					f.sendToUser(userID, ServerFrame{Type: "thread_list", Chats: chats})
+				if snap, err := f.store.ListSidebarChats(ctx, orgID, userID, threads.SidebarUngroupedInitialLimit, threads.SidebarProjectInitialLimit); err == nil {
+					f.sendToUser(userID, ServerFrame{
+						Type:           "thread_list",
+						Chats:          snap.Chats,
+						HasMore:        boolPtrIfTrue(snap.HasMore),
+						ProjectHasMore: snap.ProjectHasMore,
+					})
 				} else {
 					f.logger.Warn("push workspace chats failed", "org_id", orgID, "user_id", sanitizeLogField(userID), "err", err)
 				}
 			}
 		case "archived":
 			if f.store != nil {
-				if chats, err := f.store.ListChats(ctx, orgID, userID, true); err == nil {
-					f.sendToUser(userID, ServerFrame{Type: "archived_thread_list", Chats: chats})
+				if page, err := f.store.ListChatsPage(ctx, orgID, userID, threads.ListChatsOptions{Archived: true, Limit: threads.SidebarArchivedInitialLimit}); err == nil {
+					f.sendToUser(userID, ServerFrame{
+						Type:    "archived_thread_list",
+						Chats:   page.Chats,
+						HasMore: boolPtrIfTrue(page.HasMore),
+					})
 				} else {
 					f.logger.Warn("push workspace archived chats failed", "org_id", orgID, "user_id", sanitizeLogField(userID), "err", err)
 				}
@@ -1737,21 +1754,30 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 	if f.store != nil {
 		if sinkAllows(sink, "thread_list") {
 			run("thread_list", func(pctx context.Context) error {
-				chats, err := f.store.ListChats(pctx, orgID, userID, false)
+				snap, err := f.store.ListSidebarChats(pctx, orgID, userID, threads.SidebarUngroupedInitialLimit, threads.SidebarProjectInitialLimit)
 				if err != nil {
 					return err
 				}
-				sink.Send(ServerFrame{Type: "thread_list", Chats: chats})
+				sink.Send(ServerFrame{
+					Type:           "thread_list",
+					Chats:          snap.Chats,
+					HasMore:        boolPtrIfTrue(snap.HasMore),
+					ProjectHasMore: snap.ProjectHasMore,
+				})
 				return nil
 			})
 		}
 		if sinkAllows(sink, "archived_thread_list") {
 			run("archived_thread_list", func(pctx context.Context) error {
-				archived, err := f.store.ListChats(pctx, orgID, userID, true)
+				page, err := f.store.ListChatsPage(pctx, orgID, userID, threads.ListChatsOptions{Archived: true, Limit: threads.SidebarArchivedInitialLimit})
 				if err != nil {
 					return err
 				}
-				sink.Send(ServerFrame{Type: "archived_thread_list", Chats: archived})
+				sink.Send(ServerFrame{
+					Type:    "archived_thread_list",
+					Chats:   page.Chats,
+					HasMore: boolPtrIfTrue(page.HasMore),
+				})
 				return nil
 			})
 		}

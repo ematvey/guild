@@ -238,7 +238,8 @@ export function ProjectsDirectoryView({
       const archChats = (archivedRows ?? []).filter((c) => c.project_id === p.id);
       const combined = [...liveChats, ...archChats].sort(byRecentActivity);
       const latest = combined[0]?.last_activity_at ?? combined[0]?.created_at ?? p.created_at;
-      map.set(p.id, { chatCount: liveChats.length || combined.length, lastActivity: latest });
+      const serverCount = p.chat_count ?? 0;
+      map.set(p.id, { chatCount: Math.max(serverCount, liveChats.length) || combined.length, lastActivity: latest });
     }
     return map;
   }, [projects, archivedProjects, grouping.chatsByProject, archivedRows]);

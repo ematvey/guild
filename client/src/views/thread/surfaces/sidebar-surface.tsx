@@ -2,7 +2,15 @@ import { memo, useCallback } from "react";
 import { useMachines } from "../../../lib/machines-store";
 import type { PickedProject } from "../../projects/projects";
 import { ChatsPanel } from "../../sidebar/chats-panel";
-import { archivedProjectsStore, projectsStore, useSidebarRows } from "../chat-stores";
+import {
+  archivedProjectsStore,
+  chatPaginationStore,
+  loadMoreArchivedChats,
+  loadMoreProjectChats,
+  loadMoreRecentChats,
+  projectsStore,
+  useSidebarRows,
+} from "../chat-stores";
 import { useChatActions } from "../hooks/use-chat-actions";
 import type { ChatRoute } from "../route";
 
@@ -40,9 +48,27 @@ export const SidebarSurface = memo(function SidebarSurface({
   onOpenChatDeleted: () => void;
 }) {
   const { chats, grouping, archivedRows } = useSidebarRows();
+  const pagination = chatPaginationStore.use();
   const projects = projectsStore.use();
   const archivedProjects = archivedProjectsStore.use();
   const machines = useMachines();
+  const hasMoreProject = useCallback(
+    (pid: string) => Boolean(pagination.projects[pid]?.hasMore),
+    [pagination.projects],
+  );
+  const loadingMoreProject = useCallback(
+    (pid: string) => Boolean(pagination.projects[pid]?.loading),
+    [pagination.projects],
+  );
+  const handleLoadMoreRecent = useCallback(() => {
+    void loadMoreRecentChats();
+  }, []);
+  const handleLoadMoreProject = useCallback((pid: string) => {
+    void loadMoreProjectChats(pid);
+  }, []);
+  const handleLoadMoreArchived = useCallback(() => {
+    void loadMoreArchivedChats();
+  }, []);
   const {
     reorderPin,
     pinChat,
@@ -139,6 +165,15 @@ export const SidebarSurface = memo(function SidebarSurface({
       onUnarchiveChat={unarchiveChatRow}
       onDeleteChat={deleteChatRow}
       onMoveChatToProject={moveChatRow}
+      hasMoreRecent={pagination.recent.hasMore}
+      loadingMoreRecent={pagination.recent.loading}
+      onLoadMoreRecent={handleLoadMoreRecent}
+      hasMoreProject={hasMoreProject}
+      loadingMoreProject={loadingMoreProject}
+      onLoadMoreProject={handleLoadMoreProject}
+      hasMoreArchived={pagination.archived.hasMore}
+      loadingMoreArchived={pagination.archived.loading}
+      onLoadMoreArchived={handleLoadMoreArchived}
     />
   );
 });

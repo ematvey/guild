@@ -1,19 +1,56 @@
 // The chat lists and their live overlays, as module stores the member socket
 // writes and every view subscribes to: the active and archived chat rows,
 // each chat's live status (spinner, working, unread dot), each chat's thread
-// subtree, and the active and archived projects. Every value is server-pushed
-// (the connect bootstrap and each change); nothing here is fetched.
+// subtree, and the active and archived projects. Initial pages and live
+// updates are server-pushed over the member socket; older pages load on demand
+// via `GET /api/v1/threads` when the member clicks "Show more".
 import { useMemo } from "react";
-import type { ChatSubagentNode, ChatSummary } from "../../lib/api/chats";
+import { toast } from "sonner";
+import { listChatsPage, type ChatListCursor, type ChatSubagentNode, type ChatSummary } from "../../lib/api/chats";
 import type { Project } from "../../lib/api/projects";
+import type { ArchivedThreadListMeta, ThreadListMeta } from "../../lib/socket-client";
 import { createStore } from "../../lib/store";
-import { byRecentActivity, sidebarGrouping } from "../projects/projects";
+import {
+  byRecentActivity,
+  chatActivityMs,
+  PROJECT_PAGE_INITIAL,
+  PROJECT_PAGE_STEP,
+  RECENT_PAGE_INITIAL,
+  RECENT_PAGE_STEP,
+  sidebarGrouping,
+} from "../projects/projects";
 import { applySubagentTree, clearSubagentTrees, statusFromThreads, workingForChat, type ChatStatus } from "./status";
+
+export interface ChatScopePagination {
+  hasMore: boolean;
+  cursor: ChatListCursor | null;
+  loading: boolean;
+  /** True once the user has loaded at least one older page in this scope. */
+  paged: boolean;
+}
+
+export interface ChatPaginationState {
+  recent: ChatScopePagination;
+  projects: Record<string, ChatScopePagination>;
+  archived: ChatScopePagination;
+}
+
+const ARCHIVED_PAGE_INITIAL = 30;
+const ARCHIVED_PAGE_STEP = 50;
+
+const emptyScope = (): ChatScopePagination => ({ hasMore: false, cursor: null, loading: false, paged: false });
+const emptyPagination = (): ChatPaginationState => ({
+  recent: emptyScope(),
+  projects: {},
+  archived: emptyScope(),
+});
 
 /** The sidebar's chats; null until the first push. */
 export const chatsStore = createStore<ChatSummary[] | null>(null);
 /** The archived chats (the sidebar's Archived section); null until pushed. */
 export const archivedChatsStore = createStore<ChatSummary[] | null>(null);
+/** Server-side pagination state for ungrouped chats, per-project trees, and archived chats. */
+export const chatPaginationStore = createStore<ChatPaginationState>(emptyPagination());
 /** Every chat's live status — the one owner of those flags; the rows' own
  *  copies only seed it. The list push, the thread-state frames, the
  *  chat-status frames for chats other than the open one, and a sent read
@@ -27,22 +64,174 @@ export const subagentTreesStore = createStore<Record<string, ChatSubagentNode[]>
 export const projectsStore = createStore<Project[] | null>(null);
 export const archivedProjectsStore = createStore<Project[] | null>(null);
 
+/** Older active/archived rows loaded via "Show more" (beyond the WS head window). */
+let pagedActiveRows = new Map<string, ChatSummary>();
+let pagedArchivedRows = new Map<string, ChatSummary>();
+
+function byActivityThenIdDesc(a: ChatSummary, b: ChatSummary): number {
+  const diff = chatActivityMs(b) - chatActivityMs(a);
+  if (diff !== 0) return diff;
+  return b.id.localeCompare(a.id);
+}
+
+function isOlderThanCursor(row: ChatSummary, cursor: ChatListCursor): boolean {
+  const rowMs = chatActivityMs(row);
+  const curMs = Date.parse(cursor.before_activity);
+  if (Number.isNaN(curMs)) return false;
+  if (rowMs !== curMs) return rowMs < curMs;
+  return row.id.localeCompare(cursor.before_id) < 0;
+}
+
+function cursorFromHead(rows: ChatSummary[], pageSize: number): ChatListCursor | null {
+  if (rows.length === 0) return null;
+  const sorted = [...rows].sort(byActivityThenIdDesc);
+  const row = sorted[Math.min(sorted.length, pageSize) - 1];
+  if (!row) return null;
+  return {
+    before_activity: row.last_activity_at ?? row.created_at,
+    before_id: row.id,
+  };
+}
+
 /** Back to nothing pushed: a new workspace scope starts from an empty
  *  sidebar, never the previous one's rows. */
 export function resetChatStores(): void {
+  pagedActiveRows = new Map();
+  pagedArchivedRows = new Map();
   chatsStore.reset();
   archivedChatsStore.reset();
+  chatPaginationStore.set(emptyPagination());
   chatStatusStore.reset();
   subagentTreesStore.reset();
   projectsStore.reset();
   archivedProjectsStore.reset();
 }
 
-/** A whole pushed list: replaces the rows and merges their status (a child
- *  thread is never in the list, so its live status survives every push). */
-export function applyChatList(rows: ChatSummary[]): void {
-  chatsStore.set(rows);
-  chatStatusStore.update((prev) => ({ ...prev, ...statusFromThreads(rows) }));
+/** A whole pushed list: replaces the WS head rows, preserves older pages the
+ *  user already fetched when the server still reports more rows in that scope,
+ *  and merges live status (a child thread is never in the list, so its live
+ *  status survives every push). */
+export function applyChatList(rows: ChatSummary[], meta?: ThreadListMeta): void {
+  const hasMoreRecent = Boolean(meta?.hasMore);
+  const projectHasMoreSet = new Set(meta?.projectHasMore ?? []);
+  const incomingIds = new Set(rows.map((r) => r.id));
+  const prevPagination = chatPaginationStore.get();
+  const prevChats = chatsStore.get() ?? [];
+
+  const incomingUngrouped = rows.filter((r) => !r.project_id);
+  const incomingByProject = new Map<string, ChatSummary[]>();
+  for (const r of rows) {
+    if (!r.project_id) continue;
+    const list = incomingByProject.get(r.project_id) ?? [];
+    list.push(r);
+    incomingByProject.set(r.project_id, list);
+  }
+
+  const headRecentCursor = hasMoreRecent ? cursorFromHead(incomingUngrouped, RECENT_PAGE_INITIAL) : null;
+  const headProjectCursors = new Map<string, ChatListCursor | null>();
+  for (const pid of projectHasMoreSet) {
+    headProjectCursors.set(pid, cursorFromHead(incomingByProject.get(pid) ?? [], PROJECT_PAGE_INITIAL));
+  }
+
+  // Keep rows that fell off the bottom of the WS head into already-paged scopes.
+  for (const prev of prevChats) {
+    if (incomingIds.has(prev.id)) continue;
+    if (!prev.project_id) {
+      if (hasMoreRecent && prevPagination.recent.paged && headRecentCursor && isOlderThanCursor(prev, headRecentCursor)) {
+        pagedActiveRows.set(prev.id, prev);
+      }
+    } else {
+      const pState = prevPagination.projects[prev.project_id];
+      const pCursor = headProjectCursors.get(prev.project_id);
+      if (projectHasMoreSet.has(prev.project_id) && pState?.paged && pCursor && isOlderThanCursor(prev, pCursor)) {
+        pagedActiveRows.set(prev.id, prev);
+      }
+    }
+  }
+
+  // Prune paged rows that entered the fresh WS head or belong to scopes that no longer overflow.
+  for (const [id, row] of pagedActiveRows) {
+    if (incomingIds.has(id)) {
+      pagedActiveRows.delete(id);
+      continue;
+    }
+    if (!row.project_id) {
+      if (!hasMoreRecent) pagedActiveRows.delete(id);
+    } else if (!projectHasMoreSet.has(row.project_id)) {
+      pagedActiveRows.delete(id);
+    }
+  }
+
+  const merged = pagedActiveRows.size > 0 ? [...rows, ...pagedActiveRows.values()] : rows;
+  chatsStore.set(merged);
+  chatStatusStore.update((prev) => ({ ...prev, ...statusFromThreads(merged) }));
+
+  // Reconcile pagination cursors without losing the user's loaded depth.
+  const nextRecent: ChatScopePagination = !hasMoreRecent
+    ? emptyScope()
+    : prevPagination.recent.paged
+      ? { ...prevPagination.recent, cursor: prevPagination.recent.cursor ?? headRecentCursor }
+      : { hasMore: true, cursor: headRecentCursor, loading: prevPagination.recent.loading, paged: false };
+
+  const nextProjects: Record<string, ChatScopePagination> = {};
+  for (const pid of projectHasMoreSet) {
+    const existing = prevPagination.projects[pid];
+    const headCursor = headProjectCursors.get(pid) ?? null;
+    nextProjects[pid] = existing?.paged
+      ? { ...existing, cursor: existing.cursor ?? headCursor }
+      : { hasMore: true, cursor: headCursor, loading: existing?.loading ?? false, paged: false };
+  }
+
+  chatPaginationStore.set({
+    ...prevPagination,
+    recent: nextRecent,
+    projects: nextProjects,
+  });
+}
+
+/** Applies a pushed `archived_thread_list`, preserving any older archived pages
+ *  loaded via "Show more" and pruning newly archived ids from paged active rows. */
+export function applyArchivedChatList(rows: ChatSummary[], meta?: ArchivedThreadListMeta): void {
+  const hasMoreArchived = Boolean(meta?.hasMore);
+  const incomingIds = new Set(rows.map((r) => r.id));
+  const prevPagination = chatPaginationStore.get();
+  const prevArchived = archivedChatsStore.get() ?? [];
+  const headCursor = hasMoreArchived ? cursorFromHead(rows, ARCHIVED_PAGE_INITIAL) : null;
+
+  // Drop any newly archived rows from paged active state so they never linger.
+  let activeChanged = false;
+  for (const id of incomingIds) {
+    if (pagedActiveRows.delete(id)) activeChanged = true;
+  }
+  if (activeChanged) {
+    chatsStore.update((prev) => (prev === null ? prev : prev.filter((c) => !incomingIds.has(c.id))));
+  }
+
+  for (const prev of prevArchived) {
+    if (incomingIds.has(prev.id)) continue;
+    if (hasMoreArchived && prevPagination.archived.paged && headCursor && isOlderThanCursor(prev, headCursor)) {
+      pagedArchivedRows.set(prev.id, prev);
+    }
+  }
+  for (const id of pagedArchivedRows.keys()) {
+    if (incomingIds.has(id) || !hasMoreArchived) {
+      pagedArchivedRows.delete(id);
+    }
+  }
+
+  const merged = pagedArchivedRows.size > 0 ? [...rows, ...pagedArchivedRows.values()] : rows;
+  archivedChatsStore.set(merged);
+
+  const nextArchived: ChatScopePagination = !hasMoreArchived
+    ? emptyScope()
+    : prevPagination.archived.paged
+      ? { ...prevPagination.archived, cursor: prevPagination.archived.cursor ?? headCursor }
+      : { hasMore: true, cursor: headCursor, loading: prevPagination.archived.loading, paged: false };
+
+  chatPaginationStore.set({
+    ...prevPagination,
+    archived: nextArchived,
+  });
 }
 
 /** Puts one changed row in place; a row the list does not hold joins at its
@@ -57,9 +246,186 @@ export function upsertChatRow(rows: ChatSummary[], row: ChatSummary): ChatSummar
  *  list to place it in. Only active user threads belong in the sidebar list. */
 export function applyChatRow(row: ChatSummary): void {
   if ((row.type ?? "user") === "user" && !row.archived && !row.deleted) {
+    if (pagedActiveRows.has(row.id)) {
+      pagedActiveRows.set(row.id, row);
+    }
     chatsStore.update((prev) => (prev === null ? prev : upsertChatRow(prev, row)));
+  } else {
+    pagedActiveRows.delete(row.id);
+    chatsStore.update((prev) => (prev === null ? prev : prev.filter((c) => c.id !== row.id)));
   }
   chatStatusStore.update((prev) => ({ ...prev, ...statusFromThreads([row]) }));
+}
+
+/** Removes a chat from both active and archived stores + paged caches (after delete). */
+export function removeChatRow(id: string): void {
+  pagedActiveRows.delete(id);
+  pagedArchivedRows.delete(id);
+  chatsStore.update((prev) => (prev === null ? prev : prev.filter((c) => c.id !== id)));
+  archivedChatsStore.update((prev) => (prev === null ? prev : prev.filter((c) => c.id !== id)));
+}
+
+/** Removes a chat from the active list + paged cache (after archive). */
+export function removeActiveChatRow(id: string): void {
+  pagedActiveRows.delete(id);
+  chatsStore.update((prev) => (prev === null ? prev : prev.filter((c) => c.id !== id)));
+}
+
+/** Removes a chat from the archived list + paged cache (after unarchive). */
+export function removeArchivedChatRow(id: string): void {
+  pagedArchivedRows.delete(id);
+  archivedChatsStore.update((prev) => (prev === null ? prev : prev.filter((c) => c.id !== id)));
+}
+
+function mergeRowsById(existing: ChatSummary[], incoming: ChatSummary[]): ChatSummary[] {
+  if (incoming.length === 0) return existing;
+  const byId = new Map(existing.map((c) => [c.id, c]));
+  for (const row of incoming) {
+    byId.set(row.id, row);
+  }
+  return [...byId.values()];
+}
+
+/** Loads the next server page of ungrouped active chats into `chatsStore`. */
+export async function loadMoreRecentChats(): Promise<void> {
+  const state = chatPaginationStore.get();
+  if (!state.recent.hasMore || state.recent.loading) return;
+
+  const cursor =
+    state.recent.cursor ??
+    cursorFromHead((chatsStore.get() ?? []).filter((c) => !c.project_id), RECENT_PAGE_INITIAL);
+  if (!cursor) return;
+
+  chatPaginationStore.update((prev) => ({
+    ...prev,
+    recent: { ...prev.recent, loading: true },
+  }));
+
+  try {
+    const page = await listChatsPage({
+      ungroupedOnly: true,
+      limit: RECENT_PAGE_STEP,
+      beforeActivity: cursor.before_activity,
+      beforeId: cursor.before_id,
+    });
+    for (const row of page.chats) {
+      pagedActiveRows.set(row.id, row);
+    }
+    chatsStore.update((prev) => mergeRowsById(prev ?? [], page.chats));
+    chatStatusStore.update((prev) => ({ ...statusFromThreads(page.chats), ...prev }));
+    chatPaginationStore.update((prev) => ({
+      ...prev,
+      recent: {
+        hasMore: page.hasMore,
+        cursor: page.nextCursor ?? prev.recent.cursor,
+        loading: false,
+        paged: true,
+      },
+    }));
+  } catch {
+    chatPaginationStore.update((prev) => ({
+      ...prev,
+      recent: { ...prev.recent, loading: false },
+    }));
+    toast.error("Could not load more chats");
+  }
+}
+
+/** Loads the next server page of active chats for one project into `chatsStore`. */
+export async function loadMoreProjectChats(projectId: string): Promise<void> {
+  const state = chatPaginationStore.get();
+  const scope = state.projects[projectId];
+  if (!scope?.hasMore || scope.loading) return;
+
+  const cursor =
+    scope.cursor ??
+    cursorFromHead((chatsStore.get() ?? []).filter((c) => c.project_id === projectId), PROJECT_PAGE_INITIAL);
+  if (!cursor) return;
+
+  chatPaginationStore.update((prev) => ({
+    ...prev,
+    projects: {
+      ...prev.projects,
+      [projectId]: { ...(prev.projects[projectId] ?? scope), loading: true },
+    },
+  }));
+
+  try {
+    const page = await listChatsPage({
+      projectId,
+      limit: PROJECT_PAGE_STEP,
+      beforeActivity: cursor.before_activity,
+      beforeId: cursor.before_id,
+    });
+    for (const row of page.chats) {
+      pagedActiveRows.set(row.id, row);
+    }
+    chatsStore.update((prev) => mergeRowsById(prev ?? [], page.chats));
+    chatStatusStore.update((prev) => ({ ...statusFromThreads(page.chats), ...prev }));
+    chatPaginationStore.update((prev) => ({
+      ...prev,
+      projects: {
+        ...prev.projects,
+        [projectId]: {
+          hasMore: page.hasMore,
+          cursor: page.nextCursor ?? prev.projects[projectId]?.cursor ?? cursor,
+          loading: false,
+          paged: true,
+        },
+      },
+    }));
+  } catch {
+    chatPaginationStore.update((prev) => ({
+      ...prev,
+      projects: {
+        ...prev.projects,
+        [projectId]: { ...(prev.projects[projectId] ?? scope), loading: false },
+      },
+    }));
+    toast.error("Could not load more project chats");
+  }
+}
+
+/** Loads the next server page of archived chats into `archivedChatsStore`. */
+export async function loadMoreArchivedChats(): Promise<void> {
+  const state = chatPaginationStore.get();
+  if (!state.archived.hasMore || state.archived.loading) return;
+
+  const cursor = state.archived.cursor ?? cursorFromHead(archivedChatsStore.get() ?? [], ARCHIVED_PAGE_INITIAL);
+  if (!cursor) return;
+
+  chatPaginationStore.update((prev) => ({
+    ...prev,
+    archived: { ...prev.archived, loading: true },
+  }));
+
+  try {
+    const page = await listChatsPage({
+      archived: true,
+      limit: ARCHIVED_PAGE_STEP,
+      beforeActivity: cursor.before_activity,
+      beforeId: cursor.before_id,
+    });
+    for (const row of page.chats) {
+      pagedArchivedRows.set(row.id, row);
+    }
+    archivedChatsStore.update((prev) => mergeRowsById(prev ?? [], page.chats));
+    chatPaginationStore.update((prev) => ({
+      ...prev,
+      archived: {
+        hasMore: page.hasMore,
+        cursor: page.nextCursor ?? prev.archived.cursor,
+        loading: false,
+        paged: true,
+      },
+    }));
+  } catch {
+    chatPaginationStore.update((prev) => ({
+      ...prev,
+      archived: { ...prev.archived, loading: false },
+    }));
+    toast.error("Could not load more archived chats");
+  }
 }
 
 /** Moves a chat's recent-activity stamp forward, never back: a replayed or

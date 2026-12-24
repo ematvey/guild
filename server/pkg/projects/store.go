@@ -66,6 +66,7 @@ type ProjectRow struct {
 	MemberCount      int     `json:"member_count,omitempty"`
 	DocCount         int     `json:"doc_count,omitempty"`
 	LinkedSpaceCount int     `json:"linked_space_count,omitempty"`
+	ChatCount        int     `json:"chat_count,omitempty"`
 	Folder           string  `json:"folder"`
 	MachineID    string  `json:"machine_id"`
 	MachineLabel *string `json:"machine_label"`
@@ -258,9 +259,42 @@ func (s *Store) hydrateProjectsAccess(ctx context.Context, userID string, isAdmi
 		return err
 	}
 
+	chatCounts := make(map[string]int, len(ids))
+	crows, err := s.pool.Query(ctx,
+		`SELECT c.project_id::text, COUNT(*)::int
+		 FROM chats c
+		 WHERE c.project_id = ANY($1::uuid[])
+		   AND c.user_id = $2
+		   AND c.deleted_at IS NULL
+		   AND c.archived_at IS NULL
+		   AND c.internal = FALSE
+		   AND c.type = 'user'
+		   AND c.parent_chat_id IS NULL
+		   AND c.subagent_run_id IS NULL
+		 GROUP BY c.project_id`,
+		ids, userID,
+	)
+	if err != nil {
+		return err
+	}
+	for crows.Next() {
+		var pid string
+		var cnt int
+		if err := crows.Scan(&pid, &cnt); err != nil {
+			crows.Close()
+			return err
+		}
+		chatCounts[pid] = cnt
+	}
+	crows.Close()
+	if err := crows.Err(); err != nil {
+		return err
+	}
+
 	for i := range list {
 		p := &list[i]
 		p.LinkedSpaceCount = linkedCounts[p.ID]
+		p.ChatCount = chatCounts[p.ID]
 		grants := byProject[p.ID]
 		isOwner := p.UserID == userID
 		if isOwner {

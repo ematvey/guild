@@ -85,7 +85,13 @@ import type { SpacesRoute } from "../spaces/spaces-route";
 import { APPROVAL_MODES } from "../thread/approval";
 import { AttachmentFileChip, AttachmentImageThumb, modalityOf } from "../thread/attachments";
 import type { StartProjectChatOptions } from "../thread/ChatPanel";
-import { archivedProjectsStore, projectsStore, useSidebarRows } from "../thread/chat-stores";
+import {
+  archivedProjectsStore,
+  chatPaginationStore,
+  loadMoreProjectChats,
+  projectsStore,
+  useSidebarRows,
+} from "../thread/chat-stores";
 import { useApprovalMode } from "../thread/hooks/use-approval-mode";
 import { useChatActions } from "../thread/hooks/use-chat-actions";
 import {
@@ -313,6 +319,8 @@ export function ProjectWorkspaceView({
   const projects = projectsStore.use();
   const archivedProjects = archivedProjectsStore.use();
   const { chats, grouping, archivedRows } = useSidebarRows();
+  const pagination = chatPaginationStore.use();
+  const projectPagination = pagination.projects[projectId];
   const { pinChat, renameChat, archiveChat, unarchiveChat, deleteChat } = useChatActions();
 
   const activeProject = projects?.find((p) => p.id === projectId);
@@ -1633,6 +1641,18 @@ export function ProjectWorkspaceView({
                       </div>
                     );
                   })}
+                  {!isArchived && projectPagination?.hasMore && (
+                    <div className="pt-2">
+                      <button
+                        type="button"
+                        disabled={projectPagination.loading}
+                        onClick={() => void loadMoreProjectChats(projectId)}
+                        className="rounded-md px-2 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+                      >
+                        {projectPagination.loading ? "Loading…" : "Show more"}
+                      </button>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="flex flex-col items-start justify-between gap-2 rounded-xl border border-foreground/[0.07] bg-card/25 px-4 py-3 text-sm text-muted-foreground sm:flex-row sm:items-center sm:gap-3">
@@ -1792,6 +1812,18 @@ export function ProjectWorkspaceView({
                       </div>
                     );
                   })}
+                  {!isArchived && projectPagination?.hasMore && (
+                    <div className="pt-2">
+                      <button
+                        type="button"
+                        disabled={projectPagination.loading}
+                        onClick={() => void loadMoreProjectChats(projectId)}
+                        className="rounded-md px-2 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+                      >
+                        {projectPagination.loading ? "Loading…" : "Show more"}
+                      </button>
+                    </div>
+                  )}
                 </div>
               ) : projectChats.length > 0 ? (
                 <p className="py-10 text-center text-sm text-muted-foreground">No chats matching “{chatQuery}”.</p>

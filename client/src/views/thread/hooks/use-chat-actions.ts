@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { deleteChat as deleteChatRequest, reorderSidebarPin, setChatProject, updateChat } from "../../../lib/api/chats";
 import { updateProject } from "../../../lib/api/projects";
 import { ApiError } from "../../../lib/api/request";
+import { applyChatRow, removeActiveChatRow, removeArchivedChatRow, removeChatRow } from "../chat-stores";
 
 /** Reports a failed row action. The title is fixed per action; the server's
  *  own message rides along as the description, so a refusal the user can act
@@ -26,6 +27,7 @@ export function useChatActions() {
   const archiveChat = useCallback(async (id: string) => {
     try {
       await updateChat(id, { archived: true });
+      removeActiveChatRow(id);
     } catch (error) {
       failed("Could not archive the chat", error);
     }
@@ -33,6 +35,7 @@ export function useChatActions() {
   const unarchiveChat = useCallback(async (id: string) => {
     try {
       await updateChat(id, { archived: false });
+      removeArchivedChatRow(id);
     } catch (error) {
       failed("Could not unarchive the chat", error);
     }
@@ -40,6 +43,7 @@ export function useChatActions() {
   const deleteChat = useCallback(async (id: string) => {
     try {
       await deleteChatRequest(id);
+      removeChatRow(id);
     } catch (error) {
       failed("Could not delete the chat", error);
     }
@@ -91,7 +95,8 @@ export function useChatActions() {
 
   const moveChatToProject = useCallback(async (id: string, projectId: string | null): Promise<boolean> => {
     try {
-      await setChatProject(id, projectId);
+      const updated = await setChatProject(id, projectId);
+      if (updated) applyChatRow(updated);
       return true;
     } catch (error) {
       failed(projectId ? "Could not move the chat to project" : "Could not remove the chat from project", error);

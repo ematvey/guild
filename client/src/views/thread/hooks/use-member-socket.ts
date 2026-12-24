@@ -13,9 +13,9 @@ import type { ThreadState } from "../../../lib/thread-events";
 import type { OutgoingCommand } from "../../../lib/outgoing-command";
 import { statusAfterGenerating } from "../status";
 import {
+  applyArchivedChatList,
   applyChatList,
   applyChatRow,
-  archivedChatsStore,
   archivedProjectsStore,
   bumpChatActivity,
   chatsStore,
@@ -298,16 +298,16 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       onAdminIdentity: applyAdminIdentity,
       onOrgEvent: applyOrgEvent,
       onChatTree: (tree) => live().applyChatTree(tree),
-      onArchivedThreadList: (next) => archivedChatsStore.set(next),
+      onArchivedThreadList: (next, meta) => applyArchivedChatList(next, meta),
       onContextUsage: applyContextUsage,
       onProjectList: (next, archived) => {
         projectsStore.set(next);
         archivedProjectsStore.set(archived);
       },
-      onThreadList: (nextChats) => {
+      onThreadList: (nextChats, meta) => {
         const open = openChatIdRef.current;
         const rows = live().pushedRows(nextChats);
-        applyChatList(rows);
+        applyChatList(rows, meta);
         // Feed unmasked server rows so routine deliveries to the open chat
         // still register as unread when the window is unfocused or minimized.
         notifyDesktop(desktopNotificationsRef.current.onThreadList(nextChats));

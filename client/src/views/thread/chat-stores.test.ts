@@ -1,14 +1,21 @@
 // The chat stores apply pushed lists and rows: a list replaces the rows and
 // merges status, a row replaces its entry or joins at its activity position,
 // an activity stamp only moves forward, and a reset empties everything.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as chatsApi from "../../lib/api/chats";
 import type { ChatSummary } from "../../lib/api/chats";
 import {
+  applyArchivedChatList,
   applyChatList,
   applyChatRow,
   bumpChatActivity,
+  chatPaginationStore,
   chatsStore,
   chatStatusStore,
+  loadMoreArchivedChats,
+  loadMoreProjectChats,
+  loadMoreRecentChats,
+  removeChatRow,
   resetChatStores,
   resetSubagentTrees,
   setSubagentTree,
@@ -112,5 +119,77 @@ describe("chat stores", () => {
     resetSessionState();
     expect(chatsStore.get()).toBeNull();
     expect(chatStatusStore.get()).toEqual({});
+  });
+
+  it("loads older ungrouped, project, and archived pages from the server and keeps them across WS head refreshes", async () => {
+    const spy = vi.spyOn(chatsApi, "listChatsPage");
+    try {
+      const head = [
+        row("u-2", "2026-11-05T00:00:00Z"),
+        row("u-1", "2026-11-04T00:00:00Z"),
+        row("p-2", "2026-11-05T00:00:00Z", { project_id: "proj-1" }),
+      ];
+      applyChatList(head, { hasMore: true, projectHasMore: ["proj-1"] });
+      expect(chatPaginationStore.get().recent.hasMore).toBe(true);
+      expect(chatPaginationStore.get().projects["proj-1"]?.hasMore).toBe(true);
+
+      spy.mockResolvedValueOnce({
+        chats: [row("u-0", "2026-11-03T00:00:00Z")],
+        hasMore: false,
+        nextCursor: null,
+      });
+      await loadMoreRecentChats();
+      expect(spy).toHaveBeenCalledWith({
+        ungroupedOnly: true,
+        limit: 50,
+        beforeActivity: "2026-11-04T00:00:00Z",
+        beforeId: "u-1",
+      });
+      expect(chatsStore.get()?.map((c) => c.id)).toContain("u-0");
+      expect(chatPaginationStore.get().recent.hasMore).toBe(false);
+
+      // A fresh WS thread_list push (still capped at page 1 with has_more=true) preserves the already-fetched u-0.
+      applyChatList(
+        [row("u-3", "2026-11-06T00:00:00Z"), row("u-2", "2026-11-05T00:00:00Z"), row("p-2", "2026-11-05T00:00:00Z", { project_id: "proj-1" })],
+        { hasMore: true, projectHasMore: ["proj-1"] },
+      );
+      const idsAfterPush = chatsStore.get()?.map((c) => c.id) ?? [];
+      expect(idsAfterPush).toContain("u-3");
+      expect(idsAfterPush).toContain("u-1");
+      expect(idsAfterPush).toContain("u-0");
+      expect(chatPaginationStore.get().recent.hasMore).toBe(false);
+
+      // Deleting an older paged chat removes it immediately.
+      removeChatRow("u-0");
+      expect(chatsStore.get()?.map((c) => c.id)).not.toContain("u-0");
+
+      // Per-project pagination loads older project threads.
+      spy.mockResolvedValueOnce({
+        chats: [row("p-1", "2026-11-02T00:00:00Z", { project_id: "proj-1" })],
+        hasMore: false,
+        nextCursor: null,
+      });
+      await loadMoreProjectChats("proj-1");
+      expect(spy).toHaveBeenLastCalledWith({
+        projectId: "proj-1",
+        limit: 20,
+        beforeActivity: "2026-11-05T00:00:00Z",
+        beforeId: "p-2",
+      });
+      expect(chatsStore.get()?.map((c) => c.id)).toContain("p-1");
+      expect(chatPaginationStore.get().projects["proj-1"]?.hasMore).toBe(false);
+
+      // Archived pagination loads older archived threads.
+      applyArchivedChatList([row("a-2", "2026-11-04T00:00:00Z", { archived: true })], { hasMore: true });
+      spy.mockResolvedValueOnce({
+        chats: [row("a-1", "2026-11-01T00:00:00Z", { archived: true })],
+        hasMore: false,
+        nextCursor: null,
+      });
+      await loadMoreArchivedChats();
+      expect(chatPaginationStore.get().archived.hasMore).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

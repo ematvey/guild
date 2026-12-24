@@ -257,7 +257,13 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "thread_list" },
-        "chats": { "type": "array", "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/Chat" } }
+        "chats": { "type": "array", "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/Chat" } },
+        "has_more": { "type": "boolean", "description": "True when older ungrouped active threads exist beyond the initial sidebar page." },
+        "project_has_more": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Uuid" },
+          "description": "Project IDs that have older active threads beyond their initial sidebar page."
+        }
       }
     },
     "ChatStatus": {
@@ -412,7 +418,8 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "archived_thread_list" },
-        "chats": { "type": "array", "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/Chat" } }
+        "chats": { "type": "array", "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/Chat" } },
+        "has_more": { "type": "boolean", "description": "True when older archived threads exist beyond the initial sidebar page." }
       }
     },
     "ProjectList": {

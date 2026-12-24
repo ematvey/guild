@@ -636,6 +636,7 @@
         "member_count": { "type": "integer", "minimum": 0, "description": "Count of members or access entries with access to this project." },
         "doc_count": { "type": "integer", "minimum": 0, "description": "Count of active documents in this project's workspace Space." },
         "linked_space_count": { "type": "integer", "minimum": 0, "description": "Count of standalone Spaces linked to this project that the caller can access." },
+        "chat_count": { "type": "integer", "minimum": 0, "description": "Count of the caller's active non-deleted chats in this project." },
         "created_at": { "$ref": "#/$defs/DateTime" }
       }
     },

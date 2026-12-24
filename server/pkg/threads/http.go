@@ -287,14 +287,77 @@ func (h *Handler) handleListThreads(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, ErrUnauthorized("authentication required"))
 		return
 	}
-	archivedQ := r.URL.Query().Get("archived")
+	q := r.URL.Query()
+	archivedQ := q.Get("archived")
 	archived := archivedQ == "1" || archivedQ == "true"
-	rows, err := h.store.ListChats(r.Context(), user.OrgID, user.ID, archived)
+
+	limitRaw := strings.TrimSpace(q.Get("limit"))
+	projectRaw := strings.TrimSpace(q.Get("project_id"))
+	beforeActRaw := strings.TrimSpace(q.Get("before_activity"))
+	beforeIDRaw := strings.TrimSpace(q.Get("before_id"))
+
+	if limitRaw == "" && projectRaw == "" && beforeActRaw == "" && beforeIDRaw == "" {
+		rows, err := h.store.ListChats(r.Context(), user.OrgID, user.ID, archived)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"chats": rows, "has_more": false})
+		return
+	}
+
+	opts := ListChatsOptions{Archived: archived}
+	if limitRaw != "" {
+		v, err := strconv.Atoi(limitRaw)
+		if err != nil || v <= 0 {
+			writeErr(w, ErrBadRequest("invalid limit"))
+			return
+		}
+		opts.Limit = v
+	}
+	if projectRaw != "" {
+		if projectRaw == "none" {
+			opts.UngroupedOnly = true
+		} else if !crypto.IsUUID(projectRaw) {
+			writeErr(w, ErrBadRequest("invalid project_id"))
+			return
+		} else {
+			opts.ProjectID = projectRaw
+		}
+	}
+	if beforeActRaw != "" {
+		t, err := parseRFC3339(beforeActRaw)
+		if err != nil {
+			writeErr(w, ErrBadRequest("invalid before_activity timestamp; expected RFC3339"))
+			return
+		}
+		opts.BeforeActivity = &t
+	}
+	if beforeIDRaw != "" {
+		if opts.BeforeActivity == nil {
+			writeErr(w, ErrBadRequest("before_id requires before_activity"))
+			return
+		}
+		if !crypto.IsUUID(beforeIDRaw) {
+			writeErr(w, ErrBadRequest("invalid before_id"))
+			return
+		}
+		opts.BeforeID = beforeIDRaw
+	}
+
+	page, err := h.store.ListChatsPage(r.Context(), user.OrgID, user.ID, opts)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"chats": rows})
+	resp := map[string]any{
+		"chats":    page.Chats,
+		"has_more": page.HasMore,
+	}
+	if page.NextCursor != nil {
+		resp["next_cursor"] = page.NextCursor
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h *Handler) handleSearchThreads(w http.ResponseWriter, r *http.Request) {

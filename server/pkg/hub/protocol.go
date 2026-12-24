@@ -27,9 +27,11 @@ type ServerFrame struct {
 	Payload   json.RawMessage `json:"payload,omitempty"`
 
 	// Thread list / single chat row / status
-	Chats      []threads.ChatRow `json:"chats,omitempty"`
-	Chat       *threads.ChatRow  `json:"chat,omitempty"`
-	Generating *bool             `json:"generating,omitempty"`
+	Chats          []threads.ChatRow `json:"chats,omitempty"`
+	Chat           *threads.ChatRow  `json:"chat,omitempty"`
+	HasMore        *bool             `json:"has_more,omitempty"`
+	ProjectHasMore []string          `json:"project_has_more,omitempty"`
+	Generating     *bool             `json:"generating,omitempty"`
 
 	// Thread events & thread state
 	Seq                 *int64                   `json:"seq,omitempty"`
