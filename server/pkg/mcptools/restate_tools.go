@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"guild.dev/server/pkg/agentloop"
+	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/mcp"
 )
 
@@ -44,20 +46,96 @@ func (h *Handler) ExecuteRestateTool(ctx context.Context, actor *ActorIdentity, 
 }
 
 func (h *Handler) RestateToolRequiresApproval(ctx context.Context, actor *ActorIdentity, call agentloop.ToolCall) (bool, bool, error) {
-	if h.deps.Apps == nil || actor.DisableAppTools || call.Name != "app_call_function" ||
-		!mcp.ToolPermitted(actor.ToolAllowlist, actor.ToolDenylist, "guild-tools", call.Name) {
-		return false, false, errors.New("App function is unavailable")
+	if !mcp.ToolPermitted(actor.ToolAllowlist, actor.ToolDenylist, "guild-tools", call.Name) {
+		return false, false, errors.New("tool is disabled by profile policy")
 	}
-	var args struct {
-		AppID    string `json:"app_id"`
-		Function string `json:"function"`
+	switch call.Name {
+	case "space_create", "project_link_space":
+		if actor.DisableSpaceTools {
+			return false, false, errors.New("space tools are unavailable")
+		}
+		return true, true, nil
+	case "app_call_function":
+		if h.deps.Apps == nil || actor.DisableAppTools {
+			return false, false, errors.New("App function is unavailable")
+		}
+		var args struct {
+			AppID    string `json:"app_id"`
+			Function string `json:"function"`
+		}
+		if json.Unmarshal([]byte(call.Arguments), &args) != nil || args.AppID == "" || args.Function == "" {
+			return false, false, errors.New("app_id and function are required")
+		}
+		info, err := h.deps.Apps.InspectActorFunctionApproval(ctx, appViewer(actor), args.AppID, args.Function)
+		if err != nil {
+			return false, false, err
+		}
+		return !info.ReadOnlyAutoAllow || info.AlwaysAsk, info.AlwaysAsk, nil
+	default:
+		return false, false, errors.New("tool does not require dynamic approval inspection")
 	}
-	if json.Unmarshal([]byte(call.Arguments), &args) != nil || args.AppID == "" || args.Function == "" {
-		return false, false, errors.New("app_id and function are required")
+}
+
+// RestateToolApprovalSummary resolves a server-verified plain-English action
+// summary for human approval cards (using authoritative Space and Project names
+// from PostgreSQL rather than trusting agent prose).
+func (h *Handler) RestateToolApprovalSummary(ctx context.Context, actor *ActorIdentity, call agentloop.ToolCall) string {
+	var args map[string]any
+	_ = json.Unmarshal([]byte(call.Arguments), &args)
+	resolveProjectName := func(pid string) string {
+		if h.deps.Projects == nil || !crypto.IsUUID(pid) {
+			return ""
+		}
+		isAdmin := strings.EqualFold(strings.TrimSpace(actor.Role), "admin")
+		if p, err := h.deps.Projects.GetForCaller(ctx, actor.OrgID, pid, actor.UserID, isAdmin); err == nil && p != nil {
+			return strings.TrimSpace(p.Name)
+		}
+		return ""
 	}
-	info, err := h.deps.Apps.InspectActorFunctionApproval(ctx, appViewer(actor), args.AppID, args.Function)
-	if err != nil {
-		return false, false, err
+	switch call.Name {
+	case "space_create":
+		name := strings.TrimSpace(strArg(args, "name"))
+		linkToProject := true
+		if raw, ok := args["link_to_project"].(bool); ok {
+			linkToProject = raw
+		}
+		projName := ""
+		if linkToProject && crypto.IsUUID(strings.TrimSpace(actor.ProjectID)) {
+			projName = resolveProjectName(strings.TrimSpace(actor.ProjectID))
+		}
+		switch {
+		case name != "" && projName != "":
+			return fmt.Sprintf("Create new space %q and link it to project %q.", name, projName)
+		case name != "":
+			return fmt.Sprintf("Create new space %q.", name)
+		case projName != "":
+			return fmt.Sprintf("Create a new space and link it to project %q.", projName)
+		default:
+			return "Create a new space."
+		}
+	case "project_link_space":
+		spaceID := strings.TrimSpace(strArg(args, "space_id"))
+		spaceName := ""
+		if h.deps.Spaces != nil && crypto.IsUUID(spaceID) {
+			if sp, err := h.deps.Spaces.GetSummary(ctx, spaceViewer(actor), spaceID); err == nil && sp != nil {
+				spaceName = strings.TrimSpace(sp.Name)
+			}
+		}
+		pid := strings.TrimSpace(strArg(args, "project_id"))
+		if pid == "" {
+			pid = strings.TrimSpace(actor.ProjectID)
+		}
+		projName := resolveProjectName(pid)
+		switch {
+		case spaceName != "" && projName != "":
+			return fmt.Sprintf("Link space %q to project %q.", spaceName, projName)
+		case spaceName != "":
+			return fmt.Sprintf("Link space %q to this project.", spaceName)
+		case projName != "":
+			return fmt.Sprintf("Link a space to project %q.", projName)
+		default:
+			return "Link an existing space to this project."
+		}
 	}
-	return !info.ReadOnlyAutoAllow || info.AlwaysAsk, info.AlwaysAsk, nil
+	return ""
 }

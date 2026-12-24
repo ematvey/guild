@@ -720,6 +720,7 @@ func NewApp(
 		Apps:         appsSvc,
 		Skills:       skillsSvc,
 		Spaces:       spacesSvc,
+		Projects:     projectsStore,
 		AppApprovals: &appApprovalAdapter{pool: pool},
 	})
 

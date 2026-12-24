@@ -744,4 +744,76 @@ func TestSharedProjectsAccessInstructionsAndMachineIsolation(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for read-only collaborator patch, got %d %s", rec.Code, rec.Body.String())
 	}
+
+	// Linked Spaces with strict ACL + 1-click Share with project members:
+	// Alice creates a private standalone Space and links it to the shared Project.
+	privSpaceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO spaces (id, org_id, owner_user_id, name, description, visibility, auto_search, agent_writable, kind)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, 'Patent Filings', 'Private patent notes', 'private', false, true, 'standalone')`,
+		privSpaceID, orgID, aliceID,
+	); err != nil {
+		t.Fatalf("insert standalone space: %v", err)
+	}
+	rec = doReq(mux, alice, http.MethodPost, "/api/v1/projects/"+created.ID+"/spaces", map[string]any{
+		"space_id": privSpaceID,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alice link space failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var linked projects.LinkedSpace
+	_ = json.Unmarshal(rec.Body.Bytes(), &linked)
+	if linked.SpaceID != privSpaceID || linked.MissingMembersCount != 2 || !linked.CanShareSpace {
+		t.Fatalf("expected MissingMembersCount=2 & CanShareSpace=true for Alice, got %+v", linked)
+	}
+
+	// Strict ACL: Bob and Carol cannot see Alice's private linked Space yet.
+	rec = doReq(mux, bob, http.MethodGet, "/api/v1/projects/"+created.ID+"/spaces", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bob list linked spaces failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var bobLinked struct {
+		Spaces []projects.LinkedSpace `json:"spaces"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &bobLinked)
+	if len(bobLinked.Spaces) != 0 {
+		t.Fatalf("expected strict ACL to hide private linked space from Bob, got %+v", bobLinked.Spaces)
+	}
+
+	// Bob (not space owner) cannot run 1-click share-with-project on Alice's space.
+	rec = doReq(mux, bob, http.MethodPost, "/api/v1/projects/"+created.ID+"/spaces/"+privSpaceID+"/share-with-project", nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when non-owner tries share-with-project, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Alice clicks 1-click Share with project -> Bob & Carol now see the linked Space and MissingMembersCount drops to 0.
+	rec = doReq(mux, alice, http.MethodPost, "/api/v1/projects/"+created.ID+"/spaces/"+privSpaceID+"/share-with-project", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alice share-with-project failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var sharedLinked projects.LinkedSpace
+	_ = json.Unmarshal(rec.Body.Bytes(), &sharedLinked)
+	if sharedLinked.MissingMembersCount != 0 {
+		t.Fatalf("expected MissingMembersCount=0 after share-with-project, got %+v", sharedLinked)
+	}
+	rec = doReq(mux, bob, http.MethodGet, "/api/v1/projects/"+created.ID+"/spaces", nil)
+	_ = json.Unmarshal(rec.Body.Bytes(), &bobLinked)
+	if len(bobLinked.Spaces) != 1 || !bobLinked.Spaces[0].CanEdit {
+		t.Fatalf("expected Bob (project editor) to see editable linked space, got %+v", bobLinked.Spaces)
+	}
+
+	// Carol (read-only on project) cannot unlink, Bob (editor) can unlink without deleting the space.
+	rec = doReq(mux, carol, http.MethodDelete, "/api/v1/projects/"+created.ID+"/spaces/"+privSpaceID, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when read-only member unlinks space, got %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(mux, bob, http.MethodDelete, "/api/v1/projects/"+created.ID+"/spaces/"+privSpaceID, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 when editor unlinks space, got %d %s", rec.Code, rec.Body.String())
+	}
+	var spaceStillExists bool
+	_ = pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM spaces WHERE id = $1::uuid)`, privSpaceID).Scan(&spaceStillExists)
+	if !spaceStillExists {
+		t.Fatalf("unlinking space must not delete the standalone space")
+	}
 }

@@ -473,7 +473,12 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			return
 		}
-		WriteJSON(w, http.StatusOK, map[string]bool{"required": required, "always_ask": alwaysAsk})
+		summary := guildTools.RestateToolApprovalSummary(r.Context(), actor, req.Call)
+		resp := map[string]any{"required": required, "always_ask": alwaysAsk}
+		if summary != "" {
+			resp["summary"] = summary
+		}
+		WriteJSON(w, http.StatusOK, resp)
 	})
 	workerCallback(mux, restateexec.GuildToolPath, key, func(w http.ResponseWriter, r *http.Request, req restateexec.GuildToolRequest) {
 		resolved, err := resolve(r.Context(), req.Turn)

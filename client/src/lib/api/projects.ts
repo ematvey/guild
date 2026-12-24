@@ -38,3 +38,49 @@ export function deleteProject(id: string): Promise<{ ok: boolean }> {
 export function ensureProjectSpace(projectId: string): Promise<{ space_id: string }> {
   return request<{ space_id: string }>("POST", `/api/v1/projects/${encodeURIComponent(projectId)}/space`);
 }
+
+export interface LinkedProjectSpace {
+  space_id: string;
+  name: string;
+  description?: string;
+  visibility: string;
+  document_count: number;
+  can_edit: boolean;
+  agent_writable: boolean;
+  missing_members_count?: number;
+  missing_org_wide?: boolean;
+  can_share_space?: boolean;
+  created_at: string;
+}
+
+/** Lists standalone Spaces linked to a project (strictly filtered by caller Space ACL). */
+export async function listProjectSpaces(projectId: string): Promise<LinkedProjectSpace[]> {
+  const res = await request<{ spaces?: LinkedProjectSpace[] }>(
+    "GET",
+    `/api/v1/projects/${encodeURIComponent(projectId)}/spaces`,
+  );
+  return res?.spaces ?? [];
+}
+
+/** Links an accessible standalone Space to a project (strict ACL: does not widen Space sharing). */
+export function linkProjectSpace(projectId: string, spaceId: string): Promise<LinkedProjectSpace> {
+  return request<LinkedProjectSpace>("POST", `/api/v1/projects/${encodeURIComponent(projectId)}/spaces`, {
+    space_id: spaceId,
+  });
+}
+
+/** Detaches a Space from a project without deleting the Space. */
+export function unlinkProjectSpace(projectId: string, spaceId: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(
+    "DELETE",
+    `/api/v1/projects/${encodeURIComponent(projectId)}/spaces/${encodeURIComponent(spaceId)}`,
+  );
+}
+
+/** Additively shares a linked Space with all members/teams of the project (space owner or org admin). */
+export function shareSpaceWithProject(projectId: string, spaceId: string): Promise<LinkedProjectSpace> {
+  return request<LinkedProjectSpace>(
+    "POST",
+    `/api/v1/projects/${encodeURIComponent(projectId)}/spaces/${encodeURIComponent(spaceId)}/share-with-project`,
+  );
+}

@@ -366,18 +366,20 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 			}
 		}
 	}
-	if call.Name == "app_call_function" && prepareErr != nil {
+	var serverApprovalSummary string
+	if (call.Name == "app_call_function" || call.Name == "space_create" || call.Name == "project_link_space") && prepareErr != nil {
 		if classifier, ok := w.deps.GuildTools.(interface {
 			RequiresToolApproval(context.Context, SubmitRequest, agentloop.ToolCall) (ToolApprovalRequirement, error)
 		}); ok {
 			req, err := restate.Run(ctx, func(rc restate.RunContext) (ToolApprovalRequirement, error) {
 				return classifier.RequiresToolApproval(rc, in.SubmitRequest, call)
-			}, restate.WithName("inspect-app-tool-approval"), restate.WithMaxRetryAttempts(2))
+			}, restate.WithName("inspect-guild-tool-approval"), restate.WithMaxRetryAttempts(2))
 			if err != nil {
-				return toolError("App function approval policy could not be resolved"), nil, nil
+				return toolError("Tool approval policy could not be resolved"), nil, nil
 			}
 			forceHuman = forceHuman || req.AlwaysAsk
 			required = required || req.Required || req.AlwaysAsk
+			serverApprovalSummary = strings.TrimSpace(req.Summary)
 		}
 	}
 	if required && call.Name != "ask_user" {
@@ -389,7 +391,7 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 			}
 			approvalCall.Name, approvalCall.Arguments = prepared.Route.GatewayName, string(args)
 		}
-		approved, err := w.approve(ctx, in, settings, result, step, approvalCall, call.Name, stop, forceHuman)
+		approved, err := w.approve(ctx, in, settings, result, step, approvalCall, call.Name, stop, forceHuman, serverApprovalSummary)
 		if err != nil {
 			return empty, nil, err
 		}
@@ -662,7 +664,7 @@ func fallbackBuiltinApproval(toolName, argsJSON string) string {
 	return ""
 }
 
-func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, result *TurnResult, step int, call agentloop.ToolCall, origName string, stop restate.DurablePromise[bool], forceHuman bool) (bool, error) {
+func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, result *TurnResult, step int, call agentloop.ToolCall, origName string, stop restate.DurablePromise[bool], forceHuman bool, presetSummary string) (bool, error) {
 	id := eventID(in.MessageID, step, call.ID, "approval")
 	var arguments any
 	if err := json.Unmarshal([]byte(call.Arguments), &arguments); err != nil {
@@ -758,8 +760,8 @@ func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settin
 			decision.Approved = verdict.Approve
 		}
 	}
-	var actionSummary string
-	if verdict != nil && strings.TrimSpace(verdict.Summary) != "" {
+	actionSummary := strings.TrimSpace(presetSummary)
+	if actionSummary == "" && verdict != nil && strings.TrimSpace(verdict.Summary) != "" {
 		actionSummary = strings.TrimSpace(verdict.Summary)
 	}
 	if actionSummary == "" && !decision.Approved && waitForMember {

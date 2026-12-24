@@ -80,6 +80,8 @@ const TOOL_LABELS: Record<string, string> = {
   machine_write: "Write",
   machine_edit: "Edit",
   machine_exec: "Execute",
+  space_create: "Create space",
+  project_link_space: "Link space",
   // pre-rename wire names, kept so old thread history renders
   bash: "Execute",
   shell: "Execute",

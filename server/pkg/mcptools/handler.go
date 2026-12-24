@@ -13,6 +13,7 @@ import (
 	"guild.dev/server/pkg/access"
 	"guild.dev/server/pkg/apps"
 	"guild.dev/server/pkg/mcp"
+	"guild.dev/server/pkg/projects"
 	"guild.dev/server/pkg/skills"
 	"guild.dev/server/pkg/spaces"
 )
@@ -145,6 +146,7 @@ type Deps struct {
 	Skills       *skills.Service
 	Routines     RoutineService
 	Spaces       *spaces.Service
+	Projects     *projects.Store
 }
 
 // Handler serves MCP JSON-RPC 2.0 on POST /api/v1/internal/guild-tools.
@@ -172,6 +174,12 @@ func (h *Handler) WithRoutines(svc RoutineService) *Handler {
 // WithSpaces attaches a Spaces Service to the Handler and returns h.
 func (h *Handler) WithSpaces(svc *spaces.Service) *Handler {
 	h.deps.Spaces = svc
+	return h
+}
+
+// WithProjects attaches a Projects Store to the Handler (for linked Spaces and project_link_space) and returns h.
+func (h *Handler) WithProjects(store *projects.Store) *Handler {
+	h.deps.Projects = store
 	return h
 }
 
@@ -548,6 +556,10 @@ func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name s
 		return h.callSpaceCreateDocument(ctx, actor, args), nil
 	case "space_update_document":
 		return h.callSpaceUpdateDocument(ctx, actor, args), nil
+	case "space_create":
+		return h.callSpaceCreate(ctx, actor, args), nil
+	case "project_link_space":
+		return h.callProjectLinkSpace(ctx, actor, args), nil
 	default:
 		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("unknown tool: %s", name)}
 	}

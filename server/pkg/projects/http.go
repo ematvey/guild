@@ -45,6 +45,10 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("DELETE /api/v1/projects/{id}", h.requireUser(http.HandlerFunc(h.handleDelete)))
 	mux.Handle("GET /api/v1/projects/{id}/space", h.requireUser(http.HandlerFunc(h.handleEnsureSpace)))
 	mux.Handle("POST /api/v1/projects/{id}/space", h.requireUser(http.HandlerFunc(h.handleEnsureSpace)))
+	mux.Handle("GET /api/v1/projects/{id}/spaces", h.requireUser(http.HandlerFunc(h.handleListLinkedSpaces)))
+	mux.Handle("POST /api/v1/projects/{id}/spaces", h.requireUser(http.HandlerFunc(h.handleLinkSpace)))
+	mux.Handle("DELETE /api/v1/projects/{id}/spaces/{spaceId}", h.requireUser(http.HandlerFunc(h.handleUnlinkSpace)))
+	mux.Handle("POST /api/v1/projects/{id}/spaces/{spaceId}/share-with-project", h.requireUser(http.HandlerFunc(h.handleShareSpaceWithProject)))
 }
 
 func (h *Handler) handleList(w http.ResponseWriter, r *http.Request) {
@@ -198,6 +202,94 @@ func (h *Handler) handleEnsureSpace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"space_id": spaceID})
+}
+
+func (h *Handler) handleListLinkedSpaces(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	id := r.PathValue("id")
+	if !crypto.IsUUID(id) {
+		writeError(w, errBadRequest("invalid project id"))
+		return
+	}
+	items, err := h.store.ListLinkedSpaces(r.Context(), c.OrgID, id, c.UserID, c.IsAdmin)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"spaces": items})
+}
+
+func (h *Handler) handleLinkSpace(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	id := r.PathValue("id")
+	if !crypto.IsUUID(id) {
+		writeError(w, errBadRequest("invalid project id"))
+		return
+	}
+	var body struct {
+		SpaceID string `json:"space_id"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, err)
+		return
+	}
+	if !crypto.IsUUID(body.SpaceID) {
+		writeError(w, errBadRequest("invalid space_id"))
+		return
+	}
+	linked, err := h.store.LinkSpace(r.Context(), c.OrgID, id, body.SpaceID, c.UserID, c.IsAdmin)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, linked)
+}
+
+func (h *Handler) handleUnlinkSpace(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	id := r.PathValue("id")
+	spaceID := r.PathValue("spaceId")
+	if !crypto.IsUUID(id) || !crypto.IsUUID(spaceID) {
+		writeError(w, errBadRequest("invalid project id or space id"))
+		return
+	}
+	if err := h.store.UnlinkSpace(r.Context(), c.OrgID, id, spaceID, c.UserID, c.IsAdmin); err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (h *Handler) handleShareSpaceWithProject(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	id := r.PathValue("id")
+	spaceID := r.PathValue("spaceId")
+	if !crypto.IsUUID(id) || !crypto.IsUUID(spaceID) {
+		writeError(w, errBadRequest("invalid project id or space id"))
+		return
+	}
+	linked, err := h.store.ShareSpaceWithProject(r.Context(), c.OrgID, id, spaceID, c.UserID, c.IsAdmin)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, linked)
 }
 
 func decodeJSON(r *http.Request, out any) error {

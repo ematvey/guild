@@ -286,8 +286,9 @@ type SubagentFailureStore interface {
 }
 
 type ToolApprovalRequirement struct {
-	Required  bool `json:"required"`
-	AlwaysAsk bool `json:"always_ask"`
+	Required  bool   `json:"required"`
+	AlwaysAsk bool   `json:"always_ask"`
+	Summary   string `json:"summary,omitempty"`
 }
 
 type subagentTarget struct {

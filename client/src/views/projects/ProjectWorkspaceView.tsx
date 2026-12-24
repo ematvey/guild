@@ -59,8 +59,23 @@ import { Skeleton, SkeletonRows } from "@guild/ui/components/skeleton";
 import { Textarea } from "@guild/ui/components/textarea";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import type { ChatApprovalMode } from "../../lib/api/approvals";
-import { deleteProject, ensureProjectSpace, updateProject } from "../../lib/api/projects";
-import { getProjectSpace, type SpaceDocument } from "../../lib/api/spaces";
+import {
+  deleteProject,
+  ensureProjectSpace,
+  linkProjectSpace,
+  listProjectSpaces,
+  shareSpaceWithProject,
+  unlinkProjectSpace,
+  updateProject,
+  type LinkedProjectSpace,
+} from "../../lib/api/projects";
+import {
+  createSpace,
+  getProjectSpace,
+  listSpaces,
+  type SpaceDocument,
+  type SpaceSummary,
+} from "../../lib/api/spaces";
 import type { DraftAttachment } from "../../lib/outgoing-command";
 import { relativeTime } from "../../lib/relative-time";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
@@ -337,6 +352,15 @@ export function ProjectWorkspaceView({
 
   const [recentDocs, setRecentDocs] = useState<SpaceDocument[] | null>(null);
   const [totalDocs, setTotalDocs] = useState<number | null>(null);
+  const [linkedSpaces, setLinkedSpaces] = useState<LinkedProjectSpace[] | null>(null);
+  const [linkMenuOpen, setLinkMenuOpen] = useState(false);
+  const [linkMenuQuery, setLinkMenuQuery] = useState("");
+  const [allSpaces, setAllSpaces] = useState<SpaceSummary[] | null>(null);
+  const [sharingSpaceId, setSharingSpaceId] = useState<string | null>(null);
+  const [createSpaceOpen, setCreateSpaceOpen] = useState(false);
+  const [newSpaceName, setNewSpaceName] = useState("");
+  const [newSpaceDesc, setNewSpaceDesc] = useState("");
+  const [creatingSpace, setCreatingSpace] = useState(false);
   const [provisionedSpaceId, setProvisionedSpaceId] = useState<string | null>(null);
   const [provisionError, setProvisionError] = useState<string | null>(null);
   const [retryToken, setRetryToken] = useState(0);
@@ -393,6 +417,12 @@ export function ProjectWorkspaceView({
     setSpacePickerQuery("");
     setRecentDocs(null);
     setTotalDocs(null);
+    setLinkedSpaces(null);
+    setLinkMenuOpen(false);
+    setLinkMenuQuery("");
+    setCreateSpaceOpen(false);
+    setNewSpaceName("");
+    setNewSpaceDesc("");
     setProvisionedSpaceId(null);
     setProvisionError(null);
   }, [projectId]);
@@ -548,6 +578,131 @@ export function ProjectWorkspaceView({
       cancelled = true;
     };
   }, [activeTab, project?.id, effectiveSpaceId, retryToken]);
+
+  // Load linked standalone Spaces whenever Project Home is active or sharing changes.
+  const refreshLinkedSpaces = useCallback(async () => {
+    if (!project) return;
+    try {
+      const items = await listProjectSpaces(project.id);
+      setLinkedSpaces(items);
+    } catch {
+      setLinkedSpaces([]);
+    }
+  }, [project?.id]);
+
+  useEffect(() => {
+    if (activeTab !== "chats" || !project) return;
+    let cancelled = false;
+    void listProjectSpaces(project.id)
+      .then((items) => {
+        if (!cancelled) setLinkedSpaces(items);
+      })
+      .catch(() => {
+        if (!cancelled) setLinkedSpaces([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, project?.id, project?.shared, project?.member_count, project?.visibility, shareOpen]);
+
+  useEffect(() => {
+    if (!linkMenuOpen) return;
+    let cancelled = false;
+    void listSpaces()
+      .then((items) => {
+        if (!cancelled) setAllSpaces(items);
+      })
+      .catch(() => {
+        if (!cancelled) setAllSpaces([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [linkMenuOpen]);
+
+  const linkableSpaces = useMemo(() => {
+    const linkedSet = new Set((linkedSpaces ?? []).map((s) => s.space_id));
+    const q = linkMenuQuery.trim().toLowerCase();
+    return (allSpaces ?? []).filter((s) => {
+      if (s.kind !== "standalone") return false;
+      if (linkedSet.has(s.id)) return false;
+      if (!q) return true;
+      return s.name.toLowerCase().includes(q) || (s.description ?? "").toLowerCase().includes(q);
+    });
+  }, [allSpaces, linkedSpaces, linkMenuQuery]);
+
+  const handleLinkSpace = async (space: SpaceSummary) => {
+    if (!project) return;
+    setLinkMenuOpen(false);
+    setLinkMenuQuery("");
+    try {
+      const linked = await linkProjectSpace(project.id, space.id);
+      setLinkedSpaces((prev) => [...(prev ?? []).filter((s) => s.space_id !== linked.space_id), linked]);
+      toast.success(`Linked "${space.name}"`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not link space");
+    }
+  };
+
+  const handleUnlinkSpace = async (space: LinkedProjectSpace) => {
+    if (!project) return;
+    try {
+      await unlinkProjectSpace(project.id, space.space_id);
+      setLinkedSpaces((prev) => (prev ?? []).filter((s) => s.space_id !== space.space_id));
+      toast.success(`Unlinked "${space.name}"`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not unlink space");
+    }
+  };
+
+  const handleShareSpaceWithProject = async (space: LinkedProjectSpace) => {
+    if (!project || sharingSpaceId) return;
+    setSharingSpaceId(space.space_id);
+    try {
+      const updated = await shareSpaceWithProject(project.id, space.space_id);
+      setLinkedSpaces((prev) => (prev ?? []).map((s) => (s.space_id === updated.space_id ? updated : s)));
+      toast.success(`Shared "${space.name}" with project members`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not share space");
+    } finally {
+      setSharingSpaceId(null);
+    }
+  };
+
+  const handleCreateAndLinkSpace = async () => {
+    const trimmed = newSpaceName.trim();
+    if (!project || !trimmed || creatingSpace) return;
+    setCreatingSpace(true);
+    try {
+      const created = await createSpace({
+        name: trimmed,
+        description: newSpaceDesc.trim() || undefined,
+        visibility: "private",
+        agent_writable: true,
+      });
+      const linked = await linkProjectSpace(project.id, created.id);
+      setLinkedSpaces((prev) => [...(prev ?? []).filter((s) => s.space_id !== linked.space_id), linked]);
+      setCreateSpaceOpen(false);
+      setNewSpaceName("");
+      setNewSpaceDesc("");
+      toast.success(`Created and linked "${created.name}"`);
+      void refreshLinkedSpaces();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not create space");
+    } finally {
+      setCreatingSpace(false);
+    }
+  };
+
+  const openLinkedSpace = (spaceId: string) => {
+    if (onNavigateSpace) {
+      onNavigateSpace({ spaceId });
+      return;
+    }
+    const href = `/spaces/${encodeURIComponent(spaceId)}`;
+    window.history.pushState(null, "", href);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  };
 
   const projectChats = useMemo(() => {
     if (!project) return [];
@@ -1335,66 +1490,215 @@ export function ProjectWorkspaceView({
               </div>
             )}
 
-            {/* Workspace section */}
-            <section className="mt-9" aria-label="Workspace documents">
+            {/* Linked spaces section (Option A: Projects link to 0..N standalone Spaces with strict ACL) */}
+            <section className="mt-9" aria-label="Linked spaces">
               <div className="mb-3 flex items-center justify-between gap-2">
-                <h2 className="text-xs font-medium text-muted-foreground">Workspace</h2>
-                <button
-                  type="button"
-                  onClick={() => onOpenWorkspace(project.id)}
-                  className="inline-flex items-center gap-0.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
-                >
-                  <span>{docCount > 0 ? `Open all ${docCount}` : "Open workspace"}</span>
-                  <CaretRight className="size-3" aria-hidden="true" />
-                </button>
-              </div>
-              {recentDocs === null ? (
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                  <Skeleton className="h-16 rounded-xl" />
-                  <Skeleton className="h-16 rounded-xl" />
-                  <Skeleton className="h-16 rounded-xl" />
-                </div>
-              ) : recentDocs.length > 0 ? (
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                  {recentDocs.map((doc) => {
-                    const author = doc.updated_by_name || doc.created_by_name || "";
-                    const updatedLabel = relativeTime(doc.updated_at);
-                    return (
-                      <button
-                        key={doc.id}
-                        type="button"
-                        onClick={() => onNavigateWorkspace({ docId: doc.id })}
-                        className="group flex flex-col rounded-xl border border-foreground/[0.08] bg-card/55 px-3.5 py-3 text-left transition-colors hover:border-foreground/[0.15] hover:bg-card/85"
-                      >
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <FileText
-                            className="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground"
-                            aria-hidden="true"
+                <h2 className="text-xs font-medium text-muted-foreground">Linked spaces</h2>
+                {canEdit && !isArchived && (
+                  <div className="flex items-center gap-3">
+                    <DropdownMenu
+                      open={linkMenuOpen}
+                      onOpenChange={(open) => {
+                        setLinkMenuOpen(open);
+                        if (!open) setLinkMenuQuery("");
+                      }}
+                    >
+                      <DropdownMenuTrigger asChild>
+                        <button
+                          type="button"
+                          className="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+                        >
+                          <Plus className="size-3" aria-hidden="true" />
+                          <span>Link space</span>
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-72 p-1.5">
+                        <div className="mb-1.5 flex items-center gap-1.5 rounded-md bg-foreground/[0.04] px-2 py-1">
+                          <MagnifyingGlass className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                          <input
+                            autoFocus
+                            type="text"
+                            value={linkMenuQuery}
+                            onChange={(e) => setLinkMenuQuery(e.target.value)}
+                            onKeyDown={(e) => e.stopPropagation()}
+                            placeholder="Filter spaces…"
+                            aria-label="Filter spaces to link"
+                            className="guild-plain-input min-w-0 flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground/60"
                           />
-                          <FadeText className="min-w-0 flex-1 text-sm font-medium text-foreground" fadeWidth={12}>
-                            {doc.title || doc.filename}
-                          </FadeText>
                         </div>
-                        <FadeText className="mt-1 text-xs text-muted-foreground" fadeWidth={12}>
-                          {`Updated ${updatedLabel}${author ? ` by ${author}` : ""}`}
-                        </FadeText>
-                      </button>
+                        <div data-scrollable className="max-h-56 overflow-y-auto">
+                          {allSpaces === null ? (
+                            <div className="px-2 py-3 text-center text-xs text-muted-foreground">Loading…</div>
+                          ) : linkableSpaces.length === 0 ? (
+                            <div className="px-2 py-3 text-center text-xs text-muted-foreground">
+                              {linkMenuQuery.trim() ? "No matching spaces." : "All your spaces are already linked."}
+                            </div>
+                          ) : (
+                            linkableSpaces.map((sp) => (
+                              <DropdownMenuItem
+                                key={sp.id}
+                                onSelect={() => void handleLinkSpace(sp)}
+                                className="flex items-center gap-2"
+                              >
+                                <Stack className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                                <FadeText className="min-w-0 flex-1 text-sm text-foreground" fadeWidth={12}>
+                                  {sp.name}
+                                </FadeText>
+                                <span className="shrink-0 text-xs text-muted-foreground">
+                                  {sp.document_count} {sp.document_count === 1 ? "doc" : "docs"}
+                                </span>
+                              </DropdownMenuItem>
+                            ))
+                          )}
+                        </div>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+
+                    <button
+                      type="button"
+                      onClick={() => setCreateSpaceOpen(true)}
+                      className="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+                    >
+                      <Plus className="size-3" aria-hidden="true" />
+                      <span>New space</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {linkedSpaces === null ? (
+                <div className="space-y-2">
+                  <Skeleton className="h-12 rounded-xl" />
+                </div>
+              ) : linkedSpaces.length > 0 ? (
+                <div className="divide-y divide-foreground/[0.06] rounded-xl border border-foreground/[0.08] bg-card/35">
+                  {linkedSpaces.map((sp) => {
+                    const hasAccessGap = Boolean(sp.missing_org_wide || (sp.missing_members_count ?? 0) > 0);
+                    const gapLabel = sp.missing_org_wide
+                      ? "Not shared with everyone in org"
+                      : `${sp.missing_members_count} project ${sp.missing_members_count === 1 ? "member" : "members"} can't access`;
+                    return (
+                      <div key={sp.space_id} className="group flex flex-col gap-1.5 px-3.5 py-2.5">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => openLinkedSpace(sp.space_id)}
+                            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                          >
+                            <Stack
+                              className="size-4 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground"
+                              aria-hidden="true"
+                            />
+                            <FadeText
+                              className="min-w-0 flex-1 text-sm font-medium text-foreground group-hover:underline"
+                              fadeWidth={14}
+                            >
+                              {sp.name}
+                            </FadeText>
+                            <span className="shrink-0 text-xs text-muted-foreground">
+                              {sp.document_count === 0
+                                ? "Empty"
+                                : `${sp.document_count} ${sp.document_count === 1 ? "doc" : "docs"}`}
+                            </span>
+                          </button>
+                          {canEdit && !isArchived && (
+                            <button
+                              type="button"
+                              onClick={() => void handleUnlinkSpace(sp)}
+                              title={`Unlink ${sp.name}`}
+                              aria-label={`Unlink ${sp.name}`}
+                              className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 opacity-0 transition-opacity hover:bg-foreground/[0.06] hover:text-foreground group-hover:opacity-100 focus:opacity-100"
+                            >
+                              <X className="size-3.5" aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
+                        {hasAccessGap && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 pl-6 text-xs">
+                            <span className="text-amber-600/90 dark:text-amber-400/90">{gapLabel}</span>
+                            {sp.can_share_space && (
+                              <button
+                                type="button"
+                                disabled={sharingSpaceId === sp.space_id}
+                                onClick={() => void handleShareSpaceWithProject(sp)}
+                                className="font-medium text-foreground/85 underline decoration-foreground/30 underline-offset-2 transition-colors hover:text-foreground hover:decoration-foreground disabled:opacity-50"
+                              >
+                                {sharingSpaceId === sp.space_id ? "Sharing…" : "Share with project"}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
               ) : (
-                <div className="flex items-center justify-between rounded-xl border border-foreground/[0.07] bg-card/25 px-4 py-3 text-sm text-muted-foreground">
-                  <span>No documents in this workspace yet.</span>
-                  <button
-                    type="button"
-                    onClick={() => onOpenWorkspace(project.id)}
-                    className="text-sm font-medium text-foreground/85 transition-colors hover:text-foreground"
-                  >
-                    Add docs
-                  </button>
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-foreground/[0.07] bg-card/25 px-4 py-3 text-sm text-muted-foreground">
+                  <span>No spaces linked yet. Agents can still read any space you have access to.</span>
+                  {canEdit && !isArchived && (
+                    <button
+                      type="button"
+                      onClick={() => setLinkMenuOpen(true)}
+                      className="shrink-0 text-sm font-medium text-foreground/85 transition-colors hover:text-foreground"
+                    >
+                      Link space
+                    </button>
+                  )}
                 </div>
               )}
             </section>
+
+            {/* Legacy Project Workspace documents (shown only when documents exist) */}
+            {docCount > 0 && (
+              <section className="mt-9" aria-label="Workspace documents">
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <h2 className="text-xs font-medium text-muted-foreground">Project files</h2>
+                  <button
+                    type="button"
+                    onClick={() => onOpenWorkspace(project.id)}
+                    className="inline-flex items-center gap-0.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
+                  >
+                    <span>{`Open all ${docCount}`}</span>
+                    <CaretRight className="size-3" aria-hidden="true" />
+                  </button>
+                </div>
+                {recentDocs === null ? (
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    <Skeleton className="h-16 rounded-xl" />
+                    <Skeleton className="h-16 rounded-xl" />
+                    <Skeleton className="h-16 rounded-xl" />
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    {recentDocs.map((doc) => {
+                      const author = doc.updated_by_name || doc.created_by_name || "";
+                      const updatedLabel = relativeTime(doc.updated_at);
+                      return (
+                        <button
+                          key={doc.id}
+                          type="button"
+                          onClick={() => onNavigateWorkspace({ docId: doc.id })}
+                          className="group flex flex-col rounded-xl border border-foreground/[0.08] bg-card/55 px-3.5 py-3 text-left transition-colors hover:border-foreground/[0.15] hover:bg-card/85"
+                        >
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <FileText
+                              className="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground"
+                              aria-hidden="true"
+                            />
+                            <FadeText className="min-w-0 flex-1 text-sm font-medium text-foreground" fadeWidth={12}>
+                              {doc.title || doc.filename}
+                            </FadeText>
+                          </div>
+                          <FadeText className="mt-1 text-xs text-muted-foreground" fadeWidth={12}>
+                            {`Updated ${updatedLabel}${author ? ` by ${author}` : ""}`}
+                          </FadeText>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
 
             {/* Your chats section */}
             <section className="mt-9" aria-label="Your chats">
@@ -1614,6 +1918,68 @@ export function ProjectWorkspaceView({
             </Button>
             <Button size="sm" onClick={() => void saveDetails()} disabled={!nameDraft.trim() || savingMeta}>
               {savingMeta ? "Saving…" : "Save"}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Create & link standalone Space dialog */}
+      <Dialog open={createSpaceOpen} onOpenChange={setCreateSpaceOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>New space</DialogTitle>
+            <DialogDescription>
+              Create a standalone Space and link it to “{project.name}”. It starts private to you until you share it.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <label htmlFor="project-new-space-name" className="text-xs font-medium text-muted-foreground">
+                Name
+              </label>
+              <Input
+                id="project-new-space-name"
+                autoFocus
+                value={newSpaceName}
+                onChange={(e) => setNewSpaceName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && newSpaceName.trim()) {
+                    e.preventDefault();
+                    void handleCreateAndLinkSpace();
+                  }
+                }}
+                placeholder="e.g. Patent filings"
+                className="h-9 text-sm"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="project-new-space-desc" className="text-xs font-medium text-muted-foreground">
+                Description
+              </label>
+              <Input
+                id="project-new-space-desc"
+                value={newSpaceDesc}
+                onChange={(e) => setNewSpaceDesc(e.target.value)}
+                placeholder="Optional short description"
+                className="h-9 text-sm"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setCreateSpaceOpen(false)}
+              disabled={creatingSpace}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => void handleCreateAndLinkSpace()}
+              disabled={!newSpaceName.trim() || creatingSpace}
+            >
+              {creatingSpace ? "Creating…" : "Create & link"}
             </Button>
           </div>
         </DialogContent>
