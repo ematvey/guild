@@ -424,7 +424,8 @@ func TestMachineRegistryCRUDAndBoundProjectGuard(t *testing.T) {
 		t.Fatalf("patch machine: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Bind a Project to m-1 -> DELETE must return 409 Conflict.
+	// Projects are decoupled from machines: legacy projects.machine_id rows must
+	// not block deauthorization, and the project row must remain intact.
 	projID := crypto.UUIDv7()
 	if _, err := pool.Exec(ctx,
 		`INSERT INTO projects (id, org_id, user_id, name, folder, machine_id) VALUES ($1, $2, $3, 'demo', '/home/user/demo', 'm-1')`,
@@ -433,17 +434,12 @@ func TestMachineRegistryCRUDAndBoundProjectGuard(t *testing.T) {
 		t.Fatalf("insert project: %v", err)
 	}
 	rec = doReq(http.MethodDelete, "/api/v1/machines/m-1", nil)
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("expected 409 deleting machine with bound project, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	// Remove bound project -> DELETE succeeds and emits NOTIFY.
-	if _, err := pool.Exec(ctx, `DELETE FROM projects WHERE id = $1`, projID); err != nil {
-		t.Fatalf("delete project: %v", err)
-	}
-	rec = doReq(http.MethodDelete, "/api/v1/machines/m-1", nil)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 deleting unbound machine, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 200 deleting machine even with legacy project machine_id, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var projExists bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM projects WHERE id = $1)`, projID).Scan(&projExists); err != nil || !projExists {
+		t.Fatalf("expected project %s to remain intact after machine deauthorize (exists=%v err=%v)", projID, projExists, err)
 	}
 
 	waitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)

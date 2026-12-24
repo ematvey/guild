@@ -576,7 +576,9 @@ func (s *Store) Update(ctx context.Context, orgID, userID, machineID string, pat
 	return updated, nil
 }
 
-// Deauthorize removes a Machine owned by (orgID, userID) unless Projects are bound to it.
+// Deauthorize removes a Machine owned by (orgID, userID) along with its
+// approved roots (via ON DELETE CASCADE). Projects are independent of Machines
+// and remain untouched.
 func (s *Store) Deauthorize(ctx context.Context, orgID, userID, machineID string) (DeauthorizeResult, error) {
 	var res DeauthorizeResult
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
@@ -591,31 +593,6 @@ func (s *Store) Deauthorize(ctx context.Context, orgID, userID, machineID string
 		}
 		if err != nil {
 			return err
-		}
-
-		rows, err := tx.Query(ctx,
-			`SELECT name FROM projects WHERE machine_id = $1 AND org_id = $2 ORDER BY name`,
-			machineID, orgID,
-		)
-		if err != nil {
-			return err
-		}
-		var bound []string
-		for rows.Next() {
-			var name string
-			if err := rows.Scan(&name); err != nil {
-				rows.Close()
-				return err
-			}
-			bound = append(bound, name)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		if len(bound) > 0 {
-			res = DeauthorizeResult{Kind: DeauthorizeBlocked, Projects: bound}
-			return nil
 		}
 
 		if _, err := tx.Exec(ctx,
