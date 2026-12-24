@@ -195,7 +195,7 @@ export function ThreadHeader({
                       ? `${machineLabel} is offline. Tools can run once it reconnects. Open Devices.`
                       : `Open Devices for ${machineLabel}`
                   }
-                  className="flex min-w-0 max-w-[30%] items-center gap-1.5 rounded-sm text-muted-foreground hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                  className="flex min-w-0 max-w-44 items-center gap-1.5 rounded-sm text-muted-foreground hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
                 >
                   {machineOnline !== undefined && (
                     <span
@@ -215,7 +215,7 @@ export function ThreadHeader({
               <a
                 href={`/project/${encodeURIComponent(project.id)}`}
                 title={project.name}
-                className="flex min-w-0 max-w-[35%] rounded-sm text-muted-foreground hover:text-foreground hover:underline focus-visible:ring-1 focus-visible:ring-ring"
+                className="flex min-w-0 max-w-56 rounded-sm text-muted-foreground hover:text-foreground hover:underline focus-visible:ring-1 focus-visible:ring-ring"
                 onClick={(event) => {
                   if (
                     !onOpenProject ||
