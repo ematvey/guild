@@ -221,7 +221,7 @@ function ProjectChatRow({
           <time
             dateTime={lastActivity}
             title={new Date(lastActivity).toLocaleString()}
-            className="shrink-0 whitespace-nowrap text-xs text-muted-foreground/80"
+            className="shrink-0 whitespace-nowrap text-sm text-muted-foreground/80"
           >
             {relativeTime(lastActivity)}
           </time>
@@ -1086,7 +1086,7 @@ export function ProjectWorkspaceView({
           <div className="work-page-content pb-12 pt-8 sm:pb-16 sm:pt-16">
             {/* Project title, description & quiet metadata */}
             <div>
-              <h1 className="text-2xl font-semibold tracking-tight text-foreground">{project.name}</h1>
+              <h1 className="text-lg font-bold tracking-tight text-foreground">{project.name}</h1>
               {project.description ? (
                 <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">{project.description}</p>
               ) : canEdit && !isArchived ? (
@@ -1099,7 +1099,7 @@ export function ProjectWorkspaceView({
                 </button>
               ) : null}
 
-              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-sm text-muted-foreground">
                 <button
                   type="button"
                   onClick={() => setShareOpen(true)}
@@ -1210,7 +1210,7 @@ export function ProjectWorkspaceView({
                               {item.name}
                             </FadeText>
                             {item.kind === "project" && (
-                              <span className="shrink-0 text-xs text-muted-foreground/80">Project</span>
+                              <span className="shrink-0 text-sm text-muted-foreground/80">Project</span>
                             )}
                             {subtitle && (
                               <FadeText className="flex-1 text-sm text-muted-foreground" fadeWidth={16}>
@@ -1358,7 +1358,7 @@ export function ProjectWorkspaceView({
                                   <Stack className="size-4" />
                                   <span className="flex-1">Reference space or project</span>
                                   {selectedSpaceIds.size > 0 && (
-                                    <span className="text-xs text-muted-foreground">{selectedSpaceIds.size}</span>
+                                    <span className="text-sm text-muted-foreground">{selectedSpaceIds.size}</span>
                                   )}
                                   <CaretRight className="size-3.5 text-muted-foreground" />
                                 </DropdownMenuItem>
@@ -1378,7 +1378,7 @@ export function ProjectWorkspaceView({
                                 >
                                   <CaretLeft className="size-3.5" />
                                 </button>
-                                <span className="text-xs font-medium text-muted-foreground">Spaces &amp; Projects</span>
+                                <span className="text-sm font-medium text-muted-foreground">Spaces &amp; Projects</span>
                               </div>
                               <div className="relative mb-1.5 px-1">
                                 <MagnifyingGlass
@@ -1396,7 +1396,7 @@ export function ProjectWorkspaceView({
                               </div>
                               <div data-scrollable className="max-h-56 overflow-y-auto">
                                 {filteredPlusSpaces.length === 0 ? (
-                                  <div className="px-2 py-3 text-center text-xs text-muted-foreground">No matches</div>
+                                  <div className="px-2 py-3 text-center text-sm text-muted-foreground">No matches</div>
                                 ) : (
                                   filteredPlusSpaces.map((item) => {
                                     const checked = selectedSpaceIds.has(item.id);
@@ -1472,7 +1472,7 @@ export function ProjectWorkspaceView({
                                   </span>
                                   {selected && <Check className="size-3.5 shrink-0 text-foreground" />}
                                 </div>
-                                <span className="text-xs leading-snug text-muted-foreground">{m.hint}</span>
+                                <span className="text-sm leading-snug text-muted-foreground">{m.hint}</span>
                               </DropdownMenuItem>
                             );
                           })}
@@ -1493,7 +1493,7 @@ export function ProjectWorkspaceView({
                   </div>
                 </div>
                 {project.shared && (
-                  <div className="mt-2.5 flex items-center justify-end px-2 text-xs text-muted-foreground/75">
+                  <div className="mt-2.5 flex items-center justify-end px-2 text-sm text-muted-foreground/75">
                     <span>Your chats here are private</span>
                   </div>
                 )}
@@ -1503,7 +1503,7 @@ export function ProjectWorkspaceView({
             {/* Linked spaces section (Option A: Projects link to 0..N standalone Spaces with strict ACL) */}
             <section className="mt-9" aria-label="Linked spaces">
               <div className="mb-3 flex items-center justify-between gap-2">
-                <h2 className="text-xs font-medium text-muted-foreground">Linked spaces</h2>
+                <h2 className="text-sm font-medium text-muted-foreground">Linked spaces</h2>
                 {canEdit && !isArchived && (
                   <div className="flex items-center gap-3">
                     <DropdownMenu
@@ -1516,7 +1516,7 @@ export function ProjectWorkspaceView({
                       <DropdownMenuTrigger asChild>
                         <button
                           type="button"
-                          className="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+                          className="inline-flex items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
                         >
                           <Plus className="size-3" aria-hidden="true" />
                           <span>Link space</span>
@@ -1538,9 +1538,9 @@ export function ProjectWorkspaceView({
                         </div>
                         <div data-scrollable className="max-h-56 overflow-y-auto">
                           {allSpaces === null ? (
-                            <div className="px-2 py-3 text-center text-xs text-muted-foreground">Loading…</div>
+                            <div className="px-2 py-3 text-center text-sm text-muted-foreground">Loading…</div>
                           ) : linkableSpaces.length === 0 ? (
-                            <div className="px-2 py-3 text-center text-xs text-muted-foreground">
+                            <div className="px-2 py-3 text-center text-sm text-muted-foreground">
                               {linkMenuQuery.trim() ? "No matching spaces." : "All your spaces are already linked."}
                             </div>
                           ) : (
@@ -1554,7 +1554,7 @@ export function ProjectWorkspaceView({
                                 <FadeText className="min-w-0 flex-1 text-sm text-foreground" fadeWidth={12}>
                                   {sp.name}
                                 </FadeText>
-                                <span className="shrink-0 text-xs text-muted-foreground">
+                                <span className="shrink-0 text-sm text-muted-foreground">
                                   {sp.document_count} {sp.document_count === 1 ? "doc" : "docs"}
                                 </span>
                               </DropdownMenuItem>
@@ -1567,7 +1567,7 @@ export function ProjectWorkspaceView({
                     <button
                       type="button"
                       onClick={() => setCreateSpaceOpen(true)}
-                      className="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+                      className="inline-flex items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
                     >
                       <Plus className="size-3" aria-hidden="true" />
                       <span>New space</span>
@@ -1605,7 +1605,7 @@ export function ProjectWorkspaceView({
                             >
                               {sp.name}
                             </FadeText>
-                            <span className="shrink-0 text-xs text-muted-foreground">
+                            <span className="shrink-0 text-sm text-muted-foreground">
                               {sp.document_count === 0
                                 ? "Empty"
                                 : `${sp.document_count} ${sp.document_count === 1 ? "doc" : "docs"}`}
@@ -1624,7 +1624,7 @@ export function ProjectWorkspaceView({
                           )}
                         </div>
                         {hasAccessGap && (
-                          <div className="flex flex-wrap items-center justify-between gap-2 pl-6 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2 pl-6 text-sm">
                             <span className="text-amber-600/90 dark:text-amber-400/90">{gapLabel}</span>
                             {sp.can_share_space && (
                               <button
@@ -1647,7 +1647,7 @@ export function ProjectWorkspaceView({
                         type="button"
                         disabled={projectPagination.loading}
                         onClick={() => void loadMoreProjectChats(projectId)}
-                        className="rounded-md px-2 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+                        className="rounded-md px-2 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
                       >
                         {projectPagination.loading ? "Loading…" : "Show more"}
                       </button>
@@ -1674,11 +1674,11 @@ export function ProjectWorkspaceView({
             {docCount > 0 && (
               <section className="mt-9" aria-label="Workspace documents">
                 <div className="mb-3 flex items-center justify-between gap-2">
-                  <h2 className="text-xs font-medium text-muted-foreground">Project files</h2>
+                  <h2 className="text-sm font-medium text-muted-foreground">Project files</h2>
                   <button
                     type="button"
                     onClick={() => onOpenWorkspace(project.id)}
-                    className="inline-flex items-center gap-0.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
+                    className="inline-flex items-center gap-0.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
                   >
                     <span>{`Open all ${docCount}`}</span>
                     <CaretRight className="size-3" aria-hidden="true" />
@@ -1711,7 +1711,7 @@ export function ProjectWorkspaceView({
                               {doc.title || doc.filename}
                             </FadeText>
                           </div>
-                          <FadeText className="mt-1 text-xs text-muted-foreground" fadeWidth={12}>
+                          <FadeText className="mt-1 text-sm text-muted-foreground" fadeWidth={12}>
                             {`Updated ${updatedLabel}${author ? ` by ${author}` : ""}`}
                           </FadeText>
                         </button>
@@ -1725,7 +1725,7 @@ export function ProjectWorkspaceView({
             {/* Your chats section */}
             <section className="mt-9" aria-label="Your chats">
               <div className="mb-2 flex items-center justify-between gap-2">
-                <h2 className="text-xs font-medium text-muted-foreground">Your chats</h2>
+                <h2 className="text-sm font-medium text-muted-foreground">Your chats</h2>
                 {projectChats.length > 0 && (
                   <button
                     type="button"
@@ -1818,7 +1818,7 @@ export function ProjectWorkspaceView({
                         type="button"
                         disabled={projectPagination.loading}
                         onClick={() => void loadMoreProjectChats(projectId)}
-                        className="rounded-md px-2 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+                        className="rounded-md px-2 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
                       >
                         {projectPagination.loading ? "Loading…" : "Show more"}
                       </button>
@@ -1921,7 +1921,7 @@ export function ProjectWorkspaceView({
           </DialogHeader>
           <div className="space-y-3">
             <div className="space-y-1.5">
-              <label htmlFor="project-edit-name" className="text-xs font-medium text-muted-foreground">
+              <label htmlFor="project-edit-name" className="text-sm font-medium text-muted-foreground">
                 Name
               </label>
               <Input
@@ -1934,7 +1934,7 @@ export function ProjectWorkspaceView({
               />
             </div>
             <div className="space-y-1.5">
-              <label htmlFor="project-edit-desc" className="text-xs font-medium text-muted-foreground">
+              <label htmlFor="project-edit-desc" className="text-sm font-medium text-muted-foreground">
                 Description
               </label>
               <Input
@@ -1968,7 +1968,7 @@ export function ProjectWorkspaceView({
           </DialogHeader>
           <div className="space-y-3">
             <div className="space-y-1.5">
-              <label htmlFor="project-new-space-name" className="text-xs font-medium text-muted-foreground">
+              <label htmlFor="project-new-space-name" className="text-sm font-medium text-muted-foreground">
                 Name
               </label>
               <Input
@@ -1987,7 +1987,7 @@ export function ProjectWorkspaceView({
               />
             </div>
             <div className="space-y-1.5">
-              <label htmlFor="project-new-space-desc" className="text-xs font-medium text-muted-foreground">
+              <label htmlFor="project-new-space-desc" className="text-sm font-medium text-muted-foreground">
                 Description
               </label>
               <Input

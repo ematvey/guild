@@ -73,7 +73,7 @@ export function CreateProjectDialog({
         </DialogHeader>
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5">
           <div className="space-y-1.5">
-            <label htmlFor="new-project-name" className="text-xs font-medium text-muted-foreground">
+            <label htmlFor="new-project-name" className="text-sm font-medium text-muted-foreground">
               Name
             </label>
             <Input
@@ -89,7 +89,7 @@ export function CreateProjectDialog({
             />
           </div>
           <div className="space-y-1.5">
-            <label htmlFor="new-project-desc" className="text-xs font-medium text-muted-foreground">
+            <label htmlFor="new-project-desc" className="text-sm font-medium text-muted-foreground">
               Description
             </label>
             <Input
@@ -103,7 +103,7 @@ export function CreateProjectDialog({
             />
           </div>
           <div className="space-y-1.5">
-            <label htmlFor="new-project-instructions" className="text-xs font-medium text-muted-foreground">
+            <label htmlFor="new-project-instructions" className="text-sm font-medium text-muted-foreground">
               Instructions
             </label>
             <Textarea
@@ -232,7 +232,7 @@ export function MoveToProjectDialog({
                     {p.name}
                   </FadeText>
                   {p.description && (
-                    <FadeText className="text-xs text-muted-foreground" fadeWidth={12}>
+                    <FadeText className="text-sm text-muted-foreground" fadeWidth={12}>
                       {p.description}
                     </FadeText>
                   )}
@@ -242,7 +242,7 @@ export function MoveToProjectDialog({
             );
           })}
           {filtered.length === 0 && (
-            <p className="py-4 text-center text-xs text-muted-foreground">No matching projects.</p>
+            <p className="py-4 text-center text-sm text-muted-foreground">No matching projects.</p>
           )}
         </div>
       </DialogContent>

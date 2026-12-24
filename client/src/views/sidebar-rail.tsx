@@ -237,7 +237,7 @@ export function WorkNavigation({
           {badge !== undefined && (
             <span
               aria-label={`${badge} required integrations not connected`}
-              className="ml-auto tabular-nums text-xs font-medium text-amber-600 dark:text-amber-400"
+              className="ml-auto tabular-nums text-sm font-medium text-amber-600 dark:text-amber-400"
             >
               {badge}
             </span>
@@ -259,7 +259,7 @@ export function WorkNavigation({
           </span>
           <span>More</span>
           {!moreOpen && (
-            <FadeText className="ml-auto text-xs text-muted-foreground/65" fadeWidth={10}>
+            <FadeText className="ml-auto text-sm text-muted-foreground/65" fadeWidth={10}>
               Tasks, Customize
             </FadeText>
           )}
@@ -397,12 +397,12 @@ export function SidebarMenu({
                       <FadeText className="min-w-0 flex-1 text-sm font-medium text-foreground" fadeWidth={12}>
                         {m.name}
                       </FadeText>
-                      <span className="shrink-0 text-xs text-muted-foreground">
+                      <span className="shrink-0 text-sm text-muted-foreground">
                         {m.connected ? "online" : "offline"}
                       </span>
                     </div>
                     {rootCount > 0 && (
-                      <span className="pl-3.5 text-xs text-muted-foreground">
+                      <span className="pl-3.5 text-sm text-muted-foreground">
                         {rootCount} {rootCount === 1 ? "allowed folder" : "allowed folders"}
                       </span>
                     )}
@@ -411,7 +411,7 @@ export function SidebarMenu({
               })}
             </div>
           ) : (
-            <div className="px-2 py-2 text-xs text-muted-foreground">No paired devices yet.</div>
+            <div className="px-2 py-2 text-sm text-muted-foreground">No paired devices yet.</div>
           )}
           <DropdownMenuSeparator />
           <DropdownMenuItem className="text-sm" onSelect={() => onOpenSettings("machine")}>

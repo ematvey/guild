@@ -43,7 +43,7 @@ import { Input } from "@guild/ui/components/input";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { deleteProject, type Project } from "../../lib/api/projects";
 import { relativeTime } from "../../lib/relative-time";
-import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
+import { CAPTION_BUTTONS_INSET, titleBarDragDeep } from "../../lib/titlebar";
 import { archivedProjectsStore, projectsStore, useSidebarRows } from "../thread/chat-stores";
 import { useChatActions } from "../thread/hooks/use-chat-actions";
 import { byRecentActivity, type PickedProject } from "./projects";
@@ -150,12 +150,12 @@ function ProjectDirectoryRow({
             {project.name}
           </FadeText>
           {subtitle && (
-            <p className="mt-0.5 line-clamp-1 text-xs leading-relaxed text-muted-foreground">{subtitle}</p>
+            <p className="mt-0.5 line-clamp-1 text-sm leading-relaxed text-muted-foreground">{subtitle}</p>
           )}
         </div>
       </button>
 
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 pl-6 text-xs text-muted-foreground sm:flex-nowrap sm:justify-end sm:pl-0 sm:pt-0.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 pl-6 text-sm text-muted-foreground sm:flex-nowrap sm:justify-end sm:pl-0 sm:pt-0.5">
         <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
           <span>
             {chatCount} {chatCount === 1 ? "chat" : "chats"}
@@ -334,28 +334,27 @@ export function ProjectsDirectoryView({
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-      {/* Borderless liquid-glass top bar matching Project Home */}
-      <div
+      <header
         {...titleBarDragDeep}
-        className={`guild-liquid-glass-header flex ${TOP_ROW} shrink-0 items-center justify-between gap-3 px-3 sm:px-4 ${CAPTION_BUTTONS_INSET}`}
+        className={`shrink-0 pt-6 pb-2 sm:pt-10 sm:pb-3 ${CAPTION_BUTTONS_INSET}`}
       >
-        <span className="text-sm font-semibold text-foreground">Projects</span>
-        <button
-          type="button"
-          onClick={onNewProject}
-          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-foreground/[0.12] bg-foreground/[0.07] px-3 text-sm font-medium text-foreground transition-colors hover:border-foreground/[0.18] hover:bg-foreground/[0.12] sm:h-7 sm:px-2.5 sm:text-xs"
-        >
-          <Plus className="size-3.5 shrink-0" aria-hidden="true" />
-          <span>New project</span>
-        </button>
-      </div>
+        <div className="work-page-content flex items-center justify-between gap-3">
+          <h1 className="text-lg font-bold tracking-tight text-foreground">Projects</h1>
+          <button
+            type="button"
+            onClick={onNewProject}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-foreground/[0.12] bg-foreground/[0.07] px-3 text-sm font-medium text-foreground transition-colors hover:border-foreground/[0.18] hover:bg-foreground/[0.12]"
+          >
+            <Plus className="size-4 shrink-0" aria-hidden="true" />
+            <span>New project</span>
+          </button>
+        </div>
+      </header>
 
       <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
-        <div className="work-page-content pb-14 pt-8 sm:pb-16 sm:pt-12">
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground">Projects</h1>
-
+        <div className="work-page-content pb-14 pt-2 sm:pb-16 sm:pt-3">
           {/* Inline filter + plain underline tabs (zero pills) */}
-          <div className="mt-5 flex flex-col gap-3 border-b border-border/70 pb-2.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-col gap-3 border-b border-border/70 pb-2.5 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex min-w-0 flex-1 items-center gap-2">
               <MagnifyingGlass className="size-4 shrink-0 text-muted-foreground/70" aria-hidden="true" />
               <input
@@ -401,7 +400,7 @@ export function ProjectsDirectoryView({
 
             {!loading && filtered.pinned.length > 0 && (
               <section aria-label="Pinned projects">
-                <h2 className="mb-1.5 px-3 text-xs font-medium text-muted-foreground">Pinned</h2>
+                <h2 className="mb-1.5 px-3 text-sm font-medium text-muted-foreground">Pinned</h2>
                 <div>{filtered.pinned.map((p) => renderRow(p, false))}</div>
               </section>
             )}
@@ -409,7 +408,7 @@ export function ProjectsDirectoryView({
             {!loading && filtered.active.length > 0 && (
               <section aria-label={tab === "archived" ? "Archived projects" : "Active projects"}>
                 {tab !== "archived" && filtered.pinned.length > 0 && (
-                  <h2 className="mb-1.5 px-3 text-xs font-medium text-muted-foreground">Active</h2>
+                  <h2 className="mb-1.5 px-3 text-sm font-medium text-muted-foreground">Active</h2>
                 )}
                 <div>{filtered.active.map((p) => renderRow(p, tab === "archived"))}</div>
               </section>

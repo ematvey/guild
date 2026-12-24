@@ -186,7 +186,7 @@ function ApprovalModeMenu({
                   <div className={`text-sm font-medium ${m === "full_access" ? "text-amber-500" : "text-foreground"}`}>
                     {entry.label}
                   </div>
-                  <div className="mt-0.5 text-xs text-muted-foreground">{entry.hint}</div>
+                  <div className="mt-0.5 text-sm text-muted-foreground">{entry.hint}</div>
                 </div>
                 {selected && <Check className="mt-0.5 size-3.5 shrink-0 text-foreground" />}
               </div>
@@ -626,7 +626,7 @@ export function ThreadComposer({
                       {item.name}
                     </FadeText>
                     {item.kind === "project" && (
-                      <span className="shrink-0 text-xs text-muted-foreground/80">Project</span>
+                      <span className="shrink-0 text-sm text-muted-foreground/80">Project</span>
                     )}
                     {subtitle && (
                       <FadeText className="flex-1 text-sm text-muted-foreground" fadeWidth={16}>

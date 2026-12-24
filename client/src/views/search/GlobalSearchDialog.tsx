@@ -1058,14 +1058,14 @@ export function GlobalSearchPalette({
                   onScroll={updatePreviewOverflow}
                   className="min-h-0 flex-1 overflow-y-auto overscroll-none px-4 py-3.5"
                 >
-                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <div className="flex items-center gap-2 text-sm text-muted-foreground">
                     <activeItem.icon aria-hidden="true" className="size-3.5 shrink-0" />
                     <FadeText className="min-w-0 flex-1">{activeItem.previewKindLabel ?? "Result"}</FadeText>
                     {activeTimestamp && (
                       <time
                         dateTime={activeItem.ts}
                         title={activeTimestamp.full}
-                        className="shrink-0 whitespace-nowrap text-xs text-muted-foreground"
+                        className="shrink-0 whitespace-nowrap text-sm text-muted-foreground"
                       >
                         {activeTimestamp.label}
                       </time>
@@ -1073,12 +1073,12 @@ export function GlobalSearchPalette({
                   </div>
                   <div className="mt-1.5 text-sm font-semibold text-foreground">{activeItem.title}</div>
                   {activeItem.subtitle && (
-                    <div className="mt-0.5 text-xs text-muted-foreground">{activeItem.subtitle}</div>
+                    <div className="mt-0.5 text-sm text-muted-foreground">{activeItem.subtitle}</div>
                   )}
                   {activePreviewParagraphs.length > 0 ? (
                     <div className="mt-3 space-y-2.5 text-sm leading-relaxed text-foreground/90">
                       {activeItem.previewFromLatest && (
-                        <div className="text-xs font-medium text-muted-foreground">Latest messages</div>
+                        <div className="text-sm font-medium text-muted-foreground">Latest messages</div>
                       )}
                       {activePreviewParagraphs.map((para, i) => (
                         <p key={i} className="whitespace-pre-wrap break-words">

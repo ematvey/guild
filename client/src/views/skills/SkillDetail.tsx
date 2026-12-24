@@ -600,7 +600,7 @@ export function SkillDetail({
                   src={detail.owner.avatar_url}
                   name={detail.owner.kind === "user" ? detail.owner.label : undefined}
                   alt={detail.owner.label}
-                  className="size-5 text-[9px]"
+                  className="size-5 text-3xs"
                 />
                 <span className="font-medium text-foreground">{detail.owner.label}</span>
                 {detail.owner.kind === "team" && <span>(team)</span>}

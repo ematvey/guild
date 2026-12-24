@@ -76,7 +76,7 @@ function ChatSection({
               type="button"
               onClick={onLabelClick}
               aria-current={active ? "page" : undefined}
-              className={`flex h-full min-w-0 flex-1 items-center text-left text-xs font-medium tracking-wide transition-colors hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring ${
+              className={`flex h-full min-w-0 flex-1 items-center text-left text-sm font-medium tracking-wide transition-colors hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring ${
                 active ? "text-sidebar-foreground" : "text-muted-foreground"
               }`}
             >
@@ -88,7 +88,7 @@ function ChatSection({
             type="button"
             aria-expanded={open}
             onClick={onToggle}
-            className="flex h-full min-w-0 flex-1 items-center gap-2.5 text-left text-xs font-medium tracking-wide text-muted-foreground transition-colors hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
+            className="flex h-full min-w-0 flex-1 items-center gap-2.5 text-left text-sm font-medium tracking-wide text-muted-foreground transition-colors hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
           >
             <span className="inline-flex w-4 shrink-0 items-center justify-center">
               <CaretRight
@@ -358,7 +358,7 @@ export const ChatsPanel = memo(function ChatsPanel({
             {loadingChats && <SkeletonRows rows={2} className="[&>div]:h-8 [&>div]:px-2" />}
             {history.slice(0, limit).map((chat) => renderChat(chat, { restricted: archived }))}
             {!loadingChats && history.length === 0 && (
-              <p className="px-2 py-1 text-xs text-muted-foreground">No chats yet.</p>
+              <p className="px-2 py-1 text-sm text-muted-foreground">No chats yet.</p>
             )}
             {(history.length > limit || (!archived && Boolean(hasMoreProject?.(project.id)))) && (
               <button
@@ -371,7 +371,7 @@ export const ChatsPanel = memo(function ChatsPanel({
                     onLoadMoreProject?.(project.id);
                   }
                 }}
-                className="ml-1 mt-0.5 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+                className="ml-1 mt-0.5 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
               >
                 {!archived && loadingMoreProject?.(project.id) ? "Loading…" : "Show more"}
               </button>
@@ -496,7 +496,7 @@ export const ChatsPanel = memo(function ChatsPanel({
                     <div
                       role="tablist"
                       aria-label="Project view"
-                      className="inline-flex items-center rounded-lg bg-secondary/70 p-0.5 text-xs"
+                      className="inline-flex items-center rounded-lg bg-secondary/70 p-0.5 text-sm"
                     >
                       <button
                         type="button"
@@ -620,7 +620,7 @@ export const ChatsPanel = memo(function ChatsPanel({
         >
           {projects === null && <SkeletonRows rows={3} className="[&>div]:h-8 [&>div]:px-2" />}
           {projects !== null && unpinnedProjects.length === 0 && (
-            <p className="px-2 py-1 text-xs text-muted-foreground">
+            <p className="px-2 py-1 text-sm text-muted-foreground">
               {pins.some((p) => projects.some((pr) => pr.id === p.id)) ? "All projects are pinned." : "No projects yet."}
             </p>
           )}
@@ -670,7 +670,7 @@ export const ChatsPanel = memo(function ChatsPanel({
                   onLoadMoreRecent?.();
                 }
               }}
-              className="ml-1.5 mt-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+              className="ml-1.5 mt-1 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
             >
               {loadingMoreRecent ? "Loading…" : "Show more"}
             </button>
@@ -700,7 +700,7 @@ export const ChatsPanel = memo(function ChatsPanel({
               type="button"
               disabled={loadingMoreArchived}
               onClick={() => onLoadMoreArchived?.()}
-              className="ml-1.5 mt-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+              className="ml-1.5 mt-1 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
             >
               {loadingMoreArchived ? "Loading…" : "Show more"}
             </button>

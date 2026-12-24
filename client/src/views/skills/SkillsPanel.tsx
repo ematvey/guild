@@ -459,7 +459,7 @@ export function SkillsPanel({
                               <Avatar
                                 src={row.ownerAvatar}
                                 name={row.ownerKind === "user" ? row.ownerLabel : undefined}
-                                className="size-5 text-[9px]"
+                                className="size-5 text-3xs"
                               />
                               <FadeText className="hidden max-w-32 md:inline">{row.ownerLabel}</FadeText>
                             </span>

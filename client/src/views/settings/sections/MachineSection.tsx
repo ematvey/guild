@@ -136,17 +136,17 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
                         {m.name}
                       </FadeText>
                     </div>
-                    <span className="shrink-0 text-xs text-muted-foreground sm:hidden">
+                    <span className="shrink-0 text-sm text-muted-foreground sm:hidden">
                       {m.connected ? "connected" : `last seen ${relativeTime(m.last_seen_at)}`}
                     </span>
                     {!m.connected && (
-                      <span className="hidden shrink-0 text-xs text-muted-foreground sm:inline">
+                      <span className="hidden shrink-0 text-sm text-muted-foreground sm:inline">
                         last seen {relativeTime(m.last_seen_at)}
                       </span>
                     )}
                   </div>
                   {!m.connected && meta && (
-                    <span className="block break-words pl-5 text-xs text-muted-foreground sm:hidden">{meta}</span>
+                    <span className="block break-words pl-5 text-sm text-muted-foreground sm:hidden">{meta}</span>
                   )}
                   <div className="flex shrink-0 flex-wrap items-center gap-1.5 pl-4 sm:gap-2 sm:pl-3">
                     {canPickFolder && (
@@ -155,20 +155,20 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
                         variant="ghost"
                         size="sm"
                         disabled={addingRoot}
-                        className="h-8 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground sm:h-7 pointer-coarse:h-9"
+                        className="h-8 gap-1.5 px-2 text-sm text-muted-foreground hover:text-foreground sm:h-7 pointer-coarse:h-9"
                         onClick={() => void handleAddFolder(m)}
                       >
                         <FolderPlus className="size-3.5" />
                         <span>Add folder</span>
                       </Button>
                     )}
-                    <span className="hidden text-xs text-muted-foreground sm:inline">
+                    <span className="hidden text-sm text-muted-foreground sm:inline">
                       {m.connected ? "connected" : ""}
                     </span>
                     <Button
                       variant="ghost"
                       size="sm"
-                      className="h-8 px-2 text-xs text-destructive sm:h-7 pointer-coarse:h-9"
+                      className="h-8 px-2 text-sm text-destructive sm:h-7 pointer-coarse:h-9"
                       onClick={() => setTarget(m)}
                     >
                       Deauthorize
@@ -176,7 +176,7 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
                   </div>
                 </div>
                 {!m.connected && meta && (
-                  <span className="hidden break-words pl-6 text-xs text-muted-foreground sm:block">{meta}</span>
+                  <span className="hidden break-words pl-6 text-sm text-muted-foreground sm:block">{meta}</span>
                 )}
 
                 {/* Approved local folders on this device */}
@@ -186,7 +186,7 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
                       {roots.map((r) => (
                         <div
                           key={r.id}
-                          className="group flex items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-xs hover:bg-foreground/[0.04] sm:items-center sm:py-1"
+                          className="group flex items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-sm hover:bg-foreground/[0.04] sm:items-center sm:py-1"
                         >
                           <div className="flex min-w-0 flex-1 items-start gap-2 sm:items-center">
                             <Folder
@@ -213,7 +213,7 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
                       ))}
                     </div>
                   ) : (
-                    <p className="px-2 text-xs text-muted-foreground/75">
+                    <p className="px-2 text-sm text-muted-foreground/75">
                       No allowed folders yet. Add a folder to let agents access local files on {m.name}.
                     </p>
                   )}

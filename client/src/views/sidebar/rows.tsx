@@ -395,7 +395,7 @@ export function ChatListItem({
               {displayTitle || "New thread"}
             </div>
             {(projectName || hoverStamp) && (
-              <div className="mt-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+              <div className="mt-1 flex items-center justify-between gap-2 text-sm text-muted-foreground">
                 {projectName ? (
                   <span className="inline-flex min-w-0 items-center gap-1">
                     <Folder className="size-3 shrink-0" aria-hidden="true" />
@@ -410,7 +410,7 @@ export function ChatListItem({
               </div>
             )}
             {previewText && (
-              <p className="mt-1.5 line-clamp-3 text-xs leading-relaxed text-muted-foreground">
+              <p className="mt-1.5 line-clamp-3 text-sm leading-relaxed text-muted-foreground">
                 {lastMessageRole === "user" && <span className="font-medium text-foreground/80">You: </span>}
                 {previewText}
               </p>
@@ -554,7 +554,7 @@ export function ProjectHeader({
           )}
           {standalone && shared && (
             <span
-              className="hidden shrink-0 items-center gap-1 text-xs text-muted-foreground sm:inline-flex"
+              className="hidden shrink-0 items-center gap-1 text-sm text-muted-foreground sm:inline-flex"
               title={shareSummary ? `Shared with ${shareSummary}` : "Shared project"}
             >
               <Users aria-hidden="true" className="size-3.5 shrink-0" />
@@ -563,7 +563,7 @@ export function ProjectHeader({
           )}
         </span>
         {standalone && typeof docCount === "number" && docCount > 0 && (
-          <span className="hidden shrink-0 text-xs text-muted-foreground md:inline">
+          <span className="hidden shrink-0 text-sm text-muted-foreground md:inline">
             {docCount} {docCount === 1 ? "doc" : "docs"}
           </span>
         )}

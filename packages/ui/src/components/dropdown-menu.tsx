@@ -106,7 +106,7 @@ function DropdownMenuItem({ className, ...props }: React.ComponentProps<typeof D
 function DropdownMenuLabel({ className, ...props }: React.ComponentProps<typeof DropdownMenuPrimitive.Label>) {
   return (
     <DropdownMenuPrimitive.Label
-      className={cn("px-2 pb-0.5 pt-1 text-xs font-medium text-muted-foreground", className)}
+      className={cn("px-2 pb-0.5 pt-1 text-sm font-medium text-muted-foreground", className)}
       {...props}
     />
   );

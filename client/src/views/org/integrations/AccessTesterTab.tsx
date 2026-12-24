@@ -321,7 +321,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
 
             <div className="space-y-2.5">
               <div>
-                <div className="text-[11px] text-muted-foreground">Teams</div>
+                <div className="text-sm text-muted-foreground">Teams</div>
                 {(result.teams ?? []).length === 0 ? (
                   <span className="text-muted-foreground">None</span>
                 ) : (
@@ -331,7 +331,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
 
               <div className="grid grid-cols-2 gap-3 pt-1">
                 <div>
-                  <div className="text-[11px] text-muted-foreground">Onboarding</div>
+                  <div className="text-sm text-muted-foreground">Onboarding</div>
                   <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                     {result.onboarding_required ? (
                       <span className="text-sm font-medium text-destructive">Required</span>
@@ -345,10 +345,10 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                 </div>
 
                 <div>
-                  <div className="text-[11px] text-muted-foreground">Personal connection</div>
+                  <div className="text-sm text-muted-foreground">Personal connection</div>
                   <div className={`mt-0.5 font-medium ${pStatus?.tone ?? ""}`}>{pStatus?.label ?? "—"}</div>
                   {result.member_summary && (
-                    <div className="mt-0.5 text-[11px] text-muted-foreground">
+                    <div className="mt-0.5 text-sm text-muted-foreground">
                       {result.member_summary.connected}/{result.member_summary.total} connected ·{" "}
                       {result.member_summary.missing} missing
                     </div>
@@ -441,7 +441,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                             )}
                           </div>
                         </td>
-                        <td className="px-3 py-2.5 font-mono text-[11px] text-muted-foreground">{c.reason || "—"}</td>
+                        <td className="px-3 py-2.5 font-mono text-sm text-muted-foreground">{c.reason || "—"}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -536,7 +536,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                             <span className="text-muted-foreground">—</span>
                           )}
                         </td>
-                        <td className="px-3 py-2 font-mono text-[11px] text-muted-foreground">{tl.reason || "—"}</td>
+                        <td className="px-3 py-2 font-mono text-sm text-muted-foreground">{tl.reason || "—"}</td>
                       </tr>
                     ))}
                   </tbody>

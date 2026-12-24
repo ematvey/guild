@@ -501,7 +501,7 @@ export function LLMGatewaySection() {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono font-medium text-foreground">{r.alias || r.model}</span>
                     {r.alias && r.alias !== r.model && (
-                      <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-muted-foreground">
+                      <code className="rounded bg-muted px-1 py-0.5 font-mono text-sm text-muted-foreground">
                         {r.model}
                       </code>
                     )}
@@ -700,7 +700,7 @@ export function LLMGatewaySection() {
               <ShieldCheck className="size-4 text-muted-foreground" /> Organization API keys
             </div>
             <p className="mt-1 text-sm text-muted-foreground">
-              Mint org-wide <code className="rounded bg-muted px-1 py-0.5 text-[11px]">gk_…</code> keys for shared
+              Mint org-wide <code className="rounded bg-muted px-1 py-0.5 text-sm">gk_…</code> keys for shared
               workloads, CI, and external clients, or revoke existing workspace keys.
             </p>
           </div>

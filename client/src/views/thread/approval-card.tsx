@@ -27,7 +27,7 @@ function ApprovalPill({ status }: { status: "pending" | "approved" | "denied" | 
     denied: "Denied",
     expired: "Expired",
   }[status];
-  return <span className={`shrink-0 text-xs font-medium sm:text-sm ${cls}`}>{label}</span>;
+  return <span className={`shrink-0 text-sm font-medium ${cls}`}>{label}</span>;
 }
 
 function readArgString(args: Record<string, unknown> | null, ...keys: string[]): string | null {
@@ -241,7 +241,7 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
             <button
               type="button"
               onClick={() => setDetailsOpen((open) => !open)}
-              className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus:outline-none focus-visible:outline-none pointer-coarse:py-1.5"
+              className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-sm text-muted-foreground outline-none transition-colors hover:text-foreground focus:outline-none focus-visible:outline-none pointer-coarse:py-1.5"
               aria-expanded={detailsOpen}
             >
               <span>{detailsOpen ? "Hide details" : "Details"}</span>
@@ -257,15 +257,15 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
         {detailsOpen && hasDetails && (
           <div className="space-y-2 rounded-lg border border-border/60 bg-muted/40 p-2.5">
             {commandLine !== null && (
-              <pre className="overflow-x-auto whitespace-pre-wrap rounded-md bg-muted px-2.5 py-2 font-mono text-xs leading-relaxed text-foreground/90">
+              <pre className="overflow-x-auto whitespace-pre-wrap rounded-md bg-muted px-2.5 py-2 font-mono text-sm leading-relaxed text-foreground/90">
                 <span className="select-none text-muted-foreground/60">$ </span>
                 {commandLine}
               </pre>
             )}
             <div className="space-y-1">
-              <div className="font-mono text-xs text-muted-foreground">{a.name}</div>
+              <div className="font-mono text-sm text-muted-foreground">{a.name}</div>
               {prettyArgs && prettyArgs.trim() !== "" && prettyArgs.trim() !== "{}" && (
-                <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap font-mono text-xs text-muted-foreground">
+                <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap font-mono text-sm text-muted-foreground">
                   {prettyArgs}
                 </pre>
               )}

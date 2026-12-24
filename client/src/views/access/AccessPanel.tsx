@@ -28,7 +28,7 @@ function Icon({ entry }: { entry: AccessEntry }) {
       src={entry.subject_avatar_url}
       name={entry.subject_label}
       email={entry.subject_email}
-      className="size-6 text-[10px]"
+      className="size-6 text-2xs"
     />
   );
 }
