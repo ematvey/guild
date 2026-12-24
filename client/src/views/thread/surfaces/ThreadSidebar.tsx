@@ -165,6 +165,8 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       onNewChatInProject={onNewChatInProject}
       onNewProject={onNewProject}
       onOpenProject={onOpenProject}
+      onOpenProjectsDirectory={openProjects}
+      projectsPageActive={projectsDestination}
       onOpenProjectWorkspace={onOpenProjectWorkspace}
       onBackToProjects={onBackToProjects}
       onOpenChatDeleted={onOpenChatDeleted}
@@ -282,7 +284,16 @@ export const ThreadSidebar = memo(function ThreadSidebar({
           >
             <SheetTitle className="sr-only">Guild sidebar</SheetTitle>
             {sidebarMode === "main" && (
-              <WorkSidebarHeader onClose={() => onMobileOpenChange(false)} showDivider={sidebarScrolled} />
+              <WorkSidebarHeader
+                onClose={() => onMobileOpenChange(false)}
+                showDivider={sidebarScrolled}
+                onSearch={openSearch}
+                onNewChat={() => {
+                  closeMobile();
+                  onNewChat();
+                }}
+                showShortcuts={false}
+              />
             )}
             {sidebarBody}
             {menu}

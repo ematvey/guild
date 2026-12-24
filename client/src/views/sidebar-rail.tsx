@@ -1,11 +1,12 @@
+import { useEffect, useState } from "react";
 import {
   Stack,
   Buildings,
   CalendarDot,
+  CaretRight,
   ArrowLeft,
   ArrowRight,
   Devices,
-  Folder,
   MagnifyingGlass,
   NotePencil,
   Gear,
@@ -40,12 +41,97 @@ export function WorkSidebarHeader({
   expanded,
   onClose,
   showDivider,
+  sidebarWidth,
+  onSearch,
+  onNewChat,
+  showShortcuts = true,
 }: {
   onToggle?: () => void;
   expanded?: boolean;
   onClose?: () => void;
   showDivider?: boolean;
+  sidebarWidth?: number;
+  onSearch?: () => void;
+  onNewChat?: () => void;
+  showShortcuts?: boolean;
 }) {
+  const newChatShortcut = showShortcuts ? `${modKey()}${HAS_SHELL ? "" : "+Alt"}+N` : null;
+  const searchShortcut = showShortcuts ? `${modKey()}+K` : null;
+  const actionButtons = (onSearch || onNewChat) && (
+    <div className="flex shrink-0 items-center gap-0.5">
+      {onSearch && (
+        <Button
+          variant="ghost"
+          size="icon"
+          className="size-7 text-muted-foreground hover:text-foreground pointer-coarse:size-9"
+          aria-label="Search"
+          aria-haspopup="dialog"
+          title={searchShortcut ? `Search (${searchShortcut})` : "Search"}
+          onClick={onSearch}
+        >
+          <MagnifyingGlass className="size-4" />
+        </Button>
+      )}
+      {onNewChat && (
+        <Button
+          variant="ghost"
+          size="icon"
+          className="size-7 text-muted-foreground hover:text-foreground pointer-coarse:size-9"
+          aria-label="New chat"
+          title={newChatShortcut ? `New chat (${newChatShortcut})` : "New chat"}
+          onClick={onNewChat}
+        >
+          <NotePencil className="size-4" />
+        </Button>
+      )}
+    </div>
+  );
+
+  // Desktop expanded header spans the sidebar column so Search & New chat
+  // anchor cleanly at the right edge of the sidebar (Linear / Codex layout).
+  if (!onClose && expanded && sidebarWidth) {
+    return (
+      <div
+        {...titleBarDragDeep}
+        className={`flex shrink-0 items-center ${TOP_ROW} ${CAPTION_BUTTONS_INSET} ${showDivider ? "border-b border-border/60" : "border-b border-transparent"}`}
+      >
+        <div
+          className={`flex h-full shrink-0 items-center justify-between gap-1 px-1.5 ${TRAFFIC_LIGHTS_INSET}`}
+          style={{ width: sidebarWidth }}
+        >
+          <div className="flex shrink-0 items-center gap-1">
+            <CollapseButton onCollapse={onToggle} expanded={expanded} />
+            {onToggle && (
+              <div className="flex shrink-0 items-center">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-7"
+                  aria-label="Go back"
+                  title="Go back"
+                  onClick={() => window.history.back()}
+                >
+                  <ArrowLeft />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-7"
+                  aria-label="Go forward"
+                  title="Go forward"
+                  onClick={() => window.history.forward()}
+                >
+                  <ArrowRight />
+                </Button>
+              </div>
+            )}
+          </div>
+          {actionButtons}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       {...titleBarDragDeep}
@@ -76,6 +162,7 @@ export function WorkSidebarHeader({
           </Button>
         </div>
       )}
+      {actionButtons && <div className={onClose ? "flex items-center gap-0.5" : "ml-1"}>{actionButtons}</div>}
       {onClose && <CloseSidebarButton onClose={onClose} />}
     </div>
   );
@@ -83,31 +170,28 @@ export function WorkSidebarHeader({
 
 export function WorkNavigation({
   active,
-  onNewChat,
-  onSearch,
-  onProjects,
   onConnections,
   requiredConnectionsCount = 0,
   onTabChange,
   onOpenRoutines,
-  showNewChatShortcut = true,
 }: {
   active: RailTab | "routines" | "projects" | "connections";
-  onNewChat: () => void;
-  onSearch: () => void;
-  onProjects: () => void;
+  onNewChat?: () => void;
+  onSearch?: () => void;
+  onProjects?: () => void;
   onConnections?: () => void;
   requiredConnectionsCount?: number;
   onTabChange: (tab: RailTab) => void;
   onOpenRoutines?: () => void;
   showNewChatShortcut?: boolean;
 }) {
-  const newChatShortcut = showNewChatShortcut ? `${modKey()}${HAS_SHELL ? "" : "+Alt"}+N` : null;
-  const searchShortcut = showNewChatShortcut ? `${modKey()}+K` : null;
-  const items = [
-    { label: "New", icon: NotePencil, open: onNewChat, shortcut: newChatShortcut },
-    { label: "Search", icon: MagnifyingGlass, open: onSearch, shortcut: searchShortcut },
-    { id: "projects", label: "Projects", icon: Folder, open: onProjects },
+  const secondaryActive = active === "routines" || active === "skills";
+  const [moreOpen, setMoreOpen] = useState(secondaryActive);
+  useEffect(() => {
+    if (secondaryActive) setMoreOpen(true);
+  }, [secondaryActive]);
+
+  const primaryItems = [
     { id: "spaces", label: "Spaces", icon: Stack, open: () => onTabChange("spaces") },
     { id: "apps", label: "Apps", icon: SquaresFour, open: () => onTabChange("apps") },
     {
@@ -117,19 +201,21 @@ export function WorkNavigation({
       open: onConnections,
       badge: requiredConnectionsCount > 0 ? requiredConnectionsCount : undefined,
     },
+  ];
+  const secondaryItems = [
     { id: "routines", label: "Scheduled tasks", icon: CalendarDot, open: onOpenRoutines },
     { id: "skills", label: "Customize", icon: Package, open: () => onTabChange("skills") },
   ];
+
   return (
-    <nav aria-label="Guild navigation" className="shrink-0 space-y-0.5 pl-1.5 pr-0.5 pb-4 pt-1">
-      {items.map(({ id, label, icon: Icon, open, badge, shortcut }) => (
+    <nav aria-label="Guild navigation" className="shrink-0 space-y-0.5 pl-1.5 pr-0.5 pb-3 pt-1">
+      {primaryItems.map(({ id, label, icon: Icon, open, badge }) => (
         <Button
           key={label}
           variant="ghost"
           size="sm"
           className="guild-sidebar-current group h-8 w-full justify-start px-2 text-sm font-normal pointer-coarse:h-10"
           aria-current={id === active ? "page" : undefined}
-          aria-haspopup={label === "Search" ? "dialog" : undefined}
           onClick={open}
           disabled={!open}
         >
@@ -143,13 +229,45 @@ export function WorkNavigation({
               {badge}
             </span>
           )}
-          {shortcut && (
-            <kbd className="invisible ml-auto whitespace-nowrap font-sans text-muted-foreground group-[&:hover]:visible group-focus-visible:visible">
-              {shortcut}
-            </kbd>
-          )}
         </Button>
       ))}
+      <div>
+        <button
+          type="button"
+          aria-expanded={moreOpen}
+          onClick={() => setMoreOpen((v) => !v)}
+          className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground pointer-coarse:h-10"
+        >
+          <CaretRight
+            aria-hidden="true"
+            className={`size-3.5 shrink-0 transition-transform ${moreOpen ? "rotate-90" : ""}`}
+          />
+          <span>More</span>
+          {!moreOpen && (
+            <FadeText className="ml-auto text-xs text-muted-foreground/75" fadeWidth={10}>
+              Tasks, Customize
+            </FadeText>
+          )}
+        </button>
+        {moreOpen && (
+          <div className="ml-3.5 mt-0.5 space-y-0.5 border-l border-foreground/[0.08] pl-2">
+            {secondaryItems.map(({ id, label, icon: Icon, open }) => (
+              <Button
+                key={label}
+                variant="ghost"
+                size="sm"
+                className="guild-sidebar-current group h-8 w-full justify-start px-2 text-sm font-normal pointer-coarse:h-10"
+                aria-current={id === active ? "page" : undefined}
+                onClick={open}
+                disabled={!open}
+              >
+                <Icon aria-hidden="true" />
+                <FadeText>{label}</FadeText>
+              </Button>
+            ))}
+          </div>
+        )}
+      </div>
     </nav>
   );
 }

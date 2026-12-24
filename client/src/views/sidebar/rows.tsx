@@ -4,6 +4,7 @@ import { FadeTitle } from "./chrome";
 import {
   Archive,
   ArrowCounterClockwise,
+  CaretRight,
   Stack,
   CalendarDot,
   Folder,
@@ -430,7 +431,9 @@ export function ProjectHeader({
   docCount,
   status,
   open,
+  active,
   onToggle,
+  onOpenProject,
   onRename,
   onArchive,
   onNewChat,
@@ -452,7 +455,9 @@ export function ProjectHeader({
    * chat rows use (generating spinner wins over the unread dot). */
   status: RowState;
   open?: boolean;
+  active?: boolean;
   onToggle: () => void;
+  onOpenProject?: () => void;
   onRename?: (name: string) => void;
   onArchive?: () => void;
   /** Row-menu label for the archive action ("Unarchive" in the Archived
@@ -504,27 +509,49 @@ export function ProjectHeader({
   }
   return (
     <div
-      className={`${ROW_FOCUS} group/row relative flex w-full items-center overflow-hidden rounded-lg text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground ${standalone ? "pr-2" : "pr-1"}`}
+      className={`${ROW_FOCUS} group/row relative flex w-full items-center overflow-hidden rounded-lg text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground ${active ? "guild-sidebar-selected bg-sidebar-accent text-sidebar-foreground" : ""} ${standalone ? "pr-2" : "pr-1"}`}
       onContextMenu={(event) => {
         event.preventDefault();
         setMenuOpen(true);
       }}
     >
+      {!standalone && (
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={open}
+          aria-label={open ? `Collapse ${name}` : `Expand ${name}`}
+          className="inline-flex h-8 w-6 shrink-0 items-center justify-center pl-1 text-muted-foreground/75 transition-colors hover:text-foreground pointer-coarse:h-10 pointer-coarse:w-7"
+        >
+          <CaretRight
+            aria-hidden="true"
+            className={`size-3 shrink-0 transition-transform ${open ? "rotate-90" : ""}`}
+          />
+        </button>
+      )}
       <button
         {...dragProps}
         type="button"
-        onClick={onToggle}
-        aria-expanded={open}
+        onClick={onOpenProject ?? onToggle}
+        aria-expanded={standalone || onOpenProject ? undefined : open}
         title={name}
-        className="flex h-9 min-w-0 flex-1 items-center gap-2 pl-2 text-left outline-none"
+        className={`flex min-w-0 flex-1 items-center gap-2 text-left outline-none ${standalone ? "h-9 pl-2" : "h-8 pl-0.5 pointer-coarse:h-10"}`}
       >
         {open ? (
           <FolderOpen data-icon="folder-open" aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
         ) : (
           <Folder data-icon="folder" aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
         )}
-        <span className="flex min-w-10 flex-1 items-center gap-2">
+        <span className="flex min-w-10 flex-1 items-center gap-1.5">
           <FadeTitle text={name} fadeWidth={10} />
+          {!standalone && shared && (
+            <span
+              className="ml-auto inline-flex shrink-0 items-center text-muted-foreground/70"
+              title={shareSummary ? `Shared with ${shareSummary}` : "Shared project"}
+            >
+              <Users aria-hidden="true" className="size-3.5 shrink-0" />
+            </span>
+          )}
           {standalone && shared && (
             <span
               className="hidden shrink-0 items-center gap-1 text-xs text-muted-foreground sm:inline-flex"

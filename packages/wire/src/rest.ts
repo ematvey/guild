@@ -902,6 +902,7 @@ export interface Project {
   share_summary?: string;
   member_count?: number;
   doc_count?: number;
+  linked_space_count?: number;
   /** RFC 3339 timestamp. */
   created_at: string;
 }

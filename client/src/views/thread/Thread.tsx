@@ -19,6 +19,7 @@ import { SPACES_HOME } from "../spaces/spaces-route";
 import { SpacesPage } from "../spaces/SpacesPage";
 import { OrgSpacesSection } from "../spaces/OrgSpacesSection";
 import { ProjectWorkspaceView } from "../projects/ProjectWorkspaceView";
+import { ProjectsDirectoryView } from "../projects/ProjectsDirectoryView";
 import { ConnectionsPage } from "../connections/ConnectionsPage";
 import { OnboardingConnectionsDialog } from "../connections/OnboardingConnectionsDialog";
 import { AgentRoutinesPage } from "../agents/AgentRoutines";
@@ -29,7 +30,6 @@ import { SETTINGS_SECTIONS } from "../settings/settings-catalog";
 import { AppsSurface } from "./surfaces/apps-page";
 import { RoutePage } from "./surfaces/route-page";
 import { SettingsPage } from "./surfaces/settings-page";
-import { SidebarSurface } from "./surfaces/sidebar-surface";
 import { SkillsPage } from "./surfaces/skills-page";
 import { ThreadSidebar } from "./surfaces/ThreadSidebar";
 import { ChatPanel, type ChatBridge } from "./ChatPanel";
@@ -474,19 +474,10 @@ function ThreadView(props: ThreadProps) {
     </RoutePage>
   ) : projectsDestination ? (
     <RoutePage title="Projects" onOpenDrawer={openDrawerFromContent}>
-      <SidebarSurface
-        mode="projects"
-        historyFilter={route.historyFilter}
-        onHistoryFilter={selectHistoryFilter}
-        chatId={route.chatId}
-        projectId={route.projectId}
-        onOpenChat={openChat}
-        onNewChatInProject={newChatInProject}
-        onNewProject={openCreateProject}
+      <ProjectsDirectoryView
         onOpenProject={openProject}
-        onOpenProjectWorkspace={openProjectWorkspace}
-        onBackToProjects={backToProjects}
-        onOpenChatDeleted={leaveDeletedChat}
+        onNewProject={openCreateProject}
+        onNewChatInProject={newChatInProject}
       />
     </RoutePage>
   ) : route.agents?.view === "agent" && route.agents.personalRoutines ? (
@@ -558,6 +549,10 @@ function ThreadView(props: ThreadProps) {
             <WorkSidebarHeader
               onToggle={isMobile ? openDrawer : sidebarState.toggleCollapsed}
               expanded={isMobile ? open : !sidebarState.collapsed}
+              sidebarWidth={!isMobile ? sidebarState.width : undefined}
+              onSearch={() => pushRoute({ searchOpen: true })}
+              onNewChat={newChat}
+              showShortcuts={!isMobile}
             />
           </div>
         </header>

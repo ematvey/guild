@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ChatListItem, ProjectHeader } from "./rows";
 import { ChatsPanel } from "./chats-panel";
-import { WorkNavigation } from "../sidebar-rail";
+import { WorkNavigation, WorkSidebarHeader } from "../sidebar-rail";
 import { OrgSettingsPanel, SettingsPanel } from "./settings-panel";
 import { parseChatRoute } from "../thread/route";
 
@@ -190,6 +190,15 @@ describe("panels", () => {
     };
     const history = renderToStaticMarkup(<ChatsPanel {...props} />);
     const projects = renderToStaticMarkup(<ChatsPanel {...props} mode="projects" />);
+    const header = renderToStaticMarkup(
+      <WorkSidebarHeader
+        expanded
+        sidebarWidth={268}
+        onToggle={() => {}}
+        onNewChat={() => {}}
+        onSearch={() => {}}
+      />,
+    );
     const navigation = renderToStaticMarkup(
       <WorkNavigation
         active="projects"
@@ -199,11 +208,13 @@ describe("panels", () => {
         onTabChange={() => {}}
       />,
     );
-    expect(navigation).toContain(">New<");
-    expect(navigation).toContain('aria-haspopup="dialog"');
-    expect(navigation).toContain(">Search<");
+    expect(header).toContain('aria-label="New chat"');
+    expect(header).toContain('aria-haspopup="dialog"');
+    expect(header).toContain('aria-label="Search"');
+    expect(navigation).toContain(">Spaces<");
+    expect(navigation).toContain(">More<");
     expect(history).toContain("No conversations yet.");
-    expect(history).not.toContain('aria-label="Projects"');
+    expect(history).toContain('aria-label="Projects"');
     expect(projects).toContain("New project");
     expect(projects).toContain('aria-label="Projects"');
   });

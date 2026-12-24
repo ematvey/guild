@@ -95,6 +95,8 @@ pub struct Project {
     pub member_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_space_count: Option<u32>,
     pub created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned_at: Option<DateTime<Utc>>,

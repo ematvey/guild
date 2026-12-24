@@ -34,6 +34,8 @@ function ChatSection({
   label,
   open,
   onToggle,
+  onLabelClick,
+  active,
   action,
   dropTarget,
   onDragOver,
@@ -43,6 +45,8 @@ function ChatSection({
   label: string;
   open: boolean;
   onToggle: () => void;
+  onLabelClick?: () => void;
+  active?: boolean;
   action?: ReactNode;
   dropTarget?: boolean;
   onDragOver?: (event: DragEvent<HTMLElement>) => void;
@@ -50,17 +54,41 @@ function ChatSection({
   children: ReactNode;
 }) {
   return (
-    <section aria-label={label} className="space-y-0.5 pb-4" onDragOver={onDragOver} onDrop={onDrop}>
-      <div className={`flex h-9 items-center gap-1 rounded-md ${dropTarget ? "ring-1 ring-inset ring-ring/60" : ""}`}>
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={onToggle}
-          className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 text-left text-sm font-medium text-muted-foreground hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
-        >
-          <CaretRight aria-hidden="true" className={`size-3.5 shrink-0 ${open ? "rotate-90" : ""}`} />
-          <FadeText className="whitespace-nowrap">{label}</FadeText>
-        </button>
+    <section aria-label={label} className="space-y-0.5 pb-3.5" onDragOver={onDragOver} onDrop={onDrop}>
+      <div className={`flex h-8 items-center gap-0.5 rounded-md ${dropTarget ? "ring-1 ring-inset ring-ring/60" : ""}`}>
+        {onLabelClick ? (
+          <>
+            <button
+              type="button"
+              aria-expanded={open}
+              aria-label={open ? `Collapse ${label}` : `Expand ${label}`}
+              onClick={onToggle}
+              className="inline-flex h-full w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/80 hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              <CaretRight aria-hidden="true" className={`size-3 shrink-0 transition-transform ${open ? "rotate-90" : ""}`} />
+            </button>
+            <button
+              type="button"
+              onClick={onLabelClick}
+              aria-current={active ? "page" : undefined}
+              className={`flex h-full min-w-0 flex-1 items-center rounded-md px-1 text-left text-xs font-medium transition-colors hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring ${
+                active ? "text-sidebar-foreground" : "text-muted-foreground"
+              }`}
+            >
+              <FadeText className="whitespace-nowrap">{label}</FadeText>
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={onToggle}
+            className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 text-left text-xs font-medium text-muted-foreground hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <CaretRight aria-hidden="true" className={`size-3 shrink-0 transition-transform ${open ? "rotate-90" : ""}`} />
+            <FadeText className="whitespace-nowrap">{label}</FadeText>
+          </button>
+        )}
         {action}
       </div>
       {open && children}
@@ -80,6 +108,8 @@ export const ChatsPanel = memo(function ChatsPanel({
   onNewChatInProject,
   onNewProject,
   onOpenProject,
+  onOpenProjectsDirectory,
+  projectsPageActive,
   onOpenProjectWorkspace,
   onBackToProjects,
   onRenameProject,
@@ -109,6 +139,8 @@ export const ChatsPanel = memo(function ChatsPanel({
   onNewChatInProject?: (project: PickedProject) => void;
   onNewProject?: () => void;
   onOpenProject?: (id: string) => void;
+  onOpenProjectsDirectory?: () => void;
+  projectsPageActive?: boolean;
   onOpenProjectWorkspace?: (id: string) => void;
   onBackToProjects?: () => void;
   onRenameProject?: (id: string, name: string) => void;
@@ -129,7 +161,7 @@ export const ChatsPanel = memo(function ChatsPanel({
   onDeleteChat?: (id: string) => void;
   onMoveChatToProject?: (id: string, projectId: string | null) => Promise<void> | void;
 }) {
-  const [sections, setSections] = useState({ pinned: true, recent: true, archived: false });
+  const [sections, setSections] = useState({ pinned: true, projects: true, recent: true, archived: false });
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [moveTarget, setMoveTarget] = useState<{ id: string; title: string; projectId: string | null } | null>(null);
   const [limits, setLimits] = useState<Record<string, number>>({});
@@ -160,11 +192,17 @@ export const ChatsPanel = memo(function ChatsPanel({
 
   const activeProject = projects?.find((project) => project.id === projectId);
   const archivedProject = archivedProjects?.find((project) => project.id === projectId);
-  const activeSection = archivedProject ? "archived" : "pinned";
+  const activeSection = archivedProject ? "archived" : activeProject?.pinned_at ? "pinned" : "projects";
   const hasProject = Boolean(activeProject || archivedProject);
   const activeProjectHeader = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (chatId !== null || !projectId || !hasProject || (!archivedProject && !activeProject?.pinned_at)) return;
+    if (!projectId || !hasProject) return;
+    if (chatId !== null) {
+      // Auto-expand the project whose thread is currently open so the active thread is visible in the tree.
+      setExpanded((current) => (current[projectId] ? current : { ...current, [projectId]: true }));
+      return;
+    }
+    if (!archivedProject && !activeProject?.pinned_at) return;
     setExpanded((current) => ({ ...current, [projectId]: true }));
     setSections((current) => ({ ...current, [activeSection]: true }));
     const frame = requestAnimationFrame(() => activeProjectHeader.current?.scrollIntoView?.({ block: "nearest" }));
@@ -175,10 +213,12 @@ export const ChatsPanel = memo(function ChatsPanel({
     setSections((current) => ({ ...current, [section]: !current[section] }));
   const archivedProjectIds = new Set(archivedProjects?.map((project) => project.id));
   const activeProjectIds = new Set(projects?.map((project) => project.id));
-  const recent = [
+  const allLiveChats = [
     ...grouping.visible,
     ...Object.entries(grouping.chatsByProject).flatMap(([id, chats]) => (activeProjectIds.has(id) ? chats : [])),
   ].sort(byRecentActivity);
+  // Ungrouped chats live under "Chats"; project threads live under their project in the "Projects" tree.
+  const recent = grouping.visible;
   const renderChat = (chat: ChatSummary, { restricted = false, showChatIcon = false, showActivity = false } = {}) => {
     const sharedInbox = chat.shared_agent_inbox === true;
     return (
@@ -263,10 +303,14 @@ export const ChatsPanel = memo(function ChatsPanel({
               blocked: chats.some((chat) => !!chat.blocked),
             }}
             open={mode === "projects" ? undefined : open}
+            active={mode !== "projects" && chatId === null && projectId === project.id}
             onToggle={() => {
               if (mode === "projects") onOpenProject?.(project.id);
               else setExpanded((current) => ({ ...current, [project.id]: !open }));
             }}
+            onOpenProject={
+              mode !== "projects" && !archived && onOpenProject ? () => onOpenProject(project.id) : undefined
+            }
             onRename={canEdit && onRenameProject ? (name) => onRenameProject(project.id, name) : undefined}
             onArchive={isOwner ? () => (archived ? onUnarchiveProject : onArchiveProject)?.(project.id) : undefined}
             archiveLabel={archived ? "Unarchive" : undefined}
@@ -282,17 +326,17 @@ export const ChatsPanel = memo(function ChatsPanel({
           />
         </div>
         {open && mode !== "projects" && (
-          <div className="ml-5 space-y-0.5">
+          <div className="ml-3.5 mt-0.5 space-y-0.5 border-l border-foreground/[0.08] pl-2.5 pb-1">
             {loadingChats && <SkeletonRows rows={2} className="[&>div]:h-8 [&>div]:px-2" />}
             {history.slice(0, limit).map((chat) => renderChat(chat, { restricted: archived }))}
             {!loadingChats && history.length === 0 && (
-              <p className="px-2 py-1 text-sm text-muted-foreground">No chats yet.</p>
+              <p className="px-2 py-1 text-xs text-muted-foreground">No chats yet.</p>
             )}
             {history.length > limit && (
               <button
                 type="button"
                 onClick={() => setLimits((current) => ({ ...current, [project.id]: limit + PROJECT_PAGE_STEP }))}
-                className="ml-1.5 mt-1 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                className="ml-1 mt-0.5 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
               >
                 Show more
               </button>
@@ -304,7 +348,7 @@ export const ChatsPanel = memo(function ChatsPanel({
   };
 
   const pins = [
-    ...recent.flatMap((chat) =>
+    ...allLiveChats.flatMap((chat) =>
       chat.pinned_at
         ? [
             {
@@ -470,54 +514,85 @@ export const ChatsPanel = memo(function ChatsPanel({
   );
   const activeHistoryIndex = chatId === null ? -1 : history.findIndex((chat) => chat.id === chatId);
   const recentLimit = Math.max(limits.recent ?? RECENT_PAGE_INITIAL, activeHistoryIndex + 1);
+  const unpinnedProjects = (projects ?? []).filter((project) => !project.pinned_at);
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col text-sm">
       <div className="pl-1.5 pr-0.5">
+        {(pins.length > 0 || dragged !== null) && (
+          <ChatSection
+            label="Pinned"
+            open={sections.pinned}
+            dropTarget={!!dragged && !dropHint}
+            onToggle={() => toggleSection("pinned")}
+            onDragOver={(event) => {
+              allowDrop(event);
+              if (dropHint) setDropHint(null);
+            }}
+            onDrop={dropOnPinned}
+          >
+            {pins.map((pin) => (
+              <div
+                key={pin.id}
+                className="relative"
+                onDragOver={(event) => {
+                  if (!dragged?.pinned || dragged.id === pin.id || !onReorderPin) return;
+                  event.stopPropagation();
+                  allowDrop(event);
+                  const bounds = event.currentTarget.getBoundingClientRect();
+                  const after = event.clientY >= bounds.top + bounds.height / 2;
+                  if (dropHint?.id !== pin.id || dropHint.after !== after) setDropHint({ id: pin.id, after });
+                }}
+                onDragLeave={(event) => {
+                  if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+                    setDropHint(null);
+                  }
+                }}
+                onDrop={(event) => {
+                  if (!dragged?.pinned) return;
+                  event.stopPropagation();
+                  dropOnPinned(event, pin.id, dropHint?.id === pin.id && dropHint.after);
+                }}
+              >
+                {dropHint?.id === pin.id && (
+                  <div
+                    className={`pointer-events-none absolute inset-x-1 z-20 h-0.5 rounded bg-ring ${dropHint.after ? "bottom-0" : "top-0"}`}
+                  />
+                )}
+                {pin.render()}
+              </div>
+            ))}
+          </ChatSection>
+        )}
         <ChatSection
-          label="Pinned"
-          open={sections.pinned}
-          dropTarget={!!dragged && !dropHint}
-          onToggle={() => toggleSection("pinned")}
-          onDragOver={(event) => {
-            allowDrop(event);
-            if (dropHint) setDropHint(null);
-          }}
-          onDrop={dropOnPinned}
+          label="Projects"
+          open={sections.projects}
+          onToggle={() => toggleSection("projects")}
+          onLabelClick={onOpenProjectsDirectory}
+          active={projectsPageActive}
+          action={
+            onNewProject && (
+              <button
+                type="button"
+                onClick={onNewProject}
+                aria-label="New project"
+                title="New project"
+                className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground pointer-coarse:size-9"
+              >
+                <Plus className="size-3.5" aria-hidden="true" />
+              </button>
+            )
+          }
         >
-          {pins.map((pin) => (
-            <div
-              key={pin.id}
-              className="relative"
-              onDragOver={(event) => {
-                if (!dragged?.pinned || dragged.id === pin.id || !onReorderPin) return;
-                event.stopPropagation();
-                allowDrop(event);
-                const bounds = event.currentTarget.getBoundingClientRect();
-                const after = event.clientY >= bounds.top + bounds.height / 2;
-                if (dropHint?.id !== pin.id || dropHint.after !== after) setDropHint({ id: pin.id, after });
-              }}
-              onDragLeave={(event) => {
-                if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
-                  setDropHint(null);
-                }
-              }}
-              onDrop={(event) => {
-                if (!dragged?.pinned) return;
-                event.stopPropagation();
-                dropOnPinned(event, pin.id, dropHint?.id === pin.id && dropHint.after);
-              }}
-            >
-              {dropHint?.id === pin.id && (
-                <div
-                  className={`pointer-events-none absolute inset-x-1 z-20 h-0.5 rounded bg-ring ${dropHint.after ? "bottom-0" : "top-0"}`}
-                />
-              )}
-              {pin.render()}
-            </div>
-          ))}
+          {projects === null && <SkeletonRows rows={3} className="[&>div]:h-8 [&>div]:px-2" />}
+          {projects !== null && unpinnedProjects.length === 0 && (
+            <p className="px-2 py-1 text-xs text-muted-foreground">
+              {pins.some((p) => projects.some((pr) => pr.id === p.id)) ? "All projects are pinned." : "No projects yet."}
+            </p>
+          )}
+          {unpinnedProjects.map((project) => renderProject(project))}
         </ChatSection>
         <ChatSection
-          label={historyFilter === "chats" ? "Chats" : historyFilter === "tasks" ? "Tasks" : "Chats and tasks"}
+          label={historyFilter === "chats" ? "Chats" : historyFilter === "tasks" ? "Tasks" : "Chats"}
           open={sections.recent}
           onToggle={() => toggleSection("recent")}
           action={

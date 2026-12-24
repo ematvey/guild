@@ -63,9 +63,10 @@ type ProjectRow struct {
 	CanManage    *bool   `json:"can_manage,omitempty"`
 	Shared       bool    `json:"shared,omitempty"`
 	ShareSummary string  `json:"share_summary,omitempty"`
-	MemberCount  int     `json:"member_count,omitempty"`
-	DocCount     int     `json:"doc_count,omitempty"`
-	Folder       string  `json:"folder"`
+	MemberCount      int     `json:"member_count,omitempty"`
+	DocCount         int     `json:"doc_count,omitempty"`
+	LinkedSpaceCount int     `json:"linked_space_count,omitempty"`
+	Folder           string  `json:"folder"`
 	MachineID    string  `json:"machine_id"`
 	MachineLabel *string `json:"machine_label"`
 	SpaceID      *string `json:"space_id,omitempty"`
@@ -231,8 +232,35 @@ func (s *Store) hydrateProjectsAccess(ctx context.Context, userID string, isAdmi
 		return err
 	}
 
+	linkedCounts := make(map[string]int, len(ids))
+	lrows, err := s.pool.Query(ctx,
+		`SELECT ps.project_id::text, COUNT(*)::int
+		 FROM project_spaces ps
+		 JOIN spaces s ON s.id = ps.space_id AND s.kind = 'standalone'
+		 WHERE ps.project_id = ANY($1::uuid[]) AND `+spaceVisibleToUserSQL+`
+		 GROUP BY ps.project_id`,
+		ids, userID,
+	)
+	if err != nil {
+		return err
+	}
+	for lrows.Next() {
+		var pid string
+		var cnt int
+		if err := lrows.Scan(&pid, &cnt); err != nil {
+			lrows.Close()
+			return err
+		}
+		linkedCounts[pid] = cnt
+	}
+	lrows.Close()
+	if err := lrows.Err(); err != nil {
+		return err
+	}
+
 	for i := range list {
 		p := &list[i]
+		p.LinkedSpaceCount = linkedCounts[p.ID]
 		grants := byProject[p.ID]
 		isOwner := p.UserID == userID
 		if isOwner {

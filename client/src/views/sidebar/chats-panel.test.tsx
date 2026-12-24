@@ -71,13 +71,17 @@ describe("ChatsPanel archived section", () => {
   });
 });
 
-it("shows synced pins, keeps project threads in Recent, and hides archived project threads there", () => {
+it("shows synced pins, keeps project threads under their project tree, and hides archived project threads", () => {
   const liveProject = { ...project("active", "Active folder"), pinned_at: "2026-01-01T00:00:00Z" };
   const oldProject = project("old", "Archived folder");
   const liveChat = {
     ...chat("live", "Active conversation", liveProject.id),
     archived: false,
     pinned_at: "2026-01-02T00:00:00Z",
+  };
+  const looseChat = {
+    ...chat("loose", "Loose conversation", null),
+    archived: false,
   };
   const hidden = {
     ...chat("hidden", "Hidden conversation", oldProject.id),
@@ -87,7 +91,7 @@ it("shows synced pins, keeps project threads in Recent, and hides archived proje
   const onPinChat = vi.fn();
   render(
     <ChatsPanel
-      grouping={sidebarGrouping([liveChat, hidden])}
+      grouping={sidebarGrouping([liveChat, looseChat, hidden])}
       projects={[liveProject]}
       archivedProjects={[oldProject]}
       loadingChats={false}
@@ -98,15 +102,14 @@ it("shows synced pins, keeps project threads in Recent, and hides archived proje
     />,
   );
   const pinned = within(screen.getByRole("region", { name: "Pinned" }));
-  const recent = within(screen.getByRole("region", { name: "Chats and tasks" }));
-  expect(pinned.getAllByText("Active conversation")).toHaveLength(1);
-  expect(pinned.queryByLabelText("Pinned")).toBeNull();
-  expect(recent.getByText("Active conversation")).toBeDefined();
-  expect(recent.queryByLabelText("Pinned")).toBeNull();
-  expect(recent.queryByRole("button", { name: "Unpin" })).toBeNull();
+  const recent = within(screen.getByRole("region", { name: "Chats" }));
+  // Active project auto-expands in Pinned, showing both the pinned thread and its nested project entry.
+  expect(pinned.getAllByText("Active conversation").length).toBeGreaterThanOrEqual(1);
+  expect(recent.getByText("Loose conversation")).toBeDefined();
+  expect(recent.queryByText("Active conversation")).toBeNull();
   expect(screen.queryByText("Hidden conversation")).toBeNull();
   expect(screen.getAllByText("Active folder")).toHaveLength(1);
-  fireEvent.contextMenu(recent.getByText("Active conversation"));
+  fireEvent.contextMenu(pinned.getAllByText("Active conversation")[0]!);
   fireEvent.click(screen.getByRole("menuitem", { name: "Unpin" }));
   expect(onPinChat).toHaveBeenCalledWith(liveChat.id, false);
 });
@@ -129,13 +132,13 @@ it("keeps sidebar sections and project folders as the member left them when swit
   const pins = screen.getByRole("button", { name: /^Pinned$/ });
   fireEvent.click(pins);
   rerender(panel("c-project", folder.id));
-  expect(screen.queryByText("Project folder")).toBeNull();
+  expect(screen.getByText("Project folder")).toBeDefined();
   rerender(panel("c-pinned-project", pinned.id));
   expect(pins.getAttribute("aria-expanded")).toBe("false");
 
   rerender(panel(null, pinned.id));
   expect(pins.getAttribute("aria-expanded")).toBe("true");
-  expect(screen.getByText("Pinned folder").closest("button")!.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByRole("button", { name: "Collapse Pinned folder" }).getAttribute("aria-expanded")).toBe("true");
 });
 
 it("opens a project destination from its list row", () => {

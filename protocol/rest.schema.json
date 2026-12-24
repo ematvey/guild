@@ -635,6 +635,7 @@
         "share_summary": { "type": "string", "description": "Human-readable sharing summary (e.g. team or member names)." },
         "member_count": { "type": "integer", "minimum": 0, "description": "Count of members or access entries with access to this project." },
         "doc_count": { "type": "integer", "minimum": 0, "description": "Count of active documents in this project's workspace Space." },
+        "linked_space_count": { "type": "integer", "minimum": 0, "description": "Count of standalone Spaces linked to this project that the caller can access." },
         "created_at": { "$ref": "#/$defs/DateTime" }
       }
     },
