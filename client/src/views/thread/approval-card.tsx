@@ -159,7 +159,9 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
   }
 
   const actionExplanation = a.summary?.trim() || fallbackActionSummary(a.name, parsedArgs, locationLabel);
-  const hasDetails = Boolean(prettyArgs && prettyArgs.trim() !== "" && prettyArgs.trim() !== "{}");
+  const hasDetails = Boolean(
+    commandLine !== null || (prettyArgs && prettyArgs.trim() !== "" && prettyArgs.trim() !== "{}"),
+  );
 
   return (
     <Frame
@@ -201,13 +203,6 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
     >
       <div className="space-y-2.5">
         <p className="text-sm leading-relaxed text-foreground/95">{actionExplanation}</p>
-
-        {commandLine !== null && (
-          <pre className="overflow-x-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2 text-sm leading-relaxed">
-            <span className="select-none text-muted-foreground/60">$ </span>
-            {commandLine}
-          </pre>
-        )}
 
         {a.judge?.reason && (
           <p className="text-sm leading-relaxed text-muted-foreground">
@@ -260,11 +255,21 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
         </div>
 
         {detailsOpen && hasDetails && (
-          <div className="space-y-1.5 rounded-lg border border-border/60 bg-muted/40 p-2.5">
-            <div className="font-mono text-xs text-muted-foreground">{a.name}</div>
-            <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap font-mono text-xs text-muted-foreground">
-              {prettyArgs}
-            </pre>
+          <div className="space-y-2 rounded-lg border border-border/60 bg-muted/40 p-2.5">
+            {commandLine !== null && (
+              <pre className="overflow-x-auto whitespace-pre-wrap rounded-md bg-muted px-2.5 py-2 font-mono text-xs leading-relaxed text-foreground/90">
+                <span className="select-none text-muted-foreground/60">$ </span>
+                {commandLine}
+              </pre>
+            )}
+            <div className="space-y-1">
+              <div className="font-mono text-xs text-muted-foreground">{a.name}</div>
+              {prettyArgs && prettyArgs.trim() !== "" && prettyArgs.trim() !== "{}" && (
+                <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap font-mono text-xs text-muted-foreground">
+                  {prettyArgs}
+                </pre>
+              )}
+            </div>
           </div>
         )}
       </div>

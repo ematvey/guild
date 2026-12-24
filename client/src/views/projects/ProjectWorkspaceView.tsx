@@ -16,6 +16,7 @@ import {
   DotsThree,
   FileText,
   Folder,
+  Link,
   MagnifyingGlass,
   Paperclip,
   PencilSimple,
@@ -43,12 +44,14 @@ import {
 import { Button } from "@guild/ui/components/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
 import {
+  type ContextMenuPoint,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  PointerContextMenu,
 } from "@guild/ui/components/dropdown-menu";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { Input } from "@guild/ui/components/input";
@@ -313,6 +316,7 @@ export function ProjectWorkspaceView({
   const [nameDraft, setNameDraft] = useState("");
   const [descDraft, setDescDraft] = useState("");
   const [savingMeta, setSavingMeta] = useState(false);
+  const [headerContextPoint, setHeaderContextPoint] = useState<ContextMenuPoint | null>(null);
 
   const [homePrompt, setHomePrompt] = useState("");
   const [homeCaret, setHomeCaret] = useState(0);
@@ -748,6 +752,53 @@ export function ProjectWorkspaceView({
       : `${project.member_count ?? 2} members`
     : "Share";
 
+  const projectMenuItems = (
+    <>
+      {canEdit && !isArchived && (
+        <DropdownMenuItem onSelect={openDetailsModal}>
+          <PencilSimple />
+          Edit details
+        </DropdownMenuItem>
+      )}
+      <DropdownMenuItem onSelect={openInstructionsModal}>
+        <SlidersHorizontal />
+        {canEdit ? "Instructions" : "View instructions"}
+      </DropdownMenuItem>
+      {!isArchived && (
+        <DropdownMenuItem onSelect={() => setShareOpen(true)}>
+          <Users />
+          Sharing
+        </DropdownMenuItem>
+      )}
+      <DropdownMenuSeparator />
+      <DropdownMenuItem
+        onSelect={() => {
+          const url = `${window.location.origin}/project/${encodeURIComponent(project.id)}`;
+          void navigator.clipboard?.writeText(url).then(() => toast("Project URL copied"));
+        }}
+      >
+        <Link />
+        Copy project URL
+      </DropdownMenuItem>
+      {isOwner && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => void handleArchiveToggle()}>
+            {isArchived ? <ArrowCounterClockwise /> : <Archive />}
+            {isArchived ? "Unarchive" : "Archive"}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            className="text-destructive focus:text-destructive"
+            onSelect={() => setDeleteProjectOpen(true)}
+          >
+            <Trash />
+            Delete project
+          </DropdownMenuItem>
+        </>
+      )}
+    </>
+  );
+
   const projectOptionsMenu = (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -763,38 +814,7 @@ export function ProjectWorkspaceView({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-44">
-        {canEdit && !isArchived && (
-          <DropdownMenuItem onSelect={openDetailsModal}>
-            <PencilSimple />
-            Edit details
-          </DropdownMenuItem>
-        )}
-        <DropdownMenuItem onSelect={openInstructionsModal}>
-          <SlidersHorizontal />
-          {canEdit ? "Instructions" : "View instructions"}
-        </DropdownMenuItem>
-        {!isArchived && (
-          <DropdownMenuItem onSelect={() => setShareOpen(true)}>
-            <Users />
-            Sharing
-          </DropdownMenuItem>
-        )}
-        {isOwner && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => void handleArchiveToggle()}>
-              {isArchived ? <ArrowCounterClockwise /> : <Archive />}
-              {isArchived ? "Unarchive" : "Archive"}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              className="text-destructive focus:text-destructive"
-              onSelect={() => setDeleteProjectOpen(true)}
-            >
-              <Trash />
-              Delete project
-            </DropdownMenuItem>
-          </>
-        )}
+        {projectMenuItems}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -834,6 +854,10 @@ export function ProjectWorkspaceView({
       {activeTab === "chats" && (
         <div
           {...titleBarDragDeep}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            setHeaderContextPoint({ x: event.clientX, y: event.clientY });
+          }}
           className={`guild-liquid-glass-header flex ${TOP_ROW} shrink-0 items-center justify-between gap-3 px-4 ${CAPTION_BUTTONS_INSET}`}
         >
           <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
@@ -881,6 +905,13 @@ export function ProjectWorkspaceView({
 
             {projectOptionsMenu}
           </div>
+          <PointerContextMenu
+            point={headerContextPoint}
+            onClose={() => setHeaderContextPoint(null)}
+            className="min-w-44"
+          >
+            {projectMenuItems}
+          </PointerContextMenu>
         </div>
       )}
 
