@@ -700,7 +700,7 @@ export const ChatPanel = memo(function ChatPanel({
                 onDelete={headerDelete}
               />
 
-              <div className="relative z-10 shrink-0 [&:not(:empty)]:pt-11">
+              <div className="relative z-10 shrink-0 [&:not(:empty)]:pt-[calc(var(--spacing)*11+env(safe-area-inset-top)+0.5rem)]">
                 <NotificationsOffer />
 
                 <SubagentsPanel

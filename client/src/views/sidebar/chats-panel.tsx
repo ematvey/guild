@@ -186,6 +186,7 @@ export const ChatsPanel = memo(function ChatsPanel({
         scheduledTask={chat.type === "routine"}
         project={mode !== "projects" && Boolean(chat.project_id)}
         lastActivity={showActivity ? (chat.last_activity_at ?? chat.created_at) : undefined}
+        hideMenuOnMobile={mode !== "projects"}
         active={chat.id === chatId}
         status={{
           generating: !!chat.generating,
@@ -257,6 +258,7 @@ export const ChatsPanel = memo(function ChatsPanel({
             onPin={!archived && onPinProject ? () => onPinProject(project.id, !project.pinned_at) : undefined}
             onNewChat={!archived && onNewChatInProject ? () => onNewChatInProject(project) : undefined}
             onOpenWorkspace={onOpenProjectWorkspace ? () => onOpenProjectWorkspace(project.id) : undefined}
+            hideMenuOnMobile={mode !== "projects"}
           />
         </div>
         {open && mode !== "projects" && (
