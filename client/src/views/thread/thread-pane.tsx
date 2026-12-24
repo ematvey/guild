@@ -41,7 +41,7 @@ import { findInlineSpaceMentions, useMentionableSpaces, type MentionableSpace } 
 import { FadeText } from "@guild/ui/components/fade-text";
 
 /** Renders user message text with inline `@Space` / `@Project` mentions styled
- *  as subtle inline tokens (icon + name) instead of raw plain text. */
+ *  as plain inline links with an icon (no pill background or border). */
 function UserMessageText({ text, items }: { text: string; items: readonly MentionableSpace[] }) {
   const matches = useMemo(() => findInlineSpaceMentions(text, items), [text, items]);
   if (matches.length === 0) {
@@ -54,11 +54,23 @@ function UserMessageText({ text, items }: { text: string; items: readonly Mentio
       nodes.push(<span key={`t-${cursor}`}>{text.slice(cursor, m.start)}</span>);
     }
     const isProject = m.item.kind === "project";
+    const href =
+      isProject && m.item.projectId
+        ? `/project/${encodeURIComponent(m.item.projectId)}`
+        : `/spaces/${encodeURIComponent(m.item.id)}`;
     nodes.push(
-      <span
+      <a
         key={`m-${m.start}`}
-        title={isProject ? `Project: ${m.item.name}` : `Space: ${m.item.name}`}
-        className="mx-0.5 inline-flex items-center gap-1 rounded-md bg-foreground/[0.09] px-1.5 py-0.5 align-baseline text-sm font-medium leading-snug text-foreground"
+        href={href}
+        title={isProject ? `Open project: ${m.item.name}` : `Open space: ${m.item.name}`}
+        onClick={(e) => {
+          if (e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+            e.preventDefault();
+            window.history.pushState(null, "", href);
+            window.dispatchEvent(new PopStateEvent("popstate"));
+          }
+        }}
+        className="inline-flex items-center gap-1 align-baseline font-medium text-foreground underline decoration-foreground/30 underline-offset-4 transition-colors hover:decoration-foreground"
       >
         {isProject ? (
           <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -66,7 +78,7 @@ function UserMessageText({ text, items }: { text: string; items: readonly Mentio
           <Stack className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
         )}
         <span>{m.item.name}</span>
-      </span>,
+      </a>,
     );
     cursor = m.end;
   }
