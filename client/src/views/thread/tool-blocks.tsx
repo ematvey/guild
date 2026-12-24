@@ -29,6 +29,7 @@ import {
   codemodeDuration,
   machineTargetOf,
   parseSearchResults,
+  rootTargetOf,
   safeUrl,
   toolKind,
   toolLabel,
@@ -429,20 +430,33 @@ export function ToolFrame({ t }: { t: ToolBlock }) {
   const preview = toolPreview(t);
   const running = t.status === "running";
   const pulse = running ? "animate-pulse" : "";
-  // A call that names a machine ran there, not in the chat's own environment.
+  // A call that names a machine or an approved root_id ran on that paired device.
   const machines = useMachines();
   const target = machineTargetOf(t);
-  const machineName =
-    target === undefined ? undefined : (machines?.find((m) => m.machine_id === target)?.name ?? target);
+  const rootId = rootTargetOf(t);
+  let resolvedTarget: string | undefined;
+  let targetTitle: string | undefined = target;
+  if (target !== undefined) {
+    resolvedTarget = machines?.find((m) => m.machine_id === target)?.name ?? target;
+  } else if (rootId !== undefined) {
+    for (const m of machines ?? []) {
+      const root = m.roots?.find((r) => r.id === rootId);
+      if (root) {
+        resolvedTarget = `${m.name} / ${root.label}`;
+        targetTitle = `${m.name}: ${root.folder}`;
+        break;
+      }
+    }
+  }
   return (
     <Frame
       icon={<ToolKindIcon kind={toolKind(t)} />}
       title={
         <>
           <span className={`mr-3 font-medium text-foreground/80 ${pulse}`}>{toolLabel(t)}</span>
-          {machineName !== undefined && (
-            <span className={`mr-3 shrink-0 text-sm text-muted-foreground ${pulse}`} title={target}>
-              on {machineName}
+          {resolvedTarget !== undefined && (
+            <span className={`mr-3 shrink-0 text-sm text-muted-foreground ${pulse}`} title={targetTitle}>
+              on {resolvedTarget}
             </span>
           )}
           {preview && (

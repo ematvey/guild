@@ -5,6 +5,7 @@ import { ShieldWarning, ShieldCheck } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { Frame } from "../frame";
 import { postApproval } from "../../lib/api/approvals";
+import { useMachines } from "../../lib/machines-store";
 import { useTransient } from "../../lib/use-transient";
 import type { ApprovalBlock } from "../../lib/thread-reducer";
 import { toolDisplayName } from "./tool-text";
@@ -61,23 +62,49 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
       })
       .catch(() => clearActed());
   };
+  const machines = useMachines();
+  let parsedArgs: Record<string, unknown> | null = null;
   let prettyArgs = a.args;
   try {
-    prettyArgs = JSON.stringify(JSON.parse(a.args), null, 2);
+    const raw = JSON.parse(a.args);
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      parsedArgs = raw as Record<string, unknown>;
+    }
+    prettyArgs = JSON.stringify(raw, null, 2);
   } catch {
     /* keep the raw arguments string */
+  }
+  // Resolve friendly "Machine / Folder" name when a dynamic machine_* call carries root_id.
+  let locationLabel: string | null = null;
+  let locationTitle: string | undefined;
+  const rootId = typeof parsedArgs?.root_id === "string" ? parsedArgs.root_id : null;
+  if (rootId) {
+    for (const m of machines ?? []) {
+      const root = m.roots?.find((r) => r.id === rootId);
+      if (root) {
+        locationLabel = `${m.name} / ${root.label}`;
+        locationTitle = `${m.name}: ${root.folder}`;
+        break;
+      }
+    }
+    if (parsedArgs && locationLabel) {
+      const { root_id: _omitted, ...rest } = parsedArgs;
+      prettyArgs = JSON.stringify({ location: locationLabel, ...rest }, null, 2);
+    }
   }
   // Shell-like tools get a terminal-style command line instead of the raw
   // JSON argument dump.
   let commandLine: string | null = null;
-  if (a.name === "execute" || a.name === "exec" || a.name === "bash" || a.name === "shell") {
-    try {
-      const parsed = JSON.parse(a.args);
-      const cmd = parsed?.command ?? parsed?.cmd ?? parsed?.script;
-      if (typeof cmd === "string" && cmd) commandLine = cmd;
-    } catch {
-      /* fall through to the JSON block */
-    }
+  if (
+    a.name === "execute" ||
+    a.name === "exec" ||
+    a.name === "bash" ||
+    a.name === "shell" ||
+    a.name === "project_exec" ||
+    a.name === "machine_exec"
+  ) {
+    const cmd = parsedArgs?.command ?? parsedArgs?.cmd ?? parsedArgs?.script;
+    if (typeof cmd === "string" && cmd) commandLine = cmd;
   }
   return (
     <Frame
@@ -91,7 +118,12 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
       title={
         <>
           <span className="font-medium text-foreground/80">{toolDisplayName(a.name)}</span>
-          <span className="text-muted-foreground">{a.askedBy ? ` · approval for ${a.askedBy}` : " · approval"}</span>
+          {locationLabel && (
+            <span className="ml-2 text-muted-foreground" title={locationTitle}>
+              on {locationLabel}
+            </span>
+          )}
+          <span className="ml-2 text-muted-foreground">{a.askedBy ? `approval for ${a.askedBy}` : "approval"}</span>
         </>
       }
       badge={

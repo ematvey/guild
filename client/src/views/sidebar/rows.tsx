@@ -5,7 +5,6 @@ import {
   ArrowCounterClockwise,
   Stack,
   CalendarDot,
-  Cloud,
   Folder,
   FolderOpen,
   DotsThreeVertical,
@@ -313,9 +312,7 @@ export function ChatListItem({
 /** Expandable project row with independent controls for its actions. */
 export function ProjectHeader({
   name,
-  folder,
   createdAt,
-  machine,
   shared,
   shareSummary,
   docCount,
@@ -332,9 +329,9 @@ export function ProjectHeader({
   archiveLabel,
 }: {
   name: string;
-  folder: string;
+  folder?: string;
   createdAt?: string;
-  /** Machine and presence displayed on the standalone Projects page. */
+  /** Deprecated: kept optional for callers. */
   machine?: { name: string | null; online: boolean | undefined };
   shared?: boolean;
   shareSummary?: string;
@@ -358,32 +355,6 @@ export function ProjectHeader({
   const [editing, setEditing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const standalone = open === undefined;
-  const isCloudOnly = !folder && !machine?.name;
-  const machineLabel =
-    standalone &&
-    (machine?.name ? (
-      <span
-        title={machine.name}
-        className="flex w-32 min-w-0 max-w-[42%] shrink-0 items-center gap-1.5 text-sm text-muted-foreground"
-      >
-        {machine.online !== undefined && (
-          <span
-            role="img"
-            aria-label={machine.online ? "Online" : "Offline"}
-            className={`size-2 shrink-0 rounded-full ${machine.online ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
-          />
-        )}
-        <FadeTitle text={machine.name} fadeWidth={10} />
-      </span>
-    ) : isCloudOnly ? (
-      <span
-        title="Cloud project"
-        className="flex w-32 min-w-0 max-w-[42%] shrink-0 items-center gap-1.5 text-sm text-muted-foreground"
-      >
-        <Cloud aria-hidden="true" className="size-3.5 shrink-0" />
-        <FadeTitle text="Cloud" fadeWidth={10} />
-      </span>
-    ) : null);
   const workspaceButton = onOpenWorkspace && (
     <button
       type="button"
@@ -432,15 +403,13 @@ export function ProjectHeader({
         type="button"
         onClick={onToggle}
         aria-expanded={open}
-        title={folder || "Cloud project"}
+        title={name}
         className="flex h-9 min-w-0 flex-1 items-center gap-2 pl-2 text-left outline-none"
       >
-        {standalone ? (
-          machineLabel
-        ) : open ? (
-          <FolderOpen data-icon="folder-open" aria-hidden="true" className="size-4 shrink-0" />
+        {open ? (
+          <FolderOpen data-icon="folder-open" aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
         ) : (
-          <Folder data-icon="folder" aria-hidden="true" className="size-4 shrink-0" />
+          <Folder data-icon="folder" aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
         )}
         <span className="flex min-w-10 flex-1 items-center gap-2">
           <FadeTitle text={name} fadeWidth={10} />

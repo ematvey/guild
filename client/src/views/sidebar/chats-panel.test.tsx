@@ -152,9 +152,9 @@ it("opens a project destination from its list row", () => {
   };
   const { rerender } = render(<ChatsPanel {...props} />);
   const row = screen.getByRole("button", { name: /Work folder/ });
-  expect(row.textContent?.startsWith("dev-1Work folder")).toBe(true);
+  expect(row.textContent?.startsWith("Work folder")).toBe(true);
   expect(row.querySelector("time")?.getAttribute("dateTime")).toBe(folder.created_at);
-  expect(row.querySelector('[data-icon="folder"]')).toBeNull();
+  expect(row.querySelector('[data-icon="folder"]')).not.toBeNull();
   fireEvent.click(row);
   expect(onOpenProject).toHaveBeenCalledWith(folder.id);
 
@@ -185,7 +185,7 @@ it("renders cloud-only projects without offline machine dots and navigates to pr
       onOpenProjectWorkspace={onOpenProjectWorkspace}
     />,
   );
-  expect(screen.getByText("Cloud")).toBeDefined();
+  expect(screen.getByText("Q3 Launch")).toBeDefined();
   expect(screen.queryByRole("img", { name: "Offline" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Open project workspace" }));
   expect(onOpenProjectWorkspace).toHaveBeenCalledWith("p-cloud");

@@ -9,7 +9,6 @@ import {
   ArrowCounterClockwise,
   ArrowUp,
   CalendarDot,
-  CaretDown,
   CaretLeft,
   CaretRight,
   Chat,
@@ -17,9 +16,7 @@ import {
   DotsThree,
   FileText,
   Folder,
-  HardDrive,
   MagnifyingGlass,
-  Monitor,
   Paperclip,
   PencilSimple,
   Plus,
@@ -61,7 +58,6 @@ import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import type { ChatApprovalMode } from "../../lib/api/approvals";
 import { deleteProject, ensureProjectSpace, updateProject } from "../../lib/api/projects";
 import { getProjectSpace, type SpaceDocument } from "../../lib/api/spaces";
-import { useMachines } from "../../lib/machines-store";
 import type { DraftAttachment } from "../../lib/outgoing-command";
 import { relativeTime } from "../../lib/relative-time";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
@@ -298,7 +294,6 @@ export function ProjectWorkspaceView({
 }: ProjectWorkspaceViewProps) {
   const projects = projectsStore.use();
   const archivedProjects = archivedProjectsStore.use();
-  const machines = useMachines();
   const { chats, grouping, archivedRows } = useSidebarRows();
   const { pinChat, renameChat, archiveChat, unarchiveChat, deleteChat } = useChatActions();
 
@@ -564,8 +559,6 @@ export function ProjectWorkspaceView({
     return projectChats.filter((chat) => (chat.title ?? "New chat").toLowerCase().includes(q));
   }, [projectChats, chatQuery]);
 
-  const onlineMachines = useMemo(() => (machines ?? []).filter((m) => m.connected), [machines]);
-
   const handleWorkspaceNavigate = useCallback(
     (next: SpaceWorkspaceNavigateTarget, opts?: { replace?: boolean }) => {
       const nextShowDeleted = next.showDeleted !== undefined ? next.showDeleted : Boolean(workspace?.showDeleted);
@@ -658,13 +651,9 @@ export function ProjectWorkspaceView({
   const canManage = project.can_manage ?? isOwner;
   const docCount = totalDocs ?? project.doc_count ?? 0;
 
-  const machine = project.machine_id ? machines?.find((m) => m.machine_id === project.machine_id) : undefined;
-  const machineLabel = project.machine_id ? (machine?.name ?? project.machine_label) : null;
   const pickedProject: PickedProject = {
     id: project.id,
     name: project.name,
-    machine_label: project.machine_label,
-    folder: project.folder || undefined,
   };
 
   const openInstructionsModal = () => {
@@ -915,30 +904,13 @@ export function ProjectWorkspaceView({
               ) : null}
 
               <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-                  <button
-                    type="button"
-                    onClick={() => setShareOpen(true)}
-                    className="transition-colors hover:text-foreground"
-                  >
-                    {project.shared ? `Shared with ${project.share_summary}` : "Private project"}
-                  </button>
-                  {machineLabel && (
-                    <span className="inline-flex items-center gap-1.5" title={project.folder || machineLabel}>
-                      <span
-                        role="img"
-                        aria-label={machine?.connected ? "Online" : "Offline"}
-                        className={`size-1.5 shrink-0 rounded-full ${machine?.connected ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
-                      />
-                      <span>{machineLabel}</span>
-                      {project.folder && (
-                        <FadeText className="max-w-48 font-mono text-xs text-muted-foreground/80" fadeWidth={12}>
-                          {project.folder}
-                        </FadeText>
-                      )}
-                    </span>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setShareOpen(true)}
+                  className="transition-colors hover:text-foreground"
+                >
+                  {project.shared ? `Shared with ${project.share_summary}` : "Private project"}
+                </button>
                 <button
                   type="button"
                   onClick={openInstructionsModal}
@@ -1030,9 +1002,7 @@ export function ProjectWorkspaceView({
                               i === Math.min(mentionIndex, spaceMentionMatches.length - 1) ? "bg-accent" : ""
                             }`}
                           >
-                            {item.kind === "folder" ? (
-                              <HardDrive className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                            ) : item.kind === "project" ? (
+                            {item.kind === "project" ? (
                               <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                             ) : (
                               <Stack className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -1045,12 +1015,6 @@ export function ProjectWorkspaceView({
                             </FadeText>
                             {item.kind === "project" && (
                               <span className="shrink-0 text-xs text-muted-foreground/80">Project</span>
-                            )}
-                            {item.kind === "folder" && (
-                              <span
-                                aria-hidden="true"
-                                className={`size-1.5 shrink-0 rounded-full ${item.machineOnline ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
-                              />
                             )}
                             {subtitle && (
                               <FadeText className="flex-1 text-sm text-muted-foreground" fadeWidth={16}>
@@ -1247,12 +1211,7 @@ export function ProjectWorkspaceView({
                                         onClick={() => toggleHomeSpaceRef(item)}
                                         className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-accent"
                                       >
-                                        {item.kind === "folder" ? (
-                                          <HardDrive
-                                            className="size-3.5 shrink-0 text-muted-foreground"
-                                            aria-hidden="true"
-                                          />
-                                        ) : item.kind === "project" ? (
+                                        {item.kind === "project" ? (
                                           <Folder
                                             className="size-3.5 shrink-0 text-muted-foreground"
                                             aria-hidden="true"
@@ -1323,94 +1282,6 @@ export function ProjectWorkspaceView({
                           })}
                         </DropdownMenuContent>
                       </DropdownMenu>
-
-                      {machines && machines.length > 0 && (
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              className="h-8 shrink-0 gap-1.5 rounded-full px-2.5 text-sm font-normal text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
-                              title={
-                                onlineMachines.length > 0
-                                  ? `Auto — ${onlineMachines.length} ${onlineMachines.length === 1 ? "device" : "devices"} online`
-                                  : "Auto — cloud sandbox (paired devices offline)"
-                              }
-                            >
-                              <Monitor className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                              <span>Auto</span>
-                              <CaretDown className="size-3 shrink-0 text-muted-foreground/80" aria-hidden="true" />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="start" className="w-72">
-                            <DropdownMenuLabel>Execution target</DropdownMenuLabel>
-                            <div className="px-2 py-1.5 text-xs leading-snug text-muted-foreground">
-                              Agent automatically uses cloud sandbox or any online device’s approved folders. Pick a
-                              folder to focus this turn.
-                            </div>
-                            <DropdownMenuSeparator />
-                            <div data-scrollable className="max-h-64 overflow-y-auto">
-                              {machines.map((m) => {
-                                const roots = m.roots ?? [];
-                                return (
-                                  <div key={m.machine_id} className="py-1">
-                                    <div className="flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-muted-foreground">
-                                      <span
-                                        aria-hidden="true"
-                                        className={`size-1.5 shrink-0 rounded-full ${m.connected ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
-                                      />
-                                      <FadeText className="min-w-0 flex-1 text-foreground/90" fadeWidth={12}>
-                                        {m.name}
-                                      </FadeText>
-                                      <span className="shrink-0 text-xs text-muted-foreground/75">
-                                        {m.connected ? "online" : "offline"}
-                                      </span>
-                                    </div>
-                                    {roots.length > 0 ? (
-                                      roots.map((r) => (
-                                        <DropdownMenuItem
-                                          key={r.id}
-                                          onSelect={() =>
-                                            toggleHomeSpaceRef({
-                                              id: `root:${r.id}`,
-                                              name: `${m.name}/${r.label}`,
-                                              description: r.folder,
-                                              kind: "folder",
-                                              machineName: m.name,
-                                              machineOnline: m.connected,
-                                            })
-                                          }
-                                        >
-                                          <HardDrive
-                                            className="size-3.5 shrink-0 text-muted-foreground"
-                                            aria-hidden="true"
-                                          />
-                                          <div className="min-w-0 flex-1">
-                                            <FadeText className="text-sm text-foreground" fadeWidth={12}>
-                                              {r.label}
-                                            </FadeText>
-                                            <FadeText
-                                              className="font-mono text-xs text-muted-foreground"
-                                              fadeWidth={12}
-                                            >
-                                              {r.folder}
-                                            </FadeText>
-                                          </div>
-                                        </DropdownMenuItem>
-                                      ))
-                                    ) : (
-                                      <div className="px-2 py-1 text-xs text-muted-foreground/70">
-                                        No allowed folders yet (add in Settings → Devices)
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      )}
                     </div>
                     <Button
                       type="button"
@@ -1425,17 +1296,9 @@ export function ProjectWorkspaceView({
                     </Button>
                   </div>
                 </div>
-                {(onlineMachines.length > 0 || project.shared) && (
-                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-2 text-xs text-muted-foreground/75">
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-                      {onlineMachines.map((m) => (
-                        <span key={m.machine_id} className="inline-flex items-center gap-1.5">
-                          <span aria-hidden="true" className="size-1.5 rounded-full bg-emerald-500" />
-                          <span>{m.name} online</span>
-                        </span>
-                      ))}
-                    </div>
-                    {project.shared && <span>Your chats here are private</span>}
+                {project.shared && (
+                  <div className="mt-2.5 flex items-center justify-end px-2 text-xs text-muted-foreground/75">
+                    <span>Your chats here are private</span>
                   </div>
                 )}
               </div>

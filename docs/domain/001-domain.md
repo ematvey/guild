@@ -88,7 +88,7 @@ The later documents explain the terms not introduced above. The **In code** colu
 | Exec policy | Static rules for paired-Machine shell commands | `server/assets/exec_policy_base.rules` |
 | Machine | A paired desktop host | `machines` + `machine_roots` |
 | Machine link | A Machine's live socket to the server | machine socket |
-| Project | A workstream owning a Space (`projects.space_id`), optional standing instructions, optional Access list (`project_access`), and an optional owner paired-Machine folder | `projects` + `project_access` |
+| Project | A workstream owning a Space (`projects.space_id`), optional standing instructions, and an optional Access list (`project_access`) | `projects` + `project_access` |
 | Routine | A Member-owned recurring cron prompt | `agent_routines` |
 | Occurrence | One scheduled or manual Routine execution | `routine_occurrences` |
 | Delivery thread | The linked Guild Thread where a Routine posts output and failure notices | `delivery_chat_id` |

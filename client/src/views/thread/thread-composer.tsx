@@ -12,8 +12,6 @@ import {
   CaretRight,
   ArrowElbowDownRight,
   Folder,
-  HardDrive,
-  Monitor,
   SpinnerGap,
   NavigationArrow,
   Paperclip,
@@ -45,7 +43,6 @@ import { steerThread } from "../../lib/api/runtime";
 import type { OutgoingCommand } from "../../lib/outgoing-command";
 import type { RenderBlock } from "../../lib/thread-reducer";
 import type { Agent } from "../agents/agents-api";
-import { useMachines } from "../../lib/machines-store";
 import { AttachmentImageThumb, AttachmentFileChip } from "./attachments";
 import { APPROVAL_MODES } from "./approval";
 import { sendButtonState, type ThreadFacts } from "./status";
@@ -162,16 +159,9 @@ function ProjectSelector({
                 className={selected ? "bg-foreground/[0.06]" : undefined}
               >
                 <Folder className="size-4 shrink-0" aria-hidden="true" />
-                <div className="min-w-0 flex-1">
-                  <FadeText className="text-sm text-foreground" fadeWidth={12}>
-                    {p.name}
-                  </FadeText>
-                  {p.machine_label && (
-                    <FadeText className="text-xs text-muted-foreground" fadeWidth={12}>
-                      {p.machine_label}
-                    </FadeText>
-                  )}
-                </div>
+                <FadeText className="min-w-0 flex-1 text-sm text-foreground" fadeWidth={12}>
+                  {p.name}
+                </FadeText>
                 {selected && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
               </DropdownMenuItem>
             );
@@ -190,104 +180,6 @@ function approvalShortLabel(mode: ChatApprovalMode | "default", accountDefault: 
   if (accountDefault === "Full access") return "Full";
   if (accountDefault === "Deny all") return "Deny";
   return "Auto";
-}
-
-function MachineTargetMenu({
-  onPickFolder,
-}: {
-  onPickFolder: (item: {
-    id: string;
-    name: string;
-    description?: string;
-    kind: "folder";
-    machineName?: string;
-    machineOnline?: boolean;
-  }) => void;
-}) {
-  const machines = useMachines();
-  if (!machines || machines.length === 0) return null;
-  const onlineCount = machines.filter((m) => m.connected).length;
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          className="h-8 shrink-0 gap-1.5 rounded-full px-2.5 text-sm font-normal text-muted-foreground hover:bg-foreground/10 hover:text-foreground pointer-coarse:h-10"
-          title={
-            onlineCount > 0
-              ? `Auto — ${onlineCount} ${onlineCount === 1 ? "device" : "devices"} online`
-              : "Auto — cloud sandbox (paired devices offline)"
-          }
-        >
-          <Monitor className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <span>Auto</span>
-          <CaretDown className="size-3 shrink-0 text-muted-foreground/80" aria-hidden="true" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-72">
-        <DropdownMenuLabel>Execution target</DropdownMenuLabel>
-        <div className="px-2 py-1.5 text-xs leading-snug text-muted-foreground">
-          Agent automatically uses cloud sandbox or any online device’s approved folders. Pick a folder below to focus
-          this turn.
-        </div>
-        <DropdownMenuSeparator />
-        <div data-scrollable className="max-h-64 overflow-y-auto">
-          {machines.map((m) => {
-            const roots = m.roots ?? [];
-            return (
-              <div key={m.machine_id} className="py-1">
-                <div className="flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-muted-foreground">
-                  <span
-                    aria-hidden="true"
-                    className={`size-1.5 shrink-0 rounded-full ${m.connected ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
-                  />
-                  <FadeText className="min-w-0 flex-1 text-foreground/90" fadeWidth={12}>
-                    {m.name}
-                  </FadeText>
-                  <span className="shrink-0 text-xs text-muted-foreground/75">
-                    {m.connected ? "online" : "offline"}
-                  </span>
-                </div>
-                {roots.length > 0 ? (
-                  roots.map((r) => (
-                    <DropdownMenuItem
-                      key={r.id}
-                      onSelect={() =>
-                        onPickFolder({
-                          id: `root:${r.id}`,
-                          name: `${m.name}/${r.label}`,
-                          description: r.folder,
-                          kind: "folder",
-                          machineName: m.name,
-                          machineOnline: m.connected,
-                        })
-                      }
-                    >
-                      <HardDrive className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                      <div className="min-w-0 flex-1">
-                        <FadeText className="text-sm text-foreground" fadeWidth={12}>
-                          {r.label}
-                        </FadeText>
-                        <FadeText className="font-mono text-xs text-muted-foreground" fadeWidth={12}>
-                          {r.folder}
-                        </FadeText>
-                      </div>
-                    </DropdownMenuItem>
-                  ))
-                ) : (
-                  <div className="px-2 py-1 text-xs text-muted-foreground/70">
-                    No allowed folders yet (add in Settings → Devices)
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
 }
 
 function ApprovalModeMenu({
@@ -768,9 +660,7 @@ export function ThreadComposer({
                       i === Math.min(spaceMentionIndex, spaceMentionMatches.length - 1) ? "bg-accent" : ""
                     }`}
                   >
-                    {item.kind === "folder" ? (
-                      <HardDrive className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                    ) : item.kind === "project" ? (
+                    {item.kind === "project" ? (
                       <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                     ) : (
                       <Stack className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -780,12 +670,6 @@ export function ThreadComposer({
                     </FadeText>
                     {item.kind === "project" && (
                       <span className="shrink-0 text-xs text-muted-foreground/80">Project</span>
-                    )}
-                    {item.kind === "folder" && (
-                      <span
-                        aria-hidden="true"
-                        className={`size-1.5 shrink-0 rounded-full ${item.machineOnline ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
-                      />
                     )}
                     {subtitle && (
                       <FadeText className="flex-1 text-sm text-muted-foreground" fadeWidth={16}>
@@ -1017,14 +901,12 @@ export function ThreadComposer({
                           filteredPickerSpaces.map((item) => {
                             const selected = selectedSpaceIds.has(item.id);
                             const subtitle =
-                              item.kind === "folder"
-                                ? item.description
-                                : item.kind === "project"
-                                  ? "Project"
-                                  : item.description ||
-                                    (typeof item.documentCount === "number"
-                                      ? `${item.documentCount} ${item.documentCount === 1 ? "doc" : "docs"}`
-                                      : undefined);
+                              item.kind === "project"
+                                ? "Project"
+                                : item.description ||
+                                  (typeof item.documentCount === "number"
+                                    ? `${item.documentCount} ${item.documentCount === 1 ? "doc" : "docs"}`
+                                    : undefined);
                             return (
                               <DropdownMenuItem
                                 key={item.id}
@@ -1035,9 +917,7 @@ export function ThreadComposer({
                                 }}
                                 className="flex items-center gap-2 px-2 py-1.5"
                               >
-                                {item.kind === "folder" ? (
-                                  <HardDrive className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                                ) : item.kind === "project" ? (
+                                {item.kind === "project" ? (
                                   <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                                 ) : (
                                   <Stack className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -1064,9 +944,6 @@ export function ThreadComposer({
                 </DropdownMenuContent>
               </DropdownMenu>
               {!assistantInbox && <ApprovalModeMenu {...approval} />}
-              {!assistantInbox && viewChatId === null && (
-                <MachineTargetMenu onPickFolder={(item) => toggleSpaceMentionInline(item)} />
-              )}
               <ProjectSelector
                 project={currentProject}
                 projects={viewChatId === null ? availableProjects : undefined}

@@ -91,21 +91,32 @@ describe("ProjectHeader", () => {
     onArchive: () => {},
   };
 
-  it("carries the machine name and its online dot", () => {
+  it("renders a uniform folder row with shared summary and doc count without machine clutter", () => {
     const html = renderToStaticMarkup(
-      <ProjectHeader {...base} open={undefined} machine={{ name: "dev-1", online: true }} />,
+      <ProjectHeader
+        {...base}
+        open={undefined}
+        machine={{ name: "dev-1", online: true }}
+        shared
+        shareSummary="Product, Sales"
+        docCount={4}
+      />,
     );
-    expect(html).toContain("dev-1");
-    expect(html).toContain("bg-emerald-500");
-    expect(html.indexOf('aria-label="Online"')).toBeLessThan(html.indexOf(">dev-1<"));
-    expect(html).toContain('title="/home/u/guild"');
+    expect(html).toContain('data-icon="folder"');
+    expect(html).toContain("guild");
+    expect(html).toContain("Product, Sales");
+    expect(html).toContain("4 docs");
+    expect(html).not.toContain("dev-1");
+    expect(html).not.toContain("bg-emerald-500");
   });
 
-  it("hides the dot while the machine state is unknown", () => {
+  it("omits shared summary and doc count when private and empty", () => {
     const html = renderToStaticMarkup(
       <ProjectHeader {...base} open={undefined} machine={{ name: "dev-1", online: undefined }} />,
     );
-    expect(html).toContain("dev-1");
+    expect(html).toContain('data-icon="folder"');
+    expect(html).toContain("guild");
+    expect(html).not.toContain("dev-1");
     expect(html).not.toContain("bg-emerald-500");
     expect(html).not.toContain("bg-muted-foreground/40");
   });
