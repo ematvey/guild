@@ -300,6 +300,11 @@ export interface ProjectWorkspaceViewProps {
   onOpenChatDeleted?: () => void;
 }
 
+// Module-level stale-while-revalidate caches keyed by projectId so switching
+// between projects renders immediately without skeleton flashes or stale data.
+const linkedSpacesCache = new Map<string, LinkedProjectSpace[]>();
+const recentDocsCache = new Map<string, { docs: SpaceDocument[]; total: number }>();
+
 export function ProjectWorkspaceView({
   projectId,
   activeTab,
@@ -351,6 +356,7 @@ export function ProjectWorkspaceView({
   const [plusSubmenu, setPlusSubmenu] = useState<"root" | "spaces">("root");
   const [spacePickerQuery, setSpacePickerQuery] = useState("");
   const [composerDragOver, setComposerDragOver] = useState(false);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const backdropRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -358,9 +364,15 @@ export function ProjectWorkspaceView({
   const approval = useApprovalMode({ chatId: null, justCreatedApprovalRef: approvalNullRef });
   const mentionableSpaces = useMentionableSpaces();
 
-  const [recentDocs, setRecentDocs] = useState<SpaceDocument[] | null>(null);
-  const [totalDocs, setTotalDocs] = useState<number | null>(null);
-  const [linkedSpaces, setLinkedSpaces] = useState<LinkedProjectSpace[] | null>(null);
+  const [recentDocsState, setRecentDocsState] = useState<{
+    projectId: string;
+    docs: SpaceDocument[];
+    total: number;
+  } | null>(null);
+  const [linkedSpacesState, setLinkedSpacesState] = useState<{
+    projectId: string;
+    items: LinkedProjectSpace[];
+  } | null>(null);
   const [linkMenuOpen, setLinkMenuOpen] = useState(false);
   const [linkMenuQuery, setLinkMenuQuery] = useState("");
   const [allSpaces, setAllSpaces] = useState<SpaceSummary[] | null>(null);
@@ -372,6 +384,45 @@ export function ProjectWorkspaceView({
   const [provisionedSpaceId, setProvisionedSpaceId] = useState<string | null>(null);
   const [provisionError, setProvisionError] = useState<string | null>(null);
   const [retryToken, setRetryToken] = useState(0);
+
+  const cachedLinkedSpaces = linkedSpacesCache.get(projectId);
+  const linkedSpaces: LinkedProjectSpace[] | null =
+    linkedSpacesState?.projectId === projectId
+      ? linkedSpacesState.items
+      : cachedLinkedSpaces !== undefined
+        ? cachedLinkedSpaces
+        : project && (project.linked_space_count ?? 0) === 0
+          ? []
+          : null;
+
+  const cachedRecentDocs = recentDocsCache.get(projectId);
+  const recentDocs: SpaceDocument[] | null =
+    recentDocsState?.projectId === projectId
+      ? recentDocsState.docs
+      : cachedRecentDocs !== undefined
+        ? cachedRecentDocs.docs
+        : project && (project.doc_count ?? 0) === 0
+          ? []
+          : null;
+  const totalDocs: number | null =
+    recentDocsState?.projectId === projectId
+      ? recentDocsState.total
+      : cachedRecentDocs !== undefined
+        ? cachedRecentDocs.total
+        : null;
+
+  const updateLinkedSpaces = useCallback(
+    (targetProjectId: string, updater: (prev: LinkedProjectSpace[]) => LinkedProjectSpace[]) => {
+      const base =
+        linkedSpacesState?.projectId === targetProjectId
+          ? linkedSpacesState.items
+          : (linkedSpacesCache.get(targetProjectId) ?? []);
+      const next = updater(base);
+      linkedSpacesCache.set(targetProjectId, next);
+      setLinkedSpacesState({ projectId: targetProjectId, items: next });
+    },
+    [linkedSpacesState],
+  );
 
   const autoGrowHomeComposer = useCallback(() => {
     const el = composerRef.current;
@@ -423,9 +474,6 @@ export function ProjectWorkspaceView({
     setPlusMenuOpen(false);
     setPlusSubmenu("root");
     setSpacePickerQuery("");
-    setRecentDocs(null);
-    setTotalDocs(null);
-    setLinkedSpaces(null);
     setLinkMenuOpen(false);
     setLinkMenuQuery("");
     setCreateSpaceOpen(false);
@@ -433,6 +481,7 @@ export function ProjectWorkspaceView({
     setNewSpaceDesc("");
     setProvisionedSpaceId(null);
     setProvisionError(null);
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
   }, [projectId]);
 
   const inlineSpaceMatches = useMemo(
@@ -545,22 +594,30 @@ export function ProjectWorkspaceView({
 
   const effectiveSpaceId = project?.space_id || provisionedSpaceId;
 
-  // Load recent Space documents for the Project Home Workspace strip.
+  // Load recent Space documents for the Project Home Workspace strip only when the project has files.
   useEffect(() => {
     if (activeTab !== "chats" || !project) return;
+    if ((project.doc_count ?? 0) === 0) {
+      recentDocsCache.set(project.id, { docs: [], total: 0 });
+      return;
+    }
+    const targetId = project.id;
     let cancelled = false;
-    void getProjectSpace(project.id)
+    void getProjectSpace(targetId)
       .then((detail) => {
         if (cancelled) return;
         const activeDocs = (detail.documents ?? [])
           .filter((d) => !d.deleted_at)
           .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
-        setTotalDocs(activeDocs.length);
-        setRecentDocs(activeDocs.slice(0, 3));
+        const entry = { docs: activeDocs.slice(0, 3), total: activeDocs.length };
+        recentDocsCache.set(targetId, entry);
+        setRecentDocsState({ projectId: targetId, ...entry });
       })
       .catch(() => {
         if (cancelled) return;
-        setRecentDocs([]);
+        if (!recentDocsCache.has(targetId)) {
+          setRecentDocsState({ projectId: targetId, docs: [], total: 0 });
+        }
       });
     return () => {
       cancelled = true;
@@ -590,28 +647,46 @@ export function ProjectWorkspaceView({
   // Load linked standalone Spaces whenever Project Home is active or sharing changes.
   const refreshLinkedSpaces = useCallback(async () => {
     if (!project) return;
+    const targetId = project.id;
     try {
-      const items = await listProjectSpaces(project.id);
-      setLinkedSpaces(items);
+      const items = await listProjectSpaces(targetId);
+      linkedSpacesCache.set(targetId, items);
+      setLinkedSpacesState({ projectId: targetId, items });
     } catch {
-      setLinkedSpaces([]);
+      if (!linkedSpacesCache.has(targetId)) {
+        setLinkedSpacesState({ projectId: targetId, items: [] });
+      }
     }
   }, [project?.id]);
 
   useEffect(() => {
     if (activeTab !== "chats" || !project) return;
+    const targetId = project.id;
     let cancelled = false;
-    void listProjectSpaces(project.id)
+    void listProjectSpaces(targetId)
       .then((items) => {
-        if (!cancelled) setLinkedSpaces(items);
+        if (cancelled) return;
+        linkedSpacesCache.set(targetId, items);
+        setLinkedSpacesState({ projectId: targetId, items });
       })
       .catch(() => {
-        if (!cancelled) setLinkedSpaces([]);
+        if (cancelled) return;
+        if (!linkedSpacesCache.has(targetId)) {
+          setLinkedSpacesState({ projectId: targetId, items: [] });
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [activeTab, project?.id, project?.shared, project?.member_count, project?.visibility, shareOpen]);
+  }, [
+    activeTab,
+    project?.id,
+    project?.linked_space_count,
+    project?.shared,
+    project?.member_count,
+    project?.visibility,
+    shareOpen,
+  ]);
 
   useEffect(() => {
     if (!linkMenuOpen) return;
@@ -645,7 +720,7 @@ export function ProjectWorkspaceView({
     setLinkMenuQuery("");
     try {
       const linked = await linkProjectSpace(project.id, space.id);
-      setLinkedSpaces((prev) => [...(prev ?? []).filter((s) => s.space_id !== linked.space_id), linked]);
+      updateLinkedSpaces(project.id, (prev) => [...prev.filter((s) => s.space_id !== linked.space_id), linked]);
       toast.success(`Linked "${space.name}"`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not link space");
@@ -656,7 +731,7 @@ export function ProjectWorkspaceView({
     if (!project) return;
     try {
       await unlinkProjectSpace(project.id, space.space_id);
-      setLinkedSpaces((prev) => (prev ?? []).filter((s) => s.space_id !== space.space_id));
+      updateLinkedSpaces(project.id, (prev) => prev.filter((s) => s.space_id !== space.space_id));
       toast.success(`Unlinked "${space.name}"`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not unlink space");
@@ -668,7 +743,7 @@ export function ProjectWorkspaceView({
     setSharingSpaceId(space.space_id);
     try {
       const updated = await shareSpaceWithProject(project.id, space.space_id);
-      setLinkedSpaces((prev) => (prev ?? []).map((s) => (s.space_id === updated.space_id ? updated : s)));
+      updateLinkedSpaces(project.id, (prev) => prev.map((s) => (s.space_id === updated.space_id ? updated : s)));
       toast.success(`Shared "${space.name}" with project members`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not share space");
@@ -689,7 +764,7 @@ export function ProjectWorkspaceView({
         agent_writable: true,
       });
       const linked = await linkProjectSpace(project.id, created.id);
-      setLinkedSpaces((prev) => [...(prev ?? []).filter((s) => s.space_id !== linked.space_id), linked]);
+      updateLinkedSpaces(project.id, (prev) => [...prev.filter((s) => s.space_id !== linked.space_id), linked]);
       setCreateSpaceOpen(false);
       setNewSpaceName("");
       setNewSpaceDesc("");
@@ -1082,7 +1157,7 @@ export function ProjectWorkspaceView({
 
       {/* Main full-width content surface */}
       {activeTab === "chats" ? (
-        <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
+        <div ref={scrollRef} data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
           <div className="work-page-content pb-12 pt-8 sm:pb-16 sm:pt-16">
             {/* Project title, description & quiet metadata */}
             <div>
@@ -1577,8 +1652,13 @@ export function ProjectWorkspaceView({
               </div>
 
               {linkedSpaces === null ? (
-                <div className="space-y-2">
-                  <Skeleton className="h-12 rounded-xl" />
+                <div className="divide-y divide-foreground/[0.06] rounded-xl border border-foreground/[0.08] bg-card/35">
+                  {Array.from({ length: Math.min(Math.max(project.linked_space_count ?? 1, 1), 4) }, (_, idx) => (
+                    <div key={idx} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                      <Skeleton className="h-5 w-44 rounded" />
+                      <Skeleton className="h-4 w-12 rounded" />
+                    </div>
+                  ))}
                 </div>
               ) : linkedSpaces.length > 0 ? (
                 <div className="divide-y divide-foreground/[0.06] rounded-xl border border-foreground/[0.08] bg-card/35">
@@ -1641,18 +1721,6 @@ export function ProjectWorkspaceView({
                       </div>
                     );
                   })}
-                  {!isArchived && projectPagination?.hasMore && (
-                    <div className="pt-2">
-                      <button
-                        type="button"
-                        disabled={projectPagination.loading}
-                        onClick={() => void loadMoreProjectChats(projectId)}
-                        className="rounded-md px-2 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
-                      >
-                        {projectPagination.loading ? "Loading…" : "Show more"}
-                      </button>
-                    </div>
-                  )}
                 </div>
               ) : (
                 <div className="flex flex-col items-start justify-between gap-2 rounded-xl border border-foreground/[0.07] bg-card/25 px-4 py-3 text-sm text-muted-foreground sm:flex-row sm:items-center sm:gap-3">

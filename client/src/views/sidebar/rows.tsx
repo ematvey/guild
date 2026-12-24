@@ -544,14 +544,6 @@ export function ProjectHeader({
         )}
         <span className="flex min-w-10 flex-1 items-center gap-1.5">
           <FadeTitle text={name} fadeWidth={10} />
-          {!standalone && shared && (
-            <span
-              className="ml-auto inline-flex shrink-0 items-center text-muted-foreground/70"
-              title={shareSummary ? `Shared with ${shareSummary}` : "Shared project"}
-            >
-              <Users aria-hidden="true" className="size-3.5 shrink-0" />
-            </span>
-          )}
           {standalone && shared && (
             <span
               className="hidden shrink-0 items-center gap-1 text-sm text-muted-foreground sm:inline-flex"
