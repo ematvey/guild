@@ -332,7 +332,7 @@ export function ProjectWorkspaceView({
       {/* Main full-width content surface */}
       {activeTab === "chats" ? (
         <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
-          <div className="mx-auto w-full max-w-5xl px-4 pb-8 pt-16 sm:px-8">
+          <div className="mx-auto w-full max-w-5xl px-4 pb-8 pt-20 sm:px-8">
             {projectChats.length > 0 && (
               <div className="mb-4 flex items-center gap-2 border-b border-border/60 pb-2">
                 <MagnifyingGlass className="size-3.5 shrink-0 text-muted-foreground/70" aria-hidden="true" />

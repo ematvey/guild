@@ -78,6 +78,23 @@ describe("ChatListItem", () => {
     const html = renderToStaticMarkup(<ChatListItem title="t" active={false} status={idle} onClick={() => {}} />);
     expect(html).not.toContain("Row actions");
   });
+
+  it("omits folder icons and hides the row menu on mobile when requested", () => {
+    const html = renderToStaticMarkup(
+      <ChatListItem
+        title="Project thread"
+        project
+        active={false}
+        status={idle}
+        hideMenuOnMobile
+        onClick={() => {}}
+        onRename={() => {}}
+      />,
+    );
+    expect(html).not.toContain('aria-label="Project chat"');
+    expect(html).toContain("max-md:hidden");
+    expect(html).not.toContain("pointer-coarse:max-w-none");
+  });
 });
 
 describe("ProjectHeader", () => {
@@ -110,14 +127,24 @@ describe("ProjectHeader", () => {
     expect(html).not.toContain("bg-muted-foreground/40");
   });
 
-  it("shows the folder and a persistent new-chat action without machine details in the sidebar", () => {
+  it("shows a persistent new-chat action without folder icon or machine details in the sidebar", () => {
     const html = renderToStaticMarkup(
-      <ProjectHeader {...base} open machine={{ name: "dev-1", online: true }} onNewChat={() => {}} onPin={() => {}} />,
+      <ProjectHeader
+        {...base}
+        open
+        hideMenuOnMobile
+        machine={{ name: "dev-1", online: true }}
+        onNewChat={() => {}}
+        onPin={() => {}}
+      />,
     );
-    expect(html).toContain('data-icon="folder-open"');
+    expect(html).not.toContain('data-icon="folder-open"');
+    expect(html).not.toContain('data-icon="folder"');
     expect(html).not.toContain("dev-1");
     expect(html).not.toContain("bg-emerald-500");
     expect(html.indexOf("New chat in this project")).toBeLessThan(html.indexOf("max-w-0 shrink-0"));
+    expect(html).toContain("max-md:hidden");
+    expect(html).not.toContain("pointer-coarse:max-w-none");
     expect(html).not.toContain('aria-label="Pin"');
     const pinned = renderToStaticMarkup(<ProjectHeader {...base} pinned onPin={() => {}} />);
     expect(pinned).not.toContain('aria-label="Unpin"');

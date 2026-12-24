@@ -6,8 +6,6 @@ import {
   Stack,
   CalendarDot,
   Cloud,
-  Folder,
-  FolderOpen,
   DotsThreeVertical,
   SpinnerGap,
   ChatCircle,
@@ -65,6 +63,8 @@ const ROW_BUTTON =
   "flex h-6 w-5 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground data-[state=open]:bg-sidebar-accent";
 const ROW_ACTIONS =
   "flex max-w-0 shrink-0 items-center overflow-hidden group-hover/row:max-w-none group-focus-within/row:max-w-none group-has-[[data-state=open]]/row:max-w-none pointer-coarse:max-w-none";
+const ROW_ACTIONS_DESKTOP_ONLY =
+  "flex max-w-0 shrink-0 items-center overflow-hidden group-hover/row:max-w-none group-focus-within/row:max-w-none group-has-[[data-state=open]]/row:max-w-none max-md:hidden";
 
 function RowActions({
   onOpenWorkspace,
@@ -194,8 +194,8 @@ export function ChatListItem({
   showChatIcon,
   routine,
   scheduledTask,
-  project,
   lastActivity,
+  hideMenuOnMobile,
 }: {
   title: string;
   active: boolean;
@@ -206,6 +206,8 @@ export function ChatListItem({
   scheduledTask?: boolean;
   project?: boolean;
   lastActivity?: string;
+  /** Omit the row menu icon on mobile viewports (used in the sidebar). */
+  hideMenuOnMobile?: boolean;
   onClick: () => void;
   onRename?: (title: string) => void;
   onArchive?: () => void;
@@ -271,7 +273,6 @@ export function ChatListItem({
           </span>
         </span>
         <RowStatus status={status} />
-        {project && <Folder aria-label="Project chat" className="size-3.5 shrink-0 text-muted-foreground" />}
         {routine !== undefined ? (
           <Repeat
             data-routine-mark
@@ -292,7 +293,7 @@ export function ChatListItem({
         )}
       </button>
       {hasActions && (
-        <div className={ROW_ACTIONS}>
+        <div className={hideMenuOnMobile ? ROW_ACTIONS_DESKTOP_ONLY : ROW_ACTIONS}>
           <RowActions
             open={menuOpen}
             onOpenChange={setMenuOpen}
@@ -326,6 +327,7 @@ export function ProjectHeader({
   dragProps,
   onPin,
   archiveLabel,
+  hideMenuOnMobile,
 }: {
   name: string;
   folder: string;
@@ -347,6 +349,8 @@ export function ProjectHeader({
   pinned?: boolean;
   dragProps?: Pick<HTMLAttributes<HTMLButtonElement>, "draggable" | "onDragStart" | "onDragEnd">;
   onPin?: () => void;
+  /** Omit the row menu icon on mobile viewports (used in the sidebar). */
+  hideMenuOnMobile?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -428,13 +432,7 @@ export function ProjectHeader({
         title={folder || "Cloud project"}
         className="flex h-9 min-w-0 flex-1 items-center gap-2 pl-2 text-left outline-none"
       >
-        {standalone ? (
-          machineLabel
-        ) : open ? (
-          <FolderOpen data-icon="folder-open" aria-hidden="true" className="size-4 shrink-0" />
-        ) : (
-          <Folder data-icon="folder" aria-hidden="true" className="size-4 shrink-0" />
-        )}
+        {standalone ? machineLabel : null}
         <span className="flex min-w-10 flex-1">
           <FadeTitle text={name} fadeWidth={10} />
         </span>
@@ -446,7 +444,7 @@ export function ProjectHeader({
         )}
       </button>
       {!standalone && newChatButton}
-      <div className={ROW_ACTIONS}>
+      <div className={hideMenuOnMobile ? ROW_ACTIONS_DESKTOP_ONLY : ROW_ACTIONS}>
         {workspaceButton}
         {standalone && newChatButton}
         <RowActions

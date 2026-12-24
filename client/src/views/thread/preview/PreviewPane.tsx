@@ -71,7 +71,7 @@ export function PreviewBody({ source }: { source: PreviewSource | null }) {
 
   if (view === "image") {
     return (
-      <div className="flex h-full items-center justify-center overflow-auto bg-secondary/40 p-4 pt-14">
+      <div className="flex h-full items-center justify-center overflow-auto bg-secondary/40 p-4 pt-20">
         <img src={source.url} alt={source.filename} className="max-h-full max-w-full object-contain" />
       </div>
     );
@@ -87,7 +87,7 @@ export function PreviewBody({ source }: { source: PreviewSource | null }) {
     return src === null ? (
       <PaneNote text="Opening…" />
     ) : (
-      <iframe src={src} title={source.filename} className="h-full w-full border-0 bg-white pt-11" />
+      <iframe src={src} title={source.filename} className="h-full w-full border-0 bg-white pt-16" />
     );
   }
   if (view === "html") {
@@ -97,7 +97,7 @@ export function PreviewBody({ source }: { source: PreviewSource | null }) {
     // inherits this app's policy, so an inline script inside the page is
     // dropped there.
     if (source.link !== null) {
-      return <iframe src={source.link} title={source.filename} className="h-full w-full border-0 bg-white pt-11" />;
+      return <iframe src={source.link} title={source.filename} className="h-full w-full border-0 bg-white pt-16" />;
     }
     return text === null ? (
       <PaneNote text="Opening…" />
@@ -106,13 +106,13 @@ export function PreviewBody({ source }: { source: PreviewSource | null }) {
         srcDoc={text}
         title={source.filename}
         sandbox="allow-scripts allow-popups allow-forms"
-        className="h-full w-full border-0 bg-white pt-11"
+        className="h-full w-full border-0 bg-white pt-16"
       />
     );
   }
   if (view === "text") {
     return (
-      <pre className="h-full overflow-auto whitespace-pre-wrap break-words px-5 pb-6 pt-14 text-sm text-foreground">
+      <pre className="h-full overflow-auto whitespace-pre-wrap break-words px-5 pb-6 pt-20 text-sm text-foreground">
         {text ?? "Opening…"}
       </pre>
     );

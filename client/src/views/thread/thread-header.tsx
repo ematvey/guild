@@ -145,7 +145,7 @@ export function ThreadHeader({
             }
           : undefined
       }
-      className={`${quiet ? "absolute inset-x-0 top-0 z-20 bg-transparent" : "guild-liquid-glass-header [--guild-header-glass-bg:var(--chat-background,var(--background))]"} flex shrink-0 items-center gap-2 px-3 ${TOP_ROW} pt-[env(safe-area-inset-top)] text-sm ${previewOpen ? "" : CAPTION_BUTTONS_INSET}`}
+      className={`${quiet ? "absolute inset-x-0 top-0 z-20 bg-transparent" : "guild-liquid-glass-header [--guild-header-glass-bg:var(--chat-background,var(--background))]"} flex shrink-0 items-center gap-2 px-3 ${TOP_ROW} h-[calc(var(--spacing)*11+env(safe-area-inset-top))] pt-[env(safe-area-inset-top)] text-sm ${previewOpen ? "" : CAPTION_BUTTONS_INSET}`}
     >
       {onOpenDrawer && (
         <Button
