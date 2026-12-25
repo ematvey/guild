@@ -662,7 +662,7 @@ func TestProtocolSchemaContracts(t *testing.T) {
 				seen[ft]++
 				assertDef(t, fmt.Sprintf("ws[%s] %s", surface, ft), "socket.schema.json", "ServerFrame", frame)
 				if waitForSyncDone {
-					if ft == "sync_done" {
+					if seen["sync_done"] > 0 && allSeen() {
 						break
 					}
 				} else if allSeen() {
