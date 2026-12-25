@@ -518,15 +518,36 @@ func TestWorkerCallbacks_CloudProjectSpaceResolutionAndNoMachineBinding(t *testi
 		t.Fatalf("insert profile: %v", err)
 	}
 
+	spaceStore := spaces.NewStore(pool)
+	spaceSvc := spaces.NewService(spaceStore, s3.NewMemoryStore(), spaces.NewConverter("", nil))
+	viewer := spaces.Viewer{OrgID: orgID, UserID: userID, Email: "alice@example.com", Role: "admin"}
+
+	linkedSpace, err := spaceSvc.CreateSpace(ctx, viewer, "Cloud Launch Docs", "", spaces.VisibilityPrivate)
+	if err != nil {
+		t.Fatalf("CreateSpace linked: %v", err)
+	}
+	falseVal := false
+	trueVal := true
+	if _, err := spaceSvc.UpdateSpace(ctx, viewer, linkedSpace.ID, spaces.UpdateSpaceInput{
+		AutoSearch:    &falseVal,
+		AgentWritable: &trueVal,
+	}); err != nil {
+		t.Fatalf("UpdateSpace linked: %v", err)
+	}
+	projSpaceID := linkedSpace.ID
+
 	projectsStore := projects.NewStore(pool)
-	cloudProj, err := projectsStore.Create(ctx, orgID, userID, "Cloud Launch", "", "")
+	cloudProj, err := projectsStore.CreateWithOptions(ctx, orgID, userID, projects.CreateOptions{
+		Name:     "Cloud Launch",
+		SpaceIDs: []string{projSpaceID},
+		IsAdmin:  true,
+	})
 	if err != nil {
 		t.Fatalf("Create cloud project: %v", err)
 	}
-	if cloudProj.SpaceID == nil || *cloudProj.SpaceID == "" {
-		t.Fatalf("expected cloud project space_id")
+	if cloudProj.SpaceID != nil {
+		t.Fatalf("expected nil legacy space_id on cloud project")
 	}
-	projSpaceID := *cloudProj.SpaceID
 
 	threadsStore := threads.NewStore(pool, nil)
 	chatRow, err := threadsStore.CreateChat(ctx, orgID, userID, nil, &cloudProj.ID)
@@ -537,16 +558,11 @@ func TestWorkerCallbacks_CloudProjectSpaceResolutionAndNoMachineBinding(t *testi
 		t.Fatalf("expected nil/empty chat machine_id for cloud project, got %v", *chatRow.MachineID)
 	}
 
-	spaceStore := spaces.NewStore(pool)
-	spaceSvc := spaces.NewService(spaceStore, s3.NewMemoryStore(), spaces.NewConverter("", nil))
-	viewer := spaces.Viewer{OrgID: orgID, UserID: userID, Email: "alice@example.com", Role: "admin"}
-
 	// Create an on-demand standalone Space (auto_search=false) and tag it via space_refs.
 	onDemandSpace, err := spaceSvc.CreateSpace(ctx, viewer, "Archive Notes", "On-demand notes", spaces.VisibilityOrg)
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	falseVal := false
 	if _, err := spaceSvc.UpdateSpace(ctx, viewer, onDemandSpace.ID, spaces.UpdateSpaceInput{AutoSearch: &falseVal}); err != nil {
 		t.Fatalf("UpdateSpace auto_search=false: %v", err)
 	}
@@ -595,7 +611,7 @@ func TestWorkerCallbacks_CloudProjectSpaceResolutionAndNoMachineBinding(t *testi
 	skillsSvc := skills.NewService(skills.NewStore(pool), s3.NewMemoryStore())
 	machineReader := &spyMachineReader{}
 	machineTools := machines.NewMCPHandler(machines.MCPConfig{Pool: pool})
-	guildTools := mcptools.NewHandler(mcptools.Deps{Spaces: spaceSvc})
+	guildTools := mcptools.NewHandler(mcptools.Deps{Spaces: spaceSvc, Projects: projectsStore})
 	notifier := push.NewNotifier(push.NewStore(pool), nil, nil)
 
 	mux := http.NewServeMux()
@@ -624,7 +640,7 @@ func TestWorkerCallbacks_CloudProjectSpaceResolutionAndNoMachineBinding(t *testi
 	if machineReader.calls.Load() != 0 {
 		t.Fatalf("expected 0 machineReader calls for cloud project, got %d", machineReader.calls.Load())
 	}
-	for _, want := range []string{projSpaceID, "Cloud Launch", "[project workspace]", "(editable)", onDemandSpace.ID, "Archive Notes"} {
+	for _, want := range []string{projSpaceID, "Cloud Launch Docs", "[linked to project]", "(editable)", onDemandSpace.ID, "Archive Notes"} {
 		if !strings.Contains(sections.SpacesCatalog, want) {
 			t.Fatalf("SpacesCatalog missing %q:\n%s", want, sections.SpacesCatalog)
 		}

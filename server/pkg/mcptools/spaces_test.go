@@ -379,7 +379,7 @@ func TestSpaceMCPTools_DefinitionsSearchReadAccessAndPrompt(t *testing.T) {
 		},
 	})
 	for _, want := range []string{
-		"## Spaces & Project Workspace",
+		"## Spaces",
 		"`spaces_list`",
 		"`spaces_search`",
 		"`space_list_documents`",
@@ -999,27 +999,45 @@ func TestSpaceMCPTools_ProjectWorkspaceSpaceIntegration(t *testing.T) {
 		t.Fatalf("insert user: %v", err)
 	}
 
+	spaceStore := spaces.NewStore(pool)
+	spaceSvc := spaces.NewService(spaceStore, newMemSpaceS3(), spaces.NewConverter("", nil))
+	aliceViewer := spaces.Viewer{OrgID: orgID, UserID: aliceID, Email: "alice@example.com", Role: "admin"}
+
+	// Create a private, agent-writable, on-demand standalone Space and link it to the project at creation time.
+	linkedSpace, err := spaceSvc.CreateSpace(ctx, aliceViewer, "Q3 Cloud Launch Docs", "", spaces.VisibilityPrivate)
+	if err != nil {
+		t.Fatalf("CreateSpace: %v", err)
+	}
+	autoOff := false
+	writableOn := true
+	if _, err := spaceSvc.UpdateSpace(ctx, aliceViewer, linkedSpace.ID, spaces.UpdateSpaceInput{
+		AutoSearch:    &autoOff,
+		AgentWritable: &writableOn,
+	}); err != nil {
+		t.Fatalf("UpdateSpace: %v", err)
+	}
+
 	projStore := projects.NewStore(pool)
-	proj, err := projStore.Create(ctx, orgID, aliceID, "Q3 Cloud Launch", "", "")
+	proj, err := projStore.CreateWithOptions(ctx, orgID, aliceID, projects.CreateOptions{
+		Name:     "Q3 Cloud Launch",
+		SpaceIDs: []string{linkedSpace.ID},
+	})
 	if err != nil {
 		t.Fatalf("Create cloud project: %v", err)
 	}
-	if proj.SpaceID == nil || *proj.SpaceID == "" {
-		t.Fatalf("expected cloud project to provision a space_id, got %+v", proj)
+	if proj.SpaceID != nil {
+		t.Fatalf("expected nil legacy space_id, got %+v", proj.SpaceID)
 	}
-	projSpaceID := *proj.SpaceID
+	projSpaceID := linkedSpace.ID
 
-	spaceStore := spaces.NewStore(pool)
-	spaceSvc := spaces.NewService(spaceStore, newMemSpaceS3(), spaces.NewConverter("", nil))
-	h := mcptools.NewHandler(mcptools.Deps{Spaces: spaceSvc})
+	h := mcptools.NewHandler(mcptools.Deps{Spaces: spaceSvc, Projects: projStore})
 
 	aliceBoundActor := &mcptools.ActorIdentity{
-		OrgID:          orgID,
-		UserID:         aliceID,
-		Email:          "alice@example.com",
-		Role:           "member",
-		ProjectID:      proj.ID,
-		ProjectSpaceID: projSpaceID,
+		OrgID:     orgID,
+		UserID:    aliceID,
+		Email:     "alice@example.com",
+		Role:      "member",
+		ProjectID: proj.ID,
 	}
 	aliceUnboundActor := &mcptools.ActorIdentity{
 		OrgID:  orgID,
@@ -1028,36 +1046,28 @@ func TestSpaceMCPTools_ProjectWorkspaceSpaceIntegration(t *testing.T) {
 		Role:   "member",
 	}
 
-	// 1. Bound turn's spaces_list includes the Project workspace Space marked kind="project" and agent_writable=true.
+	// 1. Bound turn's spaces_list includes the linked standalone Space marked linked_to_project=true and agent_writable=true.
 	listRes := h.ExecuteRestateTool(ctx, aliceBoundActor, agentloop.ToolCall{Name: "spaces_list", Arguments: `{}`})
 	if listRes.IsError {
 		t.Fatalf("bound spaces_list error: %s", listRes.Content)
 	}
 	var listOut struct {
 		Spaces []struct {
-			ID            string `json:"id"`
-			Name          string `json:"name"`
-			Kind          string `json:"kind"`
-			AgentWritable bool   `json:"agent_writable"`
+			ID              string `json:"id"`
+			Name            string `json:"name"`
+			Kind            string `json:"kind"`
+			AgentWritable   bool   `json:"agent_writable"`
+			LinkedToProject bool   `json:"linked_to_project"`
 		} `json:"spaces"`
 	}
 	if err := json.Unmarshal([]byte(listRes.Content), &listOut); err != nil {
 		t.Fatalf("decode spaces_list: %v", err)
 	}
-	if len(listOut.Spaces) != 1 || listOut.Spaces[0].ID != projSpaceID || listOut.Spaces[0].Kind != spaces.KindProject || !listOut.Spaces[0].AgentWritable {
-		t.Fatalf("expected project workspace space in bound spaces_list, got %+v", listOut.Spaces)
+	if len(listOut.Spaces) != 1 || listOut.Spaces[0].ID != projSpaceID || listOut.Spaces[0].Kind != spaces.KindStandalone || !listOut.Spaces[0].AgentWritable || !listOut.Spaces[0].LinkedToProject {
+		t.Fatalf("expected linked standalone space in bound spaces_list, got %+v", listOut.Spaces)
 	}
 
-	// Unbound turn's spaces_list does NOT include project workspace Spaces.
-	unboundListRes := h.ExecuteRestateTool(ctx, aliceUnboundActor, agentloop.ToolCall{Name: "spaces_list", Arguments: `{}`})
-	if unboundListRes.IsError {
-		t.Fatalf("unbound spaces_list error: %s", unboundListRes.Content)
-	}
-	if strings.Contains(unboundListRes.Content, projSpaceID) {
-		t.Fatalf("unbound spaces_list should not include project workspace space: %s", unboundListRes.Content)
-	}
-
-	// 2. Agent can create & update Markdown docs directly in the Project workspace Space out of the box.
+	// 2. Agent can create & update Markdown docs directly in the linked Space.
 	createArgs, _ := json.Marshal(map[string]any{
 		"space_id": projSpaceID,
 		"title":    "Launch Brief",
@@ -1082,8 +1092,8 @@ func TestSpaceMCPTools_ProjectWorkspaceSpaceIntegration(t *testing.T) {
 		t.Fatalf("unexpected created project doc: %+v", createdDoc)
 	}
 
-	// 3. Unscoped spaces_search on the bound Turn automatically searches the Project workspace Space,
-	//    while an unbound Turn does NOT return the Project workspace document.
+	// 3. Unscoped spaces_search on the bound Turn automatically searches the linked Space (even though auto_search=false),
+	//    while an unbound Turn does NOT return it in unscoped search.
 	searchArgs, _ := json.Marshal(map[string]any{"query": "canary rollout eu-central"})
 	boundSearch := h.ExecuteRestateTool(ctx, aliceBoundActor, agentloop.ToolCall{
 		Name:      "spaces_search",
@@ -1093,7 +1103,7 @@ func TestSpaceMCPTools_ProjectWorkspaceSpaceIntegration(t *testing.T) {
 		t.Fatalf("bound spaces_search failed: %s", boundSearch.Content)
 	}
 	if !strings.Contains(boundSearch.Content, createdDoc.DocumentID) {
-		t.Fatalf("expected bound unscoped spaces_search to find project doc %s, got: %s", createdDoc.DocumentID, boundSearch.Content)
+		t.Fatalf("expected bound unscoped spaces_search to find linked doc %s, got: %s", createdDoc.DocumentID, boundSearch.Content)
 	}
 
 	unboundSearch := h.ExecuteRestateTool(ctx, aliceUnboundActor, agentloop.ToolCall{
@@ -1104,16 +1114,16 @@ func TestSpaceMCPTools_ProjectWorkspaceSpaceIntegration(t *testing.T) {
 		t.Fatalf("unbound spaces_search failed: %s", unboundSearch.Content)
 	}
 	if strings.Contains(unboundSearch.Content, createdDoc.DocumentID) {
-		t.Fatalf("unbound unscoped spaces_search must not leak project workspace doc %s: %s", createdDoc.DocumentID, unboundSearch.Content)
+		t.Fatalf("unbound unscoped spaces_search must not auto-search on-demand doc %s: %s", createdDoc.DocumentID, unboundSearch.Content)
 	}
 
-	// 4. Prompt section clearly highlights the current Project workspace Space, browsing guidance, and writability.
+	// 4. Prompt section clearly highlights Linked Spaces for this Project, browsing guidance, and writability.
 	prompt := h.BuildSpacesPromptSection(ctx, aliceBoundActor, nil, nil)
 	for _, want := range []string{
-		"Current Project workspace Space:",
-		"Q3 Cloud Launch",
+		"Linked Spaces for this Project",
+		"Q3 Cloud Launch Docs",
 		projSpaceID,
-		"[project workspace]",
+		"[linked to project]",
 		"(editable)",
 		"space_list_documents",
 		"/data/workspace",
@@ -1383,11 +1393,18 @@ func TestSpaceMCPTools_SearchSingularSpaceID(t *testing.T) {
 		t.Fatalf("CreateMarkdownDocument standalone: %v", err)
 	}
 
-	proj, err := projStore.Create(ctx, orgID, aliceID, "Pulsar Project", "", "")
+	projSpace, err := spaceSvc.CreateSpace(ctx, aliceViewer, "Pulsar Project Docs", "", spaces.VisibilityPrivate)
 	if err != nil {
+		t.Fatalf("CreateSpace pulsar: %v", err)
+	}
+	if _, err := projStore.CreateWithOptions(ctx, orgID, aliceID, projects.CreateOptions{
+		Name:     "Pulsar Project",
+		SpaceIDs: []string{projSpace.ID},
+		IsAdmin:  true,
+	}); err != nil {
 		t.Fatalf("Create project: %v", err)
 	}
-	projSpaceID := *proj.SpaceID
+	projSpaceID := projSpace.ID
 	projDoc, err := spaceSvc.CreateMarkdownDocument(ctx, aliceViewer, projSpaceID, spaces.CreateMarkdownInput{
 		Title:   "Project Pulsar Spec",
 		Content: "# Project\n\nShared pulsar telemetry metric inside project space.",

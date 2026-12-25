@@ -1,9 +1,9 @@
-// Create-project dialog: creates a clean workstream with its own workspace
-// documents, optional description, and optional standing instructions. Paired
-// devices and allowed local folders live in Settings → Devices.
+// Create-project dialog: creates a clean workstream linked to at least one
+// standalone Space (either selected from existing Spaces or created inline),
+// with optional description and standing instructions.
 
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { Check, Folder, MagnifyingGlass } from "@phosphor-icons/react";
+import { Check, Folder, MagnifyingGlass, Plus, Stack } from "@phosphor-icons/react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
@@ -11,7 +11,11 @@ import { Input } from "@guild/ui/components/input";
 import { Textarea } from "@guild/ui/components/textarea";
 import { toast } from "sonner";
 import { createProject, type Project } from "../../lib/api/projects";
+import { createSpace, listSpaces, type SpaceSummary } from "../../lib/api/spaces";
 import type { MachineInfo } from "../../lib/api/machines";
+import { useSpaces } from "../spaces/spaces-store";
+
+type SpaceMode = "existing" | "new";
 
 export function CreateProjectDialog({
   open,
@@ -27,31 +31,101 @@ export function CreateProjectDialog({
   /** Called with the created project (optional: the server pushes the project list). */
   onCreated?: (project: Project) => void;
 }) {
+  const { spaces: liveSpaces, ready: spacesReady, canCreate: canCreateSpace } = useSpaces();
+  const [fallbackSpaces, setFallbackSpaces] = useState<SpaceSummary[] | null>(null);
+
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [instructions, setInstructions] = useState("");
+  const [spaceMode, setSpaceMode] = useState<SpaceMode>("existing");
+  const [selectedSpaceIds, setSelectedSpaceIds] = useState<string[]>([]);
+  const [spaceQuery, setSpaceQuery] = useState("");
+  const [newSpaceName, setNewSpaceName] = useState("");
+  const [newSpaceTouched, setNewSpaceTouched] = useState(false);
+  const [newSpaceDesc, setNewSpaceDesc] = useState("");
   const [busy, setBusy] = useState(false);
+
+  const standaloneSpaces = useMemo(() => {
+    const src = spacesReady ? liveSpaces : (fallbackSpaces ?? liveSpaces);
+    return src.filter((s) => s.kind === "standalone");
+  }, [spacesReady, liveSpaces, fallbackSpaces]);
+
+  useEffect(() => {
+    if (!open || spacesReady) return;
+    let cancelled = false;
+    void listSpaces()
+      .then((items) => {
+        if (!cancelled) setFallbackSpaces(items);
+      })
+      .catch(() => {
+        if (!cancelled) setFallbackSpaces([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, spacesReady]);
 
   useEffect(() => {
     if (!open) {
       setName("");
       setDescription("");
       setInstructions("");
+      setSelectedSpaceIds([]);
+      setSpaceQuery("");
+      setNewSpaceName("");
+      setNewSpaceTouched(false);
+      setNewSpaceDesc("");
+      return;
     }
-  }, [open]);
+    if (standaloneSpaces.length === 0 && canCreateSpace) {
+      setSpaceMode("new");
+    } else {
+      setSpaceMode("existing");
+    }
+  }, [open, standaloneSpaces.length === 0, canCreateSpace]);
+
+  const effectiveNewSpaceName = newSpaceTouched ? newSpaceName : name;
+
+  const filteredSpaces = useMemo(() => {
+    const q = spaceQuery.trim().toLowerCase();
+    if (!q) return standaloneSpaces;
+    return standaloneSpaces.filter(
+      (s) => s.name.toLowerCase().includes(q) || (s.description ?? "").toLowerCase().includes(q),
+    );
+  }, [standaloneSpaces, spaceQuery]);
+
+  const toggleSpace = (id: string) => {
+    setSelectedSpaceIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const hasValidSpace =
+    spaceMode === "existing"
+      ? selectedSpaceIds.length > 0
+      : canCreateSpace && effectiveNewSpaceName.trim().length > 0;
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = name.trim();
-    if (!trimmed || busy) return;
+    if (!trimmed || !hasValidSpace || busy) return;
     setBusy(true);
     try {
+      let spaceIds = selectedSpaceIds;
+      if (spaceMode === "new") {
+        const createdSpace = await createSpace({
+          name: effectiveNewSpaceName.trim(),
+          description: newSpaceDesc.trim() || undefined,
+          visibility: "private",
+          agent_writable: true,
+        });
+        spaceIds = [createdSpace.id];
+      }
       const desc = description.trim();
       const instr = instructions.trim();
       const project = await createProject({
         name: trimmed,
         ...(desc ? { description: desc } : {}),
         ...(instr ? { instructions: instr } : {}),
+        space_ids: spaceIds,
       });
       onCreated?.(project);
       onOpenChange(false);
@@ -68,7 +142,7 @@ export function CreateProjectDialog({
         <DialogHeader>
           <DialogTitle>New project</DialogTitle>
           <DialogDescription>
-            Group chats, workspace documents, and standing instructions. Share with teammates anytime.
+            Group chats, linked Spaces, and standing instructions. Share with teammates anytime.
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5">
@@ -102,6 +176,139 @@ export function CreateProjectDialog({
               className="h-9 text-sm"
             />
           </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2 border-b border-border/70 pb-1.5">
+              <span className="text-sm font-medium text-muted-foreground">Space</span>
+              <div role="tablist" aria-label="Project space source" className="flex items-center gap-4 text-sm">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={spaceMode === "existing"}
+                  disabled={busy}
+                  onClick={() => setSpaceMode("existing")}
+                  className={`relative -mb-[7px] pb-1.5 transition-colors ${
+                    spaceMode === "existing"
+                      ? "border-b-[1.5px] border-foreground font-medium text-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  Choose existing
+                </button>
+                {canCreateSpace && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={spaceMode === "new"}
+                    disabled={busy}
+                    onClick={() => setSpaceMode("new")}
+                    className={`relative -mb-[7px] inline-flex items-center gap-1 pb-1.5 transition-colors ${
+                      spaceMode === "new"
+                        ? "border-b-[1.5px] border-foreground font-medium text-foreground"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    <Plus className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>New space</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {spaceMode === "existing" ? (
+              <div className="space-y-2">
+                {standaloneSpaces.length > 5 && (
+                  <div className="relative">
+                    <MagnifyingGlass
+                      className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <Input
+                      value={spaceQuery}
+                      onChange={(e) => setSpaceQuery(e.target.value)}
+                      placeholder="Filter spaces…"
+                      disabled={busy}
+                      className="h-8 pl-8 text-sm"
+                    />
+                  </div>
+                )}
+                {standaloneSpaces.length === 0 ? (
+                  <p className="py-2 text-sm text-muted-foreground">
+                    {canCreateSpace
+                      ? "No spaces yet. Switch to New space to create one."
+                      : "No spaces are available to link yet."}
+                  </p>
+                ) : filteredSpaces.length === 0 ? (
+                  <p className="py-2 text-sm text-muted-foreground">No matching spaces.</p>
+                ) : (
+                  <div
+                    data-scrollable
+                    className="max-h-40 divide-y divide-foreground/[0.06] overflow-y-auto rounded-lg border border-foreground/[0.08]"
+                  >
+                    {filteredSpaces.map((sp) => {
+                      const checked = selectedSpaceIds.includes(sp.id);
+                      return (
+                        <button
+                          key={sp.id}
+                          type="button"
+                          disabled={busy}
+                          onClick={() => toggleSpace(sp.id)}
+                          aria-pressed={checked}
+                          className={`flex w-full items-center gap-2 px-2.5 py-2 text-left text-sm transition-colors hover:bg-accent/60 ${
+                            checked ? "bg-foreground/[0.05]" : ""
+                          }`}
+                        >
+                          <Stack className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                          <FadeText className="min-w-0 flex-1 text-sm text-foreground" fadeWidth={12}>
+                            {sp.name}
+                          </FadeText>
+                          <span className="shrink-0 text-sm text-muted-foreground">
+                            {sp.document_count} {sp.document_count === 1 ? "doc" : "docs"}
+                          </span>
+                          <span className="inline-flex size-4 shrink-0 items-center justify-center">
+                            {checked && <Check className="size-3.5 text-foreground" aria-hidden="true" />}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                {standaloneSpaces.length > 0 && selectedSpaceIds.length === 0 && (
+                  <p className="text-sm text-muted-foreground">
+                    Select at least one space{canCreateSpace ? " or create a new one" : ""}.
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <Input
+                  aria-label="New space name"
+                  maxLength={120}
+                  value={effectiveNewSpaceName}
+                  onChange={(e) => {
+                    setNewSpaceTouched(true);
+                    setNewSpaceName(e.target.value);
+                  }}
+                  placeholder={name.trim() || "Space name"}
+                  disabled={busy}
+                  className="h-9 text-sm"
+                />
+                <Input
+                  aria-label="New space description"
+                  maxLength={300}
+                  value={newSpaceDesc}
+                  onChange={(e) => setNewSpaceDesc(e.target.value)}
+                  placeholder="What belongs in this space (optional)"
+                  disabled={busy}
+                  className="h-9 text-sm"
+                />
+                <p className="text-sm text-muted-foreground">
+                  Creates a private, agent-writable Space linked to this project.
+                </p>
+              </div>
+            )}
+          </div>
+
           <div className="space-y-1.5">
             <label htmlFor="new-project-instructions" className="text-sm font-medium text-muted-foreground">
               Instructions
@@ -120,7 +327,7 @@ export function CreateProjectDialog({
             <Button type="button" variant="ghost" size="sm" onClick={() => onOpenChange(false)} disabled={busy}>
               Cancel
             </Button>
-            <Button type="submit" size="sm" disabled={!name.trim() || busy}>
+            <Button type="submit" size="sm" disabled={!name.trim() || !hasValidSpace || busy}>
               {busy ? "Creating…" : "Create project"}
             </Button>
           </div>

@@ -659,6 +659,11 @@
         "machine_id": {
           "type": "string",
           "description": "Optional paired machine id. Omitted for cloud-only projects."
+        },
+        "space_ids": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Uuid" },
+          "description": "Standalone Space IDs to link to the new project at creation time."
         }
       }
     },

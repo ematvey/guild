@@ -74,17 +74,21 @@ func (h *Handler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Name         *string `json:"name"`
-		Description  *string `json:"description"`
-		Instructions *string `json:"instructions"`
-		Folder       *string `json:"folder"`
-		MachineID    *string `json:"machine_id"`
+		Name         *string  `json:"name"`
+		Description  *string  `json:"description"`
+		Instructions *string  `json:"instructions"`
+		Folder       *string  `json:"folder"`
+		MachineID    *string  `json:"machine_id"`
+		SpaceIDs     []string `json:"space_ids"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, err)
 		return
 	}
-	opts := CreateOptions{}
+	opts := CreateOptions{
+		SpaceIDs: body.SpaceIDs,
+		IsAdmin:  c.IsAdmin,
+	}
 	if body.Name != nil {
 		opts.Name = *body.Name
 	}

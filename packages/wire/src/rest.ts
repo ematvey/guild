@@ -919,6 +919,8 @@ export interface CreateProjectRequest {
   folder?: string;
   /** Optional paired machine id. Omitted for cloud-only projects. */
   machine_id?: string;
+  /** Standalone Space IDs to link to the new project at creation time. */
+  space_ids?: string[];
 }
 
 /** A registry bundle manifest, shared by the hub and the machines. */

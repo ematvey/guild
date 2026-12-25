@@ -84,6 +84,8 @@ type CreateOptions struct {
 	Instructions string
 	Folder       string
 	MachineID    string
+	SpaceIDs     []string
+	IsAdmin      bool
 }
 
 // UpdatePatch holds optional fields for updating a Project.
@@ -383,8 +385,7 @@ func isUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
-// Create creates a new Member-owned Project (either cloud-only or bound to a paired Machine)
-// together with its dedicated project-owned workspace Space in a single transaction.
+// Create creates a new Member-owned Project (either cloud-only or bound to a paired Machine).
 func (s *Store) Create(ctx context.Context, orgID, userID, name, folder, machineID string) (*ProjectRow, error) {
 	return s.CreateWithOptions(ctx, orgID, userID, CreateOptions{
 		Name:      name,
@@ -393,7 +394,8 @@ func (s *Store) Create(ctx context.Context, orgID, userID, name, folder, machine
 	})
 }
 
-// CreateWithOptions creates a new Project with optional description, instructions, and Machine binding.
+// CreateWithOptions creates a new Project with optional description, instructions, Machine binding,
+// and initial linked standalone Spaces.
 func (s *Store) CreateWithOptions(ctx context.Context, orgID, userID string, opts CreateOptions) (*ProjectRow, error) {
 	folder := strings.TrimSpace(opts.Folder)
 	machineID := strings.TrimSpace(opts.MachineID)
@@ -422,31 +424,64 @@ func (s *Store) CreateWithOptions(ctx context.Context, orgID, userID string, opt
 		}
 	}
 
+	seenSpaces := make(map[string]struct{}, len(opts.SpaceIDs))
+	spaceIDs := make([]string, 0, len(opts.SpaceIDs))
+	for _, raw := range opts.SpaceIDs {
+		sid := strings.TrimSpace(raw)
+		if sid == "" {
+			continue
+		}
+		if !crypto.IsUUID(sid) {
+			return nil, errBadRequest("invalid space_id")
+		}
+		if _, dup := seenSpaces[sid]; dup {
+			continue
+		}
+		seenSpaces[sid] = struct{}{}
+		spaceIDs = append(spaceIDs, sid)
+	}
+
 	id := crypto.UUIDv7()
-	spaceID := crypto.UUIDv7()
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		if isMachineProject {
 			if err := lockBindableMachine(ctx, tx, machineID, userID, orgID); err != nil {
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO spaces (id, org_id, owner_user_id, name, description, visibility, auto_search, agent_writable, kind)
-			 VALUES ($1::uuid, $2::uuid, $3::uuid, $4, '', 'private', false, true, 'project')`,
-			spaceID, orgID, userID, name,
-		); err != nil {
-			return err
-		}
 		_, err := tx.Exec(ctx,
-			`INSERT INTO projects (id, org_id, user_id, name, description, instructions, folder, machine_id, space_id)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::uuid)`,
-			id, orgID, userID, name, description, instructions, folder, machineID, spaceID,
+			`INSERT INTO projects (id, org_id, user_id, name, description, instructions, folder, machine_id)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			id, orgID, userID, name, description, instructions, folder, machineID,
 		)
 		if err != nil {
 			if isUniqueViolation(err) {
 				return errConflict("folder_taken", "a project for this folder already exists on this machine")
 			}
 			return err
+		}
+		for _, sid := range spaceIDs {
+			var allowed bool
+			if err := tx.QueryRow(ctx,
+				`SELECT EXISTS (
+				   SELECT 1 FROM spaces s
+				   WHERE s.id = $1::uuid AND s.org_id = $3 AND s.kind = 'standalone' AND s.deleted_at IS NULL
+				     AND ($4 OR `+spaceVisibleToUserSQL+`)
+				 )`,
+				sid, userID, orgID, opts.IsAdmin,
+			).Scan(&allowed); err != nil {
+				return err
+			}
+			if !allowed {
+				return errNotFound("no such space")
+			}
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO project_spaces (project_id, space_id, added_by_user_id)
+				 VALUES ($1::uuid, $2::uuid, $3::uuid)
+				 ON CONFLICT (project_id, space_id) DO NOTHING`,
+				id, sid, userID,
+			); err != nil {
+				return err
+			}
 		}
 		if isMachineProject {
 			if _, err := tx.Exec(ctx,
@@ -463,61 +498,45 @@ func (s *Store) CreateWithOptions(ctx context.Context, orgID, userID string, opt
 	if err != nil {
 		return nil, err
 	}
-	return s.Get(ctx, orgID, id, userID)
+	return s.GetForCaller(ctx, orgID, id, userID, opts.IsAdmin)
 }
 
-// EnsureSpace returns the project's workspace space_id, lazily creating and attaching a
-// project-owned Space if the project does not yet have one.
+// EnsureSpace resolves a linked standalone Space for the project (or a legacy space_id if present).
+// Projects no longer auto-create hidden project-owned Spaces.
 func (s *Store) EnsureSpace(ctx context.Context, orgID, projectID, userID string) (string, error) {
-	var resolvedSpaceID string
-	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		var projName, ownerID, curVis string
-		var existingSpaceID *string
-		var hasAnyGrant bool
-		err := tx.QueryRow(ctx,
-			`SELECT p.name, p.user_id::text, p.visibility, p.space_id::text,
-			        EXISTS (SELECT 1 FROM project_access g WHERE g.project_id = p.id) AS has_any_grant
-			 FROM projects p
-			 WHERE p.org_id = $1 AND p.id = $3 AND `+projectAccessibleSQL+`
-			 FOR UPDATE`,
-			orgID, userID, projectID,
-		).Scan(&projName, &ownerID, &curVis, &existingSpaceID, &hasAnyGrant)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errNotFound("no such project")
-		}
-		if err != nil {
-			return err
-		}
-		if existingSpaceID != nil && *existingSpaceID != "" {
-			resolvedSpaceID = *existingSpaceID
-			return nil
-		}
-
-		spaceID := crypto.UUIDv7()
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO spaces (id, org_id, owner_user_id, name, description, visibility, auto_search, agent_writable, kind)
-			 VALUES ($1::uuid, $2::uuid, $3::uuid, $4, '', 'private', false, true, 'project')`,
-			spaceID, orgID, ownerID, projName,
-		); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx,
-			`UPDATE projects SET space_id = $1::uuid, updated_at = now() WHERE org_id = $2 AND id = $3`,
-			spaceID, orgID, projectID,
-		); err != nil {
-			return err
-		}
-		resolvedSpaceID = spaceID
-		notifyTarget := ownerID
-		if curVis == "org" || hasAnyGrant {
-			notifyTarget = ""
-		}
-		return notifyProjectsTx(ctx, tx, orgID, notifyTarget, projectID, "updated")
-	})
+	var existingSpaceID *string
+	err := s.pool.QueryRow(ctx,
+		`SELECT p.space_id::text
+		 FROM projects p
+		 WHERE p.org_id = $1 AND p.id = $3 AND `+projectAccessibleSQL,
+		orgID, userID, projectID,
+	).Scan(&existingSpaceID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", errNotFound("no such project")
+	}
 	if err != nil {
 		return "", err
 	}
-	return resolvedSpaceID, nil
+	if existingSpaceID != nil && *existingSpaceID != "" {
+		return *existingSpaceID, nil
+	}
+	var linkedSpaceID string
+	err = s.pool.QueryRow(ctx,
+		`SELECT ps.space_id::text
+		 FROM project_spaces ps
+		 JOIN spaces s ON s.id = ps.space_id AND s.org_id = $1 AND s.kind = 'standalone' AND s.deleted_at IS NULL
+		 WHERE ps.project_id = $3::uuid AND `+spaceVisibleToUserSQL+`
+		 ORDER BY ps.created_at ASC
+		 LIMIT 1`,
+		orgID, userID, projectID,
+	).Scan(&linkedSpaceID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", errNotFound("no space linked to project")
+	}
+	if err != nil {
+		return "", err
+	}
+	return linkedSpaceID, nil
 }
 
 // List returns the Member's owned and shared active Projects (or owned archived Projects).

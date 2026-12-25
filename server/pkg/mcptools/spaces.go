@@ -1100,11 +1100,11 @@ func (h *Handler) BuildSpacesPromptSection(
 	}
 
 	var b strings.Builder
-	b.WriteString("## Spaces & Project Workspace\n")
-	b.WriteString("You can browse, search, read, and (where editable) author Markdown documents across Spaces and Project workspaces using `spaces_list`, `spaces_search`, `space_list_documents`, `space_read_document`, `space_create_document`, and `space_update_document`.\n")
-	b.WriteString("Use `space_list_documents(space_id)` (with optional `path`) to browse folders and documents in a Space or Project workspace instead of guessing search queries or running shell `ls` on `/data/workspace`.\n")
+	b.WriteString("## Spaces\n")
+	b.WriteString("You can browse, search, read, and (where editable) author Markdown documents across Spaces using `spaces_list`, `spaces_search`, `space_list_documents`, `space_read_document`, `space_create_document`, and `space_update_document`.\n")
+	b.WriteString("Use `space_list_documents(space_id)` (with optional `path`) to browse folders and documents in a Space instead of guessing search queries or running shell `ls` on `/data/workspace`.\n")
 	if crypto.IsUUID(strings.TrimSpace(actor.ProjectID)) {
-		b.WriteString("Inside a Project, you may read and search any accessible Space freely. Prefer authoring new documents in a Space linked to this Project; if you want to write to an unlinked Space, call `project_link_space(space_id)` first to ask the member to link it, or call `space_create(name, description)` to create and link a new Space (both require member approval).\n")
+		b.WriteString("Inside a Project, you may read and search any accessible Space freely. Author new documents in a Space linked to this Project; if you want to write to an unlinked Space, call `project_link_space(space_id)` first to ask the member to link it, or call `space_create(name, description)` to create and link a new Space (both require member approval).\n")
 	} else {
 		b.WriteString("You can create a new standalone Space with `space_create(name, description)` (requires member approval).\n")
 	}
@@ -1130,22 +1130,14 @@ func (h *Handler) BuildSpacesPromptSection(
 		}
 	}
 
-	if projSpace != nil {
+	if projSpace != nil && projSpace.DocumentCount > 0 {
 		name := sanitizePromptLine(projSpace.Name, 80)
 		docWord := "documents"
 		if projSpace.DocumentCount == 1 {
 			docWord = "document"
 		}
-		writableTag := "(read-only)"
-		if projSpace.AgentWritable && projSpace.CanEdit {
-			writableTag = "(editable)"
-		}
-		b.WriteString("\nCurrent Project workspace Space:\n")
-		fmt.Fprintf(&b, "- **%s** (`%s`, %d %s) [project workspace] %s — this Project's documents live in this Space; use `space_list_documents(space_id: \"%s\")` to browse them (not shell `ls` on `/data/workspace`), and unscoped `spaces_search` automatically includes this Space", name, projSpace.ID, projSpace.DocumentCount, docWord, writableTag, projSpace.ID)
-		if projSpace.AgentWritable && projSpace.CanEdit {
-			b.WriteString("; you may create or update Markdown documents here with `space_create_document` / `space_update_document`")
-		}
-		b.WriteString(".\n")
+		b.WriteString("\nLegacy Project files Space (read-only reference; author new documents in a Linked Space):\n")
+		fmt.Fprintf(&b, "- **%s** (`%s`, %d %s) — use `space_list_documents(space_id: \"%s\")` to browse existing files.\n", name, projSpace.ID, projSpace.DocumentCount, docWord, projSpace.ID)
 	}
 
 	if len(otherStandalone) > 0 {

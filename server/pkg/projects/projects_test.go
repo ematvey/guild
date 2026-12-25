@@ -411,30 +411,35 @@ func TestProjectsCloudWorkspacesEnsureSpaceRenameAndDelete(t *testing.T) {
 	if cloud1.Folder != "" || cloud1.MachineID != "" || cloud1.MachineLabel != nil {
 		t.Fatalf("expected empty machine/folder on cloud project, got %+v", cloud1)
 	}
-	if cloud1.SpaceID == nil || !crypto.IsUUID(*cloud1.SpaceID) {
-		t.Fatalf("expected auto-created space_id on cloud project, got %+v", cloud1)
+	if cloud1.SpaceID != nil {
+		t.Fatalf("expected nil space_id (no hidden auto-created space), got %+v", cloud1)
 	}
 
-	// Verify the auto-created Space row has kind='project', visibility='private', auto_search=false, agent_writable=true.
-	var spKind, spVis, spName, spOwner string
-	var spAutoSearch, spAgentWritable bool
-	if err := pool.QueryRow(ctx,
-		`SELECT kind, visibility, name, owner_user_id::text, auto_search, agent_writable FROM spaces WHERE id = $1::uuid`,
-		*cloud1.SpaceID,
-	).Scan(&spKind, &spVis, &spName, &spOwner, &spAutoSearch, &spAgentWritable); err != nil {
-		t.Fatalf("query project space: %v", err)
+	// Create a standalone Space and create a cloud project linked to it in one POST /api/v1/projects request.
+	linkedSpaceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO spaces (id, org_id, owner_user_id, name, description, visibility, auto_search, agent_writable, kind)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, 'Strategy Space', '', 'private', false, true, 'standalone')`,
+		linkedSpaceID, orgID, aliceID,
+	); err != nil {
+		t.Fatalf("insert standalone space: %v", err)
 	}
-	if spKind != "project" || spVis != "private" || spName != "Q3 Strategy" || spOwner != aliceID || spAutoSearch || !spAgentWritable {
-		t.Fatalf("unexpected auto-created space attributes: kind=%q vis=%q name=%q owner=%q auto=%v writable=%v",
-			spKind, spVis, spName, spOwner, spAutoSearch, spAgentWritable)
-	}
-
-	// Second cloud project also succeeds.
 	rec = doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
-		"name": "Board Deck",
+		"name":      "Board Deck",
+		"space_ids": []string{linkedSpaceID},
 	})
 	if rec.Code != http.StatusOK {
-		t.Fatalf("create cloud project 2: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("create cloud project 2 with space_ids: %d %s", rec.Code, rec.Body.String())
+	}
+	var cloud2 projects.ProjectRow
+	if err := json.Unmarshal(rec.Body.Bytes(), &cloud2); err != nil {
+		t.Fatalf("decode cloud2: %v", err)
+	}
+	if cloud2.SpaceID != nil {
+		t.Fatalf("expected nil space_id on cloud2, got %+v", cloud2.SpaceID)
+	}
+	if cloud2.LinkedSpaceCount != 1 {
+		t.Fatalf("expected LinkedSpaceCount=1 on cloud2, got %d", cloud2.LinkedSpaceCount)
 	}
 
 	// ReadProjectAgentsMD returns "" for cloud project without calling reader.
@@ -442,18 +447,19 @@ func TestProjectsCloudWorkspacesEnsureSpaceRenameAndDelete(t *testing.T) {
 		t.Fatalf("expected empty AGENTS.md for cloud project, got %q", md)
 	}
 
-	// Renaming cloud1 syncs the project-owned Space name.
-	rec = doReq(mux, alice, http.MethodPatch, "/api/v1/projects/"+cloud1.ID, map[string]any{
-		"name": "Q4 Strategy",
+	// Renaming cloud2 does not alter the linked standalone Space name.
+	rec = doReq(mux, alice, http.MethodPatch, "/api/v1/projects/"+cloud2.ID, map[string]any{
+		"name": "Board Deck Q4",
 	})
 	if rec.Code != http.StatusOK {
-		t.Fatalf("rename cloud1: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("rename cloud2: %d %s", rec.Code, rec.Body.String())
 	}
-	if err := pool.QueryRow(ctx, `SELECT name FROM spaces WHERE id = $1::uuid`, *cloud1.SpaceID).Scan(&spName); err != nil {
-		t.Fatalf("query renamed space: %v", err)
+	var spName string
+	if err := pool.QueryRow(ctx, `SELECT name FROM spaces WHERE id = $1::uuid`, linkedSpaceID).Scan(&spName); err != nil {
+		t.Fatalf("query linked space: %v", err)
 	}
-	if spName != "Q4 Strategy" {
-		t.Fatalf("expected synced space name 'Q4 Strategy', got %q", spName)
+	if spName != "Strategy Space" {
+		t.Fatalf("expected standalone space name unchanged 'Strategy Space', got %q", spName)
 	}
 
 	// Attaching only folder to a cloud project fails with 400; attaching both machine_id and folder succeeds.
@@ -476,111 +482,44 @@ func TestProjectsCloudWorkspacesEnsureSpaceRenameAndDelete(t *testing.T) {
 		t.Fatalf("unexpected attached project: %+v", attached)
 	}
 
-	// GET /api/v1/projects/{id}/space and POST /api/v1/projects/{id}/space are both registered and idempotent.
-	rec = doReq(mux, alice, http.MethodGet, "/api/v1/projects/"+cloud1.ID+"/space", nil)
+	// GET/POST /api/v1/projects/{id}/space resolves the linked standalone Space when present,
+	// and returns 404 (without creating a hidden space) when no space is linked.
+	rec = doReq(mux, alice, http.MethodGet, "/api/v1/projects/"+cloud2.ID+"/space", nil)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET ensure existing space: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("GET linked space: %d %s", rec.Code, rec.Body.String())
 	}
 	var getSpaceResp struct {
 		SpaceID string `json:"space_id"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &getSpaceResp)
-	if getSpaceResp.SpaceID != *cloud1.SpaceID {
-		t.Fatalf("GET /space returned %q want %q", getSpaceResp.SpaceID, *cloud1.SpaceID)
+	if getSpaceResp.SpaceID != linkedSpaceID {
+		t.Fatalf("GET /space returned %q want %q", getSpaceResp.SpaceID, linkedSpaceID)
 	}
 
-	// POST /api/v1/projects/{id}/space is idempotent when space_id already exists.
 	rec = doReq(mux, alice, http.MethodPost, "/api/v1/projects/"+cloud1.ID+"/space", nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("ensure existing space: %d %s", rec.Code, rec.Body.String())
-	}
-	var ensureResp struct {
-		SpaceID string `json:"space_id"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &ensureResp)
-	if ensureResp.SpaceID != *cloud1.SpaceID {
-		t.Fatalf("EnsureSpace changed existing space_id: got %q want %q", ensureResp.SpaceID, *cloud1.SpaceID)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when no space is linked, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// Simulate a legacy project with NULL space_id and verify EnsureSpace lazily creates and attaches one.
-	legacyProjID := crypto.UUIDv7()
-	if _, err := pool.Exec(ctx,
-		`INSERT INTO projects (id, org_id, user_id, name, folder, machine_id, space_id)
-		 VALUES ($1, $2, $3, 'Legacy Project', '/home/user/legacy', $4, NULL)`,
-		legacyProjID, orgID, aliceID, machineID,
-	); err != nil {
-		t.Fatalf("insert legacy project: %v", err)
-	}
-
-	// Non-owner admin cannot call EnsureSpace on Alice's project.
-	rec = doReq(mux, bobAdmin, http.MethodPost, "/api/v1/projects/"+legacyProjID+"/space", nil)
+	// Non-owner admin cannot call EnsureSpace on Alice's private project.
+	rec = doReq(mux, bobAdmin, http.MethodPost, "/api/v1/projects/"+cloud2.ID+"/space", nil)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for non-owner EnsureSpace, got %d", rec.Code)
 	}
 
-	notifCh := make(chan string, 16)
-	unsubProj := notifyHub.Subscribe(projects.NotifyChannelProjects, func(ch, _ string) { notifCh <- ch })
-	defer unsubProj()
-	unsubWS := notifyHub.Subscribe(projects.NotifyChannelWorkspace, func(ch, _ string) { notifCh <- ch })
-	defer unsubWS()
-
-	rec = doReq(mux, alice, http.MethodPost, "/api/v1/projects/"+legacyProjID+"/space", nil)
+	// Deleting cloud2 preserves the standalone Space (only the project_spaces link cascades).
+	rec = doReq(mux, alice, http.MethodDelete, "/api/v1/projects/"+cloud2.ID, nil)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("ensure legacy space: %d %s", rec.Code, rec.Body.String())
-	}
-	ensureResp.SpaceID = ""
-	_ = json.Unmarshal(rec.Body.Bytes(), &ensureResp)
-	if !crypto.IsUUID(ensureResp.SpaceID) {
-		t.Fatalf("expected valid space_id from EnsureSpace, got %q", ensureResp.SpaceID)
-	}
-	legacyProj, err := store.Get(ctx, orgID, legacyProjID, aliceID)
-	if err != nil || legacyProj.SpaceID == nil || *legacyProj.SpaceID != ensureResp.SpaceID {
-		t.Fatalf("legacy project not updated with space_id: proj=%+v err=%v", legacyProj, err)
-	}
-
-	// Wait for both notifications from EnsureSpace.
-	gotProj, gotWS := false, false
-	deadline := time.After(3 * time.Second)
-	for !gotProj || !gotWS {
-		select {
-		case ch := <-notifCh:
-			if ch == projects.NotifyChannelProjects {
-				gotProj = true
-			}
-			if ch == projects.NotifyChannelWorkspace {
-				gotWS = true
-			}
-		case <-deadline:
-			t.Fatalf("timed out waiting for EnsureSpace notifications (proj=%v ws=%v)", gotProj, gotWS)
-		}
-	}
-
-	// Seed a folder inside cloud1's Space, delete cloud1, and verify the Space and its folder are deleted in the same tx.
-	folderID := crypto.UUIDv7()
-	if _, err := pool.Exec(ctx,
-		`INSERT INTO space_folders (id, org_id, space_id, name, created_by) VALUES ($1, $2, $3, 'Notes', $4)`,
-		folderID, orgID, *cloud1.SpaceID, aliceID,
-	); err != nil {
-		t.Fatalf("seed project space folder: %v", err)
-	}
-	rec = doReq(mux, alice, http.MethodDelete, "/api/v1/projects/"+cloud1.ID, nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("delete cloud1: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("delete cloud2: %d %s", rec.Code, rec.Body.String())
 	}
 	var remainingSpaces int
-	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM spaces WHERE id = $1::uuid`, *cloud1.SpaceID).Scan(&remainingSpaces); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM spaces WHERE id = $1::uuid`, linkedSpaceID).Scan(&remainingSpaces); err != nil {
 		t.Fatalf("count remaining spaces: %v", err)
 	}
-	if remainingSpaces != 0 {
-		t.Fatalf("expected project space to be deleted with project, found %d", remainingSpaces)
+	if remainingSpaces != 1 {
+		t.Fatalf("expected linked standalone space to survive project delete, found %d", remainingSpaces)
 	}
-	var remainingFolders int
-	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM space_folders WHERE id = $1::uuid`, folderID).Scan(&remainingFolders); err != nil {
-		t.Fatalf("count remaining folders: %v", err)
-	}
-	if remainingFolders != 0 {
-		t.Fatalf("expected project space folders to cascade delete, found %d", remainingFolders)
-	}
+	_ = notifyHub
 }
 
 func TestProjectDeletePurgesSpaceS3Objects(t *testing.T) {
@@ -596,10 +535,18 @@ func TestProjectDeletePurgesSpaceS3Objects(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create project: %v", err)
 	}
-	if proj.SpaceID == nil || *proj.SpaceID == "" {
-		t.Fatalf("expected auto-created space_id")
+	// Attach a legacy project-owned Space to verify legacy S3 cleanup still works.
+	spaceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO spaces (id, org_id, owner_user_id, name, description, visibility, auto_search, agent_writable, kind)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, 'Legacy Purge Space', '', 'private', false, true, 'project')`,
+		spaceID, orgID, aliceID,
+	); err != nil {
+		t.Fatalf("insert legacy project space: %v", err)
 	}
-	spaceID := *proj.SpaceID
+	if _, err := pool.Exec(ctx, `UPDATE projects SET space_id = $1::uuid WHERE id = $2::uuid`, spaceID, proj.ID); err != nil {
+		t.Fatalf("attach legacy space: %v", err)
+	}
 
 	docID := crypto.UUIDv7()
 	verID := crypto.UUIDv7()

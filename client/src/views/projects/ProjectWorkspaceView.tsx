@@ -14,7 +14,6 @@ import {
   Chat,
   Check,
   DotsThree,
-  FileText,
   Folder,
   Link,
   MagnifyingGlass,
@@ -69,13 +68,7 @@ import {
   updateProject,
   type LinkedProjectSpace,
 } from "../../lib/api/projects";
-import {
-  createSpace,
-  getProjectSpace,
-  listSpaces,
-  type SpaceDocument,
-  type SpaceSummary,
-} from "../../lib/api/spaces";
+import { createSpace, listSpaces, type SpaceSummary } from "../../lib/api/spaces";
 import type { DraftAttachment } from "../../lib/outgoing-command";
 import { relativeTime } from "../../lib/relative-time";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
@@ -300,10 +293,9 @@ export interface ProjectWorkspaceViewProps {
   onOpenChatDeleted?: () => void;
 }
 
-// Module-level stale-while-revalidate caches keyed by projectId so switching
+// Module-level stale-while-revalidate cache keyed by projectId so switching
 // between projects renders immediately without skeleton flashes or stale data.
 const linkedSpacesCache = new Map<string, LinkedProjectSpace[]>();
-const recentDocsCache = new Map<string, { docs: SpaceDocument[]; total: number }>();
 
 export function ProjectWorkspaceView({
   projectId,
@@ -314,7 +306,7 @@ export function ProjectWorkspaceView({
   onNavigateProjectWorkspace,
   onNavigateSpace,
   onOpenChats,
-  onOpenWorkspace,
+  onOpenWorkspace: _onOpenWorkspace,
   onOpenChat,
   onNewChat,
   onStartProjectChat,
@@ -364,11 +356,6 @@ export function ProjectWorkspaceView({
   const approval = useApprovalMode({ chatId: null, justCreatedApprovalRef: approvalNullRef });
   const mentionableSpaces = useMentionableSpaces();
 
-  const [recentDocsState, setRecentDocsState] = useState<{
-    projectId: string;
-    docs: SpaceDocument[];
-    total: number;
-  } | null>(null);
   const [linkedSpacesState, setLinkedSpacesState] = useState<{
     projectId: string;
     items: LinkedProjectSpace[];
@@ -394,22 +381,6 @@ export function ProjectWorkspaceView({
         : project && (project.linked_space_count ?? 0) === 0
           ? []
           : null;
-
-  const cachedRecentDocs = recentDocsCache.get(projectId);
-  const recentDocs: SpaceDocument[] | null =
-    recentDocsState?.projectId === projectId
-      ? recentDocsState.docs
-      : cachedRecentDocs !== undefined
-        ? cachedRecentDocs.docs
-        : project && (project.doc_count ?? 0) === 0
-          ? []
-          : null;
-  const totalDocs: number | null =
-    recentDocsState?.projectId === projectId
-      ? recentDocsState.total
-      : cachedRecentDocs !== undefined
-        ? cachedRecentDocs.total
-        : null;
 
   const updateLinkedSpaces = useCallback(
     (targetProjectId: string, updater: (prev: LinkedProjectSpace[]) => LinkedProjectSpace[]) => {
@@ -594,38 +565,7 @@ export function ProjectWorkspaceView({
 
   const effectiveSpaceId = project?.space_id || provisionedSpaceId;
 
-  // Load recent Space documents for the Project Home Workspace strip only when the project has files.
-  useEffect(() => {
-    if (activeTab !== "chats" || !project) return;
-    if ((project.doc_count ?? 0) === 0) {
-      recentDocsCache.set(project.id, { docs: [], total: 0 });
-      return;
-    }
-    const targetId = project.id;
-    let cancelled = false;
-    void getProjectSpace(targetId)
-      .then((detail) => {
-        if (cancelled) return;
-        const activeDocs = (detail.documents ?? [])
-          .filter((d) => !d.deleted_at)
-          .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
-        const entry = { docs: activeDocs.slice(0, 3), total: activeDocs.length };
-        recentDocsCache.set(targetId, entry);
-        setRecentDocsState({ projectId: targetId, ...entry });
-      })
-      .catch(() => {
-        if (cancelled) return;
-        if (!recentDocsCache.has(targetId)) {
-          setRecentDocsState({ projectId: targetId, docs: [], total: 0 });
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeTab, project?.id, project?.doc_count]);
-
-  // Older paired-machine projects created before project workspaces may not yet
-  // have a linked Space; provision it automatically when the Workspace tab opens.
+  // Resolve a linked Space if a legacy `/project/<id>/workspace` URL is opened.
   useEffect(() => {
     if (activeTab !== "workspace" || !project || effectiveSpaceId) return;
     let cancelled = false;
@@ -891,7 +831,6 @@ export function ProjectWorkspaceView({
   const isOwner = project.access_level === undefined || project.access_level === "owner";
   const canEdit = isOwner || project.access_level === "edit";
   const canManage = project.can_manage ?? isOwner;
-  const docCount = totalDocs ?? project.doc_count ?? 0;
 
   const pickedProject: PickedProject = {
     id: project.id,
@@ -1128,18 +1067,6 @@ export function ProjectWorkspaceView({
               >
                 <Users className="size-4 shrink-0" aria-hidden="true" />
                 <span className="hidden sm:inline">{sharingButtonLabel}</span>
-              </button>
-            )}
-
-            {docCount > 0 && (
-              <button
-                type="button"
-                onClick={() => onOpenWorkspace(project.id)}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-sm text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground sm:h-7"
-                title="Open project files"
-              >
-                <Stack className="size-4 shrink-0" aria-hidden="true" />
-                <span>{`${docCount} ${docCount === 1 ? "doc" : "docs"}`}</span>
               </button>
             )}
 
@@ -1737,58 +1664,6 @@ export function ProjectWorkspaceView({
                 </div>
               )}
             </section>
-
-            {/* Legacy Project Workspace documents (shown only when documents exist) */}
-            {docCount > 0 && (
-              <section className="mt-9" aria-label="Workspace documents">
-                <div className="mb-3 flex items-center justify-between gap-2">
-                  <h2 className="text-sm font-medium text-muted-foreground">Project files</h2>
-                  <button
-                    type="button"
-                    onClick={() => onOpenWorkspace(project.id)}
-                    className="inline-flex items-center gap-0.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
-                  >
-                    <span>{`Open all ${docCount}`}</span>
-                    <CaretRight className="size-3" aria-hidden="true" />
-                  </button>
-                </div>
-                {recentDocs === null ? (
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                    <Skeleton className="h-16 rounded-xl" />
-                    <Skeleton className="h-16 rounded-xl" />
-                    <Skeleton className="h-16 rounded-xl" />
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                    {recentDocs.map((doc) => {
-                      const author = doc.updated_by_name || doc.created_by_name || "";
-                      const updatedLabel = relativeTime(doc.updated_at);
-                      return (
-                        <button
-                          key={doc.id}
-                          type="button"
-                          onClick={() => onNavigateWorkspace({ docId: doc.id })}
-                          className="group flex flex-col rounded-xl border border-foreground/[0.08] bg-card/55 px-3.5 py-3 text-left transition-colors hover:border-foreground/[0.15] hover:bg-card/85"
-                        >
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            <FileText
-                              className="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground"
-                              aria-hidden="true"
-                            />
-                            <FadeText className="min-w-0 flex-1 text-sm font-medium text-foreground" fadeWidth={12}>
-                              {doc.title || doc.filename}
-                            </FadeText>
-                          </div>
-                          <FadeText className="mt-1 text-sm text-muted-foreground" fadeWidth={12}>
-                            {`Updated ${updatedLabel}${author ? ` by ${author}` : ""}`}
-                          </FadeText>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-            )}
 
             {/* Your chats section */}
             <section className="mt-9" aria-label="Your chats">
