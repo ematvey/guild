@@ -36,6 +36,15 @@ export function writeDraft(storage: DraftStorage, chatId: string | null, text: s
   }
 }
 
+/** Removes one chat's saved composer text; failures are swallowed. */
+export function removeDraft(storage: DraftStorage, chatId: string): void {
+  try {
+    storage.removeItem(draftKey(chatId));
+  } catch {
+    /* storage unavailable — drafts are best-effort */
+  }
+}
+
 /** Removes every `guild:draft:*` key whose chat is absent from `keep`.
  * The scratch draft (`draftKey(null)` → "new") never belongs to a chat
  * list and always survives. */
@@ -69,13 +78,14 @@ export function clearDrafts(storage: DraftStorage): void {
   }
 }
 
-/** Only a complete active+archived inventory authorizes deletion. */
+/** Only a complete, non-paginated active+archived inventory authorizes deletion. */
 export function completeDraftInventory(
   active: readonly { id: string }[] | null,
   archived: readonly { id: string }[] | null,
   openChatId: string | null,
+  hasMore = false,
 ): Set<string> | null {
-  if (active === null || archived === null) return null;
+  if (active === null || archived === null || hasMore) return null;
   return new Set([...active.map((c) => c.id), ...archived.map((c) => c.id), ...(openChatId ? [openChatId] : [])]);
 }
 

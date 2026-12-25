@@ -64,12 +64,13 @@ import {
   updateProject,
   type LinkedProjectSpace,
 } from "../../lib/api/projects";
-import { createSpace, listSpaces, type SpaceSummary } from "../../lib/api/spaces";
+import { createSpace, type SpaceSummary } from "../../lib/api/spaces";
 import type { DraftAttachment } from "../../lib/outgoing-command";
 import { relativeTime } from "../../lib/relative-time";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { AccessPanel } from "../access/AccessPanel";
 import type { SpacesRoute } from "../spaces/spaces-route";
+import { useSpaces } from "../spaces/spaces-store";
 import { APPROVAL_MODES } from "../thread/approval";
 import { AttachmentFileChip, AttachmentImageThumb, modalityOf } from "../thread/attachments";
 import type { StartProjectChatOptions } from "../thread/ChatPanel";
@@ -344,7 +345,7 @@ export function ProjectWorkspaceView({
 
   const [linkMenuOpen, setLinkMenuOpen] = useState(false);
   const [linkMenuQuery, setLinkMenuQuery] = useState("");
-  const [allSpaces, setAllSpaces] = useState<SpaceSummary[] | null>(null);
+  const { spaces: liveSpaces, ready: spacesReady } = useSpaces();
   const [sharingSpaceId, setSharingSpaceId] = useState<string | null>(null);
   const [createSpaceOpen, setCreateSpaceOpen] = useState(false);
   const [newSpaceName, setNewSpaceName] = useState("");
@@ -535,31 +536,16 @@ export function ProjectWorkspaceView({
     [selectedSpaceIds, homePrompt, mentionableSpaces, pickedMentions, autoGrowHomeComposer, acceptHomeSpaceMention],
   );
 
-  useEffect(() => {
-    if (!linkMenuOpen) return;
-    let cancelled = false;
-    void listSpaces()
-      .then((items) => {
-        if (!cancelled) setAllSpaces(items);
-      })
-      .catch(() => {
-        if (!cancelled) setAllSpaces([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [linkMenuOpen]);
-
   const linkableSpaces = useMemo(() => {
     const linkedSet = new Set((linkedSpaces ?? []).map((s) => s.space_id));
     const q = linkMenuQuery.trim().toLowerCase();
-    return (allSpaces ?? []).filter((s) => {
+    return liveSpaces.filter((s) => {
       if (s.kind !== "standalone") return false;
       if (linkedSet.has(s.id)) return false;
       if (!q) return true;
       return s.name.toLowerCase().includes(q) || (s.description ?? "").toLowerCase().includes(q);
     });
-  }, [allSpaces, linkedSpaces, linkMenuQuery]);
+  }, [liveSpaces, linkedSpaces, linkMenuQuery]);
 
   const handleLinkSpace = async (space: SpaceSummary) => {
     if (!project) return;
@@ -1376,7 +1362,7 @@ export function ProjectWorkspaceView({
                         />
                       </div>
                       <div data-scrollable className="max-h-56 overflow-y-auto">
-                        {allSpaces === null ? (
+                        {!spacesReady && liveSpaces.length === 0 ? (
                           <div className="px-2 py-3 text-center text-sm text-muted-foreground">Loading…</div>
                         ) : linkableSpaces.length === 0 ? (
                           <div className="px-2 py-3 text-center text-sm text-muted-foreground">

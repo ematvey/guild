@@ -213,4 +213,28 @@ describe("chat stores", () => {
       spy.mockRestore();
     }
   });
+
+  it("retains an addressed older chat hydrated via chat_row before and across bounded thread_list pushes", () => {
+    // chat_row arrives inside the sync bracket BEFORE the initial thread_list push.
+    applyChatRow(row("old-deep-link", "2026-09-01T00:00:00Z"));
+    applyChatRow(row("old-archived-link", "2026-08-01T00:00:00Z", { archived: true }));
+
+    // Initial bounded head lists omit both older chats because hasMore is true.
+    applyChatList([row("head-1", "2026-11-05T00:00:00Z")], { hasMore: true });
+    applyArchivedChatList([row("arch-head-1", "2026-11-04T00:00:00Z", { archived: true })], { hasMore: true });
+
+    expect(chatsStore.get()?.map((c) => c.id)).toContain("old-deep-link");
+    expect(archivedChatsStore.get()?.map((c) => c.id)).toContain("old-archived-link");
+    // Pagination cursor stays anchored to the WS head row, not the deep-linked older chat.
+    expect(chatPaginationStore.get().recent.cursor?.before_id).toBe("head-1");
+    expect(chatPaginationStore.get().archived.cursor?.before_id).toBe("arch-head-1");
+
+    // Subsequent head refresh keeps the hydrated chat while hasMore remains true.
+    applyChatList([row("head-2", "2026-11-06T00:00:00Z"), row("head-1", "2026-11-05T00:00:00Z")], { hasMore: true });
+    expect(chatsStore.get()?.map((c) => c.id)).toContain("old-deep-link");
+
+    // Deleting it removes it cleanly.
+    removeChatRow("old-deep-link");
+    expect(chatsStore.get()?.map((c) => c.id)).not.toContain("old-deep-link");
+  });
 });

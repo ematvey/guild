@@ -15,6 +15,7 @@ import {
   completeDraftInventory,
   gcDrafts,
   readDraft,
+  removeDraft,
   scopedDraftStorage,
   writeDraft,
 } from "../../../lib/drafts";
@@ -647,20 +648,25 @@ export function useComposer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fileStore]);
 
-  /** Drops the draft keys of chats that left the sidebar lists. Unloaded
-   *  lists prune nothing; observed chats and unresolved sends keep theirs. */
+  /** Drops the draft keys of chats that left the sidebar lists. Unloaded or
+   *  paginated lists prune nothing; observed chats and unresolved sends keep theirs. */
   const knownDraftChatsRef = useRef(new Set<string>());
   const gcDraftKeys = (
     chats: ReadonlyArray<{ id: string }> | null,
     archivedChats: ReadonlyArray<{ id: string }> | null,
+    hasMore = false,
   ) => {
-    const keep = completeDraftInventory(chats, archivedChats, openChatIdRef.current);
+    const keep = completeDraftInventory(chats, archivedChats, openChatIdRef.current, hasMore);
     for (const chat of [...(chats ?? []), ...(archivedChats ?? [])]) knownDraftChatsRef.current.add(chat.id);
     if (keep) {
       for (const id of knownDraftChatsRef.current) keep.add(id);
       for (const command of outgoingRef.current.values()) if (command.chatId) keep.add(command.chatId);
       gcDrafts(draftStorage, keep);
     }
+  };
+  const deleteDraftForChat = (targetChatId: string) => {
+    knownDraftChatsRef.current.delete(targetChatId);
+    removeDraft(draftStorage, targetChatId);
   };
 
   return {
@@ -714,6 +720,7 @@ export function useComposer({
     addFiles,
     restoreForChat,
     gcDraftKeys,
+    deleteDraftForChat,
     deliveringRef,
     observedUserIdsRef,
   };

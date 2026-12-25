@@ -565,7 +565,8 @@ func (f *FeedForwarder) syncMember(ctx context.Context, member *LiveMember, user
 
 	// Authorize access to the requested Thread FIRST so an unauthorized or missing
 	// chat_id never installs a view or opens a sync bracket.
-	if _, err := f.store.GetChat(ctx, member.OrgID, req.ChatID, user); err != nil {
+	chatRow, err := f.store.GetChat(ctx, member.OrgID, req.ChatID, user)
+	if err != nil {
 		member.Sink.SetView("")
 		return err
 	}
@@ -578,6 +579,12 @@ func (f *FeedForwarder) syncMember(ctx context.Context, member *LiveMember, user
 	member.Sink.SetView(req.ChatID)
 	member.Sink.SendSync(ServerFrame{Type: "sync_begin", ChatID: req.ChatID})
 	defer member.Sink.SendSync(ServerFrame{Type: "sync_done", ChatID: req.ChatID})
+
+	// Push the addressed chat's own metadata row so deep-linked or reloaded chats
+	// outside the bounded sidebar head still resolve authoritatively on the client.
+	if chatRow != nil && chatRow.UserID == member.UserID && sinkAllows(member.Sink, "chat_row") {
+		member.Sink.SendSync(ServerFrame{Type: "chat_row", Chat: chatRow})
+	}
 
 	bufs := f.liveBuffers(ctx, req.ChatID)
 	compAvail := f.providers.CompactionOpen != nil && f.providers.CompactionOpen(ctx, req.ChatID)

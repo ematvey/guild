@@ -19,6 +19,7 @@ import { ThreadHeader } from "./thread-header";
 import { ThreadComposer } from "./thread-composer";
 import { SubagentsPanel } from "./components/SubagentsPanel";
 import { NotificationsOffer } from "./notifications-offer";
+import { chatPaginationStore } from "./chat-stores";
 import { useChatData } from "./hooks/use-chat-data";
 import { useThreadStore } from "./hooks/use-thread-store";
 import type { SpaceRef } from "@guild/wire/rest";
@@ -191,6 +192,7 @@ export const ChatPanel = memo(function ChatPanel({
     addFiles,
     restoreForChat,
     gcDraftKeys,
+    deleteDraftForChat,
     draftStorage,
   } = composer;
   const allAgents = useAgentList();
@@ -257,6 +259,7 @@ export const ChatPanel = memo(function ChatPanel({
     notificationScope: `${apiUrl("")}\n${email}`,
     agentsRoute: route.agents,
     role,
+    onChatDeleted: deleteDraftForChat,
   });
   // A thread open that outlives the first wait asks the socket for one more
   // sync (see use-thread-store's state wait).
@@ -304,6 +307,11 @@ export const ChatPanel = memo(function ChatPanel({
   // key always stay, and unloaded lists prune nothing. A live activity
   // stamp rebuilds the chat array without changing the id set, so the
   // expensive localStorage walk runs only when membership changes.
+  const chatPagination = chatPaginationStore.use();
+  const hasMoreDraftScope =
+    chatPagination.recent.hasMore ||
+    chatPagination.archived.hasMore ||
+    Object.values(chatPagination.projects).some((scope) => scope.hasMore);
   const draftGcSignature = useRef<string | null>(null);
   const gcDraftKeysRef = useRef(gcDraftKeys);
   gcDraftKeysRef.current = gcDraftKeys;
@@ -318,11 +326,13 @@ export const ChatPanel = memo(function ChatPanel({
       (archivedChats ?? [])
         .map((c) => c.id)
         .sort()
-        .join(",");
+        .join(",") +
+      "|" +
+      (hasMoreDraftScope ? "1" : "0");
     if (draftGcSignature.current === signature) return;
     draftGcSignature.current = signature;
-    gcDraftKeysRef.current(chats, archivedChats);
-  }, [chats, archivedChats]);
+    gcDraftKeysRef.current(chats, archivedChats, hasMoreDraftScope);
+  }, [chats, archivedChats, hasMoreDraftScope]);
 
   // Chat switches keep cached content visible until the socket's History
   // frame overwrites it, then request a fresh sync for the new chat. The

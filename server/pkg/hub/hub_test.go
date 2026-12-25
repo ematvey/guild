@@ -4723,3 +4723,60 @@ func TestHubWorkspaceChatsChangeRefreshesProjectList(t *testing.T) {
 	}
 	t.Fatal("expected guild_workspace chats/archived notification to push refreshed project_list with updated chat_count")
 }
+
+func TestHubSyncMemberPushesChatRowForAddressedChat(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewTestDB(t)
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+	b, _ := bustest.Start(t)
+	nh := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(nh.Close)
+	if err := nh.WaitReady(ctx); err != nil {
+		t.Fatalf("NotifyHub WaitReady: %v", err)
+	}
+	t.Cleanup(db.BindBus(pool, b))
+	t.Cleanup(db.SetDefaultBus(b))
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'alice@example.com', '', 'member')`,
+		aliceID, orgID,
+	); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	alice := &auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "member"}
+
+	liveHub := hub.NewLiveHub()
+	t.Cleanup(liveHub.Close)
+	store := threads.NewStore(pool, liveHub)
+	chat, err := store.CreateChat(ctx, orgID, aliceID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	feed := hub.NewFeedForwarder(liveHub, store, nh, hub.SnapshotProviders{}, nil)
+	sink := hub.NewSocketSink("work", []string{"chat_row"})
+	member := &hub.LiveMember{ConnID: crypto.UUIDv7(), UserID: aliceID, OrgID: orgID, Surface: "work", Sink: sink}
+	member.SetUser(alice)
+
+	if err := feed.SyncMember(ctx, member, alice, hub.SyncRequest{ChatID: chat.ID}); err != nil {
+		t.Fatalf("SyncMember: %v", err)
+	}
+
+	items, _, _, _, _, _ := sink.Drain()
+	var sawChatRow bool
+	for _, it := range items {
+		if it.Frame.Type == "chat_row" && it.Frame.Chat != nil && it.Frame.Chat.ID == chat.ID {
+			sawChatRow = true
+		}
+	}
+	if !sawChatRow {
+		t.Fatalf("expected SyncMember to push chat_row for addressed chat %s", chat.ID)
+	}
+}

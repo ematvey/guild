@@ -82,6 +82,8 @@ export interface MemberSocketDeps {
   agentsRoute?: AgentsRoute | null;
   /** Current member role for Activity list queries. */
   role?: string;
+  /** Optional callback invoked when the server pushes an authoritative `chat_deleted` frame. */
+  onChatDeleted?: (chatId: string) => void;
 }
 
 /** Writes the chat-list stores from socket frames; the open view's thread
@@ -95,6 +97,7 @@ export function useMemberSocket(deps: MemberSocketDeps) {
     notificationScope,
     agentsRoute = null,
     role = "member",
+    onChatDeleted,
   } = deps;
   const agentsRouteRef = useRef<AgentsRoute | null>(agentsRoute);
   agentsRouteRef.current = agentsRoute;
@@ -243,8 +246,26 @@ export function useMemberSocket(deps: MemberSocketDeps) {
   // The socket's handlers are registered once for the component lifetime.
   // Each reads this render's callbacks through `latest`, so a callback that
   // changes between renders is never called stale.
-  const latest = useRef({ applyHistory, pushedRows, sendRead, signOut, applyChatTree, cancelPending, settleEchoes });
-  latest.current = { applyHistory, pushedRows, sendRead, signOut, applyChatTree, cancelPending, settleEchoes };
+  const latest = useRef({
+    applyHistory,
+    pushedRows,
+    sendRead,
+    signOut,
+    applyChatTree,
+    cancelPending,
+    settleEchoes,
+    onChatDeleted,
+  });
+  latest.current = {
+    applyHistory,
+    pushedRows,
+    sendRead,
+    signOut,
+    applyChatTree,
+    cancelPending,
+    settleEchoes,
+    onChatDeleted,
+  };
   const live = () => latest.current;
 
   // One member socket serves both browser tabs and Tauri webviews. The
@@ -327,6 +348,7 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       },
       onChatDeleted: (chatId) => {
         removeChatRow(chatId);
+        live().onChatDeleted?.(chatId);
       },
       // A chat_status frame moves the spinner and the unread dot of every
       // chat but the open one. The open chat's turn belongs to its sequenced

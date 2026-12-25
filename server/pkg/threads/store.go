@@ -222,7 +222,7 @@ func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID str
 		       %s
 		FROM chats c
 		LEFT JOIN projects p ON p.id = c.project_id
-		LEFT JOIN machines pm ON pm.machine_id = p.machine_id AND p.machine_id <> ''
+		LEFT JOIN machines pm ON pm.machine_id = p.machine_id AND p.machine_id <> '' AND p.user_id = c.user_id
 		%s
 		WHERE c.id = $1 AND c.org_id = $2 %s
 	`, chatBlockedSQL, chatLastMessageJoinSQL, extraClause)
@@ -373,7 +373,7 @@ func (s *Store) ListSidebarChats(ctx context.Context, orgID, userID string, ungr
 		FROM ranked r
 		JOIN chats c ON c.id = r.id
 		LEFT JOIN projects p ON p.id = c.project_id
-		LEFT JOIN machines pm ON pm.machine_id = p.machine_id AND p.machine_id <> ''
+		LEFT JOIN machines pm ON pm.machine_id = p.machine_id AND p.machine_id <> '' AND p.user_id = c.user_id
 		%s
 		WHERE (r.project_id IS NULL AND r.rn <= $3)
 		   OR (r.project_id IS NOT NULL AND r.rn <= $4)
@@ -511,7 +511,7 @@ func (s *Store) ListChatsPage(ctx context.Context, orgID, userID string, opts Li
 		FROM page pg
 		JOIN chats c ON c.id = pg.id
 		LEFT JOIN projects p ON p.id = c.project_id
-		LEFT JOIN machines pm ON pm.machine_id = p.machine_id AND p.machine_id <> ''
+		LEFT JOIN machines pm ON pm.machine_id = p.machine_id AND p.machine_id <> '' AND p.user_id = c.user_id
 		%s
 		ORDER BY pg.last_activity DESC, c.id DESC
 	`, strings.Join(baseConds, " AND "), cursorWhere, limitClause, chatBlockedSQL, chatLastMessageJoinSQL)
@@ -578,7 +578,7 @@ func (s *Store) ListChats(ctx context.Context, orgID, userID string, archived bo
 		       %s
 		FROM chats c
 		LEFT JOIN projects p ON p.id = c.project_id
-		LEFT JOIN machines pm ON pm.machine_id = p.machine_id AND p.machine_id <> ''
+		LEFT JOIN machines pm ON pm.machine_id = p.machine_id AND p.machine_id <> '' AND p.user_id = c.user_id
 		%s
 		WHERE c.org_id = $1 AND c.user_id = $2
 		  AND c.deleted_at IS NULL
@@ -1642,7 +1642,7 @@ func (s *Store) CaptureThreadState(
 		`SELECT c.user_id::text, c.generating, c.state_seq, c.approval, c.project_id::text, p.name, pm.label
 		 FROM chats c
 		 LEFT JOIN projects p ON p.id = c.project_id
-		 LEFT JOIN machines pm ON pm.machine_id = p.machine_id AND p.machine_id <> ''
+		 LEFT JOIN machines pm ON pm.machine_id = p.machine_id AND p.machine_id <> '' AND p.user_id = c.user_id
 		 WHERE c.id = $1 AND c.org_id = $2`,
 		chatID, orgID,
 	).Scan(&ownerID, &generating, &stateSeq, &approvalRaw, &projectID, &projectName, &projectMachineLabel)

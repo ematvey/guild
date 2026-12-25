@@ -67,6 +67,9 @@ export const archivedProjectsStore = createStore<Project[] | null>(null);
 /** Older active/archived rows loaded via "Show more" (beyond the WS head window). */
 let pagedActiveRows = new Map<string, ChatSummary>();
 let pagedArchivedRows = new Map<string, ChatSummary>();
+/** Addressed chats hydrated via `chat_row` (e.g. deep-linked or reloaded older chats
+ *  outside the bounded sidebar head) so they survive initial and subsequent head pushes. */
+let hydratedChatRows = new Map<string, ChatSummary>();
 
 function byActivityThenIdDesc(a: ChatSummary, b: ChatSummary): number {
   const diff = chatActivityMs(b) - chatActivityMs(a);
@@ -98,6 +101,7 @@ function cursorFromHead(rows: ChatSummary[], pageSize: number): ChatListCursor |
 export function resetChatStores(): void {
   pagedActiveRows = new Map();
   pagedArchivedRows = new Map();
+  hydratedChatRows = new Map();
   chatsStore.reset();
   archivedChatsStore.reset();
   chatPaginationStore.set(emptyPagination());
@@ -176,7 +180,23 @@ export function applyChatList(rows: ChatSummary[], meta?: ThreadListMeta): void 
     }
   }
 
-  const merged = pagedActiveRows.size > 0 ? [...rows, ...pagedActiveRows.values()] : rows;
+  // Merge sync-hydrated active rows that sit outside the bounded WS head.
+  const extraActive = new Map<string, ChatSummary>(pagedActiveRows);
+  for (const [id, row] of hydratedChatRows) {
+    if (row.archived || row.deleted) continue;
+    if (incomingIds.has(id)) {
+      hydratedChatRows.delete(id);
+      continue;
+    }
+    const scopeOverflows = !row.project_id ? hasMoreRecent : projectHasMoreSet.has(row.project_id);
+    if (!scopeOverflows) {
+      hydratedChatRows.delete(id);
+      continue;
+    }
+    extraActive.set(id, row);
+  }
+
+  const merged = extraActive.size > 0 ? [...rows, ...extraActive.values()] : rows;
   chatsStore.set(merged);
   chatStatusStore.update((prev) => ({ ...prev, ...statusFromThreads(merged) }));
 
@@ -233,7 +253,17 @@ export function applyArchivedChatList(rows: ChatSummary[], meta?: ArchivedThread
     }
   }
 
-  const merged = pagedArchivedRows.size > 0 ? [...rows, ...pagedArchivedRows.values()] : rows;
+  const extraArchived = new Map<string, ChatSummary>(pagedArchivedRows);
+  for (const [id, row] of hydratedChatRows) {
+    if (!row.archived || row.deleted) continue;
+    if (incomingIds.has(id) || !hasMoreArchived) {
+      hydratedChatRows.delete(id);
+      continue;
+    }
+    extraArchived.set(id, row);
+  }
+
+  const merged = extraArchived.size > 0 ? [...rows, ...extraArchived.values()] : rows;
   archivedChatsStore.set(merged);
 
   const nextArchived: ChatScopePagination = !hasMoreArchived
@@ -259,14 +289,26 @@ export function upsertChatRow(rows: ChatSummary[], row: ChatSummary): ChatSummar
 /** One pushed row (the `chat_row` frame). Before the first list there is no
  *  list to place it in. Only active user threads belong in the sidebar list. */
 export function applyChatRow(row: ChatSummary): void {
-  if ((row.type ?? "user") === "user" && !row.archived && !row.deleted) {
-    pagedArchivedRows.delete(row.id);
-    archivedChatsStore.update((prev) => (prev === null ? prev : prev.filter((c) => c.id !== row.id)));
-    if (pagedActiveRows.has(row.id)) {
-      pagedActiveRows.set(row.id, row);
+  if ((row.type ?? "user") === "user" && !row.deleted) {
+    if (!row.archived) {
+      hydratedChatRows.set(row.id, row);
+      pagedArchivedRows.delete(row.id);
+      archivedChatsStore.update((prev) => (prev === null ? prev : prev.filter((c) => c.id !== row.id)));
+      if (pagedActiveRows.has(row.id)) {
+        pagedActiveRows.set(row.id, row);
+      }
+      chatsStore.update((prev) => (prev === null ? prev : upsertChatRow(prev, row)));
+    } else {
+      hydratedChatRows.set(row.id, row);
+      pagedActiveRows.delete(row.id);
+      chatsStore.update((prev) => (prev === null ? prev : prev.filter((c) => c.id !== row.id)));
+      if (pagedArchivedRows.has(row.id)) {
+        pagedArchivedRows.set(row.id, row);
+      }
+      archivedChatsStore.update((prev) => (prev === null ? prev : upsertChatRow(prev, row)));
     }
-    chatsStore.update((prev) => (prev === null ? prev : upsertChatRow(prev, row)));
   } else {
+    hydratedChatRows.delete(row.id);
     pagedActiveRows.delete(row.id);
     chatsStore.update((prev) => (prev === null ? prev : prev.filter((c) => c.id !== row.id)));
     if (row.deleted) {
@@ -279,6 +321,7 @@ export function applyChatRow(row: ChatSummary): void {
 
 /** Removes a chat from both active and archived stores + paged caches (after delete). */
 export function removeChatRow(id: string): void {
+  hydratedChatRows.delete(id);
   pagedActiveRows.delete(id);
   pagedArchivedRows.delete(id);
   chatsStore.update((prev) => (prev === null ? prev : prev.filter((c) => c.id !== id)));
