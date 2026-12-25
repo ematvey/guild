@@ -88,9 +88,17 @@ export function outgoingProjectId(picked: PickedProject | null | undefined): str
   return picked?.id ?? null;
 }
 
-/** True when the reported OS string names Windows. */
+/** True when the reported OS string names Windows (never matching "darwin"). */
 export function isWindowsOs(os?: string | null): boolean {
-  return Boolean(os && os.toLowerCase().includes("win"));
+  const v = os?.trim().toLowerCase() ?? "";
+  return (
+    v === "windows" ||
+    v === "win32" ||
+    v === "win64" ||
+    v.startsWith("windows ") ||
+    v.startsWith("windows-") ||
+    v.startsWith("windows_")
+  );
 }
 
 /** True when a path uses a Windows drive letter (`C:\…`, `C:/…`, `C:`) or UNC prefix (`\\server\share`). */

@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FolderBrowser } from "./FolderBrowser";
-import { linuxCanonical, windowsCanonical } from "./projects";
+import { displayPath, expandPath, isWindowsOs, isWindowsPath, linuxCanonical, windowsCanonical } from "./projects";
 
 afterEach(cleanup);
 
@@ -69,5 +69,25 @@ describe("FolderBrowser", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Add folder/i }));
     expect(onConfirm).toHaveBeenCalledWith("C:\\Users\\alice\\work");
+  });
+
+  it("matches Windows OS names without matching darwin and preserves POSIX paths on macOS", () => {
+    expect(isWindowsOs("darwin")).toBe(false);
+    expect(isWindowsOs("Darwin")).toBe(false);
+    expect(isWindowsOs("linux")).toBe(false);
+    expect(isWindowsOs("macos")).toBe(false);
+    expect(isWindowsOs(null)).toBe(false);
+    expect(isWindowsOs(undefined)).toBe(false);
+    expect(isWindowsOs("windows")).toBe(true);
+    expect(isWindowsOs("Windows 11")).toBe(true);
+    expect(isWindowsOs("win32")).toBe(true);
+    expect(isWindowsOs("win64")).toBe(true);
+
+    const win = isWindowsOs("darwin");
+    const canonical = (inner: string) =>
+      win || isWindowsPath(inner) ? windowsCanonical(inner) : linuxCanonical(inner);
+    expect(canonical("/Users/alice/work/")).toBe("/Users/alice/work/");
+    expect(displayPath("/Users/alice/work/", "/Users/alice/")).toBe("~/work/");
+    expect(expandPath("~/work", "/Users/alice/")).toBe("/Users/alice/work/");
   });
 });
