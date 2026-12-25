@@ -484,10 +484,11 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			return
 		}
 		isReadMachineTool := machines.IsMachineReadTool(req.Call.Name)
+		isAllowlistedExec := machineTools != nil && machineTools.ExecPolicyAllows(req.Call.Name, json.RawMessage(req.Call.Arguments))
 		if ingress == nil || req.AwakeableID == "" || len(req.AwakeableID) > 256 ||
 			strings.ContainsAny(req.AwakeableID, "/?#") ||
 			(req.ApprovalEventID != "" && !crypto.IsUUID(req.ApprovalEventID)) ||
-			(!isReadMachineTool && req.ApprovalEventID == "") {
+			(!isReadMachineTool && !isAllowlistedExec && req.ApprovalEventID == "") {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}

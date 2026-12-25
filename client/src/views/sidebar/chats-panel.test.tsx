@@ -116,6 +116,33 @@ describe("ChatsPanel archived section", () => {
       within(screen.getByRole("region", { name: "Archived" })).getByRole("button", { name: "Loading…" }),
     ).toBeDefined();
   });
+
+  it("keeps a collaborator's chat reachable under Chats when its shared project is archived or inaccessible", () => {
+    const visibleProject = project("p-visible", "Visible Project");
+    const collabChat = {
+      ...chat("c-orphan", "Collaborator private chat", "p-archived-by-owner"),
+      archived: false,
+      project_name: "Secret Owner Project",
+    };
+    const normalChat = {
+      ...chat("c-normal", "Regular chat", null),
+      archived: false,
+    };
+    render(
+      <ChatsPanel
+        grouping={sidebarGrouping([collabChat, normalChat])}
+        projects={[visibleProject]}
+        archivedProjects={[]}
+        loadingChats={false}
+        chatId={null}
+        onOpenChat={() => {}}
+      />,
+    );
+    const chatsRegion = within(screen.getByRole("region", { name: "Chats" }));
+    expect(chatsRegion.getByText("Collaborator private chat")).toBeDefined();
+    expect(chatsRegion.getByText("Regular chat")).toBeDefined();
+    expect(screen.queryByText("Secret Owner Project")).toBeNull();
+  });
 });
 
 it("shows synced pins, keeps project threads under their project tree, and hides archived project threads", () => {

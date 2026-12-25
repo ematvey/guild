@@ -82,6 +82,33 @@ describe("spaces routing", () => {
     const toProjects = applyRoutePatch(sp, { projectsPage: true });
     expect(toProjects.spaces).toBeUndefined();
     expect(toProjects.projectsPage).toBe(true);
+    expect(toProjects.projectsTab).toBeUndefined();
+
+    const toShared = applyRoutePatch(toProjects, { projectsTab: "shared" });
+    expect(toShared.projectsPage).toBe(true);
+    expect(toShared.projectsTab).toBe("shared");
+
+    const toArchived = applyRoutePatch(toShared, { projectsTab: "archived" });
+    expect(toArchived.projectsPage).toBe(true);
+    expect(toArchived.projectsTab).toBe("archived");
+
+    const backToAll = applyRoutePatch(toArchived, { projectsTab: "all" });
+    expect(backToAll.projectsPage).toBe(true);
+    expect(backToAll.projectsTab).toBeUndefined();
+  });
+
+  it("parses /projects, /projects/shared, and /projects/archived into URL route state", () => {
+    const all = parseChatRoute("/projects");
+    expect(all.projectsPage).toBe(true);
+    expect(all.projectsTab).toBeUndefined();
+
+    const shared = parseChatRoute("/projects/shared");
+    expect(shared.projectsPage).toBe(true);
+    expect(shared.projectsTab).toBe("shared");
+
+    const archived = parseChatRoute("/projects/archived");
+    expect(archived.projectsPage).toBe(true);
+    expect(archived.projectsTab).toBe("archived");
   });
 });
 

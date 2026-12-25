@@ -239,9 +239,14 @@ func TestWorkerCallbacksParityPolicyAndDispatch(t *testing.T) {
 	}
 
 	disp := machines.NewDispatcher(nil, 5*time.Second)
+	execPolicy, err := machines.LoadExecPolicy("../../assets/exec_policy_base.rules", nil)
+	if err != nil {
+		t.Fatalf("LoadExecPolicy: %v", err)
+	}
 	machineTools := machines.NewToolHandler(machines.ToolHandlerConfig{
 		Pool:       pool,
 		Dispatcher: disp,
+		Policy:     execPolicy,
 	})
 	guildTools := mcptools.NewHandler(mcptools.Deps{Apps: appsSvc, Skills: skillsSvc})
 	dispatchWG := &sync.WaitGroup{}
@@ -435,6 +440,22 @@ func TestWorkerCallbacksParityPolicyAndDispatch(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for machine_write without ApprovalEventID, got %d", rec.Code)
 	}
+	// Non-allowlisted machine_exec without receipt still gets 400.
+	rec = postJSON(restateexec.MachineDispatchPath, restateexec.MachineDispatch{
+		Turn: turn1, Call: agentloop.ToolCall{Name: "machine_exec", Arguments: `{"root_id":"018f2c4e-0000-7000-8000-000000000001","command":"rm -rf /tmp/example"}`},
+		AwakeableID: "prom_exec_disallowed_no_receipt", ApprovalEventID: "",
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for non-allowlisted machine_exec without ApprovalEventID, got %d", rec.Code)
+	}
+	// Policy-allowlisted machine_exec without receipt gets 202 and resolves awakeable.
+	rec = postJSON(restateexec.MachineDispatchPath, restateexec.MachineDispatch{
+		Turn: turn1, Call: agentloop.ToolCall{Name: "machine_exec", Arguments: `{"root_id":"018f2c4e-0000-7000-8000-000000000001","command":"git status"}`},
+		AwakeableID: "prom_exec_allowed_no_receipt", ApprovalEventID: "",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for policy-allowlisted machine_exec without ApprovalEventID, got %d", rec.Code)
+	}
 	rec = postJSON(restateexec.MachineDispatchPath, restateexec.MachineDispatch{
 		Turn: restrictedTurn, Call: agentloop.ToolCall{Name: "machine_list", Arguments: `{}`},
 		AwakeableID: "prom_read_no_receipt", ApprovalEventID: "",
@@ -445,6 +466,9 @@ func TestWorkerCallbacksParityPolicyAndDispatch(t *testing.T) {
 	dispatchWG.Wait()
 	if _, ok := resolvedAwakeables.Load("/restate/awakeables/prom_read_no_receipt/resolve"); !ok {
 		t.Fatal("expected dispatchWG.Wait() to complete after resolving machine awakeable")
+	}
+	if _, ok := resolvedAwakeables.Load("/restate/awakeables/prom_exec_allowed_no_receipt/resolve"); !ok {
+		t.Fatal("expected policy-allowlisted machine_exec awakeable to resolve without receipt")
 	}
 
 	// PersonalMCPPath filters tools/list and blocks tools/call according to composed policy.

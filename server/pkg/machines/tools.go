@@ -378,6 +378,12 @@ func (h *ToolHandler) execPolicyAllows(rawArgs json.RawMessage) bool {
 	return h.policy.EvaluateCommand(args.Command).Kind == DecisionAllow
 }
 
+// ExecPolicyAllows reports whether a machine_exec call matches a static allow
+// rule in the handler's exec policy and may dispatch without an approval receipt.
+func (h *ToolHandler) ExecPolicyAllows(name string, rawArgs json.RawMessage) bool {
+	return name == "machine_exec" && h.execPolicyAllows(rawArgs)
+}
+
 // ExecuteTool runs a root-addressed paired-Machine tool call
 // (`machine_list`, `machine_read`, `machine_write`, `machine_edit`, `machine_exec`)
 // strictly scoped to the calling Member's own paired Machines and approved roots.

@@ -8,6 +8,7 @@ import {
   applyArchivedChatList,
   applyChatList,
   applyChatRow,
+  archivedChatsStore,
   bumpChatActivity,
   chatPaginationStore,
   chatsStore,
@@ -187,11 +188,27 @@ describe("chat stores", () => {
       applyArchivedChatList([row("a-2", "2026-11-04T00:00:00Z", { archived: true })], { hasMore: true });
       spy.mockResolvedValueOnce({
         chats: [row("a-1", "2026-11-01T00:00:00Z", { archived: true })],
-        hasMore: false,
-        nextCursor: null,
+        hasMore: true,
+        nextCursor: { before_activity: "2026-11-01T00:00:00Z", before_id: "a-1" },
       });
       await loadMoreArchivedChats();
-      expect(chatPaginationStore.get().archived.hasMore).toBe(false);
+      expect(archivedChatsStore.get()?.map((c) => c.id)).toContain("a-1");
+
+      // Restoring an older paged archived chat in another session drops it from pagedArchivedRows
+      // and archivedChatsStore even while archived_thread_list still reports hasMore=true.
+      applyChatList([row("a-1", "2026-11-01T00:00:00Z", { archived: false }), row("u-3", "2026-11-06T00:00:00Z")], {
+        hasMore: true,
+      });
+      expect(chatsStore.get()?.map((c) => c.id)).toContain("a-1");
+      expect(archivedChatsStore.get()?.map((c) => c.id)).not.toContain("a-1");
+
+      // A subsequent bounded archived_thread_list push with hasMore=true must not resurrect a-1.
+      applyArchivedChatList([row("a-2", "2026-11-04T00:00:00Z", { archived: true })], { hasMore: true });
+      expect(archivedChatsStore.get()?.map((c) => c.id)).not.toContain("a-1");
+
+      // Restoring via single chat_row also evicts from archivedChatsStore.
+      applyChatRow(row("a-2", "2026-11-04T00:00:00Z", { archived: false }));
+      expect(archivedChatsStore.get()?.map((c) => c.id)).not.toContain("a-2");
     } finally {
       spy.mockRestore();
     }

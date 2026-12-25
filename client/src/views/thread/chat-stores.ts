@@ -118,6 +118,15 @@ export function applyChatList(rows: ChatSummary[], meta?: ThreadListMeta): void 
   const prevPagination = chatPaginationStore.get();
   const prevChats = chatsStore.get() ?? [];
 
+  // Drop any restored (now-active) rows from paged archived state so they never linger in Archived.
+  let archivedChanged = false;
+  for (const id of incomingIds) {
+    if (pagedArchivedRows.delete(id)) archivedChanged = true;
+  }
+  if (archivedChanged || (archivedChatsStore.get()?.some((c) => incomingIds.has(c.id)) ?? false)) {
+    archivedChatsStore.update((prev) => (prev === null ? prev : prev.filter((c) => !incomingIds.has(c.id))));
+  }
+
   const incomingUngrouped = rows.filter((r) => !r.project_id);
   const incomingByProject = new Map<string, ChatSummary[]>();
   for (const r of rows) {
@@ -208,7 +217,7 @@ export function applyArchivedChatList(rows: ChatSummary[], meta?: ArchivedThread
   for (const id of incomingIds) {
     if (pagedActiveRows.delete(id)) activeChanged = true;
   }
-  if (activeChanged) {
+  if (activeChanged || (chatsStore.get()?.some((c) => incomingIds.has(c.id)) ?? false)) {
     chatsStore.update((prev) => (prev === null ? prev : prev.filter((c) => !incomingIds.has(c.id))));
   }
 
@@ -251,6 +260,8 @@ export function upsertChatRow(rows: ChatSummary[], row: ChatSummary): ChatSummar
  *  list to place it in. Only active user threads belong in the sidebar list. */
 export function applyChatRow(row: ChatSummary): void {
   if ((row.type ?? "user") === "user" && !row.archived && !row.deleted) {
+    pagedArchivedRows.delete(row.id);
+    archivedChatsStore.update((prev) => (prev === null ? prev : prev.filter((c) => c.id !== row.id)));
     if (pagedActiveRows.has(row.id)) {
       pagedActiveRows.set(row.id, row);
     }
@@ -258,6 +269,10 @@ export function applyChatRow(row: ChatSummary): void {
   } else {
     pagedActiveRows.delete(row.id);
     chatsStore.update((prev) => (prev === null ? prev : prev.filter((c) => c.id !== row.id)));
+    if (row.deleted) {
+      pagedArchivedRows.delete(row.id);
+      archivedChatsStore.update((prev) => (prev === null ? prev : prev.filter((c) => c.id !== row.id)));
+    }
   }
   chatStatusStore.update((prev) => ({ ...prev, ...statusFromThreads([row]) }));
 }

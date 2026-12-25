@@ -240,14 +240,29 @@ export const ChatsPanel = memo(function ChatsPanel({
     setSections((current) => ({ ...current, [section]: !current[section] }));
   const archivedProjectIds = new Set(archivedProjects?.map((project) => project.id));
   const activeProjectIds = new Set(projects?.map((project) => project.id));
+  // Collaborators' private chats whose Project was archived by its owner or had access revoked
+  // retain their project_id while disappearing from active and archived Project lists. Keep them
+  // reachable under Chats without leaking inaccessible Project metadata.
+  const orphanedProjectChats =
+    projects === null
+      ? []
+      : Object.entries(grouping.chatsByProject).flatMap(([id, chats]) =>
+          activeProjectIds.has(id) || archivedProjectIds.has(id) ? [] : chats,
+        );
+  const orphanedProjectChatIds = new Set(orphanedProjectChats.map((chat) => chat.id));
   const allLiveChats = [
     ...grouping.visible,
+    ...orphanedProjectChats,
     ...Object.entries(grouping.chatsByProject).flatMap(([id, chats]) => (activeProjectIds.has(id) ? chats : [])),
   ].sort(byRecentActivity);
-  // Ungrouped chats live under "Chats"; project threads live under their project in the "Projects" tree.
-  const recent = grouping.visible;
+  // Ungrouped chats (and orphaned project chats) live under "Chats"; visible project threads live under "Projects".
+  const recent =
+    orphanedProjectChats.length > 0
+      ? [...grouping.visible, ...orphanedProjectChats].sort(byRecentActivity)
+      : grouping.visible;
   const renderChat = (chat: ChatSummary, { restricted = false, showChatIcon = false, showActivity = false } = {}) => {
     const sharedInbox = chat.shared_agent_inbox === true;
+    const hideProjectMeta = orphanedProjectChatIds.has(chat.id);
     return (
       <ChatListItem
         key={chat.id}
@@ -255,8 +270,8 @@ export const ChatsPanel = memo(function ChatsPanel({
         showChatIcon={showChatIcon}
         routine={chat.routine?.name}
         scheduledTask={chat.type === "routine"}
-        project={Boolean(chat.project_id)}
-        projectName={chat.project_name}
+        project={hideProjectMeta ? false : Boolean(chat.project_id)}
+        projectName={hideProjectMeta ? undefined : chat.project_name}
         lastActivity={showActivity ? (chat.last_activity_at ?? chat.created_at) : undefined}
         hoverActivity={chat.last_activity_at ?? chat.created_at}
         lastMessagePreview={chat.last_message_preview}

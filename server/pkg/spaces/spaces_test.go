@@ -944,6 +944,9 @@ func TestSpaces_EndToEndStoreServiceHTTP(t *testing.T) {
 	if lib.AccessLevel != "owner" || !lib.CanEdit || !lib.CanDelete {
 		t.Fatalf("unexpected owner permissions: %+v", lib)
 	}
+	if lib.AgentWritable {
+		t.Fatalf("expected agent_writable to default to false when omitted, got true")
+	}
 
 	// Verify guild_spaces notification fired.
 	select {
@@ -953,6 +956,28 @@ func TestSpaces_EndToEndStoreServiceHTTP(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for guild_spaces notification")
+	}
+
+	// Verify agent_writable=true is persisted when explicitly requested at creation time.
+	writableResp := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/spaces", map[string]any{
+		"name":           "Agent Scratchpad",
+		"description":    "Writable by agents",
+		"visibility":     "private",
+		"agent_writable": true,
+	})
+	if writableResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create agent_writable space status=%d body=%s", writableResp.StatusCode, readBody(t, writableResp))
+	}
+	var writableSpace spaces.SpaceSummary
+	decodeBody(t, writableResp, &writableSpace)
+	if !writableSpace.AgentWritable {
+		t.Fatalf("expected agent_writable=true to persist on create, got %+v", writableSpace)
+	}
+	// Drain the second space_created notification.
+	select {
+	case <-notifyCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for second space_created notification")
 	}
 
 	// 2. Bob cannot see Alice's private library.

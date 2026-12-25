@@ -535,16 +535,17 @@ func (s *Store) GetVisible(ctx context.Context, orgID, spaceID, userID string, i
 }
 
 // Create inserts a new standalone Space and emits a guild_spaces notification.
-func (s *Store) Create(ctx context.Context, orgID, ownerUserID, name, description string, visibility Visibility, isAdmin bool) (*SpaceSummary, error) {
+func (s *Store) Create(ctx context.Context, orgID, ownerUserID, name, description string, visibility Visibility, isAdmin bool, agentWritable ...bool) (*SpaceSummary, error) {
 	if visibility == "" {
 		visibility = VisibilityPrivate
 	}
+	writable := len(agentWritable) > 0 && agentWritable[0]
 	id := crypto.UUIDv7()
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO spaces (id, org_id, owner_user_id, name, description, visibility, kind)
-			 VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, 'standalone')`,
-			id, orgID, ownerUserID, name, description, string(visibility),
+			`INSERT INTO spaces (id, org_id, owner_user_id, name, description, visibility, agent_writable, kind)
+			 VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, 'standalone')`,
+			id, orgID, ownerUserID, name, description, string(visibility), writable,
 		); err != nil {
 			return err
 		}

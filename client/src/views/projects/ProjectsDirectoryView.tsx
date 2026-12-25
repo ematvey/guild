@@ -47,11 +47,12 @@ import { relativeTime } from "../../lib/relative-time";
 import { CAPTION_BUTTONS_INSET, titleBarDragDeep } from "../../lib/titlebar";
 import { archivedProjectsStore, projectsStore, useSidebarRows } from "../thread/chat-stores";
 import { useChatActions } from "../thread/hooks/use-chat-actions";
+import type { ProjectsDirectoryTab } from "../thread/route";
 import { byRecentActivity, type PickedProject } from "./projects";
 
-type ProjectsTab = "all" | "shared" | "archived";
-
 export interface ProjectsDirectoryViewProps {
+  tab?: ProjectsDirectoryTab;
+  onTabChange?: (tab: ProjectsDirectoryTab) => void;
   onOpenProject: (id: string) => void;
   onNewProject: () => void;
   onNewChatInProject?: (project: PickedProject) => void;
@@ -209,13 +210,18 @@ function ProjectDirectoryRow({
   );
 }
 
-export function ProjectsDirectoryView({ onOpenProject, onNewProject, onNewChatInProject }: ProjectsDirectoryViewProps) {
+export function ProjectsDirectoryView({
+  tab = "all",
+  onTabChange,
+  onOpenProject,
+  onNewProject,
+  onNewChatInProject,
+}: ProjectsDirectoryViewProps) {
   const projects = projectsStore.use();
   const archivedProjects = archivedProjectsStore.use();
   const { grouping, archivedRows } = useSidebarRows();
   const { pinProject, renameProject, archiveProject, unarchiveProject } = useChatActions();
 
-  const [tab, setTab] = useState<ProjectsTab>("all");
   const [query, setQuery] = useState("");
   const [renameTarget, setRenameTarget] = useState<Project | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
@@ -230,8 +236,8 @@ export function ProjectsDirectoryView({ onOpenProject, onNewProject, onNewChatIn
       const archChats = (archivedRows ?? []).filter((c) => c.project_id === p.id);
       const combined = [...liveChats, ...archChats].sort(byRecentActivity);
       const latest = combined[0]?.last_activity_at ?? combined[0]?.created_at ?? p.created_at;
-      const serverCount = p.chat_count ?? 0;
-      map.set(p.id, { chatCount: Math.max(serverCount, liveChats.length) || combined.length, lastActivity: latest });
+      const activeCount = p.chat_count ?? liveChats.length;
+      map.set(p.id, { chatCount: activeCount > 0 ? activeCount : archChats.length, lastActivity: latest });
     }
     return map;
   }, [projects, archivedProjects, grouping.chatsByProject, archivedRows]);
@@ -366,7 +372,7 @@ export function ProjectsDirectoryView({ onOpenProject, onNewProject, onNewChatIn
                     type="button"
                     role="tab"
                     aria-selected={active}
-                    onClick={() => setTab(t.id)}
+                    onClick={() => onTabChange?.(t.id)}
                     className={`relative -mb-[11px] pb-2.5 transition-colors ${
                       active
                         ? "border-b-[1.5px] border-foreground font-medium text-foreground"

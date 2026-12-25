@@ -441,6 +441,8 @@ function ThreadView(props: ThreadProps) {
   ) : projectsDestination ? (
     <RoutePage title="Projects" onOpenDrawer={openDrawerFromContent}>
       <ProjectsDirectoryView
+        tab={route.projectsTab ?? "all"}
+        onTabChange={(projectsTab) => pushRoute({ projectsPage: true, projectsTab })}
         onOpenProject={openProject}
         onNewProject={openCreateProject}
         onNewChatInProject={newChatInProject}

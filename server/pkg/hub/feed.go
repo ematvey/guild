@@ -1608,6 +1608,19 @@ func boolPtrIfTrue(v bool) *bool {
 }
 
 func (f *FeedForwarder) pushWorkspaceParts(ctx context.Context, orgID, userID string, parts []string) {
+	hasProjectsPart := false
+	chatsChanged := false
+	for _, p := range parts {
+		if p == "projects" {
+			hasProjectsPart = true
+		}
+		if p == "chats" || p == "archived" {
+			chatsChanged = true
+		}
+	}
+	if chatsChanged && !hasProjectsPart && f.providers.Projects != nil {
+		parts = append(append([]string(nil), parts...), "projects")
+	}
 	for _, p := range parts {
 		switch p {
 		case "chats":

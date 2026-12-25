@@ -80,12 +80,16 @@ export interface ConnectionDetailRef {
   /** Optional connection scope for integrations: "personal", "shared", or "shared:<name>". */
   scope?: string;
 }
+export type ProjectsDirectoryTab = "all" | "shared" | "archived";
+
 export interface ChatRoute {
   chatId: string | null;
   /** Project context (deep-linked /project/<id>). */
   projectId: string | null;
   overlay: ChatOverlay;
   projectsPage?: boolean;
+  /** Active tab on the Projects directory (`/projects`, `/projects/shared`, `/projects/archived`). */
+  projectsTab?: ProjectsDirectoryTab;
   connectionsPage?: boolean;
   connectionDetail?: ConnectionDetailRef | null;
   searchOpen?: boolean;
@@ -529,8 +533,17 @@ function parseConnectionsRoute(
   return { matched: true, detail: null, invalid: true };
 }
 
+function parseProjectsRoute(pathname: string): { matched: boolean; tab: ProjectsDirectoryTab } {
+  const trimmed = pathname.replace(/\/+$/, "");
+  if (trimmed === "/projects") return { matched: true, tab: "all" };
+  if (trimmed === "/projects/shared") return { matched: true, tab: "shared" };
+  if (trimmed === "/projects/archived") return { matched: true, tab: "archived" };
+  return { matched: false, tab: "all" };
+}
+
 export const parseChatRoute = (pathname: string, search = ""): ChatRoute => {
-  const projectsPage = /^\/projects\/?$/.test(pathname);
+  const projRoute = parseProjectsRoute(pathname);
+  const projectsPage = projRoute.matched;
   const connRoute = parseConnectionsRoute(pathname);
   const connectionsPage = connRoute.matched;
   const route = parseBaseChatRoute(projectsPage || connectionsPage ? "/chats" : pathname, search);
@@ -540,7 +553,7 @@ export const parseChatRoute = (pathname: string, search = ""): ChatRoute => {
   const messageSeq = route.chatId !== null && rawSeq !== undefined && rawSeq >= 1 ? rawSeq : undefined;
   return {
     ...route,
-    ...(projectsPage ? { projectsPage: true } : {}),
+    ...(projectsPage ? { projectsPage: true, ...(projRoute.tab !== "all" ? { projectsTab: projRoute.tab } : {}) } : {}),
     ...(connectionsPage ? { connectionsPage: true } : {}),
     ...(connRoute.matched && connRoute.detail ? { connectionDetail: connRoute.detail } : {}),
     ...(connRoute.matched && connRoute.invalid ? { invalid: true as const } : {}),
@@ -607,6 +620,7 @@ export function previewQuery(route: ChatRoute): string {
 
 export interface RoutePatch {
   projectsPage?: boolean;
+  projectsTab?: ProjectsDirectoryTab | null;
   connectionsPage?: boolean;
   connectionDetail?: ConnectionDetailRef | null;
   searchOpen?: boolean;
@@ -746,8 +760,26 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
   const previewFull = preview !== null && ("previewFull" in next ? !!next.previewFull : route.previewFull === true);
   const projectsPage =
     next.projectsPage ??
-    (route.projectsPage &&
-      !("chatId" in next || "tab" in next || opensOther || onSurface || ov !== null || next.connectionsPage === true));
+    (next.projectsTab !== undefined && next.projectsTab !== null
+      ? true
+      : route.projectsPage &&
+        !(
+          "chatId" in next ||
+          "tab" in next ||
+          opensOther ||
+          onSurface ||
+          ov !== null ||
+          next.connectionsPage === true
+        ));
+  const projectsTab: ProjectsDirectoryTab | undefined = !projectsPage
+    ? undefined
+    : "projectsTab" in next
+      ? next.projectsTab && next.projectsTab !== "all"
+        ? next.projectsTab
+        : undefined
+      : next.projectsPage === true && !route.projectsPage
+        ? undefined
+        : route.projectsTab;
   const connectionsPage =
     next.connectionsPage ??
     (route.connectionsPage &&
@@ -773,6 +805,7 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
     chatId,
     projectId,
     ...(projectsPage ? { projectsPage: true } : {}),
+    ...(projectsTab ? { projectsTab } : {}),
     ...(connectionsPage ? { connectionsPage: true } : {}),
     ...(connectionDetail ? { connectionDetail } : {}),
     ...(searchOpen ? { searchOpen: true } : {}),
