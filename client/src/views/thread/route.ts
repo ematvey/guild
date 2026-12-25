@@ -59,6 +59,7 @@ import {
   type SpacesRoute,
 } from "../spaces/spaces-route";
 import { DEFAULT_USAGE, parseUsageQuery, usageQueryString, type UsageQuery } from "../settings/usage-route";
+import type { GuildOAuthAuthorizeRequest } from "../../lib/api/settings";
 
 export { type AuthFragment, consumeAuthFragment, parseAuthFragment } from "./auth-fragment";
 
@@ -626,6 +627,24 @@ function projectWorkspacePath(projectId: string, ws: ProjectWorkspaceRoute): str
     return `${base}/folder/${encodeURIComponent(ws.folderId)}${qs}`;
   }
   return ws.showDeleted ? `${base}?deleted=1` : base;
+}
+
+/** Parses the standalone OAuth consent address (`/oauth/authorize?...`). The
+ *  request fields stay in the URL query; null when the path is another route. */
+export function parseOAuthAuthorizeRoute(pathname: string, search = ""): GuildOAuthAuthorizeRequest | null {
+  if (!/^\/oauth\/authorize\/?$/.test(pathname)) return null;
+  const params = new URLSearchParams(search);
+  const resource = params.get("resource");
+  return {
+    response_type: params.get("response_type") ?? "",
+    client_id: params.get("client_id") ?? "",
+    redirect_uri: params.get("redirect_uri") ?? "",
+    code_challenge: params.get("code_challenge") ?? "",
+    code_challenge_method: params.get("code_challenge_method") ?? "",
+    scope: params.get("scope") ?? "",
+    state: params.get("state") ?? "",
+    ...(resource === null ? {} : { resource }),
+  };
 }
 
 /** `?preview=<kind>:<id>[&chunk=<n>&page=<p>]`: the file or space document

@@ -17,10 +17,13 @@ import {
   startMcpOAuth,
   deleteMcpServer,
   mcpServerToolsPath,
+  revokeGuildMcpClient,
   SETTINGS_PATHS,
   updateMcpServer,
+  type GuildMcpClient,
+  type GuildMcpServerInfo,
 } from "../../../lib/api/settings";
-import { Add01Icon, ArrowRight01Icon, Delete02Icon, Plug01Icon } from "@hugeicons/core-free-icons";
+import { Add01Icon, ArrowRight01Icon, Copy01Icon, Delete02Icon, Plug01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
@@ -77,6 +80,10 @@ function setToolCount(serverId: string, count: number | undefined): void {
     else next[serverId] = count;
     return next;
   });
+}
+
+function formatDay(iso: string): string {
+  return iso.slice(0, 10);
 }
 
 function ToolCount({ serverId }: { serverId: string }) {
@@ -185,7 +192,7 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
         accessorKey: "created_at",
         header: "Created",
         cell: ({ row }) => (
-          <span className="text-sm text-muted-foreground">{row.original.created_at.slice(0, 10)}</span>
+          <span className="text-sm text-muted-foreground">{formatDay(row.original.created_at)}</span>
         ),
       },
     ],
@@ -232,6 +239,7 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
           </Button>
         }
       />
+      <GuildMcpServerBlock />
       {rows === null ? (
         list.error ? (
           <p className="text-sm text-destructive">{list.error}</p>
@@ -273,6 +281,125 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
         }}
       />
     </div>
+  );
+}
+
+function GuildMcpServerBlock() {
+  const info = useCachedGet<GuildMcpServerInfo>(SETTINGS_PATHS.guildMcpServer);
+  const data = info.data;
+  const [revoking, setRevoking] = useState<string | null>(null);
+
+  const copy = async (value: string, message: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      toast.success(message);
+    } catch {
+      toast.error("Could not copy to clipboard");
+    }
+  };
+
+  const revoke = async (client: GuildMcpClient) => {
+    setRevoking(client.id);
+    try {
+      await revokeGuildMcpClient(client.id);
+      toast.success("Client revoked", { description: client.client_name });
+      info.reload();
+    } catch (e) {
+      toast.error("Could not revoke client", { description: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setRevoking(null);
+    }
+  };
+
+  const snippet = data
+    ? JSON.stringify({ mcpServers: { guild: { type: "http", url: data.endpoint_url } } })
+    : "";
+
+  return (
+    <section className="mb-6 rounded-lg border border-border">
+      <div className="border-b border-border px-4 py-2 text-sm font-medium">Guild MCP server</div>
+      {data === null ? (
+        info.error ? (
+          <p role="alert" className="px-4 py-3 text-sm text-destructive">
+            {info.error}
+          </p>
+        ) : (
+          <div className="px-4 py-3">
+            <SkeletonRows rows={2} />
+          </div>
+        )
+      ) : (
+        <div className="space-y-4 px-4 py-3">
+          <div className="space-y-1.5">
+            <div className="text-sm font-medium">Endpoint</div>
+            <div className="flex items-center gap-2">
+              <FadeText
+                className="min-w-0 flex-1 font-mono text-sm text-muted-foreground"
+                title={data.endpoint_url}
+              >
+                {data.endpoint_url}
+              </FadeText>
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label="Copy endpoint URL"
+                onClick={() => void copy(data.endpoint_url, "Endpoint URL copied")}
+              >
+                <Icon icon={Copy01Icon} className="size-3.5" />
+              </Button>
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-medium">Generic MCP client config</span>
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label="Copy generic client config"
+                onClick={() => void copy(snippet, "Client config copied")}
+              >
+                <Icon icon={Copy01Icon} className="mr-1 size-3.5" /> Copy
+              </Button>
+            </div>
+            <pre className="whitespace-pre-wrap break-all rounded-md border border-border bg-muted/30 px-3 py-2 font-mono text-sm text-muted-foreground">
+              {snippet}
+            </pre>
+          </div>
+          <p className="text-sm text-muted-foreground">
+            Clients authenticate with Guild OAuth: the client opens a browser and you approve access.
+          </p>
+          <div className="space-y-2">
+            <div className="text-sm font-medium">Connected clients</div>
+            {data.clients.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No external clients are connected.</p>
+            ) : (
+              <ul className="divide-y divide-border rounded-md border border-border">
+                {data.clients.map((client) => (
+                  <li key={client.id} className="flex items-center justify-between gap-3 px-3 py-2">
+                    <div className="min-w-0">
+                      <FadeText className="text-sm font-medium" title={client.client_name}>
+                        {client.client_name}
+                      </FadeText>
+                      <span className="text-sm text-muted-foreground">
+                        Last used {client.last_used_at ? formatDay(client.last_used_at) : "never"}
+                      </span>
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={revoking === client.id}
+                      onClick={() => void revoke(client)}
+                    >
+                      Revoke
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
   );
 }
 

@@ -11,6 +11,7 @@ export const SETTINGS_PATHS = {
   users: "/api/v1/admin/users",
   teams: "/api/v1/admin/teams",
   mcpServers: "/api/v1/mcp/servers",
+  guildMcpServer: "/api/v1/mcp/server",
   usageSummary: "/api/v1/usage/summary",
   apiKeys: "/api/v1/api-keys",
   models: "/api/v1/models",
@@ -178,6 +179,74 @@ export function removeTeamMember(teamId: string, userId: string): Promise<void> 
 }
 
 // ---- MCP servers ----
+
+export interface GuildOAuthAuthorizeRequest {
+  response_type: string;
+  client_id: string;
+  redirect_uri: string;
+  code_challenge: string;
+  code_challenge_method: string;
+  scope: string;
+  state: string;
+  /** RFC 8707 resource indicator; absent when the client did not send one. */
+  resource?: string;
+}
+
+export interface GuildOAuthConsentContext {
+  client_name: string;
+  scope: string;
+  redirect_uri: string;
+}
+
+function guildOAuthAuthorizeQuery(params: GuildOAuthAuthorizeRequest): string {
+  const query = new URLSearchParams();
+  for (const key of Object.keys(params) as (keyof GuildOAuthAuthorizeRequest)[]) {
+    const value = params[key];
+    if (value !== undefined) query.set(key, value);
+  }
+  return query.toString();
+}
+
+export function getGuildOAuthAuthorizeContext(
+  params: GuildOAuthAuthorizeRequest,
+): Promise<GuildOAuthConsentContext> {
+  return request<GuildOAuthConsentContext>(
+    "GET",
+    `/api/v1/oauth/authorize/context?${guildOAuthAuthorizeQuery(params)}`,
+  );
+}
+
+export function decideGuildOAuthAuthorize(
+  params: GuildOAuthAuthorizeRequest,
+  approve: boolean,
+): Promise<{ redirect_url: string }> {
+  return request<{ redirect_url: string }>("POST", "/api/v1/oauth/authorize/decision", {
+    ...params,
+    approve,
+  });
+}
+
+export interface GuildMcpClient {
+  id: string;
+  client_name: string;
+  created_at: string;
+  last_used_at: string;
+}
+
+export interface GuildMcpServerInfo {
+  endpoint_url: string;
+  oauth_issuer: string;
+  scope: string;
+  clients: GuildMcpClient[];
+}
+
+export function getGuildMcpServer(): Promise<GuildMcpServerInfo> {
+  return request<GuildMcpServerInfo>("GET", SETTINGS_PATHS.guildMcpServer);
+}
+
+export function revokeGuildMcpClient(clientId: string): Promise<void> {
+  return request<void>("DELETE", `${SETTINGS_PATHS.guildMcpServer}/clients/${encodeURIComponent(clientId)}`);
+}
 
 export function completeMcpOAuth<T>(completion: string): Promise<T> {
   return request<T>("POST", "/api/v1/mcp/oauth/complete", { completion });

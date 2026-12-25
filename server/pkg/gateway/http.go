@@ -9,8 +9,10 @@ import (
 	"html"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,6 +42,8 @@ type ServerConfig struct {
 	URLPolicy        mcp.URLPolicy
 	StateSecret      string
 	ActorResolver    func(ctx context.Context, bearer string) (*CallerIdentity, error)
+	GuildServerURL   string // internal Guild server base URL for MCP Guild tools and Skills
+	GuildInternalKey string // X-Guild-Internal-Key for guild-server internal routes
 }
 
 // Server serves the complete semi-independent Guild Gateway (Hosted LLM + Integrations/Tool Gateway).
@@ -72,9 +76,20 @@ func NewServer(store *Store, cfg ServerConfig) *Server {
 	if cfg.StateSecret == "" {
 		cfg.StateSecret = cfg.InternalKey
 	}
+	if cfg.GuildServerURL == "" {
+		cfg.GuildServerURL = guildServerURLFromEnv()
+	}
+	cfg.GuildServerURL = strings.TrimRight(strings.TrimSpace(cfg.GuildServerURL), "/")
+	if cfg.GuildInternalKey == "" {
+		cfg.GuildInternalKey = strings.TrimSpace(os.Getenv("GUILD_INTERNAL_KEY"))
+	}
+	if cfg.GuildInternalKey == "" {
+		cfg.GuildInternalKey = cfg.InternalKey
+	}
 	mcpClient := mcp.NewClient(cfg.URLPolicy)
 	oauthMgr := NewOAuthManager(store, mcpClient, cfg.URLPolicy, cfg.StateSecret, cfg.PublicOrigin)
 	router := NewMCPRouter(store, oauthMgr, mcpClient, cfg.URLPolicy)
+	router.setGuildServer(cfg.GuildServerURL, cfg.GuildInternalKey)
 	llmProxy := NewLLMProxy(store)
 	var verifier *JWKSVerifier
 	if cfg.OIDCIssuer != "" || cfg.OIDCJWKSURL != "" {
@@ -115,6 +130,21 @@ func NewServer(store *Store, cfg ServerConfig) *Server {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
+}
+
+func guildServerURLFromEnv() string {
+	if raw := strings.TrimRight(strings.TrimSpace(os.Getenv("GUILD_SERVER_INTERNAL_URL")), "/"); raw != "" {
+		return raw
+	}
+	host := strings.TrimSpace(os.Getenv("GUILD_SERVICE_HOST"))
+	if host == "" {
+		return ""
+	}
+	port := strings.TrimSpace(os.Getenv("GUILD_SERVICE_PORT"))
+	if port == "" {
+		port = "8080"
+	}
+	return "http://" + net.JoinHostPort(host, port)
 }
 
 // Store returns the underlying Gateway store (useful for tests).
@@ -177,10 +207,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /anthropic/v1/messages", handleMessages)
 
 	// --- Client-neutral Direct OIDC MCP endpoints (Cursor, Claude Code, Codex, external clients) ---
-	s.mux.HandleFunc("POST /mcp", s.withCaller(func(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
+	s.mux.HandleFunc("POST /mcp", s.withExternalMCPCaller(func(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
 		s.mcp.ServeMCP(w, r, c, "", "mcp")
 	}))
-	s.mux.HandleFunc("POST /mcp/{slug}", s.withCaller(func(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
+	s.mux.HandleFunc("POST /mcp/{slug}", s.withExternalMCPCaller(func(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
 		s.mcp.ServeMCP(w, r, c, r.PathValue("slug"), "mcp")
 	}))
 
@@ -344,6 +374,11 @@ func (s *Server) resolveCaller(r *http.Request) (*CallerIdentity, error) {
 		return nil, http.ErrNoCookie
 	}
 
+	// 2a. Guild OAuth MCP server access token (opaque gmo_ token hashed in oauth_mcp_tokens).
+	if strings.HasPrefix(tok, "gmo_") {
+		return s.resolveOAuthAccessToken(r.Context(), tok)
+	}
+
 	// 2. Guild API key lookup (hashed in api_keys table). Fail closed when an API
 	// key token or x-api-key header was supplied so revoked keys never fall back to JWTs.
 	if fromXAPIKey || isGatewayAPIKeyPrefix(tok) {
@@ -458,9 +493,54 @@ func (s *Server) resolveActorJWT(ctx context.Context, rawToken string) (*CallerI
 }
 
 var (
-	errUnauthorizedAPIKey = errors.New("invalid or revoked api key")
-	errAccountDeactivated = errors.New("account deactivated")
+	errUnauthorizedAPIKey         = errors.New("invalid or revoked api key")
+	errUnauthorizedMCPServerToken = errors.New("invalid or revoked oauth access token")
+	errAccountDeactivated         = errors.New("account deactivated")
 )
+
+func (s *Server) resolveOAuthAccessToken(ctx context.Context, rawToken string) (*CallerIdentity, error) {
+	hash := crypto.SHA256HexString(rawToken)
+	var orgID, userID, role, email string
+	var roles []string
+	var active bool
+	var tokenGeneration, userGeneration int64
+	err := s.store.Pool().QueryRow(ctx, `
+		SELECT t.org_id::text, t.user_id::text, COALESCE(u.role, 'member'), COALESCE(u.email, ''),
+		       COALESCE(u.oidc_roles, '{}'), COALESCE(u.active, false),
+		       t.auth_generation, COALESCE(u.auth_generation, 0)
+		FROM oauth_mcp_tokens t
+		JOIN users u ON u.id = t.user_id AND u.org_id = t.org_id
+		WHERE t.token_hash = $1
+		  AND t.kind = 'access'
+		  AND t.revoked_at IS NULL
+		  AND t.expires_at > now()
+		LIMIT 1
+	`, hash).Scan(&orgID, &userID, &role, &email, &roles, &active, &tokenGeneration, &userGeneration)
+	if err != nil {
+		return nil, errUnauthorizedMCPServerToken
+	}
+	if !active {
+		return nil, errAccountDeactivated
+	}
+	if tokenGeneration != userGeneration {
+		return nil, errUnauthorizedMCPServerToken
+	}
+	// Best-effort activity timestamp; token use must not fail when the update fails.
+	_, _ = s.store.Pool().Exec(ctx, `UPDATE oauth_mcp_tokens SET last_used_at = now() WHERE token_hash = $1`, hash)
+	var teams []string
+	if userID != "" {
+		teams, _ = s.store.MemberTeams(ctx, orgID, userID)
+	}
+	return &CallerIdentity{
+		OrgID:  orgID,
+		UserID: userID,
+		Email:  email,
+		Role:   role,
+		Teams:  teams,
+		Roles:  roles,
+		IsBot:  false,
+	}, nil
+}
 
 func isGatewayAPIKeyPrefix(tok string) bool {
 	return strings.HasPrefix(tok, "gk_") ||
@@ -531,6 +611,27 @@ func (s *Server) withCaller(next func(http.ResponseWriter, *http.Request, *Calle
 				writeJSONError(w, http.StatusForbidden, "account_deactivated", "account deactivated")
 				return
 			}
+			writeJSONError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+			return
+		}
+		next(w, r, caller)
+	}
+}
+
+func (s *Server) withExternalMCPCaller(next func(http.ResponseWriter, *http.Request, *CallerIdentity)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, err := s.resolveCaller(r)
+		if err != nil || caller == nil || caller.OrgID == "" {
+			if errors.Is(err, errAccountDeactivated) {
+				writeJSONError(w, http.StatusForbidden, "account_deactivated", "account deactivated")
+				return
+			}
+			origin := strings.TrimRight(strings.TrimSpace(s.cfg.PublicOrigin), "/")
+			challenge := `Bearer scope="guild"`
+			if origin != "" {
+				challenge = fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource/mcp", scope="guild"`, origin)
+			}
+			w.Header().Set("WWW-Authenticate", challenge)
 			writeJSONError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 			return
 		}

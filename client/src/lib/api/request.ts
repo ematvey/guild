@@ -28,9 +28,21 @@ export async function apiErrorFrom(res: Response): Promise<ApiError> {
   let code = `http_${res.status}`;
   let message = res.statusText || `The server answered HTTP ${res.status}`;
   try {
-    const envelope = JSON.parse(text) as { error?: { code?: unknown; message?: unknown } };
-    if (typeof envelope.error?.code === "string") code = envelope.error.code;
-    if (typeof envelope.error?.message === "string" && envelope.error.message !== "") message = envelope.error.message;
+    const envelope = JSON.parse(text) as {
+      error?: { code?: unknown; message?: unknown } | string;
+      error_description?: unknown;
+    };
+    if (typeof envelope.error === "string") {
+      if (envelope.error !== "") code = envelope.error;
+      if (typeof envelope.error_description === "string" && envelope.error_description !== "") {
+        message = envelope.error_description;
+      } else if (envelope.error !== "") {
+        message = envelope.error;
+      }
+    } else {
+      if (typeof envelope.error?.code === "string") code = envelope.error.code;
+      if (typeof envelope.error?.message === "string" && envelope.error.message !== "") message = envelope.error.message;
+    }
   } catch {
     // Non-JSON body: the status stands.
   }

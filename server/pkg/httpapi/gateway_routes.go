@@ -331,6 +331,9 @@ func resolvePublicAPIKeyCaller(
 		tok = xk
 		fromXAPIKey = true
 	}
+	if strings.HasPrefix(tok, mcpOAuthAccessPrefix) {
+		return nil, false
+	}
 	if !fromXAPIKey && !strings.HasPrefix(tok, "gk_") && !strings.HasPrefix(tok, "guild_") {
 		return nil, false
 	}
