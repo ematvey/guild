@@ -317,48 +317,6 @@ func (r *sessionRevokerAdapter) RevokeSessionHash(ctx context.Context, sessionHa
 	return err
 }
 
-// machineActorResolver adapts threads.ActorAuthenticator to machines.ActorResolver.
-type machineActorResolver struct {
-	auth            threads.ActorAuthenticator
-	controlAudience string
-}
-
-func (r *machineActorResolver) ResolveActor(ctx context.Context, audience, authHeader string) (*machines.ActorIdentity, error) {
-	if r.auth == nil {
-		return nil, errors.New("actor authenticator not configured")
-	}
-	aud := r.controlAudience
-	if aud == "" {
-		aud = audience
-	}
-	if rtAuth, ok := r.auth.(*runtime.ActorAuthenticator); ok {
-		binding, _, err := rtAuth.ResolveActorBinding(ctx, aud, authHeader)
-		if err != nil {
-			return nil, err
-		}
-		sessID := binding.ActorUID
-		if binding.ChatID != nil && strings.TrimSpace(*binding.ChatID) != "" {
-			sessID = strings.TrimSpace(*binding.ChatID)
-		}
-		return &machines.ActorIdentity{
-			SessionID:      sessID,
-			AgentNamespace: binding.Atespace,
-			AgentName:      binding.ActorName,
-			ToolAllowlist:  append([]string(nil), binding.ToolAllowlist...),
-			ToolDenylist:   append([]string(nil), binding.ToolDenylist...),
-		}, nil
-	}
-	id, err := r.auth.ResolveAgentIdentity(ctx, aud, authHeader)
-	if err != nil {
-		return nil, err
-	}
-	return &machines.ActorIdentity{
-		SessionID:      id.SessionID,
-		AgentNamespace: id.Namespace,
-		AgentName:      id.Name,
-	}, nil
-}
-
 // resolvedActorScope holds the verified Member and Thread owning a live Actor binding.
 type resolvedActorScope struct {
 	OrgID         string

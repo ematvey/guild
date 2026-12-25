@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -17,23 +16,6 @@ import (
 	"guild.dev/server/pkg/projects"
 	"guild.dev/server/pkg/testutil"
 )
-
-type stubFileReader struct {
-	data map[string][]byte
-	err  error
-}
-
-func (s *stubFileReader) ReadProjectFile(_ context.Context, machineID, _ string, workdir, relPath string) ([]byte, error) {
-	if s.err != nil {
-		return nil, s.err
-	}
-	key := machineID + "|" + workdir + "|" + relPath
-	b, ok := s.data[key]
-	if !ok {
-		return nil, errors.New("not found")
-	}
-	return b, nil
-}
 
 func setupProjectFixture(t *testing.T) (*pgxpool.Pool, *projects.Store, *http.ServeMux, *db.NotifyHub, string, string, string, string) {
 	t.Helper()
@@ -100,7 +82,7 @@ func doReq(mux *http.ServeMux, caller projects.Caller, method, path string, body
 }
 
 func TestProjectsCRUDAndNotify(t *testing.T) {
-	_, store, mux, notifyHub, orgID, aliceID, bobID, machineID := setupProjectFixture(t)
+	_, _, mux, notifyHub, orgID, aliceID, bobID, machineID := setupProjectFixture(t)
 	ctx := context.Background()
 
 	type notif struct {
@@ -175,25 +157,6 @@ func TestProjectsCRUDAndNotify(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &updated)
 	if updated.Name != "My App Renamed" || updated.PinnedAt == nil {
 		t.Fatalf("unexpected updated project: %+v", updated)
-	}
-
-	// ReadProjectAgentsMD returns file contents when present, "" when absent or offline.
-	reader := &stubFileReader{
-		data: map[string][]byte{
-			machineID + "|/home/user/workspace/my-app/|AGENTS.md": []byte("# Project Rules\nBe concise.\n"),
-		},
-	}
-	gotMD := store.ReadProjectAgentsMD(ctx, created.ID, reader)
-	if gotMD != "# Project Rules\nBe concise." {
-		t.Fatalf("unexpected AGENTS.md: %q", gotMD)
-	}
-	offlineReader := &stubFileReader{err: errors.New("machine_offline")}
-	if got := store.ReadProjectAgentsMD(ctx, created.ID, offlineReader); got != "" {
-		t.Fatalf("expected empty AGENTS.md when offline, got %q", got)
-	}
-	missingReader := &stubFileReader{data: map[string][]byte{}}
-	if got := store.ReadProjectAgentsMD(ctx, created.ID, missingReader); got != "" {
-		t.Fatalf("expected empty AGENTS.md when absent, got %q", got)
 	}
 
 	// Delete project emits notify and removes row.
@@ -369,7 +332,7 @@ func TestProjectUpdateBlocksMachineAndFolderDuringActiveTurn(t *testing.T) {
 }
 
 func TestProjectsCloudWorkspacesEnsureSpaceRenameAndDelete(t *testing.T) {
-	pool, store, mux, notifyHub, orgID, aliceID, bobID, machineID := setupProjectFixture(t)
+	pool, _, mux, notifyHub, orgID, aliceID, bobID, machineID := setupProjectFixture(t)
 	ctx := context.Background()
 
 	alice := projects.Caller{OrgID: orgID, UserID: aliceID, IsAdmin: false}
@@ -442,11 +405,6 @@ func TestProjectsCloudWorkspacesEnsureSpaceRenameAndDelete(t *testing.T) {
 		t.Fatalf("expected LinkedSpaceCount=1 on cloud2, got %d", cloud2.LinkedSpaceCount)
 	}
 
-	// ReadProjectAgentsMD returns "" for cloud project without calling reader.
-	if md := store.ReadProjectAgentsMD(ctx, cloud1.ID, &stubFileReader{data: map[string][]byte{"||AGENTS.md": []byte("nope")}}); md != "" {
-		t.Fatalf("expected empty AGENTS.md for cloud project, got %q", md)
-	}
-
 	// Renaming cloud2 does not alter the linked standalone Space name.
 	rec = doReq(mux, alice, http.MethodPatch, "/api/v1/projects/"+cloud2.ID, map[string]any{
 		"name": "Board Deck Q4",
@@ -482,31 +440,6 @@ func TestProjectsCloudWorkspacesEnsureSpaceRenameAndDelete(t *testing.T) {
 		t.Fatalf("unexpected attached project: %+v", attached)
 	}
 
-	// GET/POST /api/v1/projects/{id}/space resolves the linked standalone Space when present,
-	// and returns 404 (without creating a hidden space) when no space is linked.
-	rec = doReq(mux, alice, http.MethodGet, "/api/v1/projects/"+cloud2.ID+"/space", nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET linked space: %d %s", rec.Code, rec.Body.String())
-	}
-	var getSpaceResp struct {
-		SpaceID string `json:"space_id"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &getSpaceResp)
-	if getSpaceResp.SpaceID != linkedSpaceID {
-		t.Fatalf("GET /space returned %q want %q", getSpaceResp.SpaceID, linkedSpaceID)
-	}
-
-	rec = doReq(mux, alice, http.MethodPost, "/api/v1/projects/"+cloud1.ID+"/space", nil)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 when no space is linked, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	// Non-owner admin cannot call EnsureSpace on Alice's private project.
-	rec = doReq(mux, bobAdmin, http.MethodPost, "/api/v1/projects/"+cloud2.ID+"/space", nil)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 for non-owner EnsureSpace, got %d", rec.Code)
-	}
-
 	// Deleting cloud2 preserves the standalone Space (only the project_spaces link cascades).
 	rec = doReq(mux, alice, http.MethodDelete, "/api/v1/projects/"+cloud2.ID, nil)
 	if rec.Code != http.StatusOK {
@@ -520,86 +453,7 @@ func TestProjectsCloudWorkspacesEnsureSpaceRenameAndDelete(t *testing.T) {
 		t.Fatalf("expected linked standalone space to survive project delete, found %d", remainingSpaces)
 	}
 	_ = notifyHub
-}
-
-func TestProjectDeletePurgesSpaceS3Objects(t *testing.T) {
-	pool, store, _, _, orgID, aliceID, _, _ := setupProjectFixture(t)
-	ctx := context.Background()
-
-	var purged []string
-	store.WithObjectPurger(func(_ context.Context, keys []string) {
-		purged = append(purged, keys...)
-	})
-
-	proj, err := store.Create(ctx, orgID, aliceID, "Purge Me", "", "")
-	if err != nil {
-		t.Fatalf("Create project: %v", err)
-	}
-	// Attach a legacy project-owned Space to verify legacy S3 cleanup still works.
-	spaceID := crypto.UUIDv7()
-	if _, err := pool.Exec(ctx,
-		`INSERT INTO spaces (id, org_id, owner_user_id, name, description, visibility, auto_search, agent_writable, kind)
-		 VALUES ($1::uuid, $2::uuid, $3::uuid, 'Legacy Purge Space', '', 'private', false, true, 'project')`,
-		spaceID, orgID, aliceID,
-	); err != nil {
-		t.Fatalf("insert legacy project space: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE projects SET space_id = $1::uuid WHERE id = $2::uuid`, spaceID, proj.ID); err != nil {
-		t.Fatalf("attach legacy space: %v", err)
-	}
-
-	docID := crypto.UUIDv7()
-	verID := crypto.UUIDv7()
-	assetID := crypto.UUIDv7()
-	origKey := "spaces/" + orgID + "/" + spaceID + "/" + docID + "/" + verID + "/spec.pdf"
-	mdKey := "spaces/" + orgID + "/" + spaceID + "/" + docID + "/" + verID + "/converted.md"
-	spansKey := "spaces/" + orgID + "/" + spaceID + "/" + docID + "/" + verID + "/spans.json"
-	assetKey := "spaces/" + orgID + "/" + spaceID + "/assets/" + assetID + "/diagram.png"
-
-	if _, err := pool.Exec(ctx,
-		`INSERT INTO space_documents (id, org_id, space_id, title, filename, content_type, file_ext, current_version_num, status)
-		 VALUES ($1::uuid, $2::uuid, $3::uuid, 'Spec', 'spec.pdf', 'application/pdf', 'pdf', 1, 'ready')`,
-		docID, orgID, spaceID,
-	); err != nil {
-		t.Fatalf("insert space_document: %v", err)
-	}
-	if _, err := pool.Exec(ctx,
-		`INSERT INTO space_document_versions (id, org_id, space_id, document_id, version_num, filename, content_type, size_bytes, sha256, original_s3_key, markdown_s3_key)
-		 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 1, 'spec.pdf', 'application/pdf', 128, 'abc', $5, $6)`,
-		verID, orgID, spaceID, docID, origKey, mdKey,
-	); err != nil {
-		t.Fatalf("insert space_document_version: %v", err)
-	}
-	if _, err := pool.Exec(ctx,
-		`UPDATE space_documents SET current_version_id = $1::uuid WHERE id = $2::uuid`,
-		verID, docID,
-	); err != nil {
-		t.Fatalf("set current_version_id: %v", err)
-	}
-	if _, err := pool.Exec(ctx,
-		`INSERT INTO space_assets (id, org_id, space_id, document_id, filename, content_type, size_bytes, sha256, s3_key)
-		 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'diagram.png', 'image/png', 64, 'def', $5)`,
-		assetID, orgID, spaceID, docID, assetKey,
-	); err != nil {
-		t.Fatalf("insert space_asset: %v", err)
-	}
-
-	if err := store.Delete(ctx, orgID, proj.ID, aliceID); err != nil {
-		t.Fatalf("Delete project: %v", err)
-	}
-
-	got := make(map[string]bool, len(purged))
-	for _, k := range purged {
-		got[k] = true
-	}
-	for _, want := range []string{origKey, mdKey, spansKey, assetKey} {
-		if !got[want] {
-			t.Fatalf("expected purger to receive key %q, got %v", want, purged)
-		}
-	}
-	if len(purged) != 4 {
-		t.Fatalf("expected exactly 4 purged keys, got %d: %v", len(purged), purged)
-	}
+	_ = bobAdmin
 }
 
 func TestSharedProjectsAccessInstructionsAndMachineIsolation(t *testing.T) {

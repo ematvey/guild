@@ -12,7 +12,6 @@ import {
   withdrawQueued,
   compactChat,
 } from "../../../lib/api/chats";
-import { machineId } from "../../../lib/machine-rpc";
 import { prepareTurn } from "../../../lib/api/skills";
 import { setChatApproval, type ChatApprovalMode } from "../../../lib/api/approvals";
 import { readDraft, writeDraft } from "../../../lib/drafts";
@@ -21,7 +20,6 @@ import {
   detachCommandDraft,
   forgetCommand,
   matchesCommandDraft,
-  prepareOnSendingMachine,
   recoveryDraft,
   rememberCommand,
   submitCommand,
@@ -30,7 +28,6 @@ import {
 } from "../../../lib/outgoing-command";
 import type { RenderBlock } from "../../../lib/thread-reducer";
 import { outgoingProjectId, type PickedProject } from "../../projects/projects";
-import { projectsStore } from "../chat-stores";
 import type { ComposerHandle } from "./use-composer";
 import type { ThreadStoreHandle } from "./use-thread-store";
 import type { RoutePatch } from "../route";
@@ -52,7 +49,6 @@ export interface OutgoingDeps {
     currentProject: PickedProject | null;
     pickedProjectRef: RefObject<PickedProject | null>;
     approvalMode: ChatApprovalMode | "default";
-    kagentAgentUid?: string;
   };
   /** Chats the first send created, whose fresh state the view must not
    *  refetch over. */
@@ -95,7 +91,7 @@ export function useOutgoing(deps: OutgoingDeps) {
   } = composer;
   const { store, setSendPending, openChatIdRef, loadSeq, stopping, setStopping } = thread;
   const { compacting, compactionAvailable } = thread.view;
-  const { openRow, currentProject, pickedProjectRef, approvalMode } = target;
+  const { pickedProjectRef, approvalMode } = target;
   const [pendingSubmitId, setPendingSubmitId] = useState<string | null>(null);
   const [stoppingAndSendingMessage, setStoppingAndSendingMessage] = useState<string | null>(null);
 
@@ -334,7 +330,6 @@ export function useOutgoing(deps: OutgoingDeps) {
             body.sendMode,
             body.skillsIndex,
             body.instructions,
-            body.kagentAgentUid,
             body.spaceRefs,
           );
         },
@@ -432,23 +427,14 @@ export function useOutgoing(deps: OutgoingDeps) {
     )
       return;
     if (!chatId && [...outgoingRef.current.values()].some((c) => c.running && c.originChatId === null)) return;
-    const selected = currentProject ? projectsStore.get()?.find((p) => p.id === currentProject.id) : undefined;
-    const executor = selected?.machine_id ?? (currentProject ? (openRow?.machine_id ?? undefined) : undefined);
     const command = captureCommand({
       id: crypto.randomUUID(),
       originChatId: chatId,
-      ...(!chatId && target.kagentAgentUid ? { kagentAgentUid: target.kagentAgentUid } : {}),
       chatId,
       text,
       createProjectId: pickedProjectRef.current?.id ?? null,
       projectId: outgoingProjectId(pickedProjectRef.current),
-      projectFolder: currentProject?.folder ?? selected?.folder,
-      prepareLocally: prepareOnSendingMachine(
-        HAS_ENGINE,
-        !!currentProject,
-        executor ?? undefined,
-        HAS_ENGINE ? machineId() : "",
-      ),
+      prepareLocally: HAS_ENGINE,
       sendMode: busy ? (mode === "stop_and_send" ? "stop_and_send" : "queue") : undefined,
       ...(spaceRefs.length > 0 ? { spaceRefs } : {}),
       attachments,

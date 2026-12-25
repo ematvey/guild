@@ -29,14 +29,9 @@ export function updateProject(id: string, patch: UpdateProjectRequest): Promise<
   return request<Project>("PUT", `/api/v1/projects/${encodeURIComponent(id)}`, patch);
 }
 
-/** Deletes a project and its workspace Space (owner-only). */
+/** Deletes a project (owner-only). */
 export function deleteProject(id: string): Promise<{ ok: boolean }> {
   return request<{ ok: boolean }>("DELETE", `/api/v1/projects/${encodeURIComponent(id)}`);
-}
-
-/** Ensures a project has a linked workspace Space, provisioning one if absent. */
-export function ensureProjectSpace(projectId: string): Promise<{ space_id: string }> {
-  return request<{ space_id: string }>("POST", `/api/v1/projects/${encodeURIComponent(projectId)}/space`);
 }
 
 export interface LinkedProjectSpace {

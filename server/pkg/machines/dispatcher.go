@@ -2,7 +2,6 @@ package machines
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -322,38 +321,6 @@ func (d *Dispatcher) MachineRequest(ctx context.Context, machineID, orgID, op st
 		return json.RawMessage(res.Content), nil
 	}
 	return json.RawMessage("null"), nil
-}
-
-// ReadProjectFile implements projects.MachineFileReader so Dispatcher can read
-// AGENTS.md or other relative Project files directly from a paired Machine.
-func (d *Dispatcher) ReadProjectFile(ctx context.Context, machineID, orgID, workdir, relPath string) ([]byte, error) {
-	if err := ValidateProjectRelPath(relPath); err != nil {
-		return nil, err
-	}
-	out, err := d.Dispatch(ctx, ToolDispatchRequest{
-		MachineID: machineID,
-		OrgID:     orgID,
-		Tool:      "fs.read_project_v1",
-		Args:      map[string]any{"path": relPath},
-		Workdir:   workdir,
-		Timeout:   8 * time.Second,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if out.IsError {
-		if out.Error != "" {
-			return nil, errors.New(out.Error)
-		}
-		return nil, errors.New("read project file failed")
-	}
-	var parsed struct {
-		DataB64 string `json:"data_b64"`
-	}
-	if err := json.Unmarshal([]byte(out.Content), &parsed); err != nil {
-		return nil, fmt.Errorf("invalid machine read response: %w", err)
-	}
-	return base64.StdEncoding.DecodeString(parsed.DataB64)
 }
 
 func (d *Dispatcher) roundTrip(ctx context.Context, machineID string, frame MachineOutboundFrame, timeout time.Duration) (MachineInboundResult, error) {

@@ -8,7 +8,6 @@ import { daemonFs } from "../../../lib/fs-bridge";
 import { listSkills } from "../../../lib/skills";
 import { applyMention, detectMention, type MentionSpan } from "../../../lib/skill-mention";
 import { useSpaces } from "../../spaces/spaces-store";
-import { projectsStore } from "../chat-stores";
 import { BrowserSendStore } from "../../../lib/browser-send-store";
 import {
   canPersistDraft,
@@ -182,7 +181,6 @@ export function extractSpaceRefsFromPrompt(
 /** Returns all Spaces and Project workspaces the caller can `@`-mention. */
 export function useMentionableSpaces(): MentionableSpace[] {
   const { spaces } = useSpaces();
-  const projects = projectsStore.use();
   return useMemo<MentionableSpace[]>(() => {
     const byId = new Map<string, MentionableSpace>();
     for (const s of spaces) {
@@ -194,19 +192,8 @@ export function useMentionableSpaces(): MentionableSpace[] {
         documentCount: s.document_count,
       });
     }
-    for (const p of projects ?? []) {
-      if (!p.space_id || byId.has(p.space_id)) continue;
-      byId.set(p.space_id, {
-        id: p.space_id,
-        name: p.name,
-        description: p.description || undefined,
-        kind: "project",
-        projectId: p.id,
-        documentCount: p.doc_count,
-      });
-    }
     return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
-  }, [spaces, projects]);
+  }, [spaces]);
 }
 
 export function useComposer({

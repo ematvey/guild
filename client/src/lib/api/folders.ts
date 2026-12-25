@@ -1,18 +1,6 @@
-// Folder sources: the app-process commands that browse local and remote
-// directories, plus machine pairing tokens (spec §5).
-
-import { invoke } from "@tauri-apps/api/core";
+// Remote machine directory browsing and desktop machine pairing tokens.
 
 import { request } from "./request";
-
-// ---- Folder sources (app-process commands; spec §5) ----
-
-/** One WSL distro as a folder source. */
-export interface Distro {
-  name: string;
-  running: boolean;
-  pretty_name?: string | null;
-}
 
 /** One row of a directory listing. */
 export interface DirEntry {
@@ -20,30 +8,9 @@ export interface DirEntry {
   is_dir: boolean;
 }
 
-export async function listWslDistros(): Promise<Distro[]> {
-  return invoke<Distro[]>("list_wsl_distros");
-}
-
-/** The distro's default user home (LINUX path, e.g. /home/me); null when
- * unavailable. Cached per boot in the app process. */
-export async function wslHome(distro: string): Promise<string | null> {
-  return invoke<string | null>("wsl_home", { distro });
-}
-
-/** The distro's PRETTY_NAME (e.g. Arch Linux); null when unknown. Fetched
- * on first browse (user-driven), cached per boot in the app process. */
-export async function wslPrettyName(distro: string): Promise<string | null> {
-  return invoke<string | null>("wsl_pretty_name", { distro });
-}
-
-/** Unfiltered directory listing (dotfiles included), dirs first. */
-export async function listDir(path: string): Promise<DirEntry[]> {
-  return invoke<DirEntry[]>("list_dir", { path });
-}
-
 /** A filesystem op on a REMOTE machine's executor socket, relayed by the
  * server (owner-scoped). `fs_list` → DirEntry[], `fs_home` → home path. */
-export async function machineFsRequest(
+async function machineFsRequest(
   machineId: string,
   op: "fs_list" | "fs_home",
   payload: Record<string, unknown> = {},

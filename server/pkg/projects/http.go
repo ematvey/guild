@@ -43,8 +43,6 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("PATCH /api/v1/projects/{id}", h.requireUser(http.HandlerFunc(h.handleUpdate)))
 	mux.Handle("PUT /api/v1/projects/{id}", h.requireUser(http.HandlerFunc(h.handleUpdate)))
 	mux.Handle("DELETE /api/v1/projects/{id}", h.requireUser(http.HandlerFunc(h.handleDelete)))
-	mux.Handle("GET /api/v1/projects/{id}/space", h.requireUser(http.HandlerFunc(h.handleEnsureSpace)))
-	mux.Handle("POST /api/v1/projects/{id}/space", h.requireUser(http.HandlerFunc(h.handleEnsureSpace)))
 	mux.Handle("GET /api/v1/projects/{id}/spaces", h.requireUser(http.HandlerFunc(h.handleListLinkedSpaces)))
 	mux.Handle("POST /api/v1/projects/{id}/spaces", h.requireUser(http.HandlerFunc(h.handleLinkSpace)))
 	mux.Handle("DELETE /api/v1/projects/{id}/spaces/{spaceId}", h.requireUser(http.HandlerFunc(h.handleUnlinkSpace)))
@@ -187,25 +185,6 @@ func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-}
-
-func (h *Handler) handleEnsureSpace(w http.ResponseWriter, r *http.Request) {
-	c, ok := h.caller(r.Context())
-	if !ok {
-		writeError(w, errInternal("missing caller"))
-		return
-	}
-	id := r.PathValue("id")
-	if !crypto.IsUUID(id) {
-		writeError(w, errBadRequest("invalid project id"))
-		return
-	}
-	spaceID, err := h.store.EnsureSpace(r.Context(), c.OrgID, id, c.UserID)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"space_id": spaceID})
 }
 
 func (h *Handler) handleListLinkedSpaces(w http.ResponseWriter, r *http.Request) {

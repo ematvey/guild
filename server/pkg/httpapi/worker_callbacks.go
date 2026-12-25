@@ -108,10 +108,9 @@ func (b *bufferedResponseWriter) WriteHeader(statusCode int)  { b.status = statu
 func (b *bufferedResponseWriter) Write(p []byte) (int, error) { return b.body.Write(p) }
 
 func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexec.IngressClient, pool *pgxpool.Pool,
-	users *auth.Store, profiles *runtime.Store, machineTools *machines.MCPHandler, guildTools *mcptools.Handler,
+	users *auth.Store, profiles *runtime.Store, machineTools *machines.ToolHandler, guildTools *mcptools.Handler,
 	notifier *push.Notifier, logger *slog.Logger, skillsSvc *skills.Service, projectsStore *projects.Store,
-	machineReader projects.MachineFileReader, personalMCP *mcp.Aggregator,
-	clientToolTimeout time.Duration, dispatchWG *sync.WaitGroup, natsBus *bus.Bus) {
+	personalMCP *mcp.Aggregator, clientToolTimeout time.Duration, dispatchWG *sync.WaitGroup, natsBus *bus.Bus) {
 	if clientToolTimeout <= 0 {
 		clientToolTimeout = defaultClientToolTimeout
 	}
@@ -170,7 +169,7 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 				label = dn
 			}
 		}
-		var projectID, projectSpaceID string
+		var projectID string
 		if chatProjectID != nil {
 			projectID = strings.TrimSpace(*chatProjectID)
 		}
@@ -180,52 +179,19 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 		if projectID == "" && turn.ProjectID != nil {
 			projectID = strings.TrimSpace(*turn.ProjectID)
 		}
-		if crypto.IsUUID(projectID) && projectsStore != nil {
-			if proj, perr := projectsStore.Get(ctx, turn.OrgID, projectID, turn.UserID); perr == nil && proj != nil && proj.ArchivedAt == nil && proj.SpaceID != nil {
-				if sid := strings.TrimSpace(*proj.SpaceID); crypto.IsUUID(sid) {
-					projectSpaceID = sid
-				}
-			}
-		}
 		rawRefs := admitted.SpaceRefs
 		if len(rawRefs) == 0 {
 			rawRefs = turn.SpaceRefs
 		}
 		var spaceRefs []mcptools.SpaceRefPrompt
 		if len(rawRefs) > 0 {
-			var projectBySpaceID map[string]projects.ProjectRow
-			if projectsStore != nil {
-				if accessibleProjects, perr := projectsStore.ListForCaller(ctx, turn.OrgID, turn.UserID, role == "admin", false); perr == nil && len(accessibleProjects) > 0 {
-					projectBySpaceID = make(map[string]projects.ProjectRow, len(accessibleProjects))
-					for _, p := range accessibleProjects {
-						if p.SpaceID != nil && strings.TrimSpace(*p.SpaceID) != "" {
-							projectBySpaceID[strings.TrimSpace(*p.SpaceID)] = p
-						}
-					}
-				}
-			}
 			spaceRefs = make([]mcptools.SpaceRefPrompt, 0, len(rawRefs))
 			for _, ref := range rawRefs {
-				promptRef := mcptools.SpaceRefPrompt{
+				spaceRefs = append(spaceRefs, mcptools.SpaceRefPrompt{
 					Kind:  ref.Kind,
 					ID:    ref.ID,
 					Label: ref.Label,
-				}
-				if strings.EqualFold(strings.TrimSpace(ref.Kind), "space") {
-					if proj, ok := projectBySpaceID[strings.TrimSpace(ref.ID)]; ok {
-						promptRef.ProjectID = proj.ID
-						promptRef.ProjectName = proj.Name
-						promptRef.ProjectDescription = proj.Description
-						promptRef.ProjectInstructions = proj.Instructions
-						promptRef.ProjectFolder = proj.Folder
-						if proj.MachineLabel != nil {
-							promptRef.ProjectMachineLabel = *proj.MachineLabel
-						}
-						promptRef.ProjectDocCount = proj.DocCount
-						promptRef.IsCurrentProject = proj.ID == projectID
-					}
-				}
-				spaceRefs = append(spaceRefs, promptRef)
+				})
 			}
 		}
 		policy := profile.MCPPolicy
@@ -239,7 +205,6 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 				Label:               label,
 				Role:                role,
 				ProjectID:           projectID,
-				ProjectSpaceID:      projectSpaceID,
 				SpaceRefs:           spaceRefs,
 				ToolAllowlist:       policy.ToolAllowlist,
 				ToolDenylist:        policy.ToolDenylist,
@@ -301,15 +266,6 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			}
 		}
 		if includeMachine {
-			if binding, err := machineTools.RestateProject(ctx, turn.OrgID, turn.UserID, turn.ChatID, turn.MessageID); err == nil {
-				if instructions := projects.ReadProjectAgentsMD(ctx, projectsStore, binding.ProjectID, machineReader); instructions != "" {
-					header := "## Project Instructions (AGENTS.md)"
-					if project, err := projectsStore.Get(ctx, turn.OrgID, binding.ProjectID, turn.UserID); err == nil && project != nil && strings.TrimSpace(project.Name) != "" {
-						header = "## Project Instructions (AGENTS.md — " + strings.TrimSpace(project.Name) + ")"
-					}
-					instructionParts = append(instructionParts, header+"\n\n"+instructions)
-				}
-			}
 			if machineSection := machineTools.BuildMachinesPromptSection(ctx, turn.OrgID, turn.UserID); machineSection != "" {
 				instructionParts = append(instructionParts, machineSection)
 			}
@@ -510,7 +466,7 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			return
 		}
 		tools := make([]agentloop.ToolDef, 0)
-		for _, def := range machineTools.RestateDynamicToolDefinitions(actor.ToolAllowlist, actor.ToolDenylist) {
+		for _, def := range machineTools.ToolDefinitions(actor.ToolAllowlist, actor.ToolDenylist) {
 			name, _ := def["name"].(string)
 			if !toolPolicy.Allows(machineToolServerSlug(name), name) {
 				continue
@@ -523,6 +479,10 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 	})
 	workerCallback(mux, restateexec.MachineDispatchPath, key, func(w http.ResponseWriter, r *http.Request, req restateexec.MachineDispatch) {
 		turn := req.Turn
+		if !machines.IsMachineTool(req.Call.Name) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 		isReadMachineTool := machines.IsMachineReadTool(req.Call.Name)
 		if ingress == nil || req.AwakeableID == "" || len(req.AwakeableID) > 256 ||
 			strings.ContainsAny(req.AwakeableID, "/?#") ||
@@ -532,7 +492,7 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			return
 		}
 		resolved, err := resolve(r.Context(), turn)
-		if err != nil || !resolved.includeMachine || !machines.IsDynamicMachineTool(req.Call.Name) ||
+		if err != nil || !resolved.includeMachine ||
 			!resolved.toolPolicy.Allows(machineToolServerSlug(req.Call.Name), req.Call.Name) {
 			w.WriteHeader(http.StatusForbidden)
 			return
@@ -563,7 +523,7 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 				}
 				cancel()
 			}()
-			content, failed := machineTools.ExecuteDynamicRestateTool(
+			content, failed := machineTools.ExecuteTool(
 				ctx, turn.OrgID, turn.UserID, turn.ChatID, turn.MessageID,
 				req.Call.Name, req.Call.Arguments, req.ApprovalEventID,
 				actor.ToolAllowlist, actor.ToolDenylist,

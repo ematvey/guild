@@ -208,12 +208,8 @@ func (h *SearchHandler) handleSearch(w http.ResponseWriter, r *http.Request) {
 	// Load caller's projects first when either project or space_doc search is requested,
 	// so project-owned workspace Spaces can be included in Space document search and
 	// mapped back to their owning Project route.
-	var (
-		allProjects     []projects.ProjectRow
-		projectSpaceIDs []string
-		projectBySpace  = map[string]projects.ProjectRow{}
-	)
-	if (kinds[SearchKindProject] || kinds[SearchKindSpaceDoc]) && h.deps.Projects != nil {
+	var allProjects []projects.ProjectRow
+	if kinds[SearchKindProject] && h.deps.Projects != nil {
 		active, err := h.deps.Projects.List(ctx, u.OrgID, u.ID, false)
 		if err != nil {
 			h.warnIfReal(ctx, "global search: projects list failed", err)
@@ -225,12 +221,6 @@ func (h *SearchHandler) handleSearch(w http.ResponseWriter, r *http.Request) {
 			h.warnIfReal(ctx, "global search: archived projects list failed", err)
 		} else {
 			allProjects = append(allProjects, archived...)
-		}
-		for _, p := range allProjects {
-			if p.SpaceID != nil && *p.SpaceID != "" && p.ArchivedAt == nil {
-				projectSpaceIDs = append(projectSpaceIDs, *p.SpaceID)
-				projectBySpace[*p.SpaceID] = p
-			}
 		}
 	}
 
@@ -311,43 +301,27 @@ func (h *SearchHandler) handleSearch(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	// 2. Projects (member-owned, active + archived).
+	// 2. Projects (member-accessible, active + archived).
 	if kinds[SearchKindProject] && len(allProjects) > 0 {
 		run(func() {
 			matched := make([]GlobalSearchHit, 0)
 			for _, p := range allProjects {
-				machine := ""
-				if p.MachineLabel != nil {
-					machine = *p.MachineLabel
-				}
-				score := matchScore(q, p.Name, p.Folder, machine)
+				score := matchScore(q, p.Name, p.Description)
 				if score <= 0 {
 					continue
 				}
 				if p.ArchivedAt != nil {
 					score *= 0.85
 				}
-				subtitle := machine
-				if subtitle == "" {
-					subtitle = p.Folder
-				}
-				snippet := ""
-				if p.Folder != "" && p.Folder != subtitle {
-					snippet = p.Folder
-				}
 				matched = append(matched, GlobalSearchHit{
 					Kind:     SearchKindProject,
 					ID:       p.ID,
 					Title:    p.Name,
-					Subtitle: subtitle,
-					Snippet:  snippet,
+					Subtitle: p.Description,
 					TS:       p.CreatedAt,
 					Score:    score,
 					Meta: map[string]any{
-						"folder":        p.Folder,
-						"machine_label": p.MachineLabel,
-						"archived":      p.ArchivedAt != nil,
-						"space_id":      p.SpaceID,
+						"archived": p.ArchivedAt != nil,
 					},
 				})
 			}
@@ -397,7 +371,7 @@ func (h *SearchHandler) handleSearch(w http.ResponseWriter, r *http.Request) {
 			viewer := spaces.Viewer{OrgID: u.OrgID, UserID: u.ID, Email: u.Email, Role: u.Role}
 			// Request limit+1 to detect truncation cleanly.
 			fetchLimit := min(limit+1, spaces.MaxSearchLimit)
-			rawHits, err := h.deps.Spaces.SearchFast(ctx, viewer, q, projectSpaceIDs, fetchLimit)
+			rawHits, err := h.deps.Spaces.SearchFast(ctx, viewer, q, nil, fetchLimit)
 			if err != nil {
 				h.warnIfReal(ctx, "global search: space documents search failed", err)
 				return
@@ -420,10 +394,6 @@ func (h *SearchHandler) handleSearch(w http.ResponseWriter, r *http.Request) {
 					meta["page_number"] = *sh.PageNumber
 				}
 				subtitle := sh.SpaceName
-				if proj, isProjectSpace := projectBySpace[sh.SpaceID]; isProjectSpace {
-					meta["project_id"] = proj.ID
-					subtitle = proj.Name
-				}
 				if sh.HeadingPath != "" {
 					if subtitle != "" {
 						subtitle = subtitle + " / " + sh.HeadingPath

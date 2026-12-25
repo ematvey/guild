@@ -23,21 +23,15 @@ type Caller struct {
 // CallerLookup resolves the authenticated caller from a request context.
 type CallerLookup func(ctx context.Context) (Caller, bool)
 
-// ManagedAgentCreator provisions a managed kagent Agent when POST /api/v1/agents is enabled.
-type ManagedAgentCreator interface {
-	CreateManagedAgent(ctx context.Context, caller Caller, payload map[string]any) (any, error)
-}
-
 // Handler exposes PostgreSQL-only Usage, Activity Conversations, Run history,
 // and read-only legacy Agent/Coordinator endpoints.
 type Handler struct {
-	store          *Store
-	managedCreator ManagedAgentCreator
-	chatCreator    AgentThreadChatCreator
-	turnSubmitter  AgentTurnSubmitter
-	requireUser    func(http.Handler) http.Handler
-	caller         CallerLookup
-	skipGetRun     bool
+	store         *Store
+	chatCreator   AgentThreadChatCreator
+	turnSubmitter AgentTurnSubmitter
+	requireUser   func(http.Handler) http.Handler
+	caller        CallerLookup
+	skipGetRun    bool
 }
 
 // WithSkipGetRunRoute omits GET /api/v1/runs/{id} during RegisterRoutes when
@@ -55,15 +49,13 @@ func (h *Handler) ServeGetRun(w http.ResponseWriter, r *http.Request) {
 // NewHandler creates an analytics Handler.
 func NewHandler(
 	store *Store,
-	managedCreator ManagedAgentCreator,
 	requireUser func(http.Handler) http.Handler,
 	caller CallerLookup,
 ) *Handler {
 	return &Handler{
-		store:          store,
-		managedCreator: managedCreator,
-		requireUser:    requireUser,
-		caller:         caller,
+		store:       store,
+		requireUser: requireUser,
+		caller:      caller,
 	}
 }
 
@@ -664,30 +656,11 @@ func (h *Handler) handleSubmitAgentTurn(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *Handler) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
-	c, ok := h.caller(r.Context())
-	if !ok {
+	if _, ok := h.caller(r.Context()); !ok {
 		writeError(w, errInternal("missing caller"))
 		return
 	}
-	if h.managedCreator == nil {
-		writeError(w, errMethodNotAllowed("managed kagent Agent provisioning is configured through Control Center"))
-		return
-	}
-	if !c.IsAdmin {
-		writeError(w, errForbidden("only admins may provision managed kagent Agents"))
-		return
-	}
-	var payload map[string]any
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&payload); err != nil {
-		writeError(w, errBadRequest("invalid JSON body"))
-		return
-	}
-	created, err := h.managedCreator.CreateManagedAgent(r.Context(), c, payload)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, created)
+	writeError(w, errMethodNotAllowed("execution profiles are managed in Control Center"))
 }
 
 func (h *Handler) handleGetCoordination(w http.ResponseWriter, r *http.Request) {

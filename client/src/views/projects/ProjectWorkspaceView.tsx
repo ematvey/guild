@@ -1,8 +1,6 @@
-// Unified Project surface for BOTH `/project/<id>` (Shared Project Home) and
-// `/project/<id>/workspace[/folder/<fid>|/doc/<did>]` (Workspace Space tab).
-// Matches the borderless liquid-glass top bar, centered auto-resizing composer,
-// Project instructions, Workspace doc strip, Sharing AccessPanel, and private
-// per-member chats list.
+// Project Home surface (`/project/<id>`): borderless liquid-glass top bar,
+// centered auto-resizing composer, Project instructions, linked standalone
+// Spaces, Sharing AccessPanel, and private per-member chats list.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
@@ -11,7 +9,6 @@ import {
   CalendarDot,
   CaretLeft,
   CaretRight,
-  Chat,
   Check,
   DotsThree,
   Folder,
@@ -60,7 +57,6 @@ import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import type { ChatApprovalMode } from "../../lib/api/approvals";
 import {
   deleteProject,
-  ensureProjectSpace,
   linkProjectSpace,
   listProjectSpaces,
   shareSpaceWithProject,
@@ -73,7 +69,6 @@ import type { DraftAttachment } from "../../lib/outgoing-command";
 import { relativeTime } from "../../lib/relative-time";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { AccessPanel } from "../access/AccessPanel";
-import { SpaceWorkspace, SpaceWorkspaceSkeleton, type SpaceWorkspaceNavigateTarget } from "../spaces/SpacesPage";
 import type { SpacesRoute } from "../spaces/spaces-route";
 import { APPROVAL_MODES } from "../thread/approval";
 import { AttachmentFileChip, AttachmentImageThumb, modalityOf } from "../thread/attachments";
@@ -95,7 +90,7 @@ import {
   type MentionableSpace,
   type PickedSpaceMention,
 } from "../thread/hooks/use-composer";
-import { isImeEnter, type ProjectWorkspaceRoute } from "../thread/route";
+import { isImeEnter } from "../thread/route";
 import { byRecentActivity, type PickedProject } from "./projects";
 
 /** Airy full-width thread row for Project Home (`Your chats`), using compact
@@ -274,18 +269,8 @@ function ProjectChatRow({
 
 export interface ProjectWorkspaceViewProps {
   projectId: string;
-  activeTab: "chats" | "workspace";
-  workspace: ProjectWorkspaceRoute | null;
   chatId?: string | null;
-  onNavigateWorkspace: (next: ProjectWorkspaceRoute, opts?: { replace?: boolean }) => void;
-  onNavigateProjectWorkspace?: (
-    targetProjectId: string,
-    next: ProjectWorkspaceRoute,
-    opts?: { replace?: boolean },
-  ) => void;
   onNavigateSpace?: (next: SpacesRoute, opts?: { replace?: boolean }) => void;
-  onOpenChats: (projectId: string) => void;
-  onOpenWorkspace: (projectId: string) => void;
   onOpenChat: (chatId: string) => void;
   onNewChat: (project: PickedProject) => void;
   onStartProjectChat?: (project: PickedProject, opts: StartProjectChatOptions) => void;
@@ -299,14 +284,8 @@ const linkedSpacesCache = new Map<string, LinkedProjectSpace[]>();
 
 export function ProjectWorkspaceView({
   projectId,
-  activeTab,
-  workspace,
   chatId = null,
-  onNavigateWorkspace,
-  onNavigateProjectWorkspace,
   onNavigateSpace,
-  onOpenChats,
-  onOpenWorkspace: _onOpenWorkspace,
   onOpenChat,
   onNewChat,
   onStartProjectChat,
@@ -368,9 +347,6 @@ export function ProjectWorkspaceView({
   const [newSpaceName, setNewSpaceName] = useState("");
   const [newSpaceDesc, setNewSpaceDesc] = useState("");
   const [creatingSpace, setCreatingSpace] = useState(false);
-  const [provisionedSpaceId, setProvisionedSpaceId] = useState<string | null>(null);
-  const [provisionError, setProvisionError] = useState<string | null>(null);
-  const [retryToken, setRetryToken] = useState(0);
 
   const cachedLinkedSpaces = linkedSpacesCache.get(projectId);
   const linkedSpaces: LinkedProjectSpace[] | null =
@@ -450,8 +426,6 @@ export function ProjectWorkspaceView({
     setCreateSpaceOpen(false);
     setNewSpaceName("");
     setNewSpaceDesc("");
-    setProvisionedSpaceId(null);
-    setProvisionError(null);
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
   }, [projectId]);
 
@@ -563,27 +537,6 @@ export function ProjectWorkspaceView({
     [selectedSpaceIds, homePrompt, mentionableSpaces, pickedMentions, autoGrowHomeComposer, acceptHomeSpaceMention],
   );
 
-  const effectiveSpaceId = project?.space_id || provisionedSpaceId;
-
-  // Resolve a linked Space if a legacy `/project/<id>/workspace` URL is opened.
-  useEffect(() => {
-    if (activeTab !== "workspace" || !project || effectiveSpaceId) return;
-    let cancelled = false;
-    setProvisionError(null);
-    void ensureProjectSpace(project.id)
-      .then((res) => {
-        if (cancelled) return;
-        setProvisionedSpaceId(res.space_id);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setProvisionError(err instanceof Error ? err.message : "Could not initialize project workspace");
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeTab, project?.id, effectiveSpaceId, retryToken]);
-
   // Load linked standalone Spaces whenever Project Home is active or sharing changes.
   const refreshLinkedSpaces = useCallback(async () => {
     if (!project) return;
@@ -600,7 +553,7 @@ export function ProjectWorkspaceView({
   }, [project?.id]);
 
   useEffect(() => {
-    if (activeTab !== "chats" || !project) return;
+    if (!project) return;
     const targetId = project.id;
     let cancelled = false;
     void listProjectSpaces(targetId)
@@ -619,7 +572,6 @@ export function ProjectWorkspaceView({
       cancelled = true;
     };
   }, [
-    activeTab,
     project?.id,
     project?.linked_space_count,
     project?.shared,
@@ -741,60 +693,7 @@ export function ProjectWorkspaceView({
     return projectChats.filter((chat) => (chat.title ?? "New chat").toLowerCase().includes(q));
   }, [projectChats, chatQuery]);
 
-  const handleWorkspaceNavigate = useCallback(
-    (next: SpaceWorkspaceNavigateTarget, opts?: { replace?: boolean }) => {
-      const nextShowDeleted = next.showDeleted !== undefined ? next.showDeleted : Boolean(workspace?.showDeleted);
-      const patch: ProjectWorkspaceRoute = {};
-      if (next.docId) {
-        patch.docId = next.docId;
-        if (next.versionId) patch.versionId = next.versionId;
-        if (next.mode === "edit") patch.mode = "edit";
-        if (typeof next.chunk === "number") patch.chunk = next.chunk;
-        if (typeof next.page === "number") patch.page = next.page;
-        if (next.panel) patch.panel = next.panel;
-      } else if (next.folderId) {
-        patch.folderId = next.folderId;
-      }
-      if (nextShowDeleted) {
-        patch.showDeleted = true;
-      }
-
-      if (next.spaceId && effectiveSpaceId && next.spaceId !== effectiveSpaceId) {
-        const otherProject =
-          projects?.find((p) => p.space_id === next.spaceId) ??
-          archivedProjects?.find((p) => p.space_id === next.spaceId) ??
-          null;
-        if (otherProject && onNavigateProjectWorkspace) {
-          onNavigateProjectWorkspace(otherProject.id, patch, opts);
-          return;
-        }
-        if (onNavigateSpace) {
-          onNavigateSpace({ spaceId: next.spaceId, ...patch }, opts);
-          return;
-        }
-      }
-
-      onNavigateWorkspace(patch, opts);
-    },
-    [
-      archivedProjects,
-      effectiveSpaceId,
-      onNavigateProjectWorkspace,
-      onNavigateSpace,
-      onNavigateWorkspace,
-      projects,
-      workspace?.showDeleted,
-    ],
-  );
-
   if (projects === null) {
-    if (activeTab === "workspace") {
-      return (
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-          <SpaceWorkspaceSkeleton surface="project" hasOpenDoc={Boolean(workspace?.docId)} />
-        </div>
-      );
-    }
     return (
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
         <div
@@ -996,95 +895,66 @@ export function ProjectWorkspaceView({
     </DropdownMenu>
   );
 
-  const workspaceHeaderActions = (
-    <div className="flex shrink-0 items-center gap-1.5">
-      {!isArchived && (
-        <button
-          type="button"
-          onClick={() => setShareOpen(true)}
-          className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-sm text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
-          title="Project sharing"
-        >
-          <Users className="size-4 shrink-0" aria-hidden="true" />
-          <span className="hidden lg:inline">{sharingButtonLabel}</span>
-        </button>
-      )}
-      <button
-        type="button"
-        onClick={() => onOpenChats(project.id)}
-        className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-sm text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
-        title="Back to project overview"
-      >
-        <Chat className="size-4 shrink-0" aria-hidden="true" />
-        <span className="hidden sm:inline">Overview</span>
-      </button>
-      {projectOptionsMenu}
-    </div>
-  );
-
   const approvalFullLabel =
     approval.approvalMode === "default" ? approval.accountDefault : APPROVAL_MODES[approval.approvalMode].label;
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-      {/* Unified borderless liquid-glass top bar on Project Home; Workspace owns its own single top bar */}
-      {activeTab === "chats" && (
-        <div
-          {...titleBarDragDeep}
-          onContextMenu={(event) => {
-            event.preventDefault();
-            setHeaderContextPoint({ x: event.clientX, y: event.clientY });
-          }}
-          className={`guild-liquid-glass-header flex ${TOP_ROW} shrink-0 items-center justify-between gap-2 px-3 sm:gap-3 sm:px-4 ${CAPTION_BUTTONS_INSET}`}
-        >
-          <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
-            {onBackToProjects && (
-              <>
-                <button
-                  type="button"
-                  onClick={onBackToProjects}
-                  className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
-                >
-                  Projects
-                </button>
-                <span aria-hidden="true" className="shrink-0 text-muted-foreground/50">
-                  /
-                </span>
-              </>
-            )}
-            <FadeText as="span" className="min-w-0 max-w-64 flex-1 font-semibold text-foreground" fadeWidth={16}>
-              {project.name}
-            </FadeText>
-          </nav>
-
-          <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
-            {!isArchived && (
+      {/* Unified borderless liquid-glass top bar on Project Home */}
+      <div
+        {...titleBarDragDeep}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          setHeaderContextPoint({ x: event.clientX, y: event.clientY });
+        }}
+        className={`guild-liquid-glass-header flex ${TOP_ROW} shrink-0 items-center justify-between gap-2 px-3 sm:gap-3 sm:px-4 ${CAPTION_BUTTONS_INSET}`}
+      >
+        <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
+          {onBackToProjects && (
+            <>
               <button
                 type="button"
-                onClick={() => setShareOpen(true)}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-sm text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground sm:h-7"
-                title="Project sharing"
+                onClick={onBackToProjects}
+                className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
               >
-                <Users className="size-4 shrink-0" aria-hidden="true" />
-                <span className="hidden sm:inline">{sharingButtonLabel}</span>
+                Projects
               </button>
-            )}
+              <span aria-hidden="true" className="shrink-0 text-muted-foreground/50">
+                /
+              </span>
+            </>
+          )}
+          <FadeText as="span" className="min-w-0 max-w-64 flex-1 font-semibold text-foreground" fadeWidth={16}>
+            {project.name}
+          </FadeText>
+        </nav>
 
-            {projectOptionsMenu}
-          </div>
-          <PointerContextMenu
-            point={headerContextPoint}
-            onClose={() => setHeaderContextPoint(null)}
-            className="min-w-44"
-          >
-            {projectMenuItems}
-          </PointerContextMenu>
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
+          {!isArchived && (
+            <button
+              type="button"
+              onClick={() => setShareOpen(true)}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-sm text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground sm:h-7"
+              title="Project sharing"
+            >
+              <Users className="size-4 shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline">{sharingButtonLabel}</span>
+            </button>
+          )}
+
+          {projectOptionsMenu}
         </div>
-      )}
+        <PointerContextMenu
+          point={headerContextPoint}
+          onClose={() => setHeaderContextPoint(null)}
+          className="min-w-44"
+        >
+          {projectMenuItems}
+        </PointerContextMenu>
+      </div>
 
       {/* Main full-width content surface */}
-      {activeTab === "chats" ? (
-        <div ref={scrollRef} data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
+      <div ref={scrollRef} data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
           <div className="work-page-content pb-12 pt-8 sm:pb-16 sm:pt-16">
             {/* Project title, description & quiet metadata */}
             <div>
@@ -1780,33 +1650,6 @@ export function ProjectWorkspaceView({
             </section>
           </div>
         </div>
-      ) : provisionError ? (
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-          <p className="text-sm text-destructive">{provisionError}</p>
-          <Button variant="outline" size="sm" onClick={() => setRetryToken((t) => t + 1)}>
-            Retry
-          </Button>
-        </div>
-      ) : !effectiveSpaceId ? (
-        <SpaceWorkspaceSkeleton surface="project" hasOpenDoc={Boolean(workspace?.docId)} />
-      ) : (
-        <SpaceWorkspace
-          spaceId={effectiveSpaceId}
-          surface="project"
-          projectTitle={project.name}
-          headerActions={workspaceHeaderActions}
-          onBack={() => onOpenChats(project.id)}
-          folderId={workspace?.folderId ?? null}
-          docId={workspace?.docId ?? null}
-          versionId={workspace?.versionId ?? null}
-          mode={workspace?.mode ?? "view"}
-          chunk={workspace?.chunk ?? null}
-          page={workspace?.page ?? null}
-          panel={workspace?.panel ?? null}
-          showDeleted={Boolean(workspace?.showDeleted)}
-          onNavigate={handleWorkspaceNavigate}
-        />
-      )}
 
       {/* Share project dialog */}
       <Dialog open={shareOpen} onOpenChange={setShareOpen}>

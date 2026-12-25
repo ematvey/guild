@@ -72,8 +72,12 @@ async fn spawn_mock_hub(
                         // the command.
                         let _ = tx
                             .send(axum::extract::ws::Message::text(
-                                serde_json::to_string(&WsServerMsg::ThreadList { chats: vec![] })
-                                    .unwrap(),
+                                serde_json::to_string(&WsServerMsg::ThreadList {
+                                    chats: vec![],
+                                    has_more: None,
+                                    project_has_more: None,
+                                })
+                                .unwrap(),
                             ))
                             .await;
                         loop {

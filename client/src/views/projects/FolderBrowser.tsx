@@ -18,7 +18,6 @@ export function FolderBrowser({
   list,
   canonical,
   errorSuffix,
-  existingFor,
   onConfirm,
 }: {
   /** The source key for the browse state. */
@@ -29,11 +28,8 @@ export function FolderBrowser({
   list: (path: string) => Promise<DirEntry[]>;
   /** Converts an inner Linux path into the folder the caller stores. */
   canonical: (inner: string) => string;
-  /** Extra text after a listing error (the WSL distro hint). */
+  /** Extra text after a listing error. */
   errorSuffix?: (error: string) => string;
-  /** Matches a folder against the caller's existing projects — the Confirm
-   * button reads "Open project" when the browsed folder is one. */
-  existingFor?: (folder: string) => unknown;
   /** Called with the confirmed folder. */
   onConfirm: (folder: string) => void;
 }) {
@@ -232,14 +228,10 @@ export function FolderBrowser({
           size="sm"
           disabled={!confirmable}
           onClick={() => state.cwd && onConfirm(canonical(state.cwd))}
-          title={confirmable ? "Use this folder" : "Navigate to a folder first"}
+          title={confirmable ? "Add this folder" : "Navigate to a folder first"}
         >
           <ArrowElbowDownLeft className="size-3.5" />
-          {(() => {
-            if (!confirmable) return "Confirm";
-            const folder = canonical(state.cwd!);
-            return existingFor?.(folder) ? "Open project" : "Create project";
-          })()}
+          {confirmable ? "Add folder" : "Confirm"}
         </Button>
       </div>
     </div>

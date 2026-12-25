@@ -12,7 +12,6 @@ import { Textarea } from "@guild/ui/components/textarea";
 import { toast } from "sonner";
 import { createProject, type Project } from "../../lib/api/projects";
 import { createSpace, listSpaces, type SpaceSummary } from "../../lib/api/spaces";
-import type { MachineInfo } from "../../lib/api/machines";
 import { useSpaces } from "../spaces/spaces-store";
 
 type SpaceMode = "existing" | "new";
@@ -24,10 +23,6 @@ export function CreateProjectDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  machines?: MachineInfo[] | null;
-  localMachineId?: string;
-  hasEngine?: boolean;
-  projects?: Project[] | null;
   /** Called with the created project (optional: the server pushes the project list). */
   onCreated?: (project: Project) => void;
 }) {

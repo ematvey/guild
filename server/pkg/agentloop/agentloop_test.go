@@ -1505,8 +1505,8 @@ func TestRepeatedToolCallStreakCanonicalArguments(t *testing.T) {
 }
 
 func TestToolGuidanceForVisibleFamilies(t *testing.T) {
-	guidance := ToolGuidance([]ToolDef{{Name: "read"}, {Name: "exec"}, {Name: "project_read"}})
-	for _, want := range []string{"## Sandbox tools", "## Project tools"} {
+	guidance := ToolGuidance([]ToolDef{{Name: "read"}, {Name: "exec"}, {Name: "machine_read"}})
+	for _, want := range []string{"## Sandbox tools", "## Paired Machine tools"} {
 		if !strings.Contains(guidance, want) {
 			t.Fatalf("guidance missing %q: %s", want, guidance)
 		}

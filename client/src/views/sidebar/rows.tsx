@@ -5,7 +5,6 @@ import {
   Archive,
   ArrowCounterClockwise,
   CaretRight,
-  Stack,
   CalendarDot,
   Folder,
   FolderOpen,
@@ -17,7 +16,6 @@ import {
   Plus,
   Repeat,
   Trash,
-  Users,
 } from "@phosphor-icons/react";
 import {
   DropdownMenu,
@@ -69,7 +67,6 @@ const ROW_ACTIONS =
   "flex max-w-0 shrink-0 items-center overflow-hidden group-hover/row:max-w-none group-focus-within/row:max-w-none group-has-[[data-state=open]]/row:max-w-none pointer-coarse:max-w-none";
 
 function RowActions({
-  onOpenWorkspace,
   onMoveToProject,
   onRename,
   onArchive,
@@ -80,7 +77,6 @@ function RowActions({
   open,
   onOpenChange,
 }: {
-  onOpenWorkspace?: () => void;
   onMoveToProject?: () => void;
   onRename?: () => void;
   onArchive?: () => void;
@@ -91,7 +87,7 @@ function RowActions({
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }) {
-  if (!onOpenWorkspace && !onMoveToProject && !onRename && !onArchive && !onDelete && !onPin) return null;
+  if (!onMoveToProject && !onRename && !onArchive && !onDelete && !onPin) return null;
   return (
     <DropdownMenu modal={false} open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>
@@ -100,12 +96,6 @@ function RowActions({
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-36">
-        {onOpenWorkspace && (
-          <DropdownMenuItem onSelect={onOpenWorkspace}>
-            <Stack className="size-4" />
-            Workspace
-          </DropdownMenuItem>
-        )}
         {onPin && (
           <DropdownMenuItem onSelect={onPin}>
             <PushPin aria-hidden="true" className="size-4" />
@@ -425,10 +415,6 @@ export function ChatListItem({
 /** Expandable project row with independent controls for its actions. */
 export function ProjectHeader({
   name,
-  createdAt,
-  shared,
-  shareSummary,
-  docCount,
   status,
   open,
   active,
@@ -437,24 +423,16 @@ export function ProjectHeader({
   onRename,
   onArchive,
   onNewChat,
-  onOpenWorkspace,
   pinned,
   dragProps,
   onPin,
   archiveLabel,
 }: {
   name: string;
-  folder?: string;
-  createdAt?: string;
-  /** Deprecated: kept optional for callers. */
-  machine?: { name: string | null; online: boolean | undefined };
-  shared?: boolean;
-  shareSummary?: string;
-  docCount?: number;
   /** Aggregate over the project's chats: the same status treatment the
    * chat rows use (generating spinner wins over the unread dot). */
   status: RowState;
-  open?: boolean;
+  open: boolean;
   active?: boolean;
   onToggle: () => void;
   onOpenProject?: () => void;
@@ -464,25 +442,12 @@ export function ProjectHeader({
    *  section); defaults to "Archive". */
   archiveLabel?: string;
   onNewChat?: () => void;
-  onOpenWorkspace?: () => void;
   pinned?: boolean;
   dragProps?: Pick<HTMLAttributes<HTMLButtonElement>, "draggable" | "onDragStart" | "onDragEnd">;
   onPin?: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const standalone = open === undefined;
-  const workspaceButton = onOpenWorkspace && (
-    <button
-      type="button"
-      title="Open project workspace"
-      aria-label="Open project workspace"
-      className={ROW_BUTTON}
-      onClick={onOpenWorkspace}
-    >
-      <Stack aria-hidden="true" className="size-3.5" />
-    </button>
-  );
   const newChatButton = onNewChat && (
     <button
       type="button"
@@ -509,33 +474,31 @@ export function ProjectHeader({
   }
   return (
     <div
-      className={`${ROW_FOCUS} group/row relative flex w-full items-center overflow-hidden rounded-lg text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground ${active ? "guild-sidebar-selected bg-sidebar-accent text-sidebar-foreground" : ""} ${standalone ? "pr-2" : "pr-1"}`}
+      className={`${ROW_FOCUS} group/row relative flex w-full items-center overflow-hidden rounded-lg pr-1 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground ${active ? "guild-sidebar-selected bg-sidebar-accent text-sidebar-foreground" : ""}`}
       onContextMenu={(event) => {
         event.preventDefault();
         setMenuOpen(true);
       }}
     >
-      {!standalone && (
-        <button
-          type="button"
-          onClick={onToggle}
-          aria-expanded={open}
-          aria-label={open ? `Collapse ${name}` : `Expand ${name}`}
-          className="ml-2 inline-flex h-8 w-4 shrink-0 items-center justify-center text-muted-foreground/75 transition-colors hover:text-foreground pointer-coarse:h-10"
-        >
-          <CaretRight
-            aria-hidden="true"
-            className={`size-3 shrink-0 transition-transform ${open ? "rotate-90" : ""}`}
-          />
-        </button>
-      )}
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        aria-label={open ? `Collapse ${name}` : `Expand ${name}`}
+        className="ml-2 inline-flex h-8 w-4 shrink-0 items-center justify-center text-muted-foreground/75 transition-colors hover:text-foreground pointer-coarse:h-10"
+      >
+        <CaretRight
+          aria-hidden="true"
+          className={`size-3 shrink-0 transition-transform ${open ? "rotate-90" : ""}`}
+        />
+      </button>
       <button
         {...dragProps}
         type="button"
         onClick={onOpenProject ?? onToggle}
-        aria-expanded={standalone || onOpenProject ? undefined : open}
+        aria-expanded={onOpenProject ? undefined : open}
         title={name}
-        className={`flex min-w-0 flex-1 items-center gap-2 text-left outline-none ${standalone ? "h-9 pl-2" : "h-8 pl-2.5 pointer-coarse:h-10"}`}
+        className="flex h-8 min-w-0 flex-1 items-center gap-2 pl-2.5 text-left outline-none pointer-coarse:h-10"
       >
         {open ? (
           <FolderOpen data-icon="folder-open" aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
@@ -544,36 +507,14 @@ export function ProjectHeader({
         )}
         <span className="flex min-w-10 flex-1 items-center gap-1.5">
           <FadeTitle text={name} fadeWidth={10} />
-          {standalone && shared && (
-            <span
-              className="hidden shrink-0 items-center gap-1 text-sm text-muted-foreground sm:inline-flex"
-              title={shareSummary ? `Shared with ${shareSummary}` : "Shared project"}
-            >
-              <Users aria-hidden="true" className="size-3.5 shrink-0" />
-              <span>{shareSummary || "Shared"}</span>
-            </span>
-          )}
         </span>
-        {standalone && typeof docCount === "number" && docCount > 0 && (
-          <span className="hidden shrink-0 text-sm text-muted-foreground md:inline">
-            {docCount} {docCount === 1 ? "doc" : "docs"}
-          </span>
-        )}
         <RowStatus status={status} />
-        {standalone && createdAt && (
-          <time dateTime={createdAt} className="shrink-0 whitespace-nowrap text-muted-foreground">
-            {new Date(createdAt).toLocaleDateString(undefined, { dateStyle: "medium" })}
-          </time>
-        )}
       </button>
-      {!standalone && newChatButton}
+      {newChatButton}
       <div className={ROW_ACTIONS}>
-        {workspaceButton}
-        {standalone && newChatButton}
         <RowActions
           open={menuOpen}
           onOpenChange={setMenuOpen}
-          onOpenWorkspace={onOpenWorkspace}
           onRename={onRename ? () => setEditing(true) : undefined}
           onArchive={onArchive}
           archiveLabel={archiveLabel}

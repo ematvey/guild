@@ -35,15 +35,6 @@ import (
 	"guild.dev/server/pkg/threads"
 )
 
-type spyMachineReader struct {
-	calls atomic.Int32
-}
-
-func (s *spyMachineReader) ReadProjectFile(_ context.Context, _, _, _, _ string) ([]byte, error) {
-	s.calls.Add(1)
-	return []byte("# Project AGENTS.md"), nil
-}
-
 type noopAppInvoker struct{}
 
 func (noopAppInvoker) CheckReach(_ context.Context, _ apps.Viewer, integration, tool string) (*apps.ToolMetadata, error) {
@@ -248,12 +239,11 @@ func TestWorkerCallbacksParityPolicyAndDispatch(t *testing.T) {
 	}
 
 	disp := machines.NewDispatcher(nil, 5*time.Second)
-	machineTools := machines.NewMCPHandler(machines.MCPConfig{
+	machineTools := machines.NewToolHandler(machines.ToolHandlerConfig{
 		Pool:       pool,
 		Dispatcher: disp,
 	})
 	guildTools := mcptools.NewHandler(mcptools.Deps{Apps: appsSvc, Skills: skillsSvc})
-	spyReader := &spyMachineReader{}
 	dispatchWG := &sync.WaitGroup{}
 
 	const key = "internal-test-key"
@@ -261,7 +251,7 @@ func TestWorkerCallbacksParityPolicyAndDispatch(t *testing.T) {
 	registerWorkerCallbacks(
 		mux, key, restateexec.NewIngressClient(restateIngress.URL), pool,
 		authStore, rtStore, machineTools, guildTools,
-		push.NewNotifier(nil, nil, nil), logger, skillsSvc, projectsStore, spyReader, mcpAgg,
+		push.NewNotifier(nil, nil, nil), logger, skillsSvc, projectsStore, mcpAgg,
 		2*time.Second, dispatchWG, nil,
 	)
 
@@ -342,7 +332,7 @@ func TestWorkerCallbacksParityPolicyAndDispatch(t *testing.T) {
 		t.Fatalf("expected required=false always_ask=false, got %+v", approvalResp)
 	}
 
-	// 2. PromptSectionsPath guards projects.ReadProjectAgentsMD with includeMachine.
+	// 2. PromptSectionsPath omits machine instructions when DisableMachineTools=true.
 	noMachTurn := insertTurn(restateexec.SubmitRequest{
 		ChildToolPolicy: &agentloop.ToolPolicy{DisableMachineTools: true},
 	}, true)
@@ -352,8 +342,8 @@ func TestWorkerCallbacksParityPolicyAndDispatch(t *testing.T) {
 	}
 	var sections agentloop.PromptSections
 	_ = json.Unmarshal(rec.Body.Bytes(), &sections)
-	if sections.MachineInstructions != "" || spyReader.calls.Load() != 0 {
-		t.Fatalf("expected ReadProjectAgentsMD skipped when includeMachine=false; calls=%d instructions=%q", spyReader.calls.Load(), sections.MachineInstructions)
+	if strings.Contains(sections.MachineInstructions, "## Paired Machines") {
+		t.Fatalf("expected paired machines section omitted when includeMachine=false; got %q", sections.MachineInstructions)
 	}
 
 	// 3. Composed ParentToolPolicy + ChildToolPolicy enforced across GuildTools, GuildTool, GuildToolApproval, MachineTools, MachineDispatch, PersonalMCP.
@@ -622,14 +612,13 @@ func TestWorkerCallbacks_CloudProjectSpaceResolutionAndNoMachineBinding(t *testi
 	users := auth.NewStore(pool)
 	profiles := runtime.NewStore(pool)
 	skillsSvc := skills.NewService(skills.NewStore(pool), s3.NewMemoryStore())
-	machineReader := &spyMachineReader{}
-	machineTools := machines.NewMCPHandler(machines.MCPConfig{Pool: pool})
+	machineTools := machines.NewToolHandler(machines.ToolHandlerConfig{Pool: pool})
 	guildTools := mcptools.NewHandler(mcptools.Deps{Spaces: spaceSvc, Projects: projectsStore})
 	notifier := push.NewNotifier(push.NewStore(pool), nil, nil)
 
 	mux := http.NewServeMux()
 	const key = "cloud-secret"
-	registerWorkerCallbacks(mux, key, nil, pool, users, profiles, machineTools, guildTools, notifier, logger, skillsSvc, projectsStore, machineReader, nil, time.Second, nil, nil)
+	registerWorkerCallbacks(mux, key, nil, pool, users, profiles, machineTools, guildTools, notifier, logger, skillsSvc, projectsStore, nil, time.Second, nil, nil)
 
 	postJSON := func(path string, body any) *httptest.ResponseRecorder {
 		raw, _ := json.Marshal(body)
@@ -649,9 +638,6 @@ func TestWorkerCallbacks_CloudProjectSpaceResolutionAndNoMachineBinding(t *testi
 	var sections agentloop.PromptSections
 	if err := json.Unmarshal(rec.Body.Bytes(), &sections); err != nil {
 		t.Fatalf("decode sections: %v", err)
-	}
-	if machineReader.calls.Load() != 0 {
-		t.Fatalf("expected 0 machineReader calls for cloud project, got %d", machineReader.calls.Load())
 	}
 	for _, want := range []string{projSpaceID, "Cloud Launch Docs", "[linked to project]", "(editable)", onDemandSpace.ID, "Archive Notes"} {
 		if !strings.Contains(sections.SpacesCatalog, want) {

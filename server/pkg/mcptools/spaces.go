@@ -11,20 +11,12 @@ import (
 	"guild.dev/server/pkg/spaces"
 )
 
-// SpaceRefPrompt describes a Space, Project workspace, or SpaceDocument explicitly
-// attached to a Turn via @-mention for prompt and search scoping.
+// SpaceRefPrompt describes a Space or SpaceDocument explicitly attached to a
+// Turn via @-mention for prompt and search scoping.
 type SpaceRefPrompt struct {
-	Kind                string
-	ID                  string
-	Label               string
-	ProjectID           string
-	ProjectName         string
-	ProjectDescription  string
-	ProjectInstructions string
-	ProjectFolder       string
-	ProjectMachineLabel string
-	ProjectDocCount     int
-	IsCurrentProject    bool
+	Kind  string
+	ID    string
+	Label string
 }
 
 func isSpaceTool(name string) bool {
@@ -295,22 +287,8 @@ func (h *Handler) callSpaceList(ctx context.Context, actor *ActorIdentity) map[s
 		return toolError(err.Error())
 	}
 	linkedIDs := h.linkedProjectSpaceIDs(ctx, actor)
-	items := make([]spaceListItem, 0, len(rows)+1)
-	seen := make(map[string]struct{}, len(rows)+1)
-
-	if projSpaceID := strings.TrimSpace(actor.ProjectSpaceID); crypto.IsUUID(projSpaceID) {
-		if projSpace, perr := h.deps.Spaces.GetSummary(ctx, viewer, projSpaceID); perr == nil && projSpace != nil {
-			item := toSpaceListItem(*projSpace)
-			item.LinkedToProject = true
-			items = append(items, item)
-			seen[projSpace.ID] = struct{}{}
-		}
-	}
+	items := make([]spaceListItem, 0, len(rows))
 	for _, r := range rows {
-		if _, dup := seen[r.ID]; dup {
-			continue
-		}
-		seen[r.ID] = struct{}{}
 		item := toSpaceListItem(r)
 		if linkedIDs[r.ID] {
 			item.LinkedToProject = true
@@ -607,9 +585,6 @@ func (h *Handler) callSpaceSearch(ctx context.Context, actor *ActorIdentity, arg
 	}
 	if len(spaceIDs) == 0 && len(documentIDs) == 0 {
 		req.AutoSearchOnly = true
-		if projSpaceID := strings.TrimSpace(actor.ProjectSpaceID); crypto.IsUUID(projSpaceID) {
-			req.ProjectSpaceID = projSpaceID
-		}
 		seen := make(map[string]struct{}, len(actor.SpaceRefs)+4)
 		for id := range h.linkedProjectSpaceIDs(ctx, actor) {
 			if _, dup := seen[id]; dup {
@@ -1059,13 +1034,6 @@ func (h *Handler) BuildSpacesPromptSection(
 		standaloneSpaces = nil
 	}
 
-	var projSpace *spaces.SpaceSummary
-	if projSpaceID := strings.TrimSpace(actor.ProjectSpaceID); crypto.IsUUID(projSpaceID) {
-		if ps, perr := h.deps.Spaces.GetSummary(ctx, viewer, projSpaceID); perr == nil && ps != nil {
-			projSpace = ps
-		}
-	}
-
 	linkedSpaceIDs := h.linkedProjectSpaceIDs(ctx, actor)
 	var linkedSpaces []spaces.SpaceSummary
 	var otherStandalone []spaces.SpaceSummary
@@ -1077,7 +1045,7 @@ func (h *Handler) BuildSpacesPromptSection(
 		}
 	}
 
-	if projSpace == nil && len(standaloneSpaces) == 0 && len(refs) == 0 {
+	if len(standaloneSpaces) == 0 && len(refs) == 0 {
 		return ""
 	}
 
@@ -1087,10 +1055,7 @@ func (h *Handler) BuildSpacesPromptSection(
 			defaultSet[trimmed] = true
 		}
 	}
-	visibleByID := make(map[string]spaces.SpaceSummary, len(standaloneSpaces)+1)
-	if projSpace != nil {
-		visibleByID[projSpace.ID] = *projSpace
-	}
+	visibleByID := make(map[string]spaces.SpaceSummary, len(standaloneSpaces))
 	var visibleDefaults []string
 	for _, sp := range standaloneSpaces {
 		visibleByID[sp.ID] = sp
@@ -1128,16 +1093,6 @@ func (h *Handler) BuildSpacesPromptSection(
 				fmt.Fprintf(&b, "- **%s** (`%s`, %d %s) [linked to project] %s\n", name, sp.ID, sp.DocumentCount, docWord, writableTag)
 			}
 		}
-	}
-
-	if projSpace != nil && projSpace.DocumentCount > 0 {
-		name := sanitizePromptLine(projSpace.Name, 80)
-		docWord := "documents"
-		if projSpace.DocumentCount == 1 {
-			docWord = "document"
-		}
-		b.WriteString("\nLegacy Project files Space (read-only reference; author new documents in a Linked Space):\n")
-		fmt.Fprintf(&b, "- **%s** (`%s`, %d %s) — use `space_list_documents(space_id: \"%s\")` to browse existing files.\n", name, projSpace.ID, projSpace.DocumentCount, docWord, projSpace.ID)
 	}
 
 	if len(otherStandalone) > 0 {
@@ -1189,38 +1144,7 @@ func (h *Handler) BuildSpacesPromptSection(
 				continue
 			}
 			label := sanitizePromptLine(ref.Label, 120)
-			if kind == "space" && strings.TrimSpace(ref.ProjectID) != "" {
-				projName := sanitizePromptLine(ref.ProjectName, 80)
-				if projName == "" {
-					projName = label
-				}
-				if projName == "" {
-					projName = id
-				}
-				docWord := "documents"
-				if ref.ProjectDocCount == 1 {
-					docWord = "document"
-				}
-				fmt.Fprintf(&b, "- Project: **%s** (project workspace Space `%s`, %d %s) — scope `spaces_search` with `space_ids: [\"%s\"]` or browse with `space_list_documents(space_id: \"%s\")`\n", projName, id, ref.ProjectDocCount, docWord, id, id)
-				if desc := sanitizePromptLine(ref.ProjectDescription, 200); desc != "" {
-					fmt.Fprintf(&b, "  - Description: %s\n", desc)
-				}
-				if instr := sanitizePromptLine(ref.ProjectInstructions, 400); instr != "" {
-					fmt.Fprintf(&b, "  - Project instructions: %s\n", instr)
-				}
-				if folder := sanitizePromptLine(ref.ProjectFolder, 160); folder != "" {
-					machine := sanitizePromptLine(ref.ProjectMachineLabel, 80)
-					if machine != "" {
-						fmt.Fprintf(&b, "  - Local folder: `%s` on `%s`", folder, machine)
-					} else {
-						fmt.Fprintf(&b, "  - Local folder: `%s`", folder)
-					}
-					if !ref.IsCurrentProject {
-						b.WriteString(" (if this Machine is online and this folder is listed under Paired Machines & Approved Folders, you can inspect or run tools in it with `machine_list` / `machine_read` / `machine_exec` using its `root_id`; otherwise inspect its Project workspace documents)")
-					}
-					b.WriteString("\n")
-				}
-			} else if kind == "space" {
+			if kind == "space" {
 				if sp, ok := visibleByID[id]; ok && label == "" {
 					label = sanitizePromptLine(sp.Name, 80)
 				}

@@ -34,8 +34,6 @@ export const ThreadSidebar = memo(function ThreadSidebar({
   onNewChat,
   onNewChatInProject,
   onOpenProject,
-  onOpenProjectWorkspace,
-  onBackToProjects,
   onHistoryFilter,
   onOpenChat,
   onOpenChatDeleted,
@@ -68,8 +66,6 @@ export const ThreadSidebar = memo(function ThreadSidebar({
   onNewChat: () => void;
   onNewChatInProject: (project: PickedProject) => void;
   onOpenProject: (projectId: string) => void;
-  onOpenProjectWorkspace?: (projectId: string) => void;
-  onBackToProjects: () => void;
   onHistoryFilter: (historyFilter: ChatRoute["historyFilter"] | null) => void;
   onOpenChat: (chatId: string, messageSeq?: number | null) => void;
   onOpenChatDeleted: () => void;
@@ -154,9 +150,8 @@ export const ThreadSidebar = memo(function ThreadSidebar({
     />
   );
 
-  const renderSidebar = (mode: "history" | "projects") => (
+  const renderSidebar = () => (
     <SidebarSurface
-      mode={mode}
       historyFilter={historyFilter}
       onHistoryFilter={onHistoryFilter}
       chatId={chatId}
@@ -167,8 +162,6 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       onOpenProject={onOpenProject}
       onOpenProjectsDirectory={openProjects}
       projectsPageActive={projectsDestination}
-      onOpenProjectWorkspace={onOpenProjectWorkspace}
-      onBackToProjects={onBackToProjects}
       onOpenChatDeleted={onOpenChatDeleted}
     />
   );
@@ -214,7 +207,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
         ) : (
           <>
             {workNavigation}
-            {renderSidebar("history")}
+            {renderSidebar()}
           </>
         )}
       </div>

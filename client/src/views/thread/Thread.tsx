@@ -33,7 +33,7 @@ import { SettingsPage } from "./surfaces/settings-page";
 import { SkillsPage } from "./surfaces/skills-page";
 import { ThreadSidebar } from "./surfaces/ThreadSidebar";
 import { ChatPanel, type ChatBridge } from "./ChatPanel";
-import { archivedChatsStore, archivedProjectsStore, chatsStore, projectsStore, resetChatStores } from "./chat-stores";
+import { archivedChatsStore, chatsStore, resetChatStores } from "./chat-stores";
 import { tabPaneLayout } from "./status";
 import { CHAT_ROOT, SURFACE_BASE, isOrgRoute, isPersonalSettingsRoute, type ChatRoute } from "./route";
 import { useThreadRoute } from "./hooks/use-thread-route";
@@ -236,13 +236,6 @@ function ThreadView(props: ThreadProps) {
     (projectId: string) => pushRoute({ ...CHAT_ROOT, tab: "chats", projectId }),
     [pushRoute],
   );
-  const openProjectWorkspace = useCallback(
-    (projectId: string) => {
-      if (isMobile) setOpen(false);
-      pushRoute({ ...CHAT_ROOT, tab: "chats", projectId, projectWorkspace: {} });
-    },
-    [isMobile, pushRoute],
-  );
   const backToProjects = useCallback(() => pushRoute({ ...CHAT_ROOT, tab: "chats", projectsPage: true }), [pushRoute]);
   const openConnections = useCallback(() => {
     if (isMobile) setOpen(false);
@@ -250,23 +243,6 @@ function ThreadView(props: ThreadProps) {
   }, [isMobile, pushRoute]);
   const openSpaceDoc = useCallback(
     (spaceId: string, docId: string, chunk?: number | null, page?: number | null) => {
-      const ownerProject =
-        projectsStore.get()?.find((p) => p.space_id === spaceId) ??
-        archivedProjectsStore.get()?.find((p) => p.space_id === spaceId) ??
-        null;
-      if (ownerProject) {
-        pushRoute({
-          ...CHAT_ROOT,
-          tab: "chats",
-          projectId: ownerProject.id,
-          projectWorkspace: {
-            docId,
-            ...(chunk !== undefined && chunk !== null ? { chunk } : {}),
-            ...(page !== undefined && page !== null ? { page } : {}),
-          },
-        });
-        return;
-      }
       pushRoute({
         spaces: {
           spaceId,
@@ -448,23 +424,12 @@ function ThreadView(props: ThreadProps) {
         onSelectDetail={(detail) => pushRoute({ connectionsPage: true, connectionDetail: detail })}
       />
     </RoutePage>
-  ) : route.projectId !== null &&
-    route.chatId === null &&
-    !route.newChat &&
-    ((route.projectWorkspace !== undefined && route.projectWorkspace !== null) || paneLayout.mainPane === "chat") ? (
+  ) : route.projectId !== null && route.chatId === null && !route.newChat && paneLayout.mainPane === "chat" ? (
     <RoutePage title="Project" onOpenDrawer={openDrawerFromContent}>
       <ProjectWorkspaceView
         projectId={route.projectId}
-        activeTab={route.projectWorkspace ? "workspace" : "chats"}
-        workspace={route.projectWorkspace ?? null}
         chatId={route.chatId}
-        onNavigateWorkspace={(next, opts) => pushRoute({ projectId: route.projectId, projectWorkspace: next }, opts)}
-        onNavigateProjectWorkspace={(targetProjectId, next, opts) =>
-          pushRoute({ ...CHAT_ROOT, tab: "chats", projectId: targetProjectId, projectWorkspace: next }, opts)
-        }
         onNavigateSpace={(next, opts) => pushRoute({ spaces: next }, opts)}
-        onOpenChats={openProject}
-        onOpenWorkspace={openProjectWorkspace}
         onOpenChat={openChat}
         onNewChat={newChatInProject}
         onStartProjectChat={(project, opts) => chatBridgeRef.current?.startProjectChat(project, opts)}
@@ -574,8 +539,6 @@ function ThreadView(props: ThreadProps) {
           onNewChat={newChat}
           onNewChatInProject={newChatInProject}
           onOpenProject={openProject}
-          onOpenProjectWorkspace={openProjectWorkspace}
-          onBackToProjects={backToProjects}
           onHistoryFilter={selectHistoryFilter}
           onOpenChat={openChat}
           onOpenChatDeleted={leaveDeletedChat}

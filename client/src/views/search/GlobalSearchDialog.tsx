@@ -460,22 +460,8 @@ export function GlobalSearchPalette({
           return;
         case "space_doc": {
           const spaceId = readMetaString(meta, "space_id");
-          const projectId = readMetaString(meta, "project_id");
           const chunk = readMetaNumber(meta, "chunk_index");
           const page = readMetaNumber(meta, "page_number");
-          if (projectId) {
-            onNavigate({
-              ...CHAT_ROOT,
-              searchOpen: false,
-              projectId,
-              projectWorkspace: {
-                docId: hit.id,
-                ...(chunk !== null && chunk >= 0 ? { chunk } : {}),
-                ...(page !== null && page >= 1 ? { page } : {}),
-              },
-            });
-            return;
-          }
           if (spaceId) {
             onNavigate({
               ...CHAT_ROOT,
@@ -591,8 +577,8 @@ export function GlobalSearchPalette({
           section: "projects",
           icon: Folder,
           title: p.name,
-          subtitle: p.machine_label ?? (p.folder || undefined),
-          preview: p.folder || undefined,
+          subtitle: p.description || undefined,
+          preview: p.description || undefined,
           previewKindLabel: "Project",
           actionLabel: "Open project",
           onSelect: () => closeAnd(() => onOpenProject(p.id)),

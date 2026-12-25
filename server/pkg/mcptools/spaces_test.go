@@ -360,23 +360,10 @@ func TestSpaceMCPTools_DefinitionsSearchReadAccessAndPrompt(t *testing.T) {
 		t.Fatalf("expected alice read of bob's private doc to fail, got %+v", deniedRead)
 	}
 
-	// 5. BuildSpacesPromptSection renders accessible spaces, profile defaults, turn refs (including Projects), and citation rule.
+	// 5. BuildSpacesPromptSection renders accessible spaces, profile defaults, turn refs, and citation rule.
 	promptSection := h.BuildSpacesPromptSection(ctx, aliceActor, []string{orgSpace.ID, bobPrivSpace.ID}, []mcptools.SpaceRefPrompt{
 		{Kind: "space", ID: orgSpace.ID, Label: "Engineering Handbook"},
 		{Kind: "document", ID: handbookDoc.ID, Label: "Deployment Runbook"},
-		{
-			Kind:                "space",
-			ID:                  "11111111-1111-4111-8111-111111111111",
-			Label:               "Patents",
-			ProjectID:           "22222222-2222-4222-8222-222222222222",
-			ProjectName:         "Patents",
-			ProjectDescription:  "Patent filings and prior art notes",
-			ProjectInstructions: "Cite claim numbers verbatim.",
-			ProjectFolder:       "/home/user/patents",
-			ProjectMachineLabel: "WORKSTATION-A",
-			ProjectDocCount:     3,
-			IsCurrentProject:    false,
-		},
 	})
 	for _, want := range []string{
 		"## Spaces",
@@ -388,11 +375,6 @@ func TestSpaceMCPTools_DefinitionsSearchReadAccessAndPrompt(t *testing.T) {
 		"[profile default]",
 		"Deployment Runbook",
 		handbookDoc.ID,
-		"- Project: **Patents** (project workspace Space `11111111-1111-4111-8111-111111111111`, 3 documents)",
-		"Description: Patent filings and prior art notes",
-		"Project instructions: Cite claim numbers verbatim.",
-		"Local folder: `/home/user/patents` on `WORKSTATION-A`",
-		"`machine_list` / `machine_read` / `machine_exec`",
 		"[Document Title](/spaces/<space_id>/doc/<document_id>)",
 		"?chunk=<chunk_index>",
 	} {

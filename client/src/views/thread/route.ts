@@ -52,10 +52,8 @@ import { appsRoutePath, parseAppsRoute, type AppsRoute } from "../apps/apps-rout
 import {
   SPACES_HOME,
   clampSpacesRoute,
-  parseSpaceDocPanel,
   spacesRoutePath,
   parseSpacesRoute,
-  type SpaceDocPanel,
   type SpacesRoute,
 } from "../spaces/spaces-route";
 import { DEFAULT_USAGE, parseUsageQuery, usageQueryString, type UsageQuery } from "../settings/usage-route";
@@ -82,24 +80,10 @@ export interface ConnectionDetailRef {
   /** Optional connection scope for integrations: "personal", "shared", or "shared:<name>". */
   scope?: string;
 }
-/** Sub-route within a project's shared workspace (`/project/<id>/workspace/...`). */
-export interface ProjectWorkspaceRoute {
-  folderId?: string | null;
-  docId?: string | null;
-  versionId?: string | null;
-  mode?: "view" | "edit";
-  chunk?: number | null;
-  page?: number | null;
-  panel?: SpaceDocPanel | null;
-  showDeleted?: boolean;
-}
-
 export interface ChatRoute {
   chatId: string | null;
   /** Project context (deep-linked /project/<id>). */
   projectId: string | null;
-  /** Project workspace sub-route (`/project/<id>/workspace[/folder/<fid>|/doc/<did>]`). */
-  projectWorkspace?: ProjectWorkspaceRoute | null;
   overlay: ChatOverlay;
   projectsPage?: boolean;
   connectionsPage?: boolean;
@@ -346,7 +330,6 @@ const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
     return {
       chatId: null,
       projectId,
-      projectWorkspace: parseProjectWorkspaceRoute(parts.slice(1), search),
       tab,
       overlay: null,
       skills: null,
@@ -575,59 +558,6 @@ const parsePreviewInt = (raw: string | null): number | undefined => {
   return Number.isSafeInteger(n) ? n : undefined;
 };
 
-function parseProjectWorkspaceRoute(segments: string[], search: string): ProjectWorkspaceRoute {
-  const params = new URLSearchParams(search);
-  const showDeleted = params.get("deleted") === "1" ? true : undefined;
-  const deletedField: Pick<ProjectWorkspaceRoute, "showDeleted"> = showDeleted ? { showDeleted: true } : {};
-
-  if (segments[0] === "folder" && segments[1] && segments.length === 2) {
-    return { folderId: segments[1], ...deletedField };
-  }
-  if (segments[0] === "doc" && segments[1] && segments.length === 2) {
-    const versionId = params.get("v");
-    const mode = params.get("mode") === "edit" ? "edit" : undefined;
-    const chunk = parsePreviewInt(params.get("chunk"));
-    const rawPage = parsePreviewInt(params.get("page"));
-    const page = rawPage !== undefined && rawPage >= 1 ? rawPage : undefined;
-    const panel = parseSpaceDocPanel(params.get("panel"));
-    return {
-      docId: segments[1],
-      ...(versionId ? { versionId } : {}),
-      ...(mode ? { mode } : {}),
-      ...(chunk !== undefined ? { chunk } : {}),
-      ...(page !== undefined ? { page } : {}),
-      ...(panel ? { panel } : {}),
-      ...deletedField,
-    };
-  }
-  return { ...deletedField };
-}
-
-function projectWorkspacePath(projectId: string, ws: ProjectWorkspaceRoute): string {
-  const base = `/project/${encodeURIComponent(projectId)}/workspace`;
-  if (ws.docId) {
-    const params = new URLSearchParams();
-    if (ws.versionId) params.set("v", ws.versionId);
-    if (ws.mode === "edit") params.set("mode", "edit");
-    if (typeof ws.chunk === "number" && Number.isInteger(ws.chunk) && ws.chunk >= 0) {
-      params.set("chunk", String(ws.chunk));
-    }
-    if (typeof ws.page === "number" && Number.isInteger(ws.page) && ws.page >= 1) {
-      params.set("page", String(ws.page));
-    }
-    const panel = parseSpaceDocPanel(ws.panel ?? null);
-    if (panel) params.set("panel", panel);
-    if (ws.showDeleted) params.set("deleted", "1");
-    const qs = params.toString();
-    return `${base}/doc/${encodeURIComponent(ws.docId)}${qs ? `?${qs}` : ""}`;
-  }
-  if (ws.folderId) {
-    const qs = ws.showDeleted ? "?deleted=1" : "";
-    return `${base}/folder/${encodeURIComponent(ws.folderId)}${qs}`;
-  }
-  return ws.showDeleted ? `${base}?deleted=1` : base;
-}
-
 /** `?preview=<kind>:<id>[&chunk=<n>&page=<p>]`: the file or space document
  *  the preview pane shows. A malformed value is no preview, not an error —
  *  the pane simply stays closed. */
@@ -683,7 +613,6 @@ export interface RoutePatch {
   historyFilter?: ChatRoute["historyFilter"] | null;
   chatId?: string | null;
   projectId?: string | null;
-  projectWorkspace?: ProjectWorkspaceRoute | null;
   overlay?: ChatOverlay;
   skills?: SkillsRoute | null;
   agents?: AgentsRoute | null;
@@ -704,7 +633,6 @@ export interface RoutePatch {
 export const SURFACE_BASE = {
   chatId: null,
   projectId: null,
-  projectWorkspace: null,
   overlay: null,
 } as const satisfies RoutePatch;
 
@@ -731,15 +659,10 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
   const opensApps = next.apps !== undefined && next.apps !== null;
   const opensOther =
     (next.skills !== undefined && next.skills !== null) || (next.agents !== undefined && next.agents !== null);
-  const opensWorkspace = next.projectWorkspace !== undefined && next.projectWorkspace !== null;
   const sk =
     "skills" in next
       ? (next.skills as SkillsRoute | null)
-      : "chatId" in next ||
-          (next.overlay !== undefined && next.overlay !== null) ||
-          opensApps ||
-          opensSpaces ||
-          opensWorkspace
+      : "chatId" in next || (next.overlay !== undefined && next.overlay !== null) || opensApps || opensSpaces
         ? null
         : route.skills;
   // The agents surface is chat-independent too: naming an agents route
@@ -747,11 +670,7 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
   const ag =
     "agents" in next
       ? (next.agents as AgentsRoute | null)
-      : "chatId" in next ||
-          (next.overlay !== undefined && next.overlay !== null) ||
-          opensApps ||
-          opensSpaces ||
-          opensWorkspace
+      : "chatId" in next || (next.overlay !== undefined && next.overlay !== null) || opensApps || opensSpaces
         ? null
         : route.agents;
   // The Apps page is chat-independent like the others.
@@ -762,7 +681,6 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
           (next.overlay !== undefined && next.overlay !== null) ||
           opensOther ||
           opensSpaces ||
-          opensWorkspace ||
           "tab" in next
         ? null
         : (route.apps ?? null);
@@ -774,7 +692,6 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
           (next.overlay !== undefined && next.overlay !== null) ||
           opensOther ||
           opensApps ||
-          opensWorkspace ||
           "tab" in next ||
           next.projectsPage === true ||
           next.connectionsPage === true
@@ -785,26 +702,9 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
   // from would leave route state that the URL does not spell.
   const onSurface = sk !== null || ag !== null || ap !== null || sp !== null;
   const tab = onSurface ? "chats" : (next.tab ?? (projectId ? "chats" : route.tab));
-  // The project workspace sub-route belongs to one project and clears whenever
-  // navigating away from that project or opening a chat, new chat, or surface.
-  const projectWorkspace =
-    projectId === null ||
-    chatId !== null ||
-    ov !== null ||
-    onSurface ||
-    next.newChat === true ||
-    tab === "settings" ||
-    next.projectsPage === true ||
-    next.connectionsPage === true
-      ? null
-      : "projectWorkspace" in next
-        ? (next.projectWorkspace ?? null)
-        : "projectId" in next && next.projectId !== route.projectId
-          ? null
-          : (route.projectWorkspace ?? null);
   // The scratch composer is chatless: it drops with any open thread,
-  // overlay, skills page, agents page, apps page, spaces page, or project
-  // workspace, and never rides on Settings.
+  // overlay, skills page, agents page, apps page, or spaces page, and never
+  // rides on Settings.
   const newChat =
     ("newChat" in next ? !!next.newChat : route.newChat) &&
     chatId === null &&
@@ -813,7 +713,6 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
     ag === null &&
     ap === null &&
     sp === null &&
-    projectWorkspace === null &&
     tab !== "settings";
   // The Settings tab owns its section in the URL: a navigation naming a
   // section/detail carries it, one leaving the tab drops it, and a
@@ -853,7 +752,6 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
         "tab" in next ||
         opensOther ||
         onSurface ||
-        opensWorkspace ||
         ov !== null ||
         next.connectionsPage === true
       ));
@@ -865,7 +763,6 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
         "tab" in next ||
         opensOther ||
         onSurface ||
-        opensWorkspace ||
         ov !== null ||
         next.projectsPage === true
       ));
@@ -889,7 +786,6 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
   return {
     chatId,
     projectId,
-    ...(projectWorkspace === null ? {} : { projectWorkspace }),
     ...(projectsPage ? { projectsPage: true } : {}),
     ...(connectionsPage ? { connectionsPage: true } : {}),
     ...(connectionDetail ? { connectionDetail } : {}),
@@ -923,18 +819,16 @@ const pathSegments = (pathname: string): string[] | null => {
  *  parser read past, or an old alias. Null when the address already is the
  *  canonical one, or the route is none of those surfaces. */
 export const canonicalSurfacePath = (route: ChatRoute, pathname: string): string | null => {
-  const hasProjectWorkspace = Boolean(route.projectId && (route.projectWorkspace ?? null) !== null);
   if (
     route.agents === null &&
     route.skills === null &&
     (route.apps ?? null) === null &&
-    (route.spaces ?? null) === null &&
-    !hasProjectWorkspace
+    (route.spaces ?? null) === null
   )
     return null;
   const canonical = chatRoutePath(
     null,
-    hasProjectWorkspace ? route.projectId : null,
+    null,
     null,
     route.skills,
     "chats",
@@ -945,7 +839,6 @@ export const canonicalSurfacePath = (route: ChatRoute, pathname: string): string
     DEFAULT_USAGE,
     route.apps ?? null,
     route.spaces ?? null,
-    hasProjectWorkspace ? (route.projectWorkspace ?? null) : null,
   ).split("?")[0];
   const want = pathSegments(canonical);
   const have = pathSegments(pathname);
@@ -966,7 +859,6 @@ export const chatRoutePath = (
   usage: UsageQuery = DEFAULT_USAGE,
   apps: AppsRoute | null = null,
   spaces: SpacesRoute | null = null,
-  projectWorkspace: ProjectWorkspaceRoute | null = null,
 ): string => {
   // The agents surface is chat-independent: its route owns the whole URL.
   if (agents !== null) return agentsRoutePath(agents);
@@ -974,10 +866,6 @@ export const chatRoutePath = (
   if (spaces !== null) return spacesRoutePath(spaces);
   // Skills is chat-independent — top-level URL that replaces the chat view.
   if (skills !== null) return skillsRoutePath(skills);
-  // Project workspace sub-route (`/project/<id>/workspace[...]`).
-  if (overlay === null && chatId === null && !newChat && tab !== "settings" && projectId && projectWorkspace !== null) {
-    return projectWorkspacePath(projectId, projectWorkspace);
-  }
   // The scratch composer can carry an explicit project binding.
   if (overlay === null && chatId === null && newChat && tab !== "settings") {
     if (projectId) return `/project/${encodeURIComponent(projectId)}/new`;

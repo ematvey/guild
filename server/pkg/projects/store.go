@@ -99,11 +99,6 @@ type UpdatePatch struct {
 	Pinned       *bool
 }
 
-// MachineFileReader reads a relative file from a paired Machine's bound Project folder.
-type MachineFileReader interface {
-	ReadProjectFile(ctx context.Context, machineID, orgID, workdir, relPath string) ([]byte, error)
-}
-
 // FolderBasename extracts the display name for a folder path (POSIX or Windows).
 func FolderBasename(folder string) string {
 	trimmed := strings.TrimRight(folder, `\/`)
@@ -119,19 +114,12 @@ func FolderBasename(folder string) string {
 
 // Store manages Member-owned Projects in PostgreSQL.
 type Store struct {
-	pool      *pgxpool.Pool
-	purgeKeys func(ctx context.Context, keys []string)
+	pool *pgxpool.Pool
 }
 
 // NewStore creates a projects Store.
 func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
-}
-
-// WithObjectPurger attaches a post-commit S3 object key purger invoked when deleting a Project
-// removes its project-owned workspace Space and associated documents/assets.
-func (s *Store) WithObjectPurger(fn func(ctx context.Context, keys []string)) {
-	s.purgeKeys = fn
 }
 
 const projectSelectColumns = `
@@ -501,44 +489,6 @@ func (s *Store) CreateWithOptions(ctx context.Context, orgID, userID string, opt
 	return s.GetForCaller(ctx, orgID, id, userID, opts.IsAdmin)
 }
 
-// EnsureSpace resolves a linked standalone Space for the project (or a legacy space_id if present).
-// Projects no longer auto-create hidden project-owned Spaces.
-func (s *Store) EnsureSpace(ctx context.Context, orgID, projectID, userID string) (string, error) {
-	var existingSpaceID *string
-	err := s.pool.QueryRow(ctx,
-		`SELECT p.space_id::text
-		 FROM projects p
-		 WHERE p.org_id = $1 AND p.id = $3 AND `+projectAccessibleSQL,
-		orgID, userID, projectID,
-	).Scan(&existingSpaceID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", errNotFound("no such project")
-	}
-	if err != nil {
-		return "", err
-	}
-	if existingSpaceID != nil && *existingSpaceID != "" {
-		return *existingSpaceID, nil
-	}
-	var linkedSpaceID string
-	err = s.pool.QueryRow(ctx,
-		`SELECT ps.space_id::text
-		 FROM project_spaces ps
-		 JOIN spaces s ON s.id = ps.space_id AND s.org_id = $1 AND s.kind = 'standalone' AND s.deleted_at IS NULL
-		 WHERE ps.project_id = $3::uuid AND `+spaceVisibleToUserSQL+`
-		 ORDER BY ps.created_at ASC
-		 LIMIT 1`,
-		orgID, userID, projectID,
-	).Scan(&linkedSpaceID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", errNotFound("no space linked to project")
-	}
-	if err != nil {
-		return "", err
-	}
-	return linkedSpaceID, nil
-}
-
 // List returns the Member's owned and shared active Projects (or owned archived Projects).
 func (s *Store) List(ctx context.Context, orgID, userID string, archived bool) ([]ProjectRow, error) {
 	return s.ListForCaller(ctx, orgID, userID, false, archived)
@@ -765,25 +715,6 @@ func (s *Store) Update(ctx context.Context, orgID, projectID, userID string, pat
 			}
 			return err
 		}
-		if patch.Name != nil {
-			if _, err := tx.Exec(ctx,
-				`UPDATE spaces SET name = $1, updated_at = now()
-				 WHERE id = (SELECT space_id FROM projects WHERE id = $2) AND kind = 'project'`,
-				*patch.Name, updatedID,
-			); err != nil {
-				return err
-			}
-		}
-		if patch.MachineID != nil {
-			if _, err := tx.Exec(ctx,
-				`UPDATE chats SET machine_id = NULLIF(p.machine_id, ''), machine_label = NULLIF(COALESCE(m.label, p.machine_id), '')
-				 FROM projects p LEFT JOIN machines m ON m.machine_id = p.machine_id AND p.machine_id <> ''
-				 WHERE p.id = $1 AND chats.project_id = p.id AND chats.user_id = p.user_id`,
-				updatedID,
-			); err != nil {
-				return err
-			}
-		}
 		notifyTarget := userID
 		if curVis == "org" || hasAnyGrant {
 			notifyTarget = ""
@@ -796,46 +727,25 @@ func (s *Store) Update(ctx context.Context, orgID, projectID, userID string, pat
 	return s.Get(ctx, orgID, projectID, userID)
 }
 
-// Delete removes a Member-owned Project, its project-owned workspace Space, and unlinks referencing chats in one transaction.
-// Any S3 objects belonging to the deleted Project Space are purged after the transaction commits.
+// Delete removes a Member-owned Project and unlinks referencing chats in one transaction.
+// Linked standalone Spaces are preserved; only their project_spaces join rows cascade-delete.
 func (s *Store) Delete(ctx context.Context, orgID, projectID, userID string) error {
-	var s3Keys []string
-	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var wasShared bool
 		_ = tx.QueryRow(ctx,
 			`SELECT (visibility = 'org' OR EXISTS (SELECT 1 FROM project_access g WHERE g.project_id = projects.id))
 			 FROM projects WHERE org_id = $1 AND id = $2 AND user_id = $3`,
 			orgID, projectID, userID,
 		).Scan(&wasShared)
-		var spaceID *string
-		err := tx.QueryRow(ctx,
-			`DELETE FROM projects WHERE org_id = $1 AND id = $2 AND user_id = $3 RETURNING space_id::text`,
+		tag, err := tx.Exec(ctx,
+			`DELETE FROM projects WHERE org_id = $1 AND id = $2 AND user_id = $3`,
 			orgID, projectID, userID,
-		).Scan(&spaceID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errNotFound("no such project")
-		}
+		)
 		if err != nil {
 			return err
 		}
-		if spaceID != nil && *spaceID != "" {
-			keys, err := collectProjectSpaceS3Keys(ctx, tx, orgID, *spaceID)
-			if err != nil {
-				return err
-			}
-			s3Keys = keys
-			if _, err := tx.Exec(ctx,
-				`UPDATE space_documents SET current_version_id = NULL WHERE org_id = $1::uuid AND space_id = $2::uuid`,
-				orgID, *spaceID,
-			); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx,
-				`DELETE FROM spaces WHERE org_id = $1 AND id = $2::uuid AND kind = 'project'`,
-				orgID, *spaceID,
-			); err != nil {
-				return err
-			}
+		if tag.RowsAffected() == 0 {
+			return errNotFound("no such project")
 		}
 		if _, err := tx.Exec(ctx,
 			`UPDATE chats SET project_id = NULL, machine_id = NULL, machine_label = NULL WHERE project_id = $1`,
@@ -849,111 +759,4 @@ func (s *Store) Delete(ctx context.Context, orgID, projectID, userID string) err
 		}
 		return notifyProjectsTx(ctx, tx, orgID, notifyTarget, projectID, "deleted")
 	})
-	if err != nil {
-		return err
-	}
-	if len(s3Keys) > 0 && s.purgeKeys != nil {
-		s.purgeKeys(ctx, s3Keys)
-	}
-	return nil
-}
-
-func collectProjectSpaceS3Keys(ctx context.Context, tx pgx.Tx, orgID, spaceID string) ([]string, error) {
-	seen := make(map[string]struct{})
-	var keys []string
-	addKey := func(k string) {
-		if k == "" {
-			return
-		}
-		if _, dup := seen[k]; dup {
-			return
-		}
-		seen[k] = struct{}{}
-		keys = append(keys, k)
-	}
-
-	verRows, err := tx.Query(ctx,
-		`SELECT v.original_s3_key, v.markdown_s3_key
-		 FROM space_document_versions v
-		 JOIN spaces s ON s.id = v.space_id
-		 WHERE s.org_id = $1::uuid AND s.id = $2::uuid AND s.kind = 'project'`,
-		orgID, spaceID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	for verRows.Next() {
-		var origKey, mdKey string
-		if err := verRows.Scan(&origKey, &mdKey); err != nil {
-			verRows.Close()
-			return nil, err
-		}
-		addKey(origKey)
-		addKey(mdKey)
-		if strings.HasSuffix(mdKey, "/converted.md") {
-			addKey(strings.TrimSuffix(mdKey, "/converted.md") + "/spans.json")
-		}
-	}
-	if err := verRows.Err(); err != nil {
-		verRows.Close()
-		return nil, err
-	}
-	verRows.Close()
-
-	assetRows, err := tx.Query(ctx,
-		`SELECT a.s3_key
-		 FROM space_assets a
-		 JOIN spaces s ON s.id = a.space_id
-		 WHERE s.org_id = $1::uuid AND s.id = $2::uuid AND s.kind = 'project'`,
-		orgID, spaceID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	for assetRows.Next() {
-		var k string
-		if err := assetRows.Scan(&k); err != nil {
-			assetRows.Close()
-			return nil, err
-		}
-		addKey(k)
-	}
-	if err := assetRows.Err(); err != nil {
-		assetRows.Close()
-		return nil, err
-	}
-	assetRows.Close()
-	return keys, nil
-}
-
-// ReadProjectAgentsMD fetches AGENTS.md from the paired Machine's bound Project folder
-// for per-Turn system instructions. Returns "" gracefully if the Project is absent,
-// archived, unreadable, non-UTF8, oversized, or if the paired Machine is offline.
-func (s *Store) ReadProjectAgentsMD(ctx context.Context, projectID string, machineClient MachineFileReader) string {
-	return ReadProjectAgentsMD(ctx, s, projectID, machineClient)
-}
-
-// ReadProjectAgentsMD fetches AGENTS.md from the paired Machine's bound Project folder
-// for per-Turn system instructions, returning "" gracefully on any absence or offline condition.
-func ReadProjectAgentsMD(ctx context.Context, store *Store, projectID string, machineClient MachineFileReader) string {
-	if store == nil || machineClient == nil || !crypto.IsUUID(projectID) {
-		return ""
-	}
-	proj, err := store.GetByID(ctx, projectID)
-	if err != nil || proj == nil || proj.ArchivedAt != nil || proj.MachineID == "" || proj.Folder == "" {
-		return ""
-	}
-	data, err := machineClient.ReadProjectFile(ctx, proj.MachineID, proj.OrgID, proj.Folder, "AGENTS.md")
-	if err != nil || len(data) == 0 || len(data) > MaxAgentsMDBytes {
-		return ""
-	}
-	for _, b := range data {
-		if b == 0 {
-			return ""
-		}
-	}
-	if !utf8.Valid(data) {
-		return ""
-	}
-	return strings.TrimSpace(string(data))
 }

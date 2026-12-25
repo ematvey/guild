@@ -100,7 +100,7 @@ export const ChatPanel = memo(function ChatPanel({
   onOnboarded,
   bridgeRef,
 }: ChatPanelProps) {
-  const { chats, chatStatus, subagentTrees, archivedChats, projects, machines } = useChatData();
+  const { chats, chatStatus, subagentTrees, archivedChats, projects } = useChatData();
   const { renameChat, archiveChat, unarchiveChat, deleteChat, moveChatToProject } = useChatActions();
   const [previewTabs, setPreviewTabs] = useState<PreviewTab[]>([]);
   const previewRef = route.preview ?? null;
@@ -295,11 +295,7 @@ export const ChatPanel = memo(function ChatPanel({
       return;
     }
     const p = projects?.find((x) => x.id === route.projectId);
-    setPickedProject(
-      p
-        ? { id: p.id, name: p.name, machine_label: p.machine_label }
-        : { id: route.projectId, name: "", machine_label: undefined },
-    );
+    setPickedProject(p ? { id: p.id, name: p.name } : { id: route.projectId, name: "" });
   }, [route.chatId, route.newChat, route.projectId, projects]);
 
   // Draft GC: per-chat draft keys would otherwise accumulate forever and
@@ -600,13 +596,7 @@ export const ChatPanel = memo(function ChatPanel({
     access === "writable" &&
     !assistantInbox;
   const availableProjects = useMemo<PickedProject[]>(
-    () =>
-      (projects ?? []).map((p) => ({
-        id: p.id,
-        name: p.name,
-        machine_label: p.machine_label,
-        folder: p.folder || undefined,
-      })),
+    () => (projects ?? []).map((p) => ({ id: p.id, name: p.name })),
     [projects],
   );
   const handlePickProject = useCallback(
@@ -824,8 +814,6 @@ export const ChatPanel = memo(function ChatPanel({
         onCloseCreateProject={onCloseCreateProject}
         onboarded={onboarded}
         onOnboarded={onOnboarded}
-        machines={machines}
-        projects={projects}
         pushRoute={pushRoute}
       />
     </>

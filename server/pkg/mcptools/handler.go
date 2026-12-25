@@ -37,7 +37,6 @@ type ActorIdentity struct {
 	DisableAppTools     bool
 	DisableSpaceTools   bool
 	ProjectID           string
-	ProjectSpaceID      string
 	SpaceRefs           []SpaceRefPrompt
 	ToolAllowlist       []string
 	ToolDenylist        []string

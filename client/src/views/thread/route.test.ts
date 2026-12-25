@@ -13,7 +13,6 @@ import {
 import {
   applyRoutePatch,
   canonicalRoute,
-  canonicalSurfacePath,
   chatRoutePath,
   isOrgRoute,
   parseChatRoute,
@@ -93,164 +92,16 @@ describe("spaces routing", () => {
   });
 });
 
-describe("project workspace routing", () => {
-  it("parses and serializes /project/<id>/workspace, folder, and doc routes", () => {
+describe("legacy project workspace URL redirect", () => {
+  it("resolves /project/<id>/workspace paths to the project home route", () => {
     const root = parseChatRoute("/project/p-1/workspace");
     expect(root.projectId).toBe("p-1");
     expect(root.chatId).toBeNull();
-    expect(root.projectWorkspace).toEqual({});
-    expect(
-      chatRoutePath(
-        root.chatId,
-        root.projectId,
-        root.overlay,
-        root.skills,
-        root.tab,
-        root.settingsSection,
-        root.settingsDetail,
-        root.newChat,
-        root.agents,
-        root.usage,
-        root.apps ?? null,
-        root.spaces ?? null,
-        root.projectWorkspace ?? null,
-      ),
-    ).toBe("/project/p-1/workspace");
+    expect(root.newChat).toBe(false);
 
-    const folder = parseChatRoute("/project/p-1/workspace/folder/f-2");
-    expect(folder.projectWorkspace).toEqual({ folderId: "f-2" });
-    expect(
-      chatRoutePath(
-        null,
-        "p-1",
-        null,
-        null,
-        "chats",
-        null,
-        null,
-        false,
-        null,
-        folder.usage,
-        null,
-        null,
-        folder.projectWorkspace ?? null,
-      ),
-    ).toBe("/project/p-1/workspace/folder/f-2");
-
-    const doc = parseChatRoute("/project/p-1/workspace/doc/d-3", "?v=v2&mode=edit&chunk=4&page=2&panel=chunks");
-    expect(doc.projectWorkspace).toEqual({
-      docId: "d-3",
-      versionId: "v2",
-      mode: "edit",
-      chunk: 4,
-      page: 2,
-      panel: "chunks",
-    });
-    expect(
-      chatRoutePath(
-        null,
-        "p-1",
-        null,
-        null,
-        "chats",
-        null,
-        null,
-        false,
-        null,
-        doc.usage,
-        null,
-        null,
-        doc.projectWorkspace ?? null,
-      ),
-    ).toBe("/project/p-1/workspace/doc/d-3?v=v2&mode=edit&chunk=4&page=2&panel=chunks");
-
-    // canonicalSurfacePath keeps valid project workspace paths and normalizes malformed trailing segments.
-    expect(canonicalSurfacePath(doc, "/project/p-1/workspace/doc/d-3")).toBeNull();
-    const malformed = parseChatRoute("/project/p-1/workspace/unknown/extra");
-    expect(canonicalSurfacePath(malformed, "/project/p-1/workspace/unknown/extra")).toBe("/project/p-1/workspace");
-    expect(
-      canonicalRoute(malformed, { role: "member", hasEngine: false, pathname: "/project/p-1/workspace/unknown/extra" }),
-    ).toEqual({});
-
-    // ?deleted=1 round-trips across project workspace root, folder, and document routes.
-    const rootDeleted = parseChatRoute("/project/p-1/workspace", "?deleted=1");
-    expect(rootDeleted.projectWorkspace).toEqual({ showDeleted: true });
-    expect(
-      chatRoutePath(
-        null,
-        "p-1",
-        null,
-        null,
-        "chats",
-        null,
-        null,
-        false,
-        null,
-        rootDeleted.usage,
-        null,
-        null,
-        rootDeleted.projectWorkspace ?? null,
-      ),
-    ).toBe("/project/p-1/workspace?deleted=1");
-
-    const folderDeleted = parseChatRoute("/project/p-1/workspace/folder/f-2", "?deleted=1");
-    expect(folderDeleted.projectWorkspace).toEqual({ folderId: "f-2", showDeleted: true });
-    expect(
-      chatRoutePath(
-        null,
-        "p-1",
-        null,
-        null,
-        "chats",
-        null,
-        null,
-        false,
-        null,
-        folderDeleted.usage,
-        null,
-        null,
-        folderDeleted.projectWorkspace ?? null,
-      ),
-    ).toBe("/project/p-1/workspace/folder/f-2?deleted=1");
-
-    const docDeleted = parseChatRoute("/project/p-1/workspace/doc/d-3", "?panel=history&deleted=1");
-    expect(docDeleted.projectWorkspace).toEqual({ docId: "d-3", panel: "history", showDeleted: true });
-    expect(
-      chatRoutePath(
-        null,
-        "p-1",
-        null,
-        null,
-        "chats",
-        null,
-        null,
-        false,
-        null,
-        docDeleted.usage,
-        null,
-        null,
-        docDeleted.projectWorkspace ?? null,
-      ),
-    ).toBe("/project/p-1/workspace/doc/d-3?panel=history&deleted=1");
-  });
-
-  it("clears projectWorkspace when leaving the project or opening a chat/new chat", () => {
-    const ws = parseChatRoute("/project/p-1/workspace/doc/d-1");
-    expect(ws.projectWorkspace).toEqual({ docId: "d-1" });
-
-    // Switching to another workspace doc keeps projectWorkspace.
-    const nextDoc = applyRoutePatch(ws, { projectWorkspace: { docId: "d-2" } });
-    expect(nextDoc.projectId).toBe("p-1");
-    expect(nextDoc.projectWorkspace).toEqual({ docId: "d-2" });
-
-    // Opening a chat or new chat clears projectWorkspace.
-    expect(applyRoutePatch(ws, { chatId: "c-1", projectId: "p-1" }).projectWorkspace).toBeUndefined();
-    expect(applyRoutePatch(ws, { chatId: null, projectId: "p-1", newChat: true }).projectWorkspace).toBeUndefined();
-
-    // Switching to another project or closing workspace clears projectWorkspace.
-    expect(applyRoutePatch(ws, { projectId: "p-2" }).projectWorkspace).toBeUndefined();
-    expect(applyRoutePatch(ws, { projectWorkspace: null }).projectWorkspace).toBeUndefined();
-    expect(applyRoutePatch(ws, { spaces: SPACES_HOME }).projectWorkspace).toBeUndefined();
+    const doc = parseChatRoute("/project/p-1/workspace/doc/d-3", "?v=v2");
+    expect(doc.projectId).toBe("p-1");
+    expect(doc.chatId).toBeNull();
   });
 });
 

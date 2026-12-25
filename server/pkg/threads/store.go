@@ -1410,7 +1410,7 @@ func AppendEventWithTurnTx(ctx context.Context, tx pgx.Tx, chatID, eventID, even
 		eventID = crypto.UUIDv7()
 	}
 	if eventType == "approval_request" {
-		payload = bindMachineApprovalTargetTx(ctx, tx, chatID, payload)
+		// Approval requests are stored verbatim as emitted by the runtime.
 	}
 	var searchText *string
 	if eventType == "user_message" || eventType == "assistant_message" {
@@ -1469,84 +1469,6 @@ func notifyThreadCommittedTx(ctx context.Context, tx pgx.Tx, chatID, turnID, eve
 		}
 	}
 	return db.Notify(ctx, tx, "guild_thread_committed", chatID)
-}
-
-// bindMachineApprovalTargetTx stamps the active Turn's immutable machine_binding
-// onto approval_request payloads for paired-Machine write/exec tools when not
-// already explicitly populated by the caller.
-func bindMachineApprovalTargetTx(ctx context.Context, tx pgx.Tx, chatID string, payload []byte) []byte {
-	var body map[string]any
-	if err := json.Unmarshal(payload, &body); err != nil || body == nil {
-		return payload
-	}
-	name, _ := body["name"].(string)
-	switch name {
-	case "project_write", "project_edit", "project_exec":
-	default:
-		return payload
-	}
-	hasStr := func(k string) bool {
-		v, ok := body[k].(string)
-		return ok && strings.TrimSpace(v) != ""
-	}
-	if hasStr("project_id") && hasStr("machine_id") && hasStr("folder_path") {
-		return payload
-	}
-	var kagentTaskID, runtimeRunID string
-	if cid, _ := body["call_id"].(string); cid != "" {
-		if strings.HasPrefix(cid, "kagent:") {
-			parts := strings.SplitN(cid, ":", 3)
-			if len(parts) == 3 {
-				kagentTaskID = parts[1]
-			}
-		} else if strings.HasPrefix(cid, "runtime:") {
-			parts := strings.SplitN(cid, ":", 3)
-			if len(parts) == 3 {
-				runtimeRunID = parts[1]
-			}
-		}
-	}
-	if runtimeRunID == "" {
-		if rid, _ := body["run_id"].(string); strings.TrimSpace(rid) != "" {
-			runtimeRunID = strings.TrimSpace(rid)
-		}
-	}
-	var rawBinding []byte
-	err := tx.QueryRow(ctx,
-		`SELECT tc.payload->'machine_binding'
-		 FROM turn_commands tc
-		 WHERE tc.chat_id = $1
-		   AND tc.status IN ('running', 'submitted')
-		   AND ($2::text = '' OR tc.kagent_task_id = $2::text)
-		   AND ($3::text = '' OR tc.runtime_run_id = $3::text)
-		 ORDER BY tc.position DESC
-		 LIMIT 1`,
-		chatID, kagentTaskID, runtimeRunID,
-	).Scan(&rawBinding)
-	if err != nil || len(rawBinding) == 0 {
-		return payload
-	}
-	var binding MachineBinding
-	if err := json.Unmarshal(rawBinding, &binding); err != nil {
-		return payload
-	}
-	if binding.ProjectID == "" || binding.MachineID == "" || binding.FolderPath == "" {
-		return payload
-	}
-	if !hasStr("project_id") {
-		body["project_id"] = binding.ProjectID
-	}
-	if !hasStr("machine_id") {
-		body["machine_id"] = binding.MachineID
-	}
-	if !hasStr("folder_path") {
-		body["folder_path"] = binding.FolderPath
-	}
-	enriched, err := json.Marshal(body)
-	if err != nil {
-		return payload
-	}
-	return enriched
 }
 
 // ListEvents returns all durable thread_events for chatID in ascending seq order.

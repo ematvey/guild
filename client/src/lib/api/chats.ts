@@ -9,8 +9,6 @@ import type {
   ChatTree,
   SpaceRef,
   SubagentNode,
-  ThreadSearchHit,
-  ThreadSearchResponse,
   ThreadType,
   UpdateChatRequest,
 } from "@guild/wire/rest";
@@ -48,36 +46,6 @@ export type { ChatTree };
 
 /** One node of the chat's thread subtree, with its latest run status. */
 export type ChatSubagentNode = SubagentNode;
-
-/** One full-text or title hit returned by `GET /api/v1/threads/search`. */
-export type { ThreadSearchHit, ThreadSearchResponse };
-
-export interface SearchThreadsOptions {
-  limit?: number;
-  projectId?: string;
-  after?: string;
-  before?: string;
-  signal?: AbortSignal;
-}
-
-/** Full-text and title search across the caller's non-deleted threads. */
-export async function searchThreads(query: string, opts: SearchThreadsOptions = {}): Promise<ThreadSearchResponse> {
-  const params = new URLSearchParams({ q: query });
-  if (opts.limit !== undefined) params.set("limit", String(opts.limit));
-  if (opts.projectId) params.set("project_id", opts.projectId);
-  if (opts.after) params.set("after", opts.after);
-  if (opts.before) params.set("before", opts.before);
-  const res = await request<ThreadSearchResponse>(
-    "GET",
-    `/api/v1/threads/search?${params.toString()}`,
-    undefined,
-    opts.signal ? { signal: opts.signal } : {},
-  );
-  return {
-    hits: res?.hits ?? [],
-    truncated: Boolean(res?.truncated),
-  };
-}
 
 /** The caller's active chats; null when the list cannot be read (distinct
  *  from a legitimately empty list). */
@@ -154,26 +122,17 @@ export async function deleteChat(id: string): Promise<void> {
   await request<unknown>("DELETE", thread(id));
 }
 
-let pendingThreadProfileId: string | null = null;
-
-/** Sets the execution profile id used by the next scratch-thread `createChat` call
- *  when the caller does not pass an explicit `profileId`. */
-export function setPendingThreadProfileId(profileId: string | null): void {
-  pendingThreadProfileId = profileId;
-}
-
 /** Creates a chat; null when the server refuses it. */
 export async function createChat(
   title: string,
   projectId?: string | null,
   profileId?: string | null,
 ): Promise<string | null> {
-  const effectiveProfileId = profileId !== undefined ? profileId : pendingThreadProfileId;
   try {
     const v = await request<{ id?: string }>("POST", "/api/v1/threads", {
       title,
       ...(projectId ? { project_id: projectId } : {}),
-      ...(effectiveProfileId ? { profile_id: effectiveProfileId } : {}),
+      ...(profileId ? { profile_id: profileId } : {}),
     });
     return v?.id ?? null;
   } catch {
@@ -322,7 +281,6 @@ export async function sendChatNoStream(
   sendMode?: "queue" | "stop_and_send",
   skillsIndex?: string,
   projectInstructions?: string,
-  kagentAgentUid?: string,
   spaceRefs?: SpaceRef[],
 ): Promise<void> {
   let acknowledgment: { accepted?: boolean } | undefined;
@@ -332,7 +290,6 @@ export async function sendChatNoStream(
       `${thread(chatId)}/turns`,
       {
         user_message_id: messageId,
-        kagent_agent_uid: kagentAgentUid,
         model,
         messages: [{ role: "user", content: prompt }],
         // Tools are declared for every client: desktop turns dispatch to the

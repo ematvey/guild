@@ -16,7 +16,6 @@ export type PreparedCommand = {
   attachmentIds: string[];
   projectId?: string | null;
   sendMode?: "queue" | "stop_and_send";
-  kagentAgentUid?: string;
   /** Legacy fields remain on the saved payload of an already prepared send. */
   skillsIndex?: string;
   instructions?: string;
@@ -37,7 +36,6 @@ export type OutgoingCommand = {
   projectFolder?: string;
   prepareLocally: boolean;
   sendMode?: "queue" | "stop_and_send";
-  kagentAgentUid?: string;
   spaceRefs?: SpaceRef[];
   attachments: DraftAttachment[];
   uploaded: Map<string, MessageAttachmentMeta>;
@@ -138,7 +136,6 @@ export async function submitCommand(command: OutgoingCommand, io: SubmissionIO):
         attachmentIds: command.attachments.map((a) => command.uploaded.get(a.id)!.id),
         projectId: command.projectId,
         sendMode: command.sendMode,
-        ...(command.kagentAgentUid ? { kagentAgentUid: command.kagentAgentUid } : {}),
         ...(command.spaceRefs && command.spaceRefs.length > 0 ? { spaceRefs: command.spaceRefs } : {}),
       };
     }

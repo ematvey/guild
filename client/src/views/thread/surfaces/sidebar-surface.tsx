@@ -1,5 +1,4 @@
 import { memo, useCallback } from "react";
-import { useMachines } from "../../../lib/machines-store";
 import type { PickedProject } from "../../projects/projects";
 import { ChatsPanel } from "../../sidebar/chats-panel";
 import {
@@ -15,7 +14,6 @@ import { useChatActions } from "../hooks/use-chat-actions";
 import type { ChatRoute } from "../route";
 
 export const SidebarSurface = memo(function SidebarSurface({
-  mode,
   historyFilter,
   onHistoryFilter,
   chatId,
@@ -26,11 +24,8 @@ export const SidebarSurface = memo(function SidebarSurface({
   onOpenProject,
   onOpenProjectsDirectory,
   projectsPageActive,
-  onOpenProjectWorkspace,
-  onBackToProjects,
   onOpenChatDeleted,
 }: {
-  mode?: "history" | "projects";
   historyFilter?: ChatRoute["historyFilter"];
   onHistoryFilter?: (filter: ChatRoute["historyFilter"] | null) => void;
   /** The chat selected by the route. */
@@ -42,8 +37,6 @@ export const SidebarSurface = memo(function SidebarSurface({
   onOpenProject?: (id: string) => void;
   onOpenProjectsDirectory?: () => void;
   projectsPageActive?: boolean;
-  onOpenProjectWorkspace?: (id: string) => void;
-  onBackToProjects?: () => void;
   /** The shown chat was deleted from its row. */
   onOpenChatDeleted: () => void;
 }) {
@@ -51,7 +44,6 @@ export const SidebarSurface = memo(function SidebarSurface({
   const pagination = chatPaginationStore.use();
   const projects = projectsStore.use();
   const archivedProjects = archivedProjectsStore.use();
-  const machines = useMachines();
   const hasMoreProject = useCallback(
     (pid: string) => Boolean(pagination.projects[pid]?.hasMore),
     [pagination.projects],
@@ -135,7 +127,6 @@ export const SidebarSurface = memo(function SidebarSurface({
 
   return (
     <ChatsPanel
-      mode={mode}
       historyFilter={historyFilter}
       onHistoryFilter={onHistoryFilter}
       grouping={grouping}
@@ -144,14 +135,11 @@ export const SidebarSurface = memo(function SidebarSurface({
       archivedChats={archivedRows}
       projects={projects}
       archivedProjects={archivedProjects}
-      machines={machines}
       projectId={projectId}
       onNewProject={onNewProject}
       onOpenProject={onOpenProject}
       onOpenProjectsDirectory={onOpenProjectsDirectory}
       projectsPageActive={projectsPageActive}
-      onOpenProjectWorkspace={onOpenProjectWorkspace}
-      onBackToProjects={onBackToProjects}
       onNewChatInProject={onNewChatInProject}
       onRenameProject={renameProjectRow}
       onArchiveProject={archiveProjectRow}

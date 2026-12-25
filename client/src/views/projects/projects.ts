@@ -5,7 +5,6 @@
 
 import type { ChatSummary } from "../../lib/api/chats";
 import type { DirEntry } from "../../lib/api/folders";
-import type { Project } from "../../lib/api/projects";
 
 // ---- sidebar grouping ----
 
@@ -70,17 +69,6 @@ export const RECENT_PAGE_STEP = 50;
 export interface PickedProject {
   id: string;
   name: string;
-  machine_label?: string | null;
-  /** Local folder path, when the pick carried it (the send path resolves
-   * the project's AGENTS.md chain from it — Codex semantics). */
-  folder?: string;
-}
-
-/** Label on the composer's chip: the project name when a project is set,
- *  "Choose project" in the default projectless state. */
-export function projectChipLabel(p: PickedProject | null | undefined): string {
-  if (!p?.name) return "Choose project";
-  return p.name;
 }
 
 /** Fallback chip state for an open chat, derived from the sidebar row. */
@@ -89,7 +77,6 @@ export function chatProjectOf(row: ChatSummary | undefined): PickedProject | nul
   return {
     id: row.project_id,
     name: row.project_name ?? row.project_id,
-    machine_label: row.project_machine_label,
   };
 }
 
@@ -101,56 +88,12 @@ export function outgoingProjectId(picked: PickedProject | null | undefined): str
   return picked?.id ?? null;
 }
 
-// ---- the picker dialog's recency ordering ----
-
-/** Projects that have chats, most recently used first (recent-activity
- *  order — the same key the sidebar folds out by). */
-export function recentProjects(chats: ChatSummary[] | null, projects: Project[]): Project[] {
-  const byId = new Map(projects.map((p) => [p.id, p]));
-  const seen: Project[] = [];
-  for (const chat of [...(chats ?? [])].sort(byRecentActivity)) {
-    if (!chat.project_id) continue;
-    const p = byId.get(chat.project_id);
-    if (p && !seen.includes(p)) seen.push(p);
-  }
-  return seen;
-}
-
-export function filterProjects(projects: Project[], query: string): Project[] {
-  const q = query.trim().toLowerCase();
-  if (!q) return projects;
-  return projects.filter((p) => p.name.toLowerCase().includes(q));
-}
-
-// ---- WSL path specifier paths (UNC, `\\wsl.localhost\<distro>\…`) ----
-
-export const WSL_HOST_PREFIX = "\\\\wsl.localhost\\";
-
-export function wslRoot(distro: string): string {
-  return `${WSL_HOST_PREFIX}${distro}\\`;
-}
-
-/** Joins a segment onto a canonical UNC path (trailing backslash). */
-export function uncJoin(cwd: string, name: string): string {
-  return cwd.endsWith("\\") ? `${cwd}${name}\\` : `${cwd}\\${name}\\`;
-}
-
-/** One level up; the distro root is the floor. */
-export function uncUp(cwd: string): string {
-  const body = cwd.replace(/\\+$/, "");
-  if (!body.startsWith(WSL_HOST_PREFIX)) return cwd;
-  const rest = body.slice(WSL_HOST_PREFIX.length);
-  const cut = rest.lastIndexOf("\\");
-  if (cut < 0) return `${body}\\`;
-  return `${WSL_HOST_PREFIX}${rest.slice(0, cut + 1)}`;
-}
-
 /** Joins a segment onto a canonical Linux path (trailing slash). */
 export function linuxJoin(cwd: string, name: string): string {
   return cwd.endsWith("/") ? `${cwd}${name}/` : `${cwd}/${name}/`;
 }
 
-/** One level up; the distro root `/` is the floor. */
+/** One level up; the filesystem root `/` is the floor. */
 export function linuxUp(cwd: string): string {
   const body = cwd.replace(/\/+$/, "");
   const cut = body.lastIndexOf("/");
@@ -158,25 +101,10 @@ export function linuxUp(cwd: string): string {
 }
 
 /** Canonical Linux directory path: exactly one leading and trailing slash,
- * collapsed separators. The distro root is `/`. */
-/** Canonical Linux directory path: exactly one leading and trailing slash,
- * collapsed separators. The distro root is `/`. */
+ * collapsed separators. The filesystem root is `/`. */
 export function linuxCanonical(path: string): string {
   const body = `/${path.replace(/^\/+/, "")}`.replace(/\/{2,}/g, "/").replace(/\/+$/, "");
   return `${body}/`;
-}
-
-/** Breadcrumbs of a canonical Linux path; the root crumb carries the
- * distro name (its label in the UI). */
-export function linuxBreadcrumbs(distro: string, cwd: string): { label: string; path: string }[] {
-  const segs = cwd.replace(/^\/+/, "").replace(/\/+$/, "").split("/").filter(Boolean);
-  const out = [{ label: distro, path: "/" }];
-  let acc = "/";
-  for (const seg of segs) {
-    acc = `${acc}${seg}/`;
-    out.push({ label: seg, path: acc });
-  }
-  return out;
 }
 
 /** Breadcrumbs for a Linux path: when the path is inside the source's
@@ -201,12 +129,6 @@ export function linuxPathBreadcrumbs(cwd: string, home: string | null): { label:
   return out;
 }
 
-/** The project folder (UNC) for a confirmed inner Linux path — the boundary
- * where the specifier's Linux view meets the server's stored form. */
-export function wslFolder(distro: string, inner: string): string {
-  return `${wslRoot(distro)}${inner.replace(/^\/+/, "").replace(/\//g, "\\")}`;
-}
-
 /** Shortens a path under the home to `~…` form (display only). */
 export function displayPath(cwd: string, home: string | null): string {
   if (!home) return cwd;
@@ -227,39 +149,13 @@ export function expandPath(input: string, home: string | null): string | null {
   return t;
 }
 
-/** The commit-time error for a typed path: a bare `~` needs the distro's
- * home directory. When the home lookup failed, the specifier shows this
- * inline error instead of silently descending into the current folder. */
+/** The commit-time error for a typed path: a bare `~` needs the home
+ * directory. When the home lookup failed, the specifier shows this inline
+ * error instead of silently descending into the current folder. */
 export function expandError(input: string, homeUnc: string | null): string | null {
   const t = input.trim();
-  if (t === "~" && !homeUnc) return "home directory unknown for this distro";
+  if (t === "~" && !homeUnc) return "home directory unknown for this host";
   return null;
-}
-
-/** Canonical directory path: one separator per boundary, exactly one
- * trailing backslash (the UNC \\server lead is preserved). */
-export function canonicalDir(path: string): string {
-  const trimmed = path.replace(/\\+$/, "");
-  const unc = trimmed.startsWith("\\\\");
-  const body = trimmed.slice(unc ? 2 : 0).replace(/\\+/g, "\\");
-  return `${unc ? "\\\\" : ""}${body}\\`;
-}
-
-/** Breadcrumb segments of a canonical path, each with the (canonical) path
- * it jumps to. */
-export function breadcrumbs(cwd: string): { label: string; path: string }[] {
-  const body = cwd.replace(/\\+$/, "");
-  const unc = body.startsWith("\\\\");
-  const segs = body.split("\\").filter(Boolean);
-  const out: { label: string; path: string }[] = [];
-  let acc = unc ? "\\\\" : "";
-  segs.forEach((seg, i) => {
-    if (i === 0 && unc) acc += seg;
-    else if (seg.endsWith(":")) acc += `${seg}\\`;
-    else acc += `\\${seg}`;
-    out.push({ label: seg, path: canonicalDir(acc) });
-  });
-  return out;
 }
 
 // ---- specifier state machine: sources → browse → confirm ----

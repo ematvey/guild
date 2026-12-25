@@ -13,7 +13,6 @@ import type {
   EventRow,
   SpaceSummary,
   MemberConnection,
-  HarnessRow,
   SkillCatalogItem,
   SkillInstall,
   UserInfo,
@@ -116,8 +115,6 @@ export interface SocketHandlers {
   onProfiles?: (profiles: WorkProfile[]) => void;
   /** Full organization Execution Profiles pushed to Control Center admins. */
   onAdminProfiles?: (profiles: AdminProfileRow[]) => void;
-  /** Registered Substrate Harnesses pushed to Control Center admins. */
-  onHarnesses?: (harnesses: HarnessRow[]) => void;
   /** Organization integrations and shared connections pushed to Control Center admins. */
   onAdminIntegrations?: (integrations: AdminIntegrationRow[]) => void;
   /** Live organization personal-integration compliance and adoption pushed to Control Center admins. */
@@ -292,7 +289,6 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
       handlers.onAdminProfiles?.(message.profiles);
       return;
     case "harnesses":
-      handlers.onHarnesses?.(message.harnesses);
       return;
     case "admin_integrations":
       handlers.onAdminIntegrations?.(message.integrations);

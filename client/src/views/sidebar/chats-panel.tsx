@@ -1,12 +1,9 @@
 import { memo, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { CaretRight, Cloud, Stack, Chat, Plus } from "@phosphor-icons/react";
-import { Button } from "@guild/ui/components/button";
+import { CaretRight, Plus } from "@phosphor-icons/react";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@guild/ui/components/select";
-import { PageHeader } from "../../components/page-header";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import type { ChatSummary } from "../../lib/api/chats";
 import type { Project } from "../../lib/api/projects";
-import type { MachineInfo } from "../../lib/api/machines";
 import {
   byRecentActivity,
   PROJECT_PAGE_INITIAL,
@@ -108,20 +105,16 @@ function ChatSection({
 
 export const ChatsPanel = memo(function ChatsPanel({
   grouping,
-  mode = "history",
   historyFilter,
   onHistoryFilter,
   projects = null,
   archivedProjects,
-  machines,
   projectId,
   onNewChatInProject,
   onNewProject,
   onOpenProject,
   onOpenProjectsDirectory,
   projectsPageActive,
-  onOpenProjectWorkspace,
-  onBackToProjects,
   onRenameProject,
   onArchiveProject,
   onUnarchiveProject,
@@ -148,20 +141,16 @@ export const ChatsPanel = memo(function ChatsPanel({
   onLoadMoreArchived,
 }: {
   grouping: SidebarGrouping;
-  mode?: "history" | "projects";
   historyFilter?: "chats" | "tasks";
   onHistoryFilter?: (filter: "chats" | "tasks" | null) => void;
   projects?: Project[] | null;
   archivedProjects?: Project[] | null;
-  machines?: MachineInfo[] | null;
   projectId?: string | null;
   onNewChatInProject?: (project: PickedProject) => void;
   onNewProject?: () => void;
   onOpenProject?: (id: string) => void;
   onOpenProjectsDirectory?: () => void;
   projectsPageActive?: boolean;
-  onOpenProjectWorkspace?: (id: string) => void;
-  onBackToProjects?: () => void;
   onRenameProject?: (id: string, name: string) => void;
   onArchiveProject?: (id: string) => void;
   onUnarchiveProject?: (id: string) => void;
@@ -256,7 +245,7 @@ export const ChatsPanel = memo(function ChatsPanel({
         showChatIcon={showChatIcon}
         routine={chat.routine?.name}
         scheduledTask={chat.type === "routine"}
-        project={mode !== "projects" && Boolean(chat.project_id)}
+        project={Boolean(chat.project_id)}
         projectName={chat.project_name}
         lastActivity={showActivity ? (chat.last_activity_at ?? chat.created_at) : undefined}
         hoverActivity={chat.last_activity_at ?? chat.created_at}
@@ -306,7 +295,6 @@ export const ChatsPanel = memo(function ChatsPanel({
     const open = !!expanded[project.id];
     const activeIndex = open && projectId === project.id ? history.findIndex((chat) => chat.id === chatId) : -1;
     const limit = Math.max(limits[project.id] ?? PROJECT_PAGE_INITIAL, activeIndex + 1);
-    const machine = project.machine_id ? machines?.find((item) => item.machine_id === project.machine_id) : undefined;
     const isOwner = project.access_level === undefined || project.access_level === "owner";
     const canEdit = isOwner || project.access_level === "edit";
     return (
@@ -314,31 +302,16 @@ export const ChatsPanel = memo(function ChatsPanel({
         <div ref={projectId === project.id ? activeProjectHeader : undefined}>
           <ProjectHeader
             name={project.name}
-            folder={project.folder}
-            createdAt={project.created_at}
-            shared={project.shared}
-            shareSummary={project.share_summary}
-            docCount={project.doc_count}
-            machine={
-              project.machine_id
-                ? { name: machine?.name ?? project.machine_label, online: machine?.connected }
-                : undefined
-            }
             status={{
               generating: chats.some((chat) => !!chat.generating),
               working: chats.some((chat) => !!chat.working),
               unread: chats.some((chat) => !!chat.unread),
               blocked: chats.some((chat) => !!chat.blocked),
             }}
-            open={mode === "projects" ? undefined : open}
-            active={mode !== "projects" && chatId === null && projectId === project.id}
-            onToggle={() => {
-              if (mode === "projects") onOpenProject?.(project.id);
-              else setExpanded((current) => ({ ...current, [project.id]: !open }));
-            }}
-            onOpenProject={
-              mode !== "projects" && !archived && onOpenProject ? () => onOpenProject(project.id) : undefined
-            }
+            open={open}
+            active={chatId === null && projectId === project.id}
+            onToggle={() => setExpanded((current) => ({ ...current, [project.id]: !open }))}
+            onOpenProject={!archived && onOpenProject ? () => onOpenProject(project.id) : undefined}
             onRename={canEdit && onRenameProject ? (name) => onRenameProject(project.id, name) : undefined}
             onArchive={isOwner ? () => (archived ? onUnarchiveProject : onArchiveProject)?.(project.id) : undefined}
             archiveLabel={archived ? "Unarchive" : undefined}
@@ -350,10 +323,9 @@ export const ChatsPanel = memo(function ChatsPanel({
               isOwner && !archived && onPinProject ? () => onPinProject(project.id, !project.pinned_at) : undefined
             }
             onNewChat={!archived && onNewChatInProject ? () => onNewChatInProject(project) : undefined}
-            onOpenWorkspace={onOpenProjectWorkspace ? () => onOpenProjectWorkspace(project.id) : undefined}
           />
         </div>
-        {open && mode !== "projects" && (
+        {open && (
           <div className="ml-3.5 mt-0.5 space-y-0.5 border-l border-foreground/[0.08] pl-2.5 pb-1">
             {loadingChats && <SkeletonRows rows={2} className="[&>div]:h-8 [&>div]:px-2" />}
             {history.slice(0, limit).map((chat) => renderChat(chat, { restricted: archived }))}
@@ -418,132 +390,6 @@ export const ChatsPanel = memo(function ChatsPanel({
     finishDrag();
   };
   const archivedThreads = archivedChats?.filter((chat) => !chat.project_id || !archivedProjectIds.has(chat.project_id));
-  if (mode === "projects") {
-    const project = activeProject ?? archivedProject;
-    const machine = project?.machine_id ? machines?.find((item) => item.machine_id === project.machine_id) : undefined;
-    const machineName = project?.machine_id ? (machine?.name ?? project.machine_label) : null;
-    const isCloudProject = Boolean(project && !project.machine_id && !project.folder);
-    const projectChats = project
-      ? [
-          ...(grouping.chatsByProject[project.id] ?? []),
-          ...(archivedChats ?? []).filter((chat) => chat.project_id === project.id),
-        ].sort(byRecentActivity)
-      : [];
-    return (
-      <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
-        <PageHeader
-          variant="work"
-          inlineActions
-          title={project?.name ?? "Projects"}
-          back={projectId ? { label: "Projects", onClick: () => onBackToProjects?.() } : undefined}
-          actions={
-            project
-              ? !archivedProject && (
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label="New chat"
-                    title="New chat"
-                    onClick={() => onNewChatInProject?.(project)}
-                  >
-                    <Plus />
-                  </Button>
-                )
-              : !projectId && (
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label="New project"
-                    title="New project"
-                    onClick={onNewProject}
-                  >
-                    <Plus />
-                  </Button>
-                )
-          }
-        />
-        <div className="work-page-content pb-8 pt-3">
-          {projectId ? (
-            <>
-              {project && (
-                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                  <p className="flex flex-wrap items-baseline gap-x-2 text-muted-foreground">
-                    {isCloudProject ? (
-                      <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
-                        <Cloud className="size-3.5 shrink-0" aria-hidden="true" />
-                        <span>Cloud project</span>
-                      </span>
-                    ) : (
-                      <>
-                        {machineName && (
-                          <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
-                            {machines && (
-                              <span
-                                role="img"
-                                aria-label={machine?.connected ? "Online" : "Offline"}
-                                title={machine?.connected ? "Online" : "Offline"}
-                                className={`size-2 shrink-0 rounded-full ${machine?.connected ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
-                              />
-                            )}
-                            {machineName}
-                          </span>
-                        )}
-                        {project.folder && <span className="break-all">{project.folder}</span>}
-                      </>
-                    )}
-                  </p>
-                  {onOpenProjectWorkspace && (
-                    <div
-                      role="tablist"
-                      aria-label="Project view"
-                      className="inline-flex items-center rounded-lg bg-secondary/70 p-0.5 text-sm"
-                    >
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected="true"
-                        className="inline-flex items-center gap-1.5 rounded-md bg-background px-2.5 py-1 font-medium text-foreground shadow-xs"
-                      >
-                        <Chat className="size-3.5" aria-hidden="true" />
-                        <span>Chats</span>
-                      </button>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected="false"
-                        onClick={() => onOpenProjectWorkspace(project.id)}
-                        className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium text-muted-foreground transition-colors hover:text-foreground"
-                      >
-                        <Stack className="size-3.5" aria-hidden="true" />
-                        <span>Workspace</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-              {projects === null || loadingChats ? (
-                <SkeletonRows rows={3} />
-              ) : !project ? (
-                <p className="text-muted-foreground">This project is unavailable.</p>
-              ) : projectChats.length === 0 ? (
-                <p className="text-muted-foreground">No chats yet.</p>
-              ) : (
-                <section aria-label="Project chats" className="divide-y divide-border border-y border-border">
-                  {projectChats.map((chat) => renderChat(chat, { restricted: chat.archived, showActivity: true }))}
-                </section>
-              )}
-            </>
-          ) : (
-            <section aria-label="Projects" className="divide-y divide-border border-y border-border">
-              {projects === null && <SkeletonRows rows={3} />}
-              {projects?.map((item) => renderProject(item))}
-              {projects?.length === 0 && <p className="py-4 text-muted-foreground">No projects yet.</p>}
-            </section>
-          )}
-        </div>
-      </div>
-    );
-  }
   const history = recent.filter(
     (chat) => !historyFilter || (chat.type === "routine" || Boolean(chat.routine)) === (historyFilter === "tasks"),
   );

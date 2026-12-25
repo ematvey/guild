@@ -83,7 +83,6 @@ describe("ChatListItem", () => {
 describe("ProjectHeader", () => {
   const base = {
     name: "guild",
-    folder: "/home/u/guild",
     status: idle,
     open: false,
     onToggle: () => {},
@@ -91,42 +90,9 @@ describe("ProjectHeader", () => {
     onArchive: () => {},
   };
 
-  it("renders a uniform folder row with shared summary and doc count without machine clutter", () => {
-    const html = renderToStaticMarkup(
-      <ProjectHeader
-        {...base}
-        open={undefined}
-        machine={{ name: "dev-1", online: true }}
-        shared
-        shareSummary="Product, Sales"
-        docCount={4}
-      />,
-    );
-    expect(html).toContain('data-icon="folder"');
-    expect(html).toContain("guild");
-    expect(html).toContain("Product, Sales");
-    expect(html).toContain("4 docs");
-    expect(html).not.toContain("dev-1");
-    expect(html).not.toContain("bg-emerald-500");
-  });
-
-  it("omits shared summary and doc count when private and empty", () => {
-    const html = renderToStaticMarkup(
-      <ProjectHeader {...base} open={undefined} machine={{ name: "dev-1", online: undefined }} />,
-    );
-    expect(html).toContain('data-icon="folder"');
-    expect(html).toContain("guild");
-    expect(html).not.toContain("dev-1");
-    expect(html).not.toContain("bg-emerald-500");
-    expect(html).not.toContain("bg-muted-foreground/40");
-  });
-
   it("shows the folder and a persistent new-chat action without machine details in the sidebar", () => {
-    const html = renderToStaticMarkup(
-      <ProjectHeader {...base} open machine={{ name: "dev-1", online: true }} onNewChat={() => {}} onPin={() => {}} />,
-    );
+    const html = renderToStaticMarkup(<ProjectHeader {...base} open onNewChat={() => {}} onPin={() => {}} />);
     expect(html).toContain('data-icon="folder-open"');
-    expect(html).not.toContain("dev-1");
     expect(html).not.toContain("bg-emerald-500");
     expect(html.indexOf("New chat in this project")).toBeLessThan(html.indexOf("max-w-0 shrink-0"));
     expect(html).not.toContain('aria-label="Pin"');
@@ -189,7 +155,6 @@ describe("panels", () => {
       onOpenChat: () => {},
     };
     const history = renderToStaticMarkup(<ChatsPanel {...props} />);
-    const projects = renderToStaticMarkup(<ChatsPanel {...props} mode="projects" />);
     const header = renderToStaticMarkup(
       <WorkSidebarHeader
         expanded
@@ -215,8 +180,6 @@ describe("panels", () => {
     expect(navigation).toContain(">More<");
     expect(history).toContain("No conversations yet.");
     expect(history).toContain('aria-label="Projects"');
-    expect(projects).toContain("New project");
-    expect(projects).toContain('aria-label="Projects"');
   });
 
   it("omits workspace administration from Work settings", () => {
