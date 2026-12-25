@@ -24,6 +24,7 @@ import {
   projectsStore,
   removeChatRow,
   resetSubagentTrees,
+  setAddressedChatId,
   setSubagentTree,
 } from "../chat-stores";
 import type { ThreadStoreHandle } from "./use-thread-store";
@@ -322,7 +323,10 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       onAdminIdentity: applyAdminIdentity,
       onOrgEvent: applyOrgEvent,
       onChatTree: (tree) => live().applyChatTree(tree),
-      onArchivedThreadList: (next, meta) => applyArchivedChatList(next, meta),
+      onArchivedThreadList: (next, meta) => {
+        setAddressedChatId(openChatIdRef.current);
+        applyArchivedChatList(next, meta);
+      },
       onContextUsage: applyContextUsage,
       onProjectList: (next, archived) => {
         projectsStore.set(next);
@@ -330,6 +334,7 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       },
       onThreadList: (nextChats, meta) => {
         const open = openChatIdRef.current;
+        setAddressedChatId(open);
         const rows = live().pushedRows(nextChats);
         applyChatList(rows, meta);
         // Feed unmasked server rows so routine deliveries to the open chat
@@ -483,6 +488,13 @@ export function useMemberSocket(deps: MemberSocketDeps) {
     };
     // The handler reads refs and `latest`; it is registered once.
   }, []);
+
+  // Keep the currently addressed chat retained if newer chats push it past the sidebar head.
+  const openChatId = openChatIdRef.current;
+  useEffect(() => {
+    setAddressedChatId(openChatId);
+  }, [openChatId]);
+  useEffect(() => () => setAddressedChatId(null), []);
 
   // Re-subscribe Activity views on route/role transitions without touching the open chat.
   useEffect(() => {

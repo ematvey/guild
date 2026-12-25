@@ -44,6 +44,7 @@ import { Input } from "@guild/ui/components/input";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { deleteProject, type Project } from "../../lib/api/projects";
 import { relativeTime } from "../../lib/relative-time";
+import { shareableUrl } from "../../lib/session";
 import { CAPTION_BUTTONS_INSET, titleBarDragDeep } from "../../lib/titlebar";
 import { archivedProjectsStore, projectsStore, useSidebarRows } from "../thread/chat-stores";
 import { useChatActions } from "../thread/hooks/use-chat-actions";
@@ -107,7 +108,7 @@ function ProjectDirectoryRow({
       )}
       <DropdownMenuItem
         onSelect={() => {
-          const url = `${window.location.origin}/project/${encodeURIComponent(project.id)}`;
+          const url = shareableUrl(`/project/${encodeURIComponent(project.id)}`);
           void navigator.clipboard?.writeText(url).then(() => toast("Project URL copied"));
         }}
       >

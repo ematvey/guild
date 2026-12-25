@@ -20,6 +20,7 @@ import {
   removeChatRow,
   resetChatStores,
   resetSubagentTrees,
+  setAddressedChatId,
   setSubagentTree,
   sidebarRow,
   subagentTreesStore,
@@ -242,6 +243,30 @@ describe("chat stores", () => {
     // Deleting it removes it cleanly.
     removeChatRow("old-deep-link");
     expect(chatsStore.get()?.map((c) => c.id)).not.toContain("old-deep-link");
+  });
+
+  it("retains the addressed chat when newer chats push it out of the sidebar head, and cleans up on switch or delete", () => {
+    // Chat starts inside the bounded sidebar head while open/addressed.
+    applyChatList([row("open-chat", "2026-11-04T00:00:00Z", { title: "Initial" })], { hasMore: true });
+    setAddressedChatId("open-chat");
+
+    // While still in head, a fresh head push updates the cached copy instead of deleting it.
+    applyChatList([row("open-chat", "2026-11-04T00:00:00Z", { title: "Updated In Head" })], { hasMore: true });
+    expect(chatsStore.get()?.find((c) => c.id === "open-chat")?.title).toBe("Updated In Head");
+
+    // Another session creates newer chats, pushing open-chat past the bounded head.
+    applyChatList([row("newer-1", "2026-11-06T00:00:00Z"), row("newer-2", "2026-11-05T00:00:00Z")], { hasMore: true });
+    expect(chatsStore.get()?.find((c) => c.id === "open-chat")?.title).toBe("Updated In Head");
+
+    // Switching away cleans up the old addressed chat on the next head push.
+    setAddressedChatId("newer-1");
+    applyChatList([row("newer-1", "2026-11-06T00:00:00Z"), row("newer-2", "2026-11-05T00:00:00Z")], { hasMore: true });
+    expect(chatsStore.get()?.map((c) => c.id)).not.toContain("open-chat");
+
+    // Deleting the currently addressed chat via removeChatRow also prevents resurrection.
+    removeChatRow("newer-1");
+    applyChatList([row("newer-2", "2026-11-05T00:00:00Z")], { hasMore: true });
+    expect(chatsStore.get()?.map((c) => c.id)).not.toContain("newer-1");
   });
 
   it("discards in-flight pagination responses after resetChatStores and clears stale paged caches on reconnect", async () => {

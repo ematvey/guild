@@ -42,6 +42,7 @@ describe("session", () => {
     vi.stubGlobal("localStorage", fakeStore({ "guild.serverUrl": "https://guild.example/" }));
     const { shareableUrl } = await import("./session");
     expect(shareableUrl()).toBe("https://guild.example/thread/abc?x=1#m");
+    expect(shareableUrl("/project/p-1")).toBe("https://guild.example/project/p-1");
   });
 
   it("round-trips the bearer token", async () => {

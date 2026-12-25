@@ -381,43 +381,42 @@ func (s *Store) ShareSpaceWithProject(ctx context.Context, orgID, projectID, spa
 			); err != nil {
 				return err
 			}
-		} else {
-			// Grant the Project owner edit access to the Space if different from Space owner.
-			if projOwner != spaceOwner {
-				if _, err := tx.Exec(ctx,
-					`INSERT INTO space_access (space_id, user_id, level)
-					 VALUES ($1::uuid, $2::uuid, 'edit')
-					 ON CONFLICT (space_id, user_id) WHERE user_id IS NOT NULL
-					 DO UPDATE SET level = CASE WHEN space_access.level = 'edit' THEN 'edit' ELSE EXCLUDED.level END`,
-					spaceID, projOwner,
-				); err != nil {
-					return err
-				}
-			}
-			// Copy direct user grants from project_access (strictly additive, never downgrades).
+		}
+		// Grant the Project owner edit access to the Space if different from Space owner.
+		if projOwner != spaceOwner {
 			if _, err := tx.Exec(ctx,
 				`INSERT INTO space_access (space_id, user_id, level)
-				 SELECT $1::uuid, pa.user_id, pa.level
-				 FROM project_access pa
-				 WHERE pa.project_id = $2::uuid AND pa.user_id IS NOT NULL AND pa.user_id <> $3::uuid
+				 VALUES ($1::uuid, $2::uuid, 'edit')
 				 ON CONFLICT (space_id, user_id) WHERE user_id IS NOT NULL
 				 DO UPDATE SET level = CASE WHEN space_access.level = 'edit' THEN 'edit' ELSE EXCLUDED.level END`,
-				spaceID, projectID, spaceOwner,
+				spaceID, projOwner,
 			); err != nil {
 				return err
 			}
-			// Copy team grants from project_access (strictly additive, never downgrades).
-			if _, err := tx.Exec(ctx,
-				`INSERT INTO space_access (space_id, team_id, level)
-				 SELECT $1::uuid, pa.team_id, pa.level
-				 FROM project_access pa
-				 WHERE pa.project_id = $2::uuid AND pa.team_id IS NOT NULL
-				 ON CONFLICT (space_id, team_id) WHERE team_id IS NOT NULL
-				 DO UPDATE SET level = CASE WHEN space_access.level = 'edit' THEN 'edit' ELSE EXCLUDED.level END`,
-				spaceID, projectID,
-			); err != nil {
-				return err
-			}
+		}
+		// Copy direct user grants from project_access (strictly additive, never downgrades).
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO space_access (space_id, user_id, level)
+			 SELECT $1::uuid, pa.user_id, pa.level
+			 FROM project_access pa
+			 WHERE pa.project_id = $2::uuid AND pa.user_id IS NOT NULL AND pa.user_id <> $3::uuid
+			 ON CONFLICT (space_id, user_id) WHERE user_id IS NOT NULL
+			 DO UPDATE SET level = CASE WHEN space_access.level = 'edit' THEN 'edit' ELSE EXCLUDED.level END`,
+			spaceID, projectID, spaceOwner,
+		); err != nil {
+			return err
+		}
+		// Copy team grants from project_access (strictly additive, never downgrades).
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO space_access (space_id, team_id, level)
+			 SELECT $1::uuid, pa.team_id, pa.level
+			 FROM project_access pa
+			 WHERE pa.project_id = $2::uuid AND pa.team_id IS NOT NULL
+			 ON CONFLICT (space_id, team_id) WHERE team_id IS NOT NULL
+			 DO UPDATE SET level = CASE WHEN space_access.level = 'edit' THEN 'edit' ELSE EXCLUDED.level END`,
+			spaceID, projectID,
+		); err != nil {
+			return err
 		}
 
 		if err := notifySpaceTx(ctx, tx, orgID, spaceID, "updated"); err != nil {

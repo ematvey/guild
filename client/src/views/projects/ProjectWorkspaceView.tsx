@@ -68,7 +68,7 @@ import { createSpace, type SpaceSummary } from "../../lib/api/spaces";
 import { readDraft, removeDraft, scopedDraftStorage, writeDraft } from "../../lib/drafts";
 import type { DraftAttachment } from "../../lib/outgoing-command";
 import { relativeTime } from "../../lib/relative-time";
-import { apiUrl } from "../../lib/session";
+import { apiUrl, shareableUrl } from "../../lib/session";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { AccessPanel } from "../access/AccessPanel";
 import type { SpacesRoute } from "../spaces/spaces-route";
@@ -844,7 +844,7 @@ export function ProjectWorkspaceView({
       <DropdownMenuSeparator />
       <DropdownMenuItem
         onSelect={() => {
-          const url = `${window.location.origin}/project/${encodeURIComponent(project.id)}`;
+          const url = shareableUrl(`/project/${encodeURIComponent(project.id)}`);
           void navigator.clipboard?.writeText(url).then(() => toast("Project URL copied"));
         }}
       >

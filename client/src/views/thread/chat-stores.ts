@@ -77,6 +77,24 @@ let pagedArchivedRows = new Map<string, ChatSummary>();
 /** Addressed chats hydrated via `chat_row` (e.g. deep-linked or reloaded older chats
  *  outside the bounded sidebar head) so they survive initial and subsequent head pushes. */
 let hydratedChatRows = new Map<string, ChatSummary>();
+/** Currently open/addressed chat ID, kept in `hydratedChatRows` while viewed so it is
+ *  not dropped if newer chats from another session push it past the bounded sidebar head. */
+let addressedChatId: string | null = null;
+
+/** Records the currently open/addressed chat ID so it stays retained in the
+ *  active/archived store if newer chats push it past the bounded sidebar head
+ *  while the user is viewing it. */
+export function setAddressedChatId(id: string | null): void {
+  if (addressedChatId && addressedChatId !== id) {
+    hydratedChatRows.delete(addressedChatId);
+  }
+  addressedChatId = id;
+  if (!id || hydratedChatRows.has(id)) return;
+  const existing = chatsStore.get()?.find((c) => c.id === id) ?? archivedChatsStore.get()?.find((c) => c.id === id);
+  if (existing) {
+    hydratedChatRows.set(id, existing);
+  }
+}
 
 function byActivityThenIdDesc(a: ChatSummary, b: ChatSummary): number {
   const diff = chatActivityMs(b) - chatActivityMs(a);
@@ -110,6 +128,7 @@ export function resetChatStores(): void {
   pagedActiveRows = new Map();
   pagedArchivedRows = new Map();
   hydratedChatRows = new Map();
+  addressedChatId = null;
   chatsStore.reset();
   archivedChatsStore.reset();
   chatPaginationStore.set(emptyPagination());
@@ -200,12 +219,21 @@ export function applyChatList(rows: ChatSummary[], meta?: ThreadListMeta): void 
     }
   }
 
+  // Keep the addressed chat's cached copy current while it sits inside the head so
+  // it survives if newer chats later push it past the bounded head.
+  if (addressedChatId && incomingIds.has(addressedChatId)) {
+    const fresh = rows.find((r) => r.id === addressedChatId);
+    if (fresh && !fresh.archived && !fresh.deleted) {
+      hydratedChatRows.set(addressedChatId, fresh);
+    }
+  }
+
   // Merge sync-hydrated active rows that sit outside the bounded WS head.
   const extraActive = new Map<string, ChatSummary>(pagedActiveRows);
   for (const [id, row] of hydratedChatRows) {
     if (row.archived || row.deleted) continue;
     if (incomingIds.has(id)) {
-      hydratedChatRows.delete(id);
+      if (id !== addressedChatId) hydratedChatRows.delete(id);
       continue;
     }
     const scopeOverflows = !row.project_id ? hasMoreRecent : projectHasMoreSet.has(row.project_id);
@@ -273,10 +301,21 @@ export function applyArchivedChatList(rows: ChatSummary[], meta?: ArchivedThread
     }
   }
 
+  if (addressedChatId && incomingIds.has(addressedChatId)) {
+    const fresh = rows.find((r) => r.id === addressedChatId);
+    if (fresh && fresh.archived && !fresh.deleted) {
+      hydratedChatRows.set(addressedChatId, fresh);
+    }
+  }
+
   const extraArchived = new Map<string, ChatSummary>(pagedArchivedRows);
   for (const [id, row] of hydratedChatRows) {
     if (!row.archived || row.deleted) continue;
-    if (incomingIds.has(id) || !hasMoreArchived) {
+    if (incomingIds.has(id)) {
+      if (id !== addressedChatId) hydratedChatRows.delete(id);
+      continue;
+    }
+    if (!hasMoreArchived) {
       hydratedChatRows.delete(id);
       continue;
     }

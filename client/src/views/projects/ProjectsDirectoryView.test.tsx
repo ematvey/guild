@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ChatSummary } from "../../lib/api/chats";
 import type { Project } from "../../lib/api/projects";
+import * as session from "../../lib/session";
 import { applyChatList, archivedProjectsStore, projectsStore, resetChatStores } from "../thread/chat-stores";
 import { ProjectsDirectoryView } from "./ProjectsDirectoryView";
 
@@ -105,5 +106,29 @@ describe("ProjectsDirectoryView", () => {
       projectsStore.set([makeProject(pid, { name: "Busy Project", chat_count: 4 })]);
     });
     expect(screen.getByText("4 chats")).toBeDefined();
+  });
+
+  it("copies project URLs using shareableUrl (paired server URL in Tauri mode)", () => {
+    const pid = "p-share";
+    projectsStore.set([makeProject(pid, { name: "Shared Project" })]);
+    archivedProjectsStore.set([]);
+    applyChatList([]);
+
+    const shareableSpy = vi.spyOn(session, "shareableUrl").mockReturnValue("https://guild.example/project/p-share");
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const prevClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+
+    try {
+      render(<ProjectsDirectoryView onOpenProject={() => {}} onNewProject={() => {}} />);
+      fireEvent.contextMenu(screen.getByText("Shared Project"));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Copy project URL" }));
+      expect(shareableSpy).toHaveBeenCalledWith("/project/p-share");
+      expect(writeText).toHaveBeenCalledWith("https://guild.example/project/p-share");
+    } finally {
+      shareableSpy.mockRestore();
+      if (prevClipboard) Object.defineProperty(navigator, "clipboard", prevClipboard);
+      else delete (navigator as unknown as Record<string, unknown>).clipboard;
+    }
   });
 });

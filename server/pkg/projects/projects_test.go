@@ -1095,3 +1095,100 @@ func TestProjectMemberCountDistinctAcrossTeamsAndDirectGrants(t *testing.T) {
 		t.Fatalf("ListForCaller MemberCounts = %v, want proj1=4 proj2=2", counts)
 	}
 }
+
+func TestShareSpaceWithOrgVisibleProjectCopiesGrantsAndOwner(t *testing.T) {
+	pool, store, _, _, orgID, aliceID, bobID, _ := setupProjectFixture(t)
+	ctx := context.Background()
+
+	carolID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1::uuid, $2::uuid, 'carol-org@example.com', '', 'member')`,
+		carolID, orgID,
+	); err != nil {
+		t.Fatalf("insert carol: %v", err)
+	}
+	teamID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO teams (id, org_id, name) VALUES ($1::uuid, $2::uuid, 'Eng Team')`,
+		teamID, orgID,
+	); err != nil {
+		t.Fatalf("insert team: %v", err)
+	}
+
+	// Org-visible Project owned by Alice with explicit grants: Bob (edit), Carol (read), Team (edit).
+	proj, err := store.CreateWithOptions(ctx, orgID, aliceID, projects.CreateOptions{Name: "Org Shared Proj"})
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE projects SET visibility = 'org' WHERE id = $1::uuid`, proj.ID); err != nil {
+		t.Fatalf("set org visibility: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO project_access (project_id, user_id, level) VALUES ($1::uuid, $2::uuid, 'edit'), ($1::uuid, $3::uuid, 'read')`,
+		proj.ID, bobID, carolID,
+	); err != nil {
+		t.Fatalf("grant users on project: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO project_access (project_id, team_id, level) VALUES ($1::uuid, $2::uuid, 'edit')`,
+		proj.ID, teamID,
+	); err != nil {
+		t.Fatalf("grant team on project: %v", err)
+	}
+
+	// Private standalone Space owned by Bob (differs from Project owner Alice), with Carol already at 'edit'.
+	spaceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO spaces (id, org_id, owner_user_id, name, description, visibility, auto_search, agent_writable, kind)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, 'Bob Space', 'Notes', 'private', false, true, 'standalone')`,
+		spaceID, orgID, bobID,
+	); err != nil {
+		t.Fatalf("insert space: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO space_access (space_id, user_id, level) VALUES ($1::uuid, $2::uuid, 'edit')`,
+		spaceID, carolID,
+	); err != nil {
+		t.Fatalf("seed carol edit on space: %v", err)
+	}
+
+	if _, err := store.LinkSpace(ctx, orgID, proj.ID, spaceID, bobID, false); err != nil {
+		t.Fatalf("link space: %v", err)
+	}
+	if _, err := store.ShareSpaceWithProject(ctx, orgID, proj.ID, spaceID, bobID, false); err != nil {
+		t.Fatalf("ShareSpaceWithProject: %v", err)
+	}
+
+	var spaceVis string
+	if err := pool.QueryRow(ctx, `SELECT visibility FROM spaces WHERE id = $1::uuid`, spaceID).Scan(&spaceVis); err != nil {
+		t.Fatalf("query space visibility: %v", err)
+	}
+	if spaceVis != "org" {
+		t.Fatalf("space visibility = %q, want 'org'", spaceVis)
+	}
+
+	// Verify Project owner (Alice) received 'edit', Carol kept 'edit' (no downgrade from project 'read'),
+	// Team received 'edit', and Space owner (Bob) was not inserted into space_access.
+	var aliceLevel, carolLevel, teamLevel string
+	if err := pool.QueryRow(ctx,
+		`SELECT level FROM space_access WHERE space_id = $1::uuid AND user_id = $2::uuid`, spaceID, aliceID,
+	).Scan(&aliceLevel); err != nil || aliceLevel != "edit" {
+		t.Fatalf("alice space_access = (%q, %v), want 'edit'", aliceLevel, err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT level FROM space_access WHERE space_id = $1::uuid AND user_id = $2::uuid`, spaceID, carolID,
+	).Scan(&carolLevel); err != nil || carolLevel != "edit" {
+		t.Fatalf("carol space_access = (%q, %v), want 'edit' (must not downgrade)", carolLevel, err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT level FROM space_access WHERE space_id = $1::uuid AND team_id = $2::uuid`, spaceID, teamID,
+	).Scan(&teamLevel); err != nil || teamLevel != "edit" {
+		t.Fatalf("team space_access = (%q, %v), want 'edit'", teamLevel, err)
+	}
+	var bobGrantCount int
+	if err := pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM space_access WHERE space_id = $1::uuid AND user_id = $2::uuid`, spaceID, bobID,
+	).Scan(&bobGrantCount); err != nil || bobGrantCount != 0 {
+		t.Fatalf("bob (space owner) grant count = (%d, %v), want 0", bobGrantCount, err)
+	}
+}
