@@ -630,7 +630,7 @@ func TestSpaceSearch_ParentChildDeduplicationRerankContextBBoxesAndCitations(t *
 	}
 }
 
-func TestSpaceMCPTools_AutoSearchFilteringAndPromptTag(t *testing.T) {
+func TestSpaceMCPTools_UnscopedSearchIncludesAllAccessibleSpaces(t *testing.T) {
 	pool, _ := testutil.NewTestDB(t)
 	ctx := context.Background()
 	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
@@ -661,11 +661,9 @@ func TestSpaceMCPTools_AutoSearchFilteringAndPromptTag(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSpace archive: %v", err)
 	}
-	falseVal := false
-	if _, err := spaceSvc.UpdateSpace(ctx, viewer, archiveSpace.ID, spaces.UpdateSpaceInput{
-		AutoSearch: &falseVal,
-	}); err != nil {
-		t.Fatalf("UpdateSpace auto_search=false: %v", err)
+	// Even if a legacy row has auto_search=false in PostgreSQL, unscoped search includes every accessible Space.
+	if _, err := pool.Exec(ctx, `UPDATE spaces SET auto_search = false WHERE id = $1::uuid`, archiveSpace.ID); err != nil {
+		t.Fatalf("mark legacy auto_search=false: %v", err)
 	}
 
 	autoDoc, err := spaceSvc.CreateMarkdownDocument(ctx, viewer, autoSpace.ID, spaces.CreateMarkdownInput{
@@ -686,7 +684,7 @@ func TestSpaceMCPTools_AutoSearchFilteringAndPromptTag(t *testing.T) {
 	actor := &mcptools.ActorIdentity{OrgID: orgID, UserID: aliceID, Email: "alice@example.com", Role: "admin"}
 	h := mcptools.NewHandler(mcptools.Deps{Spaces: spaceSvc})
 
-	// 1. Unscoped spaces_search excludes auto_search=false space.
+	// 1. Unscoped spaces_search searches all accessible Spaces regardless of legacy auto_search column.
 	unscopedArgs, _ := json.Marshal(map[string]any{"query": "Quantum telemetry calibration"})
 	unscopedRes := h.ExecuteRestateTool(ctx, actor, agentloop.ToolCall{
 		Name:      "spaces_search",
@@ -695,14 +693,11 @@ func TestSpaceMCPTools_AutoSearchFilteringAndPromptTag(t *testing.T) {
 	if unscopedRes.IsError {
 		t.Fatalf("unscoped spaces_search error: %s", unscopedRes.Content)
 	}
-	if !strings.Contains(unscopedRes.Content, autoDoc.ID) {
-		t.Fatalf("expected autoDoc (%s) in unscoped search, got: %s", autoDoc.ID, unscopedRes.Content)
-	}
-	if strings.Contains(unscopedRes.Content, archiveDoc.ID) {
-		t.Fatalf("expected auto_search=false archiveDoc (%s) excluded from unscoped search, got: %s", archiveDoc.ID, unscopedRes.Content)
+	if !strings.Contains(unscopedRes.Content, autoDoc.ID) || !strings.Contains(unscopedRes.Content, archiveDoc.ID) {
+		t.Fatalf("expected both autoDoc (%s) and archiveDoc (%s) in unscoped search, got: %s", autoDoc.ID, archiveDoc.ID, unscopedRes.Content)
 	}
 
-	// 2. Explicitly passing archiveSpace in space_ids includes archiveDoc.
+	// 2. Explicitly passing archiveSpace in space_ids narrows search to archiveSpace.
 	scopedArgs, _ := json.Marshal(map[string]any{
 		"query":     "Quantum telemetry calibration",
 		"space_ids": []string{archiveSpace.ID},
@@ -714,36 +709,14 @@ func TestSpaceMCPTools_AutoSearchFilteringAndPromptTag(t *testing.T) {
 	if scopedRes.IsError {
 		t.Fatalf("scoped spaces_search error: %s", scopedRes.Content)
 	}
-	if !strings.Contains(scopedRes.Content, archiveDoc.ID) {
-		t.Fatalf("expected archiveDoc (%s) in explicitly scoped search, got: %s", archiveDoc.ID, scopedRes.Content)
+	if !strings.Contains(scopedRes.Content, archiveDoc.ID) || strings.Contains(scopedRes.Content, autoDoc.ID) {
+		t.Fatalf("expected only archiveDoc (%s) in scoped search, got: %s", archiveDoc.ID, scopedRes.Content)
 	}
 
-	// 3. When archiveSpace is @-tagged via actor.SpaceRefs, unscoped spaces_search includes it too!
-	taggedActor := *actor
-	taggedActor.SpaceRefs = []mcptools.SpaceRefPrompt{{Kind: "space", ID: archiveSpace.ID, Label: "Legacy Archive"}}
-	taggedRes := h.ExecuteRestateTool(ctx, &taggedActor, agentloop.ToolCall{
-		Name:      "spaces_search",
-		Arguments: string(unscopedArgs),
-	})
-	if taggedRes.IsError {
-		t.Fatalf("tagged unscoped spaces_search error: %s", taggedRes.Content)
-	}
-	if !strings.Contains(taggedRes.Content, archiveDoc.ID) || !strings.Contains(taggedRes.Content, autoDoc.ID) {
-		t.Fatalf("expected both autoDoc and @-tagged archiveDoc in unscoped search, got: %s", taggedRes.Content)
-	}
-
-	// 4. BuildSpacesPromptSection tags auto_search=false space as on-demand.
+	// 3. BuildSpacesPromptSection never tags spaces as on-demand.
 	prompt := h.BuildSpacesPromptSection(ctx, actor, nil, nil)
-	if !strings.Contains(prompt, "(on-demand; pass space_ids to search)") {
-		t.Fatalf("expected prompt section to tag on-demand space:\n%s", prompt)
-	}
-	for _, line := range strings.Split(prompt, "\n") {
-		if strings.Contains(line, "Active Docs") && strings.Contains(line, "on-demand") {
-			t.Fatalf("auto_search=true space should not be tagged on-demand: %q", line)
-		}
-		if strings.Contains(line, "Legacy Archive") && !strings.Contains(line, "(on-demand; pass space_ids to search)") {
-			t.Fatalf("auto_search=false space missing on-demand tag: %q", line)
-		}
+	if strings.Contains(prompt, "on-demand") {
+		t.Fatalf("prompt section must not tag spaces as on-demand:\n%s", prompt)
 	}
 }
 
@@ -985,15 +958,13 @@ func TestSpaceMCPTools_ProjectWorkspaceSpaceIntegration(t *testing.T) {
 	spaceSvc := spaces.NewService(spaceStore, newMemSpaceS3(), spaces.NewConverter("", nil))
 	aliceViewer := spaces.Viewer{OrgID: orgID, UserID: aliceID, Email: "alice@example.com", Role: "admin"}
 
-	// Create a private, agent-writable, on-demand standalone Space and link it to the project at creation time.
+	// Create a private, agent-writable standalone Space and link it to the project at creation time.
 	linkedSpace, err := spaceSvc.CreateSpace(ctx, aliceViewer, "Q3 Cloud Launch Docs", "", spaces.VisibilityPrivate)
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	autoOff := false
 	writableOn := true
 	if _, err := spaceSvc.UpdateSpace(ctx, aliceViewer, linkedSpace.ID, spaces.UpdateSpaceInput{
-		AutoSearch:    &autoOff,
 		AgentWritable: &writableOn,
 	}); err != nil {
 		t.Fatalf("UpdateSpace: %v", err)
@@ -1074,8 +1045,7 @@ func TestSpaceMCPTools_ProjectWorkspaceSpaceIntegration(t *testing.T) {
 		t.Fatalf("unexpected created project doc: %+v", createdDoc)
 	}
 
-	// 3. Unscoped spaces_search on the bound Turn automatically searches the linked Space (even though auto_search=false),
-	//    while an unbound Turn does NOT return it in unscoped search.
+	// 3. Unscoped spaces_search searches all standalone Spaces Alice can access on both bound and unbound Turns.
 	searchArgs, _ := json.Marshal(map[string]any{"query": "canary rollout eu-central"})
 	boundSearch := h.ExecuteRestateTool(ctx, aliceBoundActor, agentloop.ToolCall{
 		Name:      "spaces_search",
@@ -1095,8 +1065,8 @@ func TestSpaceMCPTools_ProjectWorkspaceSpaceIntegration(t *testing.T) {
 	if unboundSearch.IsError {
 		t.Fatalf("unbound spaces_search failed: %s", unboundSearch.Content)
 	}
-	if strings.Contains(unboundSearch.Content, createdDoc.DocumentID) {
-		t.Fatalf("unbound unscoped spaces_search must not auto-search on-demand doc %s: %s", createdDoc.DocumentID, unboundSearch.Content)
+	if !strings.Contains(unboundSearch.Content, createdDoc.DocumentID) {
+		t.Fatalf("expected unbound unscoped spaces_search to find accessible doc %s: %s", createdDoc.DocumentID, unboundSearch.Content)
 	}
 
 	// 4. Prompt section clearly highlights Linked Spaces for this Project, browsing guidance, and writability.

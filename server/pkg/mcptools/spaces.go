@@ -241,7 +241,6 @@ type spaceListItem struct {
 	Name            string `json:"name"`
 	Description     string `json:"description"`
 	Kind            string `json:"kind"`
-	AutoSearch      bool   `json:"auto_search"`
 	AgentWritable   bool   `json:"agent_writable"`
 	LinkedToProject bool   `json:"linked_to_project,omitempty"`
 	DocumentCount   int    `json:"document_count"`
@@ -254,7 +253,6 @@ func toSpaceListItem(r spaces.SpaceSummary) spaceListItem {
 		Name:          r.Name,
 		Description:   r.Description,
 		Kind:          r.Kind,
-		AutoSearch:    r.AutoSearch,
 		AgentWritable: r.AgentWritable,
 		DocumentCount: r.DocumentCount,
 		IndexingCount: r.IndexingCount,
@@ -582,33 +580,6 @@ func (h *Handler) callSpaceSearch(ctx context.Context, actor *ActorIdentity, arg
 		SpaceIDs:    spaceIDs,
 		DocumentIDs: documentIDs,
 		Limit:       limit,
-	}
-	if len(spaceIDs) == 0 && len(documentIDs) == 0 {
-		req.AutoSearchOnly = true
-		seen := make(map[string]struct{}, len(actor.SpaceRefs)+4)
-		for id := range h.linkedProjectSpaceIDs(ctx, actor) {
-			if _, dup := seen[id]; dup {
-				continue
-			}
-			seen[id] = struct{}{}
-			req.IncludeSpaceIDs = append(req.IncludeSpaceIDs, id)
-		}
-		if len(actor.SpaceRefs) > 0 {
-			for _, ref := range actor.SpaceRefs {
-				if strings.ToLower(strings.TrimSpace(ref.Kind)) != "space" {
-					continue
-				}
-				id := strings.TrimSpace(ref.ID)
-				if !crypto.IsUUID(id) {
-					continue
-				}
-				if _, dup := seen[id]; dup {
-					continue
-				}
-				seen[id] = struct{}{}
-				req.IncludeSpaceIDs = append(req.IncludeSpaceIDs, id)
-			}
-		}
 	}
 
 	resp, err := h.deps.Spaces.Search(ctx, spaceViewer(actor), req)
@@ -1105,9 +1076,6 @@ func (h *Handler) BuildSpacesPromptSection(
 			var tags []string
 			if defaultSet[sp.ID] {
 				tags = append(tags, "[profile default]")
-			}
-			if !sp.AutoSearch {
-				tags = append(tags, "(on-demand; pass space_ids to search)")
 			}
 			if sp.AgentWritable && sp.CanEdit {
 				tags = append(tags, "(editable)")

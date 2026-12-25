@@ -1766,16 +1766,16 @@ func TestSpaces_WorkspaceV2_AccessSummaryCoalescingAssetsBacklinksAndAutoSearch(
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 
-	// 1. access_summary, can_manage, auto_search default & governance.
+	// 1. access_summary, can_manage, agent_writable default & governance.
 	setUser(alice)
 	var lib spaces.SpaceSummary
 	decodeBody(t, doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/spaces", map[string]any{
 		"name":       "Workspace v2 Docs",
 		"visibility": "private",
 	}), &lib)
-	if !lib.CanManage || !lib.AutoSearch || lib.AgentWritable || lib.AccessSummary != "Private" {
-		t.Fatalf("unexpected initial library summary: can_manage=%v auto_search=%v agent_writable=%v access_summary=%q",
-			lib.CanManage, lib.AutoSearch, lib.AgentWritable, lib.AccessSummary)
+	if !lib.CanManage || lib.AgentWritable || lib.AccessSummary != "Private" {
+		t.Fatalf("unexpected initial library summary: can_manage=%v agent_writable=%v access_summary=%q",
+			lib.CanManage, lib.AgentWritable, lib.AccessSummary)
 	}
 
 	// Grant Bob edit access, Carol read access, and Platform team read access.
@@ -1801,15 +1801,7 @@ func TestSpaces_WorkspaceV2_AccessSummaryCoalescingAssetsBacklinksAndAutoSearch(
 			bobDetail.Space.CanEdit, bobDetail.Space.CanManage, bobDetail.Space.AccessSummary)
 	}
 
-	// Bob cannot toggle auto_search, agent_writable, or transfer ownership (403).
-	bobAutoResp := doJSON(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/spaces/"+lib.ID, map[string]any{
-		"auto_search": false,
-	})
-	if bobAutoResp.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 for non-owner editor toggling auto_search, got %d body=%s", bobAutoResp.StatusCode, readBody(t, bobAutoResp))
-	}
-	_ = bobAutoResp.Body.Close()
-
+	// Bob cannot toggle agent_writable or transfer ownership (403).
 	bobWriteResp := doJSON(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/spaces/"+lib.ID, map[string]any{
 		"agent_writable": true,
 	})
@@ -1818,7 +1810,7 @@ func TestSpaces_WorkspaceV2_AccessSummaryCoalescingAssetsBacklinksAndAutoSearch(
 	}
 	_ = bobWriteResp.Body.Close()
 
-	// Alice (owner) can toggle auto_search, but cannot transfer ownership (admin only).
+	// Alice (owner) can toggle agent_writable, but cannot transfer ownership (admin only).
 	setUser(alice)
 	aliceTransferResp := doJSON(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/spaces/"+lib.ID, map[string]any{
 		"owner_user_id": bob.ID,
@@ -1830,11 +1822,10 @@ func TestSpaces_WorkspaceV2_AccessSummaryCoalescingAssetsBacklinksAndAutoSearch(
 
 	var updatedLib spaces.SpaceSummary
 	decodeBody(t, doJSON(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/spaces/"+lib.ID, map[string]any{
-		"auto_search":    false,
 		"agent_writable": true,
 	}), &updatedLib)
-	if updatedLib.AutoSearch || !updatedLib.AgentWritable {
-		t.Fatalf("expected auto_search=false & agent_writable=true after owner PATCH, got %+v", updatedLib)
+	if !updatedLib.AgentWritable {
+		t.Fatalf("expected agent_writable=true after owner PATCH, got %+v", updatedLib)
 	}
 
 	// Admin can inspect can_manage=true and change visibility to org -> "Everyone in org".
@@ -1933,23 +1924,21 @@ func TestSpaces_WorkspaceV2_AccessSummaryCoalescingAssetsBacklinksAndAutoSearch(
 		t.Fatalf("expected 0 backlinks after removing link, got %+v", targetDetail.Backlinks)
 	}
 
-	// 4. auto_search filtering in Search.
-	var excludedRes spaces.SearchResponse
+	// 4. Unscoped and scoped Search both find documents in accessible Spaces.
+	var unscopedRes spaces.SearchResponse
 	decodeBody(t, doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/spaces/search", map[string]any{
-		"query":            "nebula calibration",
-		"auto_search_only": true,
-	}), &excludedRes)
-	if len(excludedRes.Hits) != 0 {
-		t.Fatalf("expected 0 hits for auto_search=false library when auto_search_only=true, got %d", len(excludedRes.Hits))
+		"query": "nebula calibration",
+	}), &unscopedRes)
+	if len(unscopedRes.Hits) == 0 || unscopedRes.Hits[0].DocumentID != docA.ID {
+		t.Fatalf("expected hit in unscoped search, got %+v", unscopedRes)
 	}
 	var explicitRes spaces.SearchResponse
 	decodeBody(t, doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/spaces/search", map[string]any{
-		"query":            "nebula calibration",
-		"space_ids":      []string{lib.ID},
-		"auto_search_only": true,
+		"query":     "nebula calibration",
+		"space_ids": []string{lib.ID},
 	}), &explicitRes)
 	if len(explicitRes.Hits) == 0 || explicitRes.Hits[0].DocumentID != docA.ID {
-		t.Fatalf("expected hit when space_ids explicitly scopes auto_search=false library, got %+v", explicitRes)
+		t.Fatalf("expected hit when space_ids explicitly scopes library, got %+v", explicitRes)
 	}
 
 	// 5. Inline image asset upload + fetch (authorized read vs non-member 404, MIME validation, SVG CSP).
@@ -2421,13 +2410,13 @@ func TestSpaces_KindProjectExclusionSearchScopingAndVersions(t *testing.T) {
 		t.Fatalf("expected kind='standalone', got %q", orgSpace.Kind)
 	}
 
-	optOutSpace, err := svc.CreateSpace(ctx, adminViewer, "Archived Notes", "Opted out", spaces.VisibilityOrg)
+	optOutSpace, err := svc.CreateSpace(ctx, adminViewer, "Archived Notes", "Additional org space", spaces.VisibilityOrg)
 	if err != nil {
 		t.Fatalf("create optOutSpace: %v", err)
 	}
-	f := false
-	if _, err := svc.UpdateSpace(ctx, adminViewer, optOutSpace.ID, spaces.UpdateSpaceInput{AutoSearch: &f}); err != nil {
-		t.Fatalf("disable auto_search: %v", err)
+	// Mark legacy auto_search=false in DB to verify unscoped search still includes every standalone Space.
+	if _, err := pool.Exec(ctx, `UPDATE spaces SET auto_search = false WHERE id = $1::uuid`, optOutSpace.ID); err != nil {
+		t.Fatalf("mark legacy auto_search=false: %v", err)
 	}
 
 	// Create a project-owned Space for Alice (kind='project', visibility='private', auto_search=false, agent_writable=true).
@@ -2513,26 +2502,24 @@ func TestSpaces_KindProjectExclusionSearchScopingAndVersions(t *testing.T) {
 	}
 
 	// 3. Search scoping:
-	// 3a. Default auto-search without ProjectSpaceID -> only standalone auto_search=true (orgSpace).
+	// 3a. Default unscoped search without ProjectSpaceID -> searches all accessible standalone Spaces (orgSpace + optOutSpace).
 	setUser(alice)
 	var autoRes spaces.SearchResponse
 	decodeBody(t, doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/spaces/search", map[string]any{
-		"query":            "quasar",
-		"auto_search_only": true,
+		"query": "quasar",
 	}), &autoRes)
-	if len(autoRes.Hits) != 1 || autoRes.Hits[0].SpaceID != orgSpace.ID {
-		t.Fatalf("expected only orgSpace hit in default auto-search, got %+v", autoRes.Hits)
+	if len(autoRes.Hits) != 2 {
+		t.Fatalf("expected 2 standalone hits (orgSpace + optOutSpace) in default search, got %+v", autoRes.Hits)
 	}
 
-	// 3b. Auto-search WITH project_space_id -> standalone auto_search=true PLUS Alice's project space!
+	// 3b. Search WITH project_space_id -> standalone Spaces PLUS Alice's legacy project space!
 	var withProjRes spaces.SearchResponse
 	decodeBody(t, doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/spaces/search", map[string]any{
 		"query":            "quasar",
-		"auto_search_only": true,
 		"project_space_id": aliceProjSpaceID,
 	}), &withProjRes)
-	if len(withProjRes.Hits) != 2 {
-		t.Fatalf("expected 2 hits (orgSpace + aliceProjSpace) with project_space_id, got %d: %+v", len(withProjRes.Hits), withProjRes.Hits)
+	if len(withProjRes.Hits) != 3 {
+		t.Fatalf("expected 3 hits (orgSpace + optOutSpace + aliceProjSpace) with project_space_id, got %d: %+v", len(withProjRes.Hits), withProjRes.Hits)
 	}
 
 	// 3c. Explicit space_ids=[aliceProjSpaceID] -> searches only the project space for owner!
@@ -2948,7 +2935,7 @@ func TestSpaces_VisibilityAuthzAndProjectSpaceIsolation(t *testing.T) {
 	}
 	_ = adminUser
 
-	// (b) Project Space rejects visibility/auto_search mutations and direct DELETE.
+	// (b) Project Space rejects visibility mutations and direct DELETE.
 	projSpaceID := crypto.UUIDv7()
 	if _, err := pool.Exec(ctx,
 		`INSERT INTO spaces (id, org_id, owner_user_id, name, description, visibility, auto_search, agent_writable, kind)
@@ -2967,26 +2954,18 @@ func TestSpaces_VisibilityAuthzAndProjectSpaceIsolation(t *testing.T) {
 	}
 	_ = projVisResp.Body.Close()
 
-	projAutoResp := doJSON(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/spaces/"+projSpaceID, map[string]any{
-		"auto_search": true,
-	})
-	if projAutoResp.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 changing project space auto_search, got %d body=%s", projAutoResp.StatusCode, readBody(t, projAutoResp))
-	}
-	_ = projAutoResp.Body.Close()
-
 	projDelResp := doJSON(t, ts.Client(), http.MethodDelete, ts.URL+"/api/v1/spaces/"+projSpaceID, nil)
 	if projDelResp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 directly deleting project space, got %d body=%s", projDelResp.StatusCode, readBody(t, projDelResp))
 	}
 	_ = projDelResp.Body.Close()
 
-	// Project Space must still exist with original visibility='private' and auto_search=false.
+	// Project Space must still exist with original visibility='private'.
 	projAfter, err := store.GetVisible(ctx, orgID, projSpaceID, alice.ID, false)
 	if err != nil {
 		t.Fatalf("project space should still exist: %v", err)
 	}
-	if projAfter.Visibility != spaces.VisibilityPrivate || projAfter.AutoSearch {
+	if projAfter.Visibility != spaces.VisibilityPrivate {
 		t.Fatalf("project space invariants violated: %+v", projAfter)
 	}
 }

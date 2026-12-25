@@ -515,8 +515,8 @@ instructions containing Generated UI guidance, static pull-only conversation
 history guidance (when the Profile enables Guild history tools `recent_threads`,
 `thread_search`, and `thread_history`), Skills discovery and matched `SKILL.md`
 content, bound Project standing instructions, linked Project Spaces
-(`project_spaces`, filtered by the caller's Space Access lists) alongside
-permitted Spaces with `auto_search = true`, paired Machines and approved roots
+(`project_spaces`, filtered by the caller's Space Access lists) alongside all
+other permitted Spaces, paired Machines and approved roots
 (`machine_roots`),
 sandbox workspace guidance, and routine delivery guidance. Profiles are
 stateless and hold no workspace, `AGENTS.md`, or `MEMORY.md`.
@@ -643,12 +643,12 @@ engine and link into Projects via `project_spaces`:
 - Space creation follows Org `space_creation_policy` (`admins` default,
   configurable to `members`); visibility and editing follow Access lists
   (`/api/v1/access/space/{id}`: `org` read, `team`/`user` read or edit);
-  defaults are `auto_search = true` and `agent_writable = false`.
+  all permitted Spaces are searchable by Agents automatically, and
+  `agent_writable` defaults to `false`.
 - Projects link 1..N standalone Spaces via `project_spaces` (selected or
   created when starting a Project, and managed via
-  `/api/v1/projects/{id}/spaces`). Linking preserves strict Space ACLs;
-  Project-bound Turns automatically include accessible linked Spaces in
-  unscoped search even when `auto_search = false`.
+  `/api/v1/projects/{id}/spaces`). Linking preserves strict Space ACLs and
+  highlights accessible linked Spaces in Project-bound Turns.
 - Collaborative Markdown pages autosave per-author unpublished drafts in
   PostgreSQL until published, support named checkpoints, inline
   `guild-asset://` images, and regular `/spaces/<space_id>/doc/<document_id>`

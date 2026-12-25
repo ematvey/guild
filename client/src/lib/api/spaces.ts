@@ -254,7 +254,6 @@ export function createSpace(body: {
   name: string;
   description?: string;
   visibility?: SpaceVisibility;
-  auto_search?: boolean;
   agent_writable?: boolean;
 }): Promise<SpaceSummary> {
   return request<SpaceSummary>("POST", "/api/v1/spaces", body);
@@ -276,7 +275,6 @@ export function updateSpace(
     name?: string;
     description?: string;
     visibility?: SpaceVisibility;
-    auto_search?: boolean;
     agent_writable?: boolean;
     owner_user_id?: string;
   },
@@ -637,7 +635,6 @@ export async function searchSpaces(body: {
   document_ids?: string[];
   limit?: number;
   mode?: string;
-  auto_search_only?: boolean;
 }): Promise<SpaceSearchResponse> {
   const res = await request<SpaceSearchResponse>("POST", "/api/v1/spaces/search", body);
   return {

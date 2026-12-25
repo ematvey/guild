@@ -392,10 +392,10 @@ authoring, durable ingestion, and hybrid RAG engine, and link into Projects via
   `/spaces/<space_id>/doc/<document_id>` wiki-links with automatic backlinks.
 - Spaces follow Org `space_creation_policy` (`admins` default, configurable to
   `members`), share via Access lists (`org` read, `team`/`user` read or edit),
-  and default to `auto_search = true` and `agent_writable = false`.
+  are always searchable by Agents when the Member has read access, and default
+  to `agent_writable = false`.
 - Projects link 1..N standalone Spaces via `project_spaces` under strict Space
-  ACLs; Project-bound Turns automatically include accessible linked Spaces in
-  unscoped search even when `auto_search = false`.
+  ACLs; Project-bound Turns highlight accessible linked Spaces in context.
 - Documents ingest durably through Restate (PDFium/Docling + OCR + contextual
   parent-child chunking) and index in PostgreSQL (`pgvector` + FTS +
   `pg_trgm`) with optional reranking; agents use `spaces_list`,

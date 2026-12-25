@@ -156,12 +156,12 @@ are appended as durable `context_message` events when their content changes. Eac
 user-role block with a source and digest. A source that becomes empty appends a
 clearing block so an earlier block does not stay active. This keeps the system
 prompt stable and lets a cold session reproduce the same model history. When a Thread is
-bound to a Project, its Turns automatically include the Project's linked
-Spaces (`project_spaces`, filtered by the caller's Space Access lists) in Space search and tools
+bound to a Project, its Turns highlight the Project's linked
+Spaces (`project_spaces`, filtered by the caller's Space Access lists) alongside all other
+permitted Spaces in Space search and tools
 (`spaces_list`, `spaces_search`, `space_list_documents`,
 `space_read_document`, `space_create_document`, `space_update_document`,
-`space_create`, `project_link_space`)
-alongside permitted Spaces with `auto_search = true`. Past-conversation recall is pull-only through PostgreSQL-backed
+`space_create`, `project_link_space`). Past-conversation recall is pull-only through PostgreSQL-backed
 `guild-tools` (`recent_threads`, `thread_search` over indexed multilingual
 full-text search on message text and Thread titles, and `thread_history` with
 backward, forward, and centered sequence pagination), and is disabled uniformly

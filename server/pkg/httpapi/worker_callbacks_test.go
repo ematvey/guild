@@ -529,10 +529,8 @@ func TestWorkerCallbacks_CloudProjectSpaceResolutionAndNoMachineBinding(t *testi
 	if err != nil {
 		t.Fatalf("CreateSpace linked: %v", err)
 	}
-	falseVal := false
 	trueVal := true
 	if _, err := spaceSvc.UpdateSpace(ctx, viewer, linkedSpace.ID, spaces.UpdateSpaceInput{
-		AutoSearch:    &falseVal,
 		AgentWritable: &trueVal,
 	}); err != nil {
 		t.Fatalf("UpdateSpace linked: %v", err)
@@ -561,13 +559,10 @@ func TestWorkerCallbacks_CloudProjectSpaceResolutionAndNoMachineBinding(t *testi
 		t.Fatalf("expected nil/empty chat machine_id for cloud project, got %v", *chatRow.MachineID)
 	}
 
-	// Create an on-demand standalone Space (auto_search=false) and tag it via space_refs.
-	onDemandSpace, err := spaceSvc.CreateSpace(ctx, viewer, "Archive Notes", "On-demand notes", spaces.VisibilityOrg)
+	// Create another standalone Space and tag it via space_refs.
+	onDemandSpace, err := spaceSvc.CreateSpace(ctx, viewer, "Archive Notes", "Reference notes", spaces.VisibilityOrg)
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
-	}
-	if _, err := spaceSvc.UpdateSpace(ctx, viewer, onDemandSpace.ID, spaces.UpdateSpaceInput{AutoSearch: &falseVal}); err != nil {
-		t.Fatalf("UpdateSpace auto_search=false: %v", err)
 	}
 	taggedDoc, err := spaceSvc.CreateMarkdownDocument(ctx, viewer, onDemandSpace.ID, spaces.CreateMarkdownInput{
 		Title:   "Tagged Spec",
