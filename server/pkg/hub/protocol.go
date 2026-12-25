@@ -45,6 +45,7 @@ type ServerFrame struct {
 	HasMoreEvents       *bool                    `json:"has_more_events,omitempty"`
 	Compacting          *bool                    `json:"compacting,omitempty"`
 	CompactionAvailable *bool                    `json:"compaction_available,omitempty"`
+	ApprovalMode        string                   `json:"approval_mode,omitempty"`
 	Queue               []threads.QueuedInput    `json:"queue,omitempty"`
 
 	// Live stream frame & org event
@@ -571,6 +572,7 @@ func ThreadStateFrame(c *threads.ThreadStateCapture) ServerFrame {
 		HasMoreEvents:       &hasMore,
 		Compacting:          &compacting,
 		CompactionAvailable: &compAvail,
+		ApprovalMode:        c.ApprovalMode,
 		Queue:               c.Queue,
 	}
 	return f

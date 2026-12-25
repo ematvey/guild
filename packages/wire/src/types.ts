@@ -57,6 +57,9 @@ export type RemoteImagesPolicy = "auto" | "click" | "never";
 /** Runtime execution phase of an active Turn. */
 export type TurnPhase = "starting" | "recalling_memory" | "working" | "compacting";
 
+/** Per-thread tool-approval mode (`default` = the member's account policy applies). */
+export type ThreadApprovalMode = "default" | "ask" | "approve_for_me" | "full_access";
+
 /** The 12 stream event variants. `live_frame.event` carries one. */
 export type StreamEvent =
   | { type: "delta"; content: string }
@@ -167,6 +170,9 @@ export type ServerFrame =
       /** True when the chat's active Session Harness advertises a recognized
        *  manual compaction command. */
       compaction_available?: boolean;
+      /** Per-thread tool-approval mode (`default` = the member's account
+       *  policy applies). Absent from servers that do not report it. */
+      approval_mode?: ThreadApprovalMode;
       /** The chat's inputs waiting for the agent, in placement order. A
        *  row reaches `events` only once its input is taken. Absent from
        *  servers that do not report it. */

@@ -2771,3 +2771,49 @@ func TestSidebarBootstrapAndCursorPagination(t *testing.T) {
 		}
 	}
 }
+
+func TestCaptureThreadStateApprovalModeAndSetAdvancesStateSeq(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+	chat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	initial, err := f.store.CaptureThreadState(ctx, f.orgID, chat.ID, f.alice, threads.LiveBuffers{}, false)
+	if err != nil {
+		t.Fatalf("CaptureThreadState initial: %v", err)
+	}
+	if initial.ApprovalMode != "default" {
+		t.Fatalf("expected initial approval_mode=default, got %q", initial.ApprovalMode)
+	}
+
+	full := "full_access"
+	if err := f.store.SetApprovalPolicy(ctx, f.orgID, chat.ID, f.alice, &full); err != nil {
+		t.Fatalf("SetApprovalPolicy(full_access): %v", err)
+	}
+	updated, err := f.store.CaptureThreadState(ctx, f.orgID, chat.ID, f.alice, threads.LiveBuffers{}, false)
+	if err != nil {
+		t.Fatalf("CaptureThreadState updated: %v", err)
+	}
+	if updated.ApprovalMode != "full_access" {
+		t.Fatalf("expected approval_mode=full_access, got %q", updated.ApprovalMode)
+	}
+	if updated.Seq <= initial.Seq {
+		t.Fatalf("expected state_seq to advance after SetApprovalPolicy: initial=%d updated=%d", initial.Seq, updated.Seq)
+	}
+
+	if err := f.store.SetApprovalPolicy(ctx, f.orgID, chat.ID, f.alice, nil); err != nil {
+		t.Fatalf("SetApprovalPolicy(nil): %v", err)
+	}
+	cleared, err := f.store.CaptureThreadState(ctx, f.orgID, chat.ID, f.alice, threads.LiveBuffers{}, false)
+	if err != nil {
+		t.Fatalf("CaptureThreadState cleared: %v", err)
+	}
+	if cleared.ApprovalMode != "default" {
+		t.Fatalf("expected approval_mode=default after clearing, got %q", cleared.ApprovalMode)
+	}
+	if cleared.Seq <= updated.Seq {
+		t.Fatalf("expected state_seq to advance after clearing approval policy: updated=%d cleared=%d", updated.Seq, cleared.Seq)
+	}
+}

@@ -187,6 +187,10 @@ pub enum WsServerMsg {
         /// manual compaction command.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         compaction_available: Option<bool>,
+        /// Per-thread tool-approval mode (`default` = the member's account
+        /// policy applies). Absent from servers that do not report it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval_mode: Option<String>,
         /// The chat's inputs waiting for the agent, in placement order. A
         /// row reaches `events` only once its input is taken. Absent from
         /// servers that do not report it.

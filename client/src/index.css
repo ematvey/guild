@@ -245,13 +245,13 @@ html:hover .work-sidebar-scroll,
    UI elements use text-sm (14 px default), content uses text-base (15 px
    default), and page titles use text-lg, one step larger than content
    (17 px default). The middle size (Medium) is the default. Each step is a
-   fixed grid, and the narrow-screen shift adds 2 px to each font size and
-   3 px to each line height.
+   fixed grid, and the mobile shift (<= 767 px, matching useIsMobile) adds
+   4 px to each font size and 6 px to each line height.
 
-   Layout spacing, radii, content column width and dialog width scale follow
-   the same --ui-scale value, so controls, gaps and containers grow or shrink
-   with the text. The chrome row beside native window controls resets these
-   tokens in titlebar.ts and stays fixed. */
+   Layout spacing, radii, icons, content column width and dialog width scale
+   follow the same --ui-scale value, so controls, icons, gaps and containers
+   grow or shrink with the text. The chrome row beside native window controls
+   resets these tokens in titlebar.ts and stays fixed on desktop. */
 :root {
   --spacing: calc(0.25rem * var(--ui-scale));
   --container-xs: calc(20rem * var(--ui-scale));
@@ -399,65 +399,8 @@ html[data-work-text-size="xxxl"] {
   --text-2xl: 32px;
   --text-2xl--line-height: 43px;
 }
-@media (max-width: 640px) {
+@media (max-width: 767px) {
   :root {
-    --ui-scale: 1.1429;
-    --text-3xs: 11px;
-    --text-3xs--line-height: 15px;
-    --text-2xs: 12px;
-    --text-2xs--line-height: 16.5px;
-    --text-xs: 14px;
-    --text-xs--line-height: 19px;
-    --text-sm: 16px;
-    --text-sm--line-height: 23px;
-    --text-base: 17px;
-    --text-base--line-height: 25.5px;
-    --text-lg: 19px;
-    --text-lg--line-height: 28.5px;
-    --text-xl: 22px;
-    --text-xl--line-height: 31px;
-    --text-2xl: 26px;
-    --text-2xl--line-height: 35px;
-  }
-  html[data-work-text-size="xs"] {
-    --ui-scale: 0.8571;
-    --text-3xs: 9px;
-    --text-3xs--line-height: 12.5px;
-    --text-2xs: 10px;
-    --text-2xs--line-height: 13.5px;
-    --text-xs: 10px;
-    --text-xs--line-height: 14px;
-    --text-sm: 12px;
-    --text-sm--line-height: 17.5px;
-    --text-base: 13px;
-    --text-base--line-height: 19.5px;
-    --text-lg: 15px;
-    --text-lg--line-height: 22.5px;
-    --text-xl: 18px;
-    --text-xl--line-height: 25px;
-    --text-2xl: 21px;
-    --text-2xl--line-height: 28px;
-  }
-  html[data-work-text-size="sm"] {
-    --ui-scale: 1;
-    --text-3xs: 10px;
-    --text-3xs--line-height: 14px;
-    --text-2xs: 11px;
-    --text-2xs--line-height: 15px;
-    --text-xs: 12px;
-    --text-xs--line-height: 16px;
-    --text-sm: 14px;
-    --text-sm--line-height: 20px;
-    --text-base: 15px;
-    --text-base--line-height: 22.5px;
-    --text-lg: 17px;
-    --text-lg--line-height: 25.5px;
-    --text-xl: 20px;
-    --text-xl--line-height: 28px;
-    --text-2xl: 24px;
-    --text-2xl--line-height: 32px;
-  }
-  html[data-work-text-size="lg"] {
     --ui-scale: 1.2857;
     --text-3xs: 12px;
     --text-3xs--line-height: 16.5px;
@@ -476,7 +419,45 @@ html[data-work-text-size="xxxl"] {
     --text-2xl: 28px;
     --text-2xl--line-height: 37px;
   }
-  html[data-work-text-size="xl"] {
+  html[data-work-text-size="xs"] {
+    --ui-scale: 1;
+    --text-3xs: 10px;
+    --text-3xs--line-height: 14px;
+    --text-2xs: 11px;
+    --text-2xs--line-height: 15px;
+    --text-xs: 12px;
+    --text-xs--line-height: 16px;
+    --text-sm: 14px;
+    --text-sm--line-height: 20px;
+    --text-base: 15px;
+    --text-base--line-height: 22.5px;
+    --text-lg: 17px;
+    --text-lg--line-height: 25.5px;
+    --text-xl: 20px;
+    --text-xl--line-height: 28px;
+    --text-2xl: 24px;
+    --text-2xl--line-height: 32px;
+  }
+  html[data-work-text-size="sm"] {
+    --ui-scale: 1.1429;
+    --text-3xs: 11px;
+    --text-3xs--line-height: 15px;
+    --text-2xs: 12px;
+    --text-2xs--line-height: 16.5px;
+    --text-xs: 14px;
+    --text-xs--line-height: 19px;
+    --text-sm: 16px;
+    --text-sm--line-height: 23px;
+    --text-base: 17px;
+    --text-base--line-height: 25.5px;
+    --text-lg: 19px;
+    --text-lg--line-height: 28.5px;
+    --text-xl: 22px;
+    --text-xl--line-height: 31px;
+    --text-2xl: 26px;
+    --text-2xl--line-height: 35px;
+  }
+  html[data-work-text-size="lg"] {
     --ui-scale: 1.4286;
     --text-3xs: 13px;
     --text-3xs--line-height: 18px;
@@ -495,7 +476,7 @@ html[data-work-text-size="xxxl"] {
     --text-2xl: 30px;
     --text-2xl--line-height: 40px;
   }
-  html[data-work-text-size="xxl"] {
+  html[data-work-text-size="xl"] {
     --ui-scale: 1.5714;
     --text-3xs: 14px;
     --text-3xs--line-height: 19.5px;
@@ -514,7 +495,7 @@ html[data-work-text-size="xxxl"] {
     --text-2xl: 32px;
     --text-2xl--line-height: 43px;
   }
-  html[data-work-text-size="xxxl"] {
+  html[data-work-text-size="xxl"] {
     --ui-scale: 1.7143;
     --text-3xs: 15px;
     --text-3xs--line-height: 21px;
@@ -532,6 +513,15 @@ html[data-work-text-size="xxxl"] {
     --text-xl--line-height: 42px;
     --text-2xl: 34px;
     --text-2xl--line-height: 45px;
+  }
+  html[data-work-text-size="xxxl"] {
+    --ui-scale: 1.8571;
+    --text-sm: 26px;
+    --text-sm--line-height: 37.5px;
+    --text-base: 27px;
+    --text-base--line-height: 40.5px;
+    --text-lg: 29px;
+    --text-lg--line-height: 43.5px;
   }
 }
 

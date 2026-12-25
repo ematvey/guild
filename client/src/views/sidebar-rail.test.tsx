@@ -24,12 +24,13 @@ describe("SidebarMenu", () => {
     expect(html).not.toContain('aria-label="Expand sidebar"');
   });
 
-  it("keeps the top row on the fixed Medium layout tokens", () => {
+  it("keeps the top row fixed on desktop web while letting mobile headers scale", () => {
     const html = renderToStaticMarkup(<WorkSidebarHeader onToggle={() => {}} />);
     expect(html).toContain("h-11");
-    expect(html).toContain("[--ui-scale:1]");
-    expect(html).toContain("[--spacing:0.25rem]");
-    expect(html).toContain("[--text-sm:14px]");
+    expect(html).toContain("md:[--ui-scale:1]");
+    expect(html).toContain("md:[--spacing:0.25rem]");
+    expect(html).toContain("md:[--text-sm:14px]");
+    expect(html).not.toMatch(/(?<![:\w])\[--ui-scale:1\]/);
   });
 
   it("keeps the same desktop header controls in both sidebar states", () => {

@@ -80,6 +80,22 @@ describe("ChatListItem", () => {
     const html = renderToStaticMarkup(<ChatListItem title="t" active={false} status={idle} onClick={() => {}} />);
     expect(html).not.toContain("Row actions");
   });
+
+  it("omits folder icons and hides the row menu on touch devices", () => {
+    const html = renderToStaticMarkup(
+      <ChatListItem
+        title="Project thread"
+        project
+        active={false}
+        status={idle}
+        onClick={() => {}}
+        onRename={() => {}}
+      />,
+    );
+    expect(html).not.toContain('aria-label="Project chat"');
+    expect(html).toContain("pointer-coarse:hidden");
+    expect(html).not.toContain("pointer-coarse:max-w-none");
+  });
 });
 
 describe("ProjectHeader", () => {
@@ -97,6 +113,8 @@ describe("ProjectHeader", () => {
     expect(html).toContain('data-icon="folder-open"');
     expect(html).not.toContain("bg-emerald-500");
     expect(html.indexOf("New chat in this project")).toBeLessThan(html.indexOf("max-w-0 shrink-0"));
+    expect(html).toContain("pointer-coarse:hidden");
+    expect(html).not.toContain("pointer-coarse:max-w-none");
     expect(html).not.toContain('aria-label="Pin"');
     const pinned = renderToStaticMarkup(<ProjectHeader {...base} pinned onPin={() => {}} />);
     expect(pinned).not.toContain('aria-label="Unpin"');

@@ -817,6 +817,9 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 		chatID := strings.TrimSpace(payload)
 		f.pushThreadStateUpdate(ctx, chatID)
 		f.pushContextUsageFromDB(ctx, chatID)
+	case "guild_chat_approval":
+		chatID := strings.TrimSpace(payload)
+		f.pushThreadStateUpdate(ctx, chatID)
 	case "guild_chat_status":
 		var msg struct {
 			OrgID         string `json:"org_id"`

@@ -50,25 +50,14 @@ export interface OutgoingDeps {
     pickedProjectRef: RefObject<PickedProject | null>;
     approvalMode: ChatApprovalMode | "default";
   };
-  /** Chats the first send created, whose fresh state the view must not
-   *  refetch over. */
-  justCreatedApprovalRef: RefObject<string | null>;
+  /** The chat this client just created (holds the unknown-thread guard
+   *  until its sidebar row lands). */
   justCreatedChatRef: RefObject<string | null>;
   pushRoute: (next: RoutePatch) => void;
 }
 
 export function useOutgoing(deps: OutgoingDeps) {
-  const {
-    composer,
-    thread,
-    chatId,
-    busy,
-    outgoingScope,
-    target,
-    justCreatedApprovalRef,
-    justCreatedChatRef,
-    pushRoute,
-  } = deps;
+  const { composer, thread, chatId, busy, outgoingScope, target, justCreatedChatRef, pushRoute } = deps;
   const {
     filesReady,
     promptRef,
@@ -290,16 +279,17 @@ export function useOutgoing(deps: OutgoingDeps) {
           if (!mountedRef.current) throw new Error("Chat session closed");
           const cid = await createChat("", project);
           if (!cid) throw new Error("Chat create failed");
-          return cid;
-        },
-        created: (cid) => {
-          if (!mountedRef.current) return;
           const modeToSave = approvalOverride ?? approvalMode;
           if (modeToSave !== "default" && openChatIdRef.current === command.originChatId) {
-            justCreatedApprovalRef.current = cid;
-            void setChatApproval(cid, modeToSave).catch(() => toast.error("Could not save approval mode"));
+            store.mutate((r) => r.setApprovalMode(cid, modeToSave));
+            await setChatApproval(cid, modeToSave).catch(() => {
+              store.mutate((r) => r.setApprovalMode(cid, "default"));
+              toast.error("Could not save approval mode");
+            });
           }
+          return cid;
         },
+        created: () => {},
         upload: (cid, attachment) => {
           if (!mountedRef.current) throw new Error("Chat session closed");
           return uploadAttachment(cid, attachment.file!);

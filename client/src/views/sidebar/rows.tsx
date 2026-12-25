@@ -241,7 +241,6 @@ export function ChatListItem({
   showChatIcon,
   routine,
   scheduledTask,
-  project,
   projectName,
   lastActivity,
   hoverActivity,
@@ -368,7 +367,6 @@ export function ChatListItem({
           </span>
         </span>
         <RowStatus status={status} />
-        {project && <Folder aria-label="Project chat" className="size-3.5 shrink-0 text-muted-foreground" />}
         {routine !== undefined ? (
           <Repeat
             data-routine-mark

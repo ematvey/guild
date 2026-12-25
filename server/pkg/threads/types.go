@@ -128,6 +128,7 @@ type ThreadStateCapture struct {
 	HasMoreEvents       bool             `json:"has_more_events"`
 	Compacting          bool             `json:"compacting"`
 	CompactionAvailable bool             `json:"compaction_available"`
+	ApprovalMode        string           `json:"approval_mode,omitempty"`
 	Queue               []QueuedInput    `json:"queue,omitempty"`
 }
 
