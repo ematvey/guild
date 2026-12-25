@@ -891,6 +891,8 @@ func NewApp(
 	}
 
 	authHandler.RegisterRoutes(apiMux)
+	mcpOAuthHandler := newMCPOAuthHandler(pool, authStore, cfg, logger)
+	mcpOAuthHandler.RegisterMemberRoutes(apiMux, authHandler.RequireUser)
 	scimHandler.RegisterRoutes(apiMux)
 	registerSCIMAdminRoutes(apiMux, scimStore, cfg, authHandler.RequireAdmin, onAdminIdentityChange)
 	orgHandler.RegisterRoutes(apiMux)
@@ -958,11 +960,12 @@ func NewApp(
 
 	dispatchWG := &sync.WaitGroup{}
 	internalMux := http.NewServeMux()
+	internalKey := cfg.InternalKey
+	if internalKey == "" {
+		internalKey = cfg.GatewayInternalKey
+	}
+	newMCPInternalHandler(internalKey, mcpToolsHandler, skillsSvc, internalActorResolver(authStore), logger).RegisterRoutes(internalMux)
 	if adapter != nil {
-		internalKey := cfg.InternalKey
-		if internalKey == "" {
-			internalKey = cfg.GatewayInternalKey
-		}
 		clientToolTimeout := defaultClientToolTimeout
 		if cfg != nil && cfg.ClientToolTimeoutMs > 0 {
 			clientToolTimeout = time.Duration(cfg.ClientToolTimeoutMs) * time.Millisecond
@@ -970,8 +973,12 @@ func NewApp(
 		registerWorkerCallbacks(internalMux, internalKey, adapter.Ingress, pool, authStore, rtStore, machineTools, mcpToolsHandler, pushNotifier, logger, skillsSvc, projectsStore, mcpAgg, clientToolTimeout, dispatchWG, opt.bus)
 	}
 	root := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if adapter != nil && strings.HasPrefix(r.URL.Path, "/internal/") {
+		if strings.HasPrefix(r.URL.Path, "/internal/") {
 			internalMux.ServeHTTP(w, r)
+			return
+		}
+		if mcpOAuthHandler.OwnsPath(r.URL.Path) {
+			mcpOAuthHandler.ServeHTTP(w, r)
 			return
 		}
 		if r.URL.Path == "/faro/collect" {

@@ -56,6 +56,14 @@ spec:
               value: "0.0.0.0:8081"
             - name: GUILD_NATS_URL
               value: {{- if .Values.nats.externalUrl }} {{ .Values.nats.externalUrl | quote }}{{- else }} {{ printf "nats://guild-nats.%s.svc.cluster.local:4222" .Release.Namespace | quote }}{{- end }}
+            - name: GUILD_SERVER_INTERNAL_URL
+              value: {{ .Values.gateway.serverInternalUrl | default (printf "http://guild.%s.svc.cluster.local:8080" .Release.Namespace) | quote }}
+            - name: GUILD_INTERNAL_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secretName | quote }}
+                  key: GUILD_INTERNAL_KEY
+                  optional: true
             {{- with .Values.publicOrigin }}
             - name: GUILD_GATEWAY_PUBLIC_ORIGIN
               value: {{ . | quote }}
@@ -161,6 +169,12 @@ spec:
               app: postgres
       ports:
         - {port: 5432, protocol: TCP}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: guild
+      ports:
+        - {port: 8080, protocol: TCP}
     - to:
         - podSelector:
             matchLabels:

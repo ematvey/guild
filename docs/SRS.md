@@ -231,7 +231,7 @@ no HTTP heartbeat endpoint.
 A (re)connect is a stateless client: the server pushes initial workspace
 frames (`thread_list`, `archived_thread_list`, `project_list`, `machine_list`,
 `routine_list`, `workspace_identity`, `member_profile`, `member_connections`,
-`agent_list`, `profiles`, `harnesses`, `skill_catalog`, `app_list`,
+`mcp_server_clients`, `agent_list`, `profiles`, `harnesses`, `skill_catalog`, `app_list`,
 `space_list`; admin
 sockets also receive `admin_profiles`, `admin_integrations`,
 `admin_llm_config`, `admin_identity`), the client declares its open Thread with `sync`,
@@ -338,7 +338,7 @@ Server → client:
 | `sync_begin` / `sync_done` | State-sync bracket for one Thread or Activity view. |
 | `thread_state`, `thread_events`, `live_frame`, `context_usage` | Authoritative Thread view, durable incremental rows, streaming Turn deltas, and active Session context occupancy. |
 | `thread_list`, `archived_thread_list`, `chat_row`, `chat_status`, `chat_tree`, `subagent_tree` | Sidebar lists, incremental row updates, generation status, and Thread hierarchy. |
-| `project_list`, `machine_list`, `machine_status`, `routine_list`, `agent_list`, `profiles`, `harnesses`, `skill_catalog`, `app_list`, `space_list`, `space_event`, `workspace_identity`, `member_profile`, `member_connections`, `org_event` | Workspace, catalog, Space, and operational state pushed live on change. |
+| `project_list`, `machine_list`, `machine_status`, `routine_list`, `agent_list`, `profiles`, `harnesses`, `skill_catalog`, `app_list`, `space_list`, `space_event`, `workspace_identity`, `member_profile`, `member_connections`, `mcp_server_clients`, `org_event` | Workspace, catalog, Space, and operational state pushed live on change. |
 | `admin_profiles`, `admin_integrations`, `admin_llm_config`, `admin_identity` | Control Center admin state pushed live on change. |
 | `activity_list`, `activity_list_unavailable`, `activity_conversation`, `activity_run`, `activity_run_unavailable` | Authorized Activity views in Control Center and Work. |
 | `tool_dispatch`, `tool_cancel`, `machine_request` | Paired-Machine tool dispatch, cancellation, and Skill sync commands. |

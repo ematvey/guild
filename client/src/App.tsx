@@ -4,8 +4,9 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import Thread from "./views/thread/Thread";
-import { consumeAuthFragment, writeAddress } from "./views/thread/route";
+import { consumeAuthFragment, parseOAuthAuthorizeRoute, writeAddress } from "./views/thread/route";
 import { InstallPrompt } from "./views/onboarding";
+import { OAuthAuthorizePage } from "./views/oauth-authorize";
 import { Button } from "@guild/ui/components/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@guild/ui/components/card";
 import { Input } from "@guild/ui/components/input";
@@ -330,6 +331,11 @@ function AppInner() {
 
   if (!ready) return <BootBackground />;
 
+  const oauthAuthorize = parseOAuthAuthorizeRoute(window.location.pathname, window.location.search);
+  if (!HAS_ENGINE && oauthAuthorize !== null) {
+    return <OAuthAuthorizePage request={oauthAuthorize} signedIn={email !== null} />;
+  }
+
   if (!HAS_ENGINE) {
     const signOut = async () => {
       markSignedOut();
@@ -376,7 +382,9 @@ export default function App() {
         <AppInner />
         {/* One prompt for every web screen — signed out, thread, guide. The
           desktop app has no install step, so it never renders it. */}
-        {!HAS_SHELL && <InstallPrompt />}
+        {!HAS_SHELL && parseOAuthAuthorizeRoute(window.location.pathname, window.location.search) === null && (
+          <InstallPrompt />
+        )}
         <ThemedToaster />
       </WorkAppearanceProvider>
     </ThemeProvider>

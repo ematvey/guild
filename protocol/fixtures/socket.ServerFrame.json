@@ -675,6 +675,17 @@
     ]
   },
   {
+    "type": "mcp_server_clients",
+    "clients": [
+      {
+        "id": "018f0b7c-0000-7000-8000-000000000123",
+        "client_name": "Cursor",
+        "created_at": "2026-01-01T00:00:00Z",
+        "last_used_at": "2026-01-01T01:00:00Z"
+      }
+    ]
+  },
+  {
     "type": "profiles",
     "profiles": [
       {

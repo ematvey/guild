@@ -47,6 +47,7 @@ func main() {
 		os.Exit(1)
 	}
 	internalKey := envOr("GUILD_GATEWAY_INTERNAL_KEY", "")
+	guildInternalKey := envOr("GUILD_INTERNAL_KEY", internalKey)
 	stateSecret := envOr("GUILD_GATEWAY_STATE_SECRET", masterKeyHex)
 
 	rootCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -116,7 +117,9 @@ func main() {
 			AllowedHosts: allowedHosts,
 			AllowPrivate: allowPrivate,
 		},
-		StateSecret: stateSecret,
+		StateSecret:      stateSecret,
+		GuildServerURL:   envOr("GUILD_SERVER_INTERNAL_URL", ""),
+		GuildInternalKey: guildInternalKey,
 	})
 
 	oauthKeepAlive := gateway.DefaultOAuthKeepAliveInterval

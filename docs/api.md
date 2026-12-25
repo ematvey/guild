@@ -187,6 +187,61 @@ Skills are published and managed under `/api/v1/skills*` and
 configured in Guild Gateway, and Members manage personal MCP connections under
 `/api/v1/mcp/servers`.
 
+## External MCP server and OAuth
+
+The Guild MCP endpoint is `https://<origin>/mcp`. It serves the Member's
+integration tools and the read-only Guild tools through Guild Gateway. External
+clients use Guild as the OAuth 2.1 authorization server with PKCE and Dynamic
+Client Registration:
+
+- `GET /.well-known/oauth-authorization-server` and
+  `GET /.well-known/oauth-protected-resource/mcp` publish the OAuth metadata.
+  The authorization endpoint is `https://<origin>/oauth/authorize`, served by
+  the Guild client.
+- `POST /oauth/register` registers a client with `redirect_uris`,
+  `client_name`, and `token_endpoint_auth_method` (`none`,
+  `client_secret_basic`, or `client_secret_post`).
+- `GET /api/v1/oauth/authorize/context` validates the authorization request for
+  the signed-in Member and returns `client_name`, `scope`, and `redirect_uri`.
+  Invalid requests return `400` with `error` and `error_description`.
+- `POST /api/v1/oauth/authorize/decision` accepts the same fields as JSON plus
+  `approve` and returns `redirect_url`. The URL carries `code` and `state`, or
+  `error=access_denied`; every authorization response carries `iss`. Both
+  consent endpoints require a Member session and set `Cache-Control: no-store`.
+  Both accept an optional `resource` parameter: absent or exactly
+  `https://<origin>/mcp` is valid; any other value returns
+  `400 invalid_target`.
+- `POST /oauth/token` exchanges a single-use authorization code or rotates a
+  refresh token. Replaying a rotated, revoked, or expired refresh token revokes
+  its whole family.
+- `POST /oauth/revoke` revokes a token and its whole family.
+
+Members manage connected clients under `/api/v1/mcp/server`:
+
+```bash
+curl http://localhost:8080/api/v1/mcp/server \
+  -H "authorization: Bearer $TOKEN"
+```
+
+The response carries `endpoint_url`, `oauth_issuer`, `scope`, and the active
+`clients` (`id`, `client_name`, `created_at`, `last_used_at`). Revoke one client
+for the Member with:
+
+```bash
+curl -X DELETE http://localhost:8080/api/v1/mcp/server/clients/$CLIENT_ID \
+  -H "authorization: Bearer $TOKEN"
+```
+
+The agent tool surface also includes:
+
+- `POST /internal/mcp/guild-tools` — Guild's read-only tools for external MCP
+  callers, authenticated with the internal key and Member identity headers.
+- `GET /internal/mcp/skills` and `GET /internal/mcp/skills/file` — published
+  Organization Skills and their bundle files for the MCP Skills extension.
+  Each served `SKILL.md` has normalized frontmatter with a valid Agent Skills
+  `name` and a `description`; the listed `SKILL.md` digest and size match the
+  served bytes, and entry frontmatter equals the parsed served `SKILL.md`.
+
 ## Org events
 
 Events are written to the `events` table and fanned out over Core NATS

@@ -49,6 +49,7 @@ const SERVER_TAG_NAMES = [
   "space_list",
   "space_event",
   "member_connections",
+  "mcp_server_clients",
   "profiles",
   "admin_profiles",
   "harnesses",

@@ -385,6 +385,11 @@ pub enum WsServerMsg {
         required_missing_count: u64,
         connections: Vec<serde_json::Value>,
     },
+    /// The member's connected external MCP clients with their OAuth activity.
+    /// Daemons tag-peek and ignore it.
+    McpServerClients {
+        clients: Vec<serde_json::Value>,
+    },
     /// The member's authorized execution profiles available in Work. Daemons
     /// tag-peek and ignore it.
     Profiles {
