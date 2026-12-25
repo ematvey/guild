@@ -4780,3 +4780,68 @@ func TestHubSyncMemberPushesChatRowForAddressedChat(t *testing.T) {
 		t.Fatalf("expected SyncMember to push chat_row for addressed chat %s", chat.ID)
 	}
 }
+
+func TestHubUpdateChatPushesChatRow(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewTestDB(t)
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+	b, _ := bustest.Start(t)
+	nh := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(nh.Close)
+	if err := nh.WaitReady(ctx); err != nil {
+		t.Fatalf("NotifyHub WaitReady: %v", err)
+	}
+	t.Cleanup(db.BindBus(pool, b))
+	t.Cleanup(db.SetDefaultBus(b))
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'alice@example.com', '', 'member')`,
+		aliceID, orgID,
+	); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	alice := &auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "member"}
+
+	liveHub := hub.NewLiveHub()
+	t.Cleanup(liveHub.Close)
+	store := threads.NewStore(pool, liveHub)
+	chat, err := store.CreateChat(ctx, orgID, aliceID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	feed := hub.NewFeedForwarder(liveHub, store, nh, hub.SnapshotProviders{}, nil)
+	feed.Start()
+	t.Cleanup(feed.Close)
+
+	sink := hub.NewSocketSink("work", []string{"chat_row"})
+	member := &hub.LiveMember{ConnID: crypto.UUIDv7(), UserID: aliceID, OrgID: orgID, Surface: "work", Sink: sink}
+	member.SetUser(alice)
+	liveHub.RegisterMember(member)
+	t.Cleanup(func() { liveHub.UnregisterMember(aliceID, member.ConnID) })
+
+	renamed := "Renamed Older Thread"
+	if _, err := store.UpdateChat(ctx, orgID, chat.ID, alice, true, &renamed, nil, nil); err != nil {
+		t.Fatalf("UpdateChat: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		items, _, _, _, _, _ := sink.Drain()
+		for _, it := range items {
+			if it.Frame.Type == "chat_row" && it.Frame.Chat != nil && it.Frame.Chat.ID == chat.ID &&
+				it.Frame.Chat.Title != nil && *it.Frame.Chat.Title == renamed {
+				return
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("expected UpdateChat rename to push chat_row with title %q for %s", renamed, chat.ID)
+}

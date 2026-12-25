@@ -238,7 +238,7 @@ func (s *Store) hydrateProjectsAccess(ctx context.Context, userID string, isAdmi
 		        ps.created_at
 		 FROM project_spaces ps
 		 JOIN spaces s ON s.id = ps.space_id AND s.kind = 'standalone' AND s.deleted_at IS NULL
-		 WHERE ps.project_id = ANY($1::uuid[]) AND `+spaceVisibleToUserSQL+`
+		 WHERE ps.project_id = ANY($1::uuid[]) AND ($3::boolean OR `+spaceVisibleToUserSQL+`)
 		 ORDER BY lower(s.name) ASC, ps.created_at ASC`,
 		ids, userID, isAdmin,
 	)

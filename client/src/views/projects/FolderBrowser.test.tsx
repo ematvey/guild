@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
-import { render, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FolderBrowser } from "./FolderBrowser";
-import { linuxCanonical } from "./projects";
+import { linuxCanonical, windowsCanonical } from "./projects";
+
+afterEach(cleanup);
 
 describe("FolderBrowser", () => {
   it("opens at the source home directory", async () => {
@@ -41,5 +43,31 @@ describe("FolderBrowser", () => {
       />,
     );
     await waitFor(() => expect(listed).toEqual(["/"]));
+  });
+
+  it("preserves native Windows drive paths when browsing and confirming", async () => {
+    const listed: string[] = [];
+    const onConfirm = vi.fn();
+    render(
+      <FolderBrowser
+        source="win-machine"
+        initialRoot="C:\\"
+        home={async () => "C:\\Users\\alice"}
+        list={async (path) => {
+          listed.push(path);
+          if (path === "C:\\Users\\alice") return [{ name: "work", is_dir: true }];
+          return [];
+        }}
+        canonical={windowsCanonical}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    await waitFor(() => expect(listed).toEqual(["C:\\Users\\alice"]));
+    fireEvent.click(await screen.findByText("work"));
+    await waitFor(() => expect(listed).toEqual(["C:\\Users\\alice", "C:\\Users\\alice\\work"]));
+
+    fireEvent.click(screen.getByRole("button", { name: /Add folder/i }));
+    expect(onConfirm).toHaveBeenCalledWith("C:\\Users\\alice\\work");
   });
 });

@@ -65,8 +65,10 @@ import {
   type LinkedProjectSpace,
 } from "../../lib/api/projects";
 import { createSpace, type SpaceSummary } from "../../lib/api/spaces";
+import { readDraft, removeDraft, scopedDraftStorage, writeDraft } from "../../lib/drafts";
 import type { DraftAttachment } from "../../lib/outgoing-command";
 import { relativeTime } from "../../lib/relative-time";
+import { apiUrl } from "../../lib/session";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { AccessPanel } from "../access/AccessPanel";
 import type { SpacesRoute } from "../spaces/spaces-route";
@@ -77,6 +79,7 @@ import type { StartProjectChatOptions } from "../thread/ChatPanel";
 import {
   archivedProjectsStore,
   chatPaginationStore,
+  loadMoreProjectArchivedChats,
   loadMoreProjectChats,
   projectsStore,
   useSidebarRows,
@@ -282,6 +285,8 @@ function ProjectChatRow({
 
 export interface ProjectWorkspaceViewProps {
   projectId: string;
+  /** Authenticated member email used to scope persisted Project Home drafts. */
+  email?: string;
   chatId?: string | null;
   onNavigateSpace?: (next: SpacesRoute, opts?: { replace?: boolean }) => void;
   onOpenChat: (chatId: string) => void;
@@ -291,8 +296,15 @@ export interface ProjectWorkspaceViewProps {
   onOpenChatDeleted?: () => void;
 }
 
+/** In-memory draft caches keyed by `${scope}\n${projectId}` so unsent
+ *  Project Home text and files survive switching projects or threads even when
+ *  localStorage is unavailable. */
+const projectDraftText = new Map<string, string>();
+const projectDraftAttachments = new Map<string, DraftAttachment[]>();
+
 export function ProjectWorkspaceView({
   projectId,
+  email = "",
   chatId = null,
   onNavigateSpace,
   onOpenChat,
@@ -306,7 +318,16 @@ export function ProjectWorkspaceView({
   const { chats, grouping, archivedRows } = useSidebarRows();
   const pagination = chatPaginationStore.use();
   const projectPagination = pagination.projects[projectId];
+  const projectArchivedPagination = pagination.projectArchived[projectId];
+  const hasMoreProjectArchived = projectArchivedPagination?.paged
+    ? projectArchivedPagination.hasMore
+    : pagination.archived.hasMore;
+  const loadingMoreProjectArchived = Boolean(projectArchivedPagination?.loading);
   const { pinChat, renameChat, archiveChat, unarchiveChat, deleteChat } = useChatActions();
+  const draftScope = `${apiUrl("")}\n${email}`;
+  const draftStorage = useMemo(() => scopedDraftStorage(window.localStorage, draftScope), [draftScope]);
+  const draftKeyFor = (pid: string) => `project:${pid}`;
+  const attachmentKey = `${draftScope}\n${projectId}`;
 
   const activeProject = projects?.find((p) => p.id === projectId);
   const archivedProject = archivedProjects?.find((p) => p.id === projectId);
@@ -326,9 +347,13 @@ export function ProjectWorkspaceView({
   const [savingMeta, setSavingMeta] = useState(false);
   const [headerContextPoint, setHeaderContextPoint] = useState<ContextMenuPoint | null>(null);
 
-  const [homePrompt, setHomePrompt] = useState("");
+  const [homePrompt, setHomePrompt] = useState(
+    () => readDraft(draftStorage, draftKeyFor(projectId)) || projectDraftText.get(attachmentKey) || "",
+  );
   const [homeCaret, setHomeCaret] = useState(0);
-  const [pendingFiles, setPendingFiles] = useState<DraftAttachment[]>([]);
+  const [pendingFiles, setPendingFiles] = useState<DraftAttachment[]>(
+    () => projectDraftAttachments.get(attachmentKey) ?? [],
+  );
   const [pickedMentions, setPickedMentions] = useState<PickedSpaceMention[]>([]);
   const [mentionDismissed, setMentionDismissed] = useState(false);
   const [mentionIndex, setMentionIndex] = useState(0);
@@ -377,29 +402,56 @@ export function ProjectWorkspaceView({
     el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
   }, []);
 
-  const addHomeFiles = useCallback((files: File[]) => {
-    if (files.length === 0) return;
-    const next: DraftAttachment[] = files.map((file) => ({
-      id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      filename: file.name,
-      content_type: file.type || "application/octet-stream",
-      size_bytes: file.size,
-      modality: modalityOf(file.type),
-      file,
-      previewUrl: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
-    }));
-    setPendingFiles((prev) => [...prev, ...next]);
-  }, []);
+  const addHomeFiles = useCallback(
+    (files: File[]) => {
+      if (files.length === 0) return;
+      const next: DraftAttachment[] = files.map((file) => ({
+        id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        filename: file.name,
+        content_type: file.type || "application/octet-stream",
+        size_bytes: file.size,
+        modality: modalityOf(file.type),
+        file,
+        previewUrl: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
+      }));
+      setPendingFiles((prev) => {
+        const updated = [...prev, ...next];
+        projectDraftAttachments.set(attachmentKey, updated);
+        return updated;
+      });
+    },
+    [attachmentKey],
+  );
 
-  const removeHomeFile = useCallback((id: string) => {
-    setPendingFiles((prev) => {
-      const target = prev.find((f) => f.id === id);
-      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
-      return prev.filter((f) => f.id !== id);
-    });
-  }, []);
+  const removeHomeFile = useCallback(
+    (id: string) => {
+      setPendingFiles((prev) => {
+        const target = prev.find((f) => f.id === id);
+        if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+        const updated = prev.filter((f) => f.id !== id);
+        if (updated.length > 0) projectDraftAttachments.set(attachmentKey, updated);
+        else projectDraftAttachments.delete(attachmentKey);
+        return updated;
+      });
+    },
+    [attachmentKey],
+  );
 
-  // Reset local state when switching projects.
+  const updateHomePrompt = useCallback(
+    (next: string) => {
+      setHomePrompt(next);
+      if (next) {
+        projectDraftText.set(attachmentKey, next);
+        writeDraft(draftStorage, draftKeyFor(projectId), next);
+      } else {
+        projectDraftText.delete(attachmentKey);
+        removeDraft(draftStorage, draftKeyFor(projectId));
+      }
+    },
+    [attachmentKey, draftStorage, projectId],
+  );
+
+  // Restore saved per-project draft and reset transient modal state when switching projects.
   useEffect(() => {
     setChatQuery("");
     setFilterOpen(false);
@@ -408,14 +460,10 @@ export function ProjectWorkspaceView({
     setShareOpen(false);
     setInstructionsOpen(false);
     setDetailsOpen(false);
-    setHomePrompt("");
-    setHomeCaret(0);
-    setPendingFiles((prev) => {
-      for (const f of prev) {
-        if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
-      }
-      return [];
-    });
+    const savedPrompt = readDraft(draftStorage, draftKeyFor(projectId)) || projectDraftText.get(attachmentKey) || "";
+    setHomePrompt(savedPrompt);
+    setHomeCaret(savedPrompt.length);
+    setPendingFiles(projectDraftAttachments.get(attachmentKey) ?? []);
     setPickedMentions([]);
     setPlusMenuOpen(false);
     setPlusSubmenu("root");
@@ -426,7 +474,7 @@ export function ProjectWorkspaceView({
     setNewSpaceName("");
     setNewSpaceDesc("");
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [projectId]);
+  }, [projectId, draftStorage, attachmentKey]);
 
   const inlineSpaceMatches = useMemo(
     () => findInlineSpaceMentions(homePrompt, mentionableSpaces, pickedMentions),
@@ -500,7 +548,7 @@ export function ProjectWorkspaceView({
           ...(item.projectId ? { projectId: item.projectId } : {}),
         },
       ]);
-      setHomePrompt(nextText);
+      updateHomePrompt(nextText);
       setHomeCaret(nextCaret);
       setMentionIndex(0);
       requestAnimationFrame(() => {
@@ -525,7 +573,7 @@ export function ProjectWorkspaceView({
             const trimEnd = next[m.end] === " " ? m.end + 1 : m.end;
             next = next.slice(0, m.start) + next.slice(trimEnd);
           }
-          setHomePrompt(next);
+          updateHomePrompt(next);
           setPickedMentions((prev) => prev.filter((p) => p.spaceId !== item.id));
           requestAnimationFrame(autoGrowHomeComposer);
         }
@@ -731,6 +779,9 @@ export function ProjectWorkspaceView({
     if (!isOwner) return;
     try {
       await deleteProject(project.id);
+      projectDraftText.delete(attachmentKey);
+      removeDraft(draftStorage, draftKeyFor(project.id));
+      projectDraftAttachments.delete(attachmentKey);
       setDeleteProjectOpen(false);
       toast.success("Project deleted");
       onBackToProjects?.();
@@ -758,6 +809,9 @@ export function ProjectWorkspaceView({
     }
     setHomePrompt("");
     setHomeCaret(0);
+    projectDraftText.delete(attachmentKey);
+    removeDraft(draftStorage, draftKeyFor(projectId));
+    projectDraftAttachments.delete(attachmentKey);
     setPendingFiles([]);
     setPickedMentions([]);
     if (composerRef.current) composerRef.current.style.height = "auto";
@@ -1071,7 +1125,7 @@ export function ProjectWorkspaceView({
                     rows={1}
                     value={homePrompt}
                     onChange={(e) => {
-                      setHomePrompt(e.target.value);
+                      updateHomePrompt(e.target.value);
                       setHomeCaret(e.target.selectionStart ?? e.target.value.length);
                       autoGrowHomeComposer();
                       if (backdropRef.current) backdropRef.current.scrollTop = e.currentTarget.scrollTop;
@@ -1575,15 +1629,25 @@ export function ProjectWorkspaceView({
                     </div>
                   );
                 })}
-                {projectPagination?.hasMore && (
+                {(projectPagination?.hasMore || hasMoreProjectArchived) && (
                   <div className="pt-2">
                     <button
                       type="button"
-                      disabled={projectPagination.loading}
-                      onClick={() => void loadMoreProjectChats(projectId)}
+                      disabled={Boolean(projectPagination?.loading) || loadingMoreProjectArchived}
+                      onClick={() => {
+                        if (projectPagination?.hasMore) {
+                          void loadMoreProjectChats(projectId);
+                        } else if (hasMoreProjectArchived) {
+                          void loadMoreProjectArchivedChats(projectId);
+                        }
+                      }}
                       className="rounded-md px-2 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
                     >
-                      {projectPagination.loading ? "Loading…" : "Show more"}
+                      {projectPagination?.loading || loadingMoreProjectArchived
+                        ? "Loading…"
+                        : projectPagination?.hasMore
+                          ? "Show more"
+                          : "Load archived chats"}
                     </button>
                   </div>
                 )}
@@ -1591,9 +1655,23 @@ export function ProjectWorkspaceView({
             ) : projectChats.length > 0 ? (
               <p className="py-10 text-center text-sm text-muted-foreground">No chats matching “{chatQuery}”.</p>
             ) : (
-              <p className="py-6 text-sm text-muted-foreground">
-                {isArchived ? "No chats in this archived project." : "No chats in this project yet — start one above."}
-              </p>
+              <div className="py-6 text-sm text-muted-foreground">
+                <p>
+                  {isArchived
+                    ? "No chats in this archived project."
+                    : "No chats in this project yet — start one above."}
+                </p>
+                {hasMoreProjectArchived && (
+                  <button
+                    type="button"
+                    disabled={loadingMoreProjectArchived}
+                    onClick={() => void loadMoreProjectArchivedChats(projectId)}
+                    className="mt-2 rounded-md px-2 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+                  >
+                    {loadingMoreProjectArchived ? "Loading…" : "Load archived chats"}
+                  </button>
+                )}
+              </div>
             )}
           </section>
         </div>

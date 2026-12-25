@@ -650,6 +650,9 @@ func (s *Store) UpdateChat(ctx context.Context, orgID, chatID string, user *auth
 		if err := notifyWorkspaceTx(ctx, tx, orgID, user.ID, parts); err != nil {
 			return err
 		}
+		if err := notifyChatUpdatedTx(ctx, tx, orgID, user.ID, chatID); err != nil {
+			return err
+		}
 		if titleSet || archived != nil {
 			if err := notifyChatMetadataTx(ctx, tx, orgID, chatID, titleSet, archived != nil); err != nil {
 				return err
@@ -692,7 +695,7 @@ func (s *Store) SetGeneratedTitle(ctx context.Context, orgID, chatID, title stri
 		if err := notifyChatMetadataTx(ctx, tx, orgID, chatID, true, false); err != nil {
 			return err
 		}
-		return db.Notify(ctx, tx, "guild_chats", chatID)
+		return notifyChatUpdatedTx(ctx, tx, orgID, userID, chatID)
 	})
 	return updated, err
 }
@@ -1093,7 +1096,10 @@ func (s *Store) SetProject(ctx context.Context, orgID, chatID string, user *auth
 		if err := db.Notify(ctx, tx, "guild_thread_committed", chatID); err != nil {
 			return err
 		}
-		return notifyWorkspaceTx(ctx, tx, orgID, user.ID, []string{"chats"})
+		if err := notifyWorkspaceTx(ctx, tx, orgID, user.ID, []string{"chats"}); err != nil {
+			return err
+		}
+		return notifyChatUpdatedTx(ctx, tx, orgID, user.ID, chatID)
 	})
 	if err != nil {
 		return nil, err
@@ -1226,7 +1232,10 @@ func (s *Store) MarkRead(ctx context.Context, orgID, chatID string, user *auth.U
 		); err != nil {
 			return err
 		}
-		return notifyWorkspaceTx(ctx, tx, orgID, user.ID, []string{"chats"})
+		if err := notifyWorkspaceTx(ctx, tx, orgID, user.ID, []string{"chats"}); err != nil {
+			return err
+		}
+		return notifyChatUpdatedTx(ctx, tx, orgID, user.ID, chatID)
 	})
 }
 
@@ -2331,6 +2340,16 @@ func recordUsageEvent(ctx context.Context, q db.Querier, in UsageEventInput) (bo
 		}
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+func notifyChatUpdatedTx(ctx context.Context, tx pgx.Tx, orgID, userID, chatID string) error {
+	payload, _ := json.Marshal(map[string]string{
+		"org_id":  orgID,
+		"user_id": userID,
+		"chat_id": chatID,
+		"action":  "updated",
+	})
+	return db.Notify(ctx, tx, "guild_chats", string(payload))
 }
 
 func notifyWorkspaceTx(ctx context.Context, tx pgx.Tx, orgID, userID string, parts []string) error {

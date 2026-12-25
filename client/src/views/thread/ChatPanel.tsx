@@ -226,6 +226,15 @@ export const ChatPanel = memo(function ChatPanel({
   const openRow = viewChatId
     ? (chats?.find((c) => c.id === viewChatId) ?? archivedChats?.find((c) => c.id === viewChatId))
     : undefined;
+  // Reconcile the URL's projectId if the open chat is moved between projects
+  // (from the sidebar or from another connected session).
+  useEffect(() => {
+    if (!chatId || !openRow || openRow.id !== chatId) return;
+    const actualProjectId = openRow.project_id ?? null;
+    if (actualProjectId !== route.projectId) {
+      pushRoute({ projectId: actualProjectId }, { replace: true });
+    }
+  }, [chatId, openRow, route.projectId, pushRoute]);
   // The visible chat's subtree, from the per-chat map the socket fills. It
   // survives navigation, so returning to a chat renders its tree at once.
   const subagentNodes = viewChatId ? (subagentTrees[viewChatId] ?? []) : [];

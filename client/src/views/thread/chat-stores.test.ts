@@ -233,6 +233,11 @@ describe("chat stores", () => {
     applyChatList([row("head-2", "2026-11-06T00:00:00Z"), row("head-1", "2026-11-05T00:00:00Z")], { hasMore: true });
     expect(chatsStore.get()?.map((c) => c.id)).toContain("old-deep-link");
 
+    // Renaming the older chat via chat_row updates its title and survives subsequent bounded head refreshes.
+    applyChatRow(row("old-deep-link", "2026-09-01T00:00:00Z", { title: "Renamed Older Chat" }));
+    applyChatList([row("head-2", "2026-11-06T00:00:00Z"), row("head-1", "2026-11-05T00:00:00Z")], { hasMore: true });
+    expect(chatsStore.get()?.find((c) => c.id === "old-deep-link")?.title).toBe("Renamed Older Chat");
+
     // Deleting it removes it cleanly.
     removeChatRow("old-deep-link");
     expect(chatsStore.get()?.map((c) => c.id)).not.toContain("old-deep-link");

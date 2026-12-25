@@ -429,6 +429,7 @@ function ThreadView(props: ThreadProps) {
     <RoutePage title="Project" onOpenDrawer={openDrawerFromContent}>
       <ProjectWorkspaceView
         projectId={route.projectId}
+        email={email}
         chatId={route.chatId}
         onNavigateSpace={(next, opts) => pushRoute({ spaces: next }, opts)}
         onOpenChat={openChat}

@@ -33,6 +33,8 @@ export interface ChatPaginationState {
   recent: ChatScopePagination;
   projects: Record<string, ChatScopePagination>;
   archived: ChatScopePagination;
+  /** Per-project archived-chat pagination state for Project Home. */
+  projectArchived: Record<string, ChatScopePagination>;
 }
 
 const ARCHIVED_PAGE_INITIAL = 30;
@@ -43,6 +45,7 @@ const emptyPagination = (): ChatPaginationState => ({
   recent: emptyScope(),
   projects: {},
   archived: emptyScope(),
+  projectArchived: {},
 });
 
 /** The sidebar's chats; null until the first push. */
@@ -275,6 +278,7 @@ export function applyArchivedChatList(rows: ChatSummary[], meta?: ArchivedThread
   chatPaginationStore.set({
     ...prevPagination,
     archived: nextArchived,
+    projectArchived: hasMoreArchived ? prevPagination.projectArchived : {},
   });
 }
 
@@ -494,6 +498,68 @@ export async function loadMoreArchivedChats(): Promise<void> {
       archived: { ...prev.archived, loading: false },
     }));
     toast.error("Could not load more archived chats");
+  }
+}
+
+/** Loads the next server page of archived chats for one project into `archivedChatsStore`. */
+export async function loadMoreProjectArchivedChats(projectId: string): Promise<void> {
+  const state = chatPaginationStore.get();
+  const scope = state.projectArchived[projectId];
+  if (scope?.loading) return;
+  if (scope?.paged && !scope.hasMore) return;
+  if (!scope?.paged && !state.archived.hasMore) return;
+
+  const cursor = scope?.paged ? scope.cursor : null;
+  chatPaginationStore.update((prev) => ({
+    ...prev,
+    projectArchived: {
+      ...prev.projectArchived,
+      [projectId]: {
+        hasMore: scope?.hasMore ?? prev.archived.hasMore,
+        cursor: cursor ?? null,
+        loading: true,
+        paged: scope?.paged ?? false,
+      },
+    },
+  }));
+
+  try {
+    const page = await listChatsPage({
+      projectId,
+      archived: true,
+      limit: PROJECT_PAGE_STEP,
+      ...(cursor ? { beforeActivity: cursor.before_activity, beforeId: cursor.before_id } : {}),
+    });
+    for (const row of page.chats) {
+      pagedArchivedRows.set(row.id, row);
+    }
+    archivedChatsStore.update((prev) => mergeRowsById(prev ?? [], page.chats));
+    chatPaginationStore.update((prev) => ({
+      ...prev,
+      projectArchived: {
+        ...prev.projectArchived,
+        [projectId]: {
+          hasMore: page.hasMore,
+          cursor: page.nextCursor ?? prev.projectArchived[projectId]?.cursor ?? cursor,
+          loading: false,
+          paged: true,
+        },
+      },
+    }));
+  } catch {
+    chatPaginationStore.update((prev) => ({
+      ...prev,
+      projectArchived: {
+        ...prev.projectArchived,
+        [projectId]: {
+          hasMore: scope?.hasMore ?? prev.archived.hasMore,
+          cursor: cursor ?? null,
+          loading: false,
+          paged: scope?.paged ?? false,
+        },
+      },
+    }));
+    toast.error("Could not load archived project chats");
   }
 }
 

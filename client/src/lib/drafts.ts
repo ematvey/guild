@@ -55,7 +55,7 @@ export function gcDrafts(storage: DraftStorage, keepChatIds: ReadonlySet<string>
       const key = storage.key(i);
       if (!key?.startsWith("guild:draft:")) continue;
       const id = key.slice("guild:draft:".length);
-      if (id !== "new" && !keepChatIds.has(id)) drop.push(key);
+      if (id !== "new" && !id.startsWith("project:") && !keepChatIds.has(id)) drop.push(key);
     }
     for (const key of drop) storage.removeItem(key);
   } catch {

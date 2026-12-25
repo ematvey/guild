@@ -3,22 +3,27 @@
 
 import { listRemoteDir, remoteHome } from "../../lib/api/folders";
 import { FolderBrowser } from "./FolderBrowser";
-import { linuxCanonical } from "./projects";
+import { isWindowsOs, isWindowsPath, linuxCanonical, windowsCanonical } from "./projects";
 
 export function RemotePathSpecifier({
   machineId,
+  os,
   onConfirm,
 }: {
   machineId: string;
-  /** Called with the confirmed folder (canonical Linux path). */
+  /** Target machine OS (e.g. `"windows"`, `"linux"`, `"darwin"`). */
+  os?: string;
+  /** Called with the confirmed folder (native path for the target machine). */
   onConfirm: (folder: string) => void;
 }) {
+  const win = isWindowsOs(os);
   return (
     <FolderBrowser
       source={machineId}
+      initialRoot={win ? "C:\\" : "/"}
       home={() => remoteHome(machineId)}
       list={(path) => listRemoteDir(machineId, path)}
-      canonical={linuxCanonical}
+      canonical={(inner) => (win || isWindowsPath(inner) ? windowsCanonical(inner) : linuxCanonical(inner))}
       onConfirm={onConfirm}
     />
   );

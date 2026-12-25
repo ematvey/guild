@@ -10,7 +10,7 @@ import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import type { DirEntry } from "../../lib/api/folders";
-import { displayPath, expandError, expandPath, linuxPathBreadcrumbs, pickerReducer, pickerFor } from "./projects";
+import { displayPath, expandError, expandPath, pathBreadcrumbs, pickerReducer, pickerFor } from "./projects";
 import { FadeText } from "@guild/ui/components/fade-text";
 
 export function FolderBrowser({
@@ -19,24 +19,27 @@ export function FolderBrowser({
   list,
   canonical,
   errorSuffix,
+  initialRoot = "/",
   onConfirm,
 }: {
   /** The source key for the browse state. */
   source: string;
-  /** The source's home directory (inner Linux path). */
+  /** The source's home directory (native path). */
   home: () => Promise<string | null>;
-  /** Lists one inner path. */
+  /** Lists one native path. */
   list: (path: string) => Promise<DirEntry[]>;
-  /** Converts an inner Linux path into the folder the caller stores. */
+  /** Converts a browsed path into the folder the caller stores. */
   canonical: (inner: string) => string;
   /** Extra text after a listing error. */
   errorSuffix?: (error: string) => string;
+  /** Fallback root path before home resolves (`/` on POSIX, `C:\` on Windows). */
+  initialRoot?: string;
   /** Called with the confirmed folder. */
   onConfirm: (folder: string) => void;
 }) {
-  // The browse state lives in inner Linux paths; the canonical stored form
-  // exists only at the edges — listing calls and the confirmed folder.
-  const [state, dispatch] = useReducer(pickerReducer, undefined, () => pickerFor(source, "/"));
+  // The browse state lives in the target machine's native paths; the canonical
+  // stored form exists at the edges — listing calls and the confirmed folder.
+  const [state, dispatch] = useReducer(pickerReducer, undefined, () => pickerFor(source, initialRoot));
   const [homeLinux, setHomeLinux] = useState<string | null>(null);
   const [homeSettled, setHomeSettled] = useState(false);
   // The path field holds the DISPLAY form (~-shortened); empty means the
@@ -125,7 +128,7 @@ export function FolderBrowser({
     }
   };
 
-  const crumbs = state.cwd ? linuxPathBreadcrumbs(state.cwd, homeLinux) : [];
+  const crumbs = state.cwd ? pathBreadcrumbs(state.cwd, homeLinux) : [];
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2">

@@ -833,3 +833,42 @@ func TestLinkedSpacesHydratedAndExcludesTrashed(t *testing.T) {
 		t.Fatal("expected LinkSpace to reject soft-deleted space")
 	}
 }
+
+func TestAdminLinksAndViewsPrivateSpaceInProject(t *testing.T) {
+	pool, store, _, _, orgID, aliceID, bobID, _ := setupProjectFixture(t)
+	ctx := context.Background()
+
+	// Alice owns a private standalone Space with no grant to Bob (who is org admin).
+	privSpaceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO spaces (id, org_id, owner_user_id, name, description, visibility, auto_search, agent_writable, kind)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, 'Alice Private Notes', '', 'private', false, false, 'standalone')`,
+		privSpaceID, orgID, aliceID,
+	); err != nil {
+		t.Fatalf("insert private space: %v", err)
+	}
+
+	// Bob (org admin) creates a project and links Alice's private space.
+	proj, err := store.CreateWithOptions(ctx, orgID, bobID, projects.CreateOptions{Name: "Admin Project", IsAdmin: true})
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	linked, err := store.LinkSpace(ctx, orgID, proj.ID, privSpaceID, bobID, true)
+	if err != nil {
+		t.Fatalf("admin LinkSpace failed: %v", err)
+	}
+	if linked.SpaceID != privSpaceID || linked.Name != "Alice Private Notes" {
+		t.Fatalf("unexpected linked space: %+v", linked)
+	}
+
+	// Admin sees the linked private space in ListLinkedSpaces, GetForCaller, and ListForCaller.
+	items, err := store.ListLinkedSpaces(ctx, orgID, proj.ID, bobID, true)
+	if err != nil || len(items) != 1 || items[0].SpaceID != privSpaceID {
+		t.Fatalf("expected admin ListLinkedSpaces to include private space, got len=%d err=%v", len(items), err)
+	}
+	got, err := store.GetForCaller(ctx, orgID, proj.ID, bobID, true)
+	if err != nil || got.LinkedSpaceCount != 1 || len(got.LinkedSpaces) != 1 || got.LinkedSpaces[0].SpaceID != privSpaceID {
+		t.Fatalf("expected admin GetForCaller to hydrate private linked space, got count=%d items=%+v err=%v",
+			got.LinkedSpaceCount, got.LinkedSpaces, err)
+	}
+}

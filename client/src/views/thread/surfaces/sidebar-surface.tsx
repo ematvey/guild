@@ -25,6 +25,7 @@ export const SidebarSurface = memo(function SidebarSurface({
   onOpenProjectsDirectory,
   projectsPageActive,
   onOpenChatDeleted,
+  onOpenChatMoved,
 }: {
   historyFilter?: ChatRoute["historyFilter"];
   onHistoryFilter?: (filter: ChatRoute["historyFilter"] | null) => void;
@@ -39,6 +40,8 @@ export const SidebarSurface = memo(function SidebarSurface({
   projectsPageActive?: boolean;
   /** The shown chat was deleted from its row. */
   onOpenChatDeleted: () => void;
+  /** The shown chat was moved to a different project (or ungrouped). */
+  onOpenChatMoved?: (projectId: string | null) => void;
 }) {
   const { chats, grouping, archivedRows } = useSidebarRows();
   const pagination = chatPaginationStore.use();
@@ -120,9 +123,12 @@ export const SidebarSurface = memo(function SidebarSurface({
 
   const moveChatRow = useCallback(
     async (id: string, nextProjectId: string | null) => {
-      await moveChatToProject(id, nextProjectId);
+      const ok = await moveChatToProject(id, nextProjectId);
+      if (ok && chatId === id) {
+        onOpenChatMoved?.(nextProjectId);
+      }
     },
-    [moveChatToProject],
+    [moveChatToProject, chatId, onOpenChatMoved],
   );
 
   return (

@@ -238,6 +238,7 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
             <div className="flex min-h-64 min-w-0 flex-1 flex-col">
               <RemotePathSpecifier
                 machineId={browsingMachine.machine_id}
+                os={browsingMachine.os}
                 onConfirm={(folder) => void commitRoot(browsingMachine, folder)}
               />
             </div>

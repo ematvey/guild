@@ -115,7 +115,7 @@ func (s *Store) ListLinkedSpaces(ctx context.Context, orgID, projectID, userID s
 		        ps.created_at
 		 FROM project_spaces ps
 		 JOIN spaces s ON s.id = ps.space_id AND s.org_id = $1 AND s.kind = 'standalone' AND s.deleted_at IS NULL
-		 WHERE ps.project_id = $3 AND `+spaceVisibleToUserSQL+`
+		 WHERE ps.project_id = $3 AND ($4::boolean OR `+spaceVisibleToUserSQL+`)
 		 ORDER BY lower(s.name) ASC, ps.created_at ASC`,
 		orgID, userID, projectID, isAdmin,
 	)
@@ -236,8 +236,8 @@ func (s *Store) LinkSpace(ctx context.Context, orgID, projectID, spaceID, userID
 		var kind string
 		err = tx.QueryRow(ctx,
 			`SELECT s.kind FROM spaces s
-			 WHERE s.org_id = $1 AND s.id = $3 AND s.deleted_at IS NULL AND `+spaceVisibleToUserSQL,
-			orgID, userID, spaceID,
+			 WHERE s.org_id = $1 AND s.id = $3 AND s.deleted_at IS NULL AND ($4::boolean OR `+spaceVisibleToUserSQL+`)`,
+			orgID, userID, spaceID, isAdmin,
 		).Scan(&kind)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("space not found")

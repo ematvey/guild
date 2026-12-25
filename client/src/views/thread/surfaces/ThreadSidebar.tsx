@@ -167,6 +167,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       onOpenProjectsDirectory={openProjects}
       projectsPageActive={projectsDestination}
       onOpenChatDeleted={onOpenChatDeleted}
+      onOpenChatMoved={(nextProjectId) => pushRoute({ projectId: nextProjectId })}
     />
   );
 

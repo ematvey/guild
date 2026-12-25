@@ -1045,6 +1045,10 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 			if json.Unmarshal([]byte(trimmed), &msg) == nil {
 				if msg.Action == "deleted" && msg.UserID != "" && msg.ChatID != "" {
 					f.sendToUser(msg.UserID, ServerFrame{Type: "chat_deleted", ChatID: msg.ChatID})
+				} else if msg.Action == "updated" && msg.UserID != "" && msg.ChatID != "" && f.store != nil {
+					if row, err := f.store.GetChatListRow(ctx, msg.OrgID, msg.UserID, msg.ChatID); err == nil && row != nil {
+						f.sendToUser(msg.UserID, ServerFrame{Type: "chat_row", Chat: row})
+					}
 				}
 				if msg.ChatID != "" {
 					f.pushTreeForChatAndAncestors(ctx, msg.ChatID, msg.OrgID)

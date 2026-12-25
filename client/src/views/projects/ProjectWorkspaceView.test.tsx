@@ -8,7 +8,13 @@ import type { ChatSummary } from "../../lib/api/chats";
 import type { Project } from "../../lib/api/projects";
 import type { SpaceSummary } from "../../lib/api/spaces";
 import { applySpaceList } from "../spaces/spaces-store";
-import { applyChatList, archivedProjectsStore, projectsStore, resetChatStores } from "../thread/chat-stores";
+import {
+  applyArchivedChatList,
+  applyChatList,
+  archivedProjectsStore,
+  projectsStore,
+  resetChatStores,
+} from "../thread/chat-stores";
 import { ProjectWorkspaceView } from "./ProjectWorkspaceView";
 
 function makeProject(id: string, overrides: Partial<Project> = {}): Project {
@@ -212,5 +218,107 @@ describe("ProjectWorkspaceView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(onStartProjectChat).toHaveBeenCalledTimes(2);
     expect(textarea.value).toBe("");
+  });
+
+  it("loads archived chats for a project from Project Home when archived list overflows", async () => {
+    const projectId = "018f0b7c-0000-7000-8000-000000000060";
+    const listPageSpy = vi.spyOn(chatsApi, "listChatsPage").mockResolvedValueOnce({
+      chats: [{ ...makeChat("arch-old", projectId, "2026-09-01T00:00:00Z"), archived: true }],
+      hasMore: false,
+      nextCursor: null,
+    });
+
+    projectsStore.set([makeProject(projectId, { name: "Archive Home", linked_spaces: [] })]);
+    archivedProjectsStore.set([]);
+    applyChatList([]);
+    applyArchivedChatList([{ ...makeChat("other-arch", "other-proj", "2026-11-01T00:00:00Z"), archived: true }], {
+      hasMore: true,
+    });
+
+    render(<ProjectWorkspaceView projectId={projectId} onOpenChat={() => {}} onNewChat={() => {}} />);
+
+    const loadBtn = screen.getByRole("button", { name: "Load archived chats" });
+    await act(async () => {
+      fireEvent.click(loadBtn);
+    });
+
+    expect(listPageSpy).toHaveBeenCalledWith({
+      projectId,
+      archived: true,
+      limit: 20,
+    });
+    expect(screen.getByText("Chat arch-old")).toBeDefined();
+  });
+
+  it("preserves unsent Project Home drafts across project navigation and clears on accepted send", () => {
+    const projA = "018f0b7c-0000-7000-8000-000000000070";
+    const projB = "018f0b7c-0000-7000-8000-000000000071";
+    const onStartProjectChat = vi.fn().mockReturnValue(true);
+
+    projectsStore.set([
+      makeProject(projA, { name: "Alpha", linked_spaces: [] }),
+      makeProject(projB, { name: "Beta", linked_spaces: [] }),
+    ]);
+    archivedProjectsStore.set([]);
+    applyChatList([]);
+
+    const { rerender } = render(
+      <ProjectWorkspaceView
+        projectId={projA}
+        email="alice@example.com"
+        onOpenChat={() => {}}
+        onNewChat={() => {}}
+        onStartProjectChat={onStartProjectChat}
+      />,
+    );
+
+    const textareaA = screen.getByLabelText("Start a chat in Alpha") as HTMLTextAreaElement;
+    fireEvent.change(textareaA, { target: { value: "Unsent Alpha draft" } });
+
+    // Switch to Beta and back to Alpha: Alpha's draft is preserved.
+    rerender(
+      <ProjectWorkspaceView
+        projectId={projB}
+        email="alice@example.com"
+        onOpenChat={() => {}}
+        onNewChat={() => {}}
+        onStartProjectChat={onStartProjectChat}
+      />,
+    );
+    expect((screen.getByLabelText("Start a chat in Beta") as HTMLTextAreaElement).value).toBe("");
+
+    rerender(
+      <ProjectWorkspaceView
+        projectId={projA}
+        email="alice@example.com"
+        onOpenChat={() => {}}
+        onNewChat={() => {}}
+        onStartProjectChat={onStartProjectChat}
+      />,
+    );
+    expect((screen.getByLabelText("Start a chat in Alpha") as HTMLTextAreaElement).value).toBe("Unsent Alpha draft");
+
+    // Accepted send clears persisted draft.
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect((screen.getByLabelText("Start a chat in Alpha") as HTMLTextAreaElement).value).toBe("");
+    rerender(
+      <ProjectWorkspaceView
+        projectId={projB}
+        email="alice@example.com"
+        onOpenChat={() => {}}
+        onNewChat={() => {}}
+        onStartProjectChat={onStartProjectChat}
+      />,
+    );
+    rerender(
+      <ProjectWorkspaceView
+        projectId={projA}
+        email="alice@example.com"
+        onOpenChat={() => {}}
+        onNewChat={() => {}}
+        onStartProjectChat={onStartProjectChat}
+      />,
+    );
+    expect((screen.getByLabelText("Start a chat in Alpha") as HTMLTextAreaElement).value).toBe("");
   });
 });
