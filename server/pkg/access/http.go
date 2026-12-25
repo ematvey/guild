@@ -119,6 +119,8 @@ func (h *Handler) handlePutAccess(w http.ResponseWriter, r *http.Request) {
 	if !canManage {
 		if kind == KindSpace {
 			writeError(w, errForbidden("only the owner or an organization admin can change space sharing"))
+		} else if kind == KindProject {
+			writeError(w, errForbidden("only the owner or an organization admin can change project sharing"))
 		} else {
 			writeError(w, errForbidden("you do not have permission to edit access"))
 		}

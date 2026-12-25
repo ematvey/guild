@@ -62,10 +62,8 @@ storage, retention, and network settings.
 Set `GUILD_TITLE_MODEL_URL` and `GUILD_TITLE_MODEL` (Helm `titleModel.url` and
 `titleModel.model`) to name new Threads through an OpenAI-compatible
 chat-completions endpoint and model name; leave them unset to derive titles from
-the first nonblank message. Set `GUILD_APPROVAL_JUDGE_MODEL` in `secretName` to
-the Guild Gateway model alias that drives the hosted tool approval judge in
-`approve_for_me` mode; leave it unset to ask the Member when a tool decision
-needs a judge.
+the first nonblank message. The hosted tool approval judge in `approve_for_me`
+mode uses the Thread's configured model through Guild Gateway.
 
 ## Guild Gateway and internal routes
 

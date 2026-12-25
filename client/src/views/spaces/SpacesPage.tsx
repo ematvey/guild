@@ -8,7 +8,7 @@
 //     Shared by both standalone Spaces (`/spaces/...`) and Project Workspaces
 //     (`/project/<id>/workspace/...`) via the `surface` prop.
 
-import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type DragEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   Add01Icon,
@@ -165,6 +165,8 @@ export interface SpaceWorkspaceProps {
   surface?: "space" | "project";
   /** Display title override when embedded inside a Project. */
   projectTitle?: string;
+  /** Optional right-side header actions (e.g. Project Overview / Share buttons). */
+  headerActions?: ReactNode;
   onBack?: () => void;
   onNavigate: (next: SpaceWorkspaceNavigateTarget, opts?: { replace?: boolean }) => void;
 }
@@ -287,17 +289,11 @@ function SpaceFormDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initial?: { name: string; description: string };
-  onSubmit: (values: {
-    name: string;
-    description: string;
-    auto_search?: boolean;
-    agent_writable?: boolean;
-  }) => Promise<void>;
+  onSubmit: (values: { name: string; description: string; agent_writable?: boolean }) => Promise<void>;
 }) {
   const isEditing = Boolean(initial);
   const [name, setName] = useState(initial?.name ?? "");
   const [description, setDescription] = useState(initial?.description ?? "");
-  const [autoSearch, setAutoSearch] = useState(true);
   const [agentWritable, setAgentWritable] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -306,7 +302,6 @@ function SpaceFormDialog({
     if (!open) return;
     setName(initial?.name ?? "");
     setDescription(initial?.description ?? "");
-    setAutoSearch(true);
     setAgentWritable(false);
     setError(null);
   }, [open, initial?.name, initial?.description]);
@@ -323,7 +318,7 @@ function SpaceFormDialog({
       await onSubmit({
         name: name.trim(),
         description: description.trim(),
-        ...(!isEditing ? { auto_search: autoSearch, agent_writable: agentWritable } : {}),
+        ...(!isEditing ? { agent_writable: agentWritable } : {}),
       });
       onOpenChange(false);
     } catch (err: unknown) {
@@ -383,22 +378,6 @@ function SpaceFormDialog({
 
           {!isEditing && (
             <div className="space-y-2 border-t border-border/70 pt-3">
-              <label className="flex cursor-pointer items-start gap-2.5 text-sm">
-                <input
-                  type="checkbox"
-                  checked={autoSearch}
-                  disabled={saving}
-                  onChange={(e) => setAutoSearch(e.target.checked)}
-                  className="mt-0.5 size-4 shrink-0 rounded border-border accent-primary"
-                />
-                <span className="min-w-0">
-                  <span className="block text-sm font-medium text-foreground">Include in chat search by default</span>
-                  <span className="block text-sm text-muted-foreground">
-                    Agents search this space automatically unless turned off for reference archives.
-                  </span>
-                </span>
-              </label>
-
               <label className="flex cursor-pointer items-start gap-2.5 text-sm">
                 <input
                   type="checkbox"
@@ -818,25 +797,18 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
     });
   }, [deletedSpaces, activeFilter, queryInput]);
 
-  const handleCreate = async (values: {
-    name: string;
-    description: string;
-    auto_search?: boolean;
-    agent_writable?: boolean;
-  }) => {
+  const handleCreate = async (values: { name: string; description: string; agent_writable?: boolean }) => {
     const created = await createSpace({
       name: values.name,
       description: values.description,
-      auto_search: values.auto_search,
       agent_writable: values.agent_writable,
     });
-    // Persist non-default behavior flags via PATCH in case POST ignores them.
-    if (values.auto_search === false || values.agent_writable === true) {
+    // Persist non-default behavior flag via PATCH in case POST ignores it.
+    if (values.agent_writable === true) {
       await updateSpace(created.id, {
-        ...(values.auto_search === false ? { auto_search: false } : {}),
-        ...(values.agent_writable === true ? { agent_writable: true } : {}),
+        agent_writable: true,
       }).catch(() => {
-        // Non-fatal if server already applied them or flag is unsupported.
+        // Non-fatal if server already applied it or flag is unsupported.
       });
     }
     toast.success("Space created", { description: created.name });
@@ -1210,20 +1182,16 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                           )}
 
                           {/* Subtle Sharing & Behavior Metadata */}
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5 text-sm text-muted-foreground">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-sm text-muted-foreground">
                             <AccessSummaryPill label={accessLabel} />
                             {space.agent_writable && (
                               <span
                                 title="Agents can create and edit Markdown pages"
                                 className="inline-flex items-center gap-1"
                               >
-                                <span aria-hidden="true">·</span>
                                 <Icon icon={Robot01Icon} className="size-3.5" />
                                 Agent write
                               </span>
-                            )}
-                            {space.auto_search === false && (
-                              <span title="Searched only when @-mentioned in chat">· On-demand</span>
                             )}
                           </div>
                         </div>
@@ -1458,7 +1426,6 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
           spaceId={sharingSpace.id}
           spaceName={sharingSpace.name}
           canManage={sharingSpace.can_manage}
-          autoSearch={sharingSpace.auto_search ?? true}
           agentWritable={sharingSpace.agent_writable ?? false}
           accessSummary={resolveAccessSummary(sharingSpace)}
           onSaved={() => void refreshSpaceList()}
@@ -1546,10 +1513,8 @@ export function SpaceWorkspaceSkeleton({
         } min-h-0 shrink-0 flex-col border-r border-border bg-sidebar/40 md:w-[264px]`}
       >
         <div
-          {...(!isProject ? titleBarDragDeep : {})}
-          className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 ${
-            isProject ? "h-11" : TOP_ROW
-          }`}
+          {...titleBarDragDeep}
+          className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 ${TOP_ROW}`}
         >
           <Skeleton className="h-4 w-32" />
         </div>
@@ -1608,6 +1573,7 @@ export function SpaceWorkspace({
   showDeleted = false,
   surface = "space",
   projectTitle,
+  headerActions,
   onBack,
   onNavigate,
 }: SpaceWorkspaceProps) {
@@ -2582,7 +2548,7 @@ export function SpaceWorkspace({
           childrenDocs={childrenDocs}
           uploadProgress={uploadProgress}
           creatingPage={creatingPage}
-          onBack={!isProject ? onBack : undefined}
+          onBack={onBack}
           onNavigate={onNavigate}
           onOpenShare={!isProject && !workspaceFrozen ? () => setShareOpen(true) : undefined}
           onOpenEditSpace={!isProject && !workspaceFrozen ? () => setEditSpaceOpen(true) : undefined}
@@ -2647,15 +2613,14 @@ export function SpaceWorkspace({
               onDeleted={() => void fetchWorkspace()}
               onRestored={() => void fetchWorkspace()}
               onUpdated={() => void fetchWorkspace()}
+              headerActions={headerActions}
             />
           ) : (
             <div className="flex min-h-0 flex-1 flex-col">
               {/* Minimal Space / Folder Top Bar matching ThreadHeader: breadcrumbs + title + single chevron dropdown */}
               <header
-                {...(!isProject ? titleBarDragDeep : {})}
-                className={`flex shrink-0 items-center gap-1.5 border-b border-border/70 px-3 sm:px-4 ${
-                  isProject ? "h-11" : `${TOP_ROW} ${CAPTION_BUTTONS_INSET}`
-                }`}
+                {...titleBarDragDeep}
+                className={`flex shrink-0 items-center gap-1.5 border-b border-border/70 px-3 sm:px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
               >
                 {sidebarCollapsed && (
                   <Button
@@ -2828,11 +2793,12 @@ export function SpaceWorkspace({
                     )}
                   </DropdownMenuContent>
                 </DropdownMenu>
+                {headerActions && <div className="ml-auto flex shrink-0 items-center gap-2">{headerActions}</div>}
               </header>
 
               {/* Folder Overview / Auto-Displayed README */}
               <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-6 py-8 sm:px-10 sm:py-10">
-                <div className="mx-auto max-w-4xl space-y-8">
+                <div className="mx-auto max-w-[var(--work-column-width,56rem)] space-y-8">
                   {/* Calm Folder Title & Quick Actions */}
                   <div className="flex flex-wrap items-start justify-between gap-4">
                     <div className="min-w-0 space-y-1">
@@ -3237,7 +3203,6 @@ export function SpaceWorkspace({
               spaceId={displayedSpaceId}
               spaceName={space.name}
               canManage={space.can_manage}
-              autoSearch={space.auto_search ?? true}
               agentWritable={space.agent_writable ?? false}
               accessSummary={accessLabel}
               onSaved={() => void fetchWorkspace()}

@@ -28,7 +28,11 @@ export type PushRoute = (next: RoutePatch, options?: RouteNavOptions) => void;
 /** The address a resolved route lives at. */
 export function routePath(resolved: ChatRoute): string {
   const path = resolved.projectsPage
-    ? "/projects"
+    ? resolved.projectsTab === "shared"
+      ? "/projects/shared"
+      : resolved.projectsTab === "archived"
+        ? "/projects/archived"
+        : "/projects"
     : resolved.connectionsPage
       ? resolved.connectionDetail?.kind === "custom"
         ? `/connections/custom/${encodeURIComponent(resolved.connectionDetail.id)}`
@@ -52,7 +56,6 @@ export function routePath(resolved: ChatRoute): string {
           resolved.usage,
           resolved.apps ?? null,
           resolved.spaces ?? null,
-          resolved.projectWorkspace ?? null,
         );
   const [pathname, existingQuery] = path.split("?");
   const query = new URLSearchParams(existingQuery);

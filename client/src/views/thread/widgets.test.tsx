@@ -16,23 +16,26 @@ const approval = (over: Partial<ApprovalBlock>): ApprovalBlock => ({
 });
 
 describe("ApprovalCard", () => {
-  it("offers Approve and Deny while pending, with the command line", () => {
-    const html = renderToStaticMarkup(<ApprovalCard a={approval({})} chatId="c1" />);
+  it("offers Approve and Deny while pending, with plain-English explanation and collapsible Details", () => {
+    const html = renderToStaticMarkup(
+      <ApprovalCard a={approval({ summary: "Removes the build output directory." })} chatId="c1" />,
+    );
     expect(html).toContain("Execute");
-    expect(html).toContain("rm -rf build");
+    expect(html).toContain("Removes the build output directory.");
+    expect(html).toContain("Details");
     expect(html).toContain("Approve");
     expect(html).toContain("Deny");
   });
 
-  it("settles to the resolved pill without buttons", () => {
+  it("settles to the resolved status without buttons", () => {
     const html = renderToStaticMarkup(<ApprovalCard a={approval({ status: "approved" })} chatId="c1" />);
-    expect(html).toContain("approved");
+    expect(html).toContain("Approved");
     expect(html).not.toContain(">Approve<");
   });
 
   it("explains an expired gate", () => {
     const html = renderToStaticMarkup(<ApprovalCard a={approval({ status: "expired" })} chatId="c1" />);
-    expect(html).toContain("expired");
+    expect(html).toContain("Expired");
     expect(html).not.toContain(">Approve<");
   });
 });

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -66,107 +67,27 @@ func setupThreadsTest(t *testing.T) *testFixture {
 	}
 }
 
-// TestAtomicQueueToTranscriptProjection verifies G12: a queued message is NEVER invisible
-// between queue admission (status='running') and user_message journaling in thread_events,
-// and never duplicated once journaled.
-func TestAtomicQueueToTranscriptProjection(t *testing.T) {
-	f := setupThreadsTest(t)
+func insertTestTurnCommand(t *testing.T, f *testFixture, id, userID, chatID, status, invocationID string, payload threads.TurnPayload) {
+	t.Helper()
 	ctx := context.Background()
-
-	chat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
-		t.Fatalf("CreateChat: %v", err)
+		t.Fatalf("marshal turn payload: %v", err)
 	}
-
-	const iterations = 15
-	for i := 0; i < iterations; i++ {
-		msgID := crypto.UUIDv7()
-		req := threads.SubmitTurnRequest{MessageID: msgID, Content: "queued message"}
-		if _, err := f.store.AcceptTurnCommand(ctx, msgID, f.orgID, f.alice.ID, chat.ID, req, threads.TurnPayload{
-			UserMessage:  "queued message",
-			KagentTarget: "kagent/guild-assistant",
-		}, false); err != nil {
-			t.Fatalf("AcceptTurnCommand: %v", err)
-		}
-
-		stopReader := make(chan struct{})
-		var wg sync.WaitGroup
-		var errCh = make(chan error, 1)
-
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				select {
-				case <-stopReader:
-					return
-				default:
-				}
-				snap, err := f.store.CaptureThreadState(ctx, f.orgID, chat.ID, f.alice, threads.LiveBuffers{}, false)
-				if err != nil {
-					select {
-					case errCh <- err:
-					default:
-					}
-					return
-				}
-				inQueue := false
-				for _, q := range snap.Queue {
-					if q.ID == msgID {
-						inQueue = true
-						break
-					}
-				}
-				inEvents := false
-				for _, ev := range snap.Events {
-					if ev.ID == msgID {
-						inEvents = true
-						break
-					}
-				}
-				if !inQueue && !inEvents {
-					select {
-					case errCh <- errors.New("G12 violation: message invisible between queue claim and event journaling"):
-					default:
-					}
-					return
-				}
-				if inQueue && inEvents {
-					select {
-					case errCh <- errors.New("G12 violation: message duplicated in both queue and events"):
-					default:
-					}
-					return
-				}
-			}
-		}()
-
-		cmd, err := f.store.AdmitNextKagent(ctx, chat.ID)
-		if err != nil || cmd == nil || cmd.ID != msgID {
-			close(stopReader)
-			wg.Wait()
-			t.Fatalf("AdmitNextKagent: cmd=%v err=%v", cmd, err)
-		}
-		// Simulate brief work before journaling user_message
-		time.Sleep(2 * time.Millisecond)
-		if _, _, err := f.store.AppendEvent(ctx, chat.ID, cmd.ID, "user_message", map[string]any{
-			"type": "user_message", "content": "queued message", "attachments": []any{},
-		}); err != nil {
-			close(stopReader)
-			wg.Wait()
-			t.Fatalf("AppendEvent: %v", err)
-		}
-		if _, err := f.store.FinishCommand(ctx, chat.ID, f.orgID, f.alice.ID, cmd.ID, cmd.InvocationID, "completed"); err != nil {
-			close(stopReader)
-			wg.Wait()
-			t.Fatalf("FinishCommand: %v", err)
-		}
-		close(stopReader)
-		wg.Wait()
-		select {
-		case e := <-errCh:
-			t.Fatal(e)
-		default:
+	var invArg any
+	if invocationID != "" {
+		invArg = invocationID
+	}
+	if _, err := f.store.Pool().Exec(ctx,
+		`INSERT INTO turn_commands (id, org_id, user_id, chat_id, request, payload, status, invocation_id)
+		 VALUES ($1, $2, $3, $4, '{}'::jsonb, $5::jsonb, $6, $7)`,
+		id, f.orgID, userID, chatID, string(payloadBytes), status, invArg,
+	); err != nil {
+		t.Fatalf("insert turn_command: %v", err)
+	}
+	if status == "running" {
+		if err := f.store.SetGenerating(ctx, f.orgID, userID, chatID, true); err != nil {
+			t.Fatalf("SetGenerating: %v", err)
 		}
 	}
 }
@@ -486,9 +407,9 @@ func TestContextOccupancyValidationAndNotify(t *testing.T) {
 
 	chat, _ := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
 	cmdID := crypto.UUIDv7()
-	_, _ = f.store.AcceptTurnCommand(ctx, cmdID, f.orgID, f.alice.ID, chat.ID, map[string]any{"content": "hi"}, threads.TurnPayload{
-		UserMessage: "hi", KagentTarget: "kagent/guild-assistant",
-	}, false)
+	insertTestTurnCommand(t, f, cmdID, f.alice.ID, chat.ID, "running", "inv_occ_1", threads.TurnPayload{
+		UserMessage: "hi",
+	})
 	if err := f.store.LinkTask(ctx, chat.ID, f.orgID, cmdID, "kagent/guild-assistant", "sess-active-1", "task-1"); err != nil {
 		t.Fatalf("LinkTask: %v", err)
 	}
@@ -623,15 +544,10 @@ func TestHostedFilesAudioAndPreviewLinks(t *testing.T) {
 
 	// Start a FILE-LESS active hosted Turn on sess-hosted-1.
 	cmdID := crypto.UUIDv7()
-	_, _ = f.store.AcceptTurnCommand(ctx, cmdID, f.orgID, f.alice.ID, chat.ID, map[string]any{"content": "generate report"}, threads.TurnPayload{
-		UserMessage:  "generate report",
-		KagentTarget: "kagent/guild-assistant",
-	}, false)
-	cmd, err := f.store.AdmitNextKagent(ctx, chat.ID)
-	if err != nil || cmd == nil {
-		t.Fatalf("AdmitNextKagent: %v", err)
-	}
-	if err := f.store.LinkTask(ctx, chat.ID, f.orgID, cmd.ID, "kagent/guild-assistant", "sess-hosted-1", "task-hosted-1"); err != nil {
+	insertTestTurnCommand(t, f, cmdID, f.alice.ID, chat.ID, "running", "inv_hosted_1", threads.TurnPayload{
+		UserMessage: "generate report",
+	})
+	if err := f.store.LinkTask(ctx, chat.ID, f.orgID, cmdID, "kagent/guild-assistant", "sess-hosted-1", "task-hosted-1"); err != nil {
 		t.Fatalf("LinkTask: %v", err)
 	}
 
@@ -653,7 +569,7 @@ func TestHostedFilesAudioAndPreviewLinks(t *testing.T) {
 		} `json:"files"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &listResp)
-	if listResp.CommandID != cmd.ID || listResp.UploadURL == "" || len(listResp.Files) != 1 || listResp.Files[0].Modality != "audio" || listResp.Files[0].Current {
+	if listResp.CommandID != cmdID || listResp.UploadURL == "" || len(listResp.Files) != 1 || listResp.Files[0].Modality != "audio" || listResp.Files[0].Current {
 		t.Fatalf("unexpected hosted-files list response: %+v", listResp)
 	}
 
@@ -670,7 +586,7 @@ func TestHostedFilesAudioAndPreviewLinks(t *testing.T) {
 	outBytes := []byte("report,value\nalpha,42\n")
 	upload := func() string {
 		rec := httptest.NewRecorder()
-		uReq := httptest.NewRequest(http.MethodPost, threads.HostedFilesPath+"/"+cmd.ID+"?filename=report.csv&content_type=text/csv", bytes.NewReader(outBytes))
+		uReq := httptest.NewRequest(http.MethodPost, threads.HostedFilesPath+"/"+cmdID+"?filename=report.csv&content_type=text/csv", bytes.NewReader(outBytes))
 		uReq.Header.Set("Authorization", "Bearer valid-actor-jwt")
 		uReq.Header.Set("Content-Type", "application/octet-stream")
 		mux.ServeHTTP(rec, uReq)
@@ -903,80 +819,26 @@ func TestSnapshotWatermarkAdvancesOnQueueMutations(t *testing.T) {
 		t.Fatalf("expected initial seq >= %d, got %d", ev1.Seq, s0.Seq)
 	}
 
-	// 1. AcceptTurnCommand (queue-only) must strictly advance snapshot seq.
+	// 1. WithdrawPending (queue-only) must strictly advance snapshot seq and empty the queue.
 	msg1 := crypto.UUIDv7()
-	if _, err := f.store.AcceptTurnCommand(ctx, msg1, f.orgID, f.alice.ID, chat.ID,
-		map[string]any{"content": "queued one"},
-		threads.TurnPayload{UserMessage: "queued one", KagentTarget: "kagent/guild-assistant"},
-		false,
-	); err != nil {
-		t.Fatalf("AcceptTurnCommand #1: %v", err)
-	}
-	s1 := capture("after-accept")
-	if s1.Seq <= s0.Seq {
-		t.Fatalf("expected watermark to advance after AcceptTurnCommand: prev=%d got=%d", s0.Seq, s1.Seq)
-	}
-	if len(s1.Queue) != 1 || s1.Queue[0].ID != msg1 || s1.Queue[0].StopAndSend {
-		t.Fatalf("unexpected queue after accept: %+v", s1.Queue)
-	}
-
-	// 2. MarkStopAndSend (queue-only) must strictly advance snapshot seq.
-	if _, err := f.store.MarkStopAndSend(ctx, chat.ID, msg1); err != nil {
-		t.Fatalf("MarkStopAndSend: %v", err)
-	}
-	s2 := capture("after-stop-and-send")
-	if s2.Seq <= s1.Seq {
-		t.Fatalf("expected watermark to advance after MarkStopAndSend: prev=%d got=%d", s1.Seq, s2.Seq)
-	}
-	if len(s2.Queue) != 1 || !s2.Queue[0].StopAndSend {
-		t.Fatalf("expected stop_and_send=true in queue snapshot, got %+v", s2.Queue)
-	}
-
-	// 3. WithdrawPending (queue-only) must strictly advance snapshot seq and empty the queue.
+	insertTestTurnCommand(t, f, msg1, f.alice.ID, chat.ID, "pending", "", threads.TurnPayload{UserMessage: "queued one"})
 	if err := f.store.WithdrawPending(ctx, chat.ID, msg1); err != nil {
 		t.Fatalf("WithdrawPending: %v", err)
 	}
 	s3 := capture("after-withdraw")
-	if s3.Seq <= s2.Seq {
-		t.Fatalf("expected watermark to advance after WithdrawPending: prev=%d got=%d", s2.Seq, s3.Seq)
+	if s3.Seq <= s0.Seq {
+		t.Fatalf("expected watermark to advance after WithdrawPending: prev=%d got=%d", s0.Seq, s3.Seq)
 	}
 	if len(s3.Queue) != 0 {
 		t.Fatalf("expected empty queue after withdraw, got %+v", s3.Queue)
 	}
 
-	// 4. Accept -> Admit -> RequestStop -> FinishCommand must each strictly advance seq.
+	// 2. FinishCommand must strictly advance seq and clear generating.
 	msg2 := crypto.UUIDv7()
-	if _, err := f.store.AcceptTurnCommand(ctx, msg2, f.orgID, f.alice.ID, chat.ID,
-		map[string]any{"content": "queued two"},
-		threads.TurnPayload{UserMessage: "queued two", KagentTarget: "kagent/guild-assistant"},
-		false,
-	); err != nil {
-		t.Fatalf("AcceptTurnCommand #2: %v", err)
-	}
-	s4 := capture("after-accept-2")
-	if s4.Seq <= s3.Seq {
-		t.Fatalf("expected watermark to advance after second accept: prev=%d got=%d", s3.Seq, s4.Seq)
-	}
+	insertTestTurnCommand(t, f, msg2, f.alice.ID, chat.ID, "running", "inv_wm_2", threads.TurnPayload{UserMessage: "queued two"})
+	s6 := capture("before-finish")
 
-	cmd, err := f.store.AdmitNextKagent(ctx, chat.ID)
-	if err != nil || cmd == nil || cmd.ID != msg2 {
-		t.Fatalf("AdmitNextKagent: cmd=%v err=%v", cmd, err)
-	}
-	s5 := capture("after-admit")
-	if s5.Seq <= s4.Seq || !s5.Generating {
-		t.Fatalf("expected watermark advance + generating=true after admit: prev=%d got=%d gen=%v", s4.Seq, s5.Seq, s5.Generating)
-	}
-
-	stopped, err := f.store.RequestStop(ctx, chat.ID)
-	if err != nil || stopped == nil || stopped.ID != msg2 {
-		t.Fatalf("RequestStop: cmd=%v err=%v", stopped, err)
-	}
-	s6 := capture("after-request-stop")
-	if s6.Seq <= s5.Seq {
-		t.Fatalf("expected watermark to advance after RequestStop: prev=%d got=%d", s5.Seq, s6.Seq)
-	}
-
-	transitioned, err := f.store.FinishCommand(ctx, chat.ID, f.orgID, f.alice.ID, cmd.ID, cmd.InvocationID, "cancelled")
+	transitioned, err := f.store.FinishCommand(ctx, chat.ID, f.orgID, f.alice.ID, msg2, "inv_wm_2", "cancelled")
 	if err != nil || !transitioned {
 		t.Fatalf("FinishCommand: transitioned=%v err=%v", transitioned, err)
 	}
@@ -1471,13 +1333,7 @@ func TestDeleteThreadClosesAndStopsDescendantSubtree(t *testing.T) {
 		if err := f.store.SetGenerating(ctx, f.orgID, f.alice.ID, cid, true); err != nil {
 			t.Fatalf("SetGenerating(%s): %v", cid, err)
 		}
-		if _, err := f.store.AcceptTurnCommand(ctx, crypto.UUIDv7(), f.orgID, f.alice.ID, cid,
-			map[string]any{"content": "pending work"},
-			threads.TurnPayload{UserMessage: "pending work", KagentTarget: "kagent/guild-assistant"},
-			false,
-		); err != nil {
-			t.Fatalf("AcceptTurnCommand(%s): %v", cid, err)
-		}
+		insertTestTurnCommand(t, f, crypto.UUIDv7(), f.alice.ID, cid, "pending", "", threads.TurnPayload{UserMessage: "pending work"})
 	}
 	rootRunID := crypto.UUIDv7()
 	childRunID := crypto.UUIDv7()
@@ -1633,113 +1489,29 @@ func TestDeleteThreadClosesAndStopsDescendantSubtree(t *testing.T) {
 	}
 }
 
-func TestAdmitNextKagentSnapshotsMachineBindingAndBlocksSetProject(t *testing.T) {
+func TestSetProjectBlocksWhileTurnInProgress(t *testing.T) {
 	f := setupThreadsTest(t)
 	ctx := context.Background()
 	pool := f.store.Pool()
 
-	machineA := "machine-alice-bind-a"
-	machineB := "machine-alice-bind-b"
 	projectA := crypto.UUIDv7()
 	projectB := crypto.UUIDv7()
-	folderA := "/home/user/workspace/project-a"
-	folderB := "/home/user/workspace/project-b"
-
-	for _, m := range []struct {
-		id, label string
-	}{
-		{machineA, "WORKSTATION-A"},
-		{machineB, "WORKSTATION-B"},
-	} {
-		if _, err := pool.Exec(ctx,
-			`INSERT INTO machines (machine_id, org_id, user_id, label) VALUES ($1, $2, $3, $4)`,
-			m.id, f.orgID, f.alice.ID, m.label,
-		); err != nil {
-			t.Fatalf("insert machine %s: %v", m.id, err)
-		}
-	}
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO projects (id, org_id, user_id, name, folder, machine_id)
-		 VALUES ($1, $3, $4, 'Project A', $5, $6),
-		        ($2, $3, $4, 'Project B', $7, $8)`,
-		projectA, projectB, f.orgID, f.alice.ID, folderA, machineA, folderB, machineB,
+		`INSERT INTO projects (id, org_id, user_id, name)
+		 VALUES ($1, $3, $4, 'Project A'),
+		        ($2, $3, $4, 'Project B')`,
+		projectA, projectB, f.orgID, f.alice.ID,
 	); err != nil {
 		t.Fatalf("insert projects: %v", err)
 	}
 
-	// Create a Thread bound to Project A.
 	chat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, &projectA)
 	if err != nil {
 		t.Fatalf("CreateChat: %v", err)
 	}
 
-	// Queue a Turn and admit it: AdmitNextKagent must snapshot machine_binding onto turn_commands.payload.
 	cmdID := crypto.UUIDv7()
-	if _, err := f.store.AcceptTurnCommand(ctx, cmdID, f.orgID, f.alice.ID, chat.ID,
-		threads.SubmitTurnRequest{MessageID: cmdID, Content: "write file"},
-		threads.TurnPayload{
-			UserMessage:  "write file",
-			KagentTarget: "kagent/guild-assistant",
-		},
-		false,
-	); err != nil {
-		t.Fatalf("AcceptTurnCommand: %v", err)
-	}
-
-	admitted, err := f.store.AdmitNextKagent(ctx, chat.ID)
-	if err != nil || admitted == nil {
-		t.Fatalf("AdmitNextKagent: admitted=%v err=%v", admitted, err)
-	}
-	if admitted.MachineBinding == nil {
-		t.Fatalf("expected admitted.MachineBinding to be populated, got nil")
-	}
-	if admitted.MachineBinding.ProjectID != projectA ||
-		admitted.MachineBinding.MachineID != machineA ||
-		admitted.MachineBinding.FolderPath != folderA {
-		t.Fatalf("unexpected admitted.MachineBinding: %+v", admitted.MachineBinding)
-	}
-
-	// Verify persisted JSON in turn_commands.payload->'machine_binding'.
-	var rawBinding []byte
-	if err := pool.QueryRow(ctx,
-		`SELECT payload->'machine_binding' FROM turn_commands WHERE id = $1`,
-		cmdID,
-	).Scan(&rawBinding); err != nil {
-		t.Fatalf("select machine_binding: %v", err)
-	}
-	var stored struct {
-		ProjectID  string `json:"project_id"`
-		MachineID  string `json:"machine_id"`
-		FolderPath string `json:"folder_path"`
-	}
-	if err := json.Unmarshal(rawBinding, &stored); err != nil {
-		t.Fatalf("unmarshal stored machine_binding (%s): %v", string(rawBinding), err)
-	}
-	if stored.ProjectID != projectA || stored.MachineID != machineA || stored.FolderPath != folderA {
-		t.Fatalf("unexpected persisted machine_binding: %+v (raw=%s)", stored, string(rawBinding))
-	}
-
-	// Verify AppendEvent stamps machine_binding target onto project_write approval_request events.
-	taskID := "task-bind-1"
-	if _, err := pool.Exec(ctx, `UPDATE turn_commands SET kagent_task_id = $2 WHERE id = $1`, cmdID, taskID); err != nil {
-		t.Fatalf("set kagent_task_id: %v", err)
-	}
-	ev, _, err := f.store.AppendEvent(ctx, chat.ID, crypto.UUIDv7(), "approval_request", map[string]any{
-		"type":      "approval_request",
-		"call_id":   "kagent:" + taskID + ":call-1",
-		"name":      "project_write",
-		"arguments": `{"content":"hi","path":"a.txt"}`,
-	})
-	if err != nil {
-		t.Fatalf("AppendEvent approval_request: %v", err)
-	}
-	var reqEv map[string]any
-	if err := json.Unmarshal(ev.Event, &reqEv); err != nil {
-		t.Fatalf("unmarshal approval_request: %v", err)
-	}
-	if reqEv["project_id"] != projectA || reqEv["machine_id"] != machineA || reqEv["folder_path"] != folderA {
-		t.Fatalf("expected approval_request stamped with immutable target, got %v", reqEv)
-	}
+	insertTestTurnCommand(t, f, cmdID, f.alice.ID, chat.ID, "running", "inv_setproj_1", threads.TurnPayload{UserMessage: "write file"})
 
 	// SetProject MUST reject with 409 turn_in_progress while the Turn is running (both switch and unbind).
 	if _, err := f.store.SetProject(ctx, f.orgID, chat.ID, f.alice, &projectB); err == nil {
@@ -1776,7 +1548,7 @@ func TestAdmitNextKagentSnapshotsMachineBindingAndBlocksSetProject(t *testing.T)
 	if _, err := pool.Exec(ctx, `UPDATE turn_commands SET status = 'running' WHERE id = $1`, cmdID); err != nil {
 		t.Fatalf("restore status=running: %v", err)
 	}
-	if _, err := f.store.FinishCommand(ctx, chat.ID, f.orgID, f.alice.ID, cmdID, admitted.InvocationID, "completed"); err != nil {
+	if _, err := f.store.FinishCommand(ctx, chat.ID, f.orgID, f.alice.ID, cmdID, "inv_setproj_1", "completed"); err != nil {
 		t.Fatalf("FinishCommand: %v", err)
 	}
 	updatedChat, err := f.store.SetProject(ctx, f.orgID, chat.ID, f.alice, &projectB)
@@ -1785,27 +1557,6 @@ func TestAdmitNextKagentSnapshotsMachineBindingAndBlocksSetProject(t *testing.T)
 	}
 	if updatedChat.ProjectID == nil || *updatedChat.ProjectID != projectB {
 		t.Fatalf("expected project_id=%s after completion, got %v", projectB, updatedChat.ProjectID)
-	}
-
-	// Unbound chat leaves MachineBinding nil on admission.
-	unboundChat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
-	if err != nil {
-		t.Fatalf("CreateChat unbound: %v", err)
-	}
-	unboundCmdID := crypto.UUIDv7()
-	if _, err := f.store.AcceptTurnCommand(ctx, unboundCmdID, f.orgID, f.alice.ID, unboundChat.ID,
-		threads.SubmitTurnRequest{MessageID: unboundCmdID, Content: "hello"},
-		threads.TurnPayload{UserMessage: "hello", KagentTarget: "kagent/guild-assistant"},
-		false,
-	); err != nil {
-		t.Fatalf("AcceptTurnCommand unbound: %v", err)
-	}
-	unboundAdmitted, err := f.store.AdmitNextKagent(ctx, unboundChat.ID)
-	if err != nil || unboundAdmitted == nil {
-		t.Fatalf("AdmitNextKagent unbound: %v %v", unboundAdmitted, err)
-	}
-	if unboundAdmitted.MachineBinding != nil {
-		t.Fatalf("expected nil MachineBinding on unbound chat, got %+v", unboundAdmitted.MachineBinding)
 	}
 }
 
@@ -2011,25 +1762,11 @@ func TestChatRowBlockedProjection(t *testing.T) {
 	}
 	assertBlocked("expired approval_request", false)
 
-	// 5. Active generating kagent Turn with unanswered question_request blocks the thread.
+	// 5. Active generating Turn with unanswered question_request blocks the thread.
 	turnID := crypto.UUIDv7()
-	if _, err := f.store.AcceptTurnCommand(ctx, turnID, f.orgID, f.alice.ID, chat.ID,
-		threads.SubmitTurnRequest{MessageID: turnID, Content: "please ask before proceeding"},
-		threads.TurnPayload{UserMessage: "please ask before proceeding", KagentTarget: "kagent/guild-assistant"},
-		false,
-	); err != nil {
-		t.Fatalf("AcceptTurnCommand: %v", err)
-	}
-	cmd, err := f.store.AdmitNextKagent(ctx, chat.ID)
-	if err != nil || cmd == nil || cmd.ID != turnID {
-		t.Fatalf("AdmitNextKagent: cmd=%v err=%v", cmd, err)
-	}
-	if _, err := pool.Exec(ctx,
-		`UPDATE turn_commands SET invocation_id = 'kagent:inv-1' WHERE id = $1`,
-		turnID,
-	); err != nil {
-		t.Fatalf("set invocation_id: %v", err)
-	}
+	insertTestTurnCommand(t, f, turnID, f.alice.ID, chat.ID, "running", "kagent:inv-1", threads.TurnPayload{
+		UserMessage: "please ask before proceeding",
+	})
 	if _, _, err := f.store.AppendEvent(ctx, chat.ID, turnID, "user_message", map[string]any{
 		"type":        "user_message",
 		"content":     "please ask before proceeding",
@@ -2227,7 +1964,7 @@ func TestQueuedAttachmentsScopedToThread(t *testing.T) {
 		}
 	}
 
-	// 1. Store-level rejection in AcceptTurnCommand before inserting any row.
+	// 1. Store-level attachment validation rejects foreign/invalid attachments.
 	rejectCases := []struct {
 		name       string
 		ids        []string
@@ -2241,22 +1978,8 @@ func TestQueuedAttachmentsScopedToThread(t *testing.T) {
 	}
 	for _, tc := range rejectCases {
 		t.Run("store_"+tc.name, func(t *testing.T) {
-			cmdID := crypto.UUIDv7()
-			req := threads.SubmitTurnRequest{MessageID: cmdID, Content: "probe", AttachmentIDs: tc.ids}
-			_, err := f.store.AcceptTurnCommand(ctx, cmdID, f.orgID, f.alice.ID, aliceChat1.ID, req, threads.TurnPayload{
-				UserMessage:   "probe",
-				AttachmentIDs: tc.ids,
-				KagentTarget:  "kagent/guild-assistant",
-			}, false)
+			err := f.store.ValidateThreadAttachments(ctx, f.orgID, aliceChat1.ID, tc.ids)
 			assertAPIStatus(t, err, tc.wantStatus)
-
-			stored, getErr := f.store.GetTurnCommand(ctx, cmdID, aliceChat1.ID)
-			if getErr != nil {
-				t.Fatalf("GetTurnCommand: %v", getErr)
-			}
-			if stored != nil {
-				t.Fatalf("expected rejected turn command not to be persisted, got %+v", stored)
-			}
 		})
 	}
 
@@ -2316,14 +2039,10 @@ func TestQueuedAttachmentsScopedToThread(t *testing.T) {
 
 			// Store accepts valid attachments and CaptureThreadState returns their metadata.
 			cmdID := crypto.UUIDv7()
-			req := threads.SubmitTurnRequest{MessageID: cmdID, Content: "queued valid", AttachmentIDs: tc.ids}
-			if _, err := f.store.AcceptTurnCommand(ctx, cmdID, f.orgID, f.alice.ID, aliceChat1.ID, req, threads.TurnPayload{
+			insertTestTurnCommand(t, f, cmdID, f.alice.ID, aliceChat1.ID, "pending", "", threads.TurnPayload{
 				UserMessage:   "queued valid",
 				AttachmentIDs: tc.ids,
-				KagentTarget:  "kagent/guild-assistant",
-			}, false); err != nil {
-				t.Fatalf("AcceptTurnCommand valid (%s): %v", tc.name, err)
-			}
+			})
 
 			snap, err := f.store.CaptureThreadState(ctx, f.orgID, aliceChat1.ID, f.alice, threads.LiveBuffers{}, false)
 			if err != nil {
@@ -2356,7 +2075,6 @@ func TestQueuedAttachmentsScopedToThread(t *testing.T) {
 	poisonPayload, _ := json.Marshal(threads.TurnPayload{
 		UserMessage:   "legacy poisoned row",
 		AttachmentIDs: []string{aliceAtt.ID, bobAttID, aliceOtherAttID},
-		KagentTarget:  "kagent/guild-assistant",
 		SendMode:      "queue",
 	})
 	if _, err := f.store.Pool().Exec(ctx,
@@ -2438,21 +2156,12 @@ func TestV09OccupancyUpgradedChatListDeleteBlockedAndApprovalBinding(t *testing.
 
 	// 2. chatBlockedSQL matches runtime:% active turns with unanswered question_request.
 	rtCmdID := crypto.UUIDv7()
-	if _, err := f.store.AcceptTurnCommand(ctx, rtCmdID, f.orgID, f.alice.ID, upgradedChat.ID,
-		threads.SubmitTurnRequest{MessageID: rtCmdID, Content: "ask me"},
-		threads.TurnPayload{UserMessage: "ask me"},
-		false,
-	); err != nil {
-		t.Fatalf("AcceptTurnCommand(runtime): %v", err)
-	}
+	insertTestTurnCommand(t, f, rtCmdID, f.alice.ID, upgradedChat.ID, "running", "runtime:1", threads.TurnPayload{UserMessage: "ask me"})
 	if _, err := pool.Exec(ctx,
-		`UPDATE turn_commands SET status = 'running', invocation_id = 'runtime:1', runtime_run_id = $2 WHERE id = $1`,
+		`UPDATE turn_commands SET runtime_run_id = $2 WHERE id = $1`,
 		rtCmdID, rtCmdID,
 	); err != nil {
 		t.Fatalf("activate runtime turn_command: %v", err)
-	}
-	if err := f.store.SetGenerating(ctx, f.orgID, f.alice.ID, upgradedChat.ID, true); err != nil {
-		t.Fatalf("SetGenerating(true): %v", err)
 	}
 	if _, _, err := f.store.AppendEvent(ctx, upgradedChat.ID, rtCmdID, "user_message", map[string]any{
 		"type": "user_message", "content": "ask me", "attachments": []any{},
@@ -2484,21 +2193,12 @@ func TestV09OccupancyUpgradedChatListDeleteBlockedAndApprovalBinding(t *testing.
 
 	// 2b. Restate native invocation_id (inv_...) also sets Blocked=true on unanswered question_request.
 	restateCmdID := crypto.UUIDv7()
-	if _, err := f.store.AcceptTurnCommand(ctx, restateCmdID, f.orgID, f.alice.ID, upgradedChat.ID,
-		threads.SubmitTurnRequest{MessageID: restateCmdID, Content: "ask restate"},
-		threads.TurnPayload{UserMessage: "ask restate"},
-		false,
-	); err != nil {
-		t.Fatalf("AcceptTurnCommand(restate): %v", err)
-	}
+	insertTestTurnCommand(t, f, restateCmdID, f.alice.ID, upgradedChat.ID, "running", "inv_1restate001", threads.TurnPayload{UserMessage: "ask restate"})
 	if _, err := pool.Exec(ctx,
-		`UPDATE turn_commands SET status = 'running', invocation_id = 'inv_1restate001', runtime_run_id = $2 WHERE id = $1`,
+		`UPDATE turn_commands SET runtime_run_id = $2 WHERE id = $1`,
 		restateCmdID, restateCmdID,
 	); err != nil {
 		t.Fatalf("activate restate turn_command: %v", err)
-	}
-	if err := f.store.SetGenerating(ctx, f.orgID, f.alice.ID, upgradedChat.ID, true); err != nil {
-		t.Fatalf("SetGenerating(true): %v", err)
 	}
 	if _, _, err := f.store.AppendEvent(ctx, upgradedChat.ID, restateCmdID, "user_message", map[string]any{
 		"type": "user_message", "content": "ask restate", "attachments": []any{},
@@ -2528,59 +2228,7 @@ func TestV09OccupancyUpgradedChatListDeleteBlockedAndApprovalBinding(t *testing.
 		t.Fatalf("FinishCommand(restate): %v", err)
 	}
 
-	// 3. bindMachineApprovalTargetTx stamps machine_binding onto approval_request for runtime:<runID>:<call>.
-	projID := crypto.UUIDv7()
-	const machineID = "mach-v09-approve"
-	const folderPath = "/workspace/v09"
-	if _, err := pool.Exec(ctx,
-		`INSERT INTO machines (machine_id, org_id, user_id, label) VALUES ($1, $2, $3, 'Laptop')`,
-		machineID, f.orgID, f.alice.ID,
-	); err != nil {
-		t.Fatalf("insert machine: %v", err)
-	}
-	if _, err := pool.Exec(ctx,
-		`INSERT INTO projects (id, org_id, user_id, name, folder, machine_id) VALUES ($1, $2, $3, 'Repo', $4, $5)`,
-		projID, f.orgID, f.alice.ID, folderPath, machineID,
-	); err != nil {
-		t.Fatalf("insert project: %v", err)
-	}
-	bindCmdID := crypto.UUIDv7()
-	bindingPayload, _ := json.Marshal(map[string]any{
-		"user_message": "edit file",
-		"machine_binding": map[string]any{
-			"project_id":  projID,
-			"machine_id":  machineID,
-			"folder_path": folderPath,
-		},
-	})
-	if _, err := pool.Exec(ctx,
-		`INSERT INTO turn_commands (id, org_id, user_id, chat_id, request, payload, status, invocation_id, runtime_run_id)
-		 VALUES ($1, $2, $3, $4, '{}'::jsonb, $5::jsonb, 'running', 'runtime:9', $6)`,
-		bindCmdID, f.orgID, f.alice.ID, upgradedChat.ID, string(bindingPayload), bindCmdID,
-	); err != nil {
-		t.Fatalf("insert runtime turn_command with machine_binding: %v", err)
-	}
-	apprEv, _, err := f.store.AppendEvent(ctx, upgradedChat.ID, crypto.UUIDv7(), "approval_request", map[string]any{
-		"type":      "approval_request",
-		"call_id":   "runtime:" + bindCmdID + ":call-write-1",
-		"name":      "project_write",
-		"arguments": `{"path":"a.txt","content":"hi"}`,
-	})
-	if err != nil {
-		t.Fatalf("AppendEvent(runtime approval_request): %v", err)
-	}
-	var stamped map[string]any
-	if err := json.Unmarshal(apprEv.Event, &stamped); err != nil {
-		t.Fatalf("unmarshal stamped event: %v", err)
-	}
-	if stamped["project_id"] != projID || stamped["machine_id"] != machineID || stamped["folder_path"] != folderPath {
-		t.Fatalf("expected runtime: call_id approval_request stamped with machine_binding, got %v", stamped)
-	}
-	if _, err := f.store.FinishCommand(ctx, upgradedChat.ID, f.orgID, f.alice.ID, bindCmdID, "runtime:9", "completed"); err != nil {
-		t.Fatalf("FinishCommand(bind): %v", err)
-	}
-
-	// 4. ListChats excludes v0.9 subagent child chats (active and archived), while DeleteChat cascades them.
+	// 3. ListChats excludes v0.9 subagent child chats (active and archived), while DeleteChat cascades them.
 	rootTitle := "Parent V09"
 	rootChat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, &rootTitle, nil)
 	if err != nil {
@@ -2702,13 +2350,7 @@ func TestV09OccupancyUpgradedChatListDeleteBlockedAndApprovalBinding(t *testing.
 
 	// Verify pending turn_commands on children & sibling before deleting rootChat.
 	for _, cid := range []string{child1ID, child2ID, siblingChat.ID} {
-		if _, err := f.store.AcceptTurnCommand(ctx, crypto.UUIDv7(), f.orgID, f.alice.ID, cid,
-			threads.SubmitTurnRequest{MessageID: crypto.UUIDv7(), Content: "queued"},
-			threads.TurnPayload{UserMessage: "queued"},
-			false,
-		); err != nil {
-			t.Fatalf("AcceptTurnCommand(%s): %v", cid, err)
-		}
+		insertTestTurnCommand(t, f, crypto.UUIDv7(), f.alice.ID, cid, "pending", "", threads.TurnPayload{UserMessage: "queued"})
 	}
 
 	// Test DeleteChat via HTTP handler so TurnRuntime.Stop calls are verified across v0.9 descendants.
@@ -2931,6 +2573,205 @@ func TestCaptureThreadStateOmitsLiveBuffersWhenIdle(t *testing.T) {
 	}
 }
 
+func TestSidebarBootstrapAndCursorPagination(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+	pool := f.store.Pool()
+
+	// Create a project for per-project pagination checks.
+	projectID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO projects (id, org_id, user_id, name, folder, machine_id)
+		 VALUES ($1, $2, $3, 'Alpha', '', '')`,
+		projectID, f.orgID, f.alice.ID,
+	); err != nil {
+		t.Fatalf("insert project: %v", err)
+	}
+
+	base := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+	// Create 5 ungrouped active chats (u0 oldest .. u4 newest); pin u0 (oldest) to verify pinned inclusion.
+	ungroupedIDs := make([]string, 5)
+	for i := 0; i < 5; i++ {
+		title := fmt.Sprintf("Ungrouped %d", i)
+		c, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, &title, nil)
+		if err != nil {
+			t.Fatalf("CreateChat u%d: %v", i, err)
+		}
+		ungroupedIDs[i] = c.ID
+		ts := base.Add(time.Duration(i) * time.Minute)
+		if _, err := pool.Exec(ctx, `UPDATE chats SET created_at = $2 WHERE id = $1`, c.ID, ts); err != nil {
+			t.Fatalf("set created_at u%d: %v", i, err)
+		}
+	}
+	pinned := true
+	if _, err := f.store.UpdateChat(ctx, f.orgID, ungroupedIDs[0], f.alice, false, nil, nil, &pinned); err != nil {
+		t.Fatalf("pin u0: %v", err)
+	}
+
+	// Create 4 project chats (p0 oldest .. p3 newest).
+	projectChatIDs := make([]string, 4)
+	for i := 0; i < 4; i++ {
+		title := fmt.Sprintf("Proj %d", i)
+		c, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, &title, &projectID)
+		if err != nil {
+			t.Fatalf("CreateChat p%d: %v", i, err)
+		}
+		projectChatIDs[i] = c.ID
+		ts := base.Add(time.Duration(10+i) * time.Minute)
+		if _, err := pool.Exec(ctx, `UPDATE chats SET created_at = $2 WHERE id = $1`, c.ID, ts); err != nil {
+			t.Fatalf("set created_at p%d: %v", i, err)
+		}
+	}
+
+	// Create 3 archived chats (a0 oldest .. a2 newest).
+	archivedIDs := make([]string, 3)
+	for i := 0; i < 3; i++ {
+		title := fmt.Sprintf("Arch %d", i)
+		c, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, &title, nil)
+		if err != nil {
+			t.Fatalf("CreateChat a%d: %v", i, err)
+		}
+		archivedIDs[i] = c.ID
+		ts := base.Add(time.Duration(20+i) * time.Minute)
+		if _, err := pool.Exec(ctx, `UPDATE chats SET created_at = $2, archived_at = $2 WHERE id = $1`, c.ID, ts); err != nil {
+			t.Fatalf("set archived a%d: %v", i, err)
+		}
+	}
+
+	// 1. ListSidebarChats(ungrouped=2, perProject=2):
+	//    ungrouped should return u4, u3 (top 2) + u0 (pinned) => 3 of 5 returned => HasMore=true.
+	//    project should return p3, p2 (top 2) => 2 of 4 returned => ProjectHasMore=[projectID].
+	snap, err := f.store.ListSidebarChats(ctx, f.orgID, f.alice.ID, 2, 2)
+	if err != nil {
+		t.Fatalf("ListSidebarChats: %v", err)
+	}
+	if !snap.HasMore {
+		t.Fatalf("expected snap.HasMore=true")
+	}
+	if len(snap.ProjectHasMore) != 1 || snap.ProjectHasMore[0] != projectID {
+		t.Fatalf("expected ProjectHasMore=[%s], got %+v", projectID, snap.ProjectHasMore)
+	}
+	gotIDs := make(map[string]bool, len(snap.Chats))
+	for _, r := range snap.Chats {
+		gotIDs[r.ID] = true
+	}
+	for _, want := range []string{ungroupedIDs[4], ungroupedIDs[3], ungroupedIDs[0], projectChatIDs[3], projectChatIDs[2]} {
+		if !gotIDs[want] {
+			t.Fatalf("missing expected chat %s in sidebar snapshot", want)
+		}
+	}
+	if gotIDs[ungroupedIDs[2]] || gotIDs[ungroupedIDs[1]] || gotIDs[projectChatIDs[1]] || gotIDs[projectChatIDs[0]] {
+		t.Fatalf("unexpected overflow chat in sidebar snapshot: %+v", gotIDs)
+	}
+
+	// 2. When ungrouped limit covers all remaining unpinned rows (limit=4 + 1 pinned = all 5), HasMore must be false.
+	snapFull, err := f.store.ListSidebarChats(ctx, f.orgID, f.alice.ID, 4, 4)
+	if err != nil {
+		t.Fatalf("ListSidebarChats(4,4): %v", err)
+	}
+	if snapFull.HasMore {
+		t.Fatalf("expected HasMore=false when all ungrouped chats are returned")
+	}
+	if len(snapFull.ProjectHasMore) != 0 {
+		t.Fatalf("expected empty ProjectHasMore, got %+v", snapFull.ProjectHasMore)
+	}
+
+	// 3. HTTP cursor pagination on GET /api/v1/threads?project_id=none&limit=2 walks all 5 ungrouped chats with zero skips/dups.
+	handler := threads.NewHandler(f.store, f.objs, f.cfg, &stubTurnRuntime{}, nil)
+	mux := http.NewServeMux()
+	requireUser := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), f.alice)))
+		})
+	}
+	handler.RegisterRoutes(mux, requireUser)
+
+	type listResp struct {
+		Chats      []threads.ChatRow       `json:"chats"`
+		HasMore    bool                    `json:"has_more"`
+		NextCursor *threads.ChatListCursor `json:"next_cursor"`
+	}
+	getPage := func(rawURL string) listResp {
+		req := httptest.NewRequest(http.MethodGet, rawURL, nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", rawURL, rec.Code, rec.Body.String())
+		}
+		var out listResp
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode %s: %v", rawURL, err)
+		}
+		return out
+	}
+
+	var walked []string
+	p1 := getPage("/api/v1/threads?project_id=none&limit=2")
+	if len(p1.Chats) != 2 || !p1.HasMore || p1.NextCursor == nil {
+		t.Fatalf("page 1 unexpected: len=%d has_more=%v cursor=%+v", len(p1.Chats), p1.HasMore, p1.NextCursor)
+	}
+	for _, c := range p1.Chats {
+		walked = append(walked, c.ID)
+	}
+	p2 := getPage(fmt.Sprintf("/api/v1/threads?project_id=none&limit=2&before_activity=%s&before_id=%s",
+		p1.NextCursor.BeforeActivity, p1.NextCursor.BeforeID))
+	if len(p2.Chats) != 2 || !p2.HasMore || p2.NextCursor == nil {
+		t.Fatalf("page 2 unexpected: len=%d has_more=%v cursor=%+v", len(p2.Chats), p2.HasMore, p2.NextCursor)
+	}
+	for _, c := range p2.Chats {
+		walked = append(walked, c.ID)
+	}
+	p3 := getPage(fmt.Sprintf("/api/v1/threads?project_id=none&limit=2&before_activity=%s&before_id=%s",
+		p2.NextCursor.BeforeActivity, p2.NextCursor.BeforeID))
+	if len(p3.Chats) != 1 || p3.HasMore || p3.NextCursor != nil {
+		t.Fatalf("page 3 unexpected: len=%d has_more=%v cursor=%+v", len(p3.Chats), p3.HasMore, p3.NextCursor)
+	}
+	walked = append(walked, p3.Chats[0].ID)
+
+	wantOrder := []string{ungroupedIDs[4], ungroupedIDs[3], ungroupedIDs[2], ungroupedIDs[1], ungroupedIDs[0]}
+	for i := range wantOrder {
+		if walked[i] != wantOrder[i] {
+			t.Fatalf("walked[%d] = %s, want %s (full=%v)", i, walked[i], wantOrder[i], walked)
+		}
+	}
+
+	// 4. Project-scoped pagination & archived pagination via HTTP.
+	projP1 := getPage(fmt.Sprintf("/api/v1/threads?project_id=%s&limit=2", projectID))
+	if len(projP1.Chats) != 2 || !projP1.HasMore || projP1.Chats[0].ID != projectChatIDs[3] || projP1.Chats[1].ID != projectChatIDs[2] {
+		t.Fatalf("project page 1 unexpected: %+v", projP1)
+	}
+	projP2 := getPage(fmt.Sprintf("/api/v1/threads?project_id=%s&limit=2&before_activity=%s&before_id=%s",
+		projectID, projP1.NextCursor.BeforeActivity, projP1.NextCursor.BeforeID))
+	if len(projP2.Chats) != 2 || projP2.HasMore || projP2.Chats[0].ID != projectChatIDs[1] || projP2.Chats[1].ID != projectChatIDs[0] {
+		t.Fatalf("project page 2 unexpected: %+v", projP2)
+	}
+
+	archP1 := getPage("/api/v1/threads?archived=1&limit=2")
+	if len(archP1.Chats) != 2 || !archP1.HasMore || archP1.Chats[0].ID != archivedIDs[2] || archP1.Chats[1].ID != archivedIDs[1] {
+		t.Fatalf("archived page 1 unexpected: %+v", archP1)
+	}
+	archP2 := getPage(fmt.Sprintf("/api/v1/threads?archived=1&limit=2&before_activity=%s&before_id=%s",
+		archP1.NextCursor.BeforeActivity, archP1.NextCursor.BeforeID))
+	if len(archP2.Chats) != 1 || archP2.HasMore || archP2.Chats[0].ID != archivedIDs[0] {
+		t.Fatalf("archived page 2 unexpected: %+v", archP2)
+	}
+
+	// 5. Validation errors return 400.
+	for _, bad := range []string{
+		"/api/v1/threads?limit=0",
+		"/api/v1/threads?project_id=not-a-uuid",
+		"/api/v1/threads?before_id=" + crypto.UUIDv7(),
+		"/api/v1/threads?before_activity=not-a-date",
+	} {
+		req := httptest.NewRequest(http.MethodGet, bad, nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("GET %s: status=%d, want 400", bad, rec.Code)
+		}
+	}
+}
+
 func TestCaptureThreadStateApprovalModeAndSetAdvancesStateSeq(t *testing.T) {
 	f := setupThreadsTest(t)
 	ctx := context.Background()
@@ -2974,5 +2815,69 @@ func TestCaptureThreadStateApprovalModeAndSetAdvancesStateSeq(t *testing.T) {
 	}
 	if cleared.Seq <= updated.Seq {
 		t.Fatalf("expected state_seq to advance after clearing approval policy: updated=%d cleared=%d", updated.Seq, cleared.Seq)
+	}
+}
+
+func TestCollaboratorChatRedactsOwnerProjectMachineLabel(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+
+	// Alice owns a machine-bound project and shares it with Bob.
+	machineID := "mach-alice-secret"
+	if _, err := f.store.Pool().Exec(ctx,
+		`INSERT INTO machines (machine_id, org_id, user_id, label) VALUES ($1, $2, $3, 'WORKSTATION-A')`,
+		machineID, f.orgID, f.alice.ID,
+	); err != nil {
+		t.Fatalf("insert machine: %v", err)
+	}
+	projID := crypto.UUIDv7()
+	if _, err := f.store.Pool().Exec(ctx,
+		`INSERT INTO projects (id, org_id, user_id, name, folder, machine_id) VALUES ($1, $2, $3, 'Shared Repo', '/home/user/repo', $4)`,
+		projID, f.orgID, f.alice.ID, machineID,
+	); err != nil {
+		t.Fatalf("insert project: %v", err)
+	}
+	if _, err := f.store.Pool().Exec(ctx,
+		`INSERT INTO project_access (project_id, user_id, level) VALUES ($1, $2, 'edit')`,
+		projID, f.bob.ID,
+	); err != nil {
+		t.Fatalf("share project: %v", err)
+	}
+
+	aliceChat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, &projID)
+	if err != nil {
+		t.Fatalf("alice CreateChat: %v", err)
+	}
+	bobChat, err := f.store.CreateChat(ctx, f.orgID, f.bob.ID, nil, &projID)
+	if err != nil {
+		t.Fatalf("bob CreateChat: %v", err)
+	}
+
+	// Owner's own chat keeps her project's machine label.
+	gotAlice, err := f.store.GetChat(ctx, f.orgID, aliceChat.ID, f.alice)
+	if err != nil || gotAlice.ProjectMachineLabel == nil || *gotAlice.ProjectMachineLabel != "WORKSTATION-A" {
+		t.Fatalf("expected owner GetChat to include WORKSTATION-A, got %+v err=%v", gotAlice, err)
+	}
+
+	// Collaborator's chat must redact the project owner's machine label across all chat queries.
+	gotBob, err := f.store.GetChat(ctx, f.orgID, bobChat.ID, f.bob)
+	if err != nil || gotBob.ProjectMachineLabel != nil {
+		t.Fatalf("expected collaborator GetChat to redact project_machine_label, got %+v err=%v", gotBob.ProjectMachineLabel, err)
+	}
+	sidebar, err := f.store.ListSidebarChats(ctx, f.orgID, f.bob.ID, 30, 5)
+	if err != nil || len(sidebar.Chats) != 1 || sidebar.Chats[0].ProjectMachineLabel != nil {
+		t.Fatalf("expected collaborator ListSidebarChats to redact project_machine_label, got %+v err=%v", sidebar, err)
+	}
+	page, err := f.store.ListChatsPage(ctx, f.orgID, f.bob.ID, threads.ListChatsOptions{ProjectID: projID, Limit: 10})
+	if err != nil || len(page.Chats) != 1 || page.Chats[0].ProjectMachineLabel != nil {
+		t.Fatalf("expected collaborator ListChatsPage to redact project_machine_label, got %+v err=%v", page, err)
+	}
+	listed, err := f.store.ListChats(ctx, f.orgID, f.bob.ID, false)
+	if err != nil || len(listed) != 1 || listed[0].ProjectMachineLabel != nil {
+		t.Fatalf("expected collaborator ListChats to redact project_machine_label, got %+v err=%v", listed, err)
+	}
+	state, err := f.store.CaptureThreadState(ctx, f.orgID, bobChat.ID, f.bob, threads.LiveBuffers{}, false)
+	if err != nil || state.ProjectMachineLabel != nil {
+		t.Fatalf("expected collaborator CaptureThreadState to redact project_machine_label, got %+v err=%v", state.ProjectMachineLabel, err)
 	}
 }

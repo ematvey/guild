@@ -13,7 +13,6 @@ import type {
   EventRow,
   SpaceSummary,
   MemberConnection,
-  HarnessRow,
   SkillCatalogItem,
   SkillInstall,
   UserInfo,
@@ -49,6 +48,15 @@ export interface SocketLike {
 
 export type SocketFactory = (url: string) => SocketLike;
 
+export interface ThreadListMeta {
+  hasMore?: boolean;
+  projectHasMore?: string[];
+}
+
+export interface ArchivedThreadListMeta {
+  hasMore?: boolean;
+}
+
 export interface SocketHandlers {
   onConnect?: () => void;
   onThreadState?: (state: ThreadState) => void;
@@ -57,14 +65,17 @@ export interface SocketHandlers {
   onThreadEvents?: (chat_id: string, seq: number, events: ThreadEventRow[]) => void;
   /** The open chat's thread subtree with each node's latest run status. */
   onSubagentTree?: (chat_id: string, nodes: ChatSubagentNode[]) => void;
-  onThreadList: (chats: ChatSummary[]) => void;
+  onThreadList: (chats: ChatSummary[], meta?: ThreadListMeta) => void;
   /** One active-list row changed in place (sent instead of the whole list
    *  to a socket that declared `chat_row`). */
   onChatRow?: (chat: ChatSummary) => void;
+  /** One chat was deleted (in this or another session): remove it from active,
+   *  archived, and paginated caches. */
+  onChatDeleted?: (chatId: string) => void;
   /** One chat's context usage (its sync bracket, then every change). */
   onContextUsage?: (chatId: string, usage: ContextUsage) => void;
   /** The archived chats list, sent with every workspace push. */
-  onArchivedThreadList?: (chats: ChatSummary[]) => void;
+  onArchivedThreadList?: (chats: ChatSummary[], meta?: ArchivedThreadListMeta) => void;
   /** Active and archived projects, sent with every workspace push. */
   onProjectList?: (projects: Project[], archived: Project[]) => void;
   /** The machine registry rows, sent with every workspace push. */
@@ -107,8 +118,6 @@ export interface SocketHandlers {
   onProfiles?: (profiles: WorkProfile[]) => void;
   /** Full organization Execution Profiles pushed to Control Center admins. */
   onAdminProfiles?: (profiles: AdminProfileRow[]) => void;
-  /** Registered Substrate Harnesses pushed to Control Center admins. */
-  onHarnesses?: (harnesses: HarnessRow[]) => void;
   /** Organization integrations and shared connections pushed to Control Center admins. */
   onAdminIntegrations?: (integrations: AdminIntegrationRow[]) => void;
   /** Live organization personal-integration compliance and adoption pushed to Control Center admins. */
@@ -179,10 +188,21 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
       handlers.onThreadEvents?.(message.chat_id, message.seq, message.events);
       return;
     case "thread_list":
-      handlers.onThreadList(message.chats);
+      if (message.has_more !== undefined || message.project_has_more !== undefined) {
+        handlers.onThreadList(message.chats, {
+          hasMore: message.has_more,
+          projectHasMore: message.project_has_more,
+        });
+      } else {
+        handlers.onThreadList(message.chats);
+      }
       return;
     case "archived_thread_list":
-      handlers.onArchivedThreadList?.(message.chats);
+      if (message.has_more !== undefined) {
+        handlers.onArchivedThreadList?.(message.chats, { hasMore: message.has_more });
+      } else {
+        handlers.onArchivedThreadList?.(message.chats);
+      }
       return;
     case "project_list":
       handlers.onProjectList?.(message.projects, message.archived_projects);
@@ -272,7 +292,6 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
       handlers.onAdminProfiles?.(message.profiles);
       return;
     case "harnesses":
-      handlers.onHarnesses?.(message.harnesses);
       return;
     case "admin_integrations":
       handlers.onAdminIntegrations?.(message.integrations);
@@ -299,6 +318,9 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
       return;
     case "chat_row":
       handlers.onChatRow?.(message.chat);
+      return;
+    case "chat_deleted":
+      handlers.onChatDeleted?.(message.chat_id);
       return;
     case "context_usage":
       handlers.onContextUsage?.(message.chat_id, {

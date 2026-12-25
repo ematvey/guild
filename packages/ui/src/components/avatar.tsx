@@ -83,7 +83,7 @@ export function Avatar({
       className={cn(
         "inline-flex shrink-0 select-none items-center justify-center rounded-full border font-medium leading-none tracking-tight",
         tone,
-        className ?? "size-6 text-[10px]",
+        className ?? "size-6 text-2xs",
       )}
     >
       {initials}
@@ -92,8 +92,8 @@ export function Avatar({
 }
 
 const AVATAR_SIZE_CLASS = {
-  xs: "size-5 text-[9px]",
-  sm: "size-6 text-[10px]",
+  xs: "size-5 text-3xs",
+  sm: "size-6 text-2xs",
   md: "size-8 text-sm",
   lg: "size-11 text-sm",
 } as const;

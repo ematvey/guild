@@ -1,13 +1,19 @@
 import { memo, useCallback } from "react";
-import { useMachines } from "../../../lib/machines-store";
 import type { PickedProject } from "../../projects/projects";
 import { ChatsPanel } from "../../sidebar/chats-panel";
-import { archivedProjectsStore, projectsStore, useSidebarRows } from "../chat-stores";
+import {
+  archivedProjectsStore,
+  chatPaginationStore,
+  loadMoreArchivedChats,
+  loadMoreProjectChats,
+  loadMoreRecentChats,
+  projectsStore,
+  useSidebarRows,
+} from "../chat-stores";
 import { useChatActions } from "../hooks/use-chat-actions";
 import type { ChatRoute } from "../route";
 
 export const SidebarSurface = memo(function SidebarSurface({
-  mode,
   historyFilter,
   onHistoryFilter,
   chatId,
@@ -16,11 +22,11 @@ export const SidebarSurface = memo(function SidebarSurface({
   onNewChatInProject,
   onNewProject,
   onOpenProject,
-  onOpenProjectWorkspace,
-  onBackToProjects,
+  onOpenProjectsDirectory,
+  projectsPageActive,
   onOpenChatDeleted,
+  onOpenChatMoved,
 }: {
-  mode?: "history" | "projects";
   historyFilter?: ChatRoute["historyFilter"];
   onHistoryFilter?: (filter: ChatRoute["historyFilter"] | null) => void;
   /** The chat selected by the route. */
@@ -30,15 +36,34 @@ export const SidebarSurface = memo(function SidebarSurface({
   onNewChatInProject: (project: PickedProject) => void;
   onNewProject: () => void;
   onOpenProject?: (id: string) => void;
-  onOpenProjectWorkspace?: (id: string) => void;
-  onBackToProjects?: () => void;
+  onOpenProjectsDirectory?: () => void;
+  projectsPageActive?: boolean;
   /** The shown chat was deleted from its row. */
   onOpenChatDeleted: () => void;
+  /** The shown chat was moved to a different project (or ungrouped). */
+  onOpenChatMoved?: (projectId: string | null) => void;
 }) {
   const { chats, grouping, archivedRows } = useSidebarRows();
+  const pagination = chatPaginationStore.use();
   const projects = projectsStore.use();
   const archivedProjects = archivedProjectsStore.use();
-  const machines = useMachines();
+  const hasMoreProject = useCallback(
+    (pid: string) => Boolean(pagination.projects[pid]?.hasMore),
+    [pagination.projects],
+  );
+  const loadingMoreProject = useCallback(
+    (pid: string) => Boolean(pagination.projects[pid]?.loading),
+    [pagination.projects],
+  );
+  const handleLoadMoreRecent = useCallback(() => {
+    void loadMoreRecentChats();
+  }, []);
+  const handleLoadMoreProject = useCallback((pid: string) => {
+    void loadMoreProjectChats(pid);
+  }, []);
+  const handleLoadMoreArchived = useCallback(() => {
+    void loadMoreArchivedChats();
+  }, []);
   const {
     reorderPin,
     pinChat,
@@ -47,6 +72,7 @@ export const SidebarSurface = memo(function SidebarSurface({
     archiveChat,
     unarchiveChat,
     deleteChat,
+    moveChatToProject,
     renameProject,
     archiveProject,
     unarchiveProject,
@@ -95,9 +121,18 @@ export const SidebarSurface = memo(function SidebarSurface({
     [unarchiveProject],
   );
 
+  const moveChatRow = useCallback(
+    async (id: string, nextProjectId: string | null) => {
+      const ok = await moveChatToProject(id, nextProjectId);
+      if (ok && chatId === id) {
+        onOpenChatMoved?.(nextProjectId);
+      }
+    },
+    [moveChatToProject, chatId, onOpenChatMoved],
+  );
+
   return (
     <ChatsPanel
-      mode={mode}
       historyFilter={historyFilter}
       onHistoryFilter={onHistoryFilter}
       grouping={grouping}
@@ -106,12 +141,11 @@ export const SidebarSurface = memo(function SidebarSurface({
       archivedChats={archivedRows}
       projects={projects}
       archivedProjects={archivedProjects}
-      machines={machines}
       projectId={projectId}
       onNewProject={onNewProject}
       onOpenProject={onOpenProject}
-      onOpenProjectWorkspace={onOpenProjectWorkspace}
-      onBackToProjects={onBackToProjects}
+      onOpenProjectsDirectory={onOpenProjectsDirectory}
+      projectsPageActive={projectsPageActive}
       onNewChatInProject={onNewChatInProject}
       onRenameProject={renameProjectRow}
       onArchiveProject={archiveProjectRow}
@@ -124,6 +158,16 @@ export const SidebarSurface = memo(function SidebarSurface({
       onArchiveChat={archiveChatRow}
       onUnarchiveChat={unarchiveChatRow}
       onDeleteChat={deleteChatRow}
+      onMoveChatToProject={moveChatRow}
+      hasMoreRecent={pagination.recent.hasMore}
+      loadingMoreRecent={pagination.recent.loading}
+      onLoadMoreRecent={handleLoadMoreRecent}
+      hasMoreProject={hasMoreProject}
+      loadingMoreProject={loadingMoreProject}
+      onLoadMoreProject={handleLoadMoreProject}
+      hasMoreArchived={pagination.archived.hasMore}
+      loadingMoreArchived={pagination.archived.loading}
+      onLoadMoreArchived={handleLoadMoreArchived}
     />
   );
 });

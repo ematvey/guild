@@ -102,6 +102,7 @@ export type StreamEvent =
       call_id: string;
       name: string;
       arguments: string;
+      summary?: string;
     }
   | {
       type: "approval_resolved";
@@ -141,7 +142,7 @@ export type ServerFrame =
       op: string;
       payload: Json;
     }
-  | { type: "thread_list"; chats: Chat[] }
+  | { type: "thread_list"; chats: Chat[]; has_more?: boolean; project_has_more?: Uuid[] }
   | { type: "chat_status"; chat_id: Uuid; generating: boolean }
   | {
       type: "thread_events";
@@ -190,7 +191,7 @@ export type ServerFrame =
   | { type: "org_event"; event: EventRow }
   | { type: "subagent_tree"; chat_id: Uuid; nodes: SubagentNode[] }
   | { type: "machine_status"; machine_id: string; online: boolean }
-  | { type: "archived_thread_list"; chats: Chat[] }
+  | { type: "archived_thread_list"; chats: Chat[]; has_more?: boolean }
   | {
       type: "project_list";
       projects: Project[];
@@ -286,6 +287,8 @@ export type ServerFrame =
   /** One active-list row changed in place: replace it by id. Sent only to
    *  sockets that connected with `features=chat_row`. */
   | { type: "chat_row"; chat: Chat }
+  /** One chat was deleted: remove it from active, archived, and paginated caches. */
+  | { type: "chat_deleted"; chat_id: Uuid }
   /** One chat's context usage: its last completed request's tokens and the
    *  model it ran on. */
   | {

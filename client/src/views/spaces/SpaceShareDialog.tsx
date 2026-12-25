@@ -1,7 +1,7 @@
 // Unified Sharing & Space Settings dialog backed by `/api/v1/access/space/{id}`
 // and `PATCH /api/v1/spaces/{id}`: Access section (org-wide read toggle,
 // searchable people & teams picker, read/edit roles, read-only view for non-managers)
-// and Space behavior toggles (`auto_search`, `agent_writable`).
+// and Space behavior toggle (`agent_writable`).
 
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -11,7 +11,6 @@ import {
   Loading02Icon,
   Robot01Icon,
   Search01Icon,
-  SparklesIcon,
   UserAdd01Icon,
   UserMultiple02Icon,
 } from "@hugeicons/core-free-icons";
@@ -45,7 +44,6 @@ export interface SpaceShareDialogProps {
   spaceId: string;
   spaceName: string;
   canManage?: boolean;
-  autoSearch?: boolean;
   agentWritable?: boolean;
   accessSummary?: string;
   onSaved?: () => void;
@@ -107,7 +105,6 @@ export function SpaceShareDialog({
   spaceId,
   spaceName,
   canManage,
-  autoSearch = true,
   agentWritable = false,
   accessSummary,
   onSaved,
@@ -123,8 +120,6 @@ export function SpaceShareDialog({
   const [error, setError] = useState<string | null>(null);
 
   // Space behavior settings
-  const [autoSearchDraft, setAutoSearchDraft] = useState(autoSearch);
-  const [initialAutoSearch, setInitialAutoSearch] = useState(autoSearch);
   const [agentWritableDraft, setAgentWritableDraft] = useState(agentWritable);
   const [initialAgentWritable, setInitialAgentWritable] = useState(agentWritable);
 
@@ -141,8 +136,6 @@ export function SpaceShareDialog({
     setLoading(true);
     setError(null);
     setPickerQuery("");
-    setAutoSearchDraft(autoSearch);
-    setInitialAutoSearch(autoSearch);
     setAgentWritableDraft(agentWritable);
     setInitialAgentWritable(agentWritable);
 
@@ -170,7 +163,7 @@ export function SpaceShareDialog({
     return () => {
       dead = true;
     };
-  }, [open, spaceId, autoSearch, agentWritable]);
+  }, [open, spaceId, agentWritable]);
 
   const effectiveCanManage = canManage !== undefined ? canManage && accessCanEdit : accessCanEdit;
   const hasOrgRead = entries.some((e) => e.subject_kind === "org");
@@ -205,10 +198,8 @@ export function SpaceShareDialog({
   }, [teams, people, existingKeys, pickerQuery]);
 
   const accessDirty = serializeEntries(entries) !== initialSig;
-  const autoSearchDirty = autoSearchDraft !== initialAutoSearch;
   const agentWritableDirty = agentWritableDraft !== initialAgentWritable;
-  const behaviorDirty = autoSearchDirty || agentWritableDirty;
-  const isDirty = accessDirty || behaviorDirty;
+  const isDirty = accessDirty || agentWritableDirty;
 
   const toggleOrgAccess = () => {
     if (!effectiveCanManage || saving) return;
@@ -268,12 +259,10 @@ export function SpaceShareDialog({
         setEntries(updated.entries ?? []);
         setInitialSig(serializeEntries(updated.entries ?? []));
       }
-      if (behaviorDirty) {
+      if (agentWritableDirty) {
         await updateSpace(spaceId, {
-          ...(autoSearchDirty ? { auto_search: autoSearchDraft } : {}),
-          ...(agentWritableDirty ? { agent_writable: agentWritableDraft } : {}),
+          agent_writable: agentWritableDraft,
         });
-        setInitialAutoSearch(autoSearchDraft);
         setInitialAgentWritable(agentWritableDraft);
       }
       onSaved?.();
@@ -509,29 +498,6 @@ export function SpaceShareDialog({
             {/* Space Behavior Section */}
             <section className="space-y-2.5 border-t border-border/70 pt-4">
               <div className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Space behavior</div>
-
-              <div className="flex items-start justify-between gap-3 rounded-lg border border-border bg-muted/15 px-3.5 py-3">
-                <div className="flex min-w-0 items-start gap-2.5">
-                  <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-background">
-                    <Icon icon={SparklesIcon} className="size-3.5 text-muted-foreground" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-sm font-medium text-foreground">Include in chat search by default</div>
-                    <p className="mt-0.5 text-sm leading-relaxed text-muted-foreground">
-                      Agents search this space automatically in chats. Turn off for reference archives that should only
-                      be searched when @-mentioned.
-                    </p>
-                  </div>
-                </div>
-                <div className="pt-0.5">
-                  <ToggleSwitch
-                    checked={autoSearchDraft}
-                    disabled={!effectiveCanManage || saving}
-                    label="Include in chat search by default"
-                    onToggle={() => setAutoSearchDraft((prev) => !prev)}
-                  />
-                </div>
-              </div>
 
               <div className="flex items-start justify-between gap-3 rounded-lg border border-border bg-muted/15 px-3.5 py-3">
                 <div className="flex min-w-0 items-start gap-2.5">

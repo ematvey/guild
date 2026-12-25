@@ -4524,3 +4524,324 @@ func TestThreadStateApprovalModeSyncAndLivePush(t *testing.T) {
 	}
 	waitThreadState("default", *askFrame.Seq)
 }
+
+func TestHubGuildSpacesRefreshesProjectList(t *testing.T) {
+	ctx := context.Background()
+	b, _ := bustest.Start(t)
+	nh := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(nh.Close)
+	if err := nh.WaitReady(ctx); err != nil {
+		t.Fatalf("NotifyHub WaitReady: %v", err)
+	}
+	t.Cleanup(db.SetDefaultBus(b))
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+
+	liveHub := hub.NewLiveHub()
+	t.Cleanup(liveHub.Close)
+
+	var spaceName atomic.Value
+	spaceName.Store("Initial Space")
+
+	feed := hub.NewFeedForwarder(liveHub, nil, nh, hub.SnapshotProviders{
+		Projects: func(_ context.Context, _, _ string) (json.RawMessage, json.RawMessage, error) {
+			name := spaceName.Load().(string)
+			active, _ := json.Marshal([]map[string]any{{
+				"id":                 "p-1",
+				"name":               "Demo",
+				"linked_space_count": 1,
+				"linked_spaces": []map[string]any{{
+					"space_id":       "s-1",
+					"name":           name,
+					"document_count": 3,
+				}},
+			}})
+			return active, json.RawMessage(`[]`), nil
+		},
+	}, nil)
+	feed.Start()
+	t.Cleanup(feed.Close)
+
+	sink := hub.NewSocketSink("work", nil)
+	member := &hub.LiveMember{
+		ConnID:  crypto.UUIDv7(),
+		UserID:  aliceID,
+		OrgID:   orgID,
+		Surface: "work",
+		Sink:    sink,
+	}
+	liveHub.RegisterMember(member)
+	t.Cleanup(func() { liveHub.UnregisterMember(aliceID, member.ConnID) })
+
+	spaceName.Store("Renamed Space")
+	payload := `{"org_id":"` + orgID + `","space_id":"s-1","action":"space_updated"}`
+	if err := db.Notify(ctx, nil, "guild_spaces", payload); err != nil {
+		t.Fatalf("db.Notify(guild_spaces): %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		items, _, _, _, _, _ := sink.Drain()
+		for _, it := range items {
+			if it.Frame.Type == "project_list" && strings.Contains(string(it.Frame.Projects), "Renamed Space") {
+				return
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("expected guild_spaces notification to push updated project_list with renamed linked space")
+}
+
+func TestHubDeleteChatPushesChatDeletedFrame(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewTestDB(t)
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+	b, _ := bustest.Start(t)
+	nh := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(nh.Close)
+	if err := nh.WaitReady(ctx); err != nil {
+		t.Fatalf("NotifyHub WaitReady: %v", err)
+	}
+	t.Cleanup(db.BindBus(pool, b))
+	t.Cleanup(db.SetDefaultBus(b))
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'alice@example.com', '', 'member')`,
+		aliceID, orgID,
+	); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	alice := &auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "member"}
+
+	liveHub := hub.NewLiveHub()
+	t.Cleanup(liveHub.Close)
+	store := threads.NewStore(pool, liveHub)
+	chat, err := store.CreateChat(ctx, orgID, aliceID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	feed := hub.NewFeedForwarder(liveHub, store, nh, hub.SnapshotProviders{}, nil)
+	feed.Start()
+	t.Cleanup(feed.Close)
+
+	sink := hub.NewSocketSink("work", nil)
+	member := &hub.LiveMember{
+		ConnID:  crypto.UUIDv7(),
+		UserID:  aliceID,
+		OrgID:   orgID,
+		Surface: "work",
+		Sink:    sink,
+	}
+	member.SetUser(alice)
+	liveHub.RegisterMember(member)
+	t.Cleanup(func() { liveHub.UnregisterMember(aliceID, member.ConnID) })
+
+	if _, _, err := store.DeleteChat(ctx, orgID, chat.ID, alice); err != nil {
+		t.Fatalf("DeleteChat: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		items, _, _, _, _, _ := sink.Drain()
+		for _, it := range items {
+			if it.Frame.Type == "chat_deleted" && it.Frame.ChatID == chat.ID {
+				return
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("expected DeleteChat to push chat_deleted frame for %s", chat.ID)
+}
+
+func TestHubWorkspaceChatsChangeRefreshesProjectList(t *testing.T) {
+	ctx := context.Background()
+	b, _ := bustest.Start(t)
+	nh := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(nh.Close)
+	if err := nh.WaitReady(ctx); err != nil {
+		t.Fatalf("NotifyHub WaitReady: %v", err)
+	}
+	t.Cleanup(db.SetDefaultBus(b))
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+
+	liveHub := hub.NewLiveHub()
+	t.Cleanup(liveHub.Close)
+
+	var chatCount atomic.Int32
+	chatCount.Store(7)
+
+	feed := hub.NewFeedForwarder(liveHub, nil, nh, hub.SnapshotProviders{
+		Projects: func(_ context.Context, _, _ string) (json.RawMessage, json.RawMessage, error) {
+			active, _ := json.Marshal([]map[string]any{{
+				"id":         "p-1",
+				"name":       "Roadmap",
+				"chat_count": chatCount.Load(),
+			}})
+			return active, json.RawMessage(`[]`), nil
+		},
+	}, nil)
+	feed.Start()
+	t.Cleanup(feed.Close)
+
+	sink := hub.NewSocketSink("work", nil)
+	member := &hub.LiveMember{
+		ConnID:  crypto.UUIDv7(),
+		UserID:  aliceID,
+		OrgID:   orgID,
+		Surface: "work",
+		Sink:    sink,
+	}
+	liveHub.RegisterMember(member)
+	t.Cleanup(func() { liveHub.UnregisterMember(aliceID, member.ConnID) })
+
+	chatCount.Store(6)
+	payload := `{"org_id":"` + orgID + `","user_id":"` + aliceID + `","parts":["chats","archived"]}`
+	if err := db.Notify(ctx, nil, "guild_workspace", payload); err != nil {
+		t.Fatalf("db.Notify(guild_workspace): %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		items, _, _, _, _, _ := sink.Drain()
+		for _, it := range items {
+			if it.Frame.Type == "project_list" && strings.Contains(string(it.Frame.Projects), `"chat_count":6`) {
+				return
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("expected guild_workspace chats/archived notification to push refreshed project_list with updated chat_count")
+}
+
+func TestHubSyncMemberPushesChatRowForAddressedChat(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewTestDB(t)
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+	b, _ := bustest.Start(t)
+	nh := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(nh.Close)
+	if err := nh.WaitReady(ctx); err != nil {
+		t.Fatalf("NotifyHub WaitReady: %v", err)
+	}
+	t.Cleanup(db.BindBus(pool, b))
+	t.Cleanup(db.SetDefaultBus(b))
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'alice@example.com', '', 'member')`,
+		aliceID, orgID,
+	); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	alice := &auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "member"}
+
+	liveHub := hub.NewLiveHub()
+	t.Cleanup(liveHub.Close)
+	store := threads.NewStore(pool, liveHub)
+	chat, err := store.CreateChat(ctx, orgID, aliceID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	feed := hub.NewFeedForwarder(liveHub, store, nh, hub.SnapshotProviders{}, nil)
+	sink := hub.NewSocketSink("work", []string{"chat_row"})
+	member := &hub.LiveMember{ConnID: crypto.UUIDv7(), UserID: aliceID, OrgID: orgID, Surface: "work", Sink: sink}
+	member.SetUser(alice)
+
+	if err := feed.SyncMember(ctx, member, alice, hub.SyncRequest{ChatID: chat.ID}); err != nil {
+		t.Fatalf("SyncMember: %v", err)
+	}
+
+	items, _, _, _, _, _ := sink.Drain()
+	var sawChatRow bool
+	for _, it := range items {
+		if it.Frame.Type == "chat_row" && it.Frame.Chat != nil && it.Frame.Chat.ID == chat.ID {
+			sawChatRow = true
+		}
+	}
+	if !sawChatRow {
+		t.Fatalf("expected SyncMember to push chat_row for addressed chat %s", chat.ID)
+	}
+}
+
+func TestHubUpdateChatPushesChatRow(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewTestDB(t)
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+	b, _ := bustest.Start(t)
+	nh := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(nh.Close)
+	if err := nh.WaitReady(ctx); err != nil {
+		t.Fatalf("NotifyHub WaitReady: %v", err)
+	}
+	t.Cleanup(db.BindBus(pool, b))
+	t.Cleanup(db.SetDefaultBus(b))
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'alice@example.com', '', 'member')`,
+		aliceID, orgID,
+	); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	alice := &auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "member"}
+
+	liveHub := hub.NewLiveHub()
+	t.Cleanup(liveHub.Close)
+	store := threads.NewStore(pool, liveHub)
+	chat, err := store.CreateChat(ctx, orgID, aliceID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	feed := hub.NewFeedForwarder(liveHub, store, nh, hub.SnapshotProviders{}, nil)
+	feed.Start()
+	t.Cleanup(feed.Close)
+
+	sink := hub.NewSocketSink("work", []string{"chat_row"})
+	member := &hub.LiveMember{ConnID: crypto.UUIDv7(), UserID: aliceID, OrgID: orgID, Surface: "work", Sink: sink}
+	member.SetUser(alice)
+	liveHub.RegisterMember(member)
+	t.Cleanup(func() { liveHub.UnregisterMember(aliceID, member.ConnID) })
+
+	renamed := "Renamed Older Thread"
+	if _, err := store.UpdateChat(ctx, orgID, chat.ID, alice, true, &renamed, nil, nil); err != nil {
+		t.Fatalf("UpdateChat: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		items, _, _, _, _, _ := sink.Drain()
+		for _, it := range items {
+			if it.Frame.Type == "chat_row" && it.Frame.Chat != nil && it.Frame.Chat.ID == chat.ID &&
+				it.Frame.Chat.Title != nil && *it.Frame.Chat.Title == renamed {
+				return
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("expected UpdateChat rename to push chat_row with title %q for %s", renamed, chat.ID)
+}

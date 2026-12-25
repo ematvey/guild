@@ -35,8 +35,6 @@ export const ThreadSidebar = memo(function ThreadSidebar({
   onNewChat,
   onNewChatInProject,
   onOpenProject,
-  onOpenProjectWorkspace,
-  onBackToProjects,
   onHistoryFilter,
   onOpenChat,
   onOpenChatDeleted,
@@ -69,8 +67,6 @@ export const ThreadSidebar = memo(function ThreadSidebar({
   onNewChat: () => void;
   onNewChatInProject: (project: PickedProject) => void;
   onOpenProject: (projectId: string) => void;
-  onOpenProjectWorkspace?: (projectId: string) => void;
-  onBackToProjects: () => void;
   onHistoryFilter: (historyFilter: ChatRoute["historyFilter"] | null) => void;
   onOpenChat: (chatId: string, messageSeq?: number | null) => void;
   onOpenChatDeleted: () => void;
@@ -144,7 +140,10 @@ export const ThreadSidebar = memo(function ThreadSidebar({
               ? "routines"
               : railTab
       }
-      onNewChat={onNewChat}
+      onNewChat={() => {
+        closeMobile();
+        onNewChat();
+      }}
       showNewChatShortcut={!isMobile}
       onSearch={openSearch}
       onProjects={openProjects}
@@ -155,9 +154,8 @@ export const ThreadSidebar = memo(function ThreadSidebar({
     />
   );
 
-  const renderSidebar = (mode: "history" | "projects") => (
+  const renderSidebar = () => (
     <SidebarSurface
-      mode={mode}
       historyFilter={historyFilter}
       onHistoryFilter={onHistoryFilter}
       chatId={chatId}
@@ -166,9 +164,10 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       onNewChatInProject={onNewChatInProject}
       onNewProject={onNewProject}
       onOpenProject={onOpenProject}
-      onOpenProjectWorkspace={onOpenProjectWorkspace}
-      onBackToProjects={onBackToProjects}
+      onOpenProjectsDirectory={openProjects}
+      projectsPageActive={projectsDestination}
       onOpenChatDeleted={onOpenChatDeleted}
+      onOpenChatMoved={(nextProjectId) => pushRoute({ projectId: nextProjectId })}
     />
   );
 
@@ -213,7 +212,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
         ) : (
           <>
             {workNavigation}
-            {renderSidebar("history")}
+            {renderSidebar()}
           </>
         )}
       </div>

@@ -19,7 +19,7 @@ import type { AccessEntry, AccessLevel, AccessPerson, AccessTeam } from "@guild/
 import { getAccess, listAccessPeople, listAccessTeams, putAccess, type AccessKind } from "./access-api";
 import { FadeText } from "@guild/ui/components/fade-text";
 
-const KIND_NOUN: Record<AccessKind, string> = { agent: "agent", app: "app" };
+const KIND_NOUN: Record<AccessKind, string> = { agent: "agent", app: "app", project: "project" };
 
 function SubjectIcon({ entry }: { entry: AccessEntry }) {
   if (entry.subject_kind === "org") return <Icon icon={Globe02Icon} className="size-4 text-muted-foreground" />;
@@ -29,7 +29,7 @@ function SubjectIcon({ entry }: { entry: AccessEntry }) {
       src={entry.subject_avatar_url}
       name={entry.subject_label}
       email={entry.subject_email}
-      className="size-6 text-[10px]"
+      className="size-6 text-2xs"
     />
   );
 }

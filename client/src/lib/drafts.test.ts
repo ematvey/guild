@@ -130,14 +130,24 @@ describe("clearDrafts (sign-out)", () => {
 });
 
 it("requires complete archived and active inventories before collecting drafts", async () => {
-  const { completeDraftInventory } = await import("./drafts");
+  const { completeDraftInventory, removeDraft } = await import("./drafts");
   expect(completeDraftInventory([{ id: "active" }], null, null)).toBeNull();
   expect(completeDraftInventory(null, [{ id: "archived" }], null)).toBeNull();
-  expect([...completeDraftInventory([{ id: "active" }], [{ id: "archived" }], "open")!]).toEqual([
+  // Paginated heads (hasMore=true) must never authorize deleting older chats' drafts.
+  expect(completeDraftInventory([{ id: "active" }], [{ id: "archived" }], null, true)).toBeNull();
+  expect([...completeDraftInventory([{ id: "active" }], [{ id: "archived" }], "open", false)!]).toEqual([
     "active",
     "archived",
     "open",
   ]);
+
+  // Explicit deletion cleans up one chat's draft while preserving older paginated drafts.
+  const storage = fakeStorage({
+    "guild:draft:older-chat": "keep me",
+    "guild:draft:deleted-chat": "drop me",
+  });
+  removeDraft(storage, "deleted-chat");
+  expect(keys(storage)).toEqual(["guild:draft:older-chat"]);
 });
 
 it("signout clears persisted outgoing commands with composer drafts", () => {

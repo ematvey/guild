@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 
@@ -18,38 +17,26 @@ import (
 )
 
 const (
-	KVThreadKagentAgent       = "thread_kagent_agent"
-	KVRoutineKagentAgent      = "routine_kagent_agent"
-	KVRemoteImages            = "remote_images"
-	KVWorkspaceName           = "workspace_name"
-	KVWorkspaceLogoKey        = "workspace_logo_key"
-	KVManagedAssistantPrompt  = "managed_assistant_prompt"
-	KVManagedAssistantHarness = "managed_assistant_harness"
-	KVKagentAgentAvailability = "kagent_agent_availability"
-	KVKagentAgentDisplayNames = "kagent_agent_display_names"
+	KVRemoteImages     = "remote_images"
+	KVWorkspaceName    = "workspace_name"
+	KVWorkspaceLogoKey = "workspace_logo_key"
 )
-
-var reKagentTarget = regexp.MustCompile(`^[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?/[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?$`)
 
 // Identity is the organization identity and settings snapshot returned by /api/v1/org
 // and /api/v1/org/settings.
 type Identity struct {
-	Name               string  `json:"name"`
-	LogoURL            *string `json:"logo_url"`
-	Telemetry          bool    `json:"telemetry"`
-	TelemetryEnabled   bool    `json:"telemetry_enabled"`
-	RemoteImages       string  `json:"remote_images"`
-	ThreadKagentAgent  string  `json:"thread_kagent_agent"`
-	RoutineKagentAgent string  `json:"routine_kagent_agent"`
-	WorkspaceLogoKey   *string `json:"workspace_logo_key,omitempty"`
+	Name             string  `json:"name"`
+	LogoURL          *string `json:"logo_url"`
+	Telemetry        bool    `json:"telemetry"`
+	TelemetryEnabled bool    `json:"telemetry_enabled"`
+	RemoteImages     string  `json:"remote_images"`
+	WorkspaceLogoKey *string `json:"workspace_logo_key,omitempty"`
 }
 
 // UpdatePatch holds optional fields for PUT /api/v1/org and PUT /api/v1/org/settings.
 type UpdatePatch struct {
-	Name               *string
-	RemoteImages       *string
-	ThreadKagentAgent  *string
-	RoutineKagentAgent *string
+	Name         *string
+	RemoteImages *string
 }
 
 // EventRow represents a single row from the events table.
@@ -88,7 +75,7 @@ func NewStore(pool *pgxpool.Pool, cfg *config.Config) *Store {
 }
 
 // GetIdentity loads workspace name, logo URL, effective remote_images policy,
-// effective Thread/Routine kagent target Agents, and always-on telemetry state.
+// and always-on telemetry state.
 func (s *Store) GetIdentity(ctx context.Context, orgID string) (*Identity, error) {
 	var name string
 	var logoURL *string
@@ -100,9 +87,7 @@ func (s *Store) GetIdentity(ctx context.Context, orgID string) (*Identity, error
 		return nil, err
 	}
 
-	kv, err := s.loadKV(ctx, orgID,
-		KVRemoteImages, KVThreadKagentAgent, KVRoutineKagentAgent, KVWorkspaceLogoKey,
-	)
+	kv, err := s.loadKV(ctx, orgID, KVRemoteImages, KVWorkspaceLogoKey)
 	if err != nil {
 		return nil, err
 	}
@@ -112,36 +97,24 @@ func (s *Store) GetIdentity(ctx context.Context, orgID string) (*Identity, error
 		remoteImages = saved
 	}
 
-	defaultTarget := ""
-	threadTarget := defaultTarget
-	if saved := strings.TrimSpace(kv[KVThreadKagentAgent]); saved != "" {
-		threadTarget = saved
-	}
-	routineTarget := defaultTarget
-	if saved := strings.TrimSpace(kv[KVRoutineKagentAgent]); saved != "" {
-		routineTarget = saved
-	}
-
 	var logoKey *string
 	if k := strings.TrimSpace(kv[KVWorkspaceLogoKey]); k != "" {
 		logoKey = &k
 	}
 
 	return &Identity{
-		Name:               name,
-		LogoURL:            logoURL,
-		Telemetry:          true,
-		TelemetryEnabled:   true,
-		RemoteImages:       remoteImages,
-		ThreadKagentAgent:  threadTarget,
-		RoutineKagentAgent: routineTarget,
-		WorkspaceLogoKey:   logoKey,
+		Name:             name,
+		LogoURL:          logoURL,
+		Telemetry:        true,
+		TelemetryEnabled: true,
+		RemoteImages:     remoteImages,
+		WorkspaceLogoKey: logoKey,
 	}, nil
 }
 
 // Update atomically applies org branding and settings changes and notifies listeners.
 func (s *Store) Update(ctx context.Context, orgID string, patch UpdatePatch) (*Identity, error) {
-	if patch.Name == nil && patch.RemoteImages == nil && patch.ThreadKagentAgent == nil && patch.RoutineKagentAgent == nil {
+	if patch.Name == nil && patch.RemoteImages == nil {
 		return nil, errBadRequest("no settings fields provided")
 	}
 
@@ -162,20 +135,6 @@ func (s *Store) Update(ctx context.Context, orgID string, patch UpdatePatch) (*I
 		}
 		patch.RemoteImages = &v
 	}
-	if patch.ThreadKagentAgent != nil {
-		v := strings.TrimSpace(*patch.ThreadKagentAgent)
-		if v != "" && !reKagentTarget.MatchString(v) {
-			return nil, errBadRequest("thread_kagent_agent must be namespace/name")
-		}
-		patch.ThreadKagentAgent = &v
-	}
-	if patch.RoutineKagentAgent != nil {
-		v := strings.TrimSpace(*patch.RoutineKagentAgent)
-		if v != "" && !reKagentTarget.MatchString(v) {
-			return nil, errBadRequest("routine_kagent_agent must be namespace/name")
-		}
-		patch.RoutineKagentAgent = &v
-	}
 
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		if patch.Name != nil {
@@ -192,24 +151,6 @@ func (s *Store) Update(ctx context.Context, orgID string, patch UpdatePatch) (*I
 		}
 		if patch.RemoteImages != nil {
 			if err := putKVTx(ctx, tx, orgID, KVRemoteImages, *patch.RemoteImages); err != nil {
-				return err
-			}
-		}
-		if patch.ThreadKagentAgent != nil {
-			if *patch.ThreadKagentAgent == "" {
-				if err := deleteKVTx(ctx, tx, orgID, KVThreadKagentAgent); err != nil {
-					return err
-				}
-			} else if err := putKVTx(ctx, tx, orgID, KVThreadKagentAgent, *patch.ThreadKagentAgent); err != nil {
-				return err
-			}
-		}
-		if patch.RoutineKagentAgent != nil {
-			if *patch.RoutineKagentAgent == "" {
-				if err := deleteKVTx(ctx, tx, orgID, KVRoutineKagentAgent); err != nil {
-					return err
-				}
-			} else if err := putKVTx(ctx, tx, orgID, KVRoutineKagentAgent, *patch.RoutineKagentAgent); err != nil {
 				return err
 			}
 		}

@@ -104,4 +104,28 @@ func TestRestateToolRequiresApprovalPreservesAlwaysAsk(t *testing.T) {
 				tc.fn, required, alwaysAsk, tc.wantRequired, tc.wantAlwaysAsk)
 		}
 	}
+
+	// space_create and project_link_space are always-ask human approval gates.
+	for _, spaceTool := range []struct {
+		name string
+		args string
+	}{
+		{"space_create", `{"name":"Patent Filings"}`},
+		{"project_link_space", `{"space_id":"018f2c4e-0000-7000-8000-000000000001"}`},
+	} {
+		required, alwaysAsk, err := h.RestateToolRequiresApproval(ctx, actor, agentloop.ToolCall{
+			Name:      spaceTool.name,
+			Arguments: spaceTool.args,
+		})
+		if err != nil || !required || !alwaysAsk {
+			t.Fatalf("RestateToolRequiresApproval(%s) = (req=%v, alwaysAsk=%v, err=%v), want (true, true, nil)",
+				spaceTool.name, required, alwaysAsk, err)
+		}
+		if summary := h.RestateToolApprovalSummary(ctx, actor, agentloop.ToolCall{
+			Name:      spaceTool.name,
+			Arguments: spaceTool.args,
+		}); summary == "" {
+			t.Fatalf("expected non-empty approval summary for %s", spaceTool.name)
+		}
+	}
 }

@@ -9,12 +9,12 @@ import type { ThreadViewStore } from "../thread-view-store";
 
 export function useApprovalMode({
   chatId,
-  threadApprovalMode,
+  threadApprovalMode = "default",
   store,
 }: {
   chatId: string | null;
-  threadApprovalMode: ThreadApprovalMode;
-  store: ThreadViewStore;
+  threadApprovalMode?: ThreadApprovalMode;
+  store?: ThreadViewStore;
 }) {
   // Pre-send approval mode for a new unsent thread (chatId === null). Existing
   // threads read their mode directly from thread_state in the thread store.
@@ -52,10 +52,10 @@ export function useApprovalMode({
     const targetChatId = chatId;
     const prev = threadApprovalMode;
     const seq = ++pickSeqRef.current;
-    store.mutate((r) => r.setApprovalMode(targetChatId, m)); // optimistic
+    store?.mutate((r) => r.setApprovalMode(targetChatId, m)); // optimistic
     void setChatApproval(targetChatId, m).catch(() => {
       if (pickSeqRef.current === seq) {
-        store.mutate((r) => r.setApprovalMode(targetChatId, prev));
+        store?.mutate((r) => r.setApprovalMode(targetChatId, prev));
       }
       toast.error("Could not save approval mode");
     });

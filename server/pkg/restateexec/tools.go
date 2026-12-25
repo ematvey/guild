@@ -109,6 +109,7 @@ func (w *TurnWorkflow) emitToolTrace(ctx restate.WorkflowContext, in TurnInput, 
 
 func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, result *TurnResult, step int, calls []agentloop.ToolCall, stop restate.DurablePromise[bool], children *[]childInvocation) error {
 	outcomes := make([]agentloop.ToolResult, len(calls))
+	approvalNotes := make([]string, len(calls))
 	startedTimes := make([]time.Time, len(calls))
 	executors := make([]string, len(calls))
 	pending := make(map[restate.Future]int)
@@ -142,7 +143,8 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 			ToolArgs:   call.Arguments,
 			Executor:   toolExecutorLabel(call),
 		})
-		output, future, err := w.executeTool(ctx, in, settings, catalog, result, step, call, stop, children)
+		output, future, approvalNote, err := w.executeTool(ctx, in, settings, catalog, result, step, call, stop, children)
+		approvalNotes[i] = approvalNote
 		if err != nil {
 			output = toolError(err.Error())
 			w.publishToolLive(ctx, "live-tool-completed-"+call.Name, agentloop.LiveChunk{
@@ -267,7 +269,15 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 		output.Content = agentloop.BoundToolResultForHistory(output.Content)
 		payload := map[string]any{"type": "tool_result", "call_id": call.ID, "name": call.Name, "content": output.Content,
 			"is_error": output.IsError, "turn": in.Number, "step": step}
-		msg := agentloop.ModelMessage{Role: "tool", ToolCallID: call.ID, Name: call.Name, Text: output.Content, IsError: output.IsError}
+		modelText := output.Content
+		if approvalNotes[i] != "" {
+			if modelText != "" {
+				modelText = approvalNotes[i] + "\n" + modelText
+			} else {
+				modelText = approvalNotes[i]
+			}
+		}
+		msg := agentloop.ModelMessage{Role: "tool", ToolCallID: call.ID, Name: call.Name, Text: modelText, IsError: output.IsError}
 		for _, ref := range output.Attachments {
 			if ref.Modality == "artifact" {
 				payload["artifact_id"] = ref.ID
@@ -298,7 +308,7 @@ func toolError(reason string) agentloop.ToolResult {
 	return agentloop.ToolResult{Content: reason, IsError: true}
 }
 
-func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, result *TurnResult, step int, call agentloop.ToolCall, stop restate.DurablePromise[bool], children *[]childInvocation) (agentloop.ToolResult, invocationFuture, error) {
+func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, result *TurnResult, step int, call agentloop.ToolCall, stop restate.DurablePromise[bool], children *[]childInvocation) (agentloop.ToolResult, invocationFuture, string, error) {
 	var empty agentloop.ToolResult
 	toolSpanID := eventID(in.MessageID, step, call.ID, "tool")
 	prepared, prepareErr := catalog.Prepare(call)
@@ -307,39 +317,44 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 		server, name = prepared.Route.ServerName, prepared.Route.RawToolName
 	}
 	if prepared.Immediate != nil && catalog.Deferred {
-		return *prepared.Immediate, nil, nil
+		return *prepared.Immediate, nil, "", nil
 	}
 	builtin := isBuiltinTool(call.Name)
 	if (builtin && in.ChildToolPolicy != nil && !in.ChildToolPolicy.Allows("", name)) ||
 		(!builtin && !settings.Policy.Allows(server, name)) {
-		return toolError("tool denied by profile policy. Choose another available tool or ask the user."), nil, nil
+		return toolError("tool denied by profile policy. Choose another available tool or ask the user."), nil, "", nil
 	}
 	if prepareErr != nil && !builtin && !slices.ContainsFunc(settings.Tools, func(tool agentloop.ToolDef) bool { return tool.Name == call.Name }) {
-		return toolError(prepareErr.Error()), nil, nil
+		return toolError(prepareErr.Error()), nil, "", nil
 	}
 	if !json.Valid([]byte(call.Arguments)) {
-		return toolError("invalid tool arguments. Supply a JSON object that matches the tool schema."), nil, nil
+		return toolError("invalid tool arguments. Supply a JSON object that matches the tool schema."), nil, "", nil
 	}
 	machine := prepareErr != nil && strings.HasPrefix(server, "guild-machine")
 	machineWrite := prepareErr != nil && server == "guild-machine-write"
 	if machine && w.deps.Machine == nil {
-		return toolError("paired Machine is unavailable"), nil, nil
+		return toolError("paired Machine is unavailable"), nil, "", nil
 	}
-	if machine && call.Name == "project_exec" {
+	execPolicyAllowed := false
+	if machine && (call.Name == "project_exec" || call.Name == "machine_exec") {
 		if w.deps.MachineExecPolicy == nil {
-			return toolError("paired Machine shell execution is disabled"), nil, nil
+			return toolError("paired Machine shell execution is disabled"), nil, "", nil
 		}
 		var args struct{ Command string }
 		if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil || args.Command == "" {
-			return toolError("project_exec requires a command"), nil, nil
+			return toolError(call.Name + " requires a command"), nil, "", nil
 		}
-		if decision := w.deps.MachineExecPolicy.EvaluateCommand(args.Command); decision.Kind == machines.DecisionDeny {
-			return toolError(decision.Reason), nil, nil
+		decision := w.deps.MachineExecPolicy.EvaluateCommand(args.Command)
+		switch decision.Kind {
+		case machines.DecisionDeny:
+			return toolError(decision.Reason), nil, "", nil
+		case machines.DecisionAllow:
+			execPolicyAllowed = true
 		}
 	}
 	forceHuman := (builtin && settings.Policy.RequiresApproval("", name)) ||
 		(!builtin && (settings.Policy.RequiresApproval(server, name) || prepared.Route.RequiresApproval))
-	required := forceHuman || machineWrite
+	required := forceHuman || (machineWrite && !execPolicyAllowed)
 	approvalToolName := call.Name
 	if prepareErr == nil && prepared.Route.GatewayName != "" {
 		approvalToolName = prepared.Route.GatewayName
@@ -361,44 +376,48 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 			}
 		}
 	}
-	if call.Name == "app_call_function" && prepareErr != nil {
+	var serverApprovalSummary string
+	if (call.Name == "app_call_function" || call.Name == "space_create" || call.Name == "project_link_space") && prepareErr != nil {
 		if classifier, ok := w.deps.GuildTools.(interface {
 			RequiresToolApproval(context.Context, SubmitRequest, agentloop.ToolCall) (ToolApprovalRequirement, error)
 		}); ok {
 			req, err := restate.Run(ctx, func(rc restate.RunContext) (ToolApprovalRequirement, error) {
 				return classifier.RequiresToolApproval(rc, in.SubmitRequest, call)
-			}, restate.WithName("inspect-app-tool-approval"), restate.WithMaxRetryAttempts(2))
+			}, restate.WithName("inspect-guild-tool-approval"), restate.WithMaxRetryAttempts(2))
 			if err != nil {
-				return toolError("App function approval policy could not be resolved"), nil, nil
+				return toolError("Tool approval policy could not be resolved"), nil, "", nil
 			}
 			forceHuman = forceHuman || req.AlwaysAsk
 			required = required || req.Required || req.AlwaysAsk
+			serverApprovalSummary = strings.TrimSpace(req.Summary)
 		}
 	}
+	var approvalNote string
 	if required && call.Name != "ask_user" {
 		approvalCall := call
 		if prepareErr == nil && prepared.Route.GatewayName != "" {
 			args, err := json.Marshal(prepared.Arguments)
 			if err != nil {
-				return empty, nil, err
+				return empty, nil, "", err
 			}
 			approvalCall.Name, approvalCall.Arguments = prepared.Route.GatewayName, string(args)
 		}
-		approved, err := w.approve(ctx, in, settings, result, step, approvalCall, call.Name, stop, forceHuman)
+		approved, note, err := w.approve(ctx, in, settings, result, step, approvalCall, call.Name, stop, forceHuman, serverApprovalSummary)
 		if err != nil {
-			return empty, nil, err
+			return empty, nil, "", err
 		}
 		if !approved {
-			return toolError("tool approval denied. Do not repeat the same call; change the request or ask the user."), nil, nil
+			return toolError("tool approval denied. Do not repeat the same call; change the request or ask the user."), nil, "", nil
 		}
+		approvalNote = note
 	}
 	if call.Name == "ask_user" {
 		out, err := w.ask(ctx, in, step, call, stop)
-		return out, nil, err
+		return out, nil, "", err
 	}
 	if call.Name == "spawn_subagent" {
 		if w.deps.Subagents == nil || in.Depth >= 3 {
-			return toolError("subagent unavailable at this depth"), nil, nil
+			return toolError("subagent unavailable at this depth"), nil, "", nil
 		}
 		id := restate.UUID(ctx).String()
 		type reservation struct {
@@ -412,7 +431,7 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 			return reservation{child, async}, terminal(err)
 		}, restate.WithName("reserve-subagent"), restate.WithMaxRetryAttempts(3))
 		if err != nil {
-			return empty, nil, err
+			return empty, nil, "", err
 		}
 		child := reserved.Child
 		child.RootTraceID = RootTraceID(in.SubmitRequest)
@@ -428,23 +447,23 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 					return failer.FailChild(rc, child.SubagentID, err.Error())
 				})
 			}
-			return empty, nil, err
+			return empty, nil, "", err
 		}
 		*children = append(*children, childInvocation{child.ChatID, child.MessageID, time.Duration(child.TimeoutSeconds) * time.Second})
 		if _, err := restate.Object[restate.Void](ctx, chatService, in.ChatID, "TrackChild").Request(child); err != nil {
-			return empty, nil, err
+			return empty, nil, "", err
 		}
 		if reserved.Async {
-			return agentloop.ToolResult{Content: "Started subagent " + child.SubagentID}, nil, nil
+			return agentloop.ToolResult{Content: "Started subagent " + child.SubagentID}, nil, approvalNote, nil
 		}
 		if cmd.InvocationID == nil {
-			return toolError("child invocation ID is unavailable"), nil, nil
+			return toolError("child invocation ID is unavailable"), nil, "", nil
 		}
-		return empty, restate.AttachInvocation[TurnResult](ctx, *cmd.InvocationID), nil
+		return empty, restate.AttachInvocation[TurnResult](ctx, *cmd.InvocationID), approvalNote, nil
 	}
 	if call.Name == "steer_subagent" || call.Name == "cancel_subagent" {
 		out, err := w.controlChild(ctx, in, step, call)
-		return out, nil, err
+		return out, nil, approvalNote, err
 	}
 	if machine {
 		awake := restate.Awakeable[agentloop.ToolResult](ctx)
@@ -457,22 +476,22 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 			return terminal(w.deps.Machine.Dispatch(rc, MachineDispatch{Turn: in.SubmitRequest, Call: call, AwakeableID: id, ApprovalEventID: approvalEventID}))
 		},
 			restate.WithName("dispatch-machine-tool"), restate.WithMaxRetryAttempts(1)); err != nil {
-			return empty, nil, err
+			return empty, nil, "", err
 		}
 		out, err := waitInteraction(ctx, awake, awake.Result, stop, w.cfg.InteractionTimeout)
-		return out, nil, err
+		return out, nil, approvalNote, err
 	}
 	if isSandboxTool(call.Name) && w.deps.Sandbox != nil {
 		current := result.Sandbox
 		ref, err := restate.Run(ctx, func(rc restate.RunContext) (SandboxRef, error) { return w.deps.Sandbox.Ensure(rc, in, current) },
 			restate.WithName("ensure-sandbox-actor"), restate.WithMaxRetryAttempts(1))
 		if err != nil {
-			return empty, nil, err
+			return empty, nil, "", err
 		}
 		result.Sandbox = ref
 		saved, err := restate.Object[SandboxRef](ctx, chatService, in.ChatID, "RecordSandboxActivity").Request(ref)
 		if err != nil {
-			return empty, nil, err
+			return empty, nil, "", err
 		}
 		result.Sandbox = saved
 		if current.ActorName != "" && current.ActorName != saved.ActorName {
@@ -516,13 +535,13 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 		}
 	}, restate.WithName("execute-tool-"+call.Name), restate.WithMaxRetryAttempts(1))
 	if err != nil {
-		return empty, nil, err
+		return empty, nil, "", err
 	}
 	if exec.Sandbox.ActorName != "" && exec.Sandbox.ActorName != result.Sandbox.ActorName {
 		previous := result.Sandbox
 		saved, err := restate.Object[SandboxRef](ctx, chatService, in.ChatID, "RecordSandboxActivity").Request(exec.Sandbox)
 		if err != nil {
-			return empty, nil, err
+			return empty, nil, "", err
 		}
 		result.Sandbox = saved
 		if previous.ActorName != "" {
@@ -530,7 +549,7 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 				restate.WithName("delete-replaced-sandbox-actor"), restate.WithMaxRetryAttempts(1))
 		}
 	}
-	return exec.Result, nil, nil
+	return exec.Result, nil, approvalNote, nil
 }
 
 func (w *TurnWorkflow) controlChild(ctx restate.WorkflowContext, in TurnInput, step int, call agentloop.ToolCall) (agentloop.ToolResult, error) {
@@ -575,9 +594,9 @@ func isBuiltinTool(name string) bool {
 
 func localMCPServer(name string) string {
 	switch name {
-	case "project_status", "project_read":
+	case "project_status", "project_read", "machine_list", "machine_read":
 		return "guild-machine"
-	case "project_write", "project_edit", "project_exec":
+	case "project_write", "project_edit", "project_exec", "machine_write", "machine_edit", "machine_exec":
 		return "guild-machine-write"
 	default:
 		return "guild-tools"
@@ -592,11 +611,76 @@ func isSandboxTool(name string) bool {
 	return false
 }
 
-func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, result *TurnResult, step int, call agentloop.ToolCall, origName string, stop restate.DurablePromise[bool], forceHuman bool) (bool, error) {
+// summarizeBuiltinApproval returns a deterministic plain-English sentence for
+// well-known Guild tools so human approval cards stay clear without extra LLM
+// round-trips. Returns "" for tools that benefit from an LLM explanation (such
+// as external MCP integrations or complex shell commands).
+func summarizeBuiltinApproval(toolName, argsJSON string) string {
+	var args map[string]any
+	_ = json.Unmarshal([]byte(argsJSON), &args)
+	str := func(keys ...string) string {
+		for _, k := range keys {
+			if v, ok := args[k].(string); ok && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+		return ""
+	}
+	switch toolName {
+	case "machine_write", "project_write":
+		if path := str("path"); path != "" {
+			return fmt.Sprintf("Write file %q on your paired device.", path)
+		}
+		return "Write a file on your paired device."
+	case "machine_edit", "project_edit":
+		if path := str("path"); path != "" {
+			return fmt.Sprintf("Edit file %q on your paired device.", path)
+		}
+		return "Edit a file on your paired device."
+	case "app_call_function":
+		app := str("app", "app_slug", "slug")
+		fn := str("fn", "function", "name")
+		switch {
+		case app != "" && fn != "":
+			return fmt.Sprintf("Run %q in app %q.", fn, app)
+		case fn != "":
+			return fmt.Sprintf("Run app action %q.", fn)
+		case app != "":
+			return fmt.Sprintf("Run an action in app %q.", app)
+		default:
+			return "Run an app function."
+		}
+	case "project_read", "machine_read":
+		if path := str("path"); path != "" {
+			return fmt.Sprintf("Read file %q from your paired device.", path)
+		}
+		return "Read a file from your paired device."
+	case "project_status", "machine_list":
+		return "Inspect files on your paired device."
+	}
+	return ""
+}
+
+// fallbackBuiltinApproval supplies a readable non-empty fallback when both
+// deterministic formatting and ExplainToolApproval return empty.
+func fallbackBuiltinApproval(toolName, argsJSON string) string {
+	var args map[string]any
+	_ = json.Unmarshal([]byte(argsJSON), &args)
+	switch toolName {
+	case "machine_exec", "project_exec", "exec", "execute", "bash", "shell":
+		if cwd, ok := args["cwd"].(string); ok && strings.TrimSpace(cwd) != "" {
+			return fmt.Sprintf("Run a shell command in %q.", strings.TrimSpace(cwd))
+		}
+		return "Run a shell command on your paired device."
+	}
+	return ""
+}
+
+func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, result *TurnResult, step int, call agentloop.ToolCall, origName string, stop restate.DurablePromise[bool], forceHuman bool, presetSummary string) (bool, string, error) {
 	id := eventID(in.MessageID, step, call.ID, "approval")
 	var arguments any
 	if err := json.Unmarshal([]byte(call.Arguments), &arguments); err != nil {
-		return false, err
+		return false, "", err
 	}
 	lookupName := call.Name
 	if strings.TrimSpace(settings.Approval.UserOverrides[lookupName]) == "" && origName != "" && strings.TrimSpace(settings.Approval.UserOverrides[origName]) != "" {
@@ -620,17 +704,22 @@ func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settin
 	if !forceHuman && (mode == "full_access" || mode == "allow") {
 		decision.Approved = true
 	}
-	if !forceHuman && mode == "approve_for_me" && w.deps.ApprovalJudgeModel != "" {
+	judgeProtocol := settings.Protocol
+	if judgeProtocol == "" {
+		judgeProtocol = agentloop.OpenAIChat
+	}
+	var verdict *agentloop.JudgeVerdict
+	if !forceHuman && mode == "approve_for_me" && strings.TrimSpace(settings.Model) != "" && w.deps.LLM != nil {
 		toolSpanID := eventID(in.MessageID, step, call.ID, "tool")
 		judgeSpanID := eventID(in.MessageID, step, call.ID, "judge")
-		verdict, _ := restate.Run(ctx, func(rc restate.RunContext) (*agentloop.JudgeVerdict, error) {
+		verdict, _ = restate.Run(ctx, func(rc restate.RunContext) (*agentloop.JudgeVerdict, error) {
 			auth, err := w.deps.auth(rc, in.SubmitRequest, settings)
 			if err != nil {
 				return nil, err
 			}
 			req := agentloop.LLMStepRequest{
-				Model:       w.deps.ApprovalJudgeModel,
-				Protocol:    agentloop.OpenAIChat,
+				Model:       settings.Model,
+				Protocol:    judgeProtocol,
 				ChatID:      in.ChatID,
 				TurnID:      in.MessageID,
 				Traceparent: w.deps.traceparent(RootTraceID(in.SubmitRequest), judgeSpanID),
@@ -683,8 +772,51 @@ func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settin
 			decision.Approved = verdict.Approve
 		}
 	}
+	actionSummary := strings.TrimSpace(presetSummary)
+	if actionSummary == "" && verdict != nil && strings.TrimSpace(verdict.Summary) != "" {
+		actionSummary = strings.TrimSpace(verdict.Summary)
+	}
+	if actionSummary == "" && !decision.Approved && waitForMember {
+		actionSummary = summarizeBuiltinApproval(call.Name, call.Arguments)
+		if actionSummary == "" && strings.TrimSpace(settings.Model) != "" && w.deps.LLM != nil {
+			explainSpanID := eventID(in.MessageID, step, call.ID, "explain")
+			explained, _ := restate.Run(ctx, func(rc restate.RunContext) (string, error) {
+				auth, err := w.deps.auth(rc, in.SubmitRequest, settings)
+				if err != nil {
+					return "", nil
+				}
+				req := agentloop.LLMStepRequest{
+					Model:       settings.Model,
+					Protocol:    judgeProtocol,
+					ChatID:      in.ChatID,
+					TurnID:      in.MessageID,
+					Traceparent: w.deps.traceparent(RootTraceID(in.SubmitRequest), explainSpanID),
+				}
+				return agentloop.ExplainToolApproval(rc, func(ctx context.Context, stepReq agentloop.LLMStepRequest) (agentloop.LLMStepResult, error) {
+					return w.deps.llm(in.SubmitRequest).Step(ctx, stepReq, auth, nil, nil)
+				}, req, call.Name, call.Arguments), nil
+			}, restate.WithName("explain-tool-approval"), restate.WithMaxRetryAttempts(1))
+			actionSummary = strings.TrimSpace(explained)
+		}
+		if actionSummary == "" {
+			actionSummary = fallbackBuiltinApproval(call.Name, call.Arguments)
+		}
+	}
 	chat, callID, subagentID := in.ChatID, id, ""
 	payload := map[string]any{"type": "approval_request", "name": call.Name, "arguments": call.Arguments}
+	if actionSummary != "" {
+		payload["summary"] = actionSummary
+	}
+	if verdict != nil {
+		judgePayload := map[string]any{"approve": verdict.Approve}
+		if verdict.Reason != "" {
+			judgePayload["reason"] = verdict.Reason
+		}
+		if verdict.MS > 0 {
+			judgePayload["ms"] = verdict.MS
+		}
+		payload["judge"] = judgePayload
+	}
 	if !decision.Approved && waitForMember && in.SubagentID != "" && in.ApprovalChatID != "" {
 		chat, subagentID = in.ApprovalChatID, in.SubagentID
 		payload["subagent_run_id"], payload["child_chat_id"] = in.SubagentID, in.ChatID
@@ -692,12 +824,14 @@ func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settin
 	payload["call_id"] = callID
 	if err := w.deps.events(ctx, chat, "persist-approval-request", Event{ID: id, Type: "approval_request", RunID: in.MessageID,
 		ApprovalSubagentID: subagentID, Payload: payload}); err != nil {
-		return false, err
+		return false, "", err
 	}
 	decision.CallID = callID
 	var waitErr error
 	expired := false
+	askedMember := false
 	if !decision.Approved && waitForMember {
+		askedMember = true
 		future := restate.Promise[ApprovalDecision](ctx, "approval:"+callID)
 		decision, waitErr = waitInteraction(ctx, future, future.Result, stop, w.cfg.InteractionTimeout)
 		if waitErr != nil {
@@ -711,7 +845,7 @@ func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settin
 	}
 	if err := w.deps.events(ctx, chat, "persist-approval-decision", Event{ID: threads.KagentEventID("approval-decision:" + chat + ":" + callID), Type: "approval_decision", RequestEventID: id,
 		ApprovalSubagentID: subagentID, Payload: decisionPayload}); err != nil {
-		return false, err
+		return false, "", err
 	}
 	if result != nil {
 		if decision.Approved {
@@ -721,9 +855,18 @@ func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settin
 		}
 	}
 	if waitErr != nil {
-		return false, waitErr
+		return false, "", waitErr
 	}
-	return decision.Approved, nil
+	var note string
+	if decision.Approved {
+		switch {
+		case askedMember:
+			note = "[Approved by member via approval card]"
+		case verdict != nil && verdict.Approve:
+			note = "[Auto-approved by approval judge]"
+		}
+	}
+	return decision.Approved, note, nil
 }
 
 var askUserTool = toolDefinition("ask_user", "Ask the member for input.", `{

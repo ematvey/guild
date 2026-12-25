@@ -77,6 +77,30 @@ pub struct Project {
     pub machine_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_manage: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_space_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_spaces: Option<Vec<LinkedProjectSpace>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_count: Option<u32>,
     pub created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned_at: Option<DateTime<Utc>>,
@@ -85,13 +109,38 @@ pub struct Project {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct LinkedProjectSpace {
+    pub space_id: Uuid,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub visibility: String,
+    pub document_count: u32,
+    pub can_edit: bool,
+    pub agent_writable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_members_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_org_wide: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_share_space: Option<bool>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct CreateProjectRequest {
     /// Display label; defaults to the folder's basename when omitted.
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_ids: Option<Vec<Uuid>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -100,6 +149,10 @@ pub struct UpdateProjectRequest {
     pub pinned: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -160,6 +213,10 @@ pub struct Chat {
     /// The chat's latest thread event, falling back to created_at for a chat
     /// with no events: the sidebar's recent-activity sort key.
     pub last_activity_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message_role: Option<String>,
     /// The project (named workspace folder) the chat runs in; None =
     /// folderless. Defaults for old clients.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -253,6 +310,15 @@ pub struct EventRow {
     pub created_at: DateTime<Utc>,
 }
 
+/// One approved local root folder exposed by a Member-owned paired Machine.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct MachineRoot {
+    pub id: String,
+    pub label: String,
+    pub folder: String,
+    pub created_at: DateTime<Utc>,
+}
+
 /// One durable machine-registry row for the machines page (spec §2.3),
 /// joined with the hub's live socket state. Connected rows sort before
 /// offline ones, then by last_seen_at descending.
@@ -275,6 +341,9 @@ pub struct MachineInfo {
     pub last_seen_at: DateTime<Utc>,
     /// The machine's singleton socket is live right now.
     pub connected: bool,
+    /// Member-approved local folders accessible on this Machine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roots: Vec<MachineRoot>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -513,6 +582,8 @@ pub enum StreamEvent {
         call_id: String,
         name: String,
         arguments: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
     },
     /// The approval for `call_id` was decided (by any attached client, or by
     /// the timeout). Updates the card on every client.
@@ -725,6 +796,8 @@ pub enum ThreadEvent {
         call_id: String,
         name: String,
         arguments: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subagent_run_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

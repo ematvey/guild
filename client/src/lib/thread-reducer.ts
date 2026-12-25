@@ -85,6 +85,7 @@ export interface ApprovalBlock {
   callId: string;
   name: string;
   args: string;
+  summary?: string;
   status: "pending" | "approved" | "denied" | "expired";
   reason?: string;
   /// The approval judge's verdict, when it ran and did not approve. Its
@@ -605,6 +606,7 @@ export function foldEvent(acc: ThreadFold, row: ThreadEventRow): void {
         callId: ev.call_id,
         name: ev.name,
         args: ev.arguments,
+        ...(ev.summary ? { summary: ev.summary } : {}),
         status: "pending",
         askedBy: ev.asked_by,
         ...(judge === undefined ? {} : { judge }),
@@ -1358,6 +1360,7 @@ export function createThreadReducer(): ThreadReducer {
             callId: frame.call_id ?? "",
             name: frame.name ?? "tool",
             args: frame.arguments ?? "",
+            ...(frame.summary ? { summary: frame.summary } : {}),
             status: "pending",
           });
           break;

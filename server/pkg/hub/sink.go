@@ -62,7 +62,7 @@ var surfaceFrames = map[string]map[string]bool{
 		"thread_list": true, "chat_status": true, "thread_events": true, "sync_begin": true,
 		"thread_state": true, "sync_done": true, "live_frame": true, "subagent_tree": true,
 		"machine_status": true, "archived_thread_list": true, "project_list": true,
-		"machine_list": true, "chat_tree": true, "chat_row": true, "context_usage": true,
+		"machine_list": true, "chat_tree": true, "chat_row": true, "chat_deleted": true, "context_usage": true,
 	},
 	"control": {
 		"hello": true, "pong": true, "auth_required": true, "displaced": true, "error": true,

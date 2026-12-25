@@ -37,8 +37,7 @@ import {
 import { Textarea } from "@guild/ui/components/textarea";
 import { Skeleton } from "@guild/ui/components/skeleton";
 import { ContextRing } from "../../components/context-ring";
-import { FadeTitle } from "../sidebar/chrome";
-import { projectChipLabel, type PickedProject } from "../projects/projects";
+import type { PickedProject } from "../projects/projects";
 import type { ChatApprovalMode } from "../../lib/api/approvals";
 import { steerThread } from "../../lib/api/runtime";
 import type { OutgoingCommand } from "../../lib/outgoing-command";
@@ -68,60 +67,21 @@ function readOnlyNotice(facts: ThreadFacts, foreign: boolean, deletingAgent: Age
   return "Archived. Unarchive this thread to send a message.";
 }
 
-/** One read-only chip for project + machine. The composer never binds
- *  projects: a chat is projectless unless it was started from a project
- *  (the sidebar project row's "+", which pre-picks the binding). The
- *  executing machine is project-derived: an existing chat inherits its bound
- *  project's machine, a new chat the picked project's. The dot renders only
- *  for a remote machine (on desktop the local machine executes its own
- *  tools) whose live socket state is known in the machines store. */
-function ProjectChip({
-  project,
-  machineLabel,
-  machineOnline,
-}: {
-  project: PickedProject | null;
-  machineLabel?: string | null;
-  machineOnline?: boolean;
-}) {
-  if (!project) return null;
-  const label = projectChipLabel({ ...project, machine_label: machineLabel });
-  return (
-    <span
-      className="flex h-8 min-w-0 max-w-44 items-center gap-1.5 rounded-full px-2 text-muted-foreground pointer-coarse:h-10"
-      title={machineOnline === undefined ? label : `${label} (${machineOnline ? "online" : "offline"})`}
-    >
-      {machineOnline !== undefined && (
-        <span
-          role="img"
-          aria-label={machineOnline ? "Online" : "Offline"}
-          className={`size-2 shrink-0 rounded-full ${machineOnline ? "bg-emerald-500" : "bg-muted-foreground/60"}`}
-        />
-      )}
-      <FadeTitle text={label} />
-    </span>
-  );
-}
-
-/** Interactive project picker on a new unsent thread; falls back to the
- *  read-only ProjectChip once the thread exists. */
+/** Interactive project picker on a new unsent thread. Active threads display
+ *  their project in the header breadcrumb and move via the thread menu. */
 function ProjectSelector({
   project,
   projects,
-  machineLabel,
-  machineOnline,
   disabled,
   onPick,
 }: {
   project: PickedProject | null;
   projects?: PickedProject[];
-  machineLabel?: string | null;
-  machineOnline?: boolean;
   disabled?: boolean;
   onPick?: (project: PickedProject | null) => void;
 }) {
   if (!onPick || !projects || projects.length === 0) {
-    return <ProjectChip project={project} machineLabel={machineLabel} machineOnline={machineOnline} />;
+    return null;
   }
   return (
     <DropdownMenu>
@@ -160,16 +120,9 @@ function ProjectSelector({
                 className={selected ? "bg-foreground/[0.06]" : undefined}
               >
                 <Icon icon={Folder01Icon} className="size-4 shrink-0" aria-hidden="true" />
-                <div className="min-w-0 flex-1">
-                  <FadeText className="text-sm text-foreground" fadeWidth={12}>
-                    {p.name}
-                  </FadeText>
-                  {p.machine_label && (
-                    <FadeText className="text-xs text-muted-foreground" fadeWidth={12}>
-                      {p.machine_label}
-                    </FadeText>
-                  )}
-                </div>
+                <FadeText className="min-w-0 flex-1 text-sm text-foreground" fadeWidth={12}>
+                  {p.name}
+                </FadeText>
                 {selected && (
                   <Icon icon={Tick02Icon} className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
                 )}
@@ -236,7 +189,7 @@ function ApprovalModeMenu({
                   <div className={`text-sm font-medium ${m === "full_access" ? "text-amber-500" : "text-foreground"}`}>
                     {entry.label}
                   </div>
-                  <div className="mt-0.5 text-xs text-muted-foreground">{entry.hint}</div>
+                  <div className="mt-0.5 text-sm text-muted-foreground">{entry.hint}</div>
                 </div>
                 {selected && <Icon icon={Tick02Icon} className="mt-0.5 size-3.5 shrink-0 text-foreground" />}
               </div>
@@ -274,11 +227,8 @@ export function ThreadComposer({
   currentProject,
   availableProjects,
   onPickProject,
-  machineLabel,
-  machineOnline,
   centered = false,
   centeredHeading = "What should we work on?",
-  onlineMachines,
   setComposerEl,
 }: {
   assistantInbox: boolean;
@@ -687,7 +637,7 @@ export function ThreadComposer({
                       {item.name}
                     </FadeText>
                     {item.kind === "project" && (
-                      <span className="shrink-0 text-xs text-muted-foreground/80">Project</span>
+                      <span className="shrink-0 text-sm text-muted-foreground/80">Project</span>
                     )}
                     {subtitle && (
                       <FadeText className="flex-1 text-sm text-muted-foreground" fadeWidth={16}>
@@ -979,14 +929,14 @@ export function ThreadComposer({
                 </DropdownMenuContent>
               </DropdownMenu>
               {!assistantInbox && <ApprovalModeMenu {...approval} />}
-              <ProjectSelector
-                project={currentProject}
-                projects={viewChatId === null ? availableProjects : undefined}
-                machineLabel={machineLabel}
-                machineOnline={machineOnline}
-                disabled={busy || navigating || holdingFirstSend}
-                onPick={viewChatId === null ? onPickProject : undefined}
-              />
+              {viewChatId === null && (
+                <ProjectSelector
+                  project={currentProject}
+                  projects={availableProjects}
+                  disabled={busy || navigating || holdingFirstSend}
+                  onPick={onPickProject}
+                />
+              )}
             </div>
             <div className="flex min-w-0 max-w-[55%] items-center gap-1">
               {!assistantInbox && <ContextRing chatId={viewChatId} />}
@@ -1056,16 +1006,6 @@ export function ThreadComposer({
               </Button>
             </div>
           </div>
-        </div>
-      )}
-      {showCentered && onlineMachines && onlineMachines.length > 0 && (
-        <div className="mt-3.5 flex flex-wrap items-center justify-center gap-x-5 gap-y-1 text-xs text-muted-foreground/75">
-          {onlineMachines.map((m) => (
-            <span key={m.name} className="inline-flex items-center gap-1.5">
-              <span aria-hidden="true" className="size-1.5 rounded-full bg-emerald-500" />
-              <span>{m.name} online</span>
-            </span>
-          ))}
         </div>
       )}
     </div>

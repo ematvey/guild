@@ -2,15 +2,18 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { useRef } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { sendChatNoStream, uploadAttachment } from "../../../lib/api/chats";
+import { createChat, sendChatNoStream, uploadAttachment } from "../../../lib/api/chats";
+import { readDraft, writeDraft } from "../../../lib/drafts";
 import { BrowserSendStore } from "../../../lib/browser-send-store";
 import type { DraftAttachment } from "../../../lib/outgoing-command";
+import type { RoutePatch } from "../route";
 import { useComposer } from "./use-composer";
 import { useOutgoing } from "./use-outgoing";
 import { useThreadStore } from "./use-thread-store";
 
 vi.mock("../../../lib/api/chats", async (original) => ({
   ...(await original<typeof import("../../../lib/api/chats")>()),
+  createChat: vi.fn(),
   uploadAttachment: vi.fn(),
   sendChatNoStream: vi.fn(),
 }));
@@ -143,4 +146,77 @@ it("dismisses a failed outgoing command without wiping the composer draft", asyn
   expect(commands.size).toBe(0);
   expect(forgetSpy).toHaveBeenCalledWith(command!.id);
   expect(result.current.composer.promptRef.current).toBe("check again pls");
+});
+
+function createMemoryStorage(): Storage {
+  const data = new Map<string, string>();
+  return {
+    get length() {
+      return data.size;
+    },
+    clear: () => data.clear(),
+    getItem: (key: string) => data.get(key) ?? null,
+    key: (index: number) => [...data.keys()][index] ?? null,
+    removeItem: (key: string) => {
+      data.delete(key);
+    },
+    setItem: (key: string, value: string) => {
+      data.set(key, String(value));
+    },
+  };
+}
+
+function useScratchHarness({ pushRoute }: { pushRoute: (next: RoutePatch) => void }) {
+  const chatId: string | null = null;
+  const thread = useThreadStore(chatId);
+  const composer = useComposer({
+    email: "alice@example.com",
+    chatId,
+    onSignOut: () => {},
+    openChatIdRef: thread.openChatIdRef,
+  });
+  const outgoing = useOutgoing({
+    composer,
+    thread,
+    chatId,
+    busy: false,
+    outgoingScope: "test",
+    target: {
+      openRow: undefined,
+      currentProject: null,
+      pickedProjectRef: useRef({ id: "proj-1", name: "Roadmap" }),
+      approvalMode: "default",
+    },
+    justCreatedChatRef: useRef(null),
+    pushRoute,
+  });
+  return { composer, outgoing };
+}
+
+it("preserves the /chats/new scratch draft when sending from Project Home with preserveOriginDraft", async () => {
+  vi.stubGlobal("localStorage", createMemoryStorage());
+  vi.mocked(createChat).mockResolvedValueOnce("created-chat-1");
+  vi.mocked(sendChatNoStream).mockResolvedValueOnce({} as any);
+  const saveDraftSpy = vi.spyOn(BrowserSendStore.prototype, "saveDraft").mockResolvedValue(undefined);
+  const pushRoute = vi.fn();
+
+  const { result } = renderHook(useScratchHarness, { initialProps: { pushRoute } });
+  await waitFor(() => expect(result.current.composer.filesReady).toBe(true));
+
+  act(() => {
+    writeDraft(result.current.composer.draftStorage, null, "Keep my scratch draft");
+    result.current.composer.setPrompt("Keep my scratch draft");
+  });
+  saveDraftSpy.mockClear();
+
+  await act(() =>
+    result.current.outgoing.send("normal", "Project Home prompt", {
+      preserveOriginDraft: true,
+    }),
+  );
+
+  expect(pushRoute).toHaveBeenCalledWith({ chatId: "created-chat-1", projectId: "proj-1", overlay: null });
+  expect(readDraft(result.current.composer.draftStorage, null)).toBe("Keep my scratch draft");
+  expect(result.current.composer.promptRef.current).toBe("Keep my scratch draft");
+  expect(saveDraftSpy).not.toHaveBeenCalledWith(null, []);
 });

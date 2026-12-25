@@ -69,15 +69,191 @@ describe("ChatsPanel archived section", () => {
     fireEvent.click(screen.getByText("old-notes"));
     expect(screen.getByText("No chats yet.")).toBeDefined();
   });
+
+  it("allows loading older active chats inside an archived project", () => {
+    const archived = project("p-arch-paged", "Archived paged");
+    const onLoadMoreProject = vi.fn();
+    const activeInArchived = {
+      ...chat("c-active-1", "Active in archived", archived.id),
+      archived: false,
+    };
+    const { rerender } = render(
+      <ChatsPanel
+        grouping={sidebarGrouping([activeInArchived])}
+        archivedChats={[]}
+        loadingChats={false}
+        projects={[]}
+        archivedProjects={[archived]}
+        chatId={null}
+        onOpenChat={() => {}}
+        onNewProject={() => {}}
+        hasMoreProject={(id) => id === archived.id}
+        onLoadMoreProject={onLoadMoreProject}
+      />,
+    );
+    fireEvent.click(screen.getByText("Archived"));
+    fireEvent.click(screen.getByText("Archived paged"));
+    const archivedRegion = within(screen.getByRole("region", { name: "Archived" }));
+    fireEvent.click(archivedRegion.getByRole("button", { name: "Show more" }));
+    expect(onLoadMoreProject).toHaveBeenCalledWith(archived.id);
+
+    rerender(
+      <ChatsPanel
+        grouping={sidebarGrouping([activeInArchived])}
+        archivedChats={[]}
+        loadingChats={false}
+        projects={[]}
+        archivedProjects={[archived]}
+        chatId={null}
+        onOpenChat={() => {}}
+        onNewProject={() => {}}
+        hasMoreProject={(id) => id === archived.id}
+        loadingMoreProject={(id) => id === archived.id}
+        onLoadMoreProject={onLoadMoreProject}
+      />,
+    );
+    expect(
+      within(screen.getByRole("region", { name: "Archived" })).getByRole("button", { name: "Loading…" }),
+    ).toBeDefined();
+  });
+
+  it("keeps a collaborator's chat reachable under Chats when its shared project is archived or inaccessible", () => {
+    const visibleProject = project("p-visible", "Visible Project");
+    const collabChat = {
+      ...chat("c-orphan", "Collaborator private chat", "p-archived-by-owner"),
+      archived: false,
+      project_name: "Secret Owner Project",
+    };
+    const normalChat = {
+      ...chat("c-normal", "Regular chat", null),
+      archived: false,
+    };
+    render(
+      <ChatsPanel
+        grouping={sidebarGrouping([collabChat, normalChat])}
+        projects={[visibleProject]}
+        archivedProjects={[]}
+        loadingChats={false}
+        chatId={null}
+        onOpenChat={() => {}}
+      />,
+    );
+    const chatsRegion = within(screen.getByRole("region", { name: "Chats" }));
+    expect(chatsRegion.getByText("Collaborator private chat")).toBeDefined();
+    expect(chatsRegion.getByText("Regular chat")).toBeDefined();
+    expect(screen.queryByText("Secret Owner Project")).toBeNull();
+  });
+
+  it("paginates orphaned shared-project chats under Chats without exposing project metadata", () => {
+    const visibleProject = project("p-visible", "Visible Project");
+    const archivedProject = project("p-archived", "Own Archived Project");
+    const orphanedId = "p-archived-by-owner";
+    const onLoadMoreRecent = vi.fn();
+    const onLoadMoreProject = vi.fn();
+    const chats = [
+      { ...chat("c-normal", "Regular chat", null), archived: false },
+      { ...chat("c-vis", "Visible project chat", visibleProject.id), archived: false },
+      { ...chat("c-arch", "Archived project chat", archivedProject.id), archived: false },
+      {
+        ...chat("c-orphan", "Collaborator private chat", orphanedId),
+        archived: false,
+        project_name: "Secret Owner Project",
+      },
+    ];
+    const grouping = sidebarGrouping(chats);
+
+    // While projects are still loading (null), project scopes are not treated as orphaned.
+    const { rerender } = render(
+      <ChatsPanel
+        grouping={grouping}
+        projects={null}
+        archivedProjects={null}
+        loadingChats={false}
+        chatId={null}
+        onOpenChat={() => {}}
+        hasMoreProject={(id) => id === orphanedId || id === visibleProject.id || id === archivedProject.id}
+        onLoadMoreRecent={onLoadMoreRecent}
+        onLoadMoreProject={onLoadMoreProject}
+      />,
+    );
+    expect(
+      within(screen.getByRole("region", { name: "Chats" })).queryByRole("button", { name: "Show more" }),
+    ).toBeNull();
+
+    // Once projects load, orphaned scopes show "Show more" under Chats and paginate only orphaned scopes.
+    rerender(
+      <ChatsPanel
+        grouping={grouping}
+        projects={[visibleProject]}
+        archivedProjects={[archivedProject]}
+        loadingChats={false}
+        chatId={null}
+        onOpenChat={() => {}}
+        hasMoreProject={(id) => id === orphanedId || id === visibleProject.id || id === archivedProject.id}
+        onLoadMoreRecent={onLoadMoreRecent}
+        onLoadMoreProject={onLoadMoreProject}
+      />,
+    );
+    const chatsRegion = within(screen.getByRole("region", { name: "Chats" }));
+    expect(screen.queryByText("Secret Owner Project")).toBeNull();
+    fireEvent.click(chatsRegion.getByRole("button", { name: "Show more" }));
+    expect(onLoadMoreRecent).not.toHaveBeenCalled();
+    expect(onLoadMoreProject).toHaveBeenCalledTimes(1);
+    expect(onLoadMoreProject).toHaveBeenCalledWith(orphanedId);
+
+    // Loading state for an orphaned project disables and labels the Chats "Show more" button.
+    rerender(
+      <ChatsPanel
+        grouping={grouping}
+        projects={[visibleProject]}
+        archivedProjects={[archivedProject]}
+        loadingChats={false}
+        chatId={null}
+        onOpenChat={() => {}}
+        hasMoreProject={(id) => id === orphanedId}
+        loadingMoreProject={(id) => id === orphanedId}
+        onLoadMoreRecent={onLoadMoreRecent}
+        onLoadMoreProject={onLoadMoreProject}
+      />,
+    );
+    const loadingBtn = within(screen.getByRole("region", { name: "Chats" })).getByRole("button", { name: "Loading…" });
+    expect((loadingBtn as HTMLButtonElement).disabled).toBe(true);
+
+    // When both recent and orphaned scopes have more pages, clicking "Show more" loads both.
+    onLoadMoreRecent.mockClear();
+    onLoadMoreProject.mockClear();
+    rerender(
+      <ChatsPanel
+        grouping={grouping}
+        projects={[visibleProject]}
+        archivedProjects={[archivedProject]}
+        loadingChats={false}
+        chatId={null}
+        onOpenChat={() => {}}
+        hasMoreRecent
+        hasMoreProject={(id) => id === orphanedId}
+        onLoadMoreRecent={onLoadMoreRecent}
+        onLoadMoreProject={onLoadMoreProject}
+      />,
+    );
+    fireEvent.click(within(screen.getByRole("region", { name: "Chats" })).getByRole("button", { name: "Show more" }));
+    expect(onLoadMoreRecent).toHaveBeenCalledTimes(1);
+    expect(onLoadMoreProject).toHaveBeenCalledTimes(1);
+    expect(onLoadMoreProject).toHaveBeenCalledWith(orphanedId);
+  });
 });
 
-it("shows synced pins, keeps project threads in Recent, and hides archived project threads there", () => {
+it("shows synced pins, keeps project threads under their project tree, and hides archived project threads", () => {
   const liveProject = { ...project("active", "Active folder"), pinned_at: "2026-01-01T00:00:00Z" };
   const oldProject = project("old", "Archived folder");
   const liveChat = {
     ...chat("live", "Active conversation", liveProject.id),
     archived: false,
     pinned_at: "2026-01-02T00:00:00Z",
+  };
+  const looseChat = {
+    ...chat("loose", "Loose conversation", null),
+    archived: false,
   };
   const hidden = {
     ...chat("hidden", "Hidden conversation", oldProject.id),
@@ -87,7 +263,7 @@ it("shows synced pins, keeps project threads in Recent, and hides archived proje
   const onPinChat = vi.fn();
   render(
     <ChatsPanel
-      grouping={sidebarGrouping([liveChat, hidden])}
+      grouping={sidebarGrouping([liveChat, looseChat, hidden])}
       projects={[liveProject]}
       archivedProjects={[oldProject]}
       loadingChats={false}
@@ -98,15 +274,14 @@ it("shows synced pins, keeps project threads in Recent, and hides archived proje
     />,
   );
   const pinned = within(screen.getByRole("region", { name: "Pinned" }));
-  const recent = within(screen.getByRole("region", { name: "Chats and tasks" }));
-  expect(pinned.getAllByText("Active conversation")).toHaveLength(1);
-  expect(pinned.queryByLabelText("Pinned")).toBeNull();
-  expect(recent.getByText("Active conversation")).toBeDefined();
-  expect(recent.queryByLabelText("Pinned")).toBeNull();
-  expect(recent.queryByRole("button", { name: "Unpin" })).toBeNull();
+  const recent = within(screen.getByRole("region", { name: "Chats" }));
+  // Active project auto-expands in Pinned, showing both the pinned thread and its nested project entry.
+  expect(pinned.getAllByText("Active conversation").length).toBeGreaterThanOrEqual(1);
+  expect(recent.getByText("Loose conversation")).toBeDefined();
+  expect(recent.queryByText("Active conversation")).toBeNull();
   expect(screen.queryByText("Hidden conversation")).toBeNull();
   expect(screen.getAllByText("Active folder")).toHaveLength(1);
-  fireEvent.contextMenu(recent.getByText("Active conversation"));
+  fireEvent.contextMenu(pinned.getAllByText("Active conversation")[0]!);
   fireEvent.click(screen.getByRole("menuitem", { name: "Unpin" }));
   expect(onPinChat).toHaveBeenCalledWith(liveChat.id, false);
 });
@@ -129,82 +304,13 @@ it("keeps sidebar sections and project folders as the member left them when swit
   const pins = screen.getByRole("button", { name: /^Pinned$/ });
   fireEvent.click(pins);
   rerender(panel("c-project", folder.id));
-  expect(screen.queryByText("Project folder")).toBeNull();
+  expect(screen.getByText("Project folder")).toBeDefined();
   rerender(panel("c-pinned-project", pinned.id));
   expect(pins.getAttribute("aria-expanded")).toBe("false");
 
   rerender(panel(null, pinned.id));
   expect(pins.getAttribute("aria-expanded")).toBe("true");
-  expect(screen.getByText("Pinned folder").closest("button")!.getAttribute("aria-expanded")).toBe("true");
-});
-
-it("opens a project destination from its list row", () => {
-  const folder = project("p-work", "Work folder");
-  const onOpenProject = vi.fn();
-  const props = {
-    grouping: sidebarGrouping([]),
-    mode: "projects" as const,
-    projects: [folder],
-    loadingChats: false,
-    chatId: null,
-    onOpenChat: vi.fn(),
-    onOpenProject,
-  };
-  const { rerender } = render(<ChatsPanel {...props} />);
-  const row = screen.getByRole("button", { name: /Work folder/ });
-  expect(row.textContent?.startsWith("dev-1Work folder")).toBe(true);
-  expect(row.querySelector("time")?.getAttribute("dateTime")).toBe(folder.created_at);
-  expect(row.querySelector('[data-icon="folder"]')).toBeNull();
-  fireEvent.click(row);
-  expect(onOpenProject).toHaveBeenCalledWith(folder.id);
-
-  rerender(<ChatsPanel {...props} projectId={folder.id} />);
-  expect(screen.getByRole("heading", { name: folder.name })).toBeDefined();
-  expect(screen.getByText("No chats yet.")).toBeDefined();
-});
-
-it("renders cloud-only projects without offline machine dots and navigates to project workspace", () => {
-  const cloud: Project = {
-    id: "p-cloud",
-    name: "Q3 Launch",
-    folder: "",
-    machine_id: "",
-    machine_label: null,
-    space_id: "sp-cloud",
-    created_at: "2026-01-01T00:00:00Z",
-  };
-  const onOpenProjectWorkspace = vi.fn();
-  const { rerender } = render(
-    <ChatsPanel
-      grouping={sidebarGrouping([])}
-      mode="projects"
-      projects={[cloud]}
-      loadingChats={false}
-      chatId={null}
-      onOpenChat={() => {}}
-      onOpenProjectWorkspace={onOpenProjectWorkspace}
-    />,
-  );
-  expect(screen.getByText("Cloud")).toBeDefined();
-  expect(screen.queryByRole("img", { name: "Offline" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Open project workspace" }));
-  expect(onOpenProjectWorkspace).toHaveBeenCalledWith("p-cloud");
-
-  rerender(
-    <ChatsPanel
-      grouping={sidebarGrouping([])}
-      mode="projects"
-      projects={[cloud]}
-      projectId={cloud.id}
-      loadingChats={false}
-      chatId={null}
-      onOpenChat={() => {}}
-      onOpenProjectWorkspace={onOpenProjectWorkspace}
-    />,
-  );
-  expect(screen.getByText("Cloud project")).toBeDefined();
-  fireEvent.click(screen.getByRole("tab", { name: "Workspace" }));
-  expect(onOpenProjectWorkspace).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("button", { name: "Collapse Pinned folder" }).getAttribute("aria-expanded")).toBe("true");
 });
 
 describe("ChatsPanel history pagination", () => {
@@ -231,5 +337,63 @@ describe("ChatsPanel history pagination", () => {
     );
     expect(screen.getByText(active.title!)).toBeDefined();
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
+  it("triggers server pagination callbacks and shows loading state for Chats, Projects, and Archived", () => {
+    const onLoadMoreRecent = vi.fn();
+    const onLoadMoreProject = vi.fn();
+    const onLoadMoreArchived = vi.fn();
+    const proj = project("p-big", "Big project");
+    const chats = [
+      { ...chat("u-1", "Recent 1", null), archived: false },
+      { ...chat("p-1", "Proj chat 1", proj.id), archived: false },
+    ];
+    const { rerender } = render(
+      <ChatsPanel
+        grouping={sidebarGrouping(chats)}
+        projects={[proj]}
+        archivedChats={[chat("a-1", "Archived 1", null)]}
+        loadingChats={false}
+        chatId={null}
+        onOpenChat={() => {}}
+        hasMoreRecent
+        onLoadMoreRecent={onLoadMoreRecent}
+        hasMoreProject={(id) => id === proj.id}
+        onLoadMoreProject={onLoadMoreProject}
+        hasMoreArchived
+        onLoadMoreArchived={onLoadMoreArchived}
+      />,
+    );
+
+    const recentRegion = within(screen.getByRole("region", { name: "Chats" }));
+    fireEvent.click(recentRegion.getByRole("button", { name: "Show more" }));
+    expect(onLoadMoreRecent).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand Big project" }));
+    const projectsRegion = within(screen.getByRole("region", { name: "Projects" }));
+    fireEvent.click(projectsRegion.getByRole("button", { name: "Show more" }));
+    expect(onLoadMoreProject).toHaveBeenCalledWith(proj.id);
+
+    fireEvent.click(screen.getByText("Archived"));
+    const archivedRegion = within(screen.getByRole("region", { name: "Archived" }));
+    fireEvent.click(archivedRegion.getByRole("button", { name: "Show more" }));
+    expect(onLoadMoreArchived).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <ChatsPanel
+        grouping={sidebarGrouping(chats)}
+        projects={[proj]}
+        archivedChats={[chat("a-1", "Archived 1", null)]}
+        loadingChats={false}
+        chatId={null}
+        onOpenChat={() => {}}
+        hasMoreRecent
+        loadingMoreRecent
+        onLoadMoreRecent={onLoadMoreRecent}
+      />,
+    );
+    expect(
+      within(screen.getByRole("region", { name: "Chats" })).getByRole("button", { name: "Loading…" }),
+    ).toBeDefined();
   });
 });

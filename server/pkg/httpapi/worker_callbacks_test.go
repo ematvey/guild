@@ -35,15 +35,6 @@ import (
 	"guild.dev/server/pkg/threads"
 )
 
-type spyMachineReader struct {
-	calls atomic.Int32
-}
-
-func (s *spyMachineReader) ReadProjectFile(_ context.Context, _, _, _, _ string) ([]byte, error) {
-	s.calls.Add(1)
-	return []byte("# Project AGENTS.md"), nil
-}
-
 type noopAppInvoker struct{}
 
 func (noopAppInvoker) CheckReach(_ context.Context, _ apps.Viewer, integration, tool string) (*apps.ToolMetadata, error) {
@@ -240,17 +231,24 @@ func TestWorkerCallbacksParityPolicyAndDispatch(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO machines (machine_id, org_id, user_id, label) VALUES ($1, $2, $3, 'DevBox')`, machineID, orgID, userID); err != nil {
 		t.Fatalf("insert machine: %v", err)
 	}
+	if _, err := pool.Exec(ctx, `INSERT INTO machine_roots (org_id, user_id, machine_id, label, folder) VALUES ($1, $2, $3, 'Repo', '/repo')`, orgID, userID, machineID); err != nil {
+		t.Fatalf("insert machine root: %v", err)
+	}
 	if _, err := pool.Exec(ctx, `INSERT INTO projects (id, org_id, user_id, name, folder, machine_id) VALUES ($1, $2, $3, 'Repo', '/repo', $4)`, projectID, orgID, userID, machineID); err != nil {
 		t.Fatalf("insert project: %v", err)
 	}
 
 	disp := machines.NewDispatcher(nil, 5*time.Second)
-	machineTools := machines.NewMCPHandler(machines.MCPConfig{
+	execPolicy, err := machines.LoadExecPolicy("../../assets/exec_policy_base.rules", nil)
+	if err != nil {
+		t.Fatalf("LoadExecPolicy: %v", err)
+	}
+	machineTools := machines.NewToolHandler(machines.ToolHandlerConfig{
 		Pool:       pool,
 		Dispatcher: disp,
+		Policy:     execPolicy,
 	})
 	guildTools := mcptools.NewHandler(mcptools.Deps{Apps: appsSvc, Skills: skillsSvc})
-	spyReader := &spyMachineReader{}
 	dispatchWG := &sync.WaitGroup{}
 
 	const key = "internal-test-key"
@@ -258,7 +256,7 @@ func TestWorkerCallbacksParityPolicyAndDispatch(t *testing.T) {
 	registerWorkerCallbacks(
 		mux, key, restateexec.NewIngressClient(restateIngress.URL), pool,
 		authStore, rtStore, machineTools, guildTools,
-		push.NewNotifier(nil, nil, nil), logger, skillsSvc, projectsStore, spyReader, mcpAgg,
+		push.NewNotifier(nil, nil, nil), logger, skillsSvc, projectsStore, mcpAgg,
 		2*time.Second, dispatchWG, nil,
 	)
 
@@ -339,7 +337,7 @@ func TestWorkerCallbacksParityPolicyAndDispatch(t *testing.T) {
 		t.Fatalf("expected required=false always_ask=false, got %+v", approvalResp)
 	}
 
-	// 2. PromptSectionsPath guards projects.ReadProjectAgentsMD with includeMachine.
+	// 2. PromptSectionsPath omits machine instructions when DisableMachineTools=true.
 	noMachTurn := insertTurn(restateexec.SubmitRequest{
 		ChildToolPolicy: &agentloop.ToolPolicy{DisableMachineTools: true},
 	}, true)
@@ -349,14 +347,14 @@ func TestWorkerCallbacksParityPolicyAndDispatch(t *testing.T) {
 	}
 	var sections agentloop.PromptSections
 	_ = json.Unmarshal(rec.Body.Bytes(), &sections)
-	if sections.MachineInstructions != "" || spyReader.calls.Load() != 0 {
-		t.Fatalf("expected ReadProjectAgentsMD skipped when includeMachine=false; calls=%d instructions=%q", spyReader.calls.Load(), sections.MachineInstructions)
+	if strings.Contains(sections.MachineInstructions, "## Paired Machines") {
+		t.Fatalf("expected paired machines section omitted when includeMachine=false; got %q", sections.MachineInstructions)
 	}
 
 	// 3. Composed ParentToolPolicy + ChildToolPolicy enforced across GuildTools, GuildTool, GuildToolApproval, MachineTools, MachineDispatch, PersonalMCP.
 	restrictedTurn := insertTurn(restateexec.SubmitRequest{
 		ParentToolPolicy: &agentloop.ToolPolicy{
-			ToolDenylist: []string{"guild-tools:app_call_function", "guild-machine-write:project_write", "personal-srv:blocked_tool"},
+			ToolDenylist: []string{"guild-tools:app_call_function", "guild-machine-write:machine_write", "personal-srv:blocked_tool"},
 		},
 		ChildToolPolicy: &agentloop.ToolPolicy{
 			ToolDenylist: []string{"guild-tools:thread_search"},
@@ -397,7 +395,7 @@ func TestWorkerCallbacksParityPolicyAndDispatch(t *testing.T) {
 		t.Fatalf("expected 422 for denied GuildToolApprovalPath, got %d", rec.Code)
 	}
 
-	// MachineToolsPath filters denied project_write while keeping project_read.
+	// MachineToolsPath exposes only dynamic machine_* tools, filtering denied machine_write while keeping machine_read.
 	rec = postJSON(restateexec.MachineToolsPath, restrictedTurn)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("MachineToolsPath: %d", rec.Code)
@@ -406,42 +404,71 @@ func TestWorkerCallbacksParityPolicyAndDispatch(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &mTools)
 	var sawRead, sawWrite bool
 	for _, d := range mTools {
-		if d.Name == "project_read" {
+		if strings.HasPrefix(d.Name, "project_") {
+			t.Fatalf("unexpected legacy project_* tool exposed: %q", d.Name)
+		}
+		if d.Name == "machine_read" {
 			sawRead = true
 		}
-		if d.Name == "project_write" {
+		if d.Name == "machine_write" {
 			sawWrite = true
 		}
 	}
 	if !sawRead || sawWrite {
-		t.Fatalf("expected project_read allowed and project_write filtered, sawRead=%v sawWrite=%v", sawRead, sawWrite)
+		t.Fatalf("expected machine_read allowed and machine_write filtered, sawRead=%v sawWrite=%v", sawRead, sawWrite)
 	}
 
-	// MachineDispatchPath: denied write tool gets 403; write tool without receipt gets 400; read tool without receipt gets 202 and resolves awakeable via dispatchWG.
+	// MachineDispatchPath: denied write tool gets 403; legacy project_* tool gets 403; write tool without receipt gets 400; read tool without receipt gets 202 and resolves awakeable via dispatchWG.
 	rec = postJSON(restateexec.MachineDispatchPath, restateexec.MachineDispatch{
-		Turn: restrictedTurn, Call: agentloop.ToolCall{Name: "project_write", Arguments: `{"path":"a.txt","content":"x"}`},
+		Turn: restrictedTurn, Call: agentloop.ToolCall{Name: "machine_write", Arguments: `{"root_id":"018f2c4e-0000-7000-8000-000000000001","path":"a.txt","content":"x"}`},
 		AwakeableID: "prom_write_denied", ApprovalEventID: crypto.UUIDv7(),
 	})
 	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for denied project_write dispatch, got %d", rec.Code)
+		t.Fatalf("expected 403 for denied machine_write dispatch, got %d", rec.Code)
 	}
 	rec = postJSON(restateexec.MachineDispatchPath, restateexec.MachineDispatch{
-		Turn: turn1, Call: agentloop.ToolCall{Name: "project_write", Arguments: `{"path":"a.txt","content":"x"}`},
+		Turn: turn1, Call: agentloop.ToolCall{Name: "project_read", Arguments: `{"path":"a.txt"}`},
+		AwakeableID: "prom_legacy_denied", ApprovalEventID: "",
+	})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for legacy project_read dispatch, got %d", rec.Code)
+	}
+	rec = postJSON(restateexec.MachineDispatchPath, restateexec.MachineDispatch{
+		Turn: turn1, Call: agentloop.ToolCall{Name: "machine_write", Arguments: `{"root_id":"018f2c4e-0000-7000-8000-000000000001","path":"a.txt","content":"x"}`},
 		AwakeableID: "prom_write_no_receipt", ApprovalEventID: "",
 	})
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for project_write without ApprovalEventID, got %d", rec.Code)
+		t.Fatalf("expected 400 for machine_write without ApprovalEventID, got %d", rec.Code)
+	}
+	// Non-allowlisted machine_exec without receipt still gets 400.
+	rec = postJSON(restateexec.MachineDispatchPath, restateexec.MachineDispatch{
+		Turn: turn1, Call: agentloop.ToolCall{Name: "machine_exec", Arguments: `{"root_id":"018f2c4e-0000-7000-8000-000000000001","command":"rm -rf /tmp/example"}`},
+		AwakeableID: "prom_exec_disallowed_no_receipt", ApprovalEventID: "",
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for non-allowlisted machine_exec without ApprovalEventID, got %d", rec.Code)
+	}
+	// Policy-allowlisted machine_exec without receipt gets 202 and resolves awakeable.
+	rec = postJSON(restateexec.MachineDispatchPath, restateexec.MachineDispatch{
+		Turn: turn1, Call: agentloop.ToolCall{Name: "machine_exec", Arguments: `{"root_id":"018f2c4e-0000-7000-8000-000000000001","command":"git status"}`},
+		AwakeableID: "prom_exec_allowed_no_receipt", ApprovalEventID: "",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for policy-allowlisted machine_exec without ApprovalEventID, got %d", rec.Code)
 	}
 	rec = postJSON(restateexec.MachineDispatchPath, restateexec.MachineDispatch{
-		Turn: restrictedTurn, Call: agentloop.ToolCall{Name: "project_status", Arguments: `{}`},
+		Turn: restrictedTurn, Call: agentloop.ToolCall{Name: "machine_list", Arguments: `{}`},
 		AwakeableID: "prom_read_no_receipt", ApprovalEventID: "",
 	})
 	if rec.Code != http.StatusAccepted {
-		t.Fatalf("expected 202 for project_status without ApprovalEventID, got %d", rec.Code)
+		t.Fatalf("expected 202 for machine_list without ApprovalEventID, got %d", rec.Code)
 	}
 	dispatchWG.Wait()
 	if _, ok := resolvedAwakeables.Load("/restate/awakeables/prom_read_no_receipt/resolve"); !ok {
 		t.Fatal("expected dispatchWG.Wait() to complete after resolving machine awakeable")
+	}
+	if _, ok := resolvedAwakeables.Load("/restate/awakeables/prom_exec_allowed_no_receipt/resolve"); !ok {
+		t.Fatal("expected policy-allowlisted machine_exec awakeable to resolve without receipt")
 	}
 
 	// PersonalMCPPath filters tools/list and blocks tools/call according to composed policy.
@@ -518,15 +545,34 @@ func TestWorkerCallbacks_CloudProjectSpaceResolutionAndNoMachineBinding(t *testi
 		t.Fatalf("insert profile: %v", err)
 	}
 
+	spaceStore := spaces.NewStore(pool)
+	spaceSvc := spaces.NewService(spaceStore, s3.NewMemoryStore(), spaces.NewConverter("", nil))
+	viewer := spaces.Viewer{OrgID: orgID, UserID: userID, Email: "alice@example.com", Role: "admin"}
+
+	linkedSpace, err := spaceSvc.CreateSpace(ctx, viewer, "Cloud Launch Docs", "", spaces.VisibilityPrivate)
+	if err != nil {
+		t.Fatalf("CreateSpace linked: %v", err)
+	}
+	trueVal := true
+	if _, err := spaceSvc.UpdateSpace(ctx, viewer, linkedSpace.ID, spaces.UpdateSpaceInput{
+		AgentWritable: &trueVal,
+	}); err != nil {
+		t.Fatalf("UpdateSpace linked: %v", err)
+	}
+	projSpaceID := linkedSpace.ID
+
 	projectsStore := projects.NewStore(pool)
-	cloudProj, err := projectsStore.Create(ctx, orgID, userID, "Cloud Launch", "", "")
+	cloudProj, err := projectsStore.CreateWithOptions(ctx, orgID, userID, projects.CreateOptions{
+		Name:     "Cloud Launch",
+		SpaceIDs: []string{projSpaceID},
+		IsAdmin:  true,
+	})
 	if err != nil {
 		t.Fatalf("Create cloud project: %v", err)
 	}
-	if cloudProj.SpaceID == nil || *cloudProj.SpaceID == "" {
-		t.Fatalf("expected cloud project space_id")
+	if cloudProj.SpaceID != nil {
+		t.Fatalf("expected nil legacy space_id on cloud project")
 	}
-	projSpaceID := *cloudProj.SpaceID
 
 	threadsStore := threads.NewStore(pool, nil)
 	chatRow, err := threadsStore.CreateChat(ctx, orgID, userID, nil, &cloudProj.ID)
@@ -537,18 +583,10 @@ func TestWorkerCallbacks_CloudProjectSpaceResolutionAndNoMachineBinding(t *testi
 		t.Fatalf("expected nil/empty chat machine_id for cloud project, got %v", *chatRow.MachineID)
 	}
 
-	spaceStore := spaces.NewStore(pool)
-	spaceSvc := spaces.NewService(spaceStore, s3.NewMemoryStore(), spaces.NewConverter("", nil))
-	viewer := spaces.Viewer{OrgID: orgID, UserID: userID, Email: "alice@example.com", Role: "admin"}
-
-	// Create an on-demand standalone Space (auto_search=false) and tag it via space_refs.
-	onDemandSpace, err := spaceSvc.CreateSpace(ctx, viewer, "Archive Notes", "On-demand notes", spaces.VisibilityOrg)
+	// Create another standalone Space and tag it via space_refs.
+	onDemandSpace, err := spaceSvc.CreateSpace(ctx, viewer, "Archive Notes", "Reference notes", spaces.VisibilityOrg)
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
-	}
-	falseVal := false
-	if _, err := spaceSvc.UpdateSpace(ctx, viewer, onDemandSpace.ID, spaces.UpdateSpaceInput{AutoSearch: &falseVal}); err != nil {
-		t.Fatalf("UpdateSpace auto_search=false: %v", err)
 	}
 	taggedDoc, err := spaceSvc.CreateMarkdownDocument(ctx, viewer, onDemandSpace.ID, spaces.CreateMarkdownInput{
 		Title:   "Tagged Spec",
@@ -593,14 +631,13 @@ func TestWorkerCallbacks_CloudProjectSpaceResolutionAndNoMachineBinding(t *testi
 	users := auth.NewStore(pool)
 	profiles := runtime.NewStore(pool)
 	skillsSvc := skills.NewService(skills.NewStore(pool), s3.NewMemoryStore())
-	machineReader := &spyMachineReader{}
-	machineTools := machines.NewMCPHandler(machines.MCPConfig{Pool: pool})
-	guildTools := mcptools.NewHandler(mcptools.Deps{Spaces: spaceSvc})
+	machineTools := machines.NewToolHandler(machines.ToolHandlerConfig{Pool: pool})
+	guildTools := mcptools.NewHandler(mcptools.Deps{Spaces: spaceSvc, Projects: projectsStore})
 	notifier := push.NewNotifier(push.NewStore(pool), nil, nil)
 
 	mux := http.NewServeMux()
 	const key = "cloud-secret"
-	registerWorkerCallbacks(mux, key, nil, pool, users, profiles, machineTools, guildTools, notifier, logger, skillsSvc, projectsStore, machineReader, nil, time.Second, nil, nil)
+	registerWorkerCallbacks(mux, key, nil, pool, users, profiles, machineTools, guildTools, notifier, logger, skillsSvc, projectsStore, nil, time.Second, nil, nil)
 
 	postJSON := func(path string, body any) *httptest.ResponseRecorder {
 		raw, _ := json.Marshal(body)
@@ -621,10 +658,7 @@ func TestWorkerCallbacks_CloudProjectSpaceResolutionAndNoMachineBinding(t *testi
 	if err := json.Unmarshal(rec.Body.Bytes(), &sections); err != nil {
 		t.Fatalf("decode sections: %v", err)
 	}
-	if machineReader.calls.Load() != 0 {
-		t.Fatalf("expected 0 machineReader calls for cloud project, got %d", machineReader.calls.Load())
-	}
-	for _, want := range []string{projSpaceID, "Cloud Launch", "[project workspace]", "(editable)", onDemandSpace.ID, "Archive Notes"} {
+	for _, want := range []string{projSpaceID, "Cloud Launch Docs", "[linked to project]", "(editable)", onDemandSpace.ID, "Archive Notes"} {
 		if !strings.Contains(sections.SpacesCatalog, want) {
 			t.Fatalf("SpacesCatalog missing %q:\n%s", want, sections.SpacesCatalog)
 		}

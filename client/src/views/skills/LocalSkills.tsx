@@ -17,7 +17,6 @@ import {
 import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
 import { rpcCall } from "../../lib/machine-rpc";
-import { resolveProjectDir } from "../settings/resolve-project-dir";
 import { daemonFs, type BridgeRpc } from "../../lib/fs-bridge";
 import { listSkills, setSkillDisabled } from "../../lib/skills";
 import { skillsPin, skillsUninstall, type SkillInstall } from "./skills-api";
@@ -92,13 +91,12 @@ export async function uninstallSkill(slug: string, rpc: BridgeRpc, localGlobal: 
     () => true,
     () => false,
   );
-  const projectDir = (await resolveProjectDir()) ?? undefined;
   if (!removed) {
-    await rpc("registry.uninstall", { slug, global: localGlobal, project_dir: projectDir });
+    await rpc("registry.uninstall", { slug, global: localGlobal });
     return;
   }
   try {
-    await rpc("registry.uninstall", { slug, global: localGlobal, project_dir: projectDir });
+    await rpc("registry.uninstall", { slug, global: localGlobal });
   } catch {
     // The folder was never materialized here or is already gone — the
     // machine-sync push owns the rest of the fleet.
@@ -157,7 +155,7 @@ export default function LocalSkills() {
       // machine's folders, not server state.
       const fs = daemonFs(rpcCall);
       const scopes = await fs.scopes();
-      const localRows = await listSkills(fs, scopes, (await resolveProjectDir()) ?? undefined);
+      const localRows = await listSkills(fs, scopes);
       setRows(localRows as LocalSkillRow[]);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

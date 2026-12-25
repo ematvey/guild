@@ -160,9 +160,13 @@ describe("PreviewBody", () => {
     failed: false,
   };
 
-  it("shows a markdown file from the decoded text without fetching the blob", () => {
+  it("renders a markdown file from the decoded text as formatted markdown", () => {
     const html = renderToStaticMarkup(<PreviewBody source={source} />);
-    expect(html).toContain("# Notes");
+    expect(html).toContain("<h1");
+    expect(html).toContain("Notes");
+    expect(html).toContain("<p");
+    expect(html).toContain("Body");
+    expect(html).not.toContain("# Notes");
     expect(html).not.toContain("Opening…");
   });
 

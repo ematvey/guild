@@ -1,13 +1,10 @@
 import { memo, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { Add01Icon, ArrowRight01Icon, BubbleChatIcon, CloudIcon, Layers01Icon } from "@hugeicons/core-free-icons";
+import { Add01Icon, ArrowRight01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
-import { Button } from "@guild/ui/components/button";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@guild/ui/components/select";
-import { PageHeader } from "../../components/page-header";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import type { ChatSummary } from "../../lib/api/chats";
 import type { Project } from "../../lib/api/projects";
-import type { MachineInfo } from "../../lib/api/machines";
 import {
   byRecentActivity,
   PROJECT_PAGE_INITIAL,
@@ -17,6 +14,7 @@ import {
   type PickedProject,
   type SidebarGrouping,
 } from "../projects/projects";
+import { MoveToProjectDialog } from "../projects/CreateProjectDialog";
 import { ChatListItem, ProjectHeader } from "./rows";
 import {
   AlertDialog,
@@ -34,6 +32,8 @@ function ChatSection({
   label,
   open,
   onToggle,
+  onLabelClick,
+  active,
   action,
   dropTarget,
   onDragOver,
@@ -43,6 +43,8 @@ function ChatSection({
   label: string;
   open: boolean;
   onToggle: () => void;
+  onLabelClick?: () => void;
+  active?: boolean;
   action?: ReactNode;
   dropTarget?: boolean;
   onDragOver?: (event: DragEvent<HTMLElement>) => void;
@@ -50,18 +52,54 @@ function ChatSection({
   children: ReactNode;
 }) {
   return (
-    <section aria-label={label} className="space-y-0.5 pb-4" onDragOver={onDragOver} onDrop={onDrop}>
-      <div className={`flex h-9 items-center gap-1 rounded-md ${dropTarget ? "ring-1 ring-inset ring-ring/60" : ""}`}>
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={onToggle}
-          className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 text-left text-sm font-medium text-muted-foreground hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
-        >
-          <Icon icon={ArrowRight01Icon} aria-hidden="true" className={`size-3.5 shrink-0 ${open ? "rotate-90" : ""}`} />
-          <FadeText className="whitespace-nowrap">{label}</FadeText>
-        </button>
-        {action}
+    <section aria-label={label} className="space-y-0.5 pb-3" onDragOver={onDragOver} onDrop={onDrop}>
+      <div
+        className={`flex h-8 items-center rounded-md px-2 pointer-coarse:h-9 ${active ? "bg-sidebar-accent" : ""} ${dropTarget ? "ring-1 ring-inset ring-ring/60" : ""}`}
+      >
+        {onLabelClick ? (
+          <div className="flex h-full min-w-0 flex-1 items-center gap-2.5">
+            <button
+              type="button"
+              aria-expanded={open}
+              aria-label={open ? `Collapse ${label}` : `Expand ${label}`}
+              onClick={onToggle}
+              className="inline-flex h-full w-4 shrink-0 items-center justify-center text-muted-foreground transition-colors hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              <Icon
+                icon={ArrowRight01Icon}
+                aria-hidden="true"
+                className={`size-3.5 shrink-0 transition-transform ${open ? "rotate-90" : ""}`}
+              />
+            </button>
+            <button
+              type="button"
+              onClick={onLabelClick}
+              aria-current={active ? "page" : undefined}
+              className={`flex h-full min-w-0 flex-1 items-center text-left text-sm font-medium tracking-wide transition-colors hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring ${
+                active ? "text-sidebar-foreground" : "text-muted-foreground"
+              }`}
+            >
+              <FadeText className="whitespace-nowrap">{label}</FadeText>
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={onToggle}
+            className="flex h-full min-w-0 flex-1 items-center gap-2.5 text-left text-sm font-medium tracking-wide text-muted-foreground transition-colors hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <span className="inline-flex w-4 shrink-0 items-center justify-center">
+              <Icon
+                icon={ArrowRight01Icon}
+                aria-hidden="true"
+                className={`size-3.5 shrink-0 transition-transform ${open ? "rotate-90" : ""}`}
+              />
+            </span>
+            <FadeText className="whitespace-nowrap">{label}</FadeText>
+          </button>
+        )}
+        {action && <div className="-mr-1 flex shrink-0 items-center">{action}</div>}
       </div>
       {open && children}
     </section>
@@ -70,18 +108,16 @@ function ChatSection({
 
 export const ChatsPanel = memo(function ChatsPanel({
   grouping,
-  mode = "history",
   historyFilter,
   onHistoryFilter,
   projects = null,
   archivedProjects,
-  machines,
   projectId,
   onNewChatInProject,
   onNewProject,
   onOpenProject,
-  onOpenProjectWorkspace,
-  onBackToProjects,
+  onOpenProjectsDirectory,
+  projectsPageActive,
   onRenameProject,
   onArchiveProject,
   onUnarchiveProject,
@@ -96,20 +132,28 @@ export const ChatsPanel = memo(function ChatsPanel({
   onArchiveChat,
   onUnarchiveChat,
   onDeleteChat,
+  onMoveChatToProject,
+  hasMoreRecent = false,
+  loadingMoreRecent = false,
+  onLoadMoreRecent,
+  hasMoreProject,
+  loadingMoreProject,
+  onLoadMoreProject,
+  hasMoreArchived = false,
+  loadingMoreArchived = false,
+  onLoadMoreArchived,
 }: {
   grouping: SidebarGrouping;
-  mode?: "history" | "projects";
   historyFilter?: "chats" | "tasks";
   onHistoryFilter?: (filter: "chats" | "tasks" | null) => void;
   projects?: Project[] | null;
   archivedProjects?: Project[] | null;
-  machines?: MachineInfo[] | null;
   projectId?: string | null;
   onNewChatInProject?: (project: PickedProject) => void;
   onNewProject?: () => void;
   onOpenProject?: (id: string) => void;
-  onOpenProjectWorkspace?: (id: string) => void;
-  onBackToProjects?: () => void;
+  onOpenProjectsDirectory?: () => void;
+  projectsPageActive?: boolean;
   onRenameProject?: (id: string, name: string) => void;
   onArchiveProject?: (id: string) => void;
   onUnarchiveProject?: (id: string) => void;
@@ -126,9 +170,20 @@ export const ChatsPanel = memo(function ChatsPanel({
   onArchiveChat?: (id: string) => void;
   onUnarchiveChat?: (id: string) => void;
   onDeleteChat?: (id: string) => void;
+  onMoveChatToProject?: (id: string, projectId: string | null) => Promise<void> | void;
+  hasMoreRecent?: boolean;
+  loadingMoreRecent?: boolean;
+  onLoadMoreRecent?: () => void;
+  hasMoreProject?: (projectId: string) => boolean;
+  loadingMoreProject?: (projectId: string) => boolean;
+  onLoadMoreProject?: (projectId: string) => void;
+  hasMoreArchived?: boolean;
+  loadingMoreArchived?: boolean;
+  onLoadMoreArchived?: () => void;
 }) {
-  const [sections, setSections] = useState({ pinned: true, recent: true, archived: false });
+  const [sections, setSections] = useState({ pinned: true, projects: true, recent: true, archived: false });
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [moveTarget, setMoveTarget] = useState<{ id: string; title: string; projectId: string | null } | null>(null);
   const [limits, setLimits] = useState<Record<string, number>>({});
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
 
@@ -139,16 +194,23 @@ export const ChatsPanel = memo(function ChatsPanel({
     setDragged(null);
     setDropHint(null);
   };
-  const dragProps = (id: string, kind: "chat" | "project", pinned: boolean) => ({
-    draggable: true,
-    onDragStart: (event: DragEvent<HTMLElement>) => {
-      event.stopPropagation();
-      event.dataTransfer.setData("application/x-guild-sidebar-row", id);
-      event.dataTransfer.effectAllowed = pinned ? "move" : "copy";
-      setDragged({ id, kind, pinned });
-    },
-    onDragEnd: finishDrag,
-  });
+  const isCoarsePointer =
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(pointer: coarse)").matches
+      : false;
+  const dragProps = (id: string, kind: "chat" | "project", pinned: boolean) =>
+    isCoarsePointer
+      ? undefined
+      : {
+          draggable: true,
+          onDragStart: (event: DragEvent<HTMLElement>) => {
+            event.stopPropagation();
+            event.dataTransfer.setData("application/x-guild-sidebar-row", id);
+            event.dataTransfer.effectAllowed = pinned ? "move" : "copy";
+            setDragged({ id, kind, pinned });
+          },
+          onDragEnd: finishDrag,
+        };
   const allowDrop = (event: DragEvent<HTMLElement>) => {
     if (!dragged || !event.dataTransfer.types.includes("application/x-guild-sidebar-row")) return;
     event.preventDefault();
@@ -157,11 +219,17 @@ export const ChatsPanel = memo(function ChatsPanel({
 
   const activeProject = projects?.find((project) => project.id === projectId);
   const archivedProject = archivedProjects?.find((project) => project.id === projectId);
-  const activeSection = archivedProject ? "archived" : "pinned";
+  const activeSection = archivedProject ? "archived" : activeProject?.pinned_at ? "pinned" : "projects";
   const hasProject = Boolean(activeProject || archivedProject);
   const activeProjectHeader = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (chatId !== null || !projectId || !hasProject || (!archivedProject && !activeProject?.pinned_at)) return;
+    if (!projectId || !hasProject) return;
+    if (chatId !== null) {
+      // Auto-expand the project whose thread is currently open so the active thread is visible in the tree.
+      setExpanded((current) => (current[projectId] ? current : { ...current, [projectId]: true }));
+      return;
+    }
+    if (!archivedProject && !activeProject?.pinned_at) return;
     setExpanded((current) => ({ ...current, [projectId]: true }));
     setSections((current) => ({ ...current, [activeSection]: true }));
     const frame = requestAnimationFrame(() => activeProjectHeader.current?.scrollIntoView?.({ block: "nearest" }));
@@ -172,12 +240,35 @@ export const ChatsPanel = memo(function ChatsPanel({
     setSections((current) => ({ ...current, [section]: !current[section] }));
   const archivedProjectIds = new Set(archivedProjects?.map((project) => project.id));
   const activeProjectIds = new Set(projects?.map((project) => project.id));
-  const recent = [
+  // Collaborators' private chats whose Project was archived by its owner or had access revoked
+  // retain their project_id while disappearing from active and archived Project lists. Keep them
+  // reachable and paginated under Chats without leaking inaccessible Project metadata.
+  const orphanedProjectEntries =
+    projects === null
+      ? []
+      : Object.entries(grouping.chatsByProject).filter(
+          ([id]) => !activeProjectIds.has(id) && !archivedProjectIds.has(id),
+        );
+  const orphanedProjectChats = orphanedProjectEntries.flatMap(([, chats]) => chats);
+  const orphanedProjectChatIds = new Set(orphanedProjectChats.map((chat) => chat.id));
+  const orphanedProjectIdsWithMore = orphanedProjectEntries
+    .map(([id]) => id)
+    .filter((id) => Boolean(hasMoreProject?.(id)));
+  const hasMoreOrphanedProjects = orphanedProjectIdsWithMore.length > 0;
+  const loadingMoreOrphanedProjects = orphanedProjectEntries.some(([id]) => Boolean(loadingMoreProject?.(id)));
+  const allLiveChats = [
     ...grouping.visible,
+    ...orphanedProjectChats,
     ...Object.entries(grouping.chatsByProject).flatMap(([id, chats]) => (activeProjectIds.has(id) ? chats : [])),
   ].sort(byRecentActivity);
+  // Ungrouped chats (and orphaned project chats) live under "Chats"; visible project threads live under "Projects".
+  const recent =
+    orphanedProjectChats.length > 0
+      ? [...grouping.visible, ...orphanedProjectChats].sort(byRecentActivity)
+      : grouping.visible;
   const renderChat = (chat: ChatSummary, { restricted = false, showChatIcon = false, showActivity = false } = {}) => {
     const sharedInbox = chat.shared_agent_inbox === true;
+    const hideProjectMeta = orphanedProjectChatIds.has(chat.id);
     return (
       <ChatListItem
         key={chat.id}
@@ -185,9 +276,12 @@ export const ChatsPanel = memo(function ChatsPanel({
         showChatIcon={showChatIcon}
         routine={chat.routine?.name}
         scheduledTask={chat.type === "routine"}
-        project={mode !== "projects" && Boolean(chat.project_id)}
+        project={hideProjectMeta ? false : Boolean(chat.project_id)}
+        projectName={hideProjectMeta ? undefined : chat.project_name}
         lastActivity={showActivity ? (chat.last_activity_at ?? chat.created_at) : undefined}
-        hideMenuOnMobile={mode !== "projects"}
+        hoverActivity={chat.last_activity_at ?? chat.created_at}
+        lastMessagePreview={chat.last_message_preview}
+        lastMessageRole={chat.last_message_role}
         active={chat.id === chatId}
         status={{
           generating: !!chat.generating,
@@ -202,6 +296,11 @@ export const ChatsPanel = memo(function ChatsPanel({
         }
         pinned={!!chat.pinned_at}
         onPin={!restricted && !sharedInbox && onPinChat ? () => onPinChat(chat.id, !chat.pinned_at) : undefined}
+        onMoveToProject={
+          !chat.archived && !sharedInbox && onMoveChatToProject && projects && projects.length > 0
+            ? () => setMoveTarget({ id: chat.id, title: chat.title ?? "", projectId: chat.project_id ?? null })
+            : undefined
+        }
         onClick={() => onOpenChat(chat.id)}
         onRename={!chat.archived && !sharedInbox && onRenameChat ? (title) => onRenameChat(chat.id, title) : undefined}
         archiveLabel={chat.archived ? "Unarchive" : undefined}
@@ -227,55 +326,57 @@ export const ChatsPanel = memo(function ChatsPanel({
     const open = !!expanded[project.id];
     const activeIndex = open && projectId === project.id ? history.findIndex((chat) => chat.id === chatId) : -1;
     const limit = Math.max(limits[project.id] ?? PROJECT_PAGE_INITIAL, activeIndex + 1);
-    const machine = project.machine_id ? machines?.find((item) => item.machine_id === project.machine_id) : undefined;
+    const isOwner = project.access_level === undefined || project.access_level === "owner";
+    const canEdit = isOwner || project.access_level === "edit";
     return (
       <div key={project.id}>
         <div ref={projectId === project.id ? activeProjectHeader : undefined}>
           <ProjectHeader
             name={project.name}
-            folder={project.folder}
-            createdAt={project.created_at}
-            machine={
-              project.machine_id
-                ? { name: machine?.name ?? project.machine_label, online: machine?.connected }
-                : undefined
-            }
             status={{
               generating: chats.some((chat) => !!chat.generating),
               working: chats.some((chat) => !!chat.working),
               unread: chats.some((chat) => !!chat.unread),
               blocked: chats.some((chat) => !!chat.blocked),
             }}
-            open={mode === "projects" ? undefined : open}
-            onToggle={() => {
-              if (mode === "projects") onOpenProject?.(project.id);
-              else setExpanded((current) => ({ ...current, [project.id]: !open }));
-            }}
-            onRename={(name) => onRenameProject?.(project.id, name)}
-            onArchive={() => (archived ? onUnarchiveProject : onArchiveProject)?.(project.id)}
+            open={open}
+            active={chatId === null && projectId === project.id}
+            onToggle={() => setExpanded((current) => ({ ...current, [project.id]: !open }))}
+            onOpenProject={!archived && onOpenProject ? () => onOpenProject(project.id) : undefined}
+            onRename={canEdit && onRenameProject ? (name) => onRenameProject(project.id, name) : undefined}
+            onArchive={isOwner ? () => (archived ? onUnarchiveProject : onArchiveProject)?.(project.id) : undefined}
             archiveLabel={archived ? "Unarchive" : undefined}
-            dragProps={!archived && onPinProject ? dragProps(project.id, "project", !!project.pinned_at) : undefined}
+            dragProps={
+              isOwner && !archived && onPinProject ? dragProps(project.id, "project", !!project.pinned_at) : undefined
+            }
             pinned={!!project.pinned_at}
-            onPin={!archived && onPinProject ? () => onPinProject(project.id, !project.pinned_at) : undefined}
+            onPin={
+              isOwner && !archived && onPinProject ? () => onPinProject(project.id, !project.pinned_at) : undefined
+            }
             onNewChat={!archived && onNewChatInProject ? () => onNewChatInProject(project) : undefined}
-            onOpenWorkspace={onOpenProjectWorkspace ? () => onOpenProjectWorkspace(project.id) : undefined}
-            hideMenuOnMobile={mode !== "projects"}
           />
         </div>
-        {open && mode !== "projects" && (
-          <div className="ml-5 space-y-0.5">
+        {open && (
+          <div className="ml-3.5 mt-0.5 space-y-0.5 border-l border-foreground/[0.08] pl-2.5 pb-1">
             {loadingChats && <SkeletonRows rows={2} className="[&>div]:h-8 [&>div]:px-2" />}
             {history.slice(0, limit).map((chat) => renderChat(chat, { restricted: archived }))}
             {!loadingChats && history.length === 0 && (
               <p className="px-2 py-1 text-sm text-muted-foreground">No chats yet.</p>
             )}
-            {history.length > limit && (
+            {(history.length > limit || Boolean(hasMoreProject?.(project.id))) && (
               <button
                 type="button"
-                onClick={() => setLimits((current) => ({ ...current, [project.id]: limit + PROJECT_PAGE_STEP }))}
-                className="ml-1.5 mt-1 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                disabled={Boolean(loadingMoreProject?.(project.id))}
+                onClick={() => {
+                  const nextLimit = limit + PROJECT_PAGE_STEP;
+                  setLimits((current) => ({ ...current, [project.id]: nextLimit }));
+                  if (hasMoreProject?.(project.id) && history.length < nextLimit) {
+                    onLoadMoreProject?.(project.id);
+                  }
+                }}
+                className="ml-1 mt-0.5 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
               >
-                Show more
+                {loadingMoreProject?.(project.id) ? "Loading…" : "Show more"}
               </button>
             )}
           </div>
@@ -285,7 +386,7 @@ export const ChatsPanel = memo(function ChatsPanel({
   };
 
   const pins = [
-    ...recent.flatMap((chat) =>
+    ...allLiveChats.flatMap((chat) =>
       chat.pinned_at
         ? [
             {
@@ -320,185 +421,92 @@ export const ChatsPanel = memo(function ChatsPanel({
     finishDrag();
   };
   const archivedThreads = archivedChats?.filter((chat) => !chat.project_id || !archivedProjectIds.has(chat.project_id));
-  if (mode === "projects") {
-    const project = activeProject ?? archivedProject;
-    const machine = project?.machine_id ? machines?.find((item) => item.machine_id === project.machine_id) : undefined;
-    const machineName = project?.machine_id ? (machine?.name ?? project.machine_label) : null;
-    const isCloudProject = Boolean(project && !project.machine_id && !project.folder);
-    const projectChats = project
-      ? [
-          ...(grouping.chatsByProject[project.id] ?? []),
-          ...(archivedChats ?? []).filter((chat) => chat.project_id === project.id),
-        ].sort(byRecentActivity)
-      : [];
-    return (
-      <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
-        <PageHeader
-          variant="work"
-          inlineActions
-          title={project?.name ?? "Projects"}
-          back={projectId ? { label: "Projects", onClick: () => onBackToProjects?.() } : undefined}
-          actions={
-            project
-              ? !archivedProject && (
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label="New chat"
-                    title="New chat"
-                    onClick={() => onNewChatInProject?.(project)}
-                  >
-                    <Icon icon={Add01Icon} />
-                  </Button>
-                )
-              : !projectId && (
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label="New project"
-                    title="New project"
-                    onClick={onNewProject}
-                  >
-                    <Icon icon={Add01Icon} />
-                  </Button>
-                )
-          }
-        />
-        <div className="work-page-content pb-8 pt-3">
-          {projectId ? (
-            <>
-              {project && (
-                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                  <p className="flex flex-wrap items-baseline gap-x-2 text-muted-foreground">
-                    {isCloudProject ? (
-                      <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
-                        <Icon icon={CloudIcon} className="size-3.5 shrink-0" aria-hidden="true" />
-                        <span>Cloud project</span>
-                      </span>
-                    ) : (
-                      <>
-                        {machineName && (
-                          <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
-                            {machines && (
-                              <span
-                                role="img"
-                                aria-label={machine?.connected ? "Online" : "Offline"}
-                                title={machine?.connected ? "Online" : "Offline"}
-                                className={`size-2 shrink-0 rounded-full ${machine?.connected ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
-                              />
-                            )}
-                            {machineName}
-                          </span>
-                        )}
-                        {project.folder && <span className="break-all">{project.folder}</span>}
-                      </>
-                    )}
-                  </p>
-                  {onOpenProjectWorkspace && (
-                    <div
-                      role="tablist"
-                      aria-label="Project view"
-                      className="inline-flex items-center rounded-lg bg-secondary/70 p-0.5 text-xs"
-                    >
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected="true"
-                        className="inline-flex items-center gap-1.5 rounded-md bg-background px-2.5 py-1 font-medium text-foreground shadow-xs"
-                      >
-                        <Icon icon={BubbleChatIcon} className="size-3.5" aria-hidden="true" />
-                        <span>Chats</span>
-                      </button>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected="false"
-                        onClick={() => onOpenProjectWorkspace(project.id)}
-                        className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium text-muted-foreground transition-colors hover:text-foreground"
-                      >
-                        <Icon icon={Layers01Icon} className="size-3.5" aria-hidden="true" />
-                        <span>Workspace</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-              {projects === null || loadingChats ? (
-                <SkeletonRows rows={3} />
-              ) : !project ? (
-                <p className="text-muted-foreground">This project is unavailable.</p>
-              ) : projectChats.length === 0 ? (
-                <p className="text-muted-foreground">No chats yet.</p>
-              ) : (
-                <section aria-label="Project chats" className="divide-y divide-border border-y border-border">
-                  {projectChats.map((chat) => renderChat(chat, { restricted: chat.archived, showActivity: true }))}
-                </section>
-              )}
-            </>
-          ) : (
-            <section aria-label="Projects" className="divide-y divide-border border-y border-border">
-              {projects === null && <SkeletonRows rows={3} />}
-              {projects?.map((item) => renderProject(item))}
-              {projects?.length === 0 && <p className="py-4 text-muted-foreground">No projects yet.</p>}
-            </section>
-          )}
-        </div>
-      </div>
-    );
-  }
   const history = recent.filter(
     (chat) => !historyFilter || (chat.type === "routine" || Boolean(chat.routine)) === (historyFilter === "tasks"),
   );
   const activeHistoryIndex = chatId === null ? -1 : history.findIndex((chat) => chat.id === chatId);
   const recentLimit = Math.max(limits.recent ?? RECENT_PAGE_INITIAL, activeHistoryIndex + 1);
+  const unpinnedProjects = (projects ?? []).filter((project) => !project.pinned_at);
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col text-sm">
-      <div className="pl-1.5 pr-0.5">
+      <div className="px-2">
+        {(pins.length > 0 || dragged !== null) && (
+          <ChatSection
+            label="Pinned"
+            open={sections.pinned}
+            dropTarget={!!dragged && !dropHint}
+            onToggle={() => toggleSection("pinned")}
+            onDragOver={(event) => {
+              allowDrop(event);
+              if (dropHint) setDropHint(null);
+            }}
+            onDrop={dropOnPinned}
+          >
+            {pins.map((pin) => (
+              <div
+                key={pin.id}
+                className="relative"
+                onDragOver={(event) => {
+                  if (!dragged?.pinned || dragged.id === pin.id || !onReorderPin) return;
+                  event.stopPropagation();
+                  allowDrop(event);
+                  const bounds = event.currentTarget.getBoundingClientRect();
+                  const after = event.clientY >= bounds.top + bounds.height / 2;
+                  if (dropHint?.id !== pin.id || dropHint.after !== after) setDropHint({ id: pin.id, after });
+                }}
+                onDragLeave={(event) => {
+                  if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+                    setDropHint(null);
+                  }
+                }}
+                onDrop={(event) => {
+                  if (!dragged?.pinned) return;
+                  event.stopPropagation();
+                  dropOnPinned(event, pin.id, dropHint?.id === pin.id && dropHint.after);
+                }}
+              >
+                {dropHint?.id === pin.id && (
+                  <div
+                    className={`pointer-events-none absolute inset-x-1 z-20 h-0.5 rounded bg-ring ${dropHint.after ? "bottom-0" : "top-0"}`}
+                  />
+                )}
+                {pin.render()}
+              </div>
+            ))}
+          </ChatSection>
+        )}
         <ChatSection
-          label="Pinned"
-          open={sections.pinned}
-          dropTarget={!!dragged && !dropHint}
-          onToggle={() => toggleSection("pinned")}
-          onDragOver={(event) => {
-            allowDrop(event);
-            if (dropHint) setDropHint(null);
-          }}
-          onDrop={dropOnPinned}
+          label="Projects"
+          open={sections.projects}
+          onToggle={() => toggleSection("projects")}
+          onLabelClick={onOpenProjectsDirectory}
+          active={projectsPageActive}
+          action={
+            onNewProject && (
+              <button
+                type="button"
+                onClick={onNewProject}
+                aria-label="New project"
+                title="New project"
+                className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground pointer-coarse:size-8"
+              >
+                <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
+              </button>
+            )
+          }
         >
-          {pins.map((pin) => (
-            <div
-              key={pin.id}
-              className="relative"
-              onDragOver={(event) => {
-                if (!dragged?.pinned || dragged.id === pin.id || !onReorderPin) return;
-                event.stopPropagation();
-                allowDrop(event);
-                const bounds = event.currentTarget.getBoundingClientRect();
-                const after = event.clientY >= bounds.top + bounds.height / 2;
-                if (dropHint?.id !== pin.id || dropHint.after !== after) setDropHint({ id: pin.id, after });
-              }}
-              onDragLeave={(event) => {
-                if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
-                  setDropHint(null);
-                }
-              }}
-              onDrop={(event) => {
-                if (!dragged?.pinned) return;
-                event.stopPropagation();
-                dropOnPinned(event, pin.id, dropHint?.id === pin.id && dropHint.after);
-              }}
-            >
-              {dropHint?.id === pin.id && (
-                <div
-                  className={`pointer-events-none absolute inset-x-1 z-20 h-0.5 rounded bg-ring ${dropHint.after ? "bottom-0" : "top-0"}`}
-                />
-              )}
-              {pin.render()}
-            </div>
-          ))}
+          {projects === null && <SkeletonRows rows={3} className="[&>div]:h-8 [&>div]:px-2" />}
+          {projects !== null && unpinnedProjects.length === 0 && (
+            <p className="px-2 py-1 text-sm text-muted-foreground">
+              {pins.some((p) => projects.some((pr) => pr.id === p.id))
+                ? "All projects are pinned."
+                : "No projects yet."}
+            </p>
+          )}
+          {unpinnedProjects.map((project) => renderProject(project))}
         </ChatSection>
         <ChatSection
-          label={historyFilter === "chats" ? "Chats" : historyFilter === "tasks" ? "Tasks" : "Chats and tasks"}
+          label={historyFilter === "chats" ? "Chats" : historyFilter === "tasks" ? "Tasks" : "Chats"}
           open={sections.recent}
           onToggle={() => toggleSection("recent")}
           action={
@@ -511,7 +519,7 @@ export const ChatsPanel = memo(function ChatsPanel({
               >
                 <SelectTrigger
                   aria-label="Filter history"
-                  className="size-8 shrink-0 justify-center border-0 bg-transparent p-0 shadow-none hover:bg-sidebar-accent"
+                  className="size-7 shrink-0 justify-center border-0 bg-transparent p-0 text-muted-foreground shadow-none hover:bg-sidebar-accent hover:text-sidebar-foreground pointer-coarse:size-8"
                 />
                 <SelectContent>
                   <SelectItem value="all" className="text-sm">
@@ -530,13 +538,23 @@ export const ChatsPanel = memo(function ChatsPanel({
         >
           {loadingChats && <SkeletonRows rows={5} className="[&>div]:h-8 [&>div]:px-2" />}
           {!loadingChats && history.slice(0, recentLimit).map((chat) => renderChat(chat))}
-          {!loadingChats && history.length > recentLimit && (
+          {!loadingChats && (history.length > recentLimit || hasMoreRecent || hasMoreOrphanedProjects) && (
             <button
               type="button"
-              onClick={() => setLimits((current) => ({ ...current, recent: recentLimit + RECENT_PAGE_STEP }))}
-              className="ml-1.5 mt-1 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
+              disabled={loadingMoreRecent || loadingMoreOrphanedProjects}
+              onClick={() => {
+                const nextLimit = recentLimit + RECENT_PAGE_STEP;
+                setLimits((current) => ({ ...current, recent: nextLimit }));
+                if (hasMoreRecent && history.length < nextLimit) {
+                  onLoadMoreRecent?.();
+                }
+                for (const pid of orphanedProjectIdsWithMore) {
+                  onLoadMoreProject?.(pid);
+                }
+              }}
+              className="ml-1.5 mt-1 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
             >
-              Show more
+              {loadingMoreRecent || loadingMoreOrphanedProjects ? "Loading…" : "Show more"}
             </button>
           )}
           {!loadingChats && history.length === 0 && (
@@ -558,6 +576,16 @@ export const ChatsPanel = memo(function ChatsPanel({
               <p className="px-2 py-1 text-sm text-muted-foreground">Chats</p>
               {archivedThreads.map((chat) => renderChat(chat, { restricted: true }))}
             </div>
+          )}
+          {hasMoreArchived && (
+            <button
+              type="button"
+              disabled={loadingMoreArchived}
+              onClick={() => onLoadMoreArchived?.()}
+              className="ml-1.5 mt-1 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+            >
+              {loadingMoreArchived ? "Loading…" : "Show more"}
+            </button>
           )}
         </ChatSection>
       </div>
@@ -584,6 +612,19 @@ export const ChatsPanel = memo(function ChatsPanel({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      {onMoveChatToProject && (
+        <MoveToProjectDialog
+          open={moveTarget !== null}
+          onOpenChange={(open) => !open && setMoveTarget(null)}
+          chatTitle={moveTarget?.title ?? ""}
+          currentProjectId={moveTarget?.projectId ?? null}
+          projects={projects ?? []}
+          onSelect={async (nextProjectId) => {
+            if (!moveTarget) return;
+            await onMoveChatToProject(moveTarget.id, nextProjectId);
+          }}
+        />
+      )}
     </div>
   );
 });

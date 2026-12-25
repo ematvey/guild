@@ -351,22 +351,18 @@ func TestOrgBrandingLogoSettingsAndAccessGrants(t *testing.T) {
 	orgID := me["org_id"].(string)
 	userID := me["id"].(string)
 
-	// Update workspace name, remote_images, thread_kagent_agent, routine_kagent_agent.
+	// Update workspace name and remote_images policy.
 	st, upd := doJSON(t, http.MethodPut, srv.URL+"/api/v1/org/settings", token, map[string]any{
-		"name":                 "Northwind Labs",
-		"remote_images":        "never",
-		"thread_kagent_agent":  "kagent/thread-assistant",
-		"routine_kagent_agent": "kagent/routine-runner",
+		"name":          "Northwind Labs",
+		"remote_images": "never",
 	})
 	if st != http.StatusOK || upd["name"] != "Northwind Labs" || upd["remote_images"] != "never" ||
-		upd["thread_kagent_agent"] != "kagent/thread-assistant" || upd["routine_kagent_agent"] != "kagent/routine-runner" ||
 		upd["telemetry_enabled"] != true {
 		t.Fatalf("PUT /api/v1/org/settings failed: %d %v", st, upd)
 	}
 
 	st, gotOrg := doJSON(t, http.MethodGet, srv.URL+"/api/v1/org", token, nil)
-	if st != http.StatusOK || gotOrg["name"] != "Northwind Labs" || gotOrg["remote_images"] != "never" ||
-		gotOrg["thread_kagent_agent"] != "kagent/thread-assistant" || gotOrg["routine_kagent_agent"] != "kagent/routine-runner" {
+	if st != http.StatusOK || gotOrg["name"] != "Northwind Labs" || gotOrg["remote_images"] != "never" {
 		t.Fatalf("GET /api/v1/org mismatch: %d %v", st, gotOrg)
 	}
 

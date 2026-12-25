@@ -62,12 +62,16 @@ export function serverUrl(): string {
   return serverBase() || window.location.origin;
 }
 
-/** The current page at the server's stable web address — what "copy URL"
- * hands out. In Tauri the webview location is tauri.localhost, so the
- * path is re-rooted on the paired server. */
-export function shareableUrl(): string {
+/** The current page (or an explicit path) at the server's stable web address —
+ * what "copy URL" hands out. In Tauri the webview location is tauri.localhost,
+ * so the path is re-rooted on the paired server. */
+export function shareableUrl(path?: string): string {
+  const base = serverUrl().replace(/\/$/, "");
+  if (path !== undefined) {
+    return `${base}${path.startsWith("/") ? path : `/${path}`}`;
+  }
   const { pathname, search, hash } = window.location;
-  return `${serverUrl().replace(/\/$/, "")}${pathname}${search}${hash}`;
+  return `${base}${pathname}${search}${hash}`;
 }
 
 export function wsUrl(): string {

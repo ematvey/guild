@@ -7,6 +7,7 @@
       "canonical": "client/src/lib/api/machines.ts",
       "types": [
         "MachineInfo",
+        "MachineRoot",
         "MachineRow",
         "UpsertOutcome"
       ],
@@ -150,6 +151,7 @@
         "DirEntry",
         "Distro",
         "Project",
+        "LinkedProjectSpace",
         "CreateProjectRequest",
         "UpdateProjectRequest",
         "ProjectRow"

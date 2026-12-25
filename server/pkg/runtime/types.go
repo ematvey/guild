@@ -480,7 +480,6 @@ type AdmittedTurn struct {
 	SendMode       string
 	Metadata       map[string]string
 	ProjectContext *threads.ProjectContext
-	MachineBinding *threads.MachineBinding
 	PrincipalKind  string
 	PrincipalRole  string
 	PrincipalEmail string

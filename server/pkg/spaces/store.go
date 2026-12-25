@@ -214,7 +214,7 @@ func (s *Store) EnsureVectorIndex(ctx context.Context, dims int) error {
 }
 
 // canEditSQL checks whether ($2::boolean isAdmin, $3::uuid userID) may edit space alias "s".
-// Organization admins and sharing grants apply to standalone Spaces; project Spaces remain strictly owner-scoped.
+// Standalone Spaces evaluate space_access; Project Spaces inherit edit access from their owning Project.
 const canEditSQL = `(
 	s.owner_user_id = $3::uuid
 	OR (s.kind = 'standalone' AND (
@@ -229,10 +229,25 @@ const canEditSQL = `(
 			)
 		)
 	))
+	OR (s.kind = 'project' AND EXISTS (
+		SELECT 1 FROM projects p
+		WHERE p.space_id = s.id AND p.org_id = s.org_id AND (
+			p.user_id = $3::uuid
+			OR EXISTS (
+				SELECT 1 FROM project_access g
+				WHERE g.project_id = p.id AND g.level = 'edit' AND (
+					g.user_id = $3::uuid
+					OR (g.team_id IS NOT NULL AND EXISTS (
+						SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $3::uuid
+					))
+				)
+			)
+		)
+	))
 )`
 
 // canViewSQL checks whether ($2::boolean isAdmin, $3::uuid userID) may view space alias "s".
-// Organization admins, org visibility, and sharing grants apply to standalone Spaces; project Spaces remain strictly owner-scoped.
+// Standalone Spaces evaluate space_access; Project Spaces inherit view access from their owning Project.
 const canViewSQL = `(
 	s.owner_user_id = $3::uuid
 	OR (s.kind = 'standalone' AND (
@@ -248,6 +263,22 @@ const canViewSQL = `(
 			)
 		)
 	))
+	OR (s.kind = 'project' AND EXISTS (
+		SELECT 1 FROM projects p
+		WHERE p.space_id = s.id AND p.org_id = s.org_id AND (
+			p.user_id = $3::uuid
+			OR p.visibility = 'org'
+			OR EXISTS (
+				SELECT 1 FROM project_access g
+				WHERE g.project_id = p.id AND (
+					g.user_id = $3::uuid
+					OR (g.team_id IS NOT NULL AND EXISTS (
+						SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $3::uuid
+					))
+				)
+			)
+		)
+	))
 )`
 
 const spaceSummarySelect = `
@@ -259,7 +290,6 @@ const spaceSummarySelect = `
 	s.description,
 	s.kind,
 	s.visibility,
-	s.auto_search,
 	s.agent_writable,
 	COALESCE(ac.team_count, 0) AS team_count,
 	COALESCE(ac.user_count, 0) AS user_count,
@@ -326,7 +356,7 @@ func scanSpaceSummary(row pgx.Row, userID string, isAdmin bool) (SpaceSummary, e
 	var canEdit bool
 	err := row.Scan(
 		&r.ID, &r.OrgID, &r.OwnerUserID, &r.OwnerLabel,
-		&r.Name, &r.Description, &r.Kind, &vis, &r.AutoSearch, &r.AgentWritable, &teamCount, &userCount,
+		&r.Name, &r.Description, &r.Kind, &vis, &r.AgentWritable, &teamCount, &userCount,
 		&r.DocumentCount, &r.IndexingCount, &r.FailedCount, &r.DeletedDocumentCount, &r.TotalSizeBytes,
 		&deletedAt, &r.DeletedBy, &r.DeletedByName,
 		&r.CreatedAt, &r.UpdatedAt, &canEdit,
@@ -505,16 +535,17 @@ func (s *Store) GetVisible(ctx context.Context, orgID, spaceID, userID string, i
 }
 
 // Create inserts a new standalone Space and emits a guild_spaces notification.
-func (s *Store) Create(ctx context.Context, orgID, ownerUserID, name, description string, visibility Visibility, isAdmin bool) (*SpaceSummary, error) {
+func (s *Store) Create(ctx context.Context, orgID, ownerUserID, name, description string, visibility Visibility, isAdmin bool, agentWritable ...bool) (*SpaceSummary, error) {
 	if visibility == "" {
 		visibility = VisibilityPrivate
 	}
+	writable := len(agentWritable) > 0 && agentWritable[0]
 	id := crypto.UUIDv7()
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO spaces (id, org_id, owner_user_id, name, description, visibility, kind)
-			 VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, 'standalone')`,
-			id, orgID, ownerUserID, name, description, string(visibility),
+			`INSERT INTO spaces (id, org_id, owner_user_id, name, description, visibility, agent_writable, kind)
+			 VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, 'standalone')`,
+			id, orgID, ownerUserID, name, description, string(visibility), writable,
 		); err != nil {
 			return err
 		}
@@ -531,9 +562,8 @@ func (s *Store) Create(ctx context.Context, orgID, ownerUserID, name, descriptio
 }
 
 // Update modifies a Space's metadata and governance fields.
-// Name and description require edit access; visibility, auto_search, and agent_writable require owner or admin;
+// Name and description require edit access; visibility and agent_writable require owner or admin;
 // owner_user_id transfer requires an organization admin and an active member of the same org.
-// Project Spaces remain private to their Project with auto_search=false.
 func (s *Store) Update(
 	ctx context.Context,
 	orgID, spaceID, userID string,
@@ -542,14 +572,14 @@ func (s *Store) Update(
 ) (*SpaceSummary, error) {
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var curName, curDesc, curVis, curOwnerID, curKind string
-		var curAutoSearch, curAgentWritable, canEdit bool
+		var curAgentWritable, canEdit bool
 		err := tx.QueryRow(ctx,
-			`SELECT s.name, s.description, s.visibility, s.auto_search, s.agent_writable, s.owner_user_id::text, s.kind, `+canEditSQL+` AS can_edit
+			`SELECT s.name, s.description, s.visibility, s.agent_writable, s.owner_user_id::text, s.kind, `+canEditSQL+` AS can_edit
 			 FROM spaces s
 			 WHERE s.org_id = $1::uuid AND s.id = $4::uuid AND s.deleted_at IS NULL AND `+canViewSQL+`
 			 FOR UPDATE OF s`,
 			orgID, isAdmin, userID, spaceID,
-		).Scan(&curName, &curDesc, &curVis, &curAutoSearch, &curAgentWritable, &curOwnerID, &curKind, &canEdit)
+		).Scan(&curName, &curDesc, &curVis, &curAgentWritable, &curOwnerID, &curKind, &canEdit)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("no such space")
 		}
@@ -560,15 +590,6 @@ func (s *Store) Update(
 			return errForbidden("you do not have permission to edit this space")
 		}
 		canManage := curOwnerID == userID || (curKind == KindStandalone && isAdmin)
-		if in.AutoSearch != nil {
-			if curKind == KindProject {
-				return errForbidden("project workspace auto-search cannot be changed; project spaces remain scoped to their project")
-			}
-			if !canManage {
-				return errForbidden("only the space owner or an organization admin can change auto-search")
-			}
-			curAutoSearch = *in.AutoSearch
-		}
 		if in.AgentWritable != nil {
 			if !canManage {
 				return errForbidden("only the space owner or an organization admin can change agent write access")
@@ -615,9 +636,9 @@ func (s *Store) Update(
 		}
 		if _, err := tx.Exec(ctx,
 			`UPDATE spaces
-			 SET name = $3, description = $4, visibility = $5, auto_search = $6, agent_writable = $7, owner_user_id = $8::uuid, updated_at = now()
+			 SET name = $3, description = $4, visibility = $5, agent_writable = $6, owner_user_id = $7::uuid, updated_at = now()
 			 WHERE org_id = $1::uuid AND id = $2::uuid`,
-			orgID, spaceID, curName, curDesc, curVis, curAutoSearch, curAgentWritable, curOwnerID,
+			orgID, spaceID, curName, curDesc, curVis, curAgentWritable, curOwnerID,
 		); err != nil {
 			return err
 		}
@@ -3087,17 +3108,16 @@ func (s *Store) SearchCandidates(
 
 	runFTS := mode != "vector"
 	runVec := mode != "fts" && len(queryEmbedding) > 0 && s.HasVectorExtension(ctx)
-	autoSearchOnly := req.AutoSearchOnly && len(req.SpaceIDs) == 0 && len(req.DocumentIDs) == 0
 
 	if runFTS {
-		ftsHits, err = s.searchFTS(ctx, orgID, userID, isAdmin, query, req.SpaceIDs, includeSpaceIDs, req.FolderIDs, req.DocumentIDs, fetchCap, autoSearchOnly)
+		ftsHits, err = s.searchFTS(ctx, orgID, userID, isAdmin, query, req.SpaceIDs, includeSpaceIDs, req.FolderIDs, req.DocumentIDs, fetchCap)
 		if err != nil {
 			return nil, err
 		}
 	}
 
 	if runVec {
-		vecHits, err = s.searchVector(ctx, orgID, userID, isAdmin, query, queryEmbedding, embeddingModel, req.SpaceIDs, includeSpaceIDs, req.FolderIDs, req.DocumentIDs, fetchCap, autoSearchOnly)
+		vecHits, err = s.searchVector(ctx, orgID, userID, isAdmin, query, queryEmbedding, embeddingModel, req.SpaceIDs, includeSpaceIDs, req.FolderIDs, req.DocumentIDs, fetchCap)
 		if err != nil {
 			if s.logger != nil {
 				s.logger.Warn("vector search failed; degrading to FTS", "err", err)
@@ -3145,21 +3165,17 @@ func collectIncludeSpaceIDs(extra []string, projectSpaceID string) []string {
 	return out
 }
 
-func spaceScopePredicate(spaceIDsParam, docIDsParam, autoSearchParam, includeIDsParam string) string {
+func spaceScopePredicate(spaceIDsParam, docIDsParam, includeIDsParam string) string {
 	return fmt.Sprintf(`(
 		CASE
 			WHEN cardinality(%s::uuid[]) > 0 THEN s.id = ANY(%s::uuid[])
 			WHEN cardinality(%s::uuid[]) > 0 THEN true
-			WHEN %s::boolean THEN (
-				(s.kind = 'standalone' AND s.auto_search = true)
-				OR (cardinality(%s::uuid[]) > 0 AND s.id = ANY(%s::uuid[]))
-			)
 			ELSE (
 				s.kind = 'standalone'
 				OR (cardinality(%s::uuid[]) > 0 AND s.id = ANY(%s::uuid[]))
 			)
 		END
-	)`, spaceIDsParam, spaceIDsParam, docIDsParam, autoSearchParam, includeIDsParam, includeIDsParam, includeIDsParam, includeIDsParam)
+	)`, spaceIDsParam, spaceIDsParam, docIDsParam, includeIDsParam, includeIDsParam)
 }
 
 func (s *Store) searchFTS(
@@ -3169,10 +3185,9 @@ func (s *Store) searchFTS(
 	query string,
 	spaceIDs, includeSpaceIDs, folderIDs, documentIDs []string,
 	limit int,
-	autoSearchOnly bool,
 ) ([]SearchHit, error) {
 	hasTrgm := s.HasTrgmExtension(ctx)
-	scopePred := spaceScopePredicate("$5", "$7", "$9", "$10")
+	scopePred := spaceScopePredicate("$5", "$7", "$9")
 
 	var sqlQuery string
 	if hasTrgm {
@@ -3303,7 +3318,7 @@ func (s *Store) searchFTS(
 	rows, err := s.pool.Query(ctx,
 		sqlQuery,
 		orgID, isAdmin, userID, query,
-		uuidSliceArg(spaceIDs), uuidSliceArg(folderIDs), uuidSliceArg(documentIDs), limit, autoSearchOnly, uuidSliceArg(includeSpaceIDs),
+		uuidSliceArg(spaceIDs), uuidSliceArg(folderIDs), uuidSliceArg(documentIDs), limit, uuidSliceArg(includeSpaceIDs),
 	)
 	if err != nil {
 		return nil, err
@@ -3329,7 +3344,7 @@ func (s *Store) searchFTS(
 		`SELECT numnode(websearch_to_tsquery('public.guild_fts'::regconfig, $1)) > 0`,
 		query,
 	).Scan(&hasFTS); qerr == nil && !hasFTS {
-		return s.searchLikeFallback(ctx, orgID, userID, isAdmin, query, spaceIDs, includeSpaceIDs, folderIDs, documentIDs, limit, autoSearchOnly)
+		return s.searchLikeFallback(ctx, orgID, userID, isAdmin, query, spaceIDs, includeSpaceIDs, folderIDs, documentIDs, limit)
 	}
 	return hits, nil
 }
@@ -3409,10 +3424,9 @@ func (s *Store) searchLikeFallback(
 	query string,
 	spaceIDs, includeSpaceIDs, folderIDs, documentIDs []string,
 	limit int,
-	autoSearchOnly bool,
 ) ([]SearchHit, error) {
 	pattern := "%" + escapeLike(query) + "%"
-	scopePred := spaceScopePredicate("$5", "$7", "$9", "$10")
+	scopePred := spaceScopePredicate("$5", "$7", "$9")
 	rows, err := s.pool.Query(ctx,
 		`WITH RECURSIVE scope_folders AS (
 			SELECT id, ARRAY[id] AS path FROM space_folders
@@ -3463,7 +3477,7 @@ func (s *Store) searchLikeFallback(
 		 ORDER BY score DESC, d.updated_at DESC, c.chunk_index ASC
 		 LIMIT $8`,
 		orgID, isAdmin, userID, pattern,
-		uuidSliceArg(spaceIDs), uuidSliceArg(folderIDs), uuidSliceArg(documentIDs), limit, autoSearchOnly, uuidSliceArg(includeSpaceIDs),
+		uuidSliceArg(spaceIDs), uuidSliceArg(folderIDs), uuidSliceArg(documentIDs), limit, uuidSliceArg(includeSpaceIDs),
 	)
 	if err != nil {
 		return nil, err
@@ -3526,7 +3540,7 @@ func searchVectorQuery(scopePred string, dims int, useHNSWIndex bool) string {
 		   AND %s
 		   AND c.embedding IS NOT NULL
 		   AND c.embedding_dims = %d
-		   AND ($11::text = '' OR c.embedding_model = $11::text)
+		   AND ($10::text = '' OR c.embedding_model = $10::text)
 		   AND (cardinality($6::uuid[]) = 0 OR d.folder_id IN (SELECT id FROM scope_folders))
 		   AND (cardinality($7::uuid[]) = 0 OR d.id = ANY($7::uuid[]))
 		 ORDER BY %s ASC
@@ -3542,17 +3556,16 @@ func (s *Store) searchVector(
 	embeddingModel string,
 	spaceIDs, includeSpaceIDs, folderIDs, documentIDs []string,
 	limit int,
-	autoSearchOnly bool,
 ) ([]SearchHit, error) {
 	vecLit := FormatVectorLiteral(queryEmbedding)
 	dims := len(queryEmbedding)
 	model := strings.TrimSpace(embeddingModel)
-	scopePred := spaceScopePredicate("$5", "$7", "$9", "$10")
+	scopePred := spaceScopePredicate("$5", "$7", "$9")
 	useIterative := dims >= 1 && dims <= maxHNSWVectorDims && s.supportsHNSWIterativeScan(ctx)
 	sqlQuery := searchVectorQuery(scopePred, dims, useIterative)
 	args := []any{
 		orgID, isAdmin, userID, vecLit,
-		uuidSliceArg(spaceIDs), uuidSliceArg(folderIDs), uuidSliceArg(documentIDs), limit, autoSearchOnly, uuidSliceArg(includeSpaceIDs), model,
+		uuidSliceArg(spaceIDs), uuidSliceArg(folderIDs), uuidSliceArg(documentIDs), limit, uuidSliceArg(includeSpaceIDs), model,
 	}
 
 	var hits []SearchHit

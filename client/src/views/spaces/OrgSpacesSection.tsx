@@ -857,15 +857,13 @@ export function OrgSpacesSection({
                         </td>
                         <td className="whitespace-nowrap px-4 py-3">
                           <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-                            <span className={space.auto_search === false ? "" : "text-foreground"}>
-                              {space.auto_search === false ? "On-demand" : "Auto-search"}
-                            </span>
-                            {space.agent_writable && (
-                              <span className="inline-flex items-center gap-1">
-                                <span aria-hidden="true">·</span>
+                            {space.agent_writable ? (
+                              <span className="inline-flex items-center gap-1 text-foreground">
                                 <Icon icon={Robot01Icon} className="size-3.5" />
                                 Agent write
                               </span>
+                            ) : (
+                              <span>Read only</span>
                             )}
                           </div>
                         </td>
@@ -993,7 +991,6 @@ export function OrgSpacesSection({
           spaceId={shareTarget.id}
           spaceName={shareTarget.name}
           canManage={shareTarget.can_manage ?? true}
-          autoSearch={shareTarget.auto_search ?? true}
           agentWritable={shareTarget.agent_writable ?? false}
           accessSummary={resolveAccessSummary(shareTarget)}
           onSaved={() => void loadAll(false)}
