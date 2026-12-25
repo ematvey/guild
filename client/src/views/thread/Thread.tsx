@@ -514,10 +514,6 @@ function ThreadView(props: ThreadProps) {
             <WorkSidebarHeader
               onToggle={isMobile ? openDrawer : sidebarState.toggleCollapsed}
               expanded={isMobile ? open : !sidebarState.collapsed}
-              sidebarWidth={!isMobile ? sidebarState.width : undefined}
-              onSearch={() => pushRoute({ searchOpen: true })}
-              onNewChat={newChat}
-              showShortcuts={!isMobile}
             />
           </div>
         </header>

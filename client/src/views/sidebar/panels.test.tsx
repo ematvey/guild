@@ -155,15 +155,7 @@ describe("panels", () => {
       onOpenChat: () => {},
     };
     const history = renderToStaticMarkup(<ChatsPanel {...props} />);
-    const header = renderToStaticMarkup(
-      <WorkSidebarHeader
-        expanded
-        sidebarWidth={268}
-        onToggle={() => {}}
-        onNewChat={() => {}}
-        onSearch={() => {}}
-      />,
-    );
+    const header = renderToStaticMarkup(<WorkSidebarHeader expanded onToggle={() => {}} />);
     const navigation = renderToStaticMarkup(
       <WorkNavigation
         active="projects"
@@ -173,9 +165,11 @@ describe("panels", () => {
         onTabChange={() => {}}
       />,
     );
-    expect(header).toContain('aria-label="New chat"');
-    expect(header).toContain('aria-haspopup="dialog"');
-    expect(header).toContain('aria-label="Search"');
+    expect(header).not.toContain('aria-label="New chat"');
+    expect(header).not.toContain('aria-label="Search"');
+    expect(navigation).toContain(">New chat<");
+    expect(navigation).toContain(">Search<");
+    expect(navigation).toContain('aria-haspopup="dialog"');
     expect(navigation).toContain(">Spaces<");
     expect(navigation).toContain(">More<");
     expect(history).toContain("No conversations yet.");

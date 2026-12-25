@@ -41,104 +41,18 @@ export function WorkSidebarHeader({
   expanded,
   onClose,
   showDivider,
-  sidebarWidth,
-  onSearch,
-  onNewChat,
-  showShortcuts = true,
 }: {
   onToggle?: () => void;
   expanded?: boolean;
   onClose?: () => void;
   showDivider?: boolean;
-  sidebarWidth?: number;
-  onSearch?: () => void;
-  onNewChat?: () => void;
-  showShortcuts?: boolean;
 }) {
-  const newChatShortcut = showShortcuts ? `${modKey()}${HAS_SHELL ? "" : "+Alt"}+N` : null;
-  const searchShortcut = showShortcuts ? `${modKey()}+K` : null;
-  const actionButtons = (onSearch || onNewChat) && (
-    <div className="flex shrink-0 items-center gap-0.5">
-      {onSearch && (
-        <Button
-          variant="ghost"
-          size="icon"
-          className="size-7 text-muted-foreground hover:text-foreground pointer-coarse:size-9"
-          aria-label="Search"
-          aria-haspopup="dialog"
-          title={searchShortcut ? `Search (${searchShortcut})` : "Search"}
-          onClick={onSearch}
-        >
-          <MagnifyingGlass className="size-4" />
-        </Button>
-      )}
-      {onNewChat && (
-        <Button
-          variant="ghost"
-          size="icon"
-          className="size-7 text-muted-foreground hover:text-foreground pointer-coarse:size-9"
-          aria-label="New chat"
-          title={newChatShortcut ? `New chat (${newChatShortcut})` : "New chat"}
-          onClick={onNewChat}
-        >
-          <NotePencil className="size-4" />
-        </Button>
-      )}
-    </div>
-  );
-
-  // Desktop expanded header spans the sidebar column so Search & New chat
-  // anchor cleanly at the right edge of the sidebar (Linear / Codex layout).
-  if (!onClose && expanded && sidebarWidth) {
-    return (
-      <div
-        {...titleBarDragDeep}
-        className={`flex shrink-0 items-center ${TOP_ROW} ${CAPTION_BUTTONS_INSET} ${showDivider ? "border-b border-border/60" : "border-b border-transparent"}`}
-      >
-        <div
-          className={`flex h-full shrink-0 items-center justify-between gap-1 px-1.5 ${TRAFFIC_LIGHTS_INSET}`}
-          style={{ width: sidebarWidth }}
-        >
-          <div className="flex shrink-0 items-center gap-1">
-            <CollapseButton onCollapse={onToggle} expanded={expanded} />
-            {onToggle && (
-              <div className="flex shrink-0 items-center">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="size-7"
-                  aria-label="Go back"
-                  title="Go back"
-                  onClick={() => window.history.back()}
-                >
-                  <ArrowLeft />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="size-7"
-                  aria-label="Go forward"
-                  title="Go forward"
-                  onClick={() => window.history.forward()}
-                >
-                  <ArrowRight />
-                </Button>
-              </div>
-            )}
-          </div>
-          {actionButtons}
-        </div>
-      </div>
-    );
-  }
-
   if (onClose) {
     return (
       <div
         {...titleBarDragDeep}
-        className={`flex shrink-0 items-center justify-between gap-2 px-2 ${TOP_ROW} ${showDivider ? "border-b border-border/60" : "border-b border-transparent"}`}
+        className={`flex shrink-0 items-center justify-end gap-2 px-2 ${TOP_ROW} ${showDivider ? "border-b border-border/60" : "border-b border-transparent"}`}
       >
-        <div className="flex shrink-0 items-center gap-0.5">{actionButtons}</div>
         <CloseSidebarButton onClose={onClose} />
       </div>
     );
@@ -147,7 +61,7 @@ export function WorkSidebarHeader({
   return (
     <div
       {...titleBarDragDeep}
-      className={`flex shrink-0 items-center gap-1 px-2 ${TOP_ROW} ${TRAFFIC_LIGHTS_INSET} ${CAPTION_BUTTONS_INSET} ${showDivider ? "border-b border-border/60" : "border-b border-transparent"}`}
+      className={`flex shrink-0 items-center gap-1 px-1.5 ${TOP_ROW} ${TRAFFIC_LIGHTS_INSET} ${CAPTION_BUTTONS_INSET} ${showDivider ? "border-b border-border/60" : "border-b border-transparent"}`}
     >
       <CollapseButton onCollapse={onToggle} expanded={expanded} />
       {onToggle && (
@@ -174,21 +88,23 @@ export function WorkSidebarHeader({
           </Button>
         </div>
       )}
-      {actionButtons && <div className="ml-1">{actionButtons}</div>}
     </div>
   );
 }
 
 export function WorkNavigation({
   active,
+  onNewChat,
+  onSearch,
   onConnections,
   requiredConnectionsCount = 0,
   onTabChange,
   onOpenRoutines,
+  showNewChatShortcut = true,
 }: {
   active: RailTab | "routines" | "projects" | "connections";
-  onNewChat?: () => void;
-  onSearch?: () => void;
+  onNewChat: () => void;
+  onSearch: () => void;
   onProjects?: () => void;
   onConnections?: () => void;
   requiredConnectionsCount?: number;
@@ -202,7 +118,20 @@ export function WorkNavigation({
     if (secondaryActive) setMoreOpen(true);
   }, [secondaryActive]);
 
-  const primaryItems = [
+  const newChatShortcut = showNewChatShortcut ? `${modKey()}${HAS_SHELL ? "" : "+Alt"}+N` : null;
+  const searchShortcut = showNewChatShortcut ? `${modKey()}+K` : null;
+
+  const primaryItems: {
+    id?: string;
+    label: string;
+    icon: typeof NotePencil;
+    open?: () => void;
+    badge?: number;
+    shortcut?: string | null;
+    haspopup?: "dialog";
+  }[] = [
+    { label: "New chat", icon: NotePencil, open: onNewChat, shortcut: newChatShortcut },
+    { label: "Search", icon: MagnifyingGlass, open: onSearch, shortcut: searchShortcut, haspopup: "dialog" },
     { id: "spaces", label: "Spaces", icon: Stack, open: () => onTabChange("spaces") },
     { id: "apps", label: "Apps", icon: SquaresFour, open: () => onTabChange("apps") },
     {
@@ -220,13 +149,14 @@ export function WorkNavigation({
 
   return (
     <nav aria-label="Guild navigation" className="shrink-0 space-y-0.5 px-2 pb-3 pt-1">
-      {primaryItems.map(({ id, label, icon: Icon, open, badge }) => (
+      {primaryItems.map(({ id, label, icon: Icon, open, badge, shortcut, haspopup }) => (
         <Button
           key={label}
           variant="ghost"
           size="sm"
           className="guild-sidebar-current group h-8 w-full justify-start gap-2.5 px-2 text-sm font-normal text-sidebar-foreground/90 hover:text-sidebar-foreground pointer-coarse:h-10"
-          aria-current={id === active ? "page" : undefined}
+          aria-current={id && id === active ? "page" : undefined}
+          aria-haspopup={haspopup}
           onClick={open}
           disabled={!open}
         >
@@ -241,6 +171,11 @@ export function WorkNavigation({
             >
               {badge}
             </span>
+          )}
+          {shortcut && (
+            <kbd className="invisible ml-auto whitespace-nowrap font-sans text-muted-foreground group-[&:hover]:visible group-focus-visible:visible">
+              {shortcut}
+            </kbd>
           )}
         </Button>
       ))}

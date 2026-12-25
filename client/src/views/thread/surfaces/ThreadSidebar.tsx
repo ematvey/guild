@@ -139,7 +139,10 @@ export const ThreadSidebar = memo(function ThreadSidebar({
               ? "routines"
               : railTab
       }
-      onNewChat={onNewChat}
+      onNewChat={() => {
+        closeMobile();
+        onNewChat();
+      }}
       showNewChatShortcut={!isMobile}
       onSearch={openSearch}
       onProjects={openProjects}
@@ -277,16 +280,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
           >
             <SheetTitle className="sr-only">Guild sidebar</SheetTitle>
             {sidebarMode === "main" && (
-              <WorkSidebarHeader
-                onClose={() => onMobileOpenChange(false)}
-                showDivider={sidebarScrolled}
-                onSearch={openSearch}
-                onNewChat={() => {
-                  closeMobile();
-                  onNewChat();
-                }}
-                showShortcuts={false}
-              />
+              <WorkSidebarHeader onClose={() => onMobileOpenChange(false)} showDivider={sidebarScrolled} />
             )}
             {sidebarBody}
             {menu}
