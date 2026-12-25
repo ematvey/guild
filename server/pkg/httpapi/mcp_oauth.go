@@ -722,6 +722,13 @@ type issuedOAuthTokens struct {
 	Scope        string
 }
 
+// lockOAuthClientTx serializes one OAuth client's token issuance and revocation
+// through a transaction-scoped advisory lock keyed by client_id.
+func lockOAuthClientTx(ctx context.Context, tx pgx.Tx, clientID string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(('x' || substr(md5('oauth_mcp_client:' || $1), 1, 16))::bit(64)::bigint)`, clientID)
+	return err
+}
+
 func issueOAuthTokens(ctx context.Context, tx pgx.Tx, familyID, clientID, orgID, userID, scope string, authGen int) (*issuedOAuthTokens, error) {
 	accessRaw, err := crypto.RandomToken()
 	if err != nil {
@@ -786,6 +793,11 @@ func (h *mcpOAuthHandler) exchangeAuthorizationCode(w http.ResponseWriter, r *ht
 		return
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
+	if err := lockOAuthClientTx(r.Context(), tx, client.ClientID); err != nil {
+		h.logger.Error("oauth code exchange lock failed", "error", err)
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to exchange code")
+		return
+	}
 
 	var codeClientID, orgID, userID, codeRedirect, challenge, challengeMethod, scope string
 	var authGen int
@@ -858,6 +870,11 @@ func (h *mcpOAuthHandler) exchangeRefreshToken(w http.ResponseWriter, r *http.Re
 		return
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
+	if err := lockOAuthClientTx(r.Context(), tx, client.ClientID); err != nil {
+		h.logger.Error("oauth refresh lock failed", "error", err)
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to refresh token")
+		return
+	}
 
 	var kind, familyID, tokenClientID, orgID, userID, scope string
 	var authGen int
@@ -980,12 +997,28 @@ func (h *mcpOAuthHandler) handleRevoke(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, http.StatusUnauthorized, "invalid_client", "token does not belong to this client")
 		return
 	}
-	if _, err := h.pool.Exec(r.Context(),
+	tx, err := h.pool.Begin(r.Context())
+	if err != nil {
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to revoke token")
+		return
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if err := lockOAuthClientTx(r.Context(), tx, tokenClientID); err != nil {
+		h.logger.Error("oauth revoke lock failed", "error", err)
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to revoke token")
+		return
+	}
+	if _, err := tx.Exec(r.Context(),
 		`UPDATE oauth_mcp_tokens SET revoked_at = now()
 		 WHERE family_id = (SELECT family_id FROM oauth_mcp_tokens WHERE token_hash = $1) AND revoked_at IS NULL`,
 		tokenHash,
 	); err != nil {
 		h.logger.Error("oauth revoke update failed", "error", err)
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to revoke token")
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		h.logger.Error("oauth revoke commit failed", "error", err)
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to revoke token")
 		return
 	}
@@ -1077,13 +1110,29 @@ func (h *mcpOAuthHandler) handleDeleteServerClient(w http.ResponseWriter, r *htt
 		WriteError(w, http.StatusBadRequest, "bad_request", "missing client_id")
 		return
 	}
-	tag, err := h.pool.Exec(r.Context(),
+	tx, err := h.pool.Begin(r.Context())
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "internal", "internal server error")
+		return
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if err := lockOAuthClientTx(r.Context(), tx, clientID); err != nil {
+		h.logger.Error("oauth client revoke lock failed", "error", err)
+		WriteError(w, http.StatusInternalServerError, "internal", "internal server error")
+		return
+	}
+	tag, err := tx.Exec(r.Context(),
 		`UPDATE oauth_mcp_tokens SET revoked_at = now()
 		 WHERE org_id = $1::uuid AND user_id = $2::uuid AND client_id = $3 AND revoked_at IS NULL`,
 		user.OrgID, user.ID, clientID,
 	)
 	if err != nil {
 		h.logger.Error("oauth client revoke failed", "error", err)
+		WriteError(w, http.StatusInternalServerError, "internal", "internal server error")
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		h.logger.Error("oauth client revoke commit failed", "error", err)
 		WriteError(w, http.StatusInternalServerError, "internal", "internal server error")
 		return
 	}

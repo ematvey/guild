@@ -19,7 +19,7 @@ import { WorkAppearanceProvider } from "../../theme";
 import { SETTINGS_SECTIONS } from "./settings-catalog";
 import { SettingsSectionPane } from "./settings-sections";
 import { clearSettingsCaches } from "./use-cached-api";
-import { applyGuildMcpServerClients } from "./mcp-server-store";
+import { applyGuildMcpServerClients, resetGuildMcpServerClients } from "./mcp-server-store";
 
 let fetchMock: ReturnType<typeof vi.fn>;
 let copied: string[];
@@ -37,6 +37,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   clearSettingsCaches();
+  resetGuildMcpServerClients();
   vi.unstubAllGlobals();
 });
 
@@ -234,6 +235,50 @@ describe("SettingsSectionPane", () => {
       ]);
     });
     expect(screen.getByText("New client")).toBeTruthy();
+    expect(screen.queryByText("Old client")).toBeNull();
+  });
+
+  it("keeps a pushed connected-client list when the initial GET resolves later", async () => {
+    let resolveServer: ((response: Response) => void) | null = null;
+    fetchMock.mockImplementation((input: string) => {
+      if (input === "/api/v1/mcp/server") {
+        return new Promise<Response>((resolve) => {
+          resolveServer = resolve;
+        });
+      }
+      if (input === "/api/v1/mcp/servers") return Promise.resolve(Response.json({ servers: [] }));
+      return new Promise<Response>(() => {});
+    });
+    render(<SettingsSectionPane sectionId="mcp" onDetailChange={() => {}} email="m@example.com" role="member" />);
+    await waitFor(() => expect(resolveServer).not.toBeNull());
+    act(() => {
+      applyGuildMcpServerClients([
+        {
+          id: "00000000-0000-4000-8000-000000000003",
+          client_name: "New client",
+          created_at: "2026-01-04T03:04:05Z",
+          last_used_at: "2026-01-05T04:05:06Z",
+        },
+      ]);
+    });
+    act(() => {
+      resolveServer!(
+        Response.json({
+          endpoint_url: "https://guild.example.test/mcp",
+          oauth_issuer: "https://guild.example.test",
+          scope: "guild",
+          clients: [
+            {
+              id: "00000000-0000-4000-8000-000000000002",
+              client_name: "Old client",
+              created_at: "2026-01-02T03:04:05Z",
+              last_used_at: "2026-01-03T04:05:06Z",
+            },
+          ],
+        }),
+      );
+    });
+    expect(await screen.findByText("New client")).toBeTruthy();
     expect(screen.queryByText("Old client")).toBeNull();
   });
 

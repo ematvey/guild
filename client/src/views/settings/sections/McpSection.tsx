@@ -45,6 +45,7 @@ import { PageHeader } from "../../../components/page-header";
 import { Field } from "../components/field";
 import { EmptyState } from "@guild/ui/components/empty-state";
 import { FadeText } from "@guild/ui/components/fade-text";
+import { useGuildMcpServerClients } from "../mcp-server-store";
 
 interface HeaderPreview {
   name: string;
@@ -284,6 +285,7 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
 
 function GuildMcpServerBlock() {
   const info = useCachedGet<GuildMcpServerInfo>(SETTINGS_PATHS.guildMcpServer);
+  const pushedClients = useGuildMcpServerClients();
   const data = info.data;
   const [revoking, setRevoking] = useState<string | null>(null);
 
@@ -310,6 +312,7 @@ function GuildMcpServerBlock() {
   };
 
   const snippet = data ? JSON.stringify({ mcpServers: { guild: { type: "http", url: data.endpoint_url } } }) : "";
+  const clients = pushedClients.clients ?? data?.clients ?? [];
 
   return (
     <section className="mb-6 rounded-lg border border-border">
@@ -363,11 +366,11 @@ function GuildMcpServerBlock() {
           </p>
           <div className="space-y-2">
             <div className="text-sm font-medium">Connected clients</div>
-            {data.clients.length === 0 ? (
+            {clients.length === 0 ? (
               <p className="text-sm text-muted-foreground">No external clients are connected.</p>
             ) : (
               <ul className="divide-y divide-border rounded-md border border-border">
-                {data.clients.map((client) => (
+                {clients.map((client) => (
                   <li key={client.id} className="flex items-center justify-between gap-3 px-3 py-2">
                     <div className="min-w-0">
                       <FadeText className="text-sm font-medium" title={client.client_name}>
