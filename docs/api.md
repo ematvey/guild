@@ -143,40 +143,39 @@ and issues a session.
 org-scoped download go through `/api/v1/attachments/{id}`. Bytes live in
 S3-compatible object storage.
 
-## Spaces and Project workspaces
+## Spaces and Project linking
 
-Standalone Spaces (`kind = 'standalone'`, UI `/spaces/...`) and per-Project
-cloud workspaces (`kind = 'project'`, UI `/project/<id>/workspace/...`) share
-the Spaces API, durable Restate ingestion, and hybrid RAG engine (`pgvector` +
-FTS + `pg_trgm` + optional reranking):
+Spaces (`/spaces/...`) share one API, durable Restate ingestion, and hybrid RAG
+engine (`pgvector` + FTS + `pg_trgm` + optional reranking), and link into
+Projects via `project_spaces`:
 
 ```bash
-# List and create standalone Spaces (subject to org space_creation_policy):
+# List and create Spaces (subject to org space_creation_policy):
 curl http://localhost:8080/api/v1/spaces -H "authorization: Bearer $TOKEN"
 curl -X POST http://localhost:8080/api/v1/spaces \
   -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"name":"Engineering Handbook","description":"Shared technical docs"}'
 
-# Manage a standalone Space's Access list (org read, team/user read or edit):
+# Manage a Space's Access list (org read, team/user read or edit):
 curl -X PUT http://localhost:8080/api/v1/access/space/$SPACE_ID \
   -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"entries":[{"subject":"org","level":"read"}]}'
 
-# Resolve or provision a Project's 1:1 cloud Space workspace (projects.space_id):
-curl -X POST http://localhost:8080/api/v1/projects/$PROJECT_ID/space \
-  -H "authorization: Bearer $TOKEN"
+# Link a Space to a Project (strict Space ACLs; optionally share with Project members):
+curl -X POST http://localhost:8080/api/v1/projects/$PROJECT_ID/spaces \
+  -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d "{\"space_id\":\"$SPACE_ID\"}"
 ```
 
 Spaces store folders, immutable versioned files in S3, collaborative Markdown
 pages with per-author unpublished drafts in PostgreSQL and named checkpoints,
 inline `guild-asset://` images, and regular
-`/spaces/<space_id>/doc/<document_id>` wiki-links with automatic backlinks. Standalone Spaces default to `auto_search = true` and
-`agent_writable = false`; Project Spaces set `auto_search = false` globally
-(included automatically on Turns bound to that Project) and default to
-`agent_writable = true`. Hosted Agents access permitted Spaces through
+`/spaces/<space_id>/doc/<document_id>` wiki-links with automatic backlinks. Spaces default to `auto_search = true` and
+`agent_writable = false`; linked Spaces are included automatically on Turns in
+that Project even when `auto_search = false`. Hosted Agents access permitted Spaces through
 `/api/v1/internal/guild-tools` (`spaces_list`, `spaces_search` scoped optionally by `space_id`, `space_ids`, or `document_ids`,
 `space_list_documents`, `space_read_document`, `space_create_document`,
-`space_update_document`), and live metadata, access, and ingestion updates push over Core NATS
+`space_update_document`, `space_create`, `project_link_space`), and live metadata, access, and ingestion updates push over Core NATS
 (`guild.notify.guild_spaces`) as `space_list` and `space_event` member-socket
 frames.
 

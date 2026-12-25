@@ -78,11 +78,12 @@ Turn.
 
 **SRS-7 — Machine executor.**
 The `machine` executor dispatches over the Machine's singleton WebSocket to
-the desktop backend (`client/crates/app-server/`), which executes scoped
-Project tools (`project_status`, `project_read`, `project_write`,
-`project_edit`, `project_exec`) confined to the bound Project root and returns
-the result over the same socket. A paired Machine is reachable only through a
-Project with a paired-Machine binding owned by the Thread's Member.
+the desktop backend (`client/crates/app-server/`), which executes root-scoped
+Machine tools (`machine_list`, `machine_read`, `machine_write`,
+`machine_edit`, `machine_exec`) confined to the calling Member's approved local
+folders (`machine_roots`) and returns the result over the same socket. Any
+Thread owned by that Member can dynamically discover online Machines and
+approved folders without requiring a Project binding.
 
 - Every write, edit, and shell command claims a single-use exact-call approval
   receipt captured at Turn admission (`server/pkg/machines/approvals.go`).
@@ -109,18 +110,17 @@ Machines.
 
 ## 3. Binding model
 
-**SRS-10 — Machine binding is project-derived.**
-A Thread's executor Machine derives only from its bound Project when that
-Project has an attached paired Machine (`machine_id`, `folder`): the folder is
-the local working directory, and one live paired-Machine binding exists per
-`(Machine, folder)`. Every Project owns a cloud Space (`projects.space_id`)
-usable without a paired Machine; there is no machine-bound-without-project
-state.
+**SRS-10 — Projects and Machines are decoupled.**
+A Project groups Threads, linked standalone Spaces (`project_spaces`), optional
+standing instructions, and optional Access list sharing (`project_access`).
+Paired Machines and their approved local folders (`machine_roots`) belong to
+their owning Member in Settings → Devices and are dynamically accessible across
+any of that Member's Threads via `machine_*` tools, independent of Projects.
 
 **SRS-11 — No direct chat→machine binding paths.**
-No create-time `machine_id` on Thread create, no per-Thread machine
-bind/unbind endpoint, and no desktop-origin auto-bind exist. Without a bound
-Project, execution stays strictly hosted in a Substrate Actor.
+Threads never bind 1:1 to a Machine (`machine_id`). Local tool execution runs
+on demand against any approved `root_id` owned by the calling Member; otherwise
+execution stays strictly hosted in a Substrate Actor.
 
 **SRS-12 — `origin_machine_id` is audit metadata.**
 The originating desktop's Machine ID may ride the Turn request as provenance
@@ -514,9 +514,10 @@ A Profile's `system_prompt` supplies base hosted instructions and carries the
 instructions containing Generated UI guidance, static pull-only conversation
 history guidance (when the Profile enables Guild history tools `recent_threads`,
 `thread_search`, and `thread_history`), Skills discovery and matched `SKILL.md`
-content, paired-Machine Project `AGENTS.md` (when the bound Project has an
-attached paired Machine), Project Space scope (`projects.space_id`) alongside
-permitted standalone Spaces with `auto_search = true`,
+content, bound Project standing instructions, linked Project Spaces
+(`project_spaces`, filtered by the caller's Space Access lists) alongside
+permitted Spaces with `auto_search = true`, paired Machines and approved roots
+(`machine_roots`),
 sandbox workspace guidance, and routine delivery guidance. Profiles are
 stateless and hold no workspace, `AGENTS.md`, or `MEMORY.md`.
 
@@ -576,11 +577,12 @@ are forbidden.
 
 **SRS-50 — Filesystem boundaries.**
 The webview's only filesystem surface is the `fs.*` bridge allowlist (SRS-15);
-paired-Machine tool execution is confined to the bound Project root with
-symlink escape checks; shell execution (`project_exec`) passes the static
-rules parsed at server startup
+paired-Machine tool execution is confined to the addressed approved root
+(`machine_roots`) with symlink escape checks; shell execution (`machine_exec`)
+passes the static rules parsed at server startup
 from `server/assets/exec_policy_base.rules`
-(`server/pkg/machines/execpolicy.go`), and claims an exact-call approval.
+(`server/pkg/machines/execpolicy.go`), allowing read-only allowlisted commands
+directly and claiming an exact-call approval for everything else.
 
 **SRS-51 — Token and ticket hygiene.**
 Session tokens are opaque, sha256-hashed at rest, 30-day sliding expiry, and
@@ -632,23 +634,21 @@ never polls an HTTP endpoint for state the socket carries; a reconnect
 re-syncs the open view. A change in a child Thread is pushed to every
 ancestor Thread that displays it.
 
-## 16. Spaces and Project workspaces
+## 16. Spaces and Project linking
 
-**SRS-57 — Two surfaces, one shared Space engine.**
-Standalone Spaces (`/spaces/...`, `kind = 'standalone'`) and per-Project cloud
-workspaces (`/project/<id>/workspace/...`, `kind = 'project'`) run on one
-Space storage, authoring, ingestion, and hybrid RAG engine:
+**SRS-57 — Unified Spaces linked to Projects.**
+Spaces (`/spaces/...`) run on one storage, authoring, ingestion, and hybrid RAG
+engine and link into Projects via `project_spaces`:
 
-- Standalone Space creation follows Org `space_creation_policy` (`admins`
-  default, configurable to `members`); visibility and editing follow Access
-  lists (`/api/v1/access/space/{id}`: `org` read, `team`/`user` read or edit);
+- Space creation follows Org `space_creation_policy` (`admins` default,
+  configurable to `members`); visibility and editing follow Access lists
+  (`/api/v1/access/space/{id}`: `org` read, `team`/`user` read or edit);
   defaults are `auto_search = true` and `agent_writable = false`.
-- Every Project owns a 1:1 Space (`projects.space_id`, accessed at
-  `/api/v1/projects/{id}/space`), provisioned automatically on Project creation
-  (or on first access if absent), with `auto_search = false` globally (never
-  leaking into unrelated Threads) while Project-bound Turns automatically
-  include `project.space_id` in search and tools, and `agent_writable = true`
-  by default.
+- Projects link 1..N standalone Spaces via `project_spaces` (selected or
+  created when starting a Project, and managed via
+  `/api/v1/projects/{id}/spaces`). Linking preserves strict Space ACLs;
+  Project-bound Turns automatically include accessible linked Spaces in
+  unscoped search even when `auto_search = false`.
 - Collaborative Markdown pages autosave per-author unpublished drafts in
   PostgreSQL until published, support named checkpoints, inline
   `guild-asset://` images, and regular `/spaces/<space_id>/doc/<document_id>`
@@ -658,5 +658,6 @@ Space storage, authoring, ingestion, and hybrid RAG engine:
   Gateway `/v1/embeddings`, and supports optional second-stage reranking.
 - Agents access permitted Spaces through `/api/v1/internal/guild-tools` via
   `spaces_list`, `spaces_search`, `space_list_documents`,
-  `space_read_document`, and double-gated `space_create_document` and
-  `space_update_document` (`agent_writable = true` and Member `edit` access).
+  `space_read_document`, double-gated `space_create_document` and
+  `space_update_document` (`agent_writable = true` and Member `edit` access),
+  and approval-gated `space_create` and `project_link_space`.

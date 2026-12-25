@@ -240,6 +240,9 @@ func TestWorkerCallbacksParityPolicyAndDispatch(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO machines (machine_id, org_id, user_id, label) VALUES ($1, $2, $3, 'DevBox')`, machineID, orgID, userID); err != nil {
 		t.Fatalf("insert machine: %v", err)
 	}
+	if _, err := pool.Exec(ctx, `INSERT INTO machine_roots (org_id, user_id, machine_id, label, folder) VALUES ($1, $2, $3, 'Repo', '/repo')`, orgID, userID, machineID); err != nil {
+		t.Fatalf("insert machine root: %v", err)
+	}
 	if _, err := pool.Exec(ctx, `INSERT INTO projects (id, org_id, user_id, name, folder, machine_id) VALUES ($1, $2, $3, 'Repo', '/repo', $4)`, projectID, orgID, userID, machineID); err != nil {
 		t.Fatalf("insert project: %v", err)
 	}
@@ -356,7 +359,7 @@ func TestWorkerCallbacksParityPolicyAndDispatch(t *testing.T) {
 	// 3. Composed ParentToolPolicy + ChildToolPolicy enforced across GuildTools, GuildTool, GuildToolApproval, MachineTools, MachineDispatch, PersonalMCP.
 	restrictedTurn := insertTurn(restateexec.SubmitRequest{
 		ParentToolPolicy: &agentloop.ToolPolicy{
-			ToolDenylist: []string{"guild-tools:app_call_function", "guild-machine-write:project_write", "personal-srv:blocked_tool"},
+			ToolDenylist: []string{"guild-tools:app_call_function", "guild-machine-write:machine_write", "personal-srv:blocked_tool"},
 		},
 		ChildToolPolicy: &agentloop.ToolPolicy{
 			ToolDenylist: []string{"guild-tools:thread_search"},
@@ -397,7 +400,7 @@ func TestWorkerCallbacksParityPolicyAndDispatch(t *testing.T) {
 		t.Fatalf("expected 422 for denied GuildToolApprovalPath, got %d", rec.Code)
 	}
 
-	// MachineToolsPath filters denied project_write while keeping project_read.
+	// MachineToolsPath exposes only dynamic machine_* tools, filtering denied machine_write while keeping machine_read.
 	rec = postJSON(restateexec.MachineToolsPath, restrictedTurn)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("MachineToolsPath: %d", rec.Code)
@@ -406,38 +409,48 @@ func TestWorkerCallbacksParityPolicyAndDispatch(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &mTools)
 	var sawRead, sawWrite bool
 	for _, d := range mTools {
-		if d.Name == "project_read" {
+		if strings.HasPrefix(d.Name, "project_") {
+			t.Fatalf("unexpected legacy project_* tool exposed: %q", d.Name)
+		}
+		if d.Name == "machine_read" {
 			sawRead = true
 		}
-		if d.Name == "project_write" {
+		if d.Name == "machine_write" {
 			sawWrite = true
 		}
 	}
 	if !sawRead || sawWrite {
-		t.Fatalf("expected project_read allowed and project_write filtered, sawRead=%v sawWrite=%v", sawRead, sawWrite)
+		t.Fatalf("expected machine_read allowed and machine_write filtered, sawRead=%v sawWrite=%v", sawRead, sawWrite)
 	}
 
-	// MachineDispatchPath: denied write tool gets 403; write tool without receipt gets 400; read tool without receipt gets 202 and resolves awakeable via dispatchWG.
+	// MachineDispatchPath: denied write tool gets 403; legacy project_* tool gets 403; write tool without receipt gets 400; read tool without receipt gets 202 and resolves awakeable via dispatchWG.
 	rec = postJSON(restateexec.MachineDispatchPath, restateexec.MachineDispatch{
-		Turn: restrictedTurn, Call: agentloop.ToolCall{Name: "project_write", Arguments: `{"path":"a.txt","content":"x"}`},
+		Turn: restrictedTurn, Call: agentloop.ToolCall{Name: "machine_write", Arguments: `{"root_id":"018f2c4e-0000-7000-8000-000000000001","path":"a.txt","content":"x"}`},
 		AwakeableID: "prom_write_denied", ApprovalEventID: crypto.UUIDv7(),
 	})
 	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for denied project_write dispatch, got %d", rec.Code)
+		t.Fatalf("expected 403 for denied machine_write dispatch, got %d", rec.Code)
 	}
 	rec = postJSON(restateexec.MachineDispatchPath, restateexec.MachineDispatch{
-		Turn: turn1, Call: agentloop.ToolCall{Name: "project_write", Arguments: `{"path":"a.txt","content":"x"}`},
+		Turn: turn1, Call: agentloop.ToolCall{Name: "project_read", Arguments: `{"path":"a.txt"}`},
+		AwakeableID: "prom_legacy_denied", ApprovalEventID: "",
+	})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for legacy project_read dispatch, got %d", rec.Code)
+	}
+	rec = postJSON(restateexec.MachineDispatchPath, restateexec.MachineDispatch{
+		Turn: turn1, Call: agentloop.ToolCall{Name: "machine_write", Arguments: `{"root_id":"018f2c4e-0000-7000-8000-000000000001","path":"a.txt","content":"x"}`},
 		AwakeableID: "prom_write_no_receipt", ApprovalEventID: "",
 	})
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for project_write without ApprovalEventID, got %d", rec.Code)
+		t.Fatalf("expected 400 for machine_write without ApprovalEventID, got %d", rec.Code)
 	}
 	rec = postJSON(restateexec.MachineDispatchPath, restateexec.MachineDispatch{
-		Turn: restrictedTurn, Call: agentloop.ToolCall{Name: "project_status", Arguments: `{}`},
+		Turn: restrictedTurn, Call: agentloop.ToolCall{Name: "machine_list", Arguments: `{}`},
 		AwakeableID: "prom_read_no_receipt", ApprovalEventID: "",
 	})
 	if rec.Code != http.StatusAccepted {
-		t.Fatalf("expected 202 for project_status without ApprovalEventID, got %d", rec.Code)
+		t.Fatalf("expected 202 for machine_list without ApprovalEventID, got %d", rec.Code)
 	}
 	dispatchWG.Wait()
 	if _, ok := resolvedAwakeables.Load("/restate/awakeables/prom_read_no_receipt/resolve"); !ok {
