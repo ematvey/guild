@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
@@ -199,5 +200,16 @@ func TestToolHandlerApprovedRootsAndExactApprovals(t *testing.T) {
 	}
 	if handler.HasDynamicRoots(ctx, orgID, userID) {
 		t.Fatalf("expected HasDynamicRoots=false after RemoveRoot")
+	}
+
+	// 10. AddRoot truncates long multibyte UTF-8 basenames on a valid rune boundary (<= 120 bytes).
+	multibyteBase := "a" + strings.Repeat("文", 40) // 1 + 120 = 121 bytes, crossing byte 120 mid-rune
+	mbRoot, err := store.AddRoot(ctx, orgID, userID, machineID, "/home/user/"+multibyteBase, "")
+	if err != nil {
+		t.Fatalf("AddRoot with multibyte basename failed: %v", err)
+	}
+	if !utf8.ValidString(mbRoot.Label) || len(mbRoot.Label) > 120 || len(mbRoot.Label) != 118 {
+		t.Fatalf("expected valid UTF-8 truncated label of 118 bytes, got len=%d valid=%v label=%q",
+			len(mbRoot.Label), utf8.ValidString(mbRoot.Label), mbRoot.Label)
 	}
 }

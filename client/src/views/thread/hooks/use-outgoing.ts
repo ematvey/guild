@@ -493,6 +493,22 @@ export function useOutgoing(deps: OutgoingDeps) {
     return failure;
   };
 
+  const canSendMessage = (message: string, attachments: DraftAttachment[] = []): boolean => {
+    if (!mountedRef.current || !filesReady) return false;
+    if (!message.trim() && attachments.length === 0) return false;
+    if (
+      [...outgoingRef.current.values()].some(
+        (c) => deliveringRef.current.has(c.id) && !c.running && (c.chatId ?? c.originChatId) === chatId,
+      )
+    ) {
+      return false;
+    }
+    if (!chatId && [...outgoingRef.current.values()].some((c) => c.running && c.originChatId === null)) {
+      return false;
+    }
+    return true;
+  };
+
   return {
     pendingSubmitId,
     stoppingAndSendingMessage,
@@ -501,6 +517,7 @@ export function useOutgoing(deps: OutgoingDeps) {
     recoverOutgoing,
     deliverOutgoing,
     send,
+    canSendMessage,
     stopAndSendChip,
     withdrawChip,
     requestStop,

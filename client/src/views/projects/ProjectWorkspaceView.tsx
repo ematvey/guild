@@ -286,7 +286,7 @@ export interface ProjectWorkspaceViewProps {
   onNavigateSpace?: (next: SpacesRoute, opts?: { replace?: boolean }) => void;
   onOpenChat: (chatId: string) => void;
   onNewChat: (project: PickedProject) => void;
-  onStartProjectChat?: (project: PickedProject, opts: StartProjectChatOptions) => void;
+  onStartProjectChat?: (project: PickedProject, opts: StartProjectChatOptions) => boolean | void;
   onBackToProjects?: () => void;
   onOpenChatDeleted?: () => void;
 }
@@ -745,21 +745,22 @@ export function ProjectWorkspaceView({
     const filesToSend = pendingFiles;
     const refsToSend = extractSpaceRefsFromPrompt(text, mentionableSpaces, pickedMentions);
     const approvalToSend = approval.approvalMode;
-    setHomePrompt("");
-    setHomeCaret(0);
-    setPendingFiles([]);
-    setPickedMentions([]);
-    if (composerRef.current) composerRef.current.style.height = "auto";
     if (onStartProjectChat) {
-      onStartProjectChat(pickedProject, {
+      const accepted = onStartProjectChat(pickedProject, {
         prompt: text,
         attachments: filesToSend,
         spaceRefs: refsToSend,
         approvalMode: approvalToSend,
       });
+      if (accepted === false) return;
     } else {
       onNewChat(pickedProject);
     }
+    setHomePrompt("");
+    setHomeCaret(0);
+    setPendingFiles([]);
+    setPickedMentions([]);
+    if (composerRef.current) composerRef.current.style.height = "auto";
   };
 
   const sharingButtonLabel = project.shared

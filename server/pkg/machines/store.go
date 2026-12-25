@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -460,6 +461,17 @@ func defaultRootLabel(folder string) string {
 	return trimmed
 }
 
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
+}
+
 // AddRoot approves a local folder on an owned paired Machine (idempotent on folder path)
 // and pushes a live machine_list update to the Member.
 func (s *Store) AddRoot(ctx context.Context, orgID, userID, machineID, folder, label string) (*MachineRoot, error) {
@@ -476,7 +488,7 @@ func (s *Store) AddRoot(ctx context.Context, orgID, userID, machineID, folder, l
 		label = defaultRootLabel(folder)
 	}
 	if len(label) > 120 {
-		label = label[:120]
+		label = truncateUTF8(label, 120)
 	}
 
 	var out MachineRoot

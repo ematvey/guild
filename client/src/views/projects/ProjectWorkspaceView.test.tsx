@@ -182,4 +182,35 @@ describe("ProjectWorkspaceView", () => {
     expect(screen.getByText("Fresh Space")).toBeDefined();
     expect(listSpacesSpy).not.toHaveBeenCalled();
   });
+
+  it("preserves composer text when onStartProjectChat rejects a concurrent submission", () => {
+    const projectId = "018f0b7c-0000-7000-8000-000000000050";
+    const onStartProjectChat = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+
+    projectsStore.set([makeProject(projectId, { name: "Busy Project", linked_spaces: [] })]);
+    archivedProjectsStore.set([]);
+    applyChatList([]);
+
+    render(
+      <ProjectWorkspaceView
+        projectId={projectId}
+        onOpenChat={() => {}}
+        onNewChat={() => {}}
+        onStartProjectChat={onStartProjectChat}
+      />,
+    );
+
+    const textarea = screen.getByLabelText("Start a chat in Busy Project") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "Second prompt while first is creating" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    // Rejected submit must not wipe the composer.
+    expect(onStartProjectChat).toHaveBeenCalledTimes(1);
+    expect(textarea.value).toBe("Second prompt while first is creating");
+
+    // Once accepted, the composer clears.
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(onStartProjectChat).toHaveBeenCalledTimes(2);
+    expect(textarea.value).toBe("");
+  });
 });

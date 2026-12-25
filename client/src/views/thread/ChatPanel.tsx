@@ -49,8 +49,9 @@ export interface ChatBridge {
   focusComposer: () => void;
   /** Writes the creation prompt into the scratch draft and opens a new chat. */
   openCreationChat: (request: string) => void;
-  /** Starts and sends a new thread directly inside a Project from Project Home. */
-  startProjectChat: (project: PickedProject, opts: StartProjectChatOptions) => void;
+  /** Starts and sends a new thread directly inside a Project from Project Home.
+   *  Returns false when the send cannot be accepted yet (e.g. another scratch send is in flight). */
+  startProjectChat: (project: PickedProject, opts: StartProjectChatOptions) => boolean;
   /** Requests a fresh WebSocket sync (used by Org Activity conversation views). */
   resync: () => void;
 }
@@ -584,6 +585,7 @@ export const ChatPanel = memo(function ChatPanel({
       onNewChat();
     },
     startProjectChat: (project: PickedProject, opts: StartProjectChatOptions) => {
+      if (!outgoing.canSendMessage(opts.prompt, opts.attachments)) return false;
       pickedProjectRef.current = project;
       setPickedProject(project);
       if (opts.approvalMode && opts.approvalMode !== "default") {
@@ -594,6 +596,7 @@ export const ChatPanel = memo(function ChatPanel({
         spaceRefs: opts.spaceRefs,
         approvalMode: opts.approvalMode,
       });
+      return true;
     },
     resync: () => socketRef.current?.resync(),
   };

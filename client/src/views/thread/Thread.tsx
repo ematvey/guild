@@ -433,7 +433,7 @@ function ThreadView(props: ThreadProps) {
         onNavigateSpace={(next, opts) => pushRoute({ spaces: next }, opts)}
         onOpenChat={openChat}
         onNewChat={newChatInProject}
-        onStartProjectChat={(project, opts) => chatBridgeRef.current?.startProjectChat(project, opts)}
+        onStartProjectChat={(project, opts) => chatBridgeRef.current?.startProjectChat(project, opts) ?? false}
         onBackToProjects={backToProjects}
         onOpenChatDeleted={leaveDeletedChat}
       />
