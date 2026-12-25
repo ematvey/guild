@@ -14,6 +14,7 @@ import {
   LinkSquare02Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
+import Markdown from "react-markdown";
 import { Button } from "@guild/ui/components/button";
 import { downloadSpaceOriginal } from "../../../lib/api/spaces";
 import { openExternal } from "../../../lib/open-external";
@@ -26,6 +27,7 @@ import {
   titleBarDrag,
   titleBarDragDeep,
 } from "../../../lib/titlebar";
+import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, chatUrlTransform, mdComponents } from "../../markdown";
 import { SpaceDocumentPreview, type SpaceDocResolvedMeta } from "../../spaces/SpaceDocumentPreview";
 import type { PreviewRef } from "../route";
 import { usePreviewWidth } from "./use-preview-width";
@@ -109,6 +111,20 @@ export function PreviewBody({ source }: { source: PreviewSource | null }) {
         sandbox="allow-scripts allow-popups allow-forms"
         className="h-full w-full border-0 bg-white pt-16"
       />
+    );
+  }
+  if (view === "markdown") {
+    if (text === null) return <PaneNote text="Opening…" />;
+    return (
+      <div data-scrollable className="h-full overflow-y-auto px-6 pb-8 pt-16">
+        <div
+          className={`min-w-0 space-y-3.5 break-words text-base leading-[1.75] text-foreground/90 [&_pre]:max-w-full [&_pre]:overflow-x-auto ${MD_CLASS} ${MD_TABLE_CLASS}`}
+        >
+          <Markdown remarkPlugins={CHAT_MD_PLUGINS} urlTransform={chatUrlTransform} components={mdComponents}>
+            {text}
+          </Markdown>
+        </div>
+      </div>
     );
   }
   if (view === "text") {

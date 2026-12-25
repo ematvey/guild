@@ -11,7 +11,7 @@ import (
 )
 
 func TestSearchVectorQueryMatchesPartialHNSWIndex(t *testing.T) {
-	scopePred := spaceScopePredicate("$5", "$7", "$9", "$10")
+	scopePred := spaceScopePredicate("$5", "$7", "$9")
 
 	q := searchVectorQuery(scopePred, 1024, true)
 	if !strings.Contains(q, "AND c.embedding_dims = 1024") {
@@ -20,7 +20,7 @@ func TestSearchVectorQueryMatchesPartialHNSWIndex(t *testing.T) {
 	if !strings.Contains(q, "(c.embedding::vector(1024)) <=> $4::vector(1024)") {
 		t.Fatalf("expected cast HNSW expression in searchVectorQuery:\n%s", q)
 	}
-	if !strings.Contains(q, "AND ($11::text = '' OR c.embedding_model = $11::text)") {
+	if !strings.Contains(q, "AND ($10::text = '' OR c.embedding_model = $10::text)") {
 		t.Fatalf("expected embedding_model check in searchVectorQuery:\n%s", q)
 	}
 
@@ -164,11 +164,11 @@ func TestSearchVectorUsesHNSWIndexAndHandlesMixedDims(t *testing.T) {
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
-	scopePred := spaceScopePredicate("$5", "$7", "$9", "$10")
+	scopePred := spaceScopePredicate("$5", "$7", "$9")
 	explainSQL := "EXPLAIN (FORMAT TEXT) " + searchVectorQuery(scopePred, 4, true)
 	rows, err := tx.Query(ctx, explainSQL,
 		orgID, true, userID, FormatVectorLiteral([]float32{1, 0, 0, 0}),
-		uuidSliceArg(nil), uuidSliceArg(nil), uuidSliceArg(nil), 5, false, uuidSliceArg(nil), "bge-test",
+		uuidSliceArg(nil), uuidSliceArg(nil), uuidSliceArg(nil), 5, uuidSliceArg(nil), "bge-test",
 	)
 	if err != nil {
 		t.Fatalf("EXPLAIN searchVectorQuery: %v", err)

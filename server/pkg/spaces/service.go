@@ -450,7 +450,7 @@ func (s *Service) CanCreateSpace(ctx context.Context, orgID string, isAdmin bool
 }
 
 // CreateSpace creates a new Space owned by viewer.
-func (s *Service) CreateSpace(ctx context.Context, viewer Viewer, name, description string, visibility Visibility) (*SpaceSummary, error) {
+func (s *Service) CreateSpace(ctx context.Context, viewer Viewer, name, description string, visibility Visibility, agentWritable ...bool) (*SpaceSummary, error) {
 	canCreate, _, err := s.CanCreateSpace(ctx, viewer.OrgID, viewer.IsAdmin())
 	if err != nil {
 		return nil, err
@@ -472,7 +472,8 @@ func (s *Service) CreateSpace(ctx context.Context, viewer Viewer, name, descript
 	if visibility != VisibilityPrivate && visibility != VisibilityOrg {
 		return nil, errBadRequest("visibility must be private or org")
 	}
-	return s.store.Create(ctx, viewer.OrgID, viewer.UserID, name, description, visibility, viewer.IsAdmin())
+	writable := len(agentWritable) > 0 && agentWritable[0]
+	return s.store.Create(ctx, viewer.OrgID, viewer.UserID, name, description, visibility, viewer.IsAdmin(), writable)
 }
 
 // UpdateSpace updates a Space's metadata and governance fields.

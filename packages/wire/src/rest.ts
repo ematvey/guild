@@ -86,6 +86,7 @@ export type ThreadEvent =
       call_id: string;
       name: string;
       arguments: string;
+      summary?: string;
       subagent_run_id?: string;
       child_chat_id?: string;
       judge?: JudgeVerdict;
@@ -890,6 +891,36 @@ export interface Project {
   machine_label: string | null;
   /** Linked Space for this Project, when one is attached. Omitted or null when unset. */
   space_id?: string | null;
+  /** Short project summary. Omitted when empty. */
+  description?: string;
+  /** Standing instructions injected into every Turn in this Project. Omitted when empty. */
+  instructions?: string;
+  visibility?: "private" | "org";
+  access_level?: "owner" | "edit" | "read";
+  can_manage?: boolean;
+  shared?: boolean;
+  share_summary?: string;
+  member_count?: number;
+  doc_count?: number;
+  linked_space_count?: number;
+  linked_spaces?: LinkedProjectSpace[];
+  chat_count?: number;
+  /** RFC 3339 timestamp. */
+  created_at: string;
+}
+
+/** One standalone Space linked to a Project, visible to the caller under strict Space ACLs. */
+export interface LinkedProjectSpace {
+  space_id: string;
+  name: string;
+  description?: string;
+  visibility: string;
+  document_count: number;
+  can_edit: boolean;
+  agent_writable: boolean;
+  missing_members_count?: number;
+  missing_org_wide?: boolean;
+  can_share_space?: boolean;
   /** RFC 3339 timestamp. */
   created_at: string;
 }
@@ -899,10 +930,14 @@ export interface Project {
 export interface CreateProjectRequest {
   /** Omitted or null when unset. */
   name?: string | null;
+  description?: string | null;
+  instructions?: string | null;
   /** Optional machine folder path. Omitted for cloud-only projects. */
   folder?: string;
   /** Optional paired machine id. Omitted for cloud-only projects. */
   machine_id?: string;
+  /** Standalone Space IDs to link to the new project at creation time. */
+  space_ids?: string[];
 }
 
 /** A registry bundle manifest, shared by the hub and the machines. */
@@ -1012,6 +1047,10 @@ export interface Chat {
   blocked: boolean;
   /** The latest thread event, falling back to created_at. */
   last_activity_at: string;
+  /** Short plain-text excerpt of the latest user or assistant message. */
+  last_message_preview?: string;
+  /** Author role of `last_message_preview`. */
+  last_message_role?: "user" | "assistant";
   /** Omitted when the chat is folderless. */
   project_id?: string;
   project_name?: string;
@@ -1097,10 +1136,20 @@ export interface UpdateChatRequest {
 export interface UpdateProjectRequest {
   pinned?: boolean;
   name?: string;
+  description?: string;
+  instructions?: string;
   folder?: string;
   machine_id?: string;
   /** `false` unarchives. */
   archived?: boolean;
+}
+
+/** One approved local root folder exposed by a Member-owned paired Machine. */
+export interface MachineRoot {
+  id: string;
+  label: string;
+  folder: string;
+  created_at: string;
 }
 
 /** One machine-registry row joined with the hub's live socket state. */
@@ -1118,6 +1167,8 @@ export interface MachineInfo {
   last_seen_at: string;
   /** The machine's singleton socket is live now. */
   connected: boolean;
+  /** Member-approved local folders accessible on this Machine. */
+  roots?: MachineRoot[];
 }
 
 /** `POST /api/v1/threads/{id}/turns` body: the in-app turn submission. */

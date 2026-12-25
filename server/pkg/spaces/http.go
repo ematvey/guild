@@ -201,15 +201,16 @@ func (h *Handler) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Name        string     `json:"name"`
-		Description string     `json:"description"`
-		Visibility  Visibility `json:"visibility"`
+		Name          string     `json:"name"`
+		Description   string     `json:"description"`
+		Visibility    Visibility `json:"visibility"`
+		AgentWritable bool       `json:"agent_writable"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, err)
 		return
 	}
-	space, err := h.svc.CreateSpace(r.Context(), v, body.Name, body.Description, body.Visibility)
+	space, err := h.svc.CreateSpace(r.Context(), v, body.Name, body.Description, body.Visibility, body.AgentWritable)
 	if err != nil {
 		writeError(w, err)
 		return

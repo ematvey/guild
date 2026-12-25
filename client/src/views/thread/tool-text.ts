@@ -42,9 +42,20 @@ export function toolKind(t: ToolBlock): string {
   if (n === "codemode") return "codemode";
   if (n.includes("search")) return "search";
   if (n.includes("fetch")) return "fetch";
-  if (n === "execute" || n === "exec" || n === "bash" || n === "shell") return "terminal";
-  if (n === "read_file" || n === "read") return "read";
-  if (n === "edit_file" || n === "write_file" || n === "edit" || n === "write") return "diff";
+  if (n === "execute" || n === "exec" || n === "bash" || n === "shell" || n === "project_exec" || n === "machine_exec")
+    return "terminal";
+  if (n === "read_file" || n === "read" || n === "project_read" || n === "machine_read") return "read";
+  if (
+    n === "edit_file" ||
+    n === "write_file" ||
+    n === "edit" ||
+    n === "write" ||
+    n === "project_edit" ||
+    n === "project_write" ||
+    n === "machine_edit" ||
+    n === "machine_write"
+  )
+    return "diff";
   return "other";
 }
 
@@ -59,6 +70,18 @@ const TOOL_LABELS: Record<string, string> = {
   read_file: "Read",
   edit_file: "Edit",
   write_file: "Write",
+  project_status: "Project status",
+  project_read: "Read",
+  project_write: "Write",
+  project_edit: "Edit",
+  project_exec: "Execute",
+  machine_list: "Devices",
+  machine_read: "Read",
+  machine_write: "Write",
+  machine_edit: "Edit",
+  machine_exec: "Execute",
+  space_create: "Create space",
+  project_link_space: "Link space",
   // pre-rename wire names, kept so old thread history renders
   bash: "Execute",
   shell: "Execute",
@@ -115,6 +138,11 @@ export function argOf(t: ToolBlock, keys: string[]): string | undefined {
 /// registry, so an id never reaches the reader.
 export function machineTargetOf(t: ToolBlock): string | undefined {
   return argOf(t, ["machine"]);
+}
+
+/// The approved Machine root folder UUID named by a dynamic `machine_*` tool call.
+export function rootTargetOf(t: ToolBlock): string | undefined {
+  return argOf(t, ["root_id"]);
 }
 
 /// Request text shown on the frame header line (same line as the tool

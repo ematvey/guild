@@ -300,6 +300,95 @@ describe("member socket → thread store (integration)", () => {
     unmount();
   });
 
+  it("removes paged older chats across sessions when chat_deleted arrives even while has_more remains true", async () => {
+    const chatsApi = await import("../../../lib/api/chats");
+    const chatStores = await import("../chat-stores");
+    const listSpy = vi.spyOn(chatsApi, "listChatsPage");
+    const { result, unmount } = renderHook(() => useHarness());
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const socket = FakeWebSocket.all[0]!;
+      act(() => socket.open());
+      const makeRow = (id: string, at: string, extra: Record<string, unknown> = {}) => ({
+        id,
+        org_id: "o",
+        user_id: "u",
+        title: id,
+        created_at: at,
+        generating: false,
+        unread: false,
+        working: false,
+        blocked: false,
+        last_activity_at: at,
+        machine_online: false,
+        type: "user",
+        archived: false,
+        deleted: false,
+        ...extra,
+      });
+
+      const projId = "018f0b7c-0000-7000-8000-000000000099";
+      act(() =>
+        socket.deliver({
+          type: "thread_list",
+          chats: [
+            makeRow("recent-2", "2026-11-05T00:00:00Z"),
+            makeRow("proj-2", "2026-11-05T00:00:00Z", { project_id: projId }),
+          ],
+          has_more: true,
+          project_has_more: [projId],
+        }),
+      );
+
+      listSpy.mockResolvedValueOnce({
+        chats: [makeRow("recent-old", "2026-11-01T00:00:00Z") as any],
+        hasMore: true,
+        nextCursor: { before_activity: "2026-11-01T00:00:00Z", before_id: "recent-old" },
+      });
+      await act(async () => {
+        await chatStores.loadMoreRecentChats();
+      });
+
+      listSpy.mockResolvedValueOnce({
+        chats: [makeRow("proj-old", "2026-11-01T00:00:00Z", { project_id: projId }) as any],
+        hasMore: true,
+        nextCursor: { before_activity: "2026-11-01T00:00:00Z", before_id: "proj-old" },
+      });
+      await act(async () => {
+        await chatStores.loadMoreProjectChats(projId);
+      });
+
+      expect(result.current.data.chats?.map((c) => c.id)).toContain("recent-old");
+      expect(result.current.data.chats?.map((c) => c.id)).toContain("proj-old");
+
+      // Another session deletes both older chats and pushes chat_deleted + bounded thread_list.
+      act(() => {
+        socket.deliver({ type: "chat_deleted", chat_id: "recent-old" });
+        socket.deliver({ type: "chat_deleted", chat_id: "proj-old" });
+        socket.deliver({
+          type: "thread_list",
+          chats: [
+            makeRow("recent-2", "2026-11-05T00:00:00Z"),
+            makeRow("proj-2", "2026-11-05T00:00:00Z", { project_id: projId }),
+          ],
+          has_more: true,
+          project_has_more: [projId],
+        });
+      });
+
+      const ids = result.current.data.chats?.map((c) => c.id) ?? [];
+      expect(ids).not.toContain("recent-old");
+      expect(ids).not.toContain("proj-old");
+      expect(ids).toContain("recent-2");
+      expect(ids).toContain("proj-2");
+    } finally {
+      listSpy.mockRestore();
+      unmount();
+    }
+  });
+
   it("an open whose state never arrives asks for one more sync, then gives up", async () => {
     const onCancelPending = vi.fn();
     const { result, unmount } = renderHook(() => useHarness(onCancelPending));

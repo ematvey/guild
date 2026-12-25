@@ -370,7 +370,13 @@ export function SkillDetail({
     return (
       <div className="flex min-h-0 w-full flex-1 flex-col">
         <DetailHeader slug={slug} management={management} onBack={onBack} />
-        <div className={management ? "mx-auto w-full max-w-[56rem] px-5 pt-4 pb-3" : "work-page-content pb-3"}>
+        <div
+          className={
+            management
+              ? "mx-auto w-full max-w-[var(--work-column-width,56rem)] px-5 pt-4 pb-3"
+              : "work-page-content pb-3"
+          }
+        >
           <Skeleton className="mb-2 h-6 w-2/3 rounded-lg" />
           <Skeleton className="mb-2 h-4 w-full rounded-md" />
           <SkeletonText lines={5} className="pt-3" />
@@ -596,7 +602,7 @@ export function SkillDetail({
                   src={detail.owner.avatar_url}
                   name={detail.owner.kind === "user" ? detail.owner.label : undefined}
                   alt={detail.owner.label}
-                  className="size-5 text-[9px]"
+                  className="size-5 text-3xs"
                 />
                 <span className="font-medium text-foreground">{detail.owner.label}</span>
                 {detail.owner.kind === "team" && <span>(team)</span>}

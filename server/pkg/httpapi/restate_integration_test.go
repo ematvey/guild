@@ -216,6 +216,8 @@ func TestRestateHeadlessRunStreamsThroughGuildServer(t *testing.T) {
 	machProjID, machChatID, machTurnID := crypto.UUIDv7(), crypto.UUIDv7(), crypto.UUIDv7()
 	_, err = pool.Exec(ctx, `INSERT INTO machines(machine_id,org_id,user_id,label) VALUES('mach-no-tools',$1,$2,'Laptop')`, org, user)
 	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO machine_roots(org_id,user_id,machine_id,label,folder) VALUES($1,$2,'mach-no-tools','Repo','/workspace')`, org, user)
+	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `INSERT INTO projects(id,org_id,user_id,name,folder,machine_id) VALUES($1,$2,$3,'Repo','/workspace','mach-no-tools')`, machProjID, org, user)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,profile_id,project_id) VALUES($1,$2,$3,$4,$5)`, machChatID, org, user, noMachineProfile.ID, machProjID)
@@ -243,7 +245,7 @@ func TestRestateHeadlessRunStreamsThroughGuildServer(t *testing.T) {
 	require.NoError(t, json.NewDecoder(toolsRes.Body).Decode(&discovered))
 	require.Empty(t, discovered)
 	dispatchRes := internalPost(restateexec.MachineDispatchPath, restateexec.MachineDispatch{
-		Turn: machTurnReq, Call: agentloop.ToolCall{Name: "project_read", Arguments: `{"path":"README.md"}`},
+		Turn: machTurnReq, Call: agentloop.ToolCall{Name: "machine_read", Arguments: `{"root_id":"018f2c4e-0000-7000-8000-000000000001","path":"README.md"}`},
 		AwakeableID: "prom_1test", ApprovalEventID: crypto.UUIDv7(),
 	})
 	defer dispatchRes.Body.Close()
@@ -270,7 +272,7 @@ func TestRestateHeadlessRunStreamsThroughGuildServer(t *testing.T) {
 	require.NoError(t, json.NewDecoder(childMachToolsRes.Body).Decode(&childDiscovered))
 	require.Empty(t, childDiscovered)
 	childDispatchRes := internalPost(restateexec.MachineDispatchPath, restateexec.MachineDispatch{
-		Turn: childReq, Call: agentloop.ToolCall{Name: "project_read", Arguments: `{"path":"README.md"}`},
+		Turn: childReq, Call: agentloop.ToolCall{Name: "machine_read", Arguments: `{"root_id":"018f2c4e-0000-7000-8000-000000000001","path":"README.md"}`},
 		AwakeableID: "prom_1child", ApprovalEventID: crypto.UUIDv7(),
 	})
 	defer childDispatchRes.Body.Close()

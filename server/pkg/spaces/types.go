@@ -199,7 +199,6 @@ type SpaceSummary struct {
 	CanDelete            bool       `json:"can_delete"`
 	CanPermanentlyDelete bool       `json:"can_permanently_delete"`
 	CanManage            bool       `json:"can_manage"`
-	AutoSearch           bool       `json:"auto_search"`
 	AgentWritable        bool       `json:"agent_writable"`
 	AccessSummary        string     `json:"access_summary"`
 	DocumentCount        int        `json:"document_count"`
@@ -444,7 +443,6 @@ type SearchRequest struct {
 	DocumentIDs     []string `json:"document_ids,omitempty"`
 	Limit           int      `json:"limit,omitempty"`
 	Mode            string   `json:"mode,omitempty"` // "" | "hybrid" | "fts" | "vector"
-	AutoSearchOnly  bool     `json:"auto_search_only,omitempty"`
 }
 
 // SearchHit is one ranked chunk returned by hybrid Space search.
@@ -536,7 +534,6 @@ type UpdateSpaceInput struct {
 	Name          *string     `json:"name,omitempty"`
 	Description   *string     `json:"description,omitempty"`
 	Visibility    *Visibility `json:"visibility,omitempty"`
-	AutoSearch    *bool       `json:"auto_search,omitempty"`
 	AgentWritable *bool       `json:"agent_writable,omitempty"`
 	OwnerUserID   *string     `json:"owner_user_id,omitempty"`
 }

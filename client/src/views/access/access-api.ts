@@ -5,7 +5,7 @@ import { request } from "../../lib/api/request";
 import type { AccessEntry, AccessList, AccessPerson, AccessTeam } from "@guild/wire/rest";
 
 /** The item kinds whose access list this panel edits. */
-export type AccessKind = "agent" | "app";
+export type AccessKind = "agent" | "app" | "project";
 
 const base = (kind: AccessKind, id: string) => `/api/v1/access/${kind}/${encodeURIComponent(id)}`;
 

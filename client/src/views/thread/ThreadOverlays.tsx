@@ -4,10 +4,7 @@
 import { useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
 import { apiOnboarded } from "../../lib/api/servers";
-import { machineId } from "../../lib/machine-rpc";
-import { HAS_ENGINE, installState, installSurface, type InstallState } from "../../lib/session";
-import type { MachineInfo } from "../../lib/api/machines";
-import type { Project } from "../../lib/api/projects";
+import { installState, installSurface, type InstallState } from "../../lib/session";
 import { DeviceSetupDialog } from "../device-setup";
 import { InstallSteps, OnboardingGuide, type OnboardingExit } from "../onboarding";
 import { CreateProjectDialog } from "../projects/CreateProjectDialog";
@@ -39,8 +36,6 @@ export function ThreadOverlays({
   onCloseCreateProject,
   onboarded,
   onOnboarded,
-  machines,
-  projects,
   pushRoute,
 }: {
   deviceOpen: boolean;
@@ -50,8 +45,6 @@ export function ThreadOverlays({
   onCloseCreateProject: (open: boolean) => void;
   onboarded: boolean;
   onOnboarded?: () => void;
-  machines: MachineInfo[] | null;
-  projects: Project[] | null;
   pushRoute: (next: RoutePatch) => void;
 }) {
   return (
@@ -99,14 +92,7 @@ export function ThreadOverlays({
         />
       )}
 
-      <CreateProjectDialog
-        open={createProjectOpen}
-        onOpenChange={onCloseCreateProject}
-        machines={machines}
-        localMachineId={machineId()}
-        hasEngine={HAS_ENGINE}
-        projects={projects}
-      />
+      <CreateProjectDialog open={createProjectOpen} onOpenChange={onCloseCreateProject} />
     </>
   );
 }

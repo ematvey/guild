@@ -38,6 +38,7 @@
     "Message": { "$ref": "#/$defs/Message" },
     "MessageAudio": { "$ref": "#/$defs/MessageAudio" },
     "Project": { "$ref": "#/$defs/Project" },
+    "LinkedProjectSpace": { "$ref": "#/$defs/LinkedProjectSpace" },
     "CreateProjectRequest": { "$ref": "#/$defs/CreateProjectRequest" },
     "BundleManifest": { "$ref": "#/$defs/BundleManifest" },
     "McpManifest": { "$ref": "#/$defs/McpManifest" },
@@ -105,6 +106,7 @@
     "CreateChatRequest": { "$ref": "#/$defs/CreateChatRequest" },
     "UpdateChatRequest": { "$ref": "#/$defs/UpdateChatRequest" },
     "UpdateProjectRequest": { "$ref": "#/$defs/UpdateProjectRequest" },
+    "MachineRoot": { "$ref": "#/$defs/MachineRoot" },
     "MachineInfo": { "$ref": "#/$defs/MachineInfo" },
     "ChatCompletionRequest": { "$ref": "#/$defs/ChatCompletionRequest" }
   },
@@ -294,6 +296,10 @@
         "call_id": { "type": "string" },
         "name": { "type": "string" },
         "arguments": { "type": "string" },
+        "summary": {
+          "type": "string",
+          "description": "Omitted when absent. Plain-English explanation of what the proposed action will do."
+        },
         "subagent_run_id": { "type": "string" },
         "child_chat_id": { "type": "string" },
         "asked_by": { "type": "string" },
@@ -622,6 +628,41 @@
           "type": ["string", "null"],
           "format": "uuid"
         },
+        "description": { "type": "string", "description": "Short project summary. Omitted when empty." },
+        "instructions": { "type": "string", "description": "Standing instructions injected into Turns in this project. Omitted when empty." },
+        "visibility": { "enum": ["private", "org"], "description": "Project visibility (`private` or `org`)." },
+        "access_level": { "enum": ["owner", "edit", "read"], "description": "Caller's effective access level on this project." },
+        "can_manage": { "type": "boolean", "description": "True when the caller can manage sharing, archive, or delete this project." },
+        "shared": { "type": "boolean", "description": "True when the project is shared with teams, members, or the org." },
+        "share_summary": { "type": "string", "description": "Human-readable sharing summary (e.g. team or member names)." },
+        "member_count": { "type": "integer", "minimum": 0, "description": "Count of members or access entries with access to this project." },
+        "doc_count": { "type": "integer", "minimum": 0, "description": "Count of active documents in this project's workspace Space." },
+        "linked_space_count": { "type": "integer", "minimum": 0, "description": "Count of standalone Spaces linked to this project that the caller can access." },
+        "linked_spaces": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/LinkedProjectSpace" },
+          "description": "Standalone Spaces linked to this project that the caller can access, ordered by name. Omitted when empty."
+        },
+        "chat_count": { "type": "integer", "minimum": 0, "description": "Count of the caller's active non-deleted chats in this project." },
+        "created_at": { "$ref": "#/$defs/DateTime" }
+      }
+    },
+    "LinkedProjectSpace": {
+      "description": "One standalone Space linked to a Project, visible to the caller under strict Space ACLs.",
+      "type": "object",
+      "required": ["space_id", "name", "visibility", "document_count", "can_edit", "agent_writable", "created_at"],
+      "additionalProperties": false,
+      "properties": {
+        "space_id": { "$ref": "#/$defs/Uuid" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "visibility": { "type": "string" },
+        "document_count": { "type": "integer", "minimum": 0 },
+        "can_edit": { "type": "boolean" },
+        "agent_writable": { "type": "boolean" },
+        "missing_members_count": { "type": "integer", "minimum": 0 },
+        "missing_org_wide": { "type": "boolean" },
+        "can_share_space": { "type": "boolean" },
         "created_at": { "$ref": "#/$defs/DateTime" }
       }
     },
@@ -635,6 +676,8 @@
           "description": "Omitted or null when unset; defaults to the folder's basename when `folder` is provided.",
           "type": ["string", "null"]
         },
+        "description": { "type": ["string", "null"] },
+        "instructions": { "type": ["string", "null"] },
         "folder": {
           "type": "string",
           "description": "Optional machine folder path. Omitted for cloud-only projects."
@@ -642,6 +685,11 @@
         "machine_id": {
           "type": "string",
           "description": "Optional paired machine id. Omitted for cloud-only projects."
+        },
+        "space_ids": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Uuid" },
+          "description": "Standalone Space IDs to link to the new project at creation time."
         }
       }
     },
@@ -898,6 +946,15 @@
         "last_activity_at": {
           "$ref": "#/$defs/DateTime",
           "description": "The latest thread event, falling back to created_at: the sidebar's sort key."
+        },
+        "last_message_preview": {
+          "type": "string",
+          "description": "Short plain-text excerpt of the latest user or assistant message. Omitted when empty."
+        },
+        "last_message_role": {
+          "type": "string",
+          "enum": ["user", "assistant"],
+          "description": "Author role of last_message_preview. Omitted when unset."
         },
         "project_id": {
           "$ref": "#/$defs/Uuid",
@@ -1887,12 +1944,26 @@
       "properties": {
         "pinned": { "type": "boolean", "description": "Omitted when unchanged." },
         "name": { "type": "string", "description": "Omitted when unchanged." },
+        "description": { "type": "string", "description": "Omitted when unchanged." },
+        "instructions": { "type": "string", "description": "Omitted when unchanged." },
         "folder": { "type": "string", "description": "Omitted when unchanged." },
         "machine_id": { "type": "string", "description": "Omitted when unchanged." },
         "archived": {
           "type": "boolean",
           "description": "Omitted when unchanged. `false` unarchives."
         }
+      }
+    },
+    "MachineRoot": {
+      "description": "One approved local root folder exposed by a Member-owned paired Machine.",
+      "type": "object",
+      "required": ["id", "label", "folder", "created_at"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "label": { "type": "string" },
+        "folder": { "type": "string" },
+        "created_at": { "$ref": "#/$defs/DateTime" }
       }
     },
     "MachineInfo": {
@@ -1926,6 +1997,11 @@
         "connected": {
           "type": "boolean",
           "description": "The machine's singleton socket is live now."
+        },
+        "roots": {
+          "type": "array",
+          "description": "Member-approved local folders accessible on this Machine. Omitted when empty.",
+          "items": { "$ref": "#/$defs/MachineRoot" }
         }
       }
     },

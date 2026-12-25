@@ -70,7 +70,8 @@ export function usePreviewSource(ref: PreviewRef | null, meta: PreviewMeta | und
           return;
         }
         const view = previewViewOf(contentType, filename);
-        const text = view === "text" || view === "html" ? (await blob.text()).slice(0, 2_000_000) : null;
+        const text =
+          view === "markdown" || view === "text" || view === "html" ? (await blob.text()).slice(0, 2_000_000) : null;
         if (dead) return;
         const link = await previewLink(ref.kind, ref.id);
         if (dead) return;
@@ -109,15 +110,18 @@ async function previewLink(kind: PreviewRef["kind"], id: string): Promise<string
 }
 
 /** What the viewer renders for a content type. */
-export type PreviewView = "html" | "pdf" | "image" | "text" | "binary";
+export type PreviewView = "html" | "pdf" | "image" | "markdown" | "text" | "binary";
 
 export function previewViewOf(contentType: string, filename: string): PreviewView {
-  const ct = contentType.toLowerCase();
+  const ct = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
   const ext = filename.split(".").pop()?.toLowerCase() ?? "";
   if (ct.startsWith("image/")) return "image";
   if (ct === "application/pdf" || ext === "pdf") return "pdf";
   if (ct === "text/html" || ext === "html" || ext === "htm") return "html";
+  if (ct === "text/markdown" || ct === "text/x-markdown" || ext === "md" || ext === "markdown" || ext === "mdx") {
+    return "markdown";
+  }
   if (ct.startsWith("text/") || ct === "application/json" || ct === "application/xml") return "text";
-  if (ext === "md" || ext === "csv" || ext === "txt" || ext === "json") return "text";
+  if (ext === "csv" || ext === "txt" || ext === "json") return "text";
   return "binary";
 }

@@ -74,8 +74,6 @@ export interface OrgSettings {
   workspace_logo_key?: string | null;
   telemetry_enabled: boolean;
   remote_images: "auto" | "click" | "never";
-  thread_kagent_agent: string | null;
-  routine_kagent_agent: string | null;
 }
 
 export function getOrgSettings(): Promise<OrgSettings> {
@@ -86,8 +84,6 @@ export function putOrgSettings(patch: {
   name?: string;
   workspace_name?: string;
   remote_images?: "auto" | "click" | "never";
-  thread_kagent_agent?: string;
-  routine_kagent_agent?: string;
 }): Promise<OrgSettings & { ok: boolean }> {
   return request<OrgSettings & { ok: boolean }>("PUT", SETTINGS_PATHS.orgSettings, patch);
 }
@@ -140,42 +136,6 @@ export async function uploadOrgLogo(file: File): Promise<{ logo_url: string }> {
 
 export function deleteOrgLogo(): Promise<void> {
   return request<void>("DELETE", `${SETTINGS_PATHS.org}/logo`);
-}
-
-// ---- users ----
-
-export function createUser<T>(body: unknown): Promise<T> {
-  return request<T>("POST", SETTINGS_PATHS.users, body);
-}
-
-export function updateUser(id: string, body: unknown): Promise<void> {
-  return request<void>("PUT", `${SETTINGS_PATHS.users}/${id}`, body);
-}
-
-export function deleteUser(id: string): Promise<void> {
-  return request<void>("DELETE", `${SETTINGS_PATHS.users}/${id}`);
-}
-
-// ---- teams ----
-
-export function createTeam<T>(body: unknown): Promise<T> {
-  return request<T>("POST", SETTINGS_PATHS.teams, body);
-}
-
-export function updateTeam(id: string, body: unknown): Promise<void> {
-  return request<void>("PUT", `${SETTINGS_PATHS.teams}/${id}`, body);
-}
-
-export function deleteTeam(id: string): Promise<void> {
-  return request<void>("DELETE", `${SETTINGS_PATHS.teams}/${id}`);
-}
-
-export function addTeamMember(teamId: string, body: unknown): Promise<void> {
-  return request<void>("POST", teamMembersPath(teamId), body);
-}
-
-export function removeTeamMember(teamId: string, userId: string): Promise<void> {
-  return request<void>("DELETE", `${teamMembersPath(teamId)}/${userId}`);
 }
 
 // ---- MCP servers ----
@@ -268,91 +228,4 @@ export function updateMcpServer(id: string, body: unknown): Promise<void> {
 
 export function deleteMcpServer(id: string): Promise<void> {
   return request<void>("DELETE", `${SETTINGS_PATHS.mcpServers}/${id}`);
-}
-
-type ManagedAssistant =
-  | { enabled: false }
-  | {
-      enabled: true;
-      prompt: string;
-      harness: string;
-      harnesses: string[];
-      propagation?: { updated: number; failed: string[] };
-      rollout?: { state: "ready"; revision: string } | { state: "pending" } | { state: "rejected"; message: string };
-    };
-const MANAGED_ASSISTANT_PATH = "/api/v1/org/managed-assistant";
-export function getManagedAssistant() {
-  return request<ManagedAssistant>("GET", MANAGED_ASSISTANT_PATH);
-}
-export function saveManagedAssistant(prompt: string, harness?: string) {
-  return request<ManagedAssistant>("PUT", MANAGED_ASSISTANT_PATH, { prompt, harness });
-}
-
-const ASSISTANT_REGISTRY = "/api/v1/org/assistant-registry";
-export interface RegisteredAssistant {
-  target: string;
-  displayName: string | null;
-  uid: string;
-  harness: string;
-  guildProvisioned: boolean;
-  available: boolean;
-  override: boolean | null;
-  ready: boolean;
-}
-export function getAssistantRegistry() {
-  return request<{
-    agents: RegisteredAssistant[];
-    harnesses: string[];
-    modelConfigs: string[];
-    defaultModelConfig: string | null;
-  }>("GET", ASSISTANT_REGISTRY);
-}
-export function setAssistantAvailability(uid: string, available: boolean | null) {
-  return request<RegisteredAssistant>("PUT", ASSISTANT_REGISTRY, { uid, available });
-}
-export function setAssistantDisplayName(uid: string, displayName: string | null) {
-  return request<RegisteredAssistant>("PUT", `${ASSISTANT_REGISTRY}/${encodeURIComponent(uid)}`, { displayName });
-}
-export function provisionAssistant(name: string, harness: string, modelConfig?: string, displayName?: string) {
-  return request<{ target: string }>("POST", ASSISTANT_REGISTRY, { name, harness, modelConfig, displayName });
-}
-
-type AssistantDetails = RegisteredAssistant & {
-  templateName: string | null;
-  guildToolServers: string[];
-  guildTools: string[];
-  hooks: { firstPrompt: boolean; successfulTurn: boolean } | null;
-  modelConfig: { name?: string } | null;
-  systemPrompt: string | null;
-  turnTemplate: { memberHeader: string; delegatedAuthorization: boolean; parts: string } | null;
-  tools: {
-    mcp?: { server?: { name?: string }; tools?: string[]; requireApproval?: boolean };
-    subAgent?: { name?: string };
-  }[];
-  egressPolicies: string[];
-  revision: string | null;
-  desiredRevision: string | null;
-  conditions: { type: string; status: string; reason: string; message?: string }[];
-};
-
-export function inspectAssistant(uid: string) {
-  return request<AssistantDetails>("GET", `${ASSISTANT_REGISTRY}/${encodeURIComponent(uid)}`);
-}
-
-export function getAssistantToolCatalog() {
-  return request<{
-    servers: {
-      name: string;
-      source: string;
-      tools: { name: string; description?: string; requireApproval?: boolean }[] | null;
-    }[];
-  }>("GET", `${ASSISTANT_REGISTRY}/tool-catalog`);
-}
-
-export function setAssistantTools(uid: string, server: string, tools: string[]) {
-  return request<AssistantDetails>("PUT", `${ASSISTANT_REGISTRY}/${encodeURIComponent(uid)}/tools`, { server, tools });
-}
-
-export function setAssistantHooks(uid: string, hooks: NonNullable<AssistantDetails["hooks"]>) {
-  return request<AssistantDetails>("PUT", `${ASSISTANT_REGISTRY}/${encodeURIComponent(uid)}/hooks`, hooks);
 }

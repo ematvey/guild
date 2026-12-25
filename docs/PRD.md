@@ -95,34 +95,30 @@ The thread log is the durable record of every chat, readable from any device.
 - Archived chats drop out of the thread list but stay reachable by direct
   link.
 
-### 3.2 Projects and binding
+### 3.2 Projects and paired Machines
 
-**PRD-5 — A project owns a cloud Space workspace and optionally binds to a paired-machine folder.**
-A project is a member-owned workstream that owns a dedicated cloud Space
-(`projects.space_id`, `kind = 'project'`) usable on web, mobile, and desktop
-without a paired machine, and optionally binds to one folder on one paired
-machine (`machine_id`, `folder`) for local file and shell tools
-(`project_read`/`write`/`edit`/`exec` and `AGENTS.md`).
+**PRD-5 — A project groups chats, linked Spaces, and standing instructions.**
+A project is a workstream grouping private per-member chats, 1..N linked
+standalone Spaces (`project_spaces`), optional standing instructions, and
+optional team/org sharing (`project_access`), usable on web, mobile, and
+desktop without a paired machine.
 
-- Creating a project automatically provisions its 1:1 Project Space
-  (`auto_search = false` globally so it does not leak into unrelated chats,
-  `agent_writable = true` by default so project agents draft and update
-  documents directly in `/project/<id>/workspace/...`).
-- When attached to a paired machine, one live binding exists per
-  `(Machine, folder)`; the folder may be a plain OS folder or a WSL distro
-  folder, and local tools run inside the distro when the folder is a distro
-  path.
-- The sidebar groups chats by project; projectless chats appear in a Recents
-  view.
-- Any member device opens the project's Space workspace and renders the
-  project's paired machine and folder identity when attached.
+- Creating a project in the UI selects at least one existing Space or creates a
+  new Space inline; linking preserves strict Space ACLs, and project owners or
+  admins can additively share a linked Space with project members in one click.
+- Paired machines and their approved local folders (`machine_roots`) are
+  managed per member in Settings → Devices and are dynamically accessible in
+  any chat (inside or outside projects) via `machine_list`, `machine_read`,
+  `machine_write`, `machine_edit`, and `machine_exec`.
+- The sidebar shows an expandable Projects tree above ungrouped Chats, with
+  server-paginated "Show more" loading.
 
-**PRD-6 — Two chat states only.**
-A chat is either project-bound or fully unbound; no third state exists.
+**PRD-6 — Project context and machine autonomy.**
+A chat is either in a project or ungrouped.
 
-- A project-bound chat automatically includes the project's Space workspace in
-  search and Space tools; when the project is bound to a paired machine, the
-  chat's executor machine comes from the project (the chat cannot name a
+- A project chat automatically includes the project's standing instructions and
+  accessible linked Spaces in search and Space tools; paired-machine tools
+  remain globally available to the member's own chats regardless of project.
   machine directly).
 - Unbinding (or deleting) a project clears the chat's project and machine
   binding.
@@ -385,27 +381,27 @@ Organizations cap monthly spend per model route in Guild Gateway.
 
 ### 3.12 Spaces
 
-**PRD-29 — Shared Spaces and Project workspaces (two surfaces, one shared engine).**
-Org document workspaces share one collaborative authoring, durable ingestion, and
-hybrid RAG engine across standalone Spaces (`/spaces`) and per-Project
-workspaces (`/project/<id>/workspace/...`).
+**PRD-29 — Shared Spaces linked into Projects.**
+Org document workspaces live in Spaces (`/spaces`) on one collaborative
+authoring, durable ingestion, and hybrid RAG engine, and link into Projects via
+`project_spaces`.
 
 - A Space holds folders, immutable versioned files in S3, collaborative
   Markdown pages with per-author unpublished drafts in PostgreSQL and named
   checkpoints, inline `guild-asset://` images, and regular
   `/spaces/<space_id>/doc/<document_id>` wiki-links with automatic backlinks.
-- Standalone Spaces (`kind = 'standalone'`) follow Org `space_creation_policy`
-  (`admins` default, configurable to `members`), share via Access lists
-  (`org` read, `team`/`user` read or edit), and default to `auto_search = true`
-  and `agent_writable = false`.
-- Project Spaces (`kind = 'project'`, owned 1:1 via `projects.space_id`) set
-  `auto_search = false` globally while Project-bound Turns automatically
-  include `project.space_id`, and default to `agent_writable = true`.
+- Spaces follow Org `space_creation_policy` (`admins` default, configurable to
+  `members`), share via Access lists (`org` read, `team`/`user` read or edit),
+  are always searchable by Agents when the Member has read access, and default
+  to `agent_writable = false`.
+- Projects link 1..N standalone Spaces via `project_spaces` under strict Space
+  ACLs; Project-bound Turns highlight accessible linked Spaces in context.
 - Documents ingest durably through Restate (PDFium/Docling + OCR + contextual
   parent-child chunking) and index in PostgreSQL (`pgvector` + FTS +
   `pg_trgm`) with optional reranking; agents use `spaces_list`,
-  `spaces_search`, `space_list_documents`, `space_read_document`, and
-  double-gated `space_create_document` / `space_update_document`.
+  `spaces_search`, `space_list_documents`, `space_read_document`,
+  double-gated `space_create_document` / `space_update_document`, and
+  approval-gated `space_create` / `project_link_space`.
 
 ## Non-goals
 

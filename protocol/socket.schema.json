@@ -63,6 +63,7 @@
     "AdminIdentity": { "$ref": "#/$defs/AdminIdentity" },
     "ChatTreeFrame": { "$ref": "#/$defs/ChatTreeFrame" },
     "ChatRow": { "$ref": "#/$defs/ChatRow" },
+    "ChatDeleted": { "$ref": "#/$defs/ChatDeleted" },
     "ContextUsage": { "$ref": "#/$defs/ContextUsage" },
     "Sync": { "$ref": "#/$defs/Sync" },
     "Read": { "$ref": "#/$defs/Read" },
@@ -91,7 +92,7 @@
     "WorkServerFrame": {
       "allOf": [
         {"$ref": "#/$defs/ServerFrame"},
-        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "skill_catalog", "app_list", "space_list", "space_event", "member_connections", "profiles", "org_event", "thread_list", "chat_status", "thread_events", "sync_begin", "thread_state", "sync_done", "live_frame", "subagent_tree", "machine_status", "archived_thread_list", "project_list", "machine_list", "chat_tree", "chat_row", "context_usage"]}}}
+        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "skill_catalog", "app_list", "space_list", "space_event", "member_connections", "profiles", "org_event", "thread_list", "chat_status", "thread_events", "sync_begin", "thread_state", "sync_done", "live_frame", "subagent_tree", "machine_status", "archived_thread_list", "project_list", "machine_list", "chat_tree", "chat_row", "chat_deleted", "context_usage"]}}}
       ]
     },
     "ControlServerFrame": {
@@ -161,6 +162,7 @@
         { "$ref": "#/$defs/AdminIdentity" },
         { "$ref": "#/$defs/ChatTreeFrame" },
         { "$ref": "#/$defs/ChatRow" },
+        { "$ref": "#/$defs/ChatDeleted" },
         { "$ref": "#/$defs/ContextUsage" }
       ]
     },
@@ -257,7 +259,13 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "thread_list" },
-        "chats": { "type": "array", "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/Chat" } }
+        "chats": { "type": "array", "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/Chat" } },
+        "has_more": { "type": "boolean", "description": "True when older ungrouped active threads exist beyond the initial sidebar page." },
+        "project_has_more": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Uuid" },
+          "description": "Project IDs that have older active threads beyond their initial sidebar page."
+        }
       }
     },
     "ChatStatus": {
@@ -416,7 +424,8 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "archived_thread_list" },
-        "chats": { "type": "array", "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/Chat" } }
+        "chats": { "type": "array", "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/Chat" } },
+        "has_more": { "type": "boolean", "description": "True when older archived threads exist beyond the initial sidebar page." }
       }
     },
     "ProjectList": {
@@ -863,6 +872,16 @@
         "chat": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/Chat" }
       }
     },
+    "ChatDeleted": {
+      "description": "One chat was deleted by the caller (in this or another session): the client removes it from active, archived, and paginated caches.",
+      "type": "object",
+      "required": ["type", "chat_id"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "chat_deleted" },
+        "chat_id": { "$ref": "#/$defs/Uuid" }
+      }
+    },
     "ContextUsage": {
       "description": "One chat's context usage reported by the active Session Harness: occupied tokens and context limit. Sent inside the chat's sync bracket and to the chat owner's sockets when it changes (a turn ends, a compaction lands, or a Session is replaced).",
       "type": "object",
@@ -1071,7 +1090,8 @@
         "type": { "const": "approval_requested" },
         "call_id": { "type": "string" },
         "name": { "type": "string" },
-        "arguments": { "type": "string" }
+        "arguments": { "type": "string" },
+        "summary": { "type": "string" }
       }
     },
     "StreamApprovalResolved": {

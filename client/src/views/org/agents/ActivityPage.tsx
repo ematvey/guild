@@ -162,7 +162,7 @@ export function ActivityPage({
                           src={row.owner.avatar_url}
                           name={row.owner.display_name}
                           email={row.owner.email}
-                          className="size-5 text-[9px]"
+                          className="size-5 text-3xs"
                         />
                         <FadeText>
                           {[
@@ -349,7 +349,7 @@ export function ConversationPage({
                 src={row.owner.avatar_url}
                 name={row.owner.display_name}
                 email={row.owner.email}
-                className="size-5 text-[9px]"
+                className="size-5 text-3xs"
               />
               <FadeText>
                 {[row.owner.display_name || row.owner.email, row.agent?.name].filter(Boolean).join(" · ")}

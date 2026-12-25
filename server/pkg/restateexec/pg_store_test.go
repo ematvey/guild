@@ -383,12 +383,9 @@ func testHostedApprovalsAndTitles(t *testing.T, store *PGStore, input SubmitRequ
 				"function": map[string]string{"name": name, "arguments": args}}}}
 		}
 		switch {
-		case req.Model == "fixture-judge":
+		case len(req.Messages) > 0 && req.Messages[0].Role == "system" && req.Messages[0].Content == policyPrompt:
 			judgeCalls.Add(1)
-			if assert.NotEmpty(t, req.Messages) {
-				assert.Equal(t, policyPrompt, req.Messages[0].Content)
-			}
-			delta["content"] = `{"approve":true,"reason":"fixture policy"}`
+			delta["content"] = `{"approve":true,"summary":"Run a test app action.","reason":"fixture policy"}`
 		case strings.Contains(string(body), "tool succeeded"),
 			strings.Contains(string(body), `"role":"tool"`):
 		case strings.Contains(string(body), "async child work"):
@@ -410,7 +407,7 @@ func testHostedApprovalsAndTitles(t *testing.T, store *PGStore, input SubmitRequ
 	}))
 	t.Cleanup(model.Close)
 	env := restatetest.StartWithOptions(t, NewRestateServer(Deps{Store: store, Subagents: store, GuildTools: approvalTestTools{},
-		LLM: agentloop.NewLLMClient(model.URL), ApprovalJudgeModel: "fixture-judge",
+		LLM:        agentloop.NewLLMClient(model.URL),
 		TitleModel: &config.TitleModelConfig{URL: model.URL + "/title", Model: "fixture-title"}}, Config{InteractionTimeout: 10 * time.Second}),
 		restatetest.WithRestateImage("docker.restate.dev/restatedev/restate:1.8.1"),
 		restatetest.WithRestateEnv(map[string]string{"RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT": "0m"}), restatetest.DisableRestateLogs)

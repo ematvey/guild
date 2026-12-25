@@ -132,15 +132,13 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 		t.Fatalf("expected synced 'engineering' team, got %v", teamsResp["teams"])
 	}
 
-	// 2. Configure Control Center Thread Agent & Routine Agent targets + workspace name/logo.
+	// 2. Configure Control Center workspace name, remote_images policy, and logo.
 	st, orgUpd := doJSON(t, http.MethodPut, srv.URL+"/api/v1/control/org/settings", token, map[string]any{
-		"name":                 "Northwind Labs",
-		"remote_images":        "auto",
-		"thread_kagent_agent":  "kagent/thread-assistant",
-		"routine_kagent_agent": "kagent/routine-runner",
+		"name":          "Northwind Labs",
+		"remote_images": "auto",
 	})
-	if st != http.StatusOK || orgUpd["thread_kagent_agent"] != "kagent/thread-assistant" ||
-		orgUpd["routine_kagent_agent"] != "kagent/routine-runner" || orgUpd["telemetry_enabled"] != true {
+	if st != http.StatusOK || orgUpd["name"] != "Northwind Labs" ||
+		orgUpd["remote_images"] != "auto" || orgUpd["telemetry_enabled"] != true {
 		t.Fatalf("PUT /control/org/settings failed: %d %v", st, orgUpd)
 	}
 	logoBytes := []byte("\x89PNG\r\n\x1a\nworkspace-logo-e2e")

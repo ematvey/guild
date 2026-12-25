@@ -275,11 +275,11 @@ export const TurnRail = memo(function TurnRail({
               dragging ? "transition-none" : "transition-[top] duration-75 ease-out"
             }`}
           >
-            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+            <span className="shrink-0 text-sm tabular-nums text-muted-foreground">
               {focusedItem.index}/{items.length}
             </span>
             <FadeText className="min-w-0 flex-1 text-sm text-foreground">{focusedItem.preview}</FadeText>
-            {focusedDate && <span className="shrink-0 text-xs text-muted-foreground">{focusedDate}</span>}
+            {focusedDate && <span className="shrink-0 text-sm text-muted-foreground">{focusedDate}</span>}
           </div>
         )}
       </div>

@@ -156,16 +156,6 @@
       "role": "ui"
     },
     {
-      "where": "client/src/views/projects/PathSpecifier.tsx",
-      "concept": "project",
-      "role": "ui"
-    },
-    {
-      "where": "client/src/views/settings/resolve-project-dir.ts",
-      "concept": "project",
-      "role": "ui"
-    },
-    {
       "where": "client/src/views/thread/ThreadOverlays.tsx",
       "concept": "project",
       "role": "ui"

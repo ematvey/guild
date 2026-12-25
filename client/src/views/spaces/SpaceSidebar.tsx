@@ -1108,7 +1108,14 @@ export function SpaceSidebar({
               )}
 
               <div
-                draggable={canEdit}
+                draggable={
+                  canEdit &&
+                  !(
+                    typeof window !== "undefined" &&
+                    typeof window.matchMedia === "function" &&
+                    window.matchMedia("(pointer: coarse)").matches
+                  )
+                }
                 onDragStart={(e) => handleDragStart(e, { kind: "folder", id: folder.id }, folder.name)}
                 onDragEnd={handleDragEnd}
                 onDragOver={(e) => handleFolderDragOver(e, folder)}
@@ -1273,7 +1280,14 @@ export function SpaceSidebar({
               >
                 <button
                   type="button"
-                  draggable={canEdit}
+                  draggable={
+                    canEdit &&
+                    !(
+                      typeof window !== "undefined" &&
+                      typeof window.matchMedia === "function" &&
+                      window.matchMedia("(pointer: coarse)").matches
+                    )
+                  }
                   onDragStart={(e) => handleDragStart(e, { kind: "document", id: doc.id }, doc.title)}
                   onDragEnd={handleDragEnd}
                   onClick={() => onNavigate({ spaceId: space.id, docId: doc.id, folderId: null })}
@@ -1337,7 +1351,7 @@ export function SpaceSidebar({
     >
       {/* Unified Top Bar (pixel-aligned with main rail & DocumentViewer; draggable on desktop) */}
       <div
-        {...(!isProject ? titleBarDragDeep : {})}
+        {...titleBarDragDeep}
         onDragOver={handleRootDragOver}
         onDrop={handleRootDrop}
         onContextMenu={
@@ -1348,17 +1362,17 @@ export function SpaceSidebar({
               }
             : undefined
         }
-        className={`flex shrink-0 items-center justify-between gap-1 border-b border-border/70 px-2 transition-colors ${
-          isProject ? "h-11" : `${TOP_ROW} ${!hasOpenDoc ? CAPTION_BUTTONS_INSET_MOBILE : ""}`
+        className={`flex shrink-0 items-center justify-between gap-1 border-b border-border/70 px-2 transition-colors ${TOP_ROW} ${
+          !hasOpenDoc ? CAPTION_BUTTONS_INSET_MOBILE : ""
         } ${dropIndicator?.targetType === "root" ? "bg-primary/10 ring-1 ring-inset ring-primary/50" : ""}`}
       >
         <div className="flex min-w-0 flex-1 items-center gap-0.5">
-          {!isProject && onBack && (
+          {onBack && (
             <button
               type="button"
               onClick={onBack}
-              title="All spaces"
-              aria-label="Back to all spaces"
+              title={isProject ? `Back to ${sidebarTitle}` : "All spaces"}
+              aria-label={isProject ? `Back to ${sidebarTitle}` : "Back to all spaces"}
               className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground pointer-coarse:size-9"
             >
               <Icon icon={ArrowLeft02Icon} className="size-4" />

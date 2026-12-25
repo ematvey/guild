@@ -401,8 +401,17 @@ const PieChartView: R<"PieChart"> = ({ props }) => {
 };
 
 // Interaction. Buttons fire the renderer's action; inside a Form the
-// primary button validates the fields first.
-const VARIANT = { primary: "default", secondary: "outline", destructive: "destructive" } as const;
+// primary button validates the fields first. Soft tonal surfaces keep
+// inline follow-up actions calm inside the transcript instead of stark
+// solid-white fills.
+const GENUI_BUTTON_TONE = {
+  primary:
+    "border border-foreground/[0.15] bg-foreground/[0.09] text-foreground hover:border-foreground/[0.22] hover:bg-foreground/[0.15]",
+  secondary:
+    "border border-foreground/[0.09] bg-transparent text-foreground/85 hover:border-foreground/[0.16] hover:bg-foreground/[0.06] hover:text-foreground",
+  destructive:
+    "border border-destructive/30 bg-destructive/10 text-destructive hover:border-destructive/45 hover:bg-destructive/15",
+} as const;
 
 /** The message a button sends to the agent, or null when it sends none
  *  (an @OpenUrl button). A button without an action sends its label. */
@@ -442,16 +451,16 @@ const GenButton: R<"Button"> = ({ props }) => {
     <Button
       type="button"
       size="sm"
-      variant={VARIANT[variant]}
+      variant="ghost"
       disabled={disabled}
       aria-pressed={chosen || undefined}
-      className={`text-base ${chosen ? "ring-2 ring-ring ring-offset-1 ring-offset-background disabled:opacity-100" : ""}`}
+      className={`h-auto min-h-8 whitespace-normal rounded-lg px-3 py-1.5 text-left text-sm font-normal shadow-none transition-colors pointer-coarse:min-h-9 ${GENUI_BUTTON_TONE[variant]} ${chosen ? "border-foreground/30 bg-foreground/[0.14] text-foreground disabled:opacity-100" : ""}`}
       onClick={() => {
         if (validation && variant === "primary" && !validation.validateForm()) return;
         void triggerAction(props.label, formName, props.action as Parameters<typeof triggerAction>[2]);
       }}
     >
-      {chosen && <Icon icon={Tick02Icon} className="size-4" aria-hidden />}
+      {chosen && <Icon icon={Tick02Icon} className="size-3.5" aria-hidden />}
       {props.label}
     </Button>
   );

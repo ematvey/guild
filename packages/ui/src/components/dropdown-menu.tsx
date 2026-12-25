@@ -106,7 +106,7 @@ function DropdownMenuItem({ className, ...props }: React.ComponentProps<typeof D
 function DropdownMenuLabel({ className, ...props }: React.ComponentProps<typeof DropdownMenuPrimitive.Label>) {
   return (
     <DropdownMenuPrimitive.Label
-      className={cn("px-2 pb-0.5 pt-1 text-xs font-medium text-muted-foreground", className)}
+      className={cn("px-2 pb-0.5 pt-1 text-sm font-medium text-muted-foreground", className)}
       {...props}
     />
   );
@@ -144,7 +144,20 @@ function PointerContextMenu({
           style={point ? { left: point.x, top: point.y } : { left: -9999, top: -9999 }}
         />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" side="bottom" sideOffset={2} className={className}>
+      <DropdownMenuContent
+        align="start"
+        side="bottom"
+        sideOffset={2}
+        className={className}
+        onFocusOutside={(event) => {
+          event.preventDefault();
+        }}
+        onPointerDownOutside={(event) => {
+          if (typeof document !== "undefined" && document.documentElement.dataset.touchContextHolding === "1") {
+            event.preventDefault();
+          }
+        }}
+      >
         {children}
       </DropdownMenuContent>
     </DropdownMenu>

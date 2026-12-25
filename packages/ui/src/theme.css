@@ -26,13 +26,13 @@
   /* The type scale. Every text size in the product is one of these steps;
      views never set a raw font size. Line heights are unitless ratios and
      tracking follows Inter's dynamic metrics so 14-15px prose stays tight. */
-  --text-3xs: 9px;
+  --text-3xs: 10px;
   --text-3xs--line-height: 1.4;
   --text-2xs: 11px;
   --text-2xs--line-height: 1.35;
   --text-xs: 12px;
   --text-xs--line-height: 1.3333;
-  --text-sm: 13px;
+  --text-sm: 14px;
   --text-sm--line-height: 1.4286;
   --text-sm--letter-spacing: -0.006em;
   --text-base: 15px;

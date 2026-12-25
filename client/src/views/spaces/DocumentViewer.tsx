@@ -185,6 +185,7 @@ export interface DocumentViewerProps {
   onDeleted?: () => void;
   onRestored?: (doc: SpaceDocument) => void;
   onUpdated?: () => void;
+  headerActions?: React.ReactNode;
 }
 
 function CitedChunkChip({ chunk, onClear }: { chunk: SpaceChunk; onClear: () => void }) {
@@ -333,10 +334,8 @@ function DocumentSkeleton({
     <div aria-busy="true" className="relative flex min-h-0 flex-1 flex-col bg-background">
       <NavigationProgress label="Loading document" />
       <div
-        {...(!isProject ? titleBarDragDeep : {})}
-        className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-background px-3 sm:px-4 ${
-          isProject ? "h-11" : `${TOP_ROW} ${CAPTION_BUTTONS_INSET}`
-        }`}
+        {...titleBarDragDeep}
+        className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-background px-3 sm:px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
       >
         <div className="flex min-w-0 items-center gap-1.5">
           {onBack && (
@@ -405,6 +404,7 @@ export function DocumentViewer({
   onDeleted,
   onRestored,
   onUpdated,
+  headerActions,
 }: DocumentViewerProps) {
   const me = useMemberProfile();
   const effectiveIsAdmin = isAdmin !== undefined ? isAdmin : me?.role === "admin";
@@ -1931,10 +1931,8 @@ export function DocumentViewer({
       <div className="flex min-h-0 flex-1 flex-col bg-background">
         {onBack && (
           <div
-            {...(!isProject ? titleBarDragDeep : {})}
-            className={`flex shrink-0 items-center border-b border-border/70 px-3 md:hidden ${
-              isProject ? "h-11" : `${TOP_ROW} ${CAPTION_BUTTONS_INSET}`
-            }`}
+            {...titleBarDragDeep}
+            className={`flex shrink-0 items-center border-b border-border/70 px-3 md:hidden ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
           >
             <button
               type="button"
@@ -2182,14 +2180,12 @@ export function DocumentViewer({
 
       {/* Minimal Top Bar matching ThreadHeader: breadcrumbs + title + single chevron dropdown; only Download / Edit on right */}
       <header
-        {...(!isProject ? titleBarDragDeep : {})}
+        {...titleBarDragDeep}
         onContextMenu={(e) => {
           e.preventDefault();
           setHeaderContextPoint({ x: e.clientX, y: e.clientY });
         }}
-        className={`flex shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border/70 bg-background px-3 sm:px-4 ${
-          isProject ? "h-11" : `${TOP_ROW} ${CAPTION_BUTTONS_INSET}`
-        }`}
+        className={`flex shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border/70 bg-background px-3 sm:px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
       >
         {/* Left: Mobile back / Desktop sidebar toggle + Breadcrumbs + Title + Chevron Menu */}
         <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
@@ -2414,6 +2410,7 @@ export function DocumentViewer({
               )}
             </button>
           )}
+          {headerActions}
         </div>
       </header>
 

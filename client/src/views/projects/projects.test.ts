@@ -4,44 +4,25 @@
 
 import { describe, expect, it } from "vitest";
 import type { ChatSummary } from "../../lib/api/chats";
-import type { Project } from "../../lib/api/projects";
 import {
   PROJECT_PAGE_INITIAL,
   PROJECT_PAGE_STEP,
   RECENT_PAGE_INITIAL,
   RECENT_PAGE_STEP,
-  breadcrumbs,
-  canonicalDir,
   chatProjectOf,
   displayPath,
   expandError,
   expandPath,
-  filterProjects,
   linuxJoin,
   linuxPathBreadcrumbs,
   outgoingProjectId,
   pickerFor,
   pickerReducer,
-  projectChipLabel,
-  recentProjects,
   sidebarGrouping,
-  uncJoin,
-  uncUp,
-  wslFolder,
-  wslRoot,
 } from "./projects";
 
 const chat = (id: string, project_id?: string, created_at = "t"): ChatSummary =>
   ({ id, title: id, created_at, project_id }) as ChatSummary;
-
-const project = (id: string, name = id, machine_label?: string): Project => ({
-  id,
-  name,
-  folder: "C:\\x",
-  machine_id: "m1",
-  machine_label: machine_label ?? null,
-  created_at: "t",
-});
 
 describe("sidebarGrouping", () => {
   const chats = [chat("c1", "p1"), chat("c2"), chat("c3", "p2"), chat("c4", "p1")];
@@ -112,24 +93,11 @@ describe("sidebarGrouping", () => {
   });
 });
 
-describe("projectChipLabel", () => {
-  it("projectless default reads 'Choose project'", () => {
-    expect(projectChipLabel(null)).toBe("Choose project");
-    expect(projectChipLabel(undefined)).toBe("Choose project");
-    expect(projectChipLabel({ id: "x", name: "" })).toBe("Choose project");
-  });
-
-  it("a project shows its name, plus the machine when known", () => {
-    expect(projectChipLabel({ id: "p", name: "web" })).toBe("web");
-    expect(projectChipLabel({ id: "p", name: "web", machine_label: "devbox" })).toBe("devbox / web");
-  });
-});
-
 describe("chatProjectOf (fallback chip state from the sidebar row)", () => {
   it("derives the pick from the row's project fields", () => {
     expect(chatProjectOf(chat("c1"))).toBeNull();
-    const row = { ...chat("c1", "p1"), project_name: "web", project_machine_label: "devbox" } as ChatSummary;
-    expect(chatProjectOf(row)).toEqual({ id: "p1", name: "web", machine_label: "devbox" });
+    const row = { ...chat("c1", "p1"), project_name: "web" } as ChatSummary;
+    expect(chatProjectOf(row)).toEqual({ id: "p1", name: "web" });
   });
 });
 
@@ -146,39 +114,7 @@ describe("outgoingProjectId (request-wins only for an in-session pick)", () => {
   });
 });
 
-describe("recentProjects", () => {
-  it("orders projects by their most recent chat and dedupes", () => {
-    const chats = [chat("c1", "p2"), chat("c2", "p1"), chat("c3", "p2"), chat("c4", "p1")];
-    expect(recentProjects(chats, [project("p1"), project("p2"), project("p3")]).map((p) => p.id)).toEqual(["p2", "p1"]);
-  });
-
-  it("skips chats whose project is unknown", () => {
-    expect(recentProjects([chat("c1", "ghost")], [project("p1")])).toEqual([]);
-  });
-});
-
-describe("filterProjects", () => {
-  it("matches case-insensitively on the name; empty query passes all", () => {
-    const ps = [project("p1", "Web API"), project("p2", "cli")];
-    expect(filterProjects(ps, "")).toHaveLength(2);
-    expect(filterProjects(ps, "web").map((p) => p.id)).toEqual(["p1"]);
-    expect(filterProjects(ps, "CLI")).toEqual([ps[1]]);
-  });
-});
-
 describe("specifier paths", () => {
-  it("builds and joins UNC paths canonically", () => {
-    expect(wslRoot("arch")).toBe("\\\\wsl.localhost\\arch\\");
-    expect(uncJoin("\\\\wsl.localhost\\arch\\", "home")).toBe("\\\\wsl.localhost\\arch\\home\\");
-    expect(uncJoin("\\\\wsl.localhost\\arch\\home", "me")).toBe("\\\\wsl.localhost\\arch\\home\\me\\");
-  });
-
-  it("up-navigation stops at the distro root", () => {
-    expect(uncUp("\\\\wsl.localhost\\arch\\home\\me\\")).toBe("\\\\wsl.localhost\\arch\\home\\");
-    expect(uncUp("\\\\wsl.localhost\\arch\\home\\")).toBe("\\\\wsl.localhost\\arch\\");
-    expect(uncUp("\\\\wsl.localhost\\arch\\")).toBe("\\\\wsl.localhost\\arch\\");
-  });
-
   it("drives ~ display/expansion in Linux path space", () => {
     const home = "/home/me";
     expect(displayPath("/home/me/", home)).toBe("~");
@@ -190,12 +126,9 @@ describe("specifier paths", () => {
     // without a home, ~ stays unexpandable
     expect(expandPath("~", null)).toBeNull();
     // …and committing it is an inline error, not a silent descend
-    expect(expandError("~", null)).toBe("home directory unknown for this distro");
+    expect(expandError("~", null)).toBe("home directory unknown for this host");
     expect(expandError("~/src", null)).toBeNull();
     expect(expandError("~", "/home/me")).toBeNull();
-    // the UNC boundary: the confirmed inner path becomes the stored folder
-    expect(wslFolder("arch", "/home/me/")).toBe("\\\\wsl.localhost\\arch\\home\\me\\");
-    expect(wslFolder("arch", "/")).toBe("\\\\wsl.localhost\\arch\\");
   });
 
   it("anchors Linux breadcrumbs at home or the filesystem root", () => {
@@ -207,15 +140,6 @@ describe("specifier paths", () => {
     expect(linuxPathBreadcrumbs("/etc/", "/home/me").map((c) => c.label)).toEqual(["/", "etc"]);
     expect(linuxPathBreadcrumbs("/home/meet/", "/home/me").map((c) => c.label)).toEqual(["/", "home", "meet"]);
     expect(linuxPathBreadcrumbs("/var/log/", null).map((c) => c.label)).toEqual(["/", "var", "log"]);
-  });
-
-  it("canonicalizes directory paths and renders breadcrumbs", () => {
-    expect(canonicalDir("\\\\wsl.localhost\\arch")).toBe("\\\\wsl.localhost\\arch\\");
-    expect(canonicalDir("\\\\wsl.localhost\\arch\\\\")).toBe("\\\\wsl.localhost\\arch\\");
-    const crumbs = breadcrumbs("\\\\wsl.localhost\\arch\\home\\me\\");
-    expect(crumbs.map((c) => c.label)).toEqual(["wsl.localhost", "arch", "home", "me"]);
-    expect(crumbs[1].path).toBe("\\\\wsl.localhost\\arch\\");
-    expect(crumbs[3].path).toBe("\\\\wsl.localhost\\arch\\home\\me\\");
   });
 });
 

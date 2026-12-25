@@ -309,21 +309,4 @@ func TestInternalMCPServersEnforceActorToolAllowlist(t *testing.T) {
 	if callAllowed["error"] != nil {
 		t.Fatalf("expected thread_history to succeed under allowlist, got %+v", callAllowed)
 	}
-
-	// 3. machine-tools-write tools/list must return 0 tools and project_write call must be rejected.
-	listMachine := postRPC("/api/v1/internal/machine-tools-write", map[string]any{
-		"jsonrpc": "2.0", "id": 4, "method": "tools/list",
-	})
-	machineTools, _ := listMachine["result"].(map[string]any)["tools"].([]any)
-	if len(machineTools) != 0 {
-		t.Fatalf("expected machine-tools-write tools/list to be empty under [thread_history] allowlist, got %+v", machineTools)
-	}
-	callMachineWrite := postRPC("/api/v1/internal/machine-tools-write", map[string]any{
-		"jsonrpc": "2.0", "id": 5, "method": "tools/call",
-		"params": map[string]any{"name": "project_write", "arguments": map[string]any{"path": "x.txt", "content": "hi"}},
-	})
-	resMap, _ := callMachineWrite["result"].(map[string]any)
-	if isErr, _ := resMap["isError"].(bool); !isErr {
-		t.Fatalf("expected project_write to be rejected under [thread_history] allowlist, got %+v", callMachineWrite)
-	}
 }

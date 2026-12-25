@@ -324,7 +324,7 @@ func TestMCPOAuthMetadataAndDCRValidation(t *testing.T) {
 		{"fragment", map[string]any{"redirect_uris": []string{"https://client.example/cb#frag"}}, http.StatusBadRequest, "invalid_redirect_uri", ""},
 		{"relative", map[string]any{"redirect_uris": []string{"/callback"}}, http.StatusBadRequest, "invalid_redirect_uri", ""},
 		{"ftp scheme", map[string]any{"redirect_uris": []string{"ftp://client.example/cb"}}, http.StatusBadRequest, "invalid_redirect_uri", ""},
-		{"userinfo", map[string]any{"redirect_uris": []string{"https://alice@client.example/cb"}}, http.StatusBadRequest, "invalid_redirect_uri", ""},
+		{"userinfo", map[string]any{"redirect_uris": []string{"https://alice@client.example.com/cb"}}, http.StatusBadRequest, "invalid_redirect_uri", ""},
 		{"bad auth method", map[string]any{"redirect_uris": []string{"https://client.example/cb"}, "token_endpoint_auth_method": "private_key_jwt"}, http.StatusBadRequest, "invalid_client_metadata", ""},
 		{"valid https default basic", map[string]any{"client_name": "Example Client", "redirect_uris": []string{"https://client.example/cb"}}, http.StatusCreated, "", "client_secret_basic"},
 		{"valid public none", map[string]any{"client_name": "Public Client", "redirect_uris": []string{"https://client.example/cb"}, "token_endpoint_auth_method": "none"}, http.StatusCreated, "", "none"},
