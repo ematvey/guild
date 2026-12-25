@@ -35,6 +35,10 @@ export interface ChatPaginationState {
   archived: ChatScopePagination;
   /** Per-project archived-chat pagination state for Project Home. */
   projectArchived: Record<string, ChatScopePagination>;
+  /** True between reconnect invalidation and the replacement `thread_list` push. */
+  awaitingActiveSync: boolean;
+  /** True between reconnect invalidation and the replacement `archived_thread_list` push. */
+  awaitingArchivedSync: boolean;
 }
 
 const ARCHIVED_PAGE_INITIAL = 30;
@@ -46,7 +50,22 @@ const emptyPagination = (): ChatPaginationState => ({
   projects: {},
   archived: emptyScope(),
   projectArchived: {},
+  awaitingActiveSync: false,
+  awaitingArchivedSync: false,
 });
+
+/** True when the loaded chat stores cannot be treated as a complete inventory
+ *  for draft garbage collection — either because pagination reports unloaded
+ *  older pages or because a reconnect is still awaiting fresh list snapshots. */
+export function isChatInventoryIncomplete(pagination: ChatPaginationState): boolean {
+  return (
+    pagination.awaitingActiveSync ||
+    pagination.awaitingArchivedSync ||
+    pagination.recent.hasMore ||
+    pagination.archived.hasMore ||
+    Object.values(pagination.projects).some((scope) => scope.hasMore)
+  );
+}
 
 /** The sidebar's chats; null until the first push. */
 export const chatsStore = createStore<ChatSummary[] | null>(null);
@@ -154,7 +173,11 @@ export function invalidatePagedChatCaches(): void {
   pagedActiveRows = new Map();
   pagedArchivedRows = new Map();
   hydratedChatRows = new Map();
-  chatPaginationStore.set(emptyPagination());
+  chatPaginationStore.set({
+    ...emptyPagination(),
+    awaitingActiveSync: true,
+    awaitingArchivedSync: true,
+  });
 }
 
 /** A whole pushed list: replaces the WS head rows, preserves older pages the
@@ -280,6 +303,7 @@ export function applyChatList(rows: ChatSummary[], meta?: ThreadListMeta): void 
     ...prevPagination,
     recent: nextRecent,
     projects: nextProjects,
+    awaitingActiveSync: false,
   });
 }
 
@@ -352,6 +376,7 @@ export function applyArchivedChatList(rows: ChatSummary[], meta?: ArchivedThread
     ...prevPagination,
     archived: nextArchived,
     projectArchived: hasMoreArchived ? prevPagination.projectArchived : {},
+    awaitingArchivedSync: false,
   });
 }
 
