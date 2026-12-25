@@ -8,7 +8,8 @@
 //! machine: its row goes, its session is revoked and its socket closes.
 
 import { useState } from "react";
-import { Cpu, Plus } from "@phosphor-icons/react";
+import { Add01Icon, CpuIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { SkeletonForm } from "@guild/ui/components/skeleton";
 import { Button } from "@guild/ui/components/button";
 import {
@@ -64,7 +65,7 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
               title="Set up a device"
               onClick={onSetupDevice}
             >
-              <Plus />
+              <Icon icon={Add01Icon} />
             </Button>
           )
         }
@@ -87,7 +88,7 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
                   ) : (
                     <span className="size-2 shrink-0 rounded-full bg-muted-foreground/40" />
                   )}
-                  <Cpu className="size-3.5 shrink-0 text-muted-foreground" />
+                  <Icon icon={CpuIcon} className="size-3.5 shrink-0 text-muted-foreground" />
                   <span className="min-w-0 flex-1">
                     <span className="flex flex-wrap items-baseline gap-x-2">
                       <span className="min-w-0 break-words">{m.name}</span>

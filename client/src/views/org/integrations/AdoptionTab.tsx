@@ -5,7 +5,8 @@
 //   integrations.
 
 import { useMemo, useState } from "react";
-import { Check, Link, MagnifyingGlass } from "@phosphor-icons/react";
+import { Link01Icon, Search01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
 import { UserIdentity } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
@@ -64,7 +65,11 @@ function CopyConnectLinkButton({ slug, label }: { slug: string; label?: string }
   };
   return (
     <Button type="button" variant="outline" size="sm" className="h-7 px-2.5 text-sm" onClick={() => void copy()}>
-      {copied ? <Check className="size-3.5 text-emerald-500" /> : <Link className="size-3.5" />}
+      {copied ? (
+        <Icon icon={Tick02Icon} className="size-3.5 text-emerald-500" />
+      ) : (
+        <Icon icon={Link01Icon} className="size-3.5" />
+      )}
       {copied ? "Copied" : label || "Copy connect link"}
     </Button>
   );
@@ -343,7 +348,10 @@ export function AdoptionTab({
             <span>Active Guild users first</span>
           </label>
           <div className="relative w-48">
-            <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
+            <Icon
+              icon={Search01Icon}
+              className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground"
+            />
             <Input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -588,7 +596,10 @@ export function OrgComplianceView({
               <span>Active Guild users only</span>
             </label>
             <div className="relative w-52">
-              <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
+              <Icon
+                icon={Search01Icon}
+                className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground"
+              />
               <Input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}

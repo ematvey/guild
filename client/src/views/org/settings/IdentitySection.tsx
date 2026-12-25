@@ -2,20 +2,21 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
-  WarningCircle,
-  CheckCircle,
-  CaretDown,
-  Copy,
-  Key,
-  SpinnerGap,
-  PencilSimple,
-  Play,
-  Plus,
-  ArrowsClockwise,
-  ShieldCheck,
-  Trash,
-  X,
-} from "@phosphor-icons/react";
+  Add01Icon,
+  AlertCircleIcon,
+  ArrowDown01Icon,
+  Cancel01Icon,
+  CheckmarkCircle02Icon,
+  Copy01Icon,
+  Delete02Icon,
+  Key01Icon,
+  Loading02Icon,
+  PencilEdit01Icon,
+  PlayIcon,
+  RefreshIcon,
+  ShieldCheckIcon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -488,7 +489,7 @@ function CopyableEndpoint({ label, url }: { label: string; url: string }) {
         aria-label={`Copy ${label}`}
         onClick={() => void copyText(url, `${label} copied`)}
       >
-        <Copy className="size-3" />
+        <Icon icon={Copy01Icon} className="size-3" />
         Copy
       </Button>
     </div>
@@ -522,9 +523,9 @@ function TestResultBanner({ result }: { result: AuthProviderTestResult }) {
     >
       <div className="flex items-start gap-2">
         {result.ok ? (
-          <CheckCircle className="mt-0.5 size-3.5 shrink-0" />
+          <Icon icon={CheckmarkCircle02Icon} className="mt-0.5 size-3.5 shrink-0" />
         ) : (
-          <WarningCircle className="mt-0.5 size-3.5 shrink-0" />
+          <Icon icon={AlertCircleIcon} className="mt-0.5 size-3.5 shrink-0" />
         )}
         <div className="min-w-0 space-y-1">
           <p className="font-medium">{result.message}</p>
@@ -884,7 +885,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
               </p>
             </div>
             <Button type="button" size="sm" onClick={openAddProvider}>
-              <Plus className="size-4" />
+              <Icon icon={Add01Icon} className="size-4" />
               Add provider
             </Button>
           </div>
@@ -894,7 +895,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
               role="alert"
               className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive"
             >
-              <WarningCircle className="mt-0.5 size-4 shrink-0" />
+              <Icon icon={AlertCircleIcon} className="mt-0.5 size-4 shrink-0" />
               <span>{providersError}</span>
             </div>
           )}
@@ -906,12 +907,12 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
           ) : providers.length === 0 ? (
             <div className="min-w-0 rounded-xl border border-border bg-card p-6">
               <EmptyState
-                icon={ShieldCheck}
+                icon={ShieldCheckIcon}
                 title="No identity providers configured"
                 hint="Add an OIDC 1.0 or SAML 2.0 provider so organization members can sign in with SSO."
                 action={
                   <Button type="button" size="sm" onClick={openAddProvider}>
-                    <Plus className="size-4" />
+                    <Icon icon={Add01Icon} className="size-4" />
                     Add provider
                   </Button>
                 }
@@ -1013,9 +1014,9 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                           onClick={() => void handleTestProvider(provider)}
                         >
                           {testingId === provider.id ? (
-                            <SpinnerGap className="size-3.5 animate-spin" />
+                            <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
                           ) : (
-                            <Play className="size-3.5" />
+                            <Icon icon={PlayIcon} className="size-3.5" />
                           )}
                           Test
                         </Button>
@@ -1028,7 +1029,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                               aria-label={`Edit ${provider.name}`}
                               onClick={() => openEditProvider(provider)}
                             >
-                              <PencilSimple className="size-3.5" />
+                              <Icon icon={PencilEdit01Icon} className="size-3.5" />
                               Edit
                             </Button>
                             <Button
@@ -1039,7 +1040,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                               aria-label={`Delete ${provider.name}`}
                               onClick={() => setDeleteTarget(provider)}
                             >
-                              <Trash className="size-3.5" />
+                              <Icon icon={Delete02Icon} className="size-3.5" />
                               Delete
                             </Button>
                           </>
@@ -1073,7 +1074,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <h2 className="flex items-center gap-2 text-sm font-semibold">
-                  <ArrowsClockwise className="size-4 text-muted-foreground" /> SCIM 2.0 Endpoint
+                  <Icon icon={RefreshIcon} className="size-4 text-muted-foreground" /> SCIM 2.0 Endpoint
                 </h2>
                 <p className="mt-1 text-sm text-muted-foreground">
                   Connect Okta, Microsoft Entra ID, Google Workspace, or Keycloak SCIM 2.0 to automatically
@@ -1090,7 +1091,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
           >
             <div>
               <h2 className="flex items-center gap-2 text-sm font-semibold">
-                <Key className="size-4 text-muted-foreground" /> Create SCIM Bearer Token
+                <Icon icon={Key01Icon} className="size-4 text-muted-foreground" /> Create SCIM Bearer Token
               </h2>
               <p className="mt-1 text-sm text-muted-foreground">
                 Paste the generated bearer token into your identity provider&apos;s SCIM 2.0 provisioning integration.
@@ -1121,7 +1122,11 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
             )}
             <div className="flex justify-end">
               <Button type="submit" size="sm" disabled={creatingToken}>
-                {creatingToken ? <SpinnerGap className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
+                {creatingToken ? (
+                  <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
+                ) : (
+                  <Icon icon={Add01Icon} className="size-3.5" />
+                )}
                 {creatingToken ? "Creating…" : "Create token"}
               </Button>
             </div>
@@ -1143,7 +1148,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                   aria-label="Dismiss created token"
                   onClick={() => setCreatedToken(null)}
                 >
-                  <X className="size-4" />
+                  <Icon icon={Cancel01Icon} className="size-4" />
                 </Button>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1151,7 +1156,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                   {createdToken.token}
                 </code>
                 <Button type="button" size="sm" onClick={() => void copyText(createdToken.token, "SCIM token copied")}>
-                  <Copy className="size-3.5" />
+                  <Icon icon={Copy01Icon} className="size-3.5" />
                   Copy token
                 </Button>
               </div>
@@ -1176,7 +1181,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
               <SkeletonRows rows={3} />
             ) : scimTokens.length === 0 ? (
               <EmptyState
-                icon={Key}
+                icon={Key01Icon}
                 title="No SCIM tokens yet"
                 hint="Create a SCIM bearer token above to connect your directory."
               />
@@ -1376,7 +1381,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                 <details className="rounded-md border border-border bg-muted/20 px-3.5 py-2.5">
                   <summary className="flex cursor-pointer list-none items-center justify-between text-sm font-medium text-foreground">
                     <span>Claim Mappings &amp; Advanced</span>
-                    <CaretDown className="size-3.5 text-muted-foreground" />
+                    <Icon icon={ArrowDown01Icon} className="size-3.5 text-muted-foreground" />
                   </summary>
                   <div className="mt-3 grid gap-3 sm:grid-cols-2">
                     <Field label="Groups claim">
@@ -1490,7 +1495,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                 <details className="rounded-md border border-border bg-muted/20 px-3.5 py-2.5">
                   <summary className="flex cursor-pointer list-none items-center justify-between text-sm font-medium text-foreground">
                     <span>Attribute Mappings &amp; Advanced</span>
-                    <CaretDown className="size-3.5 text-muted-foreground" />
+                    <Icon icon={ArrowDown01Icon} className="size-3.5 text-muted-foreground" />
                   </summary>
                   <div className="mt-3 grid gap-3 sm:grid-cols-2">
                     <Field label="Email attribute">
@@ -1606,7 +1611,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                 Cancel
               </Button>
               <Button type="submit" disabled={savingProvider}>
-                {savingProvider && <SpinnerGap className="size-3.5 animate-spin" />}
+                {savingProvider && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
                 {editingProvider ? "Save changes" : "Create provider"}
               </Button>
             </DialogFooter>

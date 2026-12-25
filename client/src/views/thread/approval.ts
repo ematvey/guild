@@ -1,24 +1,28 @@
 // The composer's approval-mode selector (per chat, migration 0043). The
 // mode sets the chat's tool-approval DEFAULT; per-tool exceptions from
 // Settings apply only while the chat is on the account default.
-import { HandPalm, ShieldCheck, Warning, type Icon } from "@phosphor-icons/react";
+import { Alert02Icon, HandIcon, ShieldCheckIcon } from "@hugeicons/core-free-icons";
+import type { IconData } from "@guild/ui/components/icon";
 import type { ApprovalPolicy, ChatApprovalMode } from "../../lib/api/approvals";
 
-export const APPROVAL_MODES: Record<ChatApprovalMode, { label: string; hint: string; icon: Icon; iconCls?: string }> = {
+export const APPROVAL_MODES: Record<
+  ChatApprovalMode,
+  { label: string; hint: string; icon: IconData; iconCls?: string }
+> = {
   ask: {
     label: "Ask for approval",
     hint: "Ask before any potentially unsafe actions.",
-    icon: HandPalm,
+    icon: HandIcon,
   },
   approve_for_me: {
     label: "Approve for me",
     hint: "Let a separate AI determine if an action is potentially unsafe",
-    icon: ShieldCheck,
+    icon: ShieldCheckIcon,
   },
   full_access: {
     label: "Full access",
     hint: "Unrestricted, except for organization policy overrides.",
-    icon: Warning,
+    icon: Alert02Icon,
     iconCls: "text-orange-500",
   },
 };

@@ -1,6 +1,7 @@
 // Sidebar account button and its caller-supplied menu.
 
-import { CaretDown } from "@phosphor-icons/react";
+import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Avatar } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@guild/ui/components/dropdown-menu";
@@ -31,7 +32,7 @@ export function UserBadge({
           <span className="flex min-w-0 text-left">
             <FadeTitle text={name} />
           </span>
-          <CaretDown className="text-muted-foreground" aria-hidden="true" />
+          <Icon icon={ArrowDown01Icon} className="text-muted-foreground" aria-hidden="true" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="start" className="w-56">

@@ -1,7 +1,8 @@
 // The approval card: a tool call waiting for the user's decision. Pending
 // cards offer Approve/Deny wired to the approvals endpoint.
 import { useState } from "react";
-import { ShieldWarning, ShieldCheck } from "@phosphor-icons/react";
+import { ShieldAlertIcon, ShieldCheckIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { Frame } from "../frame";
 import { postApproval } from "../../lib/api/approvals";
@@ -83,9 +84,9 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
     <Frame
       icon={
         settled && status !== "approved" ? (
-          <ShieldWarning className="size-3 shrink-0 text-muted-foreground" />
+          <Icon icon={ShieldAlertIcon} className="size-3 shrink-0 text-muted-foreground" />
         ) : (
-          <ShieldCheck className="size-3 shrink-0 text-muted-foreground" />
+          <Icon icon={ShieldCheckIcon} className="size-3 shrink-0 text-muted-foreground" />
         )
       }
       title={

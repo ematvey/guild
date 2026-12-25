@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
-import { Copy, Cpu, Key as KeyIcon, PencilSimple, Plus, ShieldCheck, Trash, X } from "@phosphor-icons/react";
+import {
+  Add01Icon,
+  Cancel01Icon,
+  Copy01Icon,
+  CpuIcon,
+  Delete02Icon,
+  Key01Icon,
+  PencilEdit01Icon,
+  ShieldCheckIcon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -366,11 +376,11 @@ export function LLMGatewaySection() {
       <section className="space-y-4 rounded-lg border border-border bg-card p-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 font-medium text-sm">
-            <KeyIcon className="size-4 text-muted-foreground" /> Upstream Providers
+            <Icon icon={Key01Icon} className="size-4 text-muted-foreground" /> Upstream Providers
           </div>
           {editingProvider && (
             <Button type="button" variant="ghost" size="sm" onClick={resetProviderForm}>
-              <X className="size-3.5" /> Cancel edit
+              <Icon icon={Cancel01Icon} className="size-3.5" /> Cancel edit
             </Button>
           )}
         </div>
@@ -401,7 +411,7 @@ export function LLMGatewaySection() {
                     aria-label={`Edit provider ${p.provider}`}
                     onClick={() => startEditProvider(p)}
                   >
-                    <PencilSimple className="size-3.5" />
+                    <Icon icon={PencilEdit01Icon} className="size-3.5" />
                   </Button>
                   <Button
                     type="button"
@@ -415,7 +425,7 @@ export function LLMGatewaySection() {
                       if (editingProvider === p.provider) resetProviderForm();
                     }}
                   >
-                    <Trash className="size-3.5" />
+                    <Icon icon={Delete02Icon} className="size-3.5" />
                   </Button>
                 </div>
               </div>
@@ -464,7 +474,11 @@ export function LLMGatewaySection() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" size="sm" disabled={savingProvider} onClick={() => void saveProvider()}>
-            {editingProvider ? <PencilSimple className="size-3.5" /> : <Plus className="size-3.5" />}
+            {editingProvider ? (
+              <Icon icon={PencilEdit01Icon} className="size-3.5" />
+            ) : (
+              <Icon icon={Add01Icon} className="size-3.5" />
+            )}
             {editingProvider ? "Update provider" : "Save provider"}
           </Button>
           {editingProvider && (
@@ -478,11 +492,11 @@ export function LLMGatewaySection() {
       <section className="space-y-4 rounded-lg border border-border bg-card p-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 font-medium text-sm">
-            <Cpu className="size-4 text-muted-foreground" /> Model Routes &amp; Spend Caps
+            <Icon icon={CpuIcon} className="size-4 text-muted-foreground" /> Model Routes &amp; Spend Caps
           </div>
           {editingRouteModel && (
             <Button type="button" variant="ghost" size="sm" onClick={resetRouteForm}>
-              <X className="size-3.5" /> Cancel edit
+              <Icon icon={Cancel01Icon} className="size-3.5" /> Cancel edit
             </Button>
           )}
         </div>
@@ -581,7 +595,7 @@ export function LLMGatewaySection() {
                     aria-label={`Edit route ${r.model}`}
                     onClick={() => startEditRoute(r)}
                   >
-                    <PencilSimple className="size-3.5" />
+                    <Icon icon={PencilEdit01Icon} className="size-3.5" />
                   </Button>
                   <Button
                     type="button"
@@ -595,7 +609,7 @@ export function LLMGatewaySection() {
                       if (editingRouteModel === r.model) resetRouteForm();
                     }}
                   >
-                    <Trash className="size-3.5" />
+                    <Icon icon={Delete02Icon} className="size-3.5" />
                   </Button>
                 </div>
               </div>
@@ -682,7 +696,11 @@ export function LLMGatewaySection() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" size="sm" disabled={savingRoute} onClick={() => void saveRoute()}>
-            {editingRouteModel ? <PencilSimple className="size-3.5" /> : <Plus className="size-3.5" />}
+            {editingRouteModel ? (
+              <Icon icon={PencilEdit01Icon} className="size-3.5" />
+            ) : (
+              <Icon icon={Add01Icon} className="size-3.5" />
+            )}
             {editingRouteModel ? "Update model route" : "Save model route"}
           </Button>
           {editingRouteModel && (
@@ -697,7 +715,7 @@ export function LLMGatewaySection() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="flex items-center gap-2 font-medium text-sm">
-              <ShieldCheck className="size-4 text-muted-foreground" /> Organization API keys
+              <Icon icon={ShieldCheckIcon} className="size-4 text-muted-foreground" /> Organization API keys
             </div>
             <p className="mt-1 text-sm text-muted-foreground">
               Mint org-wide <code className="rounded bg-muted px-1 py-0.5 text-[11px]">gk_…</code> keys for shared
@@ -705,7 +723,7 @@ export function LLMGatewaySection() {
             </p>
           </div>
           <Button type="button" variant="outline" size="sm" onClick={() => setCreatingKey(true)}>
-            <Plus className="size-3.5" /> Mint API key
+            <Icon icon={Add01Icon} className="size-3.5" /> Mint API key
           </Button>
         </div>
 
@@ -796,7 +814,7 @@ export function LLMGatewaySection() {
               Done
             </Button>
             <Button type="button" onClick={() => void copyText(issuedKey ?? "")}>
-              <Copy className="size-3.5" /> Copy
+              <Icon icon={Copy01Icon} className="size-3.5" /> Copy
             </Button>
           </DialogFooter>
         </DialogContent>

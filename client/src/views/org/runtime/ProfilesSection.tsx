@@ -1,16 +1,17 @@
 import { useCallback, useMemo, useState } from "react";
 import {
-  WarningCircle,
-  ArrowLeft,
-  Robot,
-  CaretRight,
-  Cpu,
-  GitBranch,
-  SpinnerGap,
-  PencilSimple,
-  Plus,
-  Trash,
-} from "@phosphor-icons/react";
+  Add01Icon,
+  AlertCircleIcon,
+  ArrowLeft02Icon,
+  ArrowRight01Icon,
+  CpuIcon,
+  Delete02Icon,
+  GitBranchIcon,
+  Loading02Icon,
+  PencilEdit01Icon,
+  Robot01Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
 import { EmptyState } from "@guild/ui/components/empty-state";
@@ -200,7 +201,7 @@ export function ProfilesSection({
             description="The requested execution profile does not exist or was deleted."
             actions={
               <Button type="button" variant="outline" size="sm" onClick={() => setDetail(null)}>
-                <ArrowLeft className="size-3.5" /> Back to profiles
+                <Icon icon={ArrowLeft02Icon} className="size-3.5" /> Back to profiles
               </Button>
             }
           />
@@ -228,7 +229,7 @@ export function ProfilesSection({
         description="Stateless execution profiles with a model route, system prompt, and subagent limits."
         actions={
           <Button type="button" size="sm" onClick={() => setDetail("new")}>
-            <Plus className="size-3.5" /> New profile
+            <Icon icon={Add01Icon} className="size-3.5" /> New profile
           </Button>
         }
       />
@@ -241,12 +242,12 @@ export function ProfilesSection({
 
       {loaded && profiles.length === 0 && (
         <EmptyState
-          icon={Robot}
+          icon={Robot01Icon}
           title="No execution profiles yet"
           hint="Create an execution profile to choose the model route, system prompt, and subagent limits used by Work threads and routines."
           action={
             <Button type="button" size="sm" onClick={() => setDetail("new")}>
-              <Plus className="size-3.5" /> Create first profile
+              <Icon icon={Add01Icon} className="size-3.5" /> Create first profile
             </Button>
           }
           className="max-w-2xl"
@@ -293,13 +294,13 @@ export function ProfilesSection({
 
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
                   <span className="inline-flex items-center gap-1.5">
-                    <Cpu className="size-3.5 shrink-0" />
+                    <Icon icon={CpuIcon} className="size-3.5 shrink-0" />
                     <span>Model:</span>
                     <span className="font-mono text-foreground">{profile.model_route || "default"}</span>
                   </span>
                   {profile.subagent_policy?.enabled && (
                     <span className="inline-flex items-center gap-1.5">
-                      <GitBranch className="size-3.5 shrink-0" />
+                      <Icon icon={GitBranchIcon} className="size-3.5 shrink-0" />
                       <span>
                         Subagents (depth {profile.subagent_policy.max_depth ?? 2}, max{" "}
                         {profile.subagent_policy.max_concurrent ?? 4})
@@ -311,7 +312,7 @@ export function ProfilesSection({
 
               <div className="flex shrink-0 items-center gap-1.5">
                 <Button type="button" variant="outline" size="sm" onClick={() => setDetail(profile.id)}>
-                  <PencilSimple className="size-3.5" /> Edit
+                  <Icon icon={PencilEdit01Icon} className="size-3.5" /> Edit
                 </Button>
                 <Button
                   type="button"
@@ -321,7 +322,7 @@ export function ProfilesSection({
                   className="text-destructive hover:text-destructive"
                   onClick={() => void handleDelete(profile)}
                 >
-                  <Trash className="size-3.5" />
+                  <Icon icon={Delete02Icon} className="size-3.5" />
                 </Button>
               </div>
             </div>
@@ -442,7 +443,7 @@ function ProfileEditor({
         }
         actions={
           <Button type="button" variant="outline" size="sm" onClick={onBack}>
-            <ArrowLeft className="size-3.5" /> Back to profiles
+            <Icon icon={ArrowLeft02Icon} className="size-3.5" /> Back to profiles
           </Button>
         }
       />
@@ -453,7 +454,7 @@ function ProfileEditor({
             role="alert"
             className="flex items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive"
           >
-            <WarningCircle className="mt-0.5 size-4 shrink-0" />
+            <Icon icon={AlertCircleIcon} className="mt-0.5 size-4 shrink-0" />
             <span>{error}</span>
           </div>
         )}
@@ -651,7 +652,10 @@ function ProfileEditor({
         <details className="group min-w-0 rounded-xl border border-border bg-card">
           <summary className="flex cursor-pointer list-none items-center justify-between px-4 py-3 text-sm font-semibold sm:px-5">
             <span className="flex items-center gap-2">
-              <CaretRight className="size-4 text-muted-foreground transition-transform group-open:rotate-90" />
+              <Icon
+                icon={ArrowRight01Icon}
+                className="size-4 text-muted-foreground transition-transform group-open:rotate-90"
+              />
               Egress &amp; access control
             </span>
             <span className="text-sm font-normal text-muted-foreground">
@@ -712,14 +716,14 @@ function ProfileEditor({
               className="mr-auto text-destructive hover:text-destructive"
               onClick={onDelete}
             >
-              <Trash className="size-3.5" /> Delete profile
+              <Icon icon={Delete02Icon} className="size-3.5" /> Delete profile
             </Button>
           )}
           <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={onBack}>
             Cancel
           </Button>
           <Button type="submit" size="sm" disabled={saving || !draft.slug.trim()}>
-            {saving && <SpinnerGap className="size-3.5 animate-spin" />}
+            {saving && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
             {existing ? "Save profile" : "Create profile"}
           </Button>
         </div>

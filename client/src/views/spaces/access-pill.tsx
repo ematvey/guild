@@ -2,7 +2,8 @@
 // "2 teams", "Shared"). Strictly uses Guild semantic tokens and theme type scale.
 
 import { FadeText } from "@guild/ui/components/fade-text";
-import { Globe, Lock, Users } from "@phosphor-icons/react";
+import { Globe02Icon, SquareLock02Icon, UserMultiple02Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import type { SpaceSummary } from "../../lib/api/spaces";
 
 export function resolveAccessSummary(space: Pick<SpaceSummary, "access_summary" | "visibility">): string {
@@ -20,9 +21,10 @@ export function accessKindForLabel(label: string): "org" | "private" | "shared" 
 
 export function AccessIcon({ label, className = "size-3" }: { label: string; className?: string }) {
   const kind = accessKindForLabel(label);
-  if (kind === "org") return <Globe className={`${className} shrink-0`} aria-hidden="true" />;
-  if (kind === "shared") return <Users className={`${className} shrink-0`} aria-hidden="true" />;
-  return <Lock className={`${className} shrink-0`} aria-hidden="true" />;
+  if (kind === "org") return <Icon icon={Globe02Icon} className={`${className} shrink-0`} aria-hidden="true" />;
+  if (kind === "shared")
+    return <Icon icon={UserMultiple02Icon} className={`${className} shrink-0`} aria-hidden="true" />;
+  return <Icon icon={SquareLock02Icon} className={`${className} shrink-0`} aria-hidden="true" />;
 }
 
 export function AccessSummaryPill({

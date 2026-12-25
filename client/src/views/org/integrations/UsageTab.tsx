@@ -3,7 +3,8 @@
 // on open and Refresh, with an inline toggle to inspect raw audit events.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowsClockwise, WarningCircle } from "@phosphor-icons/react";
+import { AlertCircleIcon, RefreshIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Bar, BarChart, XAxis } from "recharts";
 import { UserIdentity } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
@@ -209,7 +210,7 @@ function AuditLogTable({
   if (error) {
     return (
       <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
-        <WarningCircle className="size-4 shrink-0" />
+        <Icon icon={AlertCircleIcon} className="size-4 shrink-0" />
         <span>{error}</span>
       </div>
     );
@@ -374,7 +375,7 @@ export function UsageTab({
             Raw audit log{usage ? ` (${compactCount(usage.totals.calls)})` : ""}
           </button>
           <Button variant="outline" size="sm" onClick={handleRefresh} disabled={activeLoading}>
-            <ArrowsClockwise className={`size-3.5 ${activeLoading ? "animate-spin" : ""}`} /> Refresh
+            <Icon icon={RefreshIcon} className={`size-3.5 ${activeLoading ? "animate-spin" : ""}`} /> Refresh
           </Button>
         </div>
       </div>
@@ -383,7 +384,7 @@ export function UsageTab({
         <AuditLogTable slug={slug} refreshKey={auditRefreshKey} onLoadingChange={setAuditLoading} />
       ) : error ? (
         <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
-          <WarningCircle className="size-4 shrink-0" />
+          <Icon icon={AlertCircleIcon} className="size-4 shrink-0" />
           <span>{error}</span>
         </div>
       ) : loading && !usage ? (

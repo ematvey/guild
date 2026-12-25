@@ -10,18 +10,19 @@
 
 import { useState } from "react";
 import {
-  Bell,
-  Robot,
-  Check,
-  Kanban,
-  Chats as ChatsIcon,
-  Devices,
-  Package,
-  Plus,
-  Export,
-  DeviceMobile,
-  X,
-} from "@phosphor-icons/react";
+  Add01Icon,
+  Cancel01Icon,
+  KanbanIcon,
+  LaptopPhoneSyncIcon,
+  MessageMultiple01Icon,
+  Notification01Icon,
+  PackageIcon,
+  Robot01Icon,
+  Share03Icon,
+  SmartPhone01Icon,
+  Tick02Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { useIsMobile } from "@guild/ui/hooks/use-mobile";
 import { Dialog, DialogContent, DialogTitle } from "@guild/ui/components/dialog";
@@ -71,11 +72,11 @@ export function InstallSteps({
     return (
       <div className={`space-y-3 text-muted-foreground ${text}`}>
         <p className="flex items-start gap-2.5 text-foreground">
-          <Check className="mt-0.5 size-4 shrink-0 text-emerald-500" />
+          <Icon icon={Tick02Icon} className="mt-0.5 size-4 shrink-0 text-emerald-500" />
           Guild is installed on this device.
         </p>
         <p className="flex items-start gap-2.5">
-          <Bell className="mt-0.5 size-4 shrink-0" />
+          <Icon icon={Notification01Icon} className="mt-0.5 size-4 shrink-0" />
           Notifications reach this copy only. If you delete the icon, they stop.
         </p>
       </div>
@@ -95,7 +96,7 @@ export function InstallSteps({
     return (
       <div className={`space-y-3 text-muted-foreground ${text}`}>
         <p className="flex items-start gap-2.5 text-foreground">
-          <DeviceMobile className="mt-0.5 size-4 shrink-0" />
+          <Icon icon={SmartPhone01Icon} className="mt-0.5 size-4 shrink-0" />
           This browser cannot install Guild, and its copy cannot receive notifications.
         </p>
         <p>
@@ -121,7 +122,7 @@ export function InstallSteps({
           <InstallStep n={3}>Confirm, then open Guild from the new icon.</InstallStep>
         </ol>
         <p className="flex items-start gap-2.5 border-t border-border pt-3">
-          <Bell className="mt-0.5 size-4 shrink-0" />
+          <Icon icon={Notification01Icon} className="mt-0.5 size-4 shrink-0" />
           Only the installed copy can receive notifications.
         </p>
         {onRecheck && (
@@ -137,13 +138,13 @@ export function InstallSteps({
     <div className={`space-y-3 text-muted-foreground ${text}`}>
       <ol className="space-y-2.5">
         <InstallStep n={1}>
-          Tap the <Export className="inline size-4 align-text-bottom" /> <b>Share</b> button in the toolbar. It is the
-          square with an arrow pointing up.
+          Tap the <Icon icon={Share03Icon} className="inline size-4 align-text-bottom" /> <b>Share</b> button in the
+          toolbar. It is the square with an arrow pointing up.
         </InstallStep>
         <InstallStep n={2}>
           Scroll the list and tap{" "}
           <b>
-            <Plus className="inline size-4 align-text-bottom" /> Add to Home Screen
+            <Icon icon={Add01Icon} className="inline size-4 align-text-bottom" /> Add to Home Screen
           </b>
           .
         </InstallStep>
@@ -152,7 +153,7 @@ export function InstallSteps({
         </InstallStep>
       </ol>
       <p className="flex items-start gap-2.5 border-t border-border pt-3">
-        <Bell className="mt-0.5 size-4 shrink-0" />
+        <Icon icon={Notification01Icon} className="mt-0.5 size-4 shrink-0" />
         Only the installed copy can receive notifications. A tab in Safari cannot.
       </p>
       {onRecheck && (
@@ -182,7 +183,7 @@ function InstallSheet({ state, onDismiss }: { state: InstallState; onDismiss: ()
       <div className="mx-auto flex min-h-0 w-full max-w-md flex-1 flex-col">
         <div className="flex min-h-0 flex-1 flex-col justify-center gap-7 overflow-y-auto py-6">
           <div className="space-y-3">
-            <DeviceMobile className="size-12 text-muted-foreground" />
+            <Icon icon={SmartPhone01Icon} className="size-12 text-muted-foreground" />
             <h1 className="text-lg font-semibold tracking-tight">Install Guild</h1>
             <p className="text-base text-muted-foreground">
               It opens full screen, without browser bars, and it is the copy that can notify you.
@@ -228,7 +229,7 @@ export function InstallPrompt() {
   return (
     <div className="fixed inset-x-3 top-3 z-50 rounded-lg border border-border bg-card p-3 text-sm shadow-lg sm:inset-x-auto sm:bottom-4 sm:right-4 sm:top-auto sm:w-80">
       <div className="flex items-start gap-2">
-        <DeviceMobile className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+        <Icon icon={SmartPhone01Icon} className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
         <div className="min-w-0 flex-1">
           <button
             className="text-left font-medium text-foreground outline-none hover:underline"
@@ -250,7 +251,7 @@ export function InstallPrompt() {
           className="shrink-0 rounded-sm p-0.5 text-muted-foreground outline-none hover:text-foreground"
           onClick={close}
         >
-          <X className="size-3.5" />
+          <Icon icon={Cancel01Icon} className="size-3.5" />
         </button>
       </div>
     </div>
@@ -369,13 +370,13 @@ function InstallSection() {
 const SECTIONS: {
   id: string;
   label: string;
-  icon: typeof Robot;
+  icon: typeof Robot01Icon;
   body: () => React.ReactNode;
 }[] = [
   {
     id: "welcome",
     label: "Welcome",
-    icon: Robot,
+    icon: Robot01Icon,
     body: () => (
       <div className="space-y-2 text-sm text-muted-foreground">
         <p>
@@ -389,10 +390,10 @@ const SECTIONS: {
       </div>
     ),
   },
-  { id: "desktop", label: "Desktop app", icon: Devices, body: () => <DesktopSection /> },
-  { id: "chat", label: "Chatting", icon: ChatsIcon, body: () => <ChatSection /> },
-  { id: "skills", label: "Skills", icon: Package, body: () => <SkillsSection /> },
-  { id: "projects", label: "Projects", icon: Kanban, body: () => <ProjectsSection /> },
+  { id: "desktop", label: "Desktop app", icon: LaptopPhoneSyncIcon, body: () => <DesktopSection /> },
+  { id: "chat", label: "Chatting", icon: MessageMultiple01Icon, body: () => <ChatSection /> },
+  { id: "skills", label: "Skills", icon: PackageIcon, body: () => <SkillsSection /> },
+  { id: "projects", label: "Projects", icon: KanbanIcon, body: () => <ProjectsSection /> },
 ];
 
 /** The sections this device can use: the Home Screen steps exist only where
@@ -404,7 +405,7 @@ function sectionsForThisDevice(): typeof SECTIONS {
     {
       id: "install",
       label: "On your phone",
-      icon: DeviceMobile,
+      icon: SmartPhone01Icon,
       body: () => <InstallSection />,
     },
   ];
@@ -422,7 +423,6 @@ export function OnboardingGuide({
   const [sections] = useState(sectionsForThisDevice);
   const section = sections[step]!;
   const last = step === sections.length - 1;
-  const Icon = section.icon;
 
   return (
     <Dialog
@@ -438,7 +438,7 @@ export function OnboardingGuide({
           <div className="order-2 flex flex-col p-6">
             <div className="mb-4 flex items-center gap-3">
               <div className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/50">
-                <Icon className="size-5 text-muted-foreground" />
+                <Icon icon={section.icon} className="size-5 text-muted-foreground" />
               </div>
               <h2 className="text-lg font-semibold">{section.label}</h2>
             </div>
@@ -463,25 +463,22 @@ export function OnboardingGuide({
           </div>
           {/* section list */}
           <div className="order-1 flex flex-row gap-1 overflow-x-auto border-b border-border bg-sidebar p-2 sm:flex-col sm:overflow-visible sm:border-b-0 sm:border-r sm:p-3">
-            {sections.map((s, i) => {
-              const SIcon = s.icon;
-              return (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => setStep(i)}
-                  aria-current={step === i ? "page" : undefined}
-                  className={`guild-sidebar-current flex shrink-0 items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm outline-none transition-colors ${
-                    step === i
-                      ? "bg-card font-medium text-foreground shadow-sm"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  <SIcon className="size-4 shrink-0" />
-                  {s.label}
-                </button>
-              );
-            })}
+            {sections.map((s, i) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => setStep(i)}
+                aria-current={step === i ? "page" : undefined}
+                className={`guild-sidebar-current flex shrink-0 items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm outline-none transition-colors ${
+                  step === i
+                    ? "bg-card font-medium text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Icon icon={s.icon} className="size-4 shrink-0" />
+                {s.label}
+              </button>
+            ))}
           </div>
         </div>
       </DialogContent>

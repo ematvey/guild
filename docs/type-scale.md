@@ -47,9 +47,9 @@ without changing desktop density; the composer stays compact on a mouse.
   deliberate exception is the chat reading surface, which sets
   `leading-[1.85]` with generous paragraph spacing (`space-y-4`): prose in
   a conversation needs more vertical air than chrome does.
-- **One icon set, one stroke weight.** Every surface uses **Phosphor Icons**
-  (`@phosphor-icons/react`, `regular` weight via `IconContext`), sized
-  strictly by the role table above.
+- **One icon set, one stroke weight.** Every surface uses **Hugeicons**
+  (`@hugeicons/core-free-icons` rendered through `@guild/ui/components/icon`
+  at stroke width `1.85`), sized strictly by the role table above.
 - **Crisp Inter Variable rendering.** `packages/ui/src/theme.css` loads Inter
   Variable with both `wght` and `opsz` axes plus real variable italics
   (`standard.css` and `standard-italic.css`), uses standard weights (`400`

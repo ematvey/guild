@@ -6,22 +6,22 @@
 import { FadeText } from "@guild/ui/components/fade-text";
 import type { Editor } from "@tiptap/core";
 import {
-  CheckSquare,
-  CodeSimple,
-  FileText,
-  TextHOne,
-  TextHTwo,
-  TextHThree,
-  Images,
-  ListBullets,
-  ListNumbers,
-  type Icon as PhosphorIcon,
-  Minus,
-  Paragraph,
-  Plus,
-  Quotes,
-  Table as TableIcon,
-} from "@phosphor-icons/react";
+  Add01Icon,
+  Album02Icon,
+  CheckmarkSquare02Icon,
+  File01Icon,
+  Heading01Icon,
+  Heading02Icon,
+  Heading03Icon,
+  LeftToRightListBulletIcon,
+  LeftToRightListNumberIcon,
+  MinusSignIcon,
+  ParagraphIcon,
+  QuoteDownIcon,
+  SourceCodeIcon,
+  TableIcon,
+} from "@hugeicons/core-free-icons";
+import { Icon, type IconData } from "@guild/ui/components/icon";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 export interface BlockGutterMenuProps {
@@ -44,7 +44,7 @@ interface InsertItem {
   section: "basic" | "media";
   label: string;
   description: string;
-  icon: PhosphorIcon;
+  icon: IconData;
   run: (
     editor: Editor,
     target: HoveredBlock,
@@ -73,7 +73,7 @@ const INSERT_ITEMS: InsertItem[] = [
     section: "basic",
     label: "Text",
     description: "Plain paragraph",
-    icon: Paragraph,
+    icon: ParagraphIcon,
     run: (ed, target) => {
       focusTargetBlock(ed, target).setParagraph().run();
     },
@@ -83,7 +83,7 @@ const INSERT_ITEMS: InsertItem[] = [
     section: "basic",
     label: "Heading 1",
     description: "Big section heading",
-    icon: TextHOne,
+    icon: Heading01Icon,
     run: (ed, target) => {
       focusTargetBlock(ed, target).setHeading({ level: 1 }).run();
     },
@@ -93,7 +93,7 @@ const INSERT_ITEMS: InsertItem[] = [
     section: "basic",
     label: "Heading 2",
     description: "Medium section heading",
-    icon: TextHTwo,
+    icon: Heading02Icon,
     run: (ed, target) => {
       focusTargetBlock(ed, target).setHeading({ level: 2 }).run();
     },
@@ -103,7 +103,7 @@ const INSERT_ITEMS: InsertItem[] = [
     section: "basic",
     label: "Heading 3",
     description: "Small subsection heading",
-    icon: TextHThree,
+    icon: Heading03Icon,
     run: (ed, target) => {
       focusTargetBlock(ed, target).setHeading({ level: 3 }).run();
     },
@@ -113,7 +113,7 @@ const INSERT_ITEMS: InsertItem[] = [
     section: "basic",
     label: "Bulleted list",
     description: "Simple bullet list",
-    icon: ListBullets,
+    icon: LeftToRightListBulletIcon,
     run: (ed, target) => {
       focusTargetBlock(ed, target).toggleBulletList().run();
     },
@@ -123,7 +123,7 @@ const INSERT_ITEMS: InsertItem[] = [
     section: "basic",
     label: "Numbered list",
     description: "Sequential numbered list",
-    icon: ListNumbers,
+    icon: LeftToRightListNumberIcon,
     run: (ed, target) => {
       focusTargetBlock(ed, target).toggleOrderedList().run();
     },
@@ -133,7 +133,7 @@ const INSERT_ITEMS: InsertItem[] = [
     section: "basic",
     label: "To-do list",
     description: "Checkboxes for tasks",
-    icon: CheckSquare,
+    icon: CheckmarkSquare02Icon,
     run: (ed, target) => {
       focusTargetBlock(ed, target).toggleTaskList().run();
     },
@@ -143,7 +143,7 @@ const INSERT_ITEMS: InsertItem[] = [
     section: "basic",
     label: "Quote / Callout",
     description: "Highlighted note or quote",
-    icon: Quotes,
+    icon: QuoteDownIcon,
     run: (ed, target) => {
       focusTargetBlock(ed, target).toggleBlockquote().run();
     },
@@ -153,7 +153,7 @@ const INSERT_ITEMS: InsertItem[] = [
     section: "basic",
     label: "Divider",
     description: "Visual horizontal rule",
-    icon: Minus,
+    icon: MinusSignIcon,
     run: (ed, target) => {
       focusTargetBlock(ed, target).setHorizontalRule().run();
     },
@@ -173,7 +173,7 @@ const INSERT_ITEMS: InsertItem[] = [
     section: "media",
     label: "Image",
     description: "Upload image to space",
-    icon: Images,
+    icon: Album02Icon,
     run: (ed, target, triggerImageUpload) => {
       if (target.isEmptyParagraph) {
         const pos = target.blockPos + 1;
@@ -195,7 +195,7 @@ const INSERT_ITEMS: InsertItem[] = [
     section: "media",
     label: "Code block",
     description: "Syntax-highlighted code",
-    icon: CodeSimple,
+    icon: SourceCodeIcon,
     run: (ed, target) => {
       focusTargetBlock(ed, target).toggleCodeBlock().run();
     },
@@ -205,7 +205,7 @@ const INSERT_ITEMS: InsertItem[] = [
     section: "media",
     label: "Link to page",
     description: "Reference another document",
-    icon: FileText,
+    icon: File01Icon,
     run: (ed, target) => {
       focusTargetBlock(ed, target).insertContent("[[").run();
     },
@@ -414,7 +414,7 @@ export function BlockGutterMenu({
           menuOpen ? "bg-secondary text-foreground" : "text-muted-foreground/70 hover:bg-muted hover:text-foreground"
         }`}
       >
-        <Plus className="size-3.5" aria-hidden="true" />
+        <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
       </button>
 
       {menuOpen && menuCoords && (
@@ -426,65 +426,59 @@ export function BlockGutterMenu({
           className="fixed z-50 max-h-[22rem] space-y-0.5 overflow-y-auto rounded-lg border border-border bg-card p-1.5 text-foreground shadow-xl"
         >
           <div className="px-2.5 py-1.5 text-sm font-medium text-muted-foreground">Media &amp; data</div>
-          {mediaItems.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="menuitem"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  setMenuOpen(false);
-                  item.run(editor, hovered, onTriggerImageUpload);
-                }}
-                className="flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-accent hover:text-accent-foreground"
-              >
-                <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border/70 bg-background text-muted-foreground">
-                  <Icon className="size-3.5" aria-hidden="true" />
-                </span>
-                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <FadeText fadeWidth={12} className="block text-sm font-medium leading-snug">
-                    {item.label}
-                  </FadeText>
-                  <FadeText fadeWidth={12} className="block text-sm leading-snug text-muted-foreground">
-                    {item.description}
-                  </FadeText>
-                </span>
-              </button>
-            );
-          })}
+          {mediaItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="menuitem"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                setMenuOpen(false);
+                item.run(editor, hovered, onTriggerImageUpload);
+              }}
+              className="flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-accent hover:text-accent-foreground"
+            >
+              <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border/70 bg-background text-muted-foreground">
+                <Icon icon={item.icon} className="size-3.5" aria-hidden="true" />
+              </span>
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <FadeText fadeWidth={12} className="block text-sm font-medium leading-snug">
+                  {item.label}
+                </FadeText>
+                <FadeText fadeWidth={12} className="block text-sm leading-snug text-muted-foreground">
+                  {item.description}
+                </FadeText>
+              </span>
+            </button>
+          ))}
 
           <div className="my-1.5 border-t border-border/60" />
           <div className="px-2.5 py-1.5 text-sm font-medium text-muted-foreground">Basic blocks</div>
-          {basicItems.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="menuitem"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  setMenuOpen(false);
-                  item.run(editor, hovered, onTriggerImageUpload);
-                }}
-                className="flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-accent hover:text-accent-foreground"
-              >
-                <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border/70 bg-background text-muted-foreground">
-                  <Icon className="size-3.5" aria-hidden="true" />
-                </span>
-                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <FadeText fadeWidth={12} className="block text-sm font-medium leading-snug">
-                    {item.label}
-                  </FadeText>
-                  <FadeText fadeWidth={12} className="block text-sm leading-snug text-muted-foreground">
-                    {item.description}
-                  </FadeText>
-                </span>
-              </button>
-            );
-          })}
+          {basicItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="menuitem"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                setMenuOpen(false);
+                item.run(editor, hovered, onTriggerImageUpload);
+              }}
+              className="flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-accent hover:text-accent-foreground"
+            >
+              <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border/70 bg-background text-muted-foreground">
+                <Icon icon={item.icon} className="size-3.5" aria-hidden="true" />
+              </span>
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <FadeText fadeWidth={12} className="block text-sm font-medium leading-snug">
+                  {item.label}
+                </FadeText>
+                <FadeText fadeWidth={12} className="block text-sm leading-snug text-muted-foreground">
+                  {item.description}
+                </FadeText>
+              </span>
+            </button>
+          ))}
         </div>
       )}
     </>

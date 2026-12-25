@@ -1,4 +1,14 @@
-import { Pulse, ArrowLeft, Robot, Cpu, Stack, SquaresFour, Package, Plug } from "@phosphor-icons/react";
+import {
+  Activity01Icon,
+  ArrowLeft02Icon,
+  CpuIcon,
+  DashboardSquare01Icon,
+  Layers01Icon,
+  PackageIcon,
+  Plug01Icon,
+  Robot01Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { OVERLAY_TITLE_BAR, titleBarDragDeep } from "../../lib/titlebar";
 import { APPS_HOME } from "../apps/apps-route";
@@ -17,9 +27,14 @@ const ORG_SPACES = { ...SPACES_HOME, management: true } as const;
 
 const ORG_SECTIONS = [
   ...SETTINGS_SECTIONS.filter(({ group }) => group === "workspace"),
-  { id: "profiles" as const, label: "Profiles", icon: <Robot className="size-4" />, admin: true },
-  { id: "integrations" as const, label: "Integrations", icon: <Plug className="size-4" />, admin: true },
-  { id: "llm-gateway" as const, label: "Models & LLM", icon: <Cpu className="size-4" />, admin: true },
+  { id: "profiles" as const, label: "Profiles", icon: <Icon icon={Robot01Icon} className="size-4" />, admin: true },
+  {
+    id: "integrations" as const,
+    label: "Integrations",
+    icon: <Icon icon={Plug01Icon} className="size-4" />,
+    admin: true,
+  },
+  { id: "llm-gateway" as const, label: "Models & LLM", icon: <Icon icon={CpuIcon} className="size-4" />, admin: true },
 ];
 
 function BackToAppButton({ onBackToApp, onClose }: { onBackToApp: () => void; onClose?: () => void }) {
@@ -34,7 +49,7 @@ function BackToAppButton({ onBackToApp, onClose }: { onBackToApp: () => void; on
         className="h-8 min-w-0 flex-1 justify-start px-2 text-sm font-normal text-muted-foreground hover:text-sidebar-foreground pointer-coarse:h-10"
         onClick={onBackToApp}
       >
-        <ArrowLeft aria-hidden="true" />
+        <Icon icon={ArrowLeft02Icon} aria-hidden="true" />
         <FadeText>Back to app</FadeText>
       </Button>
       {onClose && <CloseSidebarButton onClose={onClose} />}
@@ -129,21 +144,21 @@ export function OrgSettingsPanel({
         {
           id: "org-skills",
           label: "Skills",
-          icon: <Package className="size-4" />,
+          icon: <Icon icon={PackageIcon} className="size-4" />,
           active: route.skills?.management === true,
           destination: { ...CHAT_ROOT, skills: ORG_CATALOG } satisfies RoutePatch,
         },
         {
           id: "org-apps",
           label: "Apps",
-          icon: <SquaresFour className="size-4" />,
+          icon: <Icon icon={DashboardSquare01Icon} className="size-4" />,
           active: route.apps?.management === true,
           destination: { ...CHAT_ROOT, apps: ORG_APPS } satisfies RoutePatch,
         },
         {
           id: "org-spaces",
           label: "Spaces",
-          icon: <Stack className="size-4" />,
+          icon: <Icon icon={Layers01Icon} className="size-4" />,
           active: route.spaces?.management === true,
           destination: { ...CHAT_ROOT, spaces: ORG_SPACES } satisfies RoutePatch,
         },
@@ -155,7 +170,7 @@ export function OrgSettingsPanel({
         {
           id: "org-activity",
           label: "Activity",
-          icon: <Pulse className="size-4" />,
+          icon: <Icon icon={Activity01Icon} className="size-4" />,
           active: isActivityRoute,
           destination: { ...CHAT_ROOT, agents: AGENTS_ACTIVITY } satisfies RoutePatch,
         },

@@ -5,22 +5,23 @@
 
 import { useEffect, useState } from "react";
 import {
-  ArrowDown,
-  ArrowRight,
-  ArrowUp,
-  ArrowsClockwise,
-  CaretDown,
-  CaretRight,
-  Check,
-  Copy,
-  Key,
-  Lock,
-  LockOpen,
-  Plus,
-  Robot,
-  Trash,
-  UserCheck,
-} from "@phosphor-icons/react";
+  Add01Icon,
+  ArrowDown01Icon,
+  ArrowDown02Icon,
+  ArrowRight01Icon,
+  ArrowRight02Icon,
+  ArrowUp02Icon,
+  Copy01Icon,
+  Delete02Icon,
+  Key01Icon,
+  RefreshIcon,
+  Robot01Icon,
+  SquareLock02Icon,
+  SquareUnlock02Icon,
+  Tick02Icon,
+  UserCheck01Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
@@ -111,7 +112,11 @@ export function CopyableCode({ value, label }: { value: string; label?: string }
         aria-label={label ? `Copy ${label}` : `Copy ${value}`}
         className="shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
       >
-        {copied ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
+        {copied ? (
+          <Icon icon={Tick02Icon} className="size-3.5 text-emerald-600" />
+        ) : (
+          <Icon icon={Copy01Icon} className="size-3.5" />
+        )}
       </button>
     </span>
   );
@@ -177,7 +182,11 @@ export function AllowedTeamsEditor({
                       : "border-border bg-background text-foreground hover:bg-accent"
                   }`}
                 >
-                  {selected ? <Check className="size-3.5" /> : <Plus className="size-3.5 text-muted-foreground" />}
+                  {selected ? (
+                    <Icon icon={Tick02Icon} className="size-3.5" />
+                  ) : (
+                    <Icon icon={Add01Icon} className="size-3.5 text-muted-foreground" />
+                  )}
                   <span>{t.name}</span>
                 </button>
               );
@@ -310,9 +319,9 @@ function SharedConnectionEditorRow({
           className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
         >
           {expanded ? (
-            <CaretDown className="size-4 shrink-0 text-muted-foreground" />
+            <Icon icon={ArrowDown01Icon} className="size-4 shrink-0 text-muted-foreground" />
           ) : (
-            <CaretRight className="size-4 shrink-0 text-muted-foreground" />
+            <Icon icon={ArrowRight01Icon} className="size-4 shrink-0 text-muted-foreground" />
           )}
           <span className="shrink-0 font-mono text-sm text-muted-foreground">#{index + 1}</span>
           <FadeText className="text-sm font-medium text-foreground">{conn.label || conn.name}</FadeText>
@@ -329,7 +338,7 @@ function SharedConnectionEditorRow({
           </FadeText>
           {conn.allow_autonomous && (
             <span className="inline-flex items-center gap-1 text-sm text-muted-foreground">
-              <Robot className="size-3.5" /> Autonomous
+              <Icon icon={Robot01Icon} className="size-3.5" /> Autonomous
             </span>
           )}
         </button>
@@ -345,7 +354,7 @@ function SharedConnectionEditorRow({
             aria-label={`Move ${conn.name} up`}
             onClick={() => void onMove(-1)}
           >
-            <ArrowUp className="size-3.5" />
+            <Icon icon={ArrowUp02Icon} className="size-3.5" />
           </Button>
           <Button
             type="button"
@@ -357,7 +366,7 @@ function SharedConnectionEditorRow({
             aria-label={`Move ${conn.name} down`}
             onClick={() => void onMove(1)}
           >
-            <ArrowDown className="size-3.5" />
+            <Icon icon={ArrowDown02Icon} className="size-3.5" />
           </Button>
         </div>
       </div>
@@ -424,7 +433,7 @@ function SharedConnectionEditorRow({
           <div className="space-y-3 border-t border-border/60 pt-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
               <span className="flex items-center gap-1.5 font-medium text-foreground">
-                <Key className="size-3.5 text-muted-foreground" /> Shared credentials (write-only)
+                <Icon icon={Key01Icon} className="size-3.5 text-muted-foreground" /> Shared credentials (write-only)
               </span>
               {conn.secret_keys && conn.secret_keys.length > 0 && (
                 <span className="text-muted-foreground">
@@ -470,7 +479,7 @@ function SharedConnectionEditorRow({
               onClick={() => void remove()}
               disabled={deleting}
             >
-              <Trash className="size-3.5" /> {deleting ? "Deleting…" : "Delete"}
+              <Icon icon={Delete02Icon} className="size-3.5" /> {deleting ? "Deleting…" : "Delete"}
             </Button>
           </div>
         </div>
@@ -931,7 +940,7 @@ export function ConnectionsTab({
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border bg-muted/20 px-4 py-3.5">
           <div className="flex items-start gap-3">
             <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted-foreground">
-              <Lock className="size-4" />
+              <Icon icon={SquareLock02Icon} className="size-4" />
             </span>
             <div>
               <div className="text-sm font-semibold text-foreground">Low-level connection settings are locked</div>
@@ -950,11 +959,12 @@ export function ConnectionsTab({
                 onClick={() => void onTestConnection()}
                 disabled={testingConnection}
               >
-                <ArrowsClockwise className={`size-3.5 ${testingConnection ? "animate-spin" : ""}`} /> Test connection
+                <Icon icon={RefreshIcon} className={`size-3.5 ${testingConnection ? "animate-spin" : ""}`} /> Test
+                connection
               </Button>
             )}
             <Button type="button" variant="outline" size="sm" onClick={() => setUnlocked(true)}>
-              <LockOpen className="size-3.5" /> Unlock to edit
+              <Icon icon={SquareUnlock02Icon} className="size-3.5" /> Unlock to edit
             </Button>
           </div>
         </div>
@@ -1093,7 +1103,7 @@ export function ConnectionsTab({
                 </div>
                 {onOpenSibling && (
                   <Button type="button" variant="outline" size="sm" onClick={() => onOpenSibling(sib.name)}>
-                    Open {sib.label || sib.name} <ArrowRight className="size-3.5" />
+                    Open {sib.label || sib.name} <Icon icon={ArrowRight02Icon} className="size-3.5" />
                   </Button>
                 )}
               </div>
@@ -1107,7 +1117,7 @@ export function ConnectionsTab({
                   </div>
                 </div>
                 <Button type="button" variant="outline" size="sm" disabled className="text-destructive">
-                  <Trash className="size-3.5" /> Delete integration
+                  <Icon icon={Delete02Icon} className="size-3.5" /> Delete integration
                 </Button>
               </div>
             )}
@@ -1122,7 +1132,7 @@ export function ConnectionsTab({
     <div className="space-y-8">
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-amber-500/40 bg-amber-500/5 px-4 py-3 text-sm">
         <div className="flex items-start gap-2.5">
-          <LockOpen className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+          <Icon icon={SquareUnlock02Icon} className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
           <div>
             <div className="font-medium text-foreground">Connection settings unlocked</div>
             <p className="mt-0.5 text-muted-foreground">
@@ -1131,7 +1141,7 @@ export function ConnectionsTab({
           </div>
         </div>
         <Button type="button" variant="outline" size="sm" onClick={() => setUnlocked(false)}>
-          <Lock className="size-3.5" /> Lock settings
+          <Icon icon={SquareLock02Icon} className="size-3.5" /> Lock settings
         </Button>
       </div>
 
@@ -1178,7 +1188,7 @@ export function ConnectionsTab({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
-                  <UserCheck className="size-4 text-muted-foreground" /> Member sign-in credentials
+                  <Icon icon={UserCheck01Icon} className="size-4 text-muted-foreground" /> Member sign-in credentials
                 </h2>
                 <CapabilityBadge label={getMemberAuthCapabilityLabel(row, maMethod)} />
               </div>
@@ -1355,7 +1365,7 @@ export function ConnectionsTab({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
-              <Key className="size-4 text-muted-foreground" /> Shared service credentials
+              <Icon icon={Key01Icon} className="size-4 text-muted-foreground" /> Shared service credentials
             </h2>
             <p className="mt-0.5 text-sm text-muted-foreground">
               Org-managed API keys or bot tokens stored encrypted in Guild Gateway. Prefer a separate Shared integration
@@ -1364,7 +1374,7 @@ export function ConnectionsTab({
           </div>
           {!addingShared && (
             <Button type="button" size="sm" variant="outline" onClick={() => setAddingShared(true)}>
-              <Plus className="size-3.5" /> Add shared connection
+              <Icon icon={Add01Icon} className="size-3.5" /> Add shared connection
             </Button>
           )}
         </div>
@@ -1419,7 +1429,7 @@ export function ConnectionsTab({
             className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
             onClick={() => void onDelete()}
           >
-            <Trash className="size-3.5" /> Delete integration
+            <Icon icon={Delete02Icon} className="size-3.5" /> Delete integration
           </Button>
         </section>
       )}

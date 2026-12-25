@@ -2,18 +2,19 @@
 // the expanded body per persisted widget kind.
 import { useState } from "react";
 import {
-  DownloadSimple,
-  Eye,
-  FileCode,
-  FileDashed,
-  FileArrowDown,
-  FileText,
-  Globe,
-  SpinnerGap,
-  MagnifyingGlass,
-  TerminalWindow,
-  Wrench,
-} from "@phosphor-icons/react";
+  ComputerTerminal01Icon,
+  Download01Icon,
+  File01Icon,
+  FileCodeIcon,
+  FileDownloadIcon,
+  FileEmpty02Icon,
+  Globe02Icon,
+  Loading02Icon,
+  Search01Icon,
+  ViewIcon,
+  Wrench01Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import Markdown from "react-markdown";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { Frame } from "../frame";
@@ -59,21 +60,21 @@ function ToolKindIcon({ kind }: { kind: string }) {
   const cls = "size-3 shrink-0 text-muted-foreground";
   switch (kind) {
     case "search":
-      return <MagnifyingGlass className={cls} />;
+      return <Icon icon={Search01Icon} className={cls} />;
     case "fetch":
-      return <Globe className={cls} />;
+      return <Icon icon={Globe02Icon} className={cls} />;
     case "terminal":
-      return <TerminalWindow className={cls} />;
+      return <Icon icon={ComputerTerminal01Icon} className={cls} />;
     case "codemode":
-      return <FileCode className={cls} />;
+      return <Icon icon={FileCodeIcon} className={cls} />;
     case "read":
-      return <FileText className={cls} />;
+      return <Icon icon={File01Icon} className={cls} />;
     case "artifact":
-      return <FileArrowDown className={cls} />;
+      return <Icon icon={FileDownloadIcon} className={cls} />;
     case "diff":
-      return <FileDashed className={cls} />;
+      return <Icon icon={FileEmpty02Icon} className={cls} />;
     default:
-      return <Wrench className={cls} />;
+      return <Icon icon={Wrench01Icon} className={cls} />;
   }
 }
 
@@ -102,7 +103,7 @@ function ArtifactDownloadCard({ card }: { card: ArtifactCard }) {
   };
   return (
     <div className="flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-border bg-secondary px-2 py-1">
-      <FileArrowDown className="size-3.5 shrink-0 text-muted-foreground" />
+      <Icon icon={FileDownloadIcon} className="size-3.5 shrink-0 text-muted-foreground" />
       <FadeText className="max-w-56 font-medium" title={card.filename}>
         {card.filename}
       </FadeText>
@@ -123,7 +124,7 @@ function ArtifactDownloadCard({ card }: { card: ArtifactCard }) {
           openPreview({ kind: "artifact", id: card.id }, { filename: card.filename, contentType: card.content_type })
         }
       >
-        <Eye className="size-3" />
+        <Icon icon={ViewIcon} className="size-3" />
         Open
       </button>
       <button
@@ -133,7 +134,11 @@ function ArtifactDownloadCard({ card }: { card: ArtifactCard }) {
         disabled={state === "busy"}
         onClick={() => void download()}
       >
-        {state === "busy" ? <SpinnerGap className="size-3 animate-spin" /> : <DownloadSimple className="size-3" />}
+        {state === "busy" ? (
+          <Icon icon={Loading02Icon} className="size-3 animate-spin" />
+        ) : (
+          <Icon icon={Download01Icon} className="size-3" />
+        )}
         {state === "failed" ? "Retry" : "Download"}
       </button>
     </div>

@@ -9,10 +9,11 @@ import {
   type ColumnDef,
   type SortingState,
 } from "@tanstack/react-table";
-import { CaretLeft, CaretRight, MagnifyingGlassMinus, MagnifyingGlass } from "@phosphor-icons/react";
+import { ArrowLeft01Icon, ArrowRight01Icon, Search01Icon, SearchMinusIcon } from "@hugeicons/core-free-icons";
 
 import { cn } from "../lib/utils";
 import { Button } from "./button";
+import { Icon } from "./icon";
 import { Input } from "./input";
 import { SkeletonRows } from "./skeleton";
 
@@ -75,7 +76,10 @@ export function DataTable<T>({
         <div className="flex items-center gap-2 border-b border-border px-3 py-2.5">
           {search !== undefined && (
             <div className="relative w-full max-w-xs">
-              <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground/60" />
+              <Icon
+                icon={Search01Icon}
+                className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground/60"
+              />
               <Input
                 value={globalFilter}
                 onChange={(e) => setGlobalFilter(e.target.value)}
@@ -134,7 +138,7 @@ export function DataTable<T>({
                   <td colSpan={columns.length}>
                     {empty ?? (
                       <div className="flex flex-col items-center gap-1.5 px-4 py-10 text-muted-foreground">
-                        <MagnifyingGlassMinus className="size-5" />
+                        <Icon icon={SearchMinusIcon} className="size-5" />
                         <p className="text-sm">Nothing here</p>
                       </div>
                     )}
@@ -188,7 +192,7 @@ export function DataTable<T>({
               disabled={!table.getCanPreviousPage()}
               onClick={() => table.previousPage()}
             >
-              <CaretLeft className="size-4" />
+              <Icon icon={ArrowLeft01Icon} className="size-4" />
             </Button>
             <Button
               variant="ghost"
@@ -197,7 +201,7 @@ export function DataTable<T>({
               disabled={!table.getCanNextPage()}
               onClick={() => table.nextPage()}
             >
-              <CaretRight className="size-4" />
+              <Icon icon={ArrowRight01Icon} className="size-4" />
             </Button>
           </div>
         </div>

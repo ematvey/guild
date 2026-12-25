@@ -1,17 +1,18 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  WarningCircle,
-  Check,
-  CaretDown,
-  Info,
-  Lock,
-  ShareNetwork,
-  Plug,
-  ArrowsClockwise,
-  MagnifyingGlass,
-  HardDrives,
-  ShieldCheck,
-} from "@phosphor-icons/react";
+  AlertCircleIcon,
+  ArrowDown01Icon,
+  InformationCircleIcon,
+  Plug01Icon,
+  RefreshIcon,
+  Search01Icon,
+  ServerStack01Icon,
+  Share08Icon,
+  ShieldCheckIcon,
+  SquareLock02Icon,
+  Tick02Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -255,9 +256,9 @@ export function AssistantTools({
   };
 
   const renderSourceIcon = (item: SourceItem, className = "size-4 shrink-0") => {
-    if (item.name === GUILD_TOOLS) return <Plug className={className} />;
-    if (item.entry?.source === "Agent Gateway") return <ShareNetwork className={className} />;
-    return <HardDrives className={className} />;
+    if (item.name === GUILD_TOOLS) return <Icon icon={Plug01Icon} className={className} />;
+    if (item.entry?.source === "Agent Gateway") return <Icon icon={Share08Icon} className={className} />;
+    return <Icon icon={ServerStack01Icon} className={className} />;
   };
 
   const groups: SourceGroup[] = ["Attached", "Available", "Unavailable"];
@@ -269,7 +270,7 @@ export function AssistantTools({
           role="alert"
           className="flex items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive"
         >
-          <WarningCircle className="mt-0.5 size-4 shrink-0" />
+          <Icon icon={AlertCircleIcon} className="mt-0.5 size-4 shrink-0" />
           <span className="min-w-0 flex-1">{discoveryError}</span>
           <Button size="sm" variant="ghost" className="h-7 px-2 text-sm" onClick={refreshCatalog}>
             Retry
@@ -279,7 +280,7 @@ export function AssistantTools({
 
       {!agent.guildProvisioned && (
         <div className="flex items-center gap-2.5 rounded-lg border border-border bg-muted/40 px-4 py-2.5 text-sm text-muted-foreground">
-          <Lock className="size-4 shrink-0" />
+          <Icon icon={SquareLock02Icon} className="size-4 shrink-0" />
           <span>External agent: tool bindings are read-only here and managed in kagent.</span>
         </div>
       )}
@@ -302,7 +303,7 @@ export function AssistantTools({
                     {selected && renderSourceIcon(selected, "size-3.5 shrink-0 text-muted-foreground")}
                     <FadeText>{selected?.title ?? (discovering ? "Loading sources…" : "Select a source")}</FadeText>
                   </span>
-                  <CaretDown className="size-3.5 shrink-0 opacity-60" />
+                  <Icon icon={ArrowDown01Icon} className="size-3.5 shrink-0 opacity-60" />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start" className="max-h-[60vh] w-72 overflow-y-auto">
@@ -333,7 +334,7 @@ export function AssistantTools({
                                   : "Catalog unavailable"}
                             </span>
                           </span>
-                          {selected?.name === item.name && <Check className="size-4 shrink-0" />}
+                          {selected?.name === item.name && <Icon icon={Tick02Icon} className="size-4 shrink-0" />}
                         </DropdownMenuItem>
                       ))}
                     </div>
@@ -343,7 +344,7 @@ export function AssistantTools({
             </DropdownMenu>
           </div>
           <Button size="sm" variant="outline" disabled={discovering} onClick={refreshCatalog}>
-            <ArrowsClockwise className={`size-3.5 ${discovering ? "animate-spin" : ""}`} />
+            <Icon icon={RefreshIcon} className={`size-3.5 ${discovering ? "animate-spin" : ""}`} />
             {discovering ? "Refreshing…" : "Refresh"}
           </Button>
         </div>
@@ -376,14 +377,17 @@ export function AssistantTools({
                 disabled={discovering}
                 onClick={refreshCatalog}
               >
-                <ArrowsClockwise className={`size-3.5 ${discovering ? "animate-spin" : ""}`} />
+                <Icon icon={RefreshIcon} className={`size-3.5 ${discovering ? "animate-spin" : ""}`} />
               </Button>
             </div>
 
             {entries.length > 4 && (
               <div className="flex min-h-[3.25rem] items-center border-b border-border bg-muted/20 px-3 py-2">
                 <div className="relative w-full">
-                  <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                  <Icon
+                    icon={Search01Icon}
+                    className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+                  />
                   <Input
                     type="search"
                     aria-label="Filter tool sources"
@@ -488,7 +492,7 @@ export function AssistantTools({
             ) : (
               <div className="flex flex-1 items-center justify-center p-6">
                 <EmptyState
-                  icon={Plug}
+                  icon={Plug01Icon}
                   title={
                     discovering
                       ? "Discovering tool sources…"
@@ -574,7 +578,7 @@ function ToolCheckbox({
           checked ? "border-primary bg-primary text-primary-foreground" : "border-input bg-background text-transparent"
         } ${disabled ? "opacity-50" : ""}`}
       >
-        <Check className="size-3 stroke-[2.5]" />
+        <Icon icon={Tick02Icon} className="size-3 stroke-[2.5]" />
       </span>
     </span>
   );
@@ -681,11 +685,11 @@ function ServerTools({
         <div className="flex min-w-0 items-start gap-3">
           <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/60 text-foreground">
             {name === GUILD_TOOLS ? (
-              <Plug className="size-4" />
+              <Icon icon={Plug01Icon} className="size-4" />
             ) : entry?.source === "Agent Gateway" ? (
-              <ShareNetwork className="size-4" />
+              <Icon icon={Share08Icon} className="size-4" />
             ) : (
-              <HardDrives className="size-4" />
+              <Icon icon={ServerStack01Icon} className="size-4" />
             )}
           </span>
           <div className="min-w-0">
@@ -700,7 +704,7 @@ function ServerTools({
         <div className="flex flex-wrap items-center gap-2 text-sm">
           {hasApprovalRequired && (
             <span className="inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-400">
-              <ShieldCheck className="size-3.5" />
+              <Icon icon={ShieldCheckIcon} className="size-3.5" />
               Approval required
             </span>
           )}
@@ -719,7 +723,10 @@ function ServerTools({
       {/* Unified filter + bulk toolbar */}
       <div className="flex min-h-[3.25rem] flex-wrap items-center gap-2 border-b border-border bg-muted/20 px-4 py-2 sm:px-5">
         <div className="relative min-w-44 flex-1 sm:max-w-xs">
-          <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Icon
+            icon={Search01Icon}
+            className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+          />
           <Input
             type="search"
             aria-label="Search tools"
@@ -795,7 +802,7 @@ function ServerTools({
       {/* Contextual banners */}
       {entry?.tools == null && (
         <div className="flex items-center gap-2 border-b border-border bg-muted/30 px-4 py-2.5 text-sm text-muted-foreground sm:px-5">
-          <Info className="size-3.5 shrink-0" />
+          <Icon icon={InformationCircleIcon} className="size-3.5 shrink-0" />
           <span>
             {discovering
               ? "Loading tool catalog…"
@@ -805,7 +812,7 @@ function ServerTools({
       )}
       {bindings.length > 1 && (
         <div className="flex items-center gap-2 border-b border-border bg-muted/30 px-4 py-2.5 text-sm text-muted-foreground sm:px-5">
-          <Lock className="size-3.5 shrink-0" />
+          <Icon icon={SquareLock02Icon} className="size-3.5 shrink-0" />
           <span>This server has multiple bindings on the AgentTemplate. Manage them in kagent.</span>
         </div>
       )}
@@ -852,7 +859,7 @@ function ServerTools({
                     </span>
                     {requireApproval && (
                       <span className="inline-flex shrink-0 items-center gap-1 text-sm font-medium text-amber-700 dark:text-amber-400">
-                        <ShieldCheck className="size-3.5" />
+                        <Icon icon={ShieldCheckIcon} className="size-3.5" />
                         Approval
                       </span>
                     )}

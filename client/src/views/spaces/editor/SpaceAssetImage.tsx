@@ -8,13 +8,14 @@ import { FadeText } from "@guild/ui/components/fade-text";
 import Image from "@tiptap/extension-image";
 import { type NodeViewProps, NodeViewWrapper, ReactNodeViewRenderer } from "@tiptap/react";
 import {
-  ClosedCaptioning,
-  DownloadSimple,
-  ImageBroken,
-  SpinnerGap,
-  ArrowsClockwise,
-  Trash,
-} from "@phosphor-icons/react";
+  ClosedCaptionIcon,
+  Delete02Icon,
+  Download01Icon,
+  ImageNotFound01Icon,
+  Loading02Icon,
+  RefreshIcon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { useEffect, useRef, useState } from "react";
 import { useWorkspaceIdentity } from "../../../lib/workspace-store";
 import { ContentImage } from "../../genui/image";
@@ -123,7 +124,7 @@ export function AuthedSpaceImage({
       <span
         className={`my-2 inline-flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground ${className ?? ""}`}
       >
-        <ImageBroken className="size-3.5 shrink-0" aria-hidden="true" />
+        <Icon icon={ImageNotFound01Icon} className="size-3.5 shrink-0" aria-hidden="true" />
         <FadeText fadeWidth={12}>{alt?.trim() || "Image unavailable"}</FadeText>
       </span>
     );
@@ -234,7 +235,7 @@ function SpaceImageNodeView({ node, selected, editor, updateAttributes, deleteNo
                   : "text-muted-foreground hover:bg-muted hover:text-foreground"
               }`}
             >
-              <ClosedCaptioning className="size-3.5" aria-hidden="true" />
+              <Icon icon={ClosedCaptionIcon} className="size-3.5" aria-hidden="true" />
             </button>
           )}
 
@@ -262,9 +263,9 @@ function SpaceImageNodeView({ node, selected, editor, updateAttributes, deleteNo
                 className="inline-flex size-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
               >
                 {replacing ? (
-                  <SpinnerGap className="size-3.5 animate-spin" aria-hidden="true" />
+                  <Icon icon={Loading02Icon} className="size-3.5 animate-spin" aria-hidden="true" />
                 ) : (
-                  <ArrowsClockwise className="size-3.5" aria-hidden="true" />
+                  <Icon icon={RefreshIcon} className="size-3.5" aria-hidden="true" />
                 )}
               </button>
             </>
@@ -282,7 +283,7 @@ function SpaceImageNodeView({ node, selected, editor, updateAttributes, deleteNo
               }}
               className="inline-flex size-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
-              <DownloadSimple className="size-3.5" aria-hidden="true" />
+              <Icon icon={Download01Icon} className="size-3.5" aria-hidden="true" />
             </button>
           )}
 
@@ -298,7 +299,7 @@ function SpaceImageNodeView({ node, selected, editor, updateAttributes, deleteNo
               }}
               className="inline-flex size-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
             >
-              <Trash className="size-3.5" aria-hidden="true" />
+              <Icon icon={Delete02Icon} className="size-3.5" aria-hidden="true" />
             </button>
           )}
         </div>

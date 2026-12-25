@@ -2,7 +2,16 @@
 // thread's back link), and the chat menu with its rename
 // and delete dialogs.
 import { useState } from "react";
-import { Archive, ArrowCounterClockwise, CaretDown, Link, List, PencilSimple, Trash } from "@phosphor-icons/react";
+import {
+  Archive02Icon,
+  ArrowDown01Icon,
+  Delete02Icon,
+  Link01Icon,
+  Menu01Icon,
+  PencilEdit01Icon,
+  RotateCcwIcon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
@@ -106,11 +115,15 @@ export function ThreadHeader({
               setRenameOpen(true);
             }}
           >
-            <PencilSimple className="size-4" />
+            <Icon icon={PencilEdit01Icon} className="size-4" />
             Rename
           </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => void onArchiveToggle()}>
-            {archived ? <ArrowCounterClockwise className="size-4" /> : <Archive className="size-4" />}
+            {archived ? (
+              <Icon icon={RotateCcwIcon} className="size-4" />
+            ) : (
+              <Icon icon={Archive02Icon} className="size-4" />
+            )}
             {archived ? "Unarchive" : "Archive"}
           </DropdownMenuItem>
           <DropdownMenuSeparator />
@@ -119,14 +132,14 @@ export function ThreadHeader({
       <DropdownMenuItem
         onSelect={() => void navigator.clipboard?.writeText(shareableUrl()).then(() => toast("Thread URL copied"))}
       >
-        <Link className="size-4" />
+        <Icon icon={Link01Icon} className="size-4" />
         Copy thread URL
       </DropdownMenuItem>
       {showMenu && !foreign && (
         <>
           <DropdownMenuSeparator />
           <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => setDeleteOpen(true)}>
-            <Trash className="size-4" />
+            <Icon icon={Delete02Icon} className="size-4" />
             Delete
           </DropdownMenuItem>
         </>
@@ -155,7 +168,7 @@ export function ThreadHeader({
           onClick={onOpenDrawer}
           aria-label="Open sidebar"
         >
-          <List />
+          <Icon icon={Menu01Icon} />
         </Button>
       )}
       {quiet ? null : isChildThread && childTree?.parent ? (
@@ -229,7 +242,7 @@ export function ThreadHeader({
                 title="Chat options"
                 aria-label="Chat options"
               >
-                <CaretDown aria-hidden="true" />
+                <Icon icon={ArrowDown01Icon} aria-hidden="true" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="min-w-44">
