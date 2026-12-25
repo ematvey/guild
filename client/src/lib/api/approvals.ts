@@ -53,18 +53,6 @@ export async function postQuestionAnswer(chatId: string, requestId: string, answ
 /// chat's tool-approval default; null = the account-level policy applies.
 export type ChatApprovalMode = "ask" | "approve_for_me" | "full_access";
 
-/** The chat's approval mode; null when the chat has none or it cannot be
- *  read. */
-export async function getChatApproval(chatId: string): Promise<ChatApprovalMode | null> {
-  try {
-    const v = await request<{ default?: unknown } | undefined>("GET", `${threadPath(chatId)}/approval`);
-    const d = v?.default;
-    return d === "ask" || d === "approve_for_me" || d === "full_access" ? d : null;
-  } catch {
-    return null;
-  }
-}
-
 export async function setChatApproval(chatId: string, mode: ChatApprovalMode | "default"): Promise<void> {
   await request<unknown>("POST", `${threadPath(chatId)}/approval`, { default: mode });
 }

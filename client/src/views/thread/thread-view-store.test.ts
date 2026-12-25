@@ -126,4 +126,25 @@ describe("thread view store", () => {
     expect(calls).toBe(0);
     expect(store.getSnapshot()).toBe(before);
   });
+
+  it("swaps approvalMode atomically with messages on thread switch", () => {
+    const store = createThreadViewStore(null);
+    open(store, "a");
+    deliver(store, { ...state("a", 1, [say("a", 1, "from a")]), approval_mode: "full_access" });
+    expect(store.getSnapshot()).toMatchObject({ displayedChatId: "a", approvalMode: "full_access" });
+
+    // Switching to unvisited b keeps a's messages and approvalMode together until b's state lands.
+    open(store, "b", false);
+    expect(store.getSnapshot()).toMatchObject({ displayedChatId: "a", approvalMode: "full_access" });
+
+    deliver(store, { ...state("b", 1, [say("b", 1, "from b")]), approval_mode: "ask" });
+    store.navigate({ type: "tree", chatId: "b" });
+    expect(store.getSnapshot()).toMatchObject({ displayedChatId: "b", approvalMode: "ask" });
+    expect(store.getSnapshot().blocks.map((b) => b.text)).toEqual(["from b"]);
+
+    // Returning to cached a swaps both messages and approvalMode synchronously.
+    open(store, "a");
+    expect(store.getSnapshot()).toMatchObject({ displayedChatId: "a", approvalMode: "full_access" });
+    expect(store.getSnapshot().blocks.map((b) => b.text)).toEqual(["from a"]);
+  });
 });

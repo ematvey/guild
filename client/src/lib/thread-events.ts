@@ -2,7 +2,7 @@
 // socket: an older page of the durable log.
 
 import { request } from "./api/request";
-import type { QueuedInput, ServerFrame, StreamEvent, TurnPhase } from "@guild/wire/types";
+import type { QueuedInput, ServerFrame, StreamEvent, ThreadApprovalMode, TurnPhase } from "@guild/wire/types";
 import type {
   ThreadEvent,
   ThreadEventRow,
@@ -14,6 +14,7 @@ import type {
 export type {
   QueuedInput,
   StreamEvent,
+  ThreadApprovalMode,
   TurnPhase,
   ThreadEvent,
   ThreadEventRow,

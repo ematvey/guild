@@ -795,6 +795,29 @@ func (s *Store) ApprovalPolicyOf(ctx context.Context, chatID string) (*Effective
 	return out, nil
 }
 
+func parseApprovalMode(raw []byte) *string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var parsed struct {
+		Default *string `json:"default"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil
+	}
+	return parsed.Default
+}
+
+func threadApprovalMode(raw []byte) string {
+	if mode := parseApprovalMode(raw); mode != nil {
+		switch *mode {
+		case "ask", "approve_for_me", "full_access":
+			return *mode
+		}
+	}
+	return "default"
+}
+
 // GetApprovalPolicy returns the Thread's per-chat approval policy default (or nil).
 func (s *Store) GetApprovalPolicy(ctx context.Context, orgID, chatID string, user *auth.User) (*string, error) {
 	if _, err := s.GetChat(ctx, orgID, chatID, user); err != nil {
@@ -805,19 +828,12 @@ func (s *Store) GetApprovalPolicy(ctx context.Context, orgID, chatID string, use
 	if err != nil {
 		return nil, err
 	}
-	if len(raw) == 0 {
-		return nil, nil
-	}
-	var parsed struct {
-		Default *string `json:"default"`
-	}
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil, nil
-	}
-	return parsed.Default, nil
+	return parseApprovalMode(raw), nil
 }
 
-// SetApprovalPolicy updates the Thread's per-chat approval policy.
+// SetApprovalPolicy updates the Thread's per-chat approval policy, advances
+// state_seq, and notifies live viewers so every open socket receives the
+// updated thread_state frame.
 func (s *Store) SetApprovalPolicy(ctx context.Context, orgID, chatID string, user *auth.User, mode *string) error {
 	if _, err := s.GetOwnChat(ctx, orgID, chatID, user); err != nil {
 		return err
@@ -827,8 +843,21 @@ func (s *Store) SetApprovalPolicy(ctx context.Context, orgID, chatID string, use
 		b, _ := json.Marshal(map[string]string{"default": *mode})
 		val = string(b)
 	}
-	_, err := s.pool.Exec(ctx, `UPDATE chats SET approval = $3::jsonb WHERE id = $1 AND org_id = $2`, chatID, orgID, val)
-	return err
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx,
+			`UPDATE chats
+			 SET approval = $3::jsonb,
+			     state_seq = GREATEST(
+			       state_seq,
+			       COALESCE((SELECT MAX(seq) FROM thread_events WHERE chat_id = chats.id), 0)
+			     ) + 1
+			 WHERE id = $1 AND org_id = $2`,
+			chatID, orgID, val,
+		); err != nil {
+			return err
+		}
+		return db.Notify(ctx, tx, "guild_chat_approval", chatID)
+	})
 }
 
 // MarkRead records user's read marker up to the Thread's latest event sequence.
@@ -1339,15 +1368,16 @@ func (s *Store) CaptureThreadState(
 	var ownerID string
 	var generating bool
 	var stateSeq int64
+	var approvalRaw []byte
 	var projectID, projectName, projectMachineLabel *string
 	err = tx.QueryRow(ctx,
-		`SELECT c.user_id::text, c.generating, c.state_seq, c.project_id::text, p.name, pm.label
+		`SELECT c.user_id::text, c.generating, c.state_seq, c.approval, c.project_id::text, p.name, pm.label
 		 FROM chats c
 		 LEFT JOIN projects p ON p.id = c.project_id
 		 LEFT JOIN machines pm ON pm.machine_id = p.machine_id AND p.machine_id <> ''
 		 WHERE c.id = $1 AND c.org_id = $2`,
 		chatID, orgID,
-	).Scan(&ownerID, &generating, &stateSeq, &projectID, &projectName, &projectMachineLabel)
+	).Scan(&ownerID, &generating, &stateSeq, &approvalRaw, &projectID, &projectName, &projectMachineLabel)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound("no such thread")
 	}
@@ -1507,6 +1537,7 @@ func (s *Store) CaptureThreadState(
 		ProjectMachineLabel: projectMachineLabel,
 		HasMoreEvents:       hasMore,
 		CompactionAvailable: compactionAvailable,
+		ApprovalMode:        threadApprovalMode(approvalRaw),
 		Queue:               queue,
 	}, nil
 }

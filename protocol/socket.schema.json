@@ -333,6 +333,10 @@
           "type": "boolean",
           "description": "True when the chat's active Session Harness advertises a recognized manual compaction command."
         },
+        "approval_mode": {
+          "enum": ["default", "ask", "approve_for_me", "full_access"],
+          "description": "Per-thread tool-approval mode (`default` = the member's account policy applies). Absent from servers that do not report it."
+        },
         "queue": {
           "type": "array",
           "items": { "$ref": "#/$defs/QueuedInput" },

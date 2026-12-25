@@ -1385,4 +1385,28 @@ describe("queued inputs come from the server queue", () => {
     expect(done.phase).toBeNull();
     expect(done.phaseStartedAt).toBeNull();
   });
+
+  it("tracks approval_mode per chat from thread_state and optimistic picks", () => {
+    const r = createThreadReducer();
+    r.open("c1");
+    expect(r.view("c1").approvalMode).toBe("default");
+
+    const s1 = r.applyState({ ...state("c1", 1, []), approval_mode: "full_access" });
+    expect(s1.approvalMode).toBe("full_access");
+
+    r.open("c2");
+    const s2 = r.applyState({ ...state("c2", 1, []), approval_mode: "ask" });
+    expect(s2.approvalMode).toBe("ask");
+
+    // Switching back to cached c1 restores its approval mode synchronously.
+    expect(r.open("c1").approvalMode).toBe("full_access");
+
+    // Optimistic update mutates the chat's cached view immediately.
+    expect(r.setApprovalMode("c1", "approve_for_me").approvalMode).toBe("approve_for_me");
+    expect(r.view("c1").approvalMode).toBe("approve_for_me");
+
+    // Server reset back to "default" overwrites the cached value.
+    const s3 = r.applyState({ ...state("c1", 2, []), approval_mode: "default" });
+    expect(s3.approvalMode).toBe("default");
+  });
 });

@@ -4426,3 +4426,101 @@ func TestFeedForwarderAdminIntegrationsRefreshSkipsMembersFetchesOnceRetriesAndD
 		t.Fatalf("expected exactly 2 AdminIntegrations calls (1 failed + 1 single-org retry), got %d", calls)
 	}
 }
+
+func TestThreadStateApprovalModeSyncAndLivePush(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewTestDB(t)
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+	b, _ := bustest.Start(t)
+	nh := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(nh.Close)
+	if err := nh.WaitReady(ctx); err != nil {
+		t.Fatalf("NotifyHub WaitReady: %v", err)
+	}
+	resetBus := db.SetDefaultBus(b)
+	t.Cleanup(resetBus)
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'alice@example.com', '', 'member')`,
+		aliceID, orgID,
+	); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	alice := &auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "member"}
+
+	liveHub := hub.NewLiveHub()
+	t.Cleanup(liveHub.Close)
+	store := threads.NewStore(pool, liveHub)
+	chat, err := store.CreateChat(ctx, orgID, aliceID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	feed := hub.NewFeedForwarder(liveHub, store, nh, hub.SnapshotProviders{}, nil)
+	feed.Start()
+	t.Cleanup(feed.Close)
+
+	aliceSink := hub.NewSocketSink("work", nil)
+	aliceMember := &hub.LiveMember{ConnID: crypto.UUIDv7(), UserID: aliceID, OrgID: orgID, Surface: "work", Sink: aliceSink}
+	aliceMember.SetUser(alice)
+	liveHub.RegisterMember(aliceMember)
+	t.Cleanup(func() { liveHub.UnregisterMember(aliceID, aliceMember.ConnID) })
+
+	drainThreadState := func() *hub.ServerFrame {
+		items, _, _, _, _, _ := aliceSink.Drain()
+		var latest *hub.ServerFrame
+		for _, it := range items {
+			if it.Frame.Type == "thread_state" && it.Frame.ChatID == chat.ID {
+				f := it.Frame
+				latest = &f
+			}
+		}
+		return latest
+	}
+
+	waitThreadState := func(wantMode string, minSeq int64) hub.ServerFrame {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if f := drainThreadState(); f != nil && f.ApprovalMode == wantMode && f.Seq != nil && *f.Seq > minSeq {
+				return *f
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for thread_state with approval_mode=%q and seq>%d", wantMode, minSeq)
+		return hub.ServerFrame{}
+	}
+
+	if err := feed.SyncMember(ctx, aliceMember, alice, hub.SyncRequest{ChatID: chat.ID}); err != nil {
+		t.Fatalf("SyncMember: %v", err)
+	}
+	initFrame := drainThreadState()
+	if initFrame == nil {
+		t.Fatal("expected initial thread_state on SyncMember")
+	}
+	if initFrame.ApprovalMode != "default" {
+		t.Fatalf("initial thread_state approval_mode=%q, want default", initFrame.ApprovalMode)
+	}
+	initSeq := int64(0)
+	if initFrame.Seq != nil {
+		initSeq = *initFrame.Seq
+	}
+
+	ask := "ask"
+	if err := store.SetApprovalPolicy(ctx, orgID, chat.ID, alice, &ask); err != nil {
+		t.Fatalf("SetApprovalPolicy(ask): %v", err)
+	}
+	askFrame := waitThreadState("ask", initSeq)
+
+	if err := store.SetApprovalPolicy(ctx, orgID, chat.ID, alice, nil); err != nil {
+		t.Fatalf("SetApprovalPolicy(nil): %v", err)
+	}
+	waitThreadState("default", *askFrame.Seq)
+}
