@@ -119,5 +119,39 @@ describe("installTouchContextMenu", () => {
 
     text.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     expect(clicks).toHaveBeenCalledTimes(1);
+    expect(document.documentElement.dataset.touchContextHolding).toBeUndefined();
+  });
+
+  it("holds the menu active while the finger stays down and blocks drag/select until release", () => {
+    const row = document.createElement("button");
+    document.body.appendChild(row);
+    row.addEventListener("contextmenu", (e) => e.preventDefault());
+
+    row.dispatchEvent(touchEvent("touchstart", [{ clientX: 60, clientY: 120 }]));
+    vi.advanceTimersByTime(LONG_PRESS_MS);
+    expect(document.documentElement.dataset.touchContextHolding).toBe("1");
+
+    // Continuing to hold for 2 seconds keeps the holding flag active and blocks
+    // native dragstart / selectstart while the finger is still down.
+    vi.advanceTimersByTime(2000);
+    expect(document.documentElement.dataset.touchContextHolding).toBe("1");
+
+    const drag = new Event("dragstart", { bubbles: true, cancelable: true });
+    row.dispatchEvent(drag);
+    expect(drag.defaultPrevented).toBe(true);
+
+    const select = new Event("selectstart", { bubbles: true, cancelable: true });
+    row.dispatchEvent(select);
+    expect(select.defaultPrevented).toBe(true);
+
+    // Lifting the finger clears the holding flag after the brief grace window
+    // (or immediately when a new touch begins).
+    const end = touchEvent("touchend", []);
+    row.dispatchEvent(end);
+    expect(end.defaultPrevented).toBe(true);
+    expect(document.documentElement.dataset.touchContextHolding).toBe("1");
+
+    vi.advanceTimersByTime(300);
+    expect(document.documentElement.dataset.touchContextHolding).toBeUndefined();
   });
 });

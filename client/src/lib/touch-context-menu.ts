@@ -10,6 +10,7 @@ export const LONG_PRESS_MS = 460;
 export const MOVE_TOLERANCE_PX = 10;
 const CLICK_SUPPRESS_MS = 450;
 const NATIVE_CTX_SUPPRESS_MS = 650;
+const HOLD_GRACE_AFTER_END_MS = 250;
 
 const EDITABLE_SELECTOR =
   'input, textarea, select, [contenteditable="true"], [contenteditable=""], .ProseMirror, [data-no-touch-context-menu]';
@@ -28,14 +29,44 @@ function isEditableOrOptOut(el: Element): boolean {
 export function installTouchContextMenu(targetWindow: Window = window): () => void {
   const doc = targetWindow.document;
   let timer: number | null = null;
+  let holdGraceTimer: number | null = null;
   let startX = 0;
   let startY = 0;
   let screenX = 0;
   let screenY = 0;
   let pressTarget: Element | null = null;
-  let pendingTouchEndSuppress = false;
+  // True from the moment a long-press contextmenu is claimed until the user
+  // lifts that finger (or starts a new touch). Prevents continued holding from
+  // triggering native drag/selection/contextmenu or dismissing the open menu.
+  let touchMenuActive = false;
   let suppressClickUntil = 0;
   let suppressNativeCtxUntil = 0;
+
+  const setHoldingFlag = (holding: boolean) => {
+    if (holdGraceTimer !== null) {
+      targetWindow.clearTimeout(holdGraceTimer);
+      holdGraceTimer = null;
+    }
+    const root = doc.documentElement;
+    if (!root) return;
+    if (holding) {
+      root.dataset.touchContextHolding = "1";
+    } else {
+      delete root.dataset.touchContextHolding;
+    }
+  };
+
+  const scheduleClearHoldingFlag = () => {
+    if (holdGraceTimer !== null) {
+      targetWindow.clearTimeout(holdGraceTimer);
+    }
+    holdGraceTimer = targetWindow.setTimeout(() => {
+      holdGraceTimer = null;
+      if (!touchMenuActive && doc.documentElement) {
+        delete doc.documentElement.dataset.touchContextHolding;
+      }
+    }, HOLD_GRACE_AFTER_END_MS);
+  };
 
   const cancelPress = () => {
     if (timer !== null) {
@@ -46,10 +77,11 @@ export function installTouchContextMenu(targetWindow: Window = window): () => vo
   };
 
   const onTouchStart = (event: TouchEvent) => {
-    // A fresh finger down starts a new gesture, so never block taps inside an
-    // already-open context menu.
+    // A fresh finger down starts a new gesture, so clear any hold/suppression
+    // state immediately and never block taps inside or outside the open menu.
+    touchMenuActive = false;
     suppressClickUntil = 0;
-    pendingTouchEndSuppress = false;
+    setHoldingFlag(false);
     cancelPress();
 
     if (event.touches.length !== 1) return;
@@ -69,6 +101,10 @@ export function installTouchContextMenu(targetWindow: Window = window): () => vo
       pressTarget = null;
       if (!target || !target.isConnected) return;
 
+      // Mark holding BEFORE dispatching so PointerContextMenu sees it during
+      // mount (preventing auto-focus churn and outside-interaction dismiss).
+      setHoldingFlag(true);
+
       const MouseEventCtor = (targetWindow as Window & { MouseEvent?: typeof MouseEvent }).MouseEvent ?? MouseEvent;
       const ctxEvent = new MouseEventCtor("contextmenu", {
         bubbles: true,
@@ -83,9 +119,12 @@ export function installTouchContextMenu(targetWindow: Window = window): () => vo
       });
 
       target.dispatchEvent(ctxEvent);
-      if (!ctxEvent.defaultPrevented) return;
+      if (!ctxEvent.defaultPrevented) {
+        setHoldingFlag(false);
+        return;
+      }
 
-      pendingTouchEndSuppress = true;
+      touchMenuActive = true;
       suppressClickUntil = Date.now() + CLICK_SUPPRESS_MS;
       suppressNativeCtxUntil = Date.now() + NATIVE_CTX_SUPPRESS_MS;
       targetWindow.getSelection?.()?.removeAllRanges();
@@ -113,9 +152,11 @@ export function installTouchContextMenu(targetWindow: Window = window): () => vo
 
   const onTouchEnd = (event: TouchEvent) => {
     cancelPress();
-    if (!pendingTouchEndSuppress) return;
-    pendingTouchEndSuppress = false;
+    if (!touchMenuActive) return;
+    touchMenuActive = false;
     suppressClickUntil = Date.now() + CLICK_SUPPRESS_MS;
+    suppressNativeCtxUntil = Date.now() + NATIVE_CTX_SUPPRESS_MS;
+    scheduleClearHoldingFlag();
     // Preventing default on touchend after a handled long-press stops mobile
     // Safari/Chrome from synthesizing compatibility mousedown/click events that
     // would otherwise open the row or dismiss the freshly opened menu.
@@ -124,11 +165,15 @@ export function installTouchContextMenu(targetWindow: Window = window): () => vo
 
   const onTouchCancel = () => {
     cancelPress();
-    pendingTouchEndSuppress = false;
+    if (!touchMenuActive) return;
+    touchMenuActive = false;
+    suppressClickUntil = Date.now() + CLICK_SUPPRESS_MS;
+    suppressNativeCtxUntil = Date.now() + NATIVE_CTX_SUPPRESS_MS;
+    scheduleClearHoldingFlag();
   };
 
   const onClickCapture = (event: MouseEvent) => {
-    if (Date.now() < suppressClickUntil) {
+    if (touchMenuActive || Date.now() < suppressClickUntil) {
       suppressClickUntil = 0;
       event.preventDefault();
       event.stopPropagation();
@@ -136,18 +181,22 @@ export function installTouchContextMenu(targetWindow: Window = window): () => vo
   };
 
   const onContextMenuCapture = (event: MouseEvent) => {
-    if (event.isTrusted && Date.now() < suppressNativeCtxUntil) {
-      suppressNativeCtxUntil = 0;
+    if (event.isTrusted && (touchMenuActive || Date.now() < suppressNativeCtxUntil)) {
+      if (!touchMenuActive) suppressNativeCtxUntil = 0;
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  };
+
+  const onDragOrSelectStart = (event: Event) => {
+    if (touchMenuActive || Date.now() < suppressClickUntil) {
       event.preventDefault();
       event.stopPropagation();
     }
   };
 
   const onScroll = () => cancelPress();
-  const onBlur = () => {
-    cancelPress();
-    pendingTouchEndSuppress = false;
-  };
+  const onBlur = () => cancelPress();
 
   doc.addEventListener("touchstart", onTouchStart, { capture: true, passive: true });
   doc.addEventListener("touchmove", onTouchMove, { capture: true, passive: true });
@@ -156,10 +205,14 @@ export function installTouchContextMenu(targetWindow: Window = window): () => vo
   doc.addEventListener("scroll", onScroll, { capture: true, passive: true });
   doc.addEventListener("click", onClickCapture, { capture: true });
   doc.addEventListener("contextmenu", onContextMenuCapture, { capture: true });
+  doc.addEventListener("dragstart", onDragOrSelectStart, { capture: true });
+  doc.addEventListener("selectstart", onDragOrSelectStart, { capture: true });
   targetWindow.addEventListener("blur", onBlur);
 
   return () => {
     cancelPress();
+    touchMenuActive = false;
+    setHoldingFlag(false);
     doc.removeEventListener("touchstart", onTouchStart, { capture: true });
     doc.removeEventListener("touchmove", onTouchMove, { capture: true });
     doc.removeEventListener("touchend", onTouchEnd, { capture: true });
@@ -167,6 +220,8 @@ export function installTouchContextMenu(targetWindow: Window = window): () => vo
     doc.removeEventListener("scroll", onScroll, { capture: true });
     doc.removeEventListener("click", onClickCapture, { capture: true });
     doc.removeEventListener("contextmenu", onContextMenuCapture, { capture: true });
+    doc.removeEventListener("dragstart", onDragOrSelectStart, { capture: true });
+    doc.removeEventListener("selectstart", onDragOrSelectStart, { capture: true });
     targetWindow.removeEventListener("blur", onBlur);
   };
 }

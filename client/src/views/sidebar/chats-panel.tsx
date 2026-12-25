@@ -191,16 +191,23 @@ export const ChatsPanel = memo(function ChatsPanel({
     setDragged(null);
     setDropHint(null);
   };
-  const dragProps = (id: string, kind: "chat" | "project", pinned: boolean) => ({
-    draggable: true,
-    onDragStart: (event: DragEvent<HTMLElement>) => {
-      event.stopPropagation();
-      event.dataTransfer.setData("application/x-guild-sidebar-row", id);
-      event.dataTransfer.effectAllowed = pinned ? "move" : "copy";
-      setDragged({ id, kind, pinned });
-    },
-    onDragEnd: finishDrag,
-  });
+  const isCoarsePointer =
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(pointer: coarse)").matches
+      : false;
+  const dragProps = (id: string, kind: "chat" | "project", pinned: boolean) =>
+    isCoarsePointer
+      ? undefined
+      : {
+          draggable: true,
+          onDragStart: (event: DragEvent<HTMLElement>) => {
+            event.stopPropagation();
+            event.dataTransfer.setData("application/x-guild-sidebar-row", id);
+            event.dataTransfer.effectAllowed = pinned ? "move" : "copy";
+            setDragged({ id, kind, pinned });
+          },
+          onDragEnd: finishDrag,
+        };
   const allowDrop = (event: DragEvent<HTMLElement>) => {
     if (!dragged || !event.dataTransfer.types.includes("application/x-guild-sidebar-row")) return;
     event.preventDefault();

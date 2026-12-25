@@ -144,7 +144,20 @@ function PointerContextMenu({
           style={point ? { left: point.x, top: point.y } : { left: -9999, top: -9999 }}
         />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" side="bottom" sideOffset={2} className={className}>
+      <DropdownMenuContent
+        align="start"
+        side="bottom"
+        sideOffset={2}
+        className={className}
+        onFocusOutside={(event) => {
+          event.preventDefault();
+        }}
+        onPointerDownOutside={(event) => {
+          if (typeof document !== "undefined" && document.documentElement.dataset.touchContextHolding === "1") {
+            event.preventDefault();
+          }
+        }}
+      >
         {children}
       </DropdownMenuContent>
     </DropdownMenu>

@@ -1102,7 +1102,14 @@ export function SpaceSidebar({
               )}
 
               <div
-                draggable={canEdit}
+                draggable={
+                  canEdit &&
+                  !(
+                    typeof window !== "undefined" &&
+                    typeof window.matchMedia === "function" &&
+                    window.matchMedia("(pointer: coarse)").matches
+                  )
+                }
                 onDragStart={(e) => handleDragStart(e, { kind: "folder", id: folder.id }, folder.name)}
                 onDragEnd={handleDragEnd}
                 onDragOver={(e) => handleFolderDragOver(e, folder)}
@@ -1263,7 +1270,14 @@ export function SpaceSidebar({
               >
                 <button
                   type="button"
-                  draggable={canEdit}
+                  draggable={
+                    canEdit &&
+                    !(
+                      typeof window !== "undefined" &&
+                      typeof window.matchMedia === "function" &&
+                      window.matchMedia("(pointer: coarse)").matches
+                    )
+                  }
                   onDragStart={(e) => handleDragStart(e, { kind: "document", id: doc.id }, doc.title)}
                   onDragEnd={handleDragEnd}
                   onClick={() => onNavigate({ spaceId: space.id, docId: doc.id, folderId: null })}
