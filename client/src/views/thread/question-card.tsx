@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
-import { ChatText } from "@phosphor-icons/react";
+import { Comment01Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { postQuestionAnswer } from "../../lib/api/approvals";
 import type { RenderBlock } from "../../lib/thread-reducer";
@@ -61,7 +62,7 @@ export function QuestionCard({
   return (
     <section aria-labelledby={id} className="overflow-hidden rounded-3xl">
       <header className="flex items-center gap-3 px-4 pb-3 pt-4 sm:px-5">
-        <ChatText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+        <Icon icon={Comment01Icon} className="size-4 shrink-0 text-muted-foreground" aria-hidden />
         <h2 id={id} className="text-sm font-semibold">
           Questions for you
         </h2>

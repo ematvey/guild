@@ -6,10 +6,17 @@
 // org installs arrive in the pushed skill catalog.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Prohibit, ArrowCircleUp, CheckCircle, ArrowsClockwise, Trash, UploadSimple } from "@phosphor-icons/react";
+import {
+  CheckmarkCircle02Icon,
+  CircleArrowUp02Icon,
+  Delete02Icon,
+  RefreshIcon,
+  UnavailableIcon,
+  Upload01Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
 import { rpcCall } from "../../lib/machine-rpc";
-import { resolveProjectDir } from "../settings/resolve-project-dir";
 import { daemonFs, type BridgeRpc } from "../../lib/fs-bridge";
 import { listSkills, setSkillDisabled } from "../../lib/skills";
 import { skillsPin, skillsUninstall, type SkillInstall } from "./skills-api";
@@ -84,13 +91,12 @@ export async function uninstallSkill(slug: string, rpc: BridgeRpc, localGlobal: 
     () => true,
     () => false,
   );
-  const projectDir = (await resolveProjectDir()) ?? undefined;
   if (!removed) {
-    await rpc("registry.uninstall", { slug, global: localGlobal, project_dir: projectDir });
+    await rpc("registry.uninstall", { slug, global: localGlobal });
     return;
   }
   try {
-    await rpc("registry.uninstall", { slug, global: localGlobal, project_dir: projectDir });
+    await rpc("registry.uninstall", { slug, global: localGlobal });
   } catch {
     // The folder was never materialized here or is already gone — the
     // machine-sync push owns the rest of the fleet.
@@ -149,7 +155,7 @@ export default function LocalSkills() {
       // machine's folders, not server state.
       const fs = daemonFs(rpcCall);
       const scopes = await fs.scopes();
-      const localRows = await listSkills(fs, scopes, (await resolveProjectDir()) ?? undefined);
+      const localRows = await listSkills(fs, scopes);
       setRows(localRows as LocalSkillRow[]);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -184,7 +190,7 @@ export default function LocalSkills() {
           Guild-installed skills.
         </p>
         <Button size="sm" variant="ghost" onClick={() => void reload()} title="Re-scan skill folders">
-          <ArrowsClockwise className="size-4" />
+          <Icon icon={RefreshIcon} className="size-4" />
         </Button>
       </div>
 
@@ -222,7 +228,7 @@ export default function LocalSkills() {
                       }
                       title={`Advance the pin to ${vm.pinTarget}`}
                     >
-                      <ArrowCircleUp className="size-4" />
+                      <Icon icon={CircleArrowUp02Icon} className="size-4" />
                       Update pin
                     </Button>
                   )}
@@ -240,7 +246,7 @@ export default function LocalSkills() {
                     }
                     title="Delete the install: the pin goes and every machine's copy is removed at its next sync (this machine's immediately)"
                   >
-                    <Trash className="size-4" />
+                    <Icon icon={Delete02Icon} className="size-4" />
                     Uninstall
                   </Button>
                 </div>
@@ -286,7 +292,11 @@ export default function LocalSkills() {
                     row.disabled ? "Show in the agent index and composer" : "Hide from the agent index and composer"
                   }
                 >
-                  {row.disabled ? <CheckCircle className="size-4" /> : <Prohibit className="size-4" />}
+                  {row.disabled ? (
+                    <Icon icon={CheckmarkCircle02Icon} className="size-4" />
+                  ) : (
+                    <Icon icon={UnavailableIcon} className="size-4" />
+                  )}
                   {row.disabled ? "Enable" : "Disable"}
                 </Button>
                 <Button
@@ -299,7 +309,7 @@ export default function LocalSkills() {
                   }}
                   title="Publish this folder to the org registry"
                 >
-                  <UploadSimple className="size-4" />
+                  <Icon icon={Upload01Icon} className="size-4" />
                   Publish
                 </Button>
                 {row.installed && (
@@ -317,7 +327,7 @@ export default function LocalSkills() {
                     }
                     title="Remove this registry-installed skill"
                   >
-                    <Trash className="size-4" />
+                    <Icon icon={Delete02Icon} className="size-4" />
                     Uninstall
                   </Button>
                 )}

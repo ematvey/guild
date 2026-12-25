@@ -82,7 +82,7 @@ func TestGlobalSearchFederatesAllDomainsAndEnforcesACLs(t *testing.T) {
 		t.Fatalf("AppendEvent: %v", err)
 	}
 
-	// 2. Seed Project (Alice only) with a linked workspace Space + markdown document.
+	// 2. Seed Project (Alice only) with a linked standalone Space + markdown document.
 	proj, err := projectsStore.Create(ctx, orgID, aliceID, "Nebula Workspace", "", "")
 	if err != nil {
 		t.Fatalf("projects.Create: %v", err)
@@ -90,11 +90,11 @@ func TestGlobalSearchFederatesAllDomainsAndEnforcesACLs(t *testing.T) {
 	projSpaceID := guildcrypto.UUIDv7()
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO spaces (id, org_id, owner_user_id, name, description, visibility, kind)
-		VALUES ($1::uuid, $2::uuid, $3::uuid, 'Nebula Workspace', '', 'private', 'project')
+		VALUES ($1::uuid, $2::uuid, $3::uuid, 'Nebula Workspace', '', 'private', 'standalone')
 	`, projSpaceID, orgID, aliceID); err != nil {
 		t.Fatalf("insert project space: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE projects SET space_id = $1::uuid WHERE id = $2::uuid`, projSpaceID, proj.ID); err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO project_spaces (project_id, space_id, added_by_user_id) VALUES ($1::uuid, $2::uuid, $3::uuid)`, proj.ID, projSpaceID, aliceID); err != nil {
 		t.Fatalf("link project space: %v", err)
 	}
 	projDocID := guildcrypto.UUIDv7()
@@ -266,9 +266,9 @@ func TestGlobalSearchFederatesAllDomainsAndEnforcesACLs(t *testing.T) {
 		t.Errorf("expected org space %s", orgSpace.ID)
 	}
 	if docHit, ok := foundByKind[httpapi.SearchKindSpaceDoc][projDocID]; !ok {
-		t.Errorf("expected project workspace doc %s", projDocID)
-	} else if gotProj, _ := docHit.Meta["project_id"].(string); gotProj != proj.ID {
-		t.Errorf("project workspace doc project_id=%q, want %q", gotProj, proj.ID)
+		t.Errorf("expected linked space doc %s", projDocID)
+	} else if gotSpace, _ := docHit.Meta["space_id"].(string); gotSpace != projSpaceID {
+		t.Errorf("linked space doc space_id=%q, want %q", gotSpace, projSpaceID)
 	}
 	if _, ok := foundByKind[httpapi.SearchKindSpaceDoc][orgDocID]; !ok {
 		t.Errorf("expected org space doc %s", orgDocID)

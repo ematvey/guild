@@ -13,13 +13,14 @@ import (
 	"guild.dev/server/pkg/db"
 )
 
-// Kind identifies the shareable resource type ("app", "agent", or "space").
+// Kind identifies the shareable resource type ("app", "agent", "space", or "project").
 type Kind string
 
 const (
-	KindApp   Kind = "app"
-	KindAgent Kind = "agent"
-	KindSpace Kind = "space"
+	KindApp     Kind = "app"
+	KindAgent   Kind = "agent"
+	KindSpace   Kind = "space"
+	KindProject Kind = "project"
 )
 
 // Level is the granted permission level ("read" or "edit").
@@ -90,18 +91,20 @@ func errInternal(msg string) *APIError {
 
 type itemTable struct {
 	table         string
+	ownerColumn   string
 	grants        string
 	grantsColumn  string
 	notifyChannel string
 }
 
 var itemTables = map[Kind]itemTable{
-	KindAgent: {table: "agents", grants: "agent_access", grantsColumn: "agent_id", notifyChannel: "guild_agents"},
-	KindApp:   {table: "apps", grants: "app_access", grantsColumn: "app_id", notifyChannel: "guild_apps"},
-	KindSpace: {table: "spaces", grants: "space_access", grantsColumn: "space_id", notifyChannel: "guild_spaces"},
+	KindAgent:   {table: "agents", ownerColumn: "owner_user_id", grants: "agent_access", grantsColumn: "agent_id", notifyChannel: "guild_agents"},
+	KindApp:     {table: "apps", ownerColumn: "owner_user_id", grants: "app_access", grantsColumn: "app_id", notifyChannel: "guild_apps"},
+	KindSpace:   {table: "spaces", ownerColumn: "owner_user_id", grants: "space_access", grantsColumn: "space_id", notifyChannel: "guild_spaces"},
+	KindProject: {table: "projects", ownerColumn: "user_id", grants: "project_access", grantsColumn: "project_id", notifyChannel: "guild_projects"},
 }
 
-// ParseKind validates "app", "agent", or "space".
+// ParseKind validates "app", "agent", "space", or "project".
 func ParseKind(raw string) (Kind, error) {
 	switch Kind(raw) {
 	case KindApp:
@@ -110,8 +113,10 @@ func ParseKind(raw string) (Kind, error) {
 		return KindAgent, nil
 	case KindSpace:
 		return KindSpace, nil
+	case KindProject:
+		return KindProject, nil
 	default:
-		return "", errBadRequest("kind must be agent, app, or space")
+		return "", errBadRequest("kind must be agent, app, space, or project")
 	}
 }
 
@@ -170,7 +175,7 @@ func NewStore(pool *pgxpool.Pool) *Store {
 func (s *Store) Level(ctx context.Context, orgID string, kind Kind, itemID, userID string, isAdmin bool) (Level, error) {
 	meta, ok := itemTables[kind]
 	if !ok {
-		return "", errBadRequest("kind must be agent, app, or space")
+		return "", errBadRequest("kind must be agent, app, space, or project")
 	}
 	var visibility, ownerID, spaceKind string
 	var levels []string
@@ -190,7 +195,7 @@ func (s *Store) Level(ctx context.Context, orgID string, kind Kind, itemID, user
 		).Scan(&visibility, &ownerID, &spaceKind, &levels)
 	} else {
 		err = s.pool.QueryRow(ctx,
-			fmt.Sprintf(`SELECT a.visibility, a.owner_user_id::text,
+			fmt.Sprintf(`SELECT a.visibility, a.%s::text,
 			                    COALESCE((SELECT array_agg(g.level) FROM %s g
 			                      WHERE g.%s = a.id AND (
 			                        g.user_id = $3
@@ -199,7 +204,7 @@ func (s *Store) Level(ctx context.Context, orgID string, kind Kind, itemID, user
 			                        ))
 			                      )), '{}') AS levels
 			             FROM %s a WHERE a.org_id = $1 AND a.id = $2`,
-				meta.grants, meta.grantsColumn, meta.table),
+				meta.ownerColumn, meta.grants, meta.grantsColumn, meta.table),
 			orgID, itemID, userID,
 		).Scan(&visibility, &ownerID, &levels)
 	}
@@ -215,7 +220,30 @@ func (s *Store) Level(ctx context.Context, orgID string, kind Kind, itemID, user
 		}
 		return "", nil
 	}
-	if isAdmin || ownerID == userID {
+	if ownerID == userID {
+		return LevelEdit, nil
+	}
+	// Private unshared Projects stay strictly owner-scoped (no admin read bypass);
+	// once shared, admins can manage them like any shared org resource.
+	if kind == KindProject {
+		hasRead := false
+		for _, lv := range levels {
+			if lv == string(LevelEdit) {
+				return LevelEdit, nil
+			}
+			if lv == string(LevelRead) {
+				hasRead = true
+			}
+		}
+		if hasRead || visibility == "org" {
+			if isAdmin {
+				return LevelEdit, nil
+			}
+			return LevelRead, nil
+		}
+		return "", nil
+	}
+	if isAdmin {
 		return LevelEdit, nil
 	}
 	hasRead := false
@@ -234,11 +262,12 @@ func (s *Store) Level(ctx context.Context, orgID string, kind Kind, itemID, user
 }
 
 // CanManage reports whether the caller may edit sharing grants on (kind, itemID).
-// Standalone Spaces restrict sharing management to the space owner and organization admins;
-// Project Spaces cannot be independently shared; apps and agents allow any edit-level collaborator.
+// Standalone Spaces and Projects restrict sharing management to the owner and organization admins;
+// Project Spaces cannot be independently shared (their access follows their owning Project);
+// apps and agents allow any edit-level collaborator.
 func (s *Store) CanManage(ctx context.Context, orgID string, kind Kind, itemID, userID string, isAdmin bool) (bool, error) {
 	if _, ok := itemTables[kind]; !ok {
-		return false, errBadRequest("kind must be agent, app, or space")
+		return false, errBadRequest("kind must be agent, app, space, or project")
 	}
 	if kind == KindSpace {
 		var ownerID, spaceKind string
@@ -254,6 +283,20 @@ func (s *Store) CanManage(ctx context.Context, orgID string, kind Kind, itemID, 
 		}
 		if spaceKind == "project" {
 			return false, errForbidden("project workspace spaces are private to their project and cannot be shared")
+		}
+		return isAdmin || ownerID == userID, nil
+	}
+	if kind == KindProject {
+		var ownerID string
+		err := s.pool.QueryRow(ctx,
+			`SELECT user_id::text FROM projects WHERE org_id = $1 AND id = $2`,
+			orgID, itemID,
+		).Scan(&ownerID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
 		}
 		return isAdmin || ownerID == userID, nil
 	}

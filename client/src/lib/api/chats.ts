@@ -4,16 +4,7 @@
 import { HAS_ENGINE } from "../session";
 import { clientId, machineId } from "../machine-rpc";
 import type { MessageAttachmentMeta } from "../thread-events";
-import type {
-  Chat,
-  ChatTree,
-  SpaceRef,
-  SubagentNode,
-  ThreadSearchHit,
-  ThreadSearchResponse,
-  ThreadType,
-  UpdateChatRequest,
-} from "@guild/wire/rest";
+import type { Chat, ChatTree, SpaceRef, SubagentNode, ThreadType, UpdateChatRequest } from "@guild/wire/rest";
 import { ApiError, request, requestResponse } from "./request";
 
 const thread = (chatId: string) => `/api/v1/threads/${encodeURIComponent(chatId)}`;
@@ -49,36 +40,6 @@ export type { ChatTree };
 /** One node of the chat's thread subtree, with its latest run status. */
 export type ChatSubagentNode = SubagentNode;
 
-/** One full-text or title hit returned by `GET /api/v1/threads/search`. */
-export type { ThreadSearchHit, ThreadSearchResponse };
-
-export interface SearchThreadsOptions {
-  limit?: number;
-  projectId?: string;
-  after?: string;
-  before?: string;
-  signal?: AbortSignal;
-}
-
-/** Full-text and title search across the caller's non-deleted threads. */
-export async function searchThreads(query: string, opts: SearchThreadsOptions = {}): Promise<ThreadSearchResponse> {
-  const params = new URLSearchParams({ q: query });
-  if (opts.limit !== undefined) params.set("limit", String(opts.limit));
-  if (opts.projectId) params.set("project_id", opts.projectId);
-  if (opts.after) params.set("after", opts.after);
-  if (opts.before) params.set("before", opts.before);
-  const res = await request<ThreadSearchResponse>(
-    "GET",
-    `/api/v1/threads/search?${params.toString()}`,
-    undefined,
-    opts.signal ? { signal: opts.signal } : {},
-  );
-  return {
-    hits: res?.hits ?? [],
-    truncated: Boolean(res?.truncated),
-  };
-}
-
 /** The caller's active chats; null when the list cannot be read (distinct
  *  from a legitimately empty list). */
 export async function listChats(): Promise<ChatSummary[] | null> {
@@ -88,6 +49,49 @@ export async function listChats(): Promise<ChatSummary[] | null> {
   } catch {
     return null;
   }
+}
+
+export interface ChatListCursor {
+  before_activity: string;
+  before_id: string;
+}
+
+export interface ListChatsPageOptions {
+  archived?: boolean;
+  /** Filter to one project's threads (UUID). Mutually exclusive with `ungroupedOnly`. */
+  projectId?: string;
+  /** Filter to ungrouped threads (`project_id=none`). */
+  ungroupedOnly?: boolean;
+  limit: number;
+  beforeActivity?: string;
+  beforeId?: string;
+}
+
+export interface ChatListPage {
+  chats: ChatSummary[];
+  hasMore: boolean;
+  nextCursor: ChatListCursor | null;
+}
+
+/** Loads one server-paginated slice of threads for sidebar "Show more". */
+export async function listChatsPage(opts: ListChatsPageOptions): Promise<ChatListPage> {
+  const params = new URLSearchParams();
+  if (opts.archived) params.set("archived", "1");
+  if (opts.ungroupedOnly) params.set("project_id", "none");
+  else if (opts.projectId) params.set("project_id", opts.projectId);
+  params.set("limit", String(opts.limit));
+  if (opts.beforeActivity) params.set("before_activity", opts.beforeActivity);
+  if (opts.beforeId) params.set("before_id", opts.beforeId);
+  const res = await request<{
+    chats?: ChatSummary[];
+    has_more?: boolean;
+    next_cursor?: ChatListCursor | null;
+  }>("GET", `/api/v1/threads?${params.toString()}`);
+  return {
+    chats: res?.chats ?? [],
+    hasMore: Boolean(res?.has_more),
+    nextCursor: res?.next_cursor ?? null,
+  };
 }
 
 /// Renames and/or archives a chat. Archived chats drop out of `listChats`
@@ -100,18 +104,15 @@ export async function updateChat(id: string, patch: UpdateChatRequest): Promise<
   await request<unknown>("PATCH", thread(id), patch);
 }
 
+/** Moves an idle thread into a Project, or removes it from its current Project (`null`). */
+export async function setChatProject(id: string, projectId: string | null): Promise<ChatSummary> {
+  return request<ChatSummary>("POST", `${thread(id)}/project`, { project_id: projectId });
+}
+
 /** Soft-deletes a chat. The thread leaves every list; its transcript stays.
  *  Deletion is separate from archiving and cannot be undone in the app. */
 export async function deleteChat(id: string): Promise<void> {
   await request<unknown>("DELETE", thread(id));
-}
-
-let pendingThreadProfileId: string | null = null;
-
-/** Sets the execution profile id used by the next scratch-thread `createChat` call
- *  when the caller does not pass an explicit `profileId`. */
-export function setPendingThreadProfileId(profileId: string | null): void {
-  pendingThreadProfileId = profileId;
 }
 
 /** Creates a chat; null when the server refuses it. */
@@ -120,12 +121,11 @@ export async function createChat(
   projectId?: string | null,
   profileId?: string | null,
 ): Promise<string | null> {
-  const effectiveProfileId = profileId !== undefined ? profileId : pendingThreadProfileId;
   try {
     const v = await request<{ id?: string }>("POST", "/api/v1/threads", {
       title,
       ...(projectId ? { project_id: projectId } : {}),
-      ...(effectiveProfileId ? { profile_id: effectiveProfileId } : {}),
+      ...(profileId ? { profile_id: profileId } : {}),
     });
     return v?.id ?? null;
   } catch {
@@ -274,7 +274,6 @@ export async function sendChatNoStream(
   sendMode?: "queue" | "stop_and_send",
   skillsIndex?: string,
   projectInstructions?: string,
-  kagentAgentUid?: string,
   spaceRefs?: SpaceRef[],
 ): Promise<void> {
   let acknowledgment: { accepted?: boolean } | undefined;
@@ -284,7 +283,6 @@ export async function sendChatNoStream(
       `${thread(chatId)}/turns`,
       {
         user_message_id: messageId,
-        kagent_agent_uid: kagentAgentUid,
         model,
         messages: [{ role: "user", content: prompt }],
         // Tools are declared for every client: desktop turns dispatch to the

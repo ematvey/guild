@@ -6,15 +6,16 @@
 
 import type { Editor } from "@tiptap/core";
 import {
-  RowsPlusBottom,
-  RowsPlusTop,
-  ColumnsPlusRight,
-  ColumnsPlusLeft,
-  Minus,
-  Browser,
-  Plus,
-  Trash,
-} from "@phosphor-icons/react";
+  Add01Icon,
+  BrowserIcon,
+  Delete02Icon,
+  InsertColumnLeftIcon,
+  InsertColumnRightIcon,
+  InsertRowDownIcon,
+  InsertRowUpIcon,
+  MinusSignIcon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { useCallback, useEffect, useState } from "react";
 
 export interface TableControlsProps {
@@ -196,30 +197,30 @@ export function TableControls({ editor, containerRef, editable, disabled = false
         className="absolute z-30 flex items-center gap-0.5 rounded-lg border border-border bg-card px-1 py-0.5 text-foreground shadow-md"
       >
         <TableActionButton label="Insert row above" onClick={() => editor.chain().focus().addRowBefore().run()}>
-          <RowsPlusTop className="size-3.5" aria-hidden="true" />
+          <Icon icon={InsertRowUpIcon} className="size-3.5" aria-hidden="true" />
         </TableActionButton>
         <TableActionButton label="Insert row below" onClick={() => editor.chain().focus().addRowAfter().run()}>
-          <RowsPlusBottom className="size-3.5" aria-hidden="true" />
+          <Icon icon={InsertRowDownIcon} className="size-3.5" aria-hidden="true" />
         </TableActionButton>
         <TableActionButton label="Delete current row" danger onClick={() => editor.chain().focus().deleteRow().run()}>
-          <Minus className="size-3" aria-hidden="true" />
+          <Icon icon={MinusSignIcon} className="size-3" aria-hidden="true" />
           <span className="text-sm">Row</span>
         </TableActionButton>
 
         <span className="mx-0.5 h-3.5 w-px bg-border" aria-hidden="true" />
 
         <TableActionButton label="Insert column left" onClick={() => editor.chain().focus().addColumnBefore().run()}>
-          <ColumnsPlusLeft className="size-3.5" aria-hidden="true" />
+          <Icon icon={InsertColumnLeftIcon} className="size-3.5" aria-hidden="true" />
         </TableActionButton>
         <TableActionButton label="Insert column right" onClick={() => editor.chain().focus().addColumnAfter().run()}>
-          <ColumnsPlusRight className="size-3.5" aria-hidden="true" />
+          <Icon icon={InsertColumnRightIcon} className="size-3.5" aria-hidden="true" />
         </TableActionButton>
         <TableActionButton
           label="Delete current column"
           danger
           onClick={() => editor.chain().focus().deleteColumn().run()}
         >
-          <Minus className="size-3" aria-hidden="true" />
+          <Icon icon={MinusSignIcon} className="size-3" aria-hidden="true" />
           <span className="text-sm">Col</span>
         </TableActionButton>
 
@@ -230,14 +231,14 @@ export function TableControls({ editor, containerRef, editable, disabled = false
           active={box.hasHeaderRow}
           onClick={() => editor.chain().focus().toggleHeaderRow().run()}
         >
-          <Browser className="size-3.5" aria-hidden="true" />
+          <Icon icon={BrowserIcon} className="size-3.5" aria-hidden="true" />
           <span className="hidden text-sm sm:inline">Header</span>
         </TableActionButton>
 
         <span className="mx-0.5 h-3.5 w-px bg-border" aria-hidden="true" />
 
         <TableActionButton label="Delete table" danger onClick={() => editor.chain().focus().deleteTable().run()}>
-          <Trash className="size-3.5" aria-hidden="true" />
+          <Icon icon={Delete02Icon} className="size-3.5" aria-hidden="true" />
         </TableActionButton>
       </div>
 
@@ -257,7 +258,7 @@ export function TableControls({ editor, containerRef, editable, disabled = false
         }}
         className="absolute z-20 flex h-5 items-center justify-center rounded-md border border-dashed border-border/70 bg-muted/35 text-muted-foreground transition-colors hover:border-border hover:bg-muted hover:text-foreground"
       >
-        <Plus className="size-3" aria-hidden="true" />
+        <Icon icon={Add01Icon} className="size-3" aria-hidden="true" />
       </button>
 
       {/* Notion-style right "+" bar to append a column */}
@@ -276,7 +277,7 @@ export function TableControls({ editor, containerRef, editable, disabled = false
         }}
         className="absolute z-20 flex w-5 items-center justify-center rounded-md border border-dashed border-border/70 bg-muted/35 text-muted-foreground transition-colors hover:border-border hover:bg-muted hover:text-foreground"
       >
-        <Plus className="size-3" aria-hidden="true" />
+        <Icon icon={Add01Icon} className="size-3" aria-hidden="true" />
       </button>
     </>
   );

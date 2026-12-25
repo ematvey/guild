@@ -84,8 +84,14 @@ Turn is terminal.
 Interactive approvals and questions suspend the workflow on durable
 promises. A waiting Turn holds neither compute nor the `ChatSession` lock.
 Approval mode and exact-call receipts govern tool dispatch. Paired-Machine
-`project_exec` passes the static exec policy. Unattended runs deny calls that still require a human
-decision.
+`machine_exec` passes the static exec policy (`server/assets/exec_policy_base.rules`).
+A Member configures approved local root folders (`machine_roots`) on their
+own paired Machines so any Turn owned by that Member dynamically discovers
+online Machines and operates inside those folders via `machine_list`,
+`machine_read`, `machine_write`, `machine_edit`, and `machine_exec` without
+requiring a Project binding; other Members never see or access
+another Member's Machines even inside a Shared Project. Unattended runs deny
+calls that still require a human decision.
 
 ## Substrate sandboxes
 
@@ -144,19 +150,18 @@ text: the Profile prompt, OpenUI guidance when App tools are enabled, static
 pull-only conversation history guidance when history tools are enabled, sandbox
 guidance, guidance for the visible tool families, and trailing
 platform-hygiene guidance. The Member’s installed Skill catalog and matching
-Skill instructions, the visible Space catalog, the bound Project’s `AGENTS.md`,
-deferred tool groups, and routine execution facts are appended as durable
-`context_message` events when their content changes. Each context message is a
+Skill instructions, the visible Space catalog, the bound Project’s standing
+instructions, paired Machines and approved folders, deferred tool groups, and routine execution facts
+are appended as durable `context_message` events when their content changes. Each context message is a
 user-role block with a source and digest. A source that becomes empty appends a
 clearing block so an earlier block does not stay active. This keeps the system
 prompt stable and lets a cold session reproduce the same model history. When a Thread is
-bound to a Project, its Turns automatically include the Project's owned Space
-(`projects.space_id`, `kind = 'project'`) in Space search and tools
+bound to a Project, its Turns highlight the Project's linked
+Spaces (`project_spaces`, filtered by the caller's Space Access lists) alongside all other
+permitted Spaces in Space search and tools
 (`spaces_list`, `spaces_search`, `space_list_documents`,
-`space_read_document`, `space_create_document`, `space_update_document`)
-alongside permitted standalone Spaces with `auto_search = true`, enabling agents
-to read, draft, and update Project documents even when no paired Machine is
-attached. Past-conversation recall is pull-only through PostgreSQL-backed
+`space_read_document`, `space_create_document`, `space_update_document`,
+`space_create`, `project_link_space`). Past-conversation recall is pull-only through PostgreSQL-backed
 `guild-tools` (`recent_threads`, `thread_search` over indexed multilingual
 full-text search on message text and Thread titles, and `thread_history` with
 backward, forward, and centered sequence pagination), and is disabled uniformly

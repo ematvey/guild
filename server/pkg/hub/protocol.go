@@ -27,9 +27,11 @@ type ServerFrame struct {
 	Payload   json.RawMessage `json:"payload,omitempty"`
 
 	// Thread list / single chat row / status
-	Chats      []threads.ChatRow `json:"chats,omitempty"`
-	Chat       *threads.ChatRow  `json:"chat,omitempty"`
-	Generating *bool             `json:"generating,omitempty"`
+	Chats          []threads.ChatRow `json:"chats,omitempty"`
+	Chat           *threads.ChatRow  `json:"chat,omitempty"`
+	HasMore        *bool             `json:"has_more,omitempty"`
+	ProjectHasMore []string          `json:"project_has_more,omitempty"`
+	Generating     *bool             `json:"generating,omitempty"`
 
 	// Thread events & thread state
 	Seq                 *int64                   `json:"seq,omitempty"`
@@ -43,6 +45,7 @@ type ServerFrame struct {
 	HasMoreEvents       *bool                    `json:"has_more_events,omitempty"`
 	Compacting          *bool                    `json:"compacting,omitempty"`
 	CompactionAvailable *bool                    `json:"compaction_available,omitempty"`
+	ApprovalMode        string                   `json:"approval_mode,omitempty"`
 	Queue               []threads.QueuedInput    `json:"queue,omitempty"`
 
 	// Live stream frame & org event
@@ -484,6 +487,7 @@ var DeferredUntilSync = map[string]bool{
 	"member_connections":        false,
 	"chat_tree":                 true,
 	"chat_row":                  false,
+	"chat_deleted":              false,
 	"context_usage":             true,
 }
 
@@ -569,6 +573,7 @@ func ThreadStateFrame(c *threads.ThreadStateCapture) ServerFrame {
 		HasMoreEvents:       &hasMore,
 		Compacting:          &compacting,
 		CompactionAvailable: &compAvail,
+		ApprovalMode:        c.ApprovalMode,
 		Queue:               c.Queue,
 	}
 	return f

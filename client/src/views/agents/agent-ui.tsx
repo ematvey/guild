@@ -3,7 +3,8 @@
 // design system.
 
 import type { ReactNode } from "react";
-import { Warning, SpinnerGap, ArrowsClockwise } from "@phosphor-icons/react";
+import { Alert02Icon, Loading02Icon, RefreshIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import type { Agent } from "@guild/wire/rest";
 import { Button } from "@guild/ui/components/button";
 import { Skeleton } from "@guild/ui/components/skeleton";
@@ -118,7 +119,7 @@ export function ErrorState({
       role="alert"
       className="flex flex-col gap-3 rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-4 sm:flex-row sm:items-center"
     >
-      <Warning className="size-5 shrink-0 text-destructive" />
+      <Icon icon={Alert02Icon} className="size-5 shrink-0 text-destructive" />
       <div className="min-w-0 flex-1">
         <p className="text-sm font-medium">{title}</p>
         {message !== undefined && message !== "" && (
@@ -127,7 +128,7 @@ export function ErrorState({
       </div>
       {onRetry !== undefined && (
         <Button variant="outline" size="sm" onClick={onRetry}>
-          <ArrowsClockwise />
+          <Icon icon={RefreshIcon} />
           Retry
         </Button>
       )}
@@ -155,7 +156,7 @@ export function LoadingRows({ rows = 4 }: { rows?: number }) {
 export function InlineLoading({ label = "Loading" }: { label?: string }) {
   return (
     <div role="status" className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
-      <SpinnerGap className="size-4 animate-spin" />
+      <Icon icon={Loading02Icon} className="size-4 animate-spin" />
       {label}
     </div>
   );

@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ChatListItem, ProjectHeader } from "./rows";
 import { ChatsPanel } from "./chats-panel";
-import { WorkNavigation } from "../sidebar-rail";
+import { WorkNavigation, WorkSidebarHeader } from "../sidebar-rail";
 import { OrgSettingsPanel, SettingsPanel } from "./settings-panel";
 import { parseChatRoute } from "../thread/route";
 
@@ -28,6 +28,8 @@ describe("ChatListItem", () => {
     expect(html).toContain("Deploy notes");
     expect(html).toContain("bg-sidebar-accent");
     expect(html).toContain("Row actions");
+    expect(html).toContain("pointer-coarse:hidden");
+    expect(html).not.toContain("pointer-coarse:max-w-none");
   });
 
   it("leads a routine's chat with the routine mark", () => {
@@ -78,12 +80,27 @@ describe("ChatListItem", () => {
     const html = renderToStaticMarkup(<ChatListItem title="t" active={false} status={idle} onClick={() => {}} />);
     expect(html).not.toContain("Row actions");
   });
+
+  it("omits folder icons and hides the row menu on touch devices", () => {
+    const html = renderToStaticMarkup(
+      <ChatListItem
+        title="Project thread"
+        project
+        active={false}
+        status={idle}
+        onClick={() => {}}
+        onRename={() => {}}
+      />,
+    );
+    expect(html).not.toContain('aria-label="Project chat"');
+    expect(html).toContain("pointer-coarse:hidden");
+    expect(html).not.toContain("pointer-coarse:max-w-none");
+  });
 });
 
 describe("ProjectHeader", () => {
   const base = {
     name: "guild",
-    folder: "/home/u/guild",
     status: idle,
     open: false,
     onToggle: () => {},
@@ -91,33 +108,13 @@ describe("ProjectHeader", () => {
     onArchive: () => {},
   };
 
-  it("carries the machine name and its online dot", () => {
-    const html = renderToStaticMarkup(
-      <ProjectHeader {...base} open={undefined} machine={{ name: "dev-1", online: true }} />,
-    );
-    expect(html).toContain("dev-1");
-    expect(html).toContain("bg-emerald-500");
-    expect(html.indexOf('aria-label="Online"')).toBeLessThan(html.indexOf(">dev-1<"));
-    expect(html).toContain('title="/home/u/guild"');
-  });
-
-  it("hides the dot while the machine state is unknown", () => {
-    const html = renderToStaticMarkup(
-      <ProjectHeader {...base} open={undefined} machine={{ name: "dev-1", online: undefined }} />,
-    );
-    expect(html).toContain("dev-1");
-    expect(html).not.toContain("bg-emerald-500");
-    expect(html).not.toContain("bg-muted-foreground/40");
-  });
-
   it("shows the folder and a persistent new-chat action without machine details in the sidebar", () => {
-    const html = renderToStaticMarkup(
-      <ProjectHeader {...base} open machine={{ name: "dev-1", online: true }} onNewChat={() => {}} onPin={() => {}} />,
-    );
+    const html = renderToStaticMarkup(<ProjectHeader {...base} open onNewChat={() => {}} onPin={() => {}} />);
     expect(html).toContain('data-icon="folder-open"');
-    expect(html).not.toContain("dev-1");
     expect(html).not.toContain("bg-emerald-500");
     expect(html.indexOf("New chat in this project")).toBeLessThan(html.indexOf("max-w-0 shrink-0"));
+    expect(html).toContain("pointer-coarse:hidden");
+    expect(html).not.toContain("pointer-coarse:max-w-none");
     expect(html).not.toContain('aria-label="Pin"');
     const pinned = renderToStaticMarkup(<ProjectHeader {...base} pinned onPin={() => {}} />);
     expect(pinned).not.toContain('aria-label="Unpin"');
@@ -178,7 +175,7 @@ describe("panels", () => {
       onOpenChat: () => {},
     };
     const history = renderToStaticMarkup(<ChatsPanel {...props} />);
-    const projects = renderToStaticMarkup(<ChatsPanel {...props} mode="projects" />);
+    const header = renderToStaticMarkup(<WorkSidebarHeader expanded onToggle={() => {}} />);
     const navigation = renderToStaticMarkup(
       <WorkNavigation
         active="projects"
@@ -188,13 +185,15 @@ describe("panels", () => {
         onTabChange={() => {}}
       />,
     );
-    expect(navigation).toContain(">New<");
-    expect(navigation).toContain('aria-haspopup="dialog"');
+    expect(header).not.toContain('aria-label="New chat"');
+    expect(header).not.toContain('aria-label="Search"');
+    expect(navigation).toContain(">New chat<");
     expect(navigation).toContain(">Search<");
+    expect(navigation).toContain('aria-haspopup="dialog"');
+    expect(navigation).toContain(">Spaces<");
+    expect(navigation).toContain(">More<");
     expect(history).toContain("No conversations yet.");
-    expect(history).not.toContain('aria-label="Projects"');
-    expect(projects).toContain("New project");
-    expect(projects).toContain('aria-label="Projects"');
+    expect(history).toContain('aria-label="Projects"');
   });
 
   it("omits workspace administration from Work settings", () => {

@@ -3,7 +3,8 @@
 // composer and socket state, so the sidebar and the chat never share state.
 import { Component, useCallback, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 
-import { ShieldWarning } from "@phosphor-icons/react";
+import { ShieldAlertIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { useIsMobile } from "@guild/ui/hooks/use-mobile";
 import { HAS_SHELL, apiUrl } from "../../lib/session";
@@ -19,6 +20,7 @@ import { SPACES_HOME } from "../spaces/spaces-route";
 import { SpacesPage } from "../spaces/SpacesPage";
 import { OrgSpacesSection } from "../spaces/OrgSpacesSection";
 import { ProjectWorkspaceView } from "../projects/ProjectWorkspaceView";
+import { ProjectsDirectoryView } from "../projects/ProjectsDirectoryView";
 import { ConnectionsPage } from "../connections/ConnectionsPage";
 import { OnboardingConnectionsDialog } from "../connections/OnboardingConnectionsDialog";
 import { AgentRoutinesPage } from "../agents/AgentRoutines";
@@ -29,11 +31,10 @@ import { SETTINGS_SECTIONS } from "../settings/settings-catalog";
 import { AppsSurface } from "./surfaces/apps-page";
 import { RoutePage } from "./surfaces/route-page";
 import { SettingsPage } from "./surfaces/settings-page";
-import { SidebarSurface } from "./surfaces/sidebar-surface";
 import { SkillsPage } from "./surfaces/skills-page";
 import { ThreadSidebar } from "./surfaces/ThreadSidebar";
 import { ChatPanel, type ChatBridge } from "./ChatPanel";
-import { archivedChatsStore, archivedProjectsStore, chatsStore, projectsStore, resetChatStores } from "./chat-stores";
+import { archivedChatsStore, chatsStore, resetChatStores } from "./chat-stores";
 import { tabPaneLayout } from "./status";
 import { CHAT_ROOT, SURFACE_BASE, isOrgRoute, isPersonalSettingsRoute, type ChatRoute } from "./route";
 import { useThreadRoute } from "./hooks/use-thread-route";
@@ -236,13 +237,6 @@ function ThreadView(props: ThreadProps) {
     (projectId: string) => pushRoute({ ...CHAT_ROOT, tab: "chats", projectId }),
     [pushRoute],
   );
-  const openProjectWorkspace = useCallback(
-    (projectId: string) => {
-      if (isMobile) setOpen(false);
-      pushRoute({ ...CHAT_ROOT, tab: "chats", projectId, projectWorkspace: {} });
-    },
-    [isMobile, pushRoute],
-  );
   const backToProjects = useCallback(() => pushRoute({ ...CHAT_ROOT, tab: "chats", projectsPage: true }), [pushRoute]);
   const openConnections = useCallback(() => {
     if (isMobile) setOpen(false);
@@ -250,23 +244,6 @@ function ThreadView(props: ThreadProps) {
   }, [isMobile, pushRoute]);
   const openSpaceDoc = useCallback(
     (spaceId: string, docId: string, chunk?: number | null, page?: number | null) => {
-      const ownerProject =
-        projectsStore.get()?.find((p) => p.space_id === spaceId) ??
-        archivedProjectsStore.get()?.find((p) => p.space_id === spaceId) ??
-        null;
-      if (ownerProject) {
-        pushRoute({
-          ...CHAT_ROOT,
-          tab: "chats",
-          projectId: ownerProject.id,
-          projectWorkspace: {
-            docId,
-            ...(chunk !== undefined && chunk !== null ? { chunk } : {}),
-            ...(page !== undefined && page !== null ? { page } : {}),
-          },
-        });
-        return;
-      }
       pushRoute({
         spaces: {
           spaceId,
@@ -380,7 +357,7 @@ function ThreadView(props: ThreadProps) {
       <RoutePage title="Organization settings" onOpenDrawer={openDrawerFromContent}>
         <div className="m-auto flex max-w-md flex-col items-center gap-4 p-6 text-center">
           <div className="flex size-11 items-center justify-center rounded-full bg-destructive/10 text-destructive">
-            <ShieldWarning className="size-5" aria-hidden="true" />
+            <Icon icon={ShieldAlertIcon} className="size-5" aria-hidden="true" />
           </div>
           <div className="space-y-1.5">
             <h1 className="text-lg font-semibold">Admin access required</h1>
@@ -448,44 +425,28 @@ function ThreadView(props: ThreadProps) {
         onSelectDetail={(detail) => pushRoute({ connectionsPage: true, connectionDetail: detail })}
       />
     </RoutePage>
-  ) : route.projectId !== null &&
-    route.chatId === null &&
-    !route.newChat &&
-    ((route.projectWorkspace !== undefined && route.projectWorkspace !== null) || paneLayout.mainPane === "chat") ? (
+  ) : route.projectId !== null && route.chatId === null && !route.newChat && paneLayout.mainPane === "chat" ? (
     <RoutePage title="Project" onOpenDrawer={openDrawerFromContent}>
       <ProjectWorkspaceView
         projectId={route.projectId}
-        activeTab={route.projectWorkspace ? "workspace" : "chats"}
-        workspace={route.projectWorkspace ?? null}
+        email={email}
         chatId={route.chatId}
-        onNavigateWorkspace={(next, opts) => pushRoute({ projectId: route.projectId, projectWorkspace: next }, opts)}
-        onNavigateProjectWorkspace={(targetProjectId, next, opts) =>
-          pushRoute({ ...CHAT_ROOT, tab: "chats", projectId: targetProjectId, projectWorkspace: next }, opts)
-        }
         onNavigateSpace={(next, opts) => pushRoute({ spaces: next }, opts)}
-        onOpenChats={openProject}
-        onOpenWorkspace={openProjectWorkspace}
         onOpenChat={openChat}
         onNewChat={newChatInProject}
+        onStartProjectChat={(project, opts) => chatBridgeRef.current?.startProjectChat(project, opts) ?? false}
         onBackToProjects={backToProjects}
         onOpenChatDeleted={leaveDeletedChat}
       />
     </RoutePage>
   ) : projectsDestination ? (
     <RoutePage title="Projects" onOpenDrawer={openDrawerFromContent}>
-      <SidebarSurface
-        mode="projects"
-        historyFilter={route.historyFilter}
-        onHistoryFilter={selectHistoryFilter}
-        chatId={route.chatId}
-        projectId={route.projectId}
-        onOpenChat={openChat}
-        onNewChatInProject={newChatInProject}
-        onNewProject={openCreateProject}
+      <ProjectsDirectoryView
+        tab={route.projectsTab ?? "all"}
+        onTabChange={(projectsTab) => pushRoute({ projectsPage: true, projectsTab })}
         onOpenProject={openProject}
-        onOpenProjectWorkspace={openProjectWorkspace}
-        onBackToProjects={backToProjects}
-        onOpenChatDeleted={leaveDeletedChat}
+        onNewProject={openCreateProject}
+        onNewChatInProject={newChatInProject}
       />
     </RoutePage>
   ) : route.agents?.view === "agent" && route.agents.personalRoutines ? (
@@ -578,8 +539,6 @@ function ThreadView(props: ThreadProps) {
           onNewChat={newChat}
           onNewChatInProject={newChatInProject}
           onOpenProject={openProject}
-          onOpenProjectWorkspace={openProjectWorkspace}
-          onBackToProjects={backToProjects}
           onHistoryFilter={selectHistoryFilter}
           onOpenChat={openChat}
           onOpenChatDeleted={leaveDeletedChat}

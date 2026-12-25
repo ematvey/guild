@@ -1,7 +1,8 @@
 import type * as React from "react";
 import * as SheetPrimitive from "@radix-ui/react-dialog";
-import { X } from "@phosphor-icons/react";
+import { Cancel01Icon } from "@hugeicons/core-free-icons";
 
+import { Icon } from "./icon";
 import { cn } from "../lib/utils";
 
 const Sheet = SheetPrimitive.Root;
@@ -38,7 +39,7 @@ function SheetContent({
         {children}
         {!hideClose && (
           <SheetPrimitive.Close className="absolute right-4 top-4 rounded-sm outline-none opacity-70 transition-opacity hover:opacity-100">
-            <X className="size-4" />
+            <Icon icon={Cancel01Icon} className="size-4" />
             <span className="sr-only">Close</span>
           </SheetPrimitive.Close>
         )}

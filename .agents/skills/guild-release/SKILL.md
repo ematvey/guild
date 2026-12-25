@@ -55,8 +55,9 @@ the `release/X.Y.Z` worktree and branch once the release PR merges.
 
 ## 3. Wait for review and checks
 
-Wait for all required checks and the Codex review. Read every finding. Fix
-real issues and wait again.
+Comment `@codex review` on the release PR (automatic review is off), then wait
+for all required checks and the Codex review. Read every finding. Fix real
+issues, comment `@codex review` again, and wait.
 
 Merge the release PR with a merge commit. Confirm that merge starts the
 **Release clients** workflow on `master`.

@@ -423,10 +423,7 @@ func (s *PGStore) SetRunning(ctx context.Context, in SubmitRequest, invocation s
 
 func setRunningTx(ctx context.Context, tx pgx.Tx, in SubmitRequest, invocation string, notifyQueue bool) error {
 	tag, err := tx.Exec(ctx, `UPDATE turn_commands tc SET status='running',invocation_id=$3,runtime_run_id=tc.id::text,
-   payload=(tc.payload-'machine_binding') || jsonb_build_object('restate_start_seq', COALESCE((SELECT max(seq) FROM thread_events WHERE chat_id=$1), 0)) || COALESCE(
-    (SELECT jsonb_build_object('machine_binding',jsonb_build_object('project_id',p.id::text,'machine_id',p.machine_id,'folder_path',p.folder))
-    FROM projects p JOIN chats c2 ON c2.id=tc.chat_id
-    WHERE p.id=COALESCE(NULLIF(tc.payload->>'project_id','')::uuid,c2.project_id) AND p.org_id=tc.org_id AND p.user_id=tc.user_id AND p.archived_at IS NULL AND p.machine_id <> '' AND p.folder <> ''),'{}'::jsonb)
+   payload=(tc.payload-'machine_binding') || jsonb_build_object('restate_start_seq', COALESCE((SELECT max(seq) FROM thread_events WHERE chat_id=$1), 0))
    FROM chats c
    WHERE tc.chat_id=$1 AND tc.id=$2 AND tc.status='pending'
      AND c.id=tc.chat_id AND c.deleted_at IS NULL AND c.archived_at IS NULL`, in.ChatID, in.MessageID, invocation)
@@ -1017,7 +1014,6 @@ func (s *PGStore) ReserveChild(ctx context.Context, parent TurnInput, call agent
 	if projectID == nil {
 		var admittedProject *string
 		if err := s.Pool.QueryRow(ctx, `SELECT COALESCE(
-			NULLIF(tc.payload->'machine_binding'->>'project_id',''),
 			NULLIF(tc.payload->>'project_id',''),
 			c.project_id::text)
 			FROM chats c LEFT JOIN turn_commands tc ON tc.id=$2 AND tc.chat_id=c.id

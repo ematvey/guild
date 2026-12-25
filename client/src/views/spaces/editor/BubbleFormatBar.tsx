@@ -7,27 +7,27 @@ import type { Editor } from "@tiptap/core";
 import { NodeSelection } from "@tiptap/pm/state";
 import { BubbleMenu } from "@tiptap/react/menus";
 import {
-  TextB,
-  Check,
-  CheckSquare,
-  CaretDown,
-  Code,
-  CodeSimple,
-  TextHOne,
-  TextHTwo,
-  TextHThree,
-  Highlighter,
-  TextItalic,
-  Link as LinkIcon,
-  ListBullets,
-  ListNumbers,
-  type Icon as PhosphorIcon,
-  Paragraph,
-  Quotes,
-  TextStrikethrough,
-  LinkBreak,
-  X,
-} from "@phosphor-icons/react";
+  ArrowDown01Icon,
+  Cancel01Icon,
+  CheckmarkSquare02Icon,
+  CodeIcon,
+  Heading01Icon,
+  Heading02Icon,
+  Heading03Icon,
+  HighlighterIcon,
+  LeftToRightListBulletIcon,
+  LeftToRightListNumberIcon,
+  Link01Icon,
+  ParagraphIcon,
+  QuoteDownIcon,
+  SourceCodeIcon,
+  TextBoldIcon,
+  TextItalicIcon,
+  TextStrikethroughIcon,
+  Tick02Icon,
+  Unlink01Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon, type IconData } from "@guild/ui/components/icon";
 import { useEffect, useRef, useState } from "react";
 
 export interface BubbleFormatBarProps {
@@ -39,7 +39,7 @@ interface BlockTypeOption {
   id: string;
   label: string;
   shortLabel: string;
-  icon: PhosphorIcon;
+  icon: IconData;
   isActive: (editor: Editor) => boolean;
   apply: (editor: Editor) => void;
 }
@@ -49,7 +49,7 @@ const BLOCK_TYPE_OPTIONS: BlockTypeOption[] = [
     id: "paragraph",
     label: "Text",
     shortLabel: "Text",
-    icon: Paragraph,
+    icon: ParagraphIcon,
     isActive: (ed) =>
       ed.isActive("paragraph") &&
       !ed.isActive("bulletList") &&
@@ -64,7 +64,7 @@ const BLOCK_TYPE_OPTIONS: BlockTypeOption[] = [
     id: "h1",
     label: "Heading 1",
     shortLabel: "Heading 1",
-    icon: TextHOne,
+    icon: Heading01Icon,
     isActive: (ed) => ed.isActive("heading", { level: 1 }),
     apply: (ed) => {
       ed.chain().focus().clearNodes().setHeading({ level: 1 }).run();
@@ -74,7 +74,7 @@ const BLOCK_TYPE_OPTIONS: BlockTypeOption[] = [
     id: "h2",
     label: "Heading 2",
     shortLabel: "Heading 2",
-    icon: TextHTwo,
+    icon: Heading02Icon,
     isActive: (ed) => ed.isActive("heading", { level: 2 }),
     apply: (ed) => {
       ed.chain().focus().clearNodes().setHeading({ level: 2 }).run();
@@ -84,7 +84,7 @@ const BLOCK_TYPE_OPTIONS: BlockTypeOption[] = [
     id: "h3",
     label: "Heading 3",
     shortLabel: "Heading 3",
-    icon: TextHThree,
+    icon: Heading03Icon,
     isActive: (ed) => ed.isActive("heading", { level: 3 }),
     apply: (ed) => {
       ed.chain().focus().clearNodes().setHeading({ level: 3 }).run();
@@ -94,7 +94,7 @@ const BLOCK_TYPE_OPTIONS: BlockTypeOption[] = [
     id: "bullet-list",
     label: "Bulleted list",
     shortLabel: "Bulleted list",
-    icon: ListBullets,
+    icon: LeftToRightListBulletIcon,
     isActive: (ed) => ed.isActive("bulletList"),
     apply: (ed) => {
       ed.chain().focus().toggleBulletList().run();
@@ -104,7 +104,7 @@ const BLOCK_TYPE_OPTIONS: BlockTypeOption[] = [
     id: "ordered-list",
     label: "Numbered list",
     shortLabel: "Numbered list",
-    icon: ListNumbers,
+    icon: LeftToRightListNumberIcon,
     isActive: (ed) => ed.isActive("orderedList"),
     apply: (ed) => {
       ed.chain().focus().toggleOrderedList().run();
@@ -114,7 +114,7 @@ const BLOCK_TYPE_OPTIONS: BlockTypeOption[] = [
     id: "task-list",
     label: "To-do list",
     shortLabel: "To-do",
-    icon: CheckSquare,
+    icon: CheckmarkSquare02Icon,
     isActive: (ed) => ed.isActive("taskList"),
     apply: (ed) => {
       ed.chain().focus().toggleTaskList().run();
@@ -124,7 +124,7 @@ const BLOCK_TYPE_OPTIONS: BlockTypeOption[] = [
     id: "blockquote",
     label: "Quote",
     shortLabel: "Quote",
-    icon: Quotes,
+    icon: QuoteDownIcon,
     isActive: (ed) => ed.isActive("blockquote"),
     apply: (ed) => {
       ed.chain().focus().toggleBlockquote().run();
@@ -134,7 +134,7 @@ const BLOCK_TYPE_OPTIONS: BlockTypeOption[] = [
     id: "code-block",
     label: "Code block",
     shortLabel: "Code",
-    icon: CodeSimple,
+    icon: SourceCodeIcon,
     isActive: (ed) => ed.isActive("codeBlock"),
     apply: (ed) => {
       ed.chain().focus().toggleCodeBlock().run();
@@ -300,7 +300,7 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
               aria-label="Apply link"
               className="inline-flex size-7 items-center justify-center rounded-md bg-secondary text-foreground hover:bg-accent"
             >
-              <Check className="size-3.5" aria-hidden="true" />
+              <Icon icon={Tick02Icon} className="size-3.5" aria-hidden="true" />
             </button>
             {isLinkActive && (
               <button
@@ -313,7 +313,7 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
                 }}
                 className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
               >
-                <LinkBreak className="size-3.5" aria-hidden="true" />
+                <Icon icon={Unlink01Icon} className="size-3.5" aria-hidden="true" />
               </button>
             )}
             <button
@@ -326,7 +326,7 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
               }}
               className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
             >
-              <X className="size-3.5" aria-hidden="true" />
+              <Icon icon={Cancel01Icon} className="size-3.5" aria-hidden="true" />
             </button>
           </form>
         ) : (
@@ -349,7 +349,7 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
                 }`}
               >
                 <span>{activeOption.shortLabel}</span>
-                <CaretDown className="size-3 text-muted-foreground" aria-hidden="true" />
+                <Icon icon={ArrowDown01Icon} className="size-3 text-muted-foreground" aria-hidden="true" />
               </button>
 
               {turnIntoOpen && (
@@ -360,7 +360,6 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
                 >
                   <div className="px-2 py-1 text-sm font-medium text-muted-foreground">Turn into</div>
                   {BLOCK_TYPE_OPTIONS.map((opt) => {
-                    const Icon = opt.icon;
                     const active = opt.id === activeOption.id;
                     return (
                       <button
@@ -377,11 +376,13 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
                           active ? "bg-accent text-accent-foreground font-medium" : "text-foreground hover:bg-muted/70"
                         }`}
                       >
-                        <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        <Icon icon={opt.icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                         <FadeText fadeWidth={12} className="flex-1">
                           {opt.label}
                         </FadeText>
-                        {active && <Check className="size-3 shrink-0 text-foreground" aria-hidden="true" />}
+                        {active && (
+                          <Icon icon={Tick02Icon} className="size-3 shrink-0 text-foreground" aria-hidden="true" />
+                        )}
                       </button>
                     );
                   })}
@@ -396,38 +397,38 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
               active={editor.isActive("bold")}
               onClick={() => editor.chain().focus().toggleBold().run()}
             >
-              <TextB className="size-3.5" aria-hidden="true" />
+              <Icon icon={TextBoldIcon} className="size-3.5" aria-hidden="true" />
             </ToolbarButton>
             <ToolbarButton
               label="Italic"
               active={editor.isActive("italic")}
               onClick={() => editor.chain().focus().toggleItalic().run()}
             >
-              <TextItalic className="size-3.5" aria-hidden="true" />
+              <Icon icon={TextItalicIcon} className="size-3.5" aria-hidden="true" />
             </ToolbarButton>
             <ToolbarButton
               label="Strikethrough"
               active={editor.isActive("strike")}
               onClick={() => editor.chain().focus().toggleStrike().run()}
             >
-              <TextStrikethrough className="size-3.5" aria-hidden="true" />
+              <Icon icon={TextStrikethroughIcon} className="size-3.5" aria-hidden="true" />
             </ToolbarButton>
             <ToolbarButton
               label="Inline code"
               active={editor.isActive("code")}
               onClick={() => editor.chain().focus().toggleCode().run()}
             >
-              <Code className="size-3.5" aria-hidden="true" />
+              <Icon icon={CodeIcon} className="size-3.5" aria-hidden="true" />
             </ToolbarButton>
             <ToolbarButton
               label="Highlight"
               active={editor.isActive("highlight")}
               onClick={() => editor.chain().focus().toggleHighlight().run()}
             >
-              <Highlighter className="size-3.5" aria-hidden="true" />
+              <Icon icon={HighlighterIcon} className="size-3.5" aria-hidden="true" />
             </ToolbarButton>
             <ToolbarButton label="Link" active={isLinkActive} onClick={openLinkInput}>
-              <LinkIcon className="size-3.5" aria-hidden="true" />
+              <Icon icon={Link01Icon} className="size-3.5" aria-hidden="true" />
             </ToolbarButton>
           </>
         )}

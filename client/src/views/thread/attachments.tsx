@@ -1,7 +1,8 @@
 // Attachment widgets shared by the composer strip and the user bubbles:
 // image thumbnails and file chips, both backed by an authed blob fetch.
 import { useEffect, useState } from "react";
-import { Image as ImageIcon, X as XIcon } from "@phosphor-icons/react";
+import { Cancel01Icon, Image01Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { openExternal } from "../../lib/open-external";
 import { formatBytes } from "../../lib/format";
 import { FileTypeIcon } from "../spaces/SpaceSidebar";
@@ -88,7 +89,7 @@ export function AttachmentImageThumb({
         <img src={url} alt={att.filename} className="size-full object-cover" />
       ) : (
         <span className="flex size-full items-center justify-center text-muted-foreground">
-          <ImageIcon className="size-4" />
+          <Icon icon={Image01Icon} className="size-4" />
         </span>
       )}
     </button>
@@ -103,7 +104,7 @@ export function AttachmentImageThumb({
           className="absolute -right-1.5 -top-1.5 flex size-4.5 items-center justify-center rounded-full bg-foreground/80 text-background shadow hover:bg-foreground"
           onClick={onRemove}
         >
-          <XIcon className="size-3" />
+          <Icon icon={Cancel01Icon} className="size-3" />
         </button>
       )}
     </span>
@@ -132,7 +133,7 @@ export function AttachmentFileChip({
           className="ml-0.5 rounded-full p-0.5 text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
           onClick={onRemove}
         >
-          <XIcon className="size-3" />
+          <Icon icon={Cancel01Icon} className="size-3" />
         </button>
       )}
     </>

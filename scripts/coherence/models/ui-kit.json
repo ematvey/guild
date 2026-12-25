@@ -74,6 +74,10 @@
       "reason": "presentational"
     },
     {
+      "where": "packages/ui/src/components/icon.tsx",
+      "reason": "presentational"
+    },
+    {
       "where": "packages/ui/src/components/input.tsx",
       "reason": "presentational"
     },

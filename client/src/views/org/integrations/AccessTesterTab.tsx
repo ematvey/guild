@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  WarningCircle,
-  Robot,
-  CheckCircle,
-  ArrowsClockwise,
-  MagnifyingGlass,
-  Shield,
-  User,
-  Users,
-  XCircle,
-} from "@phosphor-icons/react";
+  AlertCircleIcon,
+  CancelCircleIcon,
+  CheckmarkCircle02Icon,
+  RefreshIcon,
+  Robot01Icon,
+  Search01Icon,
+  Shield01Icon,
+  UserIcon,
+  UserMultiple02Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
 import { UserIdentity } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
@@ -157,7 +158,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
         role="alert"
         className="flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-sm text-destructive"
       >
-        <WarningCircle className="size-4 shrink-0" />
+        <Icon icon={AlertCircleIcon} className="size-4 shrink-0" />
         <span>{dirError}</span>
       </div>
     );
@@ -186,7 +187,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
             onClick={() => void executeTest()}
             disabled={testing || (!activeUserId && mode === "user") || (!activeTeamName && mode === "team")}
           >
-            <ArrowsClockwise className={`size-3.5 ${testing ? "animate-spin" : ""}`} /> Re-evaluate
+            <Icon icon={RefreshIcon} className={`size-3.5 ${testing ? "animate-spin" : ""}`} /> Re-evaluate
           </Button>
         </div>
 
@@ -204,7 +205,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              <User className="size-3.5" /> Test user
+              <Icon icon={UserIcon} className="size-3.5" /> Test user
             </button>
             <button
               type="button"
@@ -218,12 +219,15 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              <Users className="size-3.5" /> Test team
+              <Icon icon={UserMultiple02Icon} className="size-3.5" /> Test team
             </button>
           </div>
 
           <div className="relative min-w-[180px] flex-1 sm:max-w-xs">
-            <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-2.5 size-3.5 text-muted-foreground" />
+            <Icon
+              icon={Search01Icon}
+              className="pointer-events-none absolute left-2.5 top-2.5 size-3.5 text-muted-foreground"
+            />
             <Input
               value={subjectQuery}
               onChange={(e) => setSubjectQuery(e.target.value)}
@@ -278,7 +282,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
 
       {!result ? (
         <EmptyState
-          icon={Shield}
+          icon={Shield01Icon}
           title={mode === "user" ? "No users available to test" : "No teams available to test"}
           hint={
             mode === "user"
@@ -321,7 +325,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
 
             <div className="space-y-2.5">
               <div>
-                <div className="text-[11px] text-muted-foreground">Teams</div>
+                <div className="text-sm text-muted-foreground">Teams</div>
                 {(result.teams ?? []).length === 0 ? (
                   <span className="text-muted-foreground">None</span>
                 ) : (
@@ -331,7 +335,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
 
               <div className="grid grid-cols-2 gap-3 pt-1">
                 <div>
-                  <div className="text-[11px] text-muted-foreground">Onboarding</div>
+                  <div className="text-sm text-muted-foreground">Onboarding</div>
                   <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                     {result.onboarding_required ? (
                       <span className="text-sm font-medium text-destructive">Required</span>
@@ -345,10 +349,10 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                 </div>
 
                 <div>
-                  <div className="text-[11px] text-muted-foreground">Personal connection</div>
+                  <div className="text-sm text-muted-foreground">Personal connection</div>
                   <div className={`mt-0.5 font-medium ${pStatus?.tone ?? ""}`}>{pStatus?.label ?? "—"}</div>
                   {result.member_summary && (
-                    <div className="mt-0.5 text-[11px] text-muted-foreground">
+                    <div className="mt-0.5 text-sm text-muted-foreground">
                       {result.member_summary.connected}/{result.member_summary.total} connected ·{" "}
                       {result.member_summary.missing} missing
                     </div>
@@ -397,7 +401,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                             )}
                             {c.allow_autonomous && (
                               <span className="inline-flex items-center gap-1 text-sm text-muted-foreground">
-                                <Robot className="size-3.5" /> Auto
+                                <Icon icon={Robot01Icon} className="size-3.5" /> Auto
                               </span>
                             )}
                           </div>
@@ -429,11 +433,11 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                               <span className="text-muted-foreground">Disabled</span>
                             ) : c.qualified ? (
                               <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
-                                <CheckCircle className="size-3.5" /> Qualified
+                                <Icon icon={CheckmarkCircle02Icon} className="size-3.5" /> Qualified
                               </span>
                             ) : (
                               <span className="inline-flex items-center gap-1 text-muted-foreground">
-                                <XCircle className="size-3.5" /> Blocked
+                                <Icon icon={CancelCircleIcon} className="size-3.5" /> Blocked
                               </span>
                             )}
                             {c.admin_override && (
@@ -441,7 +445,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                             )}
                           </div>
                         </td>
-                        <td className="px-3 py-2.5 font-mono text-[11px] text-muted-foreground">{c.reason || "—"}</td>
+                        <td className="px-3 py-2.5 font-mono text-sm text-muted-foreground">{c.reason || "—"}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -521,11 +525,11 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                         <td className="whitespace-nowrap px-3 py-2">
                           {tl.allowed ? (
                             <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400">
-                              <CheckCircle className="size-3.5" /> Allowed
+                              <Icon icon={CheckmarkCircle02Icon} className="size-3.5" /> Allowed
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 text-muted-foreground">
-                              <XCircle className="size-3.5" /> Blocked
+                              <Icon icon={CancelCircleIcon} className="size-3.5" /> Blocked
                             </span>
                           )}
                         </td>
@@ -536,7 +540,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                             <span className="text-muted-foreground">—</span>
                           )}
                         </td>
-                        <td className="px-3 py-2 font-mono text-[11px] text-muted-foreground">{tl.reason || "—"}</td>
+                        <td className="px-3 py-2 font-mono text-sm text-muted-foreground">{tl.reason || "—"}</td>
                       </tr>
                     ))}
                   </tbody>

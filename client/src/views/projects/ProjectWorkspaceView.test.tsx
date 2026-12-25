@@ -1,0 +1,349 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import * as chatsApi from "../../lib/api/chats";
+import * as projectsApi from "../../lib/api/projects";
+import * as spacesApi from "../../lib/api/spaces";
+import type { ChatSummary } from "../../lib/api/chats";
+import type { Project } from "../../lib/api/projects";
+import type { SpaceSummary } from "../../lib/api/spaces";
+import { applySpaceList } from "../spaces/spaces-store";
+import {
+  applyArchivedChatList,
+  applyChatList,
+  archivedProjectsStore,
+  projectsStore,
+  resetChatStores,
+} from "../thread/chat-stores";
+import { ProjectWorkspaceView } from "./ProjectWorkspaceView";
+
+function makeProject(id: string, overrides: Partial<Project> = {}): Project {
+  return {
+    id,
+    name: "Roadmap",
+    folder: "",
+    machine_id: "",
+    machine_label: null,
+    access_level: "owner",
+    can_manage: true,
+    created_at: "2026-11-01T00:00:00Z",
+    ...overrides,
+  };
+}
+
+function makeChat(id: string, projectId: string, at: string): ChatSummary {
+  return {
+    id,
+    org_id: "o",
+    user_id: "u",
+    title: `Chat ${id}`,
+    project_id: projectId,
+    created_at: at,
+    last_activity_at: at,
+    generating: false,
+    unread: false,
+    working: false,
+    blocked: false,
+    machine_online: false,
+    type: "user",
+    archived: false,
+    deleted: false,
+  } as ChatSummary;
+}
+
+afterEach(() => {
+  cleanup();
+  resetChatStores();
+  applySpaceList([]);
+  vi.restoreAllMocks();
+});
+
+describe("ProjectWorkspaceView", () => {
+  it("renders linked spaces from socket-pushed project state and updates live without HTTP refetches", () => {
+    const listSpacesSpy = vi.spyOn(projectsApi, "listProjectSpaces");
+    const projectId = "018f0b7c-0000-7000-8000-000000000010";
+    const spaceId = "018f0b7c-0000-7000-8000-000000000020";
+
+    projectsStore.set([
+      makeProject(projectId, {
+        linked_space_count: 1,
+        linked_spaces: [
+          {
+            space_id: spaceId,
+            name: "Initial Space",
+            visibility: "private",
+            document_count: 2,
+            can_edit: true,
+            agent_writable: true,
+            created_at: "2026-11-01T00:00:00Z",
+          },
+        ],
+      }),
+    ]);
+    archivedProjectsStore.set([]);
+    applyChatList([]);
+
+    render(<ProjectWorkspaceView projectId={projectId} onOpenChat={() => {}} onNewChat={() => {}} />);
+
+    expect(screen.getByText("Initial Space")).toBeDefined();
+    expect(screen.getByText("2 docs")).toBeDefined();
+    expect(listSpacesSpy).not.toHaveBeenCalled();
+
+    // Simulate a pushed project_list ServerFrame after the linked Space is renamed and gets a new doc.
+    act(() => {
+      projectsStore.set([
+        makeProject(projectId, {
+          linked_space_count: 1,
+          linked_spaces: [
+            {
+              space_id: spaceId,
+              name: "Renamed Space",
+              visibility: "private",
+              document_count: 5,
+              can_edit: true,
+              agent_writable: true,
+              created_at: "2026-11-01T00:00:00Z",
+            },
+          ],
+        }),
+      ]);
+    });
+
+    expect(screen.getByText("Renamed Space")).toBeDefined();
+    expect(screen.getByText("5 docs")).toBeDefined();
+    expect(listSpacesSpy).not.toHaveBeenCalled();
+  });
+
+  it("allows loading older active chats in an archived project", async () => {
+    const projectId = "018f0b7c-0000-7000-8000-000000000030";
+    const listPageSpy = vi.spyOn(chatsApi, "listChatsPage").mockResolvedValueOnce({
+      chats: [makeChat("c-old", projectId, "2026-10-01T00:00:00Z")],
+      hasMore: false,
+      nextCursor: null,
+    });
+
+    projectsStore.set([]);
+    archivedProjectsStore.set([makeProject(projectId, { name: "Archived Proj" })]);
+    applyChatList([makeChat("c-1", projectId, "2026-11-01T00:00:00Z")], {
+      projectHasMore: [projectId],
+    });
+
+    render(<ProjectWorkspaceView projectId={projectId} onOpenChat={() => {}} onNewChat={() => {}} />);
+
+    const showMore = screen.getByRole("button", { name: "Show more" });
+    await act(async () => {
+      fireEvent.click(showMore);
+    });
+
+    expect(listPageSpy).toHaveBeenCalledWith({
+      projectId,
+      limit: 20,
+      beforeActivity: "2026-11-01T00:00:00Z",
+      beforeId: "c-1",
+    });
+    expect(screen.getByText("Chat c-old")).toBeDefined();
+  });
+
+  it("drives the Link space picker from the live Spaces store without HTTP listSpaces fetches", () => {
+    const listSpacesSpy = vi.spyOn(spacesApi, "listSpaces");
+    const projectId = "018f0b7c-0000-7000-8000-000000000040";
+    const makeSpace = (id: string, name: string): SpaceSummary => ({
+      id,
+      org_id: "o",
+      name,
+      description: "",
+      visibility: "private",
+      kind: "standalone",
+      owner_user_id: "u",
+      owner_label: "Alice",
+      document_count: 1,
+      indexing_count: 0,
+      failed_count: 0,
+      total_size_bytes: 0,
+      access_level: "owner",
+      can_edit: true,
+      can_delete: true,
+      agent_writable: true,
+      created_at: "2026-11-01T00:00:00Z",
+      updated_at: "2026-11-01T00:00:00Z",
+    });
+
+    projectsStore.set([makeProject(projectId, { name: "Picker Project", linked_spaces: [] })]);
+    archivedProjectsStore.set([]);
+    applyChatList([]);
+    applySpaceList([makeSpace("sp-1", "Initial Picker Space")]);
+
+    render(<ProjectWorkspaceView projectId={projectId} onOpenChat={() => {}} onNewChat={() => {}} />);
+
+    fireEvent.pointerDown(screen.getAllByRole("button", { name: "Link space" })[0]!);
+    expect(screen.getByText("Initial Picker Space")).toBeDefined();
+    expect(listSpacesSpy).not.toHaveBeenCalled();
+
+    // Another session renames the Space and creates a new Space -> space_list updates the open picker live.
+    act(() => {
+      applySpaceList([makeSpace("sp-1", "Renamed Picker Space"), makeSpace("sp-2", "Fresh Space")]);
+    });
+
+    expect(screen.getByText("Renamed Picker Space")).toBeDefined();
+    expect(screen.getByText("Fresh Space")).toBeDefined();
+    expect(listSpacesSpy).not.toHaveBeenCalled();
+  });
+
+  it("preserves composer text when onStartProjectChat rejects a concurrent submission", () => {
+    const projectId = "018f0b7c-0000-7000-8000-000000000050";
+    const onStartProjectChat = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+
+    projectsStore.set([makeProject(projectId, { name: "Busy Project", linked_spaces: [] })]);
+    archivedProjectsStore.set([]);
+    applyChatList([]);
+
+    render(
+      <ProjectWorkspaceView
+        projectId={projectId}
+        onOpenChat={() => {}}
+        onNewChat={() => {}}
+        onStartProjectChat={onStartProjectChat}
+      />,
+    );
+
+    const textarea = screen.getByLabelText("Start a chat in Busy Project") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "Second prompt while first is creating" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    // Rejected submit must not wipe the composer.
+    expect(onStartProjectChat).toHaveBeenCalledTimes(1);
+    expect(textarea.value).toBe("Second prompt while first is creating");
+
+    // Once accepted, the composer clears.
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(onStartProjectChat).toHaveBeenCalledTimes(2);
+    expect(textarea.value).toBe("");
+  });
+
+  it("loads archived chats for a project from Project Home when archived list overflows", async () => {
+    const projectId = "018f0b7c-0000-7000-8000-000000000060";
+    const listPageSpy = vi.spyOn(chatsApi, "listChatsPage").mockResolvedValueOnce({
+      chats: [{ ...makeChat("arch-old", projectId, "2026-09-01T00:00:00Z"), archived: true }],
+      hasMore: false,
+      nextCursor: null,
+    });
+
+    projectsStore.set([makeProject(projectId, { name: "Archive Home", linked_spaces: [] })]);
+    archivedProjectsStore.set([]);
+    applyChatList([]);
+    applyArchivedChatList([{ ...makeChat("other-arch", "other-proj", "2026-11-01T00:00:00Z"), archived: true }], {
+      hasMore: true,
+    });
+
+    render(<ProjectWorkspaceView projectId={projectId} onOpenChat={() => {}} onNewChat={() => {}} />);
+
+    const loadBtn = screen.getByRole("button", { name: "Load archived chats" });
+    await act(async () => {
+      fireEvent.click(loadBtn);
+    });
+
+    expect(listPageSpy).toHaveBeenCalledWith({
+      projectId,
+      archived: true,
+      limit: 20,
+    });
+    expect(screen.getByText("Chat arch-old")).toBeDefined();
+  });
+
+  it("preserves unsent Project Home drafts across project navigation and clears on accepted send", () => {
+    const projA = "018f0b7c-0000-7000-8000-000000000070";
+    const projB = "018f0b7c-0000-7000-8000-000000000071";
+    const onStartProjectChat = vi.fn().mockReturnValue(true);
+
+    projectsStore.set([
+      makeProject(projA, { name: "Alpha", linked_spaces: [] }),
+      makeProject(projB, { name: "Beta", linked_spaces: [] }),
+    ]);
+    archivedProjectsStore.set([]);
+    applyChatList([]);
+
+    const { rerender } = render(
+      <ProjectWorkspaceView
+        projectId={projA}
+        email="alice@example.com"
+        onOpenChat={() => {}}
+        onNewChat={() => {}}
+        onStartProjectChat={onStartProjectChat}
+      />,
+    );
+
+    const textareaA = screen.getByLabelText("Start a chat in Alpha") as HTMLTextAreaElement;
+    fireEvent.change(textareaA, { target: { value: "Unsent Alpha draft" } });
+
+    // Switch to Beta and back to Alpha: Alpha's draft is preserved.
+    rerender(
+      <ProjectWorkspaceView
+        projectId={projB}
+        email="alice@example.com"
+        onOpenChat={() => {}}
+        onNewChat={() => {}}
+        onStartProjectChat={onStartProjectChat}
+      />,
+    );
+    expect((screen.getByLabelText("Start a chat in Beta") as HTMLTextAreaElement).value).toBe("");
+
+    rerender(
+      <ProjectWorkspaceView
+        projectId={projA}
+        email="alice@example.com"
+        onOpenChat={() => {}}
+        onNewChat={() => {}}
+        onStartProjectChat={onStartProjectChat}
+      />,
+    );
+    expect((screen.getByLabelText("Start a chat in Alpha") as HTMLTextAreaElement).value).toBe("Unsent Alpha draft");
+
+    // Accepted send clears persisted draft.
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect((screen.getByLabelText("Start a chat in Alpha") as HTMLTextAreaElement).value).toBe("");
+    rerender(
+      <ProjectWorkspaceView
+        projectId={projB}
+        email="alice@example.com"
+        onOpenChat={() => {}}
+        onNewChat={() => {}}
+        onStartProjectChat={onStartProjectChat}
+      />,
+    );
+    rerender(
+      <ProjectWorkspaceView
+        projectId={projA}
+        email="alice@example.com"
+        onOpenChat={() => {}}
+        onNewChat={() => {}}
+        onStartProjectChat={onStartProjectChat}
+      />,
+    );
+    expect((screen.getByLabelText("Start a chat in Alpha") as HTMLTextAreaElement).value).toBe("");
+  });
+
+  it("stops Project Home file drag/drop events from bubbling to an outer drop target", () => {
+    const projectId = "018f0b7c-0000-7000-8000-000000000072";
+    const parentOnDragOver = vi.fn();
+    const parentOnDrop = vi.fn();
+
+    projectsStore.set([makeProject(projectId, { name: "Drop Home", linked_spaces: [] })]);
+    archivedProjectsStore.set([]);
+    applyChatList([]);
+
+    render(
+      <div onDragOver={parentOnDragOver} onDrop={parentOnDrop}>
+        <ProjectWorkspaceView projectId={projectId} onOpenChat={() => {}} onNewChat={() => {}} />
+      </div>,
+    );
+
+    const textarea = screen.getByLabelText("Start a chat in Drop Home");
+    const file = new File(["hello"], "spec.txt", { type: "text/plain" });
+    fireEvent.dragOver(textarea, { dataTransfer: { types: ["Files"], files: [file] } });
+    fireEvent.drop(textarea, { dataTransfer: { types: ["Files"], files: [file] } });
+
+    expect(parentOnDragOver).not.toHaveBeenCalled();
+    expect(parentOnDrop).not.toHaveBeenCalled();
+    expect(screen.getByText("spec.txt")).toBeDefined();
+  });
+});

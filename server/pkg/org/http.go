@@ -95,11 +95,9 @@ func (h *Handler) handlePutOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Name               *string `json:"name"`
-		WorkspaceName      *string `json:"workspace_name"`
-		RemoteImages       *string `json:"remote_images"`
-		ThreadKagentAgent  *string `json:"thread_kagent_agent"`
-		RoutineKagentAgent *string `json:"routine_kagent_agent"`
+		Name          *string `json:"name"`
+		WorkspaceName *string `json:"workspace_name"`
+		RemoteImages  *string `json:"remote_images"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, err)
@@ -110,24 +108,20 @@ func (h *Handler) handlePutOrg(w http.ResponseWriter, r *http.Request) {
 		name = body.WorkspaceName
 	}
 	updated, err := h.store.Update(r.Context(), orgID, UpdatePatch{
-		Name:               name,
-		RemoteImages:       body.RemoteImages,
-		ThreadKagentAgent:  body.ThreadKagentAgent,
-		RoutineKagentAgent: body.RoutineKagentAgent,
+		Name:         name,
+		RemoteImages: body.RemoteImages,
 	})
 	if err != nil {
 		writeError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":                   true,
-		"name":                 updated.Name,
-		"logo_url":             updated.LogoURL,
-		"telemetry":            true,
-		"telemetry_enabled":    true,
-		"remote_images":        updated.RemoteImages,
-		"thread_kagent_agent":  updated.ThreadKagentAgent,
-		"routine_kagent_agent": updated.RoutineKagentAgent,
+		"ok":                true,
+		"name":              updated.Name,
+		"logo_url":          updated.LogoURL,
+		"telemetry":         true,
+		"telemetry_enabled": true,
+		"remote_images":     updated.RemoteImages,
 	})
 }
 
@@ -176,13 +170,11 @@ func (h *Handler) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"workspace_name":       id.Name,
-		"logo_url":             id.LogoURL,
-		"workspace_logo_key":   id.WorkspaceLogoKey,
-		"telemetry_enabled":    true,
-		"remote_images":        id.RemoteImages,
-		"thread_kagent_agent":  id.ThreadKagentAgent,
-		"routine_kagent_agent": id.RoutineKagentAgent,
+		"workspace_name":     id.Name,
+		"logo_url":           id.LogoURL,
+		"workspace_logo_key": id.WorkspaceLogoKey,
+		"telemetry_enabled":  true,
+		"remote_images":      id.RemoteImages,
 	})
 }
 

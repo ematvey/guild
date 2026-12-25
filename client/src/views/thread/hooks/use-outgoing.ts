@@ -1,6 +1,7 @@
 // Sending: the outgoing command queue, its delivery round trip, recovery of
 // failed sends, and the queued-chip actions.
 import { useCallback, useState, type RefObject } from "react";
+import type { SpaceRef } from "@guild/wire/rest";
 import { toast } from "sonner";
 import {
   createChat,
@@ -11,7 +12,6 @@ import {
   withdrawQueued,
   compactChat,
 } from "../../../lib/api/chats";
-import { machineId } from "../../../lib/machine-rpc";
 import { prepareTurn } from "../../../lib/api/skills";
 import { setChatApproval, type ChatApprovalMode } from "../../../lib/api/approvals";
 import { readDraft, writeDraft } from "../../../lib/drafts";
@@ -20,15 +20,14 @@ import {
   detachCommandDraft,
   forgetCommand,
   matchesCommandDraft,
-  prepareOnSendingMachine,
   recoveryDraft,
   rememberCommand,
   submitCommand,
+  type DraftAttachment,
   type OutgoingCommand,
 } from "../../../lib/outgoing-command";
 import type { RenderBlock } from "../../../lib/thread-reducer";
 import { outgoingProjectId, type PickedProject } from "../../projects/projects";
-import { projectsStore } from "../chat-stores";
 import type { ComposerHandle } from "./use-composer";
 import type { ThreadStoreHandle } from "./use-thread-store";
 import type { RoutePatch } from "../route";
@@ -50,27 +49,15 @@ export interface OutgoingDeps {
     currentProject: PickedProject | null;
     pickedProjectRef: RefObject<PickedProject | null>;
     approvalMode: ChatApprovalMode | "default";
-    kagentAgentUid?: string;
   };
-  /** Chats the first send created, whose fresh state the view must not
-   *  refetch over. */
-  justCreatedApprovalRef: RefObject<string | null>;
+  /** The chat this client just created (holds the unknown-thread guard
+   *  until its sidebar row lands). */
   justCreatedChatRef: RefObject<string | null>;
   pushRoute: (next: RoutePatch) => void;
 }
 
 export function useOutgoing(deps: OutgoingDeps) {
-  const {
-    composer,
-    thread,
-    chatId,
-    busy,
-    outgoingScope,
-    target,
-    justCreatedApprovalRef,
-    justCreatedChatRef,
-    pushRoute,
-  } = deps;
+  const { composer, thread, chatId, busy, outgoingScope, target, justCreatedChatRef, pushRoute } = deps;
   const {
     filesReady,
     promptRef,
@@ -93,7 +80,7 @@ export function useOutgoing(deps: OutgoingDeps) {
   } = composer;
   const { store, setSendPending, openChatIdRef, loadSeq, stopping, setStopping } = thread;
   const { compacting, compactionAvailable } = thread.view;
-  const { openRow, currentProject, pickedProjectRef, approvalMode } = target;
+  const { pickedProjectRef, approvalMode } = target;
   const [pendingSubmitId, setPendingSubmitId] = useState<string | null>(null);
   const [stoppingAndSendingMessage, setStoppingAndSendingMessage] = useState<string | null>(null);
 
@@ -177,7 +164,7 @@ export function useOutgoing(deps: OutgoingDeps) {
     refreshOutgoing((n) => n + 1);
   };
 
-  const deliverOutgoing = async (command: OutgoingCommand) => {
+  const deliverOutgoing = async (command: OutgoingCommand, approvalOverride?: ChatApprovalMode | "default") => {
     if (!mountedRef.current) return;
     if (command.running || command.accepted || deliveringRef.current.has(command.id)) return;
     deliveringRef.current.add(command.id);
@@ -215,7 +202,7 @@ export function useOutgoing(deps: OutgoingDeps) {
         },
       });
     const keepDraftDuringUpload = target !== null && command.attachments.length > 0;
-    if (!keepDraftDuringUpload) detachDraft();
+    if (!keepDraftDuringUpload && !command.preserveOriginDraft) detachDraft();
     if (command.accepted) {
       deliveringRef.current.delete(command.id);
       return;
@@ -231,16 +218,19 @@ export function useOutgoing(deps: OutgoingDeps) {
       if (loadSeq.current !== mySeq || openChatIdRef.current !== command.originChatId) return;
       // No follow-up typing exists on the frozen composer: the sent content
       // travels as the optimistic send, and the thread opens empty-handed.
+      // Sends originating from Project Home leave the `/chats/new` scratch draft intact.
       writeDraft(draftStorage, cid, "");
-      writeDraft(draftStorage, command.originChatId, "");
       pendingDraftsRef.current.set(cid, []);
-      pendingDraftsRef.current.set(command.originChatId, []);
       persistFiles(cid, []);
-      persistFiles(command.originChatId, []);
-      promptRef.current = "";
-      setPrompt("");
-      setPending([]);
-      requestAnimationFrame(autoGrow);
+      if (!command.preserveOriginDraft) {
+        writeDraft(draftStorage, command.originChatId, "");
+        pendingDraftsRef.current.set(command.originChatId, []);
+        persistFiles(command.originChatId, []);
+        promptRef.current = "";
+        setPrompt("");
+        setPending([]);
+        requestAnimationFrame(autoGrow);
+      }
       // Seed the created chat's view with the sent message so the route
       // push lands straight on the thread — no skeleton in between.
       store.mutate((r) =>
@@ -292,15 +282,17 @@ export function useOutgoing(deps: OutgoingDeps) {
           if (!mountedRef.current) throw new Error("Chat session closed");
           const cid = await createChat("", project);
           if (!cid) throw new Error("Chat create failed");
+          const modeToSave = approvalOverride ?? approvalMode;
+          if (modeToSave !== "default" && openChatIdRef.current === command.originChatId) {
+            store.mutate((r) => r.setApprovalMode(cid, modeToSave));
+            await setChatApproval(cid, modeToSave).catch(() => {
+              store.mutate((r) => r.setApprovalMode(cid, "default"));
+              toast.error("Could not save approval mode");
+            });
+          }
           return cid;
         },
-        created: (cid) => {
-          if (!mountedRef.current) return;
-          if (approvalMode !== "default" && openChatIdRef.current === command.originChatId) {
-            justCreatedApprovalRef.current = cid;
-            void setChatApproval(cid, approvalMode).catch(() => toast.error("Could not save approval mode"));
-          }
-        },
+        created: () => {},
         upload: (cid, attachment) => {
           if (!mountedRef.current) throw new Error("Chat session closed");
           return uploadAttachment(cid, attachment.file!);
@@ -319,7 +311,7 @@ export function useOutgoing(deps: OutgoingDeps) {
         },
         submit: async (cid, id, body) => {
           if (!mountedRef.current) throw new Error("Chat session closed");
-          if (keepDraftDuringUpload) detachDraft();
+          if (keepDraftDuringUpload && !command.preserveOriginDraft) detachDraft();
           rememberCommand(localStorage, outgoingScope, command);
           await sendChatNoStream(
             cid,
@@ -331,7 +323,6 @@ export function useOutgoing(deps: OutgoingDeps) {
             body.sendMode,
             body.skillsIndex,
             body.instructions,
-            body.kagentAgentUid,
             body.spaceRefs,
           );
         },
@@ -359,12 +350,21 @@ export function useOutgoing(deps: OutgoingDeps) {
   /** Sends the composer's draft, or `message` in its place: a message
    *  that comes from the transcript (a Generated UI button) leaves the
    *  draft and its files alone, and queues while a turn runs. */
-  const send = async (mode: "normal" | "queue" | "stop_and_send" = "normal", message?: string) => {
+  const send = async (
+    mode: "normal" | "queue" | "stop_and_send" = "normal",
+    message?: string,
+    override?: {
+      attachments?: DraftAttachment[];
+      spaceRefs?: SpaceRef[];
+      approvalMode?: ChatApprovalMode | "default";
+      preserveOriginDraft?: boolean;
+    },
+  ) => {
     if (!mountedRef.current || !filesReady) return;
     const fromComposer = message === undefined;
     const text = fromComposer ? promptRef.current.trim() : message.trim();
-    const attachments = fromComposer ? pendingRef.current : [];
-    const spaceRefs = fromComposer ? getSpaceRefs() : [];
+    const attachments = fromComposer ? pendingRef.current : (override?.attachments ?? []);
+    const spaceRefs = fromComposer ? getSpaceRefs() : (override?.spaceRefs ?? []);
     if (!text && attachments.length === 0) return;
     if (!fromComposer && busy && mode === "normal") mode = "queue";
     if (fromComposer && text.toLowerCase() === "/compact") {
@@ -421,30 +421,22 @@ export function useOutgoing(deps: OutgoingDeps) {
     )
       return;
     if (!chatId && [...outgoingRef.current.values()].some((c) => c.running && c.originChatId === null)) return;
-    const selected = currentProject ? projectsStore.get()?.find((p) => p.id === currentProject.id) : undefined;
-    const executor = selected?.machine_id ?? (currentProject ? (openRow?.machine_id ?? undefined) : undefined);
     const command = captureCommand({
       id: crypto.randomUUID(),
       originChatId: chatId,
-      ...(!chatId && target.kagentAgentUid ? { kagentAgentUid: target.kagentAgentUid } : {}),
       chatId,
       text,
       createProjectId: pickedProjectRef.current?.id ?? null,
       projectId: outgoingProjectId(pickedProjectRef.current),
-      projectFolder: currentProject?.folder ?? selected?.folder,
-      prepareLocally: prepareOnSendingMachine(
-        HAS_ENGINE,
-        !!currentProject,
-        executor ?? undefined,
-        HAS_ENGINE ? machineId() : "",
-      ),
+      prepareLocally: HAS_ENGINE,
       sendMode: busy ? (mode === "stop_and_send" ? "stop_and_send" : "queue") : undefined,
+      ...(override?.preserveOriginDraft ? { preserveOriginDraft: true } : {}),
       ...(spaceRefs.length > 0 ? { spaceRefs } : {}),
       attachments,
     });
     outgoingRef.current.set(command.id, command);
     // Persist the immutable file snapshot before detaching the composer.
-    await deliverOutgoing(command);
+    await deliverOutgoing(command, override?.approvalMode);
   };
 
   const stopAndSendChip = useCallback(
@@ -506,6 +498,22 @@ export function useOutgoing(deps: OutgoingDeps) {
     return failure;
   };
 
+  const canSendMessage = (message: string, attachments: DraftAttachment[] = []): boolean => {
+    if (!mountedRef.current || !filesReady) return false;
+    if (!message.trim() && attachments.length === 0) return false;
+    if (
+      [...outgoingRef.current.values()].some(
+        (c) => deliveringRef.current.has(c.id) && !c.running && (c.chatId ?? c.originChatId) === chatId,
+      )
+    ) {
+      return false;
+    }
+    if (!chatId && [...outgoingRef.current.values()].some((c) => c.running && c.originChatId === null)) {
+      return false;
+    }
+    return true;
+  };
+
   return {
     pendingSubmitId,
     stoppingAndSendingMessage,
@@ -514,6 +522,7 @@ export function useOutgoing(deps: OutgoingDeps) {
     recoverOutgoing,
     deliverOutgoing,
     send,
+    canSendMessage,
     stopAndSendChip,
     withdrawChip,
     requestStop,

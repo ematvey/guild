@@ -57,6 +57,9 @@ export type RemoteImagesPolicy = "auto" | "click" | "never";
 /** Runtime execution phase of an active Turn. */
 export type TurnPhase = "starting" | "recalling_memory" | "working" | "compacting";
 
+/** Per-thread tool-approval mode (`default` = the member's account policy applies). */
+export type ThreadApprovalMode = "default" | "ask" | "approve_for_me" | "full_access";
+
 /** The 12 stream event variants. `live_frame.event` carries one. */
 export type StreamEvent =
   | { type: "delta"; content: string }
@@ -99,6 +102,7 @@ export type StreamEvent =
       call_id: string;
       name: string;
       arguments: string;
+      summary?: string;
     }
   | {
       type: "approval_resolved";
@@ -138,7 +142,7 @@ export type ServerFrame =
       op: string;
       payload: Json;
     }
-  | { type: "thread_list"; chats: Chat[] }
+  | { type: "thread_list"; chats: Chat[]; has_more?: boolean; project_has_more?: Uuid[] }
   | { type: "chat_status"; chat_id: Uuid; generating: boolean }
   | {
       type: "thread_events";
@@ -166,6 +170,9 @@ export type ServerFrame =
       /** True when the chat's active Session Harness advertises a recognized
        *  manual compaction command. */
       compaction_available?: boolean;
+      /** Per-thread tool-approval mode (`default` = the member's account
+       *  policy applies). Absent from servers that do not report it. */
+      approval_mode?: ThreadApprovalMode;
       /** The chat's inputs waiting for the agent, in placement order. A
        *  row reaches `events` only once its input is taken. Absent from
        *  servers that do not report it. */
@@ -184,7 +191,7 @@ export type ServerFrame =
   | { type: "org_event"; event: EventRow }
   | { type: "subagent_tree"; chat_id: Uuid; nodes: SubagentNode[] }
   | { type: "machine_status"; machine_id: string; online: boolean }
-  | { type: "archived_thread_list"; chats: Chat[] }
+  | { type: "archived_thread_list"; chats: Chat[]; has_more?: boolean }
   | {
       type: "project_list";
       projects: Project[];
@@ -280,6 +287,8 @@ export type ServerFrame =
   /** One active-list row changed in place: replace it by id. Sent only to
    *  sockets that connected with `features=chat_row`. */
   | { type: "chat_row"; chat: Chat }
+  /** One chat was deleted: remove it from active, archived, and paginated caches. */
+  | { type: "chat_deleted"; chat_id: Uuid }
   /** One chat's context usage: its last completed request's tokens and the
    *  model it ran on. */
   | {

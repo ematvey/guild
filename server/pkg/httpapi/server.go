@@ -177,7 +177,7 @@ type App struct {
 	ProjectsStore    *projects.Store
 	Machines         *machines.Handler
 	MachinesStore    *machines.Store
-	MachinesMCP      *machines.MCPHandler
+	MachineTools     *machines.ToolHandler
 	Dispatcher       *machines.Dispatcher
 	Approvals        *machines.ApprovalStore
 	Threads          *threads.Handler
@@ -487,7 +487,6 @@ func NewApp(
 			WithTextCompleter(spacesGWAdapter)
 	}
 	spacesHandler := spaces.NewHandler(spacesSvc, authHandler.RequireUser, authHandler.RequireAdmin)
-	projectsStore.WithObjectPurger(spacesSvc.PurgeObjectKeys)
 
 	// 9. Skills (CRUD, S3 bundles, PG skill_read_events read_stats, skills.sync_v1 fan-out to paired Machines).
 	skillsStore := skills.NewStore(pool)
@@ -639,10 +638,9 @@ func NewApp(
 	// 13. Threads HTTP handler wired to Restate and the Substrate Actor authenticator.
 	threadsHandler := threads.NewHandler(threadsStore, objects, cfg, turnRuntime, actorAuth)
 
-	// 14. Paired-Machine Actor MCP endpoints (/api/v1/internal/machine-tools & -write).
-	machinesMCP := machines.NewMCPHandler(machines.MCPConfig{
+	// 14. Paired-Machine tool handler for Restate hosted Turns.
+	machineTools := machines.NewToolHandler(machines.ToolHandlerConfig{
 		Pool:       pool,
-		Resolver:   &machineActorResolver{auth: actorAuth, controlAudience: controlAudience},
 		Dispatcher: dispatcher,
 		Approvals:  approvalsStore,
 		Policy:     execPol,
@@ -707,9 +705,6 @@ func NewApp(
 				scope.ChatID, scope.OrgID,
 			).Scan(&pid); err == nil && pid != nil && crypto.IsUUID(*pid) {
 				id.ProjectID = *pid
-				if proj, perr := projectsStore.Get(r.Context(), scope.OrgID, *pid, scope.UserID); perr == nil && proj != nil && proj.ArchivedAt == nil && proj.SpaceID != nil && crypto.IsUUID(*proj.SpaceID) {
-					id.ProjectSpaceID = *proj.SpaceID
-				}
 			}
 		}
 		return id, nil
@@ -720,6 +715,7 @@ func NewApp(
 		Apps:         appsSvc,
 		Skills:       skillsSvc,
 		Spaces:       spacesSvc,
+		Projects:     projectsStore,
 		AppApprovals: &appApprovalAdapter{pool: pool},
 	})
 
@@ -751,7 +747,6 @@ func NewApp(
 	agentThreadsBridge := &agentThreadsAdapter{threads: threadsStore, runtime: turnRuntime}
 	analyticsHandler := analytics.NewHandler(
 		analyticsStore,
-		nil,
 		authHandler.RequireUser,
 		func(ctx context.Context) (analytics.Caller, bool) {
 			u := auth.UserFromContext(ctx)
@@ -903,7 +898,6 @@ func NewApp(
 	accessHandler.RegisterRoutes(apiMux)
 	projectsHandler.RegisterRoutes(apiMux)
 	machinesHandler.RegisterRoutes(apiMux)
-	machinesMCP.RegisterRoutes(apiMux)
 	threadsHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
 	hubHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
 	appsHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
@@ -973,7 +967,7 @@ func NewApp(
 		if cfg != nil && cfg.ClientToolTimeoutMs > 0 {
 			clientToolTimeout = time.Duration(cfg.ClientToolTimeoutMs) * time.Millisecond
 		}
-		registerWorkerCallbacks(internalMux, internalKey, adapter.Ingress, pool, authStore, rtStore, machinesMCP, mcpToolsHandler, pushNotifier, logger, skillsSvc, projectsStore, dispatcher, mcpAgg, clientToolTimeout, dispatchWG, opt.bus)
+		registerWorkerCallbacks(internalMux, internalKey, adapter.Ingress, pool, authStore, rtStore, machineTools, mcpToolsHandler, pushNotifier, logger, skillsSvc, projectsStore, mcpAgg, clientToolTimeout, dispatchWG, opt.bus)
 	}
 	root := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if adapter != nil && strings.HasPrefix(r.URL.Path, "/internal/") {
@@ -1042,7 +1036,7 @@ func NewApp(
 		ProjectsStore:    projectsStore,
 		Machines:         machinesHandler,
 		MachinesStore:    machinesStore,
-		MachinesMCP:      machinesMCP,
+		MachineTools:     machineTools,
 		Dispatcher:       dispatcher,
 		Approvals:        approvalsStore,
 		Threads:          threadsHandler,

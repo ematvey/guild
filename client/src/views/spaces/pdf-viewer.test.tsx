@@ -113,6 +113,9 @@ describe("PdfViewer", () => {
     expect(page1?.style.maxWidth).toBe("100%");
 
     // Simulate scrolling page 8 into the IntersectionObserver window.
+    await waitFor(() => {
+      expect(FakeIntersectionObserver.instances.length).toBeGreaterThan(0);
+    });
     const io = FakeIntersectionObserver.instances.at(-1);
     const page8 = container.querySelector<HTMLElement>('[data-pdf-page="8"]');
     expect(io).toBeDefined();

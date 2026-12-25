@@ -12,6 +12,7 @@ import type {
   MessageAttachmentMeta,
   QueuedInput,
   StreamEvent,
+  ThreadApprovalMode,
   ThreadEvent,
   ThreadEventRow,
   ThreadState,
@@ -84,6 +85,7 @@ export interface ApprovalBlock {
   callId: string;
   name: string;
   args: string;
+  summary?: string;
   status: "pending" | "approved" | "denied" | "expired";
   reason?: string;
   /// The approval judge's verdict, when it ran and did not approve. Its
@@ -604,6 +606,7 @@ export function foldEvent(acc: ThreadFold, row: ThreadEventRow): void {
         callId: ev.call_id,
         name: ev.name,
         args: ev.arguments,
+        ...(ev.summary ? { summary: ev.summary } : {}),
         status: "pending",
         askedBy: ev.asked_by,
         ...(judge === undefined ? {} : { judge }),
@@ -858,6 +861,9 @@ export interface ApplyResult {
   compacting: boolean;
   /// True when the chat's active Session Harness advertises manual compaction.
   compactionAvailable: boolean;
+  /// Per-thread tool-approval mode from the latest authoritative thread_state
+  /// (or optimistic pick).
+  approvalMode: ThreadApprovalMode;
   /// Whether an authoritative sync has already built this view. A synced
   /// view renders immediately, even when it is empty — a repeat visit must
   /// not flash a skeleton over a known thread.
@@ -901,6 +907,8 @@ interface ChatView {
   phase: TurnPhase | null;
   /// Wall-clock timestamp (ms) when `phase` was entered.
   phaseStartedAt: number | null;
+  /// Per-thread tool-approval mode (`default` = the member's account policy).
+  approvalMode: ThreadApprovalMode;
 }
 
 export interface ThreadReducer {
@@ -957,6 +965,9 @@ export interface ThreadReducer {
   compactStarted(chatId: string, seq?: number): ApplyResult;
   /** A task outcome clears only its own chat's pending indicator. */
   finishCompacting(chatId: string): ApplyResult;
+  /** Optimistically updates one chat's tool-approval mode before the server
+   *  pushes the updated thread_state frame (or rolls back a failed write). */
+  setApprovalMode(chatId: string, mode: ThreadApprovalMode): ApplyResult;
 }
 
 /// Per-chat rendered-view cache cap (switch-back restorations).
@@ -1006,6 +1017,7 @@ export function createThreadReducer(): ThreadReducer {
     compactKeys: [],
     phase: null,
     phaseStartedAt: null,
+    approvalMode: "default",
   });
 
   const viewOf = (cid: string): ChatView => {
@@ -1022,6 +1034,7 @@ export function createThreadReducer(): ThreadReducer {
     stale,
     compacting: current !== LOOSE && compactingOf(current),
     compactionAvailable: current !== LOOSE && compactionAvailableOf(current),
+    approvalMode: v.approvalMode,
     synced,
     hasMore: v.hasMore,
     oldestSeq: v.events[0]?.seq ?? -1,
@@ -1097,6 +1110,7 @@ export function createThreadReducer(): ThreadReducer {
         stale: false,
         compacting: chatId !== null && compactingOf(chatId),
         compactionAvailable: chatId !== null && compactionAvailableOf(chatId),
+        approvalMode: v.approvalMode,
         synced: v.synced,
         hasMore: v.hasMore,
         oldestSeq: v.events[0]?.seq ?? -1,
@@ -1209,6 +1223,9 @@ export function createThreadReducer(): ThreadReducer {
       // summary block as the only end signal.
       if (state.compaction_available !== undefined) {
         compactionAvailableByChat.set(cid, state.compaction_available);
+      }
+      if (state.approval_mode !== undefined) {
+        v.approvalMode = state.approval_mode;
       }
       if (state.compacting !== undefined) {
         if (state.compacting) serverCompacting.add(cid);
@@ -1343,6 +1360,7 @@ export function createThreadReducer(): ThreadReducer {
             callId: frame.call_id ?? "",
             name: frame.name ?? "tool",
             args: frame.arguments ?? "",
+            ...(frame.summary ? { summary: frame.summary } : {}),
             status: "pending",
           });
           break;
@@ -1447,6 +1465,11 @@ export function createThreadReducer(): ThreadReducer {
         compactingChat = null;
         compactPosted = false;
       }
+      return result(viewOf(current));
+    },
+    setApprovalMode(chatId, mode) {
+      const v = viewOf(chatId);
+      v.approvalMode = mode;
       return result(viewOf(current));
     },
   };

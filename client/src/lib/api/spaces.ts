@@ -254,7 +254,6 @@ export function createSpace(body: {
   name: string;
   description?: string;
   visibility?: SpaceVisibility;
-  auto_search?: boolean;
   agent_writable?: boolean;
 }): Promise<SpaceSummary> {
   return request<SpaceSummary>("POST", "/api/v1/spaces", body);
@@ -270,23 +269,12 @@ export async function getSpace(id: string, opts?: { includeDeleted?: boolean }):
   };
 }
 
-export async function getProjectSpace(projectId: string, opts?: { includeDeleted?: boolean }): Promise<SpaceDetail> {
-  const qs = opts?.includeDeleted ? "?include_deleted=true" : "";
-  const res = await request<SpaceDetail>("GET", `/api/v1/projects/${enc(projectId)}/space${qs}`);
-  return {
-    space: res.space,
-    folders: res.folders ?? [],
-    documents: res.documents ?? [],
-  };
-}
-
 export function updateSpace(
   id: string,
   body: {
     name?: string;
     description?: string;
     visibility?: SpaceVisibility;
-    auto_search?: boolean;
     agent_writable?: boolean;
     owner_user_id?: string;
   },
@@ -542,19 +530,6 @@ export async function getSpaceDocumentMarkdown(
   return res.text();
 }
 
-export async function getSpaceDocumentMarkdownByID(
-  docId: string,
-  versionIdOrOpts?: string | { versionId?: string; includeDeleted?: boolean },
-): Promise<string> {
-  const opts = normalizeDocReadOpts(versionIdOrOpts);
-  const params = new URLSearchParams();
-  if (opts.versionId) params.set("version", opts.versionId);
-  if (opts.includeDeleted) params.set("include_deleted", "true");
-  const qs = params.toString();
-  const res = await requestResponse("GET", `/api/v1/spaces/documents/${enc(docId)}/markdown${qs ? `?${qs}` : ""}`);
-  return res.text();
-}
-
 export async function listSpaceDocumentChunks(
   spaceId: string,
   docId: string,
@@ -660,7 +635,6 @@ export async function searchSpaces(body: {
   document_ids?: string[];
   limit?: number;
   mode?: string;
-  auto_search_only?: boolean;
 }): Promise<SpaceSearchResponse> {
   const res = await request<SpaceSearchResponse>("POST", "/api/v1/spaces/search", body);
   return {

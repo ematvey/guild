@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  CaretDown,
-  CaretRight,
-  ArrowSquareOut,
-  GitBranch,
-  SpinnerGap,
-  PaperPlaneRight,
-  Square,
-} from "@phosphor-icons/react";
+  ArrowDown01Icon,
+  ArrowRight01Icon,
+  GitBranchIcon,
+  LinkSquare02Icon,
+  Loading02Icon,
+  SentIcon,
+  SquareIcon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
 import { Input } from "@guild/ui/components/input";
@@ -194,11 +195,11 @@ export function SubagentsPanel({
         >
           <span className="flex min-w-0 items-center gap-2">
             {expanded ? (
-              <CaretDown className="size-3.5 shrink-0" aria-hidden="true" />
+              <Icon icon={ArrowDown01Icon} className="size-3.5 shrink-0" aria-hidden="true" />
             ) : (
-              <CaretRight className="size-3.5 shrink-0" aria-hidden="true" />
+              <Icon icon={ArrowRight01Icon} className="size-3.5 shrink-0" aria-hidden="true" />
             )}
-            <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />
+            <Icon icon={GitBranchIcon} className="size-3.5 shrink-0" aria-hidden="true" />
             <span className="font-medium text-foreground">Subagents</span>
             <span className="tabular-nums text-muted-foreground">
               {activeCount > 0 ? `${activeCount} active · ${subagents.length} total` : `${subagents.length} total`}
@@ -268,7 +269,7 @@ export function SubagentsPanel({
                           className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                         >
                           Open transcript
-                          <ArrowSquareOut className="size-3" aria-hidden="true" />
+                          <Icon icon={LinkSquare02Icon} className="size-3" aria-hidden="true" />
                         </a>
                       )}
                       {isActive && !readOnly && (
@@ -294,9 +295,9 @@ export function SubagentsPanel({
                             onClick={() => void handleCancel(sub)}
                           >
                             {cancellingId === sub.id ? (
-                              <SpinnerGap className="size-3 animate-spin" />
+                              <Icon icon={Loading02Icon} className="size-3 animate-spin" />
                             ) : (
-                              <Square className="size-2.5 fill-current" />
+                              <Icon icon={SquareIcon} className="size-2.5 fill-current" />
                             )}
                             Cancel
                           </Button>
@@ -341,9 +342,9 @@ export function SubagentsPanel({
                         className="h-7 px-2.5 text-sm"
                       >
                         {steeringId === sub.id ? (
-                          <SpinnerGap className="size-3 animate-spin" />
+                          <Icon icon={Loading02Icon} className="size-3 animate-spin" />
                         ) : (
-                          <PaperPlaneRight className="size-3" />
+                          <Icon icon={SentIcon} className="size-3" />
                         )}
                         Send
                       </Button>

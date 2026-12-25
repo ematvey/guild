@@ -317,48 +317,6 @@ func (r *sessionRevokerAdapter) RevokeSessionHash(ctx context.Context, sessionHa
 	return err
 }
 
-// machineActorResolver adapts threads.ActorAuthenticator to machines.ActorResolver.
-type machineActorResolver struct {
-	auth            threads.ActorAuthenticator
-	controlAudience string
-}
-
-func (r *machineActorResolver) ResolveActor(ctx context.Context, audience, authHeader string) (*machines.ActorIdentity, error) {
-	if r.auth == nil {
-		return nil, errors.New("actor authenticator not configured")
-	}
-	aud := r.controlAudience
-	if aud == "" {
-		aud = audience
-	}
-	if rtAuth, ok := r.auth.(*runtime.ActorAuthenticator); ok {
-		binding, _, err := rtAuth.ResolveActorBinding(ctx, aud, authHeader)
-		if err != nil {
-			return nil, err
-		}
-		sessID := binding.ActorUID
-		if binding.ChatID != nil && strings.TrimSpace(*binding.ChatID) != "" {
-			sessID = strings.TrimSpace(*binding.ChatID)
-		}
-		return &machines.ActorIdentity{
-			SessionID:      sessID,
-			AgentNamespace: binding.Atespace,
-			AgentName:      binding.ActorName,
-			ToolAllowlist:  append([]string(nil), binding.ToolAllowlist...),
-			ToolDenylist:   append([]string(nil), binding.ToolDenylist...),
-		}, nil
-	}
-	id, err := r.auth.ResolveAgentIdentity(ctx, aud, authHeader)
-	if err != nil {
-		return nil, err
-	}
-	return &machines.ActorIdentity{
-		SessionID:      id.SessionID,
-		AgentNamespace: id.Namespace,
-		AgentName:      id.Name,
-	}, nil
-}
-
 // resolvedActorScope holds the verified Member and Thread owning a live Actor binding.
 type resolvedActorScope struct {
 	OrgID         string
@@ -779,16 +737,17 @@ func loadExecPolicy(cfg *config.Config, logger *slog.Logger) *machines.ExecPolic
 }
 
 type wireMachineInfo struct {
-	MachineID        string  `json:"machine_id"`
-	Name             string  `json:"name"`
-	OS               *string `json:"os,omitempty"`
-	OSVersion        *string `json:"os_version,omitempty"`
-	AppVersion       *string `json:"app_version,omitempty"`
-	LastIP           *string `json:"last_ip,omitempty"`
-	FirstConnectedAt string  `json:"first_connected_at"`
-	LastConnectedAt  string  `json:"last_connected_at"`
-	LastSeenAt       string  `json:"last_seen_at"`
-	Connected        bool    `json:"connected"`
+	MachineID        string                 `json:"machine_id"`
+	Name             string                 `json:"name"`
+	OS               *string                `json:"os,omitempty"`
+	OSVersion        *string                `json:"os_version,omitempty"`
+	AppVersion       *string                `json:"app_version,omitempty"`
+	LastIP           *string                `json:"last_ip,omitempty"`
+	FirstConnectedAt string                 `json:"first_connected_at"`
+	LastConnectedAt  string                 `json:"last_connected_at"`
+	LastSeenAt       string                 `json:"last_seen_at"`
+	Connected        bool                   `json:"connected"`
+	Roots            []machines.MachineRoot `json:"roots,omitempty"`
 }
 
 type wireRoutine struct {
@@ -1290,11 +1249,17 @@ func buildSnapshotProviders(
 			if projectsStore == nil {
 				return json.RawMessage("[]"), json.RawMessage("[]"), nil
 			}
-			active, err := projectsStore.List(ctx, orgID, userID, false)
+			isAdmin := false
+			if authStore != nil {
+				if u, err := authStore.GetUser(ctx, userID); err == nil && u != nil {
+					isAdmin = u.Role == "admin"
+				}
+			}
+			active, err := projectsStore.ListForCaller(ctx, orgID, userID, isAdmin, false)
 			if err != nil {
 				return nil, nil, err
 			}
-			archived, err := projectsStore.List(ctx, orgID, userID, true)
+			archived, err := projectsStore.ListForCaller(ctx, orgID, userID, isAdmin, true)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -1339,6 +1304,7 @@ func buildSnapshotProviders(
 					LastConnectedAt:  r.LastConnectedAt,
 					LastSeenAt:       r.LastSeenAt,
 					Connected:        connected,
+					Roots:            r.Roots,
 				})
 			}
 			sort.SliceStable(infos, func(i, j int) bool {

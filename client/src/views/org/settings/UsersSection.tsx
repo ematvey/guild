@@ -8,7 +8,8 @@ import { rowDetailCodec } from "../../settings/section-nav";
 import { quantizeIso, useCachedGet } from "../../settings/use-cached-api";
 import { SETTINGS_PATHS, userUsageSeriesPath } from "../../../lib/api/settings";
 import { Area, AreaChart } from "recharts";
-import { Info, Plug, Users } from "@phosphor-icons/react";
+import { InformationCircleIcon, Plug01Icon, UserMultiple02Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Avatar, UserIdentity } from "@guild/ui/components/avatar";
 import { ChartContainer, type ChartConfig } from "@guild/ui/components/chart";
 import { DataTable } from "@guild/ui/components/data-table";
@@ -226,7 +227,7 @@ export default function UsersSection({ detail = null, onDetailChange }: SectionD
           }
           return (
             <span className="inline-flex items-center gap-1 text-sm tabular-nums text-muted-foreground">
-              <Plug className="size-3.5" />
+              <Icon icon={Plug01Icon} className="size-3.5" />
               {count} personal
             </span>
           );
@@ -284,7 +285,11 @@ export default function UsersSection({ detail = null, onDetailChange }: SectionD
       return (
         <div>
           <PageHeader title="Users" back={{ label: "Users", onClick: () => onDetailChange(null) }} />
-          <EmptyState title="User not found" hint="This member is no longer in the workspace directory." icon={Users} />
+          <EmptyState
+            title="User not found"
+            hint="This member is no longer in the workspace directory."
+            icon={UserMultiple02Icon}
+          />
         </div>
       );
     }
@@ -306,7 +311,7 @@ export default function UsersSection({ detail = null, onDetailChange }: SectionD
         description="Organization members synchronized from your identity provider or SCIM directory."
       />
       <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
-        <Info className="mt-0.5 size-4 shrink-0" />
+        <Icon icon={InformationCircleIcon} className="mt-0.5 size-4 shrink-0" />
         <span>
           Your identity provider / SCIM directory owns user accounts, passwords, and administrator roles. Add,
           deactivate, or adjust member roles in your identity provider.
@@ -323,7 +328,7 @@ export default function UsersSection({ detail = null, onDetailChange }: SectionD
         onRowClick={(u) => onDetailChange(rowDetailCodec.format(u.id))}
         empty={
           <EmptyState
-            icon={Users}
+            icon={UserMultiple02Icon}
             title="No users yet"
             hint="Members appear here after signing in with your identity provider or provisioning via SCIM."
           />
@@ -387,7 +392,7 @@ function UserDetail({
         }
       />
       <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
-        <Info className="mt-0.5 size-4 shrink-0" />
+        <Icon icon={InformationCircleIcon} className="mt-0.5 size-4 shrink-0" />
         <span>
           User accounts, credentials, and admin roles are owned by your identity provider / SCIM directory. Update this
           member&apos;s role or access in your identity provider; changes apply on their next sign-in, token refresh, or
@@ -454,7 +459,7 @@ function UserDetail({
             <dd className="tabular-nums">
               {connectedCount > 0 ? (
                 <span className="inline-flex items-center gap-1 text-sm text-muted-foreground">
-                  <Plug className="size-3.5 text-muted-foreground" />
+                  <Icon icon={Plug01Icon} className="size-3.5 text-muted-foreground" />
                   {connectedCount} personal
                 </span>
               ) : (

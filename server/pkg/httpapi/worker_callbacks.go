@@ -70,7 +70,7 @@ func composeWorkerToolPolicy(policy runtime.MCPPolicy, admitted restateexec.Subm
 }
 
 func machineToolServerSlug(name string) string {
-	if name == "project_status" || name == "project_read" {
+	if machines.IsMachineReadTool(name) {
 		return "guild-machine"
 	}
 	return "guild-machine-write"
@@ -108,10 +108,9 @@ func (b *bufferedResponseWriter) WriteHeader(statusCode int)  { b.status = statu
 func (b *bufferedResponseWriter) Write(p []byte) (int, error) { return b.body.Write(p) }
 
 func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexec.IngressClient, pool *pgxpool.Pool,
-	users *auth.Store, profiles *runtime.Store, machineTools *machines.MCPHandler, guildTools *mcptools.Handler,
+	users *auth.Store, profiles *runtime.Store, machineTools *machines.ToolHandler, guildTools *mcptools.Handler,
 	notifier *push.Notifier, logger *slog.Logger, skillsSvc *skills.Service, projectsStore *projects.Store,
-	machineReader projects.MachineFileReader, personalMCP *mcp.Aggregator,
-	clientToolTimeout time.Duration, dispatchWG *sync.WaitGroup, natsBus *bus.Bus) {
+	personalMCP *mcp.Aggregator, clientToolTimeout time.Duration, dispatchWG *sync.WaitGroup, natsBus *bus.Bus) {
 	if clientToolTimeout <= 0 {
 		clientToolTimeout = defaultClientToolTimeout
 	}
@@ -170,7 +169,7 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 				label = dn
 			}
 		}
-		var projectID, projectSpaceID string
+		var projectID string
 		if chatProjectID != nil {
 			projectID = strings.TrimSpace(*chatProjectID)
 		}
@@ -179,13 +178,6 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 		}
 		if projectID == "" && turn.ProjectID != nil {
 			projectID = strings.TrimSpace(*turn.ProjectID)
-		}
-		if crypto.IsUUID(projectID) && projectsStore != nil {
-			if proj, perr := projectsStore.Get(ctx, turn.OrgID, projectID, turn.UserID); perr == nil && proj != nil && proj.ArchivedAt == nil && proj.SpaceID != nil {
-				if sid := strings.TrimSpace(*proj.SpaceID); crypto.IsUUID(sid) {
-					projectSpaceID = sid
-				}
-			}
 		}
 		rawRefs := admitted.SpaceRefs
 		if len(rawRefs) == 0 {
@@ -213,7 +205,6 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 				Label:               label,
 				Role:                role,
 				ProjectID:           projectID,
-				ProjectSpaceID:      projectSpaceID,
 				SpaceRefs:           spaceRefs,
 				ToolAllowlist:       policy.ToolAllowlist,
 				ToolDenylist:        policy.ToolDenylist,
@@ -251,16 +242,36 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			}
 			sections.SpacesCatalog = guildTools.BuildSpacesPromptSection(ctx, actor, defaultSpaceIDs, actor.SpaceRefs)
 		}
-		if includeMachine {
-			if binding, err := machineTools.RestateProject(ctx, turn.OrgID, turn.UserID, turn.ChatID, turn.MessageID); err == nil {
-				if instructions := projects.ReadProjectAgentsMD(ctx, projectsStore, binding.ProjectID, machineReader); instructions != "" {
-					header := "## Project Instructions (AGENTS.md)"
-					if project, err := projectsStore.Get(ctx, turn.OrgID, binding.ProjectID, turn.UserID); err == nil && project != nil && strings.TrimSpace(project.Name) != "" {
-						header = "## Project Instructions (AGENTS.md — " + strings.TrimSpace(project.Name) + ")"
+		var instructionParts []string
+		if actor.ProjectID != "" && projectsStore != nil {
+			if project, err := projectsStore.Get(ctx, turn.OrgID, actor.ProjectID, turn.UserID); err == nil && project != nil && project.ArchivedAt == nil {
+				projName := strings.TrimSpace(project.Name)
+				projDesc := strings.TrimSpace(project.Description)
+				projInstr := strings.TrimSpace(project.Instructions)
+				if projDesc != "" || projInstr != "" {
+					var projBuf strings.Builder
+					if projName != "" {
+						projBuf.WriteString("## Project Context (" + projName + ")")
+					} else {
+						projBuf.WriteString("## Project Context")
 					}
-					sections.MachineInstructions = header + "\n\n" + instructions
+					if projDesc != "" {
+						projBuf.WriteString("\n\nDescription: " + projDesc)
+					}
+					if projInstr != "" {
+						projBuf.WriteString("\n\n" + projInstr)
+					}
+					instructionParts = append(instructionParts, projBuf.String())
 				}
 			}
+		}
+		if includeMachine {
+			if machineSection := machineTools.BuildMachinesPromptSection(ctx, turn.OrgID, turn.UserID); machineSection != "" {
+				instructionParts = append(instructionParts, machineSection)
+			}
+		}
+		if len(instructionParts) > 0 {
+			sections.MachineInstructions = strings.Join(instructionParts, "\n\n")
 		}
 		WriteJSON(w, http.StatusOK, sections)
 	})
@@ -418,7 +429,12 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			return
 		}
-		WriteJSON(w, http.StatusOK, map[string]bool{"required": required, "always_ask": alwaysAsk})
+		summary := guildTools.RestateToolApprovalSummary(r.Context(), actor, req.Call)
+		resp := map[string]any{"required": required, "always_ask": alwaysAsk}
+		if summary != "" {
+			resp["summary"] = summary
+		}
+		WriteJSON(w, http.StatusOK, resp)
 	})
 	workerCallback(mux, restateexec.GuildToolPath, key, func(w http.ResponseWriter, r *http.Request, req restateexec.GuildToolRequest) {
 		resolved, err := resolve(r.Context(), req.Turn)
@@ -444,12 +460,13 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			WriteJSON(w, http.StatusOK, []agentloop.ToolDef{})
 			return
 		}
-		if _, err := machineTools.RestateProject(r.Context(), turn.OrgID, turn.UserID, turn.ChatID, turn.MessageID); err != nil {
+		hasDynamicRoots := machineTools.HasDynamicRoots(r.Context(), turn.OrgID, turn.UserID)
+		if !hasDynamicRoots {
 			WriteJSON(w, http.StatusOK, []agentloop.ToolDef{})
 			return
 		}
 		tools := make([]agentloop.ToolDef, 0)
-		for _, def := range machineTools.RestateToolDefinitions(actor.ToolAllowlist, actor.ToolDenylist) {
+		for _, def := range machineTools.ToolDefinitions(actor.ToolAllowlist, actor.ToolDenylist) {
 			name, _ := def["name"].(string)
 			if !toolPolicy.Allows(machineToolServerSlug(name), name) {
 				continue
@@ -462,25 +479,26 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 	})
 	workerCallback(mux, restateexec.MachineDispatchPath, key, func(w http.ResponseWriter, r *http.Request, req restateexec.MachineDispatch) {
 		turn := req.Turn
-		isReadMachineTool := req.Call.Name == "project_status" || req.Call.Name == "project_read"
+		if !machines.IsMachineTool(req.Call.Name) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		isReadMachineTool := machines.IsMachineReadTool(req.Call.Name)
+		isAllowlistedExec := machineTools != nil && machineTools.ExecPolicyAllows(req.Call.Name, json.RawMessage(req.Call.Arguments))
 		if ingress == nil || req.AwakeableID == "" || len(req.AwakeableID) > 256 ||
 			strings.ContainsAny(req.AwakeableID, "/?#") ||
 			(req.ApprovalEventID != "" && !crypto.IsUUID(req.ApprovalEventID)) ||
-			(!isReadMachineTool && req.ApprovalEventID == "") {
+			(!isReadMachineTool && !isAllowlistedExec && req.ApprovalEventID == "") {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		resolved, err := resolve(r.Context(), turn)
-		if err != nil || !resolved.includeMachine || !resolved.toolPolicy.Allows(machineToolServerSlug(req.Call.Name), req.Call.Name) {
+		if err != nil || !resolved.includeMachine ||
+			!resolved.toolPolicy.Allows(machineToolServerSlug(req.Call.Name), req.Call.Name) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		actor := resolved.actor
-		binding, err := machineTools.RestateProject(r.Context(), turn.OrgID, turn.UserID, turn.ChatID, turn.MessageID)
-		if err != nil {
-			w.WriteHeader(http.StatusConflict)
-			return
-		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), clientToolTimeout)
 		var stopSub *nats.Subscription
 		if natsBus != nil && turn.MessageID != "" {
@@ -506,7 +524,11 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 				}
 				cancel()
 			}()
-			content, failed := machineTools.ExecuteRestateTool(ctx, binding, req.Call.Name, req.Call.Arguments, req.ApprovalEventID, actor.ToolAllowlist, actor.ToolDenylist)
+			content, failed := machineTools.ExecuteTool(
+				ctx, turn.OrgID, turn.UserID, turn.ChatID, turn.MessageID,
+				req.Call.Name, req.Call.Arguments, req.ApprovalEventID,
+				actor.ToolAllowlist, actor.ToolDenylist,
+			)
 			result := agentloop.ToolResult{Content: content, IsError: failed}
 			resolveCtx, resolveCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer resolveCancel()

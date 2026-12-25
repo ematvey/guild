@@ -2,7 +2,8 @@
 // when a member clicks an inline Space document citation link.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { WarningCircle } from "@phosphor-icons/react";
+import { AlertCircleIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { NavigationProgress, Skeleton, SkeletonText } from "@guild/ui/components/skeleton";
 import {
@@ -224,7 +225,7 @@ export function SpaceDocumentPreview({ docId, chunk, page, onResolved }: SpaceDo
 
   if (loading && !detail) {
     return (
-      <div role="status" aria-label="Loading cited document" className="flex h-full min-h-48 flex-col px-6 pt-16">
+      <div role="status" aria-label="Loading cited document" className="flex h-full min-h-48 flex-col px-6 pt-20">
         <Skeleton className="h-3 w-28" />
         <Skeleton className="mt-2.5 h-6 w-52" />
         <div className="mt-6 min-h-0 flex-1">
@@ -237,7 +238,7 @@ export function SpaceDocumentPreview({ docId, chunk, page, onResolved }: SpaceDo
   if (error || !detail || !doc) {
     return (
       <div className="flex h-full min-h-48 flex-col items-center justify-center gap-2 p-6 text-center">
-        <WarningCircle className="size-5 text-destructive" />
+        <Icon icon={AlertCircleIcon} className="size-5 text-destructive" />
         <p className="text-sm font-medium text-foreground">Unable to preview document</p>
         <p className="text-sm text-muted-foreground">{error ?? "You may no longer have access to this space."}</p>
       </div>
@@ -248,7 +249,7 @@ export function SpaceDocumentPreview({ docId, chunk, page, onResolved }: SpaceDo
 
   const pdfSwitcher =
     kind === "pdf" ? (
-      <div className="flex shrink-0 items-center gap-3 text-xs">
+      <div className="flex shrink-0 items-center gap-3 text-sm">
         <button
           type="button"
           onClick={() => setPdfTab("pdf")}
@@ -276,7 +277,7 @@ export function SpaceDocumentPreview({ docId, chunk, page, onResolved }: SpaceDo
 
       {kind === "pdf" && pdfTab === "pdf" ? (
         <>
-          <div className="flex shrink-0 items-center justify-between gap-3 px-6 pb-2 pt-14 text-xs text-muted-foreground">
+          <div className="flex shrink-0 items-center justify-between gap-3 px-6 pb-2 pt-20 text-sm text-muted-foreground">
             <div className="flex min-w-0 items-center gap-3">
               <FadeText>{detail.space_name}</FadeText>
               {resolvedPage !== null && <span className="shrink-0">Page {resolvedPage}</span>}
@@ -292,8 +293,8 @@ export function SpaceDocumentPreview({ docId, chunk, page, onResolved }: SpaceDo
           />
         </>
       ) : (
-        <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-6 pb-8 pt-16">
-          <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
+        <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-6 pb-8 pt-20">
+          <div className="flex items-center justify-between gap-3 text-sm text-muted-foreground">
             <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
               <FadeText>{detail.space_name}</FadeText>
               {resolvedPage !== null && <span className="shrink-0">Page {resolvedPage}</span>}

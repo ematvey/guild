@@ -1,8 +1,15 @@
-// Registered machines with their live socket state. The rows arrive in the
-// member socket's `machine_list` frame; this module declares the type and the
-// one write the page makes (deauthorization).
+// Registered machines with their live socket state and approved root folders.
+// Rows arrive in the member socket's `machine_list` frame; this module declares
+// the types and the registry writes (deauthorization and approved roots).
 
 import { request } from "./request";
+
+export interface MachineRoot {
+  id: string;
+  label: string;
+  folder: string;
+  created_at: string;
+}
 
 export interface MachineInfo {
   machine_id: string;
@@ -16,6 +23,8 @@ export interface MachineInfo {
   last_seen_at: string;
   /** The machine's singleton socket is live right now. */
   connected: boolean;
+  /** Member-approved local folders accessible on this Machine. */
+  roots?: MachineRoot[];
 }
 
 /** Forgets a machine: drops its registry row, revokes the session it paired
@@ -24,4 +33,25 @@ export interface MachineInfo {
  *  them. */
 export async function deauthorizeMachine(machineId: string): Promise<void> {
   await request<unknown>("DELETE", `/api/v1/machines/${encodeURIComponent(machineId)}`);
+}
+
+/** Approves a local folder on an owned paired Machine for dynamic agent access. */
+export async function addMachineRoot(
+  machineId: string,
+  folder: string,
+  label?: string,
+): Promise<{ root: MachineRoot; machine: MachineInfo }> {
+  return request<{ root: MachineRoot; machine: MachineInfo }>(
+    "POST",
+    `/api/v1/machines/${encodeURIComponent(machineId)}/roots`,
+    { folder, ...(label ? { label } : {}) },
+  );
+}
+
+/** Revokes an approved local folder on an owned paired Machine. */
+export async function removeMachineRoot(machineId: string, rootId: string): Promise<void> {
+  await request<unknown>(
+    "DELETE",
+    `/api/v1/machines/${encodeURIComponent(machineId)}/roots/${encodeURIComponent(rootId)}`,
+  );
 }

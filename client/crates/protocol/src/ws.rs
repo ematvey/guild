@@ -125,6 +125,10 @@ pub enum WsServerMsg {
     },
     ThreadList {
         chats: Vec<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        has_more: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_has_more: Option<Vec<Uuid>>,
     },
     /// Owner-scoped thread-list spinner/unread frame (from the existing
     /// chat-status NOTIFY channel).
@@ -183,6 +187,10 @@ pub enum WsServerMsg {
         /// manual compaction command.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         compaction_available: Option<bool>,
+        /// Per-thread tool-approval mode (`default` = the member's account
+        /// policy applies). Absent from servers that do not report it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval_mode: Option<String>,
         /// The chat's inputs waiting for the agent, in placement order. A
         /// row reaches `events` only once its input is taken. Absent from
         /// servers that do not report it.
@@ -226,6 +234,8 @@ pub enum WsServerMsg {
     /// with every workspace push. Daemons tag-peek and ignore it.
     ArchivedThreadList {
         chats: Vec<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        has_more: Option<bool>,
     },
     /// The caller's projects: active and archived rows, sent with every
     /// workspace push. Daemons tag-peek and ignore it.
@@ -425,6 +435,11 @@ pub enum WsServerMsg {
     /// `features=chat_row`. Daemons tag-peek and ignore it.
     ChatRow {
         chat: serde_json::Value,
+    },
+    /// One chat was deleted: remove it from active, archived, and paginated
+    /// caches. Daemons tag-peek and ignore it.
+    ChatDeleted {
+        chat_id: Uuid,
     },
     /// One chat's context usage: the last completed request's tokens and
     /// the model it ran on. Sent inside the chat's sync bracket and when it

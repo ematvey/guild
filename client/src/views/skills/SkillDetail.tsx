@@ -9,7 +9,8 @@
 // plus the breadcrumb in the top bar.
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Info, Lock } from "@phosphor-icons/react";
+import { InformationCircleIcon, SquareLock02Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
@@ -369,7 +370,13 @@ export function SkillDetail({
     return (
       <div className="flex min-h-0 w-full flex-1 flex-col">
         <DetailHeader slug={slug} management={management} onBack={onBack} />
-        <div className={management ? "mx-auto w-full max-w-[56rem] px-5 pt-4 pb-3" : "work-page-content pb-3"}>
+        <div
+          className={
+            management
+              ? "mx-auto w-full max-w-[var(--work-column-width,56rem)] px-5 pt-4 pb-3"
+              : "work-page-content pb-3"
+          }
+        >
           <Skeleton className="mb-2 h-6 w-2/3 rounded-lg" />
           <Skeleton className="mb-2 h-4 w-full rounded-md" />
           <SkeletonText lines={5} className="pt-3" />
@@ -522,7 +529,7 @@ export function SkillDetail({
               )
             }
           >
-            <Lock className="size-3" />
+            <Icon icon={SquareLock02Icon} className="size-3" />
             {label}
           </Button>
         ) : (
@@ -563,7 +570,8 @@ export function SkillDetail({
               {!management && <h2 className="min-w-0 break-words text-sm font-bold">{detail.slug}</h2>}
               {detail.maintainer_gated && (
                 <span className="inline-flex items-center gap-1 text-sm text-muted-foreground">
-                  <Lock className="size-3.5" /> {editAccessLabel(editAccess(detail), detail.owner?.label)}
+                  <Icon icon={SquareLock02Icon} className="size-3.5" />{" "}
+                  {editAccessLabel(editAccess(detail), detail.owner?.label)}
                 </span>
               )}
               {detail.forked_from !== null && (
@@ -594,7 +602,7 @@ export function SkillDetail({
                   src={detail.owner.avatar_url}
                   name={detail.owner.kind === "user" ? detail.owner.label : undefined}
                   alt={detail.owner.label}
-                  className="size-5 text-[9px]"
+                  className="size-5 text-3xs"
                 />
                 <span className="font-medium text-foreground">{detail.owner.label}</span>
                 {detail.owner.kind === "team" && <span>(team)</span>}
@@ -611,7 +619,7 @@ export function SkillDetail({
           {/* publish-gate notice */}
           {detail.maintainer_gated && (
             <div className="mt-3.5 flex items-start gap-2.5 rounded-lg border border-border bg-secondary px-3.5 py-2.5 text-sm text-secondary-foreground">
-              <Info className="mt-0.5 size-[15px] shrink-0 text-muted-foreground" />
+              <Icon icon={InformationCircleIcon} className="mt-0.5 size-[15px] shrink-0 text-muted-foreground" />
               <span>
                 <span className="font-semibold">{editAccessLabel(editAccess(detail), detail.owner?.label)}.</span>{" "}
                 Anyone in the org can browse, install, and fork this skill — but publishing updates is limited to{" "}

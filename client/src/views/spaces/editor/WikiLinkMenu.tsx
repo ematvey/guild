@@ -4,7 +4,8 @@
 
 import { FadeText } from "@guild/ui/components/fade-text";
 import type { Editor } from "@tiptap/core";
-import { FileText, Stack } from "@phosphor-icons/react";
+import { File01Icon, Layers01Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 export interface WikiDocItem {
@@ -219,9 +220,9 @@ export function WikiLinkMenu({
                 }`}
               >
                 {doc.is_markdown ? (
-                  <Stack className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <Icon icon={Layers01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 ) : (
-                  <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <Icon icon={File01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 )}
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <FadeText fadeWidth={12} className="block text-sm font-medium leading-snug">

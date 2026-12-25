@@ -108,7 +108,7 @@ func run(ctx context.Context) error {
 	llm := agentloop.NewLLMClient(gatewayURL)
 	callbacks := restateexec.WorkerCallbacks{URL: serverURL, InternalKey: internalKey}
 	deps := restateexec.Deps{Store: store, Routines: store, Subagents: store, Stops: stops, StopPublisher: restateexec.NewNATSStopPublisher(natsBus), LLM: llm,
-		Prompt: callbacks, MCP: callbacks.WithPersonalMCP(agentloop.NewMCPBridge(gatewayURL, nil, 0)), GatewayKey: gatewayKey, ApprovalJudgeModel: os.Getenv("GUILD_APPROVAL_JUDGE_MODEL"),
+		Prompt: callbacks, MCP: callbacks.WithPersonalMCP(agentloop.NewMCPBridge(gatewayURL, nil, 0)), GatewayKey: gatewayKey,
 		Machine: restateexec.MachineCallbacks{WorkerCallbacks: callbacks}, GuildTools: callbacks, Push: callbacks,
 		Live: restateexec.NewNATSLivePublisher(natsBus)}
 	otlpEndpoint := strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"))

@@ -5,11 +5,12 @@
 // path adapter; the body owns only the interaction.
 
 import { useEffect, useReducer, useRef, useState } from "react";
-import { CaretRight, ArrowElbowDownLeft, Folder, FolderOpen } from "@phosphor-icons/react";
+import { ArrowRight01Icon, CornerDownLeftIcon, Folder01Icon, FolderOpenIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import type { DirEntry } from "../../lib/api/folders";
-import { displayPath, expandError, expandPath, linuxPathBreadcrumbs, pickerReducer, pickerFor } from "./projects";
+import { displayPath, expandError, expandPath, pathBreadcrumbs, pickerReducer, pickerFor } from "./projects";
 import { FadeText } from "@guild/ui/components/fade-text";
 
 export function FolderBrowser({
@@ -18,28 +19,27 @@ export function FolderBrowser({
   list,
   canonical,
   errorSuffix,
-  existingFor,
+  initialRoot = "/",
   onConfirm,
 }: {
   /** The source key for the browse state. */
   source: string;
-  /** The source's home directory (inner Linux path). */
+  /** The source's home directory (native path). */
   home: () => Promise<string | null>;
-  /** Lists one inner path. */
+  /** Lists one native path. */
   list: (path: string) => Promise<DirEntry[]>;
-  /** Converts an inner Linux path into the folder the caller stores. */
+  /** Converts a browsed path into the folder the caller stores. */
   canonical: (inner: string) => string;
-  /** Extra text after a listing error (the WSL distro hint). */
+  /** Extra text after a listing error. */
   errorSuffix?: (error: string) => string;
-  /** Matches a folder against the caller's existing projects — the Confirm
-   * button reads "Open project" when the browsed folder is one. */
-  existingFor?: (folder: string) => unknown;
+  /** Fallback root path before home resolves (`/` on POSIX, `C:\` on Windows). */
+  initialRoot?: string;
   /** Called with the confirmed folder. */
   onConfirm: (folder: string) => void;
 }) {
-  // The browse state lives in inner Linux paths; the canonical stored form
-  // exists only at the edges — listing calls and the confirmed folder.
-  const [state, dispatch] = useReducer(pickerReducer, undefined, () => pickerFor(source, "/"));
+  // The browse state lives in the target machine's native paths; the canonical
+  // stored form exists at the edges — listing calls and the confirmed folder.
+  const [state, dispatch] = useReducer(pickerReducer, undefined, () => pickerFor(source, initialRoot));
   const [homeLinux, setHomeLinux] = useState<string | null>(null);
   const [homeSettled, setHomeSettled] = useState(false);
   // The path field holds the DISPLAY form (~-shortened); empty means the
@@ -128,7 +128,7 @@ export function FolderBrowser({
     }
   };
 
-  const crumbs = state.cwd ? linuxPathBreadcrumbs(state.cwd, homeLinux) : [];
+  const crumbs = state.cwd ? pathBreadcrumbs(state.cwd, homeLinux) : [];
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
@@ -158,7 +158,7 @@ export function FolderBrowser({
       <div className="flex items-center gap-0.5 overflow-x-auto text-sm">
         {crumbs.map((c, i) => (
           <span key={c.path} className="flex shrink-0 items-center">
-            {i > 0 && <CaretRight className="size-3 text-muted-foreground/50" />}
+            {i > 0 && <Icon icon={ArrowRight01Icon} className="size-3 text-muted-foreground/50" />}
             <button
               type="button"
               className={`rounded px-1 py-0.5 hover:bg-accent ${
@@ -209,9 +209,9 @@ export function FolderBrowser({
             >
               {entry.is_dir ? (
                 i === state.highlight ? (
-                  <FolderOpen className="size-3.5 shrink-0" />
+                  <Icon icon={FolderOpenIcon} className="size-3.5 shrink-0" />
                 ) : (
-                  <Folder className="size-3.5 shrink-0" />
+                  <Icon icon={Folder01Icon} className="size-3.5 shrink-0" />
                 )
               ) : (
                 <span className="size-3.5 shrink-0" />
@@ -232,14 +232,10 @@ export function FolderBrowser({
           size="sm"
           disabled={!confirmable}
           onClick={() => state.cwd && onConfirm(canonical(state.cwd))}
-          title={confirmable ? "Use this folder" : "Navigate to a folder first"}
+          title={confirmable ? "Add this folder" : "Navigate to a folder first"}
         >
-          <ArrowElbowDownLeft className="size-3.5" />
-          {(() => {
-            if (!confirmable) return "Confirm";
-            const folder = canonical(state.cwd!);
-            return existingFor?.(folder) ? "Open project" : "Create project";
-          })()}
+          <Icon icon={CornerDownLeftIcon} className="size-3.5" />
+          {confirmable ? "Add folder" : "Confirm"}
         </Button>
       </div>
     </div>

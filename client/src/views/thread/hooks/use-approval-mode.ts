@@ -1,25 +1,31 @@
-// The composer's per-chat approval mode and the account default label.
-import { useEffect, useState, type RefObject } from "react";
+// The composer's per-chat approval mode (sourced from thread_state on the
+// member WebSocket) and the account default label.
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { getApproval, getChatApproval, setChatApproval, type ChatApprovalMode } from "../../../lib/api/approvals";
+import { getApproval, setChatApproval, type ChatApprovalMode } from "../../../lib/api/approvals";
+import type { ThreadApprovalMode } from "../../../lib/thread-events";
 import { accountDefaultLabel } from "../approval";
+import type { ThreadViewStore } from "../thread-view-store";
 
 export function useApprovalMode({
   chatId,
-  justCreatedApprovalRef,
+  threadApprovalMode = "default",
+  store,
 }: {
   chatId: string | null;
-  justCreatedApprovalRef: RefObject<string | null>;
+  threadApprovalMode?: ThreadApprovalMode;
+  store?: ThreadViewStore;
 }) {
-  // Per-chat approval mode (the composer's selector): "default" = the
-  // account-level policy from Settings applies. Loaded on chat open,
-  // written optimistically on pick.
-  const [approvalMode, setApprovalMode] = useState<ChatApprovalMode | "default">("default");
+  // Pre-send approval mode for a new unsent thread (chatId === null). Existing
+  // threads read their mode directly from thread_state in the thread store.
+  const [scratchMode, setScratchMode] = useState<ThreadApprovalMode>("default");
   // The account-level approval default (Settings → Approvals), fetched once:
   // the label an unset chat shows on the selector trigger. The server
   // resolves the same value when the turn runs (unset policy = the AI
   // judge), so the label and the behavior stay in step.
   const [accountDefault, setAccountDefault] = useState<string>("Approve for me");
+  const pickSeqRef = useRef(0);
+
   useEffect(() => {
     let dead = false;
     void getApproval()
@@ -31,34 +37,29 @@ export function useApprovalMode({
       dead = true;
     };
   }, []);
+
   useEffect(() => {
-    if (!chatId) {
-      setApprovalMode("default");
-      return;
-    }
-    if (justCreatedApprovalRef.current === chatId) {
-      justCreatedApprovalRef.current = null;
-      return;
-    }
-    let dead = false;
-    void getChatApproval(chatId)
-      .then((m) => {
-        if (!dead) setApprovalMode(m ?? "default");
-      })
-      .catch(() => {});
-    return () => {
-      dead = true;
-    };
+    if (chatId === null) setScratchMode("default");
   }, [chatId]);
+
+  const approvalMode: ChatApprovalMode | "default" = chatId === null ? scratchMode : threadApprovalMode;
+
   const pickApprovalMode = (m: ChatApprovalMode | "default") => {
-    const prev = approvalMode;
-    setApprovalMode(m); // optimistic
-    if (!chatId) return; // new thread: the pick applies when the send creates the chat
-    void setChatApproval(chatId, m).catch(() => {
-      setApprovalMode(prev);
+    if (!chatId) {
+      setScratchMode(m); // new thread: the pick applies when the send creates the chat
+      return;
+    }
+    const targetChatId = chatId;
+    const prev = threadApprovalMode;
+    const seq = ++pickSeqRef.current;
+    store?.mutate((r) => r.setApprovalMode(targetChatId, m)); // optimistic
+    void setChatApproval(targetChatId, m).catch(() => {
+      if (pickSeqRef.current === seq) {
+        store?.mutate((r) => r.setApprovalMode(targetChatId, prev));
+      }
       toast.error("Could not save approval mode");
     });
   };
 
-  return { approvalMode, setApprovalMode, accountDefault, pickApprovalMode };
+  return { approvalMode, accountDefault, pickApprovalMode };
 }

@@ -726,16 +726,18 @@ func TestAssembleSystemPrompt(t *testing.T) {
 func TestApprovalJudgeRejectsIncompleteVerdict(t *testing.T) {
 	req := LLMStepRequest{Model: "test"}
 	for _, tc := range []struct {
-		result LLMStepResult
-		want   bool
+		result      LLMStepResult
+		want        bool
+		wantSummary string
 	}{
-		{LLMStepResult{FinishReason: "stop", Text: `{"approve":true,"reason":"Routine read"}`}, true},
-		{LLMStepResult{FinishReason: "stop", Text: `{"approve":true,"reason":"Routine read"}`, Truncated: true}, false},
-		{LLMStepResult{FinishReason: "stop", Text: `{"approve":true}`}, false},
-		{LLMStepResult{FinishReason: "content_filter", Text: `{"approve":true,"reason":"Routine read"}`}, false},
+		{LLMStepResult{FinishReason: "stop", Text: `{"approve":true,"summary":"Read a record.","reason":"Routine read"}`}, true, "Read a record."},
+		{LLMStepResult{FinishReason: "stop", Text: "```json\n{\"approve\":true,\"summary\":\"List items.\",\"reason\":\"Safe probe\"}\n```"}, true, "List items."},
+		{LLMStepResult{FinishReason: "stop", Text: `{"approve":true,"reason":"Routine read"}`, Truncated: true}, false, ""},
+		{LLMStepResult{FinishReason: "stop", Text: `{"approve":true}`}, false, ""},
+		{LLMStepResult{FinishReason: "content_filter", Text: `{"approve":true,"reason":"Routine read"}`}, false, ""},
 	} {
 		got, err := JudgeToolApproval(context.Background(), func(_ context.Context, llmReq LLMStepRequest) (LLMStepResult, error) {
-			if llmReq.MaxOutputTokens != 384 || len(llmReq.Tools) != 0 || len(llmReq.Messages) != 2 {
+			if llmReq.MaxOutputTokens != 1024 || len(llmReq.Tools) != 0 || len(llmReq.Messages) != 2 {
 				t.Fatalf("judge received unexpected controls: %+v", llmReq)
 			}
 			return tc.result, nil
@@ -743,6 +745,19 @@ func TestApprovalJudgeRejectsIncompleteVerdict(t *testing.T) {
 		if err != nil || (got != nil && got.Approve) != tc.want {
 			t.Fatalf("unexpected verdict: %+v, %v", got, err)
 		}
+		if tc.wantSummary != "" && (got == nil || got.Summary != tc.wantSummary) {
+			t.Fatalf("expected summary %q, got %+v", tc.wantSummary, got)
+		}
+	}
+
+	explained := ExplainToolApproval(context.Background(), func(_ context.Context, llmReq LLMStepRequest) (LLMStepResult, error) {
+		if len(llmReq.Tools) != 0 || len(llmReq.Messages) != 2 {
+			t.Fatalf("explainer received unexpected controls: %+v", llmReq)
+		}
+		return LLMStepResult{FinishReason: "stop", Text: "```json\n{\"summary\":\"Update deal stage to Closed Won in HubSpot.\"}\n```"}, nil
+	}, req, "hubspot__update_deal", `{"id":"123","stage":"closedwon"}`)
+	if explained != "Update deal stage to Closed Won in HubSpot." {
+		t.Fatalf("unexpected ExplainToolApproval summary: %q", explained)
 	}
 }
 
@@ -1490,8 +1505,8 @@ func TestRepeatedToolCallStreakCanonicalArguments(t *testing.T) {
 }
 
 func TestToolGuidanceForVisibleFamilies(t *testing.T) {
-	guidance := ToolGuidance([]ToolDef{{Name: "read"}, {Name: "exec"}, {Name: "project_read"}})
-	for _, want := range []string{"## Sandbox tools", "## Project tools"} {
+	guidance := ToolGuidance([]ToolDef{{Name: "read"}, {Name: "exec"}, {Name: "machine_read"}})
+	for _, want := range []string{"## Sandbox tools", "## Paired Machine tools"} {
 		if !strings.Contains(guidance, want) {
 			t.Fatalf("guidance missing %q: %s", want, guidance)
 		}

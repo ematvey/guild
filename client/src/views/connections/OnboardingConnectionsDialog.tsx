@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, Plug } from "@phosphor-icons/react";
+import { ArrowRight02Icon, Plug01Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import type { MemberConnection } from "@guild/wire/rest";
 import { Button } from "@guild/ui/components/button";
 import {
@@ -95,7 +96,7 @@ export function OnboardingConnectionsDialog({
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <Plug className="size-4 text-primary" /> Connect your team integrations
+            <Icon icon={Plug01Icon} className="size-4 text-primary" /> Connect your team integrations
           </DialogTitle>
           <DialogDescription>
             {missing.length} required {missing.length === 1 ? "account needs" : "accounts need"} to be connected so
@@ -113,7 +114,7 @@ export function OnboardingConnectionsDialog({
             Remind me later
           </Button>
           <Button onClick={goToConnections}>
-            Go to Connections <ArrowRight className="size-3.5" />
+            Go to Connections <Icon icon={ArrowRight02Icon} className="size-3.5" />
           </Button>
         </DialogFooter>
       </DialogContent>

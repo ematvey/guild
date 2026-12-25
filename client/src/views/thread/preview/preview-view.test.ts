@@ -12,7 +12,8 @@ describe("previewViewOf", () => {
   });
 
   it("reads text as text", () => {
-    expect(previewViewOf("text/markdown", "notes.md")).toBe("text");
+    expect(previewViewOf("text/markdown", "notes.md")).toBe("markdown");
+    expect(previewViewOf("text/plain; charset=utf-8", "README.md")).toBe("markdown");
     expect(previewViewOf("application/json", "data")).toBe("text");
   });
 

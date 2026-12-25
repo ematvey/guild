@@ -14,28 +14,29 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
-  WarningCircle,
-  ArrowLeft,
-  Check,
-  CaretDown,
-  CaretDoubleRight,
-  CodeSimple,
-  Copy,
-  DownloadSimple,
-  ClockCounterClockwise,
-  Images,
-  Stack,
-  Link,
-  SpinnerGap,
-  PencilSimple,
-  ArrowsClockwise,
-  ArrowCounterClockwise,
-  FloppyDisk,
-  Trash,
-  UploadSimple,
-  MagnifyingGlassPlus,
-  MagnifyingGlassMinus,
-} from "@phosphor-icons/react";
+  Album02Icon,
+  AlertCircleIcon,
+  ArrowDown01Icon,
+  ArrowLeft02Icon,
+  ArrowRightDoubleIcon,
+  Copy01Icon,
+  Delete02Icon,
+  Download01Icon,
+  FloppyDiskIcon,
+  HistoryIcon,
+  Layers01Icon,
+  Link01Icon,
+  Loading02Icon,
+  PencilEdit01Icon,
+  RefreshIcon,
+  RotateCcwIcon,
+  SearchAddIcon,
+  SearchMinusIcon,
+  SourceCodeIcon,
+  Tick02Icon,
+  Upload01Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -184,6 +185,7 @@ export interface DocumentViewerProps {
   onDeleted?: () => void;
   onRestored?: (doc: SpaceDocument) => void;
   onUpdated?: () => void;
+  headerActions?: React.ReactNode;
 }
 
 function CitedChunkChip({ chunk, onClear }: { chunk: SpaceChunk; onClear: () => void }) {
@@ -305,7 +307,7 @@ function NamedCheckpointDialog({
               Cancel
             </Button>
             <Button type="submit" size="sm" disabled={saving}>
-              {saving && <SpinnerGap className="size-3.5 animate-spin" />}
+              {saving && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
               Save checkpoint
             </Button>
           </DialogFooter>
@@ -332,10 +334,8 @@ function DocumentSkeleton({
     <div aria-busy="true" className="relative flex min-h-0 flex-1 flex-col bg-background">
       <NavigationProgress label="Loading document" />
       <div
-        {...(!isProject ? titleBarDragDeep : {})}
-        className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-background px-3 sm:px-4 ${
-          isProject ? "h-11" : `${TOP_ROW} ${CAPTION_BUTTONS_INSET}`
-        }`}
+        {...titleBarDragDeep}
+        className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-background px-3 sm:px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
       >
         <div className="flex min-w-0 items-center gap-1.5">
           {onBack && (
@@ -344,7 +344,7 @@ function DocumentSkeleton({
               onClick={onBack}
               className="inline-flex h-8 min-w-0 items-center gap-1 rounded-md px-1.5 text-sm font-medium text-muted-foreground hover:bg-accent hover:text-foreground md:hidden"
             >
-              <ArrowLeft className="size-4 shrink-0" />
+              <Icon icon={ArrowLeft02Icon} className="size-4 shrink-0" />
               <FadeText>{rootTitle}</FadeText>
             </button>
           )}
@@ -358,7 +358,7 @@ function DocumentSkeleton({
               aria-label={isProject ? "Show workspace tree" : "Show space tree"}
               className="hidden size-7 shrink-0 text-muted-foreground hover:text-foreground md:inline-flex"
             >
-              <CaretDoubleRight className="size-4" />
+              <Icon icon={ArrowRightDoubleIcon} className="size-4" />
             </Button>
           )}
           <Skeleton className="hidden h-3.5 w-32 md:block" />
@@ -404,6 +404,7 @@ export function DocumentViewer({
   onDeleted,
   onRestored,
   onUpdated,
+  headerActions,
 }: DocumentViewerProps) {
   const me = useMemberProfile();
   const effectiveIsAdmin = isAdmin !== undefined ? isAdmin : me?.role === "admin";
@@ -1930,23 +1931,21 @@ export function DocumentViewer({
       <div className="flex min-h-0 flex-1 flex-col bg-background">
         {onBack && (
           <div
-            {...(!isProject ? titleBarDragDeep : {})}
-            className={`flex shrink-0 items-center border-b border-border/70 px-3 md:hidden ${
-              isProject ? "h-11" : `${TOP_ROW} ${CAPTION_BUTTONS_INSET}`
-            }`}
+            {...titleBarDragDeep}
+            className={`flex shrink-0 items-center border-b border-border/70 px-3 md:hidden ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
           >
             <button
               type="button"
               onClick={onBack}
               className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground"
             >
-              <ArrowLeft className="size-4" />
+              <Icon icon={ArrowLeft02Icon} className="size-4" />
               <FadeText>{rootTitle}</FadeText>
             </button>
           </div>
         )}
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center sm:p-8">
-          <WarningCircle className="size-6 text-destructive" />
+          <Icon icon={AlertCircleIcon} className="size-6 text-destructive" />
           <p className="text-base font-semibold text-foreground">Document unavailable</p>
           <p className="max-w-sm text-sm text-muted-foreground">{error ?? "This document may have been deleted."}</p>
           <Button
@@ -2036,12 +2035,12 @@ export function DocumentViewer({
       <DropdownMenuSeparator />
 
       <DropdownMenuItem onSelect={() => setUrlPanel("history")} className="text-sm">
-        <ClockCounterClockwise className="size-4" />
+        <Icon icon={HistoryIcon} className="size-4" />
         Version history
         <span className="ml-auto font-mono text-sm text-muted-foreground">v{doc.current_version_num}</span>
       </DropdownMenuItem>
       <DropdownMenuItem onSelect={() => openRagDrawer(doc.status === "failed" ? "info" : "chunks")} className="text-sm">
-        <Stack className="size-4" />
+        <Icon icon={Layers01Icon} className="size-4" />
         RAG &amp; Chunks
         <span
           className={`ml-auto text-sm ${
@@ -2068,19 +2067,19 @@ export function DocumentViewer({
         <>
           {isEditableMarkdown && (
             <DropdownMenuItem onSelect={() => setCheckpointOpen(true)} className="text-sm">
-              <FloppyDisk className="size-4" />
+              <Icon icon={FloppyDiskIcon} className="size-4" />
               Save named checkpoint…
             </DropdownMenuItem>
           )}
           <DropdownMenuItem onSelect={() => setRawSourceMode((prev) => !prev)} className="text-sm">
-            <CodeSimple className="size-4" />
+            <Icon icon={SourceCodeIcon} className="size-4" />
             {rawSourceMode ? "Rich editor view" : "Raw Markdown source"}
           </DropdownMenuItem>
           <DropdownMenuItem
             onSelect={() => void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, docReadOpts)}
             className="text-sm"
           >
-            <DownloadSimple className="size-4" />
+            <Icon icon={Download01Icon} className="size-4" />
             Download
           </DropdownMenuItem>
         </>
@@ -2092,7 +2091,7 @@ export function DocumentViewer({
               onSelect={() => replaceInputRef.current?.click()}
               className="text-sm"
             >
-              <UploadSimple className="size-4" />
+              <Icon icon={Upload01Icon} className="size-4" />
               Replace file
             </DropdownMenuItem>
           )}
@@ -2100,7 +2099,7 @@ export function DocumentViewer({
             onSelect={() => void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, docReadOpts)}
             className="text-sm"
           >
-            <DownloadSimple className="size-4" />
+            <Icon icon={Download01Icon} className="size-4" />
             Download original
           </DropdownMenuItem>
         </>
@@ -2114,12 +2113,12 @@ export function DocumentViewer({
           onSelect={() => void handleRetryIndex()}
           className="text-sm"
         >
-          <ArrowsClockwise className="size-4" />
+          <Icon icon={RefreshIcon} className="size-4" />
           Re-index
         </DropdownMenuItem>
       )}
       <DropdownMenuItem onSelect={() => void handleCopyLink()} className="text-sm">
-        <Link className="size-4" />
+        <Icon icon={Link01Icon} className="size-4" />
         Copy link
       </DropdownMenuItem>
       {isDocTrashed ? (
@@ -2128,7 +2127,7 @@ export function DocumentViewer({
             <>
               <DropdownMenuSeparator />
               <DropdownMenuItem disabled={restoringDoc} onSelect={() => void handleRestoreDoc()} className="text-sm">
-                <ArrowCounterClockwise className="size-4" />
+                <Icon icon={RotateCcwIcon} className="size-4" />
                 Restore
               </DropdownMenuItem>
             </>
@@ -2140,7 +2139,7 @@ export function DocumentViewer({
                 onSelect={() => setPermanentDeleteConfirmOpen(true)}
                 className="text-sm text-destructive focus:text-destructive"
               >
-                <Trash className="size-4" />
+                <Icon icon={Delete02Icon} className="size-4" />
                 Delete permanently
               </DropdownMenuItem>
             </>
@@ -2156,7 +2155,7 @@ export function DocumentViewer({
               onSelect={() => void handleMoveToTrash()}
               className="text-sm text-destructive focus:text-destructive"
             >
-              <Trash className="size-4" />
+              <Icon icon={Delete02Icon} className="size-4" />
               Move to trash
             </DropdownMenuItem>
           </>
@@ -2181,14 +2180,12 @@ export function DocumentViewer({
 
       {/* Minimal Top Bar matching ThreadHeader: breadcrumbs + title + single chevron dropdown; only Download / Edit on right */}
       <header
-        {...(!isProject ? titleBarDragDeep : {})}
+        {...titleBarDragDeep}
         onContextMenu={(e) => {
           e.preventDefault();
           setHeaderContextPoint({ x: e.clientX, y: e.clientY });
         }}
-        className={`flex shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border/70 bg-background px-3 sm:px-4 ${
-          isProject ? "h-11" : `${TOP_ROW} ${CAPTION_BUTTONS_INSET}`
-        }`}
+        className={`flex shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border/70 bg-background px-3 sm:px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
       >
         {/* Left: Mobile back / Desktop sidebar toggle + Breadcrumbs + Title + Chevron Menu */}
         <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
@@ -2199,7 +2196,7 @@ export function DocumentViewer({
               aria-label={isProject ? "Back to workspace" : "Back to space"}
               className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-1.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:hidden"
             >
-              <ArrowLeft className="size-4 shrink-0" />
+              <Icon icon={ArrowLeft02Icon} className="size-4 shrink-0" />
             </button>
           )}
 
@@ -2213,7 +2210,7 @@ export function DocumentViewer({
               aria-label={isProject ? "Show workspace tree" : "Show space tree"}
               className="hidden size-7 shrink-0 text-muted-foreground hover:text-foreground md:inline-flex"
             >
-              <CaretDoubleRight className="size-4" />
+              <Icon icon={ArrowRightDoubleIcon} className="size-4" />
             </Button>
           )}
 
@@ -2260,7 +2257,7 @@ export function DocumentViewer({
                 className="-ml-1 size-8 shrink-0 text-muted-foreground pointer-coarse:size-10"
                 aria-label="Document actions"
               >
-                <CaretDown className="size-4" />
+                <Icon icon={ArrowDown01Icon} className="size-4" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="w-64">
@@ -2294,18 +2291,18 @@ export function DocumentViewer({
                     onClick={() => void handleDiscardDraft({ exitEditMode: true, reloadLatest: true })}
                     className="h-7 gap-1 px-2 text-sm text-muted-foreground hover:text-foreground"
                   >
-                    <ArrowsClockwise className="size-3.5" />
+                    <Icon icon={RefreshIcon} className="size-3.5" />
                     Reload
                   </Button>
                 </>
               ) : saveState === "publishing" ? (
                 <span className="inline-flex items-center gap-1 px-1.5 text-sm text-muted-foreground">
-                  <SpinnerGap className="size-3.5 animate-spin" />
+                  <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
                   <span className="hidden sm:inline">Publishing…</span>
                 </span>
               ) : saveState === "saving_draft" ? (
                 <span className="inline-flex items-center gap-1 px-1.5 text-sm text-muted-foreground">
-                  <SpinnerGap className="size-3.5 animate-spin" />
+                  <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
                   <span className="hidden sm:inline">Saving draft…</span>
                 </span>
               ) : saveState === "dirty" ? (
@@ -2373,7 +2370,7 @@ export function DocumentViewer({
               aria-label="Download"
               className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
-              <DownloadSimple className="size-4" />
+              <Icon icon={Download01Icon} className="size-4" />
               <span className="hidden sm:inline">Download</span>
             </button>
           )}
@@ -2399,20 +2396,21 @@ export function DocumentViewer({
               {isEditMode ? (
                 <>
                   {saveState === "publishing" ? (
-                    <SpinnerGap className="size-3.5 animate-spin" />
+                    <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
                   ) : (
-                    <Check className="size-3.5" />
+                    <Icon icon={Tick02Icon} className="size-3.5" />
                   )}
                   <span>Done</span>
                 </>
               ) : (
                 <>
-                  <PencilSimple className="size-3.5 text-muted-foreground" />
+                  <Icon icon={PencilEdit01Icon} className="size-3.5 text-muted-foreground" />
                   <span>{detail.draft ? "Resume edit" : "Edit"}</span>
                 </>
               )}
             </button>
           )}
+          {headerActions}
         </div>
       </header>
 
@@ -2426,7 +2424,7 @@ export function DocumentViewer({
             className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-destructive/25 bg-destructive/5 px-4 py-2 text-sm text-foreground"
           >
             <div className="flex min-w-0 items-center gap-2">
-              <Trash className="size-4 shrink-0 text-destructive" aria-hidden="true" />
+              <Icon icon={Delete02Icon} className="size-4 shrink-0 text-destructive" aria-hidden="true" />
               <span className="min-w-0">
                 This page is in trash
                 {doc.deleted_at ? ` · Deleted ${relativeTime(doc.deleted_at)}` : ""}
@@ -2444,9 +2442,9 @@ export function DocumentViewer({
                   className="h-7 gap-1.5 px-2.5 text-sm"
                 >
                   {restoringDoc ? (
-                    <SpinnerGap className="size-3.5 animate-spin" />
+                    <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
                   ) : (
-                    <ArrowCounterClockwise className="size-3.5" />
+                    <Icon icon={RotateCcwIcon} className="size-3.5" />
                   )}
                   Restore
                 </Button>
@@ -2460,7 +2458,7 @@ export function DocumentViewer({
                   onClick={() => setPermanentDeleteConfirmOpen(true)}
                   className="h-7 gap-1.5 px-2.5 text-sm"
                 >
-                  <Trash className="size-3.5" />
+                  <Icon icon={Delete02Icon} className="size-3.5" />
                   Delete permanently
                 </Button>
               )}
@@ -2487,7 +2485,7 @@ export function DocumentViewer({
                 className="h-6 gap-1 px-2 text-sm"
                 onClick={() => void handleDiscardDraft({ exitEditMode: true, reloadLatest: true })}
               >
-                <ArrowsClockwise className="size-3" />
+                <Icon icon={RefreshIcon} className="size-3" />
                 Reload latest
               </Button>
               <Button
@@ -2548,7 +2546,7 @@ export function DocumentViewer({
               className="h-6 gap-1 px-2 text-sm"
               onClick={() => void fetchDetail({ forceHydrate: true })}
             >
-              <ArrowsClockwise className="size-3" />
+              <Icon icon={RefreshIcon} className="size-3" />
               Reload latest
             </Button>
           </div>
@@ -2583,9 +2581,9 @@ export function DocumentViewer({
                   onClick={() => void handleRestoreVersion(activeVersion)}
                 >
                   {restoringId === activeVersion.id ? (
-                    <SpinnerGap className="size-3 animate-spin" />
+                    <Icon icon={Loading02Icon} className="size-3 animate-spin" />
                   ) : (
-                    <ArrowCounterClockwise className="size-3" />
+                    <Icon icon={RotateCcwIcon} className="size-3" />
                   )}
                   Restore this version
                 </Button>
@@ -2632,7 +2630,7 @@ export function DocumentViewer({
             {isDraggingEditorImage && isEditableMarkdown && (
               <div className="pointer-events-none absolute inset-3 z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-primary/70 bg-background/80 backdrop-blur-xs">
                 <div className="flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-2.5 text-sm font-medium text-foreground shadow-sm">
-                  <Images className="size-4 text-primary" aria-hidden="true" />
+                  <Icon icon={Album02Icon} className="size-4 text-primary" aria-hidden="true" />
                   <span>Drop image to embed in page</span>
                 </div>
               </div>
@@ -2833,7 +2831,7 @@ export function DocumentViewer({
                   aria-label="Zoom out"
                   onClick={() => setImageZoom((z) => Math.max(0.5, Math.round((z - 0.25) * 100) / 100))}
                 >
-                  <MagnifyingGlassMinus className="size-3.5" />
+                  <Icon icon={SearchMinusIcon} className="size-3.5" />
                 </Button>
                 <button
                   type="button"
@@ -2850,7 +2848,7 @@ export function DocumentViewer({
                   aria-label="Zoom in"
                   onClick={() => setImageZoom((z) => Math.min(3, Math.round((z + 0.25) * 100) / 100))}
                 >
-                  <MagnifyingGlassPlus className="size-3.5" />
+                  <Icon icon={SearchAddIcon} className="size-3.5" />
                 </Button>
                 <span aria-hidden="true" className="mx-1 h-4 w-px bg-border" />
                 <Button
@@ -2862,7 +2860,7 @@ export function DocumentViewer({
                     void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, docReadOpts)
                   }
                 >
-                  <DownloadSimple className="size-3.5" />
+                  <Icon icon={Download01Icon} className="size-3.5" />
                   Download
                 </Button>
                 {effectiveCanEdit && (
@@ -2874,7 +2872,7 @@ export function DocumentViewer({
                     disabled={replacing}
                     onClick={() => replaceInputRef.current?.click()}
                   >
-                    <UploadSimple className="size-3.5" />
+                    <Icon icon={Upload01Icon} className="size-3.5" />
                     Replace
                   </Button>
                 )}
@@ -2922,7 +2920,11 @@ export function DocumentViewer({
                           });
                         }}
                       >
-                        {copiedCode ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
+                        {copiedCode ? (
+                          <Icon icon={Tick02Icon} className="size-3.5 text-emerald-600" />
+                        ) : (
+                          <Icon icon={Copy01Icon} className="size-3.5" />
+                        )}
                         {copiedCode ? "Copied" : "Copy"}
                       </Button>
                       <Button
@@ -2934,7 +2936,7 @@ export function DocumentViewer({
                           void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, docReadOpts)
                         }
                       >
-                        <DownloadSimple className="size-3.5" />
+                        <Icon icon={Download01Icon} className="size-3.5" />
                         Download
                       </Button>
                     </div>
@@ -2965,7 +2967,7 @@ export function DocumentViewer({
                       }
                       className="inline-flex items-center gap-1 font-medium text-foreground transition-colors hover:underline"
                     >
-                      <DownloadSimple className="size-3" />
+                      <Icon icon={Download01Icon} className="size-3" />
                       Download
                     </button>
                     {effectiveCanEdit && (
@@ -2977,7 +2979,7 @@ export function DocumentViewer({
                           onClick={() => replaceInputRef.current?.click()}
                           className="inline-flex items-center gap-1 font-medium text-foreground transition-colors hover:underline disabled:opacity-50"
                         >
-                          <UploadSimple className="size-3" />
+                          <Icon icon={Upload01Icon} className="size-3" />
                           Replace
                         </button>
                       </>
@@ -3102,7 +3104,7 @@ export function DocumentViewer({
               }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              {deleting && <SpinnerGap className="size-3.5 animate-spin" />}
+              {deleting && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
               Delete permanently
             </AlertDialogAction>
           </AlertDialogFooter>

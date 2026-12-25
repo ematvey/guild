@@ -99,6 +99,9 @@ only what the repo cannot tell you.
   Commit on a task branch, push it, and merge it with a PR. Never commit or
   merge directly on `develop` or `master`. After the PR merges, update the
   local branch from `origin`.
+- **Codex PR review requires a manual trigger.** Automatic review on PR open
+  is off; comment `@codex review` on a PR when a Codex review is needed (such
+  as a release promotion PR or a requested review pass).
 - **Sessions run this repo concurrently.** Check `git log` / `git status`
   for fresh commits before and after editing; pull/rebase rather than
   clobber.
@@ -190,5 +193,6 @@ only what the repo cannot tell you.
 - **Restate owns durable hosted execution.** The Guild worker runs hosted
   Turns, provisions Substrate sandbox Actors on demand, and calls Guild
   Gateway directly for model and MCP routing.
-  Paired-Machine shell calls (`project_exec`) pass the static policy in
-  `server/assets/exec_policy_base.rules` and claim an exact approval.
+  Paired-Machine shell calls (`machine_exec`) pass the static policy in
+  `server/assets/exec_policy_base.rules` and claim an exact approval when not
+  allowlisted.

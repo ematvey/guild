@@ -11,8 +11,8 @@ import (
 	"guild.dev/server/pkg/spaces"
 )
 
-// SpaceRefPrompt describes a Space or SpaceDocument explicitly attached
-// to a Turn via @-mention for prompt and search scoping.
+// SpaceRefPrompt describes a Space or SpaceDocument explicitly attached to a
+// Turn via @-mention for prompt and search scoping.
 type SpaceRefPrompt struct {
 	Kind  string
 	ID    string
@@ -25,7 +25,9 @@ func isSpaceTool(name string) bool {
 		name == "space_list_documents" ||
 		name == "space_read_document" ||
 		name == "space_create_document" ||
-		name == "space_update_document"
+		name == "space_update_document" ||
+		name == "space_create" ||
+		name == "project_link_space"
 }
 
 func spaceViewer(a *ActorIdentity) spaces.Viewer {
@@ -191,18 +193,58 @@ func spaceToolDefinitions() []toolDefinition {
 				},
 			},
 		},
+		{
+			Name:        "space_create",
+			Description: "Create a new standalone Space (always requires member approval). When called inside a Project, links the new Space to the current Project by default unless link_to_project is false.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"name"},
+				"properties": map[string]any{
+					"name": map[string]any{
+						"type":        "string",
+						"description": "Display name for the new Space.",
+					},
+					"description": map[string]any{
+						"type":        "string",
+						"description": "Optional short description of what belongs in the Space.",
+					},
+					"link_to_project": map[string]any{
+						"type":        "boolean",
+						"description": "When inside a Project, link the newly created Space to that Project (defaults to true).",
+					},
+				},
+			},
+		},
+		{
+			Name:        "project_link_space",
+			Description: "Link an existing accessible standalone Space to the current Project (always requires member approval). Linking does not widen the Space's sharing permissions.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"space_id"},
+				"properties": map[string]any{
+					"space_id": map[string]any{
+						"type":        "string",
+						"description": "UUID of the standalone Space to link to the current Project.",
+					},
+					"project_id": map[string]any{
+						"type":        "string",
+						"description": "Optional Project UUID (defaults to the active Thread's Project).",
+					},
+				},
+			},
+		},
 	}
 }
 
 type spaceListItem struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Description   string `json:"description"`
-	Kind          string `json:"kind"`
-	AutoSearch    bool   `json:"auto_search"`
-	AgentWritable bool   `json:"agent_writable"`
-	DocumentCount int    `json:"document_count"`
-	IndexingCount int    `json:"indexing_count"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Description     string `json:"description"`
+	Kind            string `json:"kind"`
+	AgentWritable   bool   `json:"agent_writable"`
+	LinkedToProject bool   `json:"linked_to_project,omitempty"`
+	DocumentCount   int    `json:"document_count"`
+	IndexingCount   int    `json:"indexing_count"`
 }
 
 func toSpaceListItem(r spaces.SpaceSummary) spaceListItem {
@@ -211,11 +253,26 @@ func toSpaceListItem(r spaces.SpaceSummary) spaceListItem {
 		Name:          r.Name,
 		Description:   r.Description,
 		Kind:          r.Kind,
-		AutoSearch:    r.AutoSearch,
 		AgentWritable: r.AgentWritable,
 		DocumentCount: r.DocumentCount,
 		IndexingCount: r.IndexingCount,
 	}
+}
+
+func (h *Handler) linkedProjectSpaceIDs(ctx context.Context, actor *ActorIdentity) map[string]bool {
+	out := make(map[string]bool)
+	if h == nil || h.deps.Projects == nil || actor == nil || !crypto.IsUUID(strings.TrimSpace(actor.ProjectID)) {
+		return out
+	}
+	isAdmin := strings.EqualFold(strings.TrimSpace(actor.Role), "admin")
+	linked, err := h.deps.Projects.ListLinkedSpaces(ctx, actor.OrgID, strings.TrimSpace(actor.ProjectID), actor.UserID, isAdmin)
+	if err != nil {
+		return out
+	}
+	for _, ls := range linked {
+		out[ls.SpaceID] = true
+	}
+	return out
 }
 
 func (h *Handler) callSpaceList(ctx context.Context, actor *ActorIdentity) map[string]any {
@@ -227,21 +284,14 @@ func (h *Handler) callSpaceList(ctx context.Context, actor *ActorIdentity) map[s
 	if err != nil {
 		return toolError(err.Error())
 	}
-	items := make([]spaceListItem, 0, len(rows)+1)
-	seen := make(map[string]struct{}, len(rows)+1)
-
-	if projSpaceID := strings.TrimSpace(actor.ProjectSpaceID); crypto.IsUUID(projSpaceID) {
-		if projSpace, perr := h.deps.Spaces.GetSummary(ctx, viewer, projSpaceID); perr == nil && projSpace != nil {
-			items = append(items, toSpaceListItem(*projSpace))
-			seen[projSpace.ID] = struct{}{}
-		}
-	}
+	linkedIDs := h.linkedProjectSpaceIDs(ctx, actor)
+	items := make([]spaceListItem, 0, len(rows))
 	for _, r := range rows {
-		if _, dup := seen[r.ID]; dup {
-			continue
+		item := toSpaceListItem(r)
+		if linkedIDs[r.ID] {
+			item.LinkedToProject = true
 		}
-		seen[r.ID] = struct{}{}
-		items = append(items, toSpaceListItem(r))
+		items = append(items, item)
 	}
 	return toolJSON(map[string]any{"spaces": items})
 }
@@ -531,29 +581,6 @@ func (h *Handler) callSpaceSearch(ctx context.Context, actor *ActorIdentity, arg
 		DocumentIDs: documentIDs,
 		Limit:       limit,
 	}
-	if len(spaceIDs) == 0 && len(documentIDs) == 0 {
-		req.AutoSearchOnly = true
-		if projSpaceID := strings.TrimSpace(actor.ProjectSpaceID); crypto.IsUUID(projSpaceID) {
-			req.ProjectSpaceID = projSpaceID
-		}
-		if len(actor.SpaceRefs) > 0 {
-			seen := make(map[string]struct{}, len(actor.SpaceRefs))
-			for _, ref := range actor.SpaceRefs {
-				if strings.ToLower(strings.TrimSpace(ref.Kind)) != "space" {
-					continue
-				}
-				id := strings.TrimSpace(ref.ID)
-				if !crypto.IsUUID(id) {
-					continue
-				}
-				if _, dup := seen[id]; dup {
-					continue
-				}
-				seen[id] = struct{}{}
-				req.IncludeSpaceIDs = append(req.IncludeSpaceIDs, id)
-			}
-		}
-	}
 
 	resp, err := h.deps.Spaces.Search(ctx, spaceViewer(actor), req)
 	if err != nil {
@@ -820,6 +847,89 @@ func (h *Handler) callSpaceUpdateDocument(ctx context.Context, actor *ActorIdent
 	})
 }
 
+func (h *Handler) callSpaceCreate(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
+	if h.deps.Spaces == nil {
+		return toolError("spaces service is not configured")
+	}
+	name := strings.TrimSpace(strArg(args, "name"))
+	if name == "" {
+		return toolError("name is required")
+	}
+	description := strings.TrimSpace(strArg(args, "description"))
+	viewer := spaceViewer(actor)
+
+	created, err := h.deps.Spaces.CreateSpace(ctx, viewer, name, description, spaces.VisibilityPrivate)
+	if err != nil {
+		return toolError(err.Error())
+	}
+	// Enable agent_writable on a Space explicitly approved for agent creation so
+	// the agent can immediately author documents inside it.
+	writable := true
+	if updated, uerr := h.deps.Spaces.UpdateSpace(ctx, viewer, created.ID, spaces.UpdateSpaceInput{
+		AgentWritable: &writable,
+	}); uerr == nil && updated != nil {
+		created = updated
+	}
+
+	linkToProject := true
+	if raw, ok := args["link_to_project"].(bool); ok {
+		linkToProject = raw
+	}
+	var linkedProjectID string
+	if linkToProject && h.deps.Projects != nil && crypto.IsUUID(strings.TrimSpace(actor.ProjectID)) {
+		pid := strings.TrimSpace(actor.ProjectID)
+		if _, lerr := h.deps.Projects.LinkSpace(ctx, actor.OrgID, pid, created.ID, actor.UserID, viewer.IsAdmin()); lerr == nil {
+			linkedProjectID = pid
+		}
+	}
+
+	out := map[string]any{
+		"space_id":       created.ID,
+		"name":           created.Name,
+		"description":    created.Description,
+		"visibility":     created.Visibility,
+		"agent_writable": created.AgentWritable,
+		"url":            fmt.Sprintf("/spaces/%s", created.ID),
+	}
+	if linkedProjectID != "" {
+		out["linked_project_id"] = linkedProjectID
+	}
+	return toolJSON(out)
+}
+
+func (h *Handler) callProjectLinkSpace(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
+	if h.deps.Projects == nil {
+		return toolError("projects store is not configured")
+	}
+	spaceID := strings.TrimSpace(strArg(args, "space_id"))
+	if !crypto.IsUUID(spaceID) {
+		return toolError("valid space_id is required")
+	}
+	projectID := strings.TrimSpace(strArg(args, "project_id"))
+	if projectID == "" {
+		projectID = strings.TrimSpace(actor.ProjectID)
+	}
+	if !crypto.IsUUID(projectID) {
+		return toolError("no active Project to link this Space to; pass project_id or run inside a Project thread")
+	}
+	isAdmin := strings.EqualFold(strings.TrimSpace(actor.Role), "admin")
+	linked, err := h.deps.Projects.LinkSpace(ctx, actor.OrgID, projectID, spaceID, actor.UserID, isAdmin)
+	if err != nil {
+		return toolError(err.Error())
+	}
+	return toolJSON(map[string]any{
+		"project_id":            projectID,
+		"space_id":              linked.SpaceID,
+		"name":                  linked.Name,
+		"visibility":            linked.Visibility,
+		"can_edit":              linked.CanEdit,
+		"agent_writable":        linked.AgentWritable,
+		"missing_members_count": linked.MissingMembersCount,
+		"missing_org_wide":      linked.MissingOrgWide,
+		"url":                   fmt.Sprintf("/spaces/%s", linked.SpaceID),
+	})
+}
+
 func spaceDocumentURL(spaceID, docID string) string {
 	return fmt.Sprintf("/spaces/%s/doc/%s", spaceID, docID)
 }
@@ -895,14 +1005,18 @@ func (h *Handler) BuildSpacesPromptSection(
 		standaloneSpaces = nil
 	}
 
-	var projSpace *spaces.SpaceSummary
-	if projSpaceID := strings.TrimSpace(actor.ProjectSpaceID); crypto.IsUUID(projSpaceID) {
-		if ps, perr := h.deps.Spaces.GetSummary(ctx, viewer, projSpaceID); perr == nil && ps != nil {
-			projSpace = ps
+	linkedSpaceIDs := h.linkedProjectSpaceIDs(ctx, actor)
+	var linkedSpaces []spaces.SpaceSummary
+	var otherStandalone []spaces.SpaceSummary
+	for _, sp := range standaloneSpaces {
+		if linkedSpaceIDs[sp.ID] {
+			linkedSpaces = append(linkedSpaces, sp)
+		} else {
+			otherStandalone = append(otherStandalone, sp)
 		}
 	}
 
-	if projSpace == nil && len(standaloneSpaces) == 0 && len(refs) == 0 {
+	if len(standaloneSpaces) == 0 && len(refs) == 0 {
 		return ""
 	}
 
@@ -912,10 +1026,7 @@ func (h *Handler) BuildSpacesPromptSection(
 			defaultSet[trimmed] = true
 		}
 	}
-	visibleByID := make(map[string]spaces.SpaceSummary, len(standaloneSpaces)+1)
-	if projSpace != nil {
-		visibleByID[projSpace.ID] = *projSpace
-	}
+	visibleByID := make(map[string]spaces.SpaceSummary, len(standaloneSpaces))
 	var visibleDefaults []string
 	for _, sp := range standaloneSpaces {
 		visibleByID[sp.ID] = sp
@@ -925,41 +1036,46 @@ func (h *Handler) BuildSpacesPromptSection(
 	}
 
 	var b strings.Builder
-	b.WriteString("## Spaces & Project Workspace\n")
-	b.WriteString("You can browse, search, read, and (where editable) author Markdown documents across Spaces and Project workspaces using `spaces_list`, `spaces_search`, `space_list_documents`, `space_read_document`, `space_create_document`, and `space_update_document`.\n")
-	b.WriteString("Use `space_list_documents(space_id)` (with optional `path`) to browse folders and documents in a Space or Project workspace instead of guessing search queries or running shell `ls` on `/data/workspace`.\n")
-
-	if projSpace != nil {
-		name := sanitizePromptLine(projSpace.Name, 80)
-		docWord := "documents"
-		if projSpace.DocumentCount == 1 {
-			docWord = "document"
-		}
-		writableTag := "(read-only)"
-		if projSpace.AgentWritable && projSpace.CanEdit {
-			writableTag = "(editable)"
-		}
-		b.WriteString("\nCurrent Project workspace Space:\n")
-		fmt.Fprintf(&b, "- **%s** (`%s`, %d %s) [project workspace] %s — this Project's documents live in this Space; use `space_list_documents(space_id: \"%s\")` to browse them (not shell `ls` on `/data/workspace`), and unscoped `spaces_search` automatically includes this Space", name, projSpace.ID, projSpace.DocumentCount, docWord, writableTag, projSpace.ID)
-		if projSpace.AgentWritable && projSpace.CanEdit {
-			b.WriteString("; you may create or update Markdown documents here with `space_create_document` / `space_update_document`")
-		}
-		b.WriteString(".\n")
+	b.WriteString("## Spaces\n")
+	b.WriteString("You can browse, search, read, and (where editable) author Markdown documents across Spaces using `spaces_list`, `spaces_search`, `space_list_documents`, `space_read_document`, `space_create_document`, and `space_update_document`.\n")
+	b.WriteString("Use `space_list_documents(space_id)` (with optional `path`) to browse folders and documents in a Space instead of guessing search queries or running shell `ls` on `/data/workspace`.\n")
+	if crypto.IsUUID(strings.TrimSpace(actor.ProjectID)) {
+		b.WriteString("Inside a Project, you may read and search any accessible Space freely. Author new documents in a Space linked to this Project; if you want to write to an unlinked Space, call `project_link_space(space_id)` first to ask the member to link it, or call `space_create(name, description)` to create and link a new Space (both require member approval).\n")
+	} else {
+		b.WriteString("You can create a new standalone Space with `space_create(name, description)` (requires member approval).\n")
 	}
 
-	if len(standaloneSpaces) > 0 {
+	if len(linkedSpaces) > 0 {
+		b.WriteString("\nLinked Spaces for this Project (included automatically in unscoped `spaces_search`):\n")
+		for _, sp := range linkedSpaces {
+			name := sanitizePromptLine(sp.Name, 80)
+			desc := sanitizePromptLine(sp.Description, 120)
+			writableTag := "(read-only)"
+			if sp.AgentWritable && sp.CanEdit {
+				writableTag = "(editable)"
+			}
+			docWord := "documents"
+			if sp.DocumentCount == 1 {
+				docWord = "document"
+			}
+			if desc != "" {
+				fmt.Fprintf(&b, "- **%s** (`%s`, %d %s) [linked to project] %s — %s\n", name, sp.ID, sp.DocumentCount, docWord, writableTag, desc)
+			} else {
+				fmt.Fprintf(&b, "- **%s** (`%s`, %d %s) [linked to project] %s\n", name, sp.ID, sp.DocumentCount, docWord, writableTag)
+			}
+		}
+	}
+
+	if len(otherStandalone) > 0 {
 		b.WriteString("\nAccessible Spaces:\n")
 		const maxListed = 25
-		shown := min(len(standaloneSpaces), maxListed)
-		for _, sp := range standaloneSpaces[:shown] {
+		shown := min(len(otherStandalone), maxListed)
+		for _, sp := range otherStandalone[:shown] {
 			name := sanitizePromptLine(sp.Name, 80)
 			desc := sanitizePromptLine(sp.Description, 120)
 			var tags []string
 			if defaultSet[sp.ID] {
 				tags = append(tags, "[profile default]")
-			}
-			if !sp.AutoSearch {
-				tags = append(tags, "(on-demand; pass space_ids to search)")
 			}
 			if sp.AgentWritable && sp.CanEdit {
 				tags = append(tags, "(editable)")
@@ -978,8 +1094,8 @@ func (h *Handler) BuildSpacesPromptSection(
 				fmt.Fprintf(&b, "- **%s** (`%s`, %d %s)%s\n", name, sp.ID, sp.DocumentCount, docWord, tag)
 			}
 		}
-		if len(standaloneSpaces) > maxListed {
-			fmt.Fprintf(&b, "- … and %d more (call `spaces_list` to view all)\n", len(standaloneSpaces)-maxListed)
+		if len(otherStandalone) > maxListed {
+			fmt.Fprintf(&b, "- … and %d more (call `spaces_list` to view all)\n", len(otherStandalone)-maxListed)
 		}
 	}
 

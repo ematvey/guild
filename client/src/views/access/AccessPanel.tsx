@@ -4,7 +4,8 @@
 // management.
 
 import { useEffect, useState } from "react";
-import { Globe, SpinnerGap, Trash, User, Users } from "@phosphor-icons/react";
+import { Delete02Icon, Globe02Icon, Loading02Icon, UserIcon, UserMultiple02Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Avatar, UserIdentity } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
@@ -18,17 +19,17 @@ import type { AccessEntry, AccessLevel, AccessPerson, AccessTeam } from "@guild/
 import { getAccess, listAccessPeople, listAccessTeams, putAccess, type AccessKind } from "./access-api";
 import { FadeText } from "@guild/ui/components/fade-text";
 
-const KIND_NOUN: Record<AccessKind, string> = { agent: "agent", app: "app" };
+const KIND_NOUN: Record<AccessKind, string> = { agent: "agent", app: "app", project: "project" };
 
-function Icon({ entry }: { entry: AccessEntry }) {
-  if (entry.subject_kind === "org") return <Globe className="size-4 text-muted-foreground" />;
-  if (entry.subject_kind === "team") return <Users className="size-4 text-muted-foreground" />;
+function SubjectIcon({ entry }: { entry: AccessEntry }) {
+  if (entry.subject_kind === "org") return <Icon icon={Globe02Icon} className="size-4 text-muted-foreground" />;
+  if (entry.subject_kind === "team") return <Icon icon={UserMultiple02Icon} className="size-4 text-muted-foreground" />;
   return (
     <Avatar
       src={entry.subject_avatar_url}
       name={entry.subject_label}
       email={entry.subject_email}
-      className="size-6 text-[10px]"
+      className="size-6 text-2xs"
     />
   );
 }
@@ -55,7 +56,7 @@ function EntryRow({
 
   return (
     <li className="flex items-center gap-2.5 rounded-md border border-border px-3 py-2.5">
-      <Icon entry={entry} />
+      <SubjectIcon entry={entry} />
       <div className="min-w-0 flex-1">
         <FadeText as="div" className="text-sm font-medium leading-tight">
           {entry.subject_label}
@@ -87,7 +88,7 @@ function EntryRow({
         disabled={disabled}
         onClick={onRemove}
       >
-        <Trash className="size-4" />
+        <Icon icon={Delete02Icon} className="size-4" />
       </Button>
     </li>
   );
@@ -220,14 +221,14 @@ export function AccessPanel({ kind, id, disabled = false }: { kind: AccessKind; 
         <div className="flex flex-wrap items-center gap-1.5">
           {!hasOrg && (
             <Button type="button" variant="outline" size="sm" onClick={addOrg} disabled={busy}>
-              <Globe /> Everyone in the org
+              <Icon icon={Globe02Icon} /> Everyone in the org
             </Button>
           )}
           {teamChoices.length > 0 && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button type="button" variant="outline" size="sm" disabled={busy}>
-                  <Users /> Add a team
+                  <Icon icon={UserMultiple02Icon} /> Add a team
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start" className="max-h-72 overflow-y-auto">
@@ -249,7 +250,7 @@ export function AccessPanel({ kind, id, disabled = false }: { kind: AccessKind; 
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button type="button" variant="outline" size="sm" disabled={busy}>
-                  <User /> Add a person
+                  <Icon icon={UserIcon} /> Add a person
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start" className="max-h-72 max-w-80 overflow-y-auto">
@@ -267,7 +268,7 @@ export function AccessPanel({ kind, id, disabled = false }: { kind: AccessKind; 
               </DropdownMenuContent>
             </DropdownMenu>
           )}
-          {busy && <SpinnerGap className="size-4 animate-spin text-muted-foreground" />}
+          {busy && <Icon icon={Loading02Icon} className="size-4 animate-spin text-muted-foreground" />}
         </div>
       )}
       {error !== null && (

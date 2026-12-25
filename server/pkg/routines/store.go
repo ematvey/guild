@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
-	"guild.dev/server/pkg/org"
 )
 
 const (
@@ -158,11 +157,6 @@ type UpdateInput struct {
 	CallerIsAdmin   bool
 	CallerTeams     []string
 	CallerAuthKnown bool
-}
-
-// NativeScheduleDisabler disables an upstream native schedule during cutover.
-type NativeScheduleDisabler interface {
-	DisableNativeSchedule(ctx context.Context, orgID, nativeScheduleID string) error
 }
 
 // Store manages Member-owned Routines and durable occurrence claims in PostgreSQL.
@@ -1005,104 +999,31 @@ func (s *Store) ResolveRoutineExecutionTarget(ctx context.Context, r Routine, fa
 		}
 		return profileSlug, nil
 	}
-	return s.ResolveRoutineKagentAgent(ctx, r.OrgID, fallbackAgent)
+	return s.ResolveDefaultRoutineProfile(ctx, r.OrgID, fallbackAgent)
 }
 
-// ResolveRoutineKagentAgent resolves the Routine execution target for orgID from
-// org_kv['routine_kagent_agent'], the org's default routine Profile slug (v0.9),
-// or fallbackAgent.
-func (s *Store) ResolveRoutineKagentAgent(ctx context.Context, orgID, fallbackAgent string) (string, error) {
-	var saved string
+// ResolveDefaultRoutineProfile resolves the Routine execution target for orgID from
+// the org's default routine Profile slug or fallbackAgent.
+func (s *Store) ResolveDefaultRoutineProfile(ctx context.Context, orgID, fallbackAgent string) (string, error) {
+	var profileSlug string
 	err := s.pool.QueryRow(ctx,
-		`SELECT value FROM org_kv WHERE org_id = $1::uuid AND key = $2`,
-		orgID, org.KVRoutineKagentAgent,
-	).Scan(&saved)
+		`SELECT slug FROM profiles
+		 WHERE org_id = $1::uuid
+		 ORDER BY is_default_routine DESC, is_default_thread DESC, created_at ASC
+		 LIMIT 1`,
+		orgID,
+	).Scan(&profileSlug)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
-	target := strings.TrimSpace(saved)
-	if target == "" {
-		var profileSlug string
-		pErr := s.pool.QueryRow(ctx,
-			`SELECT slug FROM profiles
-			 WHERE org_id = $1::uuid
-			 ORDER BY is_default_routine DESC, is_default_thread DESC, created_at ASC
-			 LIMIT 1`,
-			orgID,
-		).Scan(&profileSlug)
-		if pErr == nil && strings.TrimSpace(profileSlug) != "" {
-			target = strings.TrimSpace(profileSlug)
-		}
-	}
+	target := strings.TrimSpace(profileSlug)
 	if target == "" {
 		target = strings.TrimSpace(fallbackAgent)
 	}
 	if target == "" {
-		return "", errors.New("routine execution profile is not configured: configure a default Profile or routine_kagent_agent in Control Center")
+		return "", errors.New("routine execution profile is not configured: configure a default Profile in Control Center")
 	}
 	return target, nil
-}
-
-// CutoverNativeSchedule disables the upstream native schedule first, records it in
-// retired_native_schedule_id, clears kagent_schedule_id, and activates Guild
-// scheduling while preserving all historical runs and Threads.
-func (s *Store) CutoverNativeSchedule(ctx context.Context, routineID string, nativeDisabler NativeScheduleDisabler) (*Routine, error) {
-	cur, err := s.GetByID(ctx, routineID)
-	if err != nil {
-		return nil, err
-	}
-	if cur.KagentScheduleID == nil || strings.TrimSpace(*cur.KagentScheduleID) == "" {
-		return cur, nil
-	}
-	nativeID := strings.TrimSpace(*cur.KagentScheduleID)
-	if nativeDisabler == nil {
-		return nil, errors.New("native schedule disabler is required before activating Guild scheduling")
-	}
-	// Step 1: disable upstream kagent schedule FIRST so two schedulers can never overlap.
-	if err := nativeDisabler.DisableNativeSchedule(ctx, cur.OrgID, nativeID); err != nil {
-		return nil, fmt.Errorf("disable upstream kagent schedule %s before cutover: %w", nativeID, err)
-	}
-
-	// Step 2: atomically retire the native schedule reference and activate Guild next_run_at.
-	var updated *Routine
-	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		locked, err := scanRoutine(tx.QueryRow(ctx,
-			fmt.Sprintf(`SELECT %s FROM agent_routines WHERE id = $1::uuid FOR UPDATE`, routineSelectColumns),
-			routineID,
-		))
-		if err != nil {
-			return err
-		}
-		var nextRun *time.Time
-		if locked.Enabled && locked.Schedule != "" {
-			nt, err := NextFireTime(locked.Schedule, locked.Timezone, s.now())
-			if err != nil {
-				return err
-			}
-			nextRun = &nt
-		}
-		r, err := scanRoutine(tx.QueryRow(ctx,
-			fmt.Sprintf(`UPDATE agent_routines SET
-			   retired_native_schedule_id = COALESCE(kagent_schedule_id, retired_native_schedule_id),
-			   kagent_schedule_id = NULL,
-			   kagent_schedule_paused = NULL,
-			   kagent_next_execution_at = NULL,
-			   next_run_at = COALESCE($2, next_run_at),
-			   updated_at = now()
-			 WHERE id = $1::uuid
-			 RETURNING %s`, routineSelectColumns),
-			routineID, nextRun,
-		))
-		if err != nil {
-			return err
-		}
-		updated = r
-		return notifyRoutinesTx(ctx, tx, locked.OrgID, locked.OwnerUserID, routineID, "cutover")
-	})
-	if err != nil {
-		return nil, err
-	}
-	return updated, nil
 }
 
 // HasActiveDeliveryChat reports whether chatID references an active, non-archived,

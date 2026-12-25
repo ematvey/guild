@@ -19,7 +19,8 @@ import type { EditorView } from "@tiptap/pm/view";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { common, createLowlight } from "lowlight";
-import { SpinnerGap, X } from "@phosphor-icons/react";
+import { Cancel01Icon, Loading02Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { openExternal } from "../../../lib/open-external";
 import { parseSpaceDocCitation } from "../../markdown";
@@ -742,7 +743,7 @@ export function RichMarkdownEditor({
           role="status"
           className="mb-3 inline-flex items-center gap-2 self-start rounded-md border border-border bg-card px-2.5 py-1 text-sm text-muted-foreground shadow-xs"
         >
-          <SpinnerGap className="size-3.5 animate-spin" aria-hidden="true" />
+          <Icon icon={Loading02Icon} className="size-3.5 animate-spin" aria-hidden="true" />
           <span>{uploadingCount === 1 ? "Uploading image…" : `Uploading ${uploadingCount} images…`}</span>
         </div>
       )}
@@ -759,7 +760,7 @@ export function RichMarkdownEditor({
             onClick={() => setUploadError(null)}
             className="inline-flex size-5 items-center justify-center rounded hover:bg-destructive/15"
           >
-            <X className="size-3.5" aria-hidden="true" />
+            <Icon icon={Cancel01Icon} className="size-3.5" aria-hidden="true" />
           </button>
         </div>
       )}

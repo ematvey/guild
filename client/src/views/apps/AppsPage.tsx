@@ -6,19 +6,20 @@ import { PageHeader } from "../../components/page-header";
 
 import { useEffect, useState } from "react";
 import {
-  WarningCircle,
-  CheckCircle,
-  CaretDown,
-  Globe,
-  SquaresFour,
-  Chat,
-  Plug,
-  Plus,
-  ShieldCheck,
-  Trash,
-  Users,
-  Lightning,
-} from "@phosphor-icons/react";
+  Add01Icon,
+  AlertCircleIcon,
+  ArrowDown01Icon,
+  BubbleChatIcon,
+  CheckmarkCircle02Icon,
+  DashboardSquare01Icon,
+  Delete02Icon,
+  FlashIcon,
+  Globe02Icon,
+  Plug01Icon,
+  ShieldCheckIcon,
+  UserMultiple02Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Avatar } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
 import { EmptyState } from "@guild/ui/components/empty-state";
@@ -75,20 +76,20 @@ function AccessStatusBadge({
   if (!status || status === "ready") {
     return (
       <span className="inline-flex shrink-0 items-center gap-1 text-sm font-medium text-emerald-700 dark:text-emerald-400">
-        <CheckCircle className="size-3.5" /> Ready
+        <Icon icon={CheckmarkCircle02Icon} className="size-3.5" /> Ready
       </span>
     );
   }
   if (status === "needs_connection") {
     return (
       <span className="inline-flex shrink-0 items-center gap-1 text-sm font-medium text-amber-800 dark:text-amber-300">
-        <Plug className="size-3.5" /> Connect {missingConnections?.join(", ") || "account"}
+        <Icon icon={Plug01Icon} className="size-3.5" /> Connect {missingConnections?.join(", ") || "account"}
       </span>
     );
   }
   return (
     <span className="inline-flex shrink-0 items-center gap-1 text-sm font-medium text-muted-foreground">
-      <WarningCircle className="size-3.5" /> Unavailable
+      <Icon icon={AlertCircleIcon} className="size-3.5" /> Unavailable
     </span>
   );
 }
@@ -171,10 +172,12 @@ function AppRow({
         <span className="min-w-0 flex-1">
           <span className="flex flex-wrap items-center gap-1.5">
             <FadeText className="text-sm font-medium">{app.name}</FadeText>
-            {app.visibility === "org" && <Globe aria-label="Shared with the org" className="size-3 shrink-0" />}
+            {app.visibility === "org" && (
+              <Icon icon={Globe02Icon} aria-label="Shared with the org" className="size-3 shrink-0" />
+            )}
             {appHasLiveTools(app) && (
               <span className="inline-flex items-center gap-1 text-sm text-muted-foreground">
-                <Lightning className="size-3.5" /> {liveToolsLabel(app)}
+                <Icon icon={FlashIcon} className="size-3.5" /> {liveToolsLabel(app)}
               </span>
             )}
             {app.access_status && (
@@ -211,7 +214,7 @@ function NoApps() {
   return (
     <div className="flex h-full items-center justify-center p-6">
       <EmptyState
-        icon={SquaresFour}
+        icon={DashboardSquare01Icon}
         title="Apps your agents build"
         hint={
           <>
@@ -284,7 +287,7 @@ function AppHeader({
         <>
           <span aria-hidden="true">·</span>
           <span className="inline-flex items-center gap-1 text-muted-foreground">
-            <Lightning className="size-3.5" /> {liveToolsLabel(app)}
+            <Icon icon={FlashIcon} className="size-3.5" /> {liveToolsLabel(app)}
           </span>
         </>
       )}
@@ -303,17 +306,17 @@ function AppHeader({
       )}
       {onOpenChat !== null && app.chat_id !== null && (
         <DropdownMenuItem onSelect={() => onOpenChat(app.chat_id!)}>
-          <Chat className="size-4" /> Open the chat that built it
+          <Icon icon={BubbleChatIcon} className="size-4" /> Open the chat that built it
         </DropdownMenuItem>
       )}
       {canSimulateTeams && (
         <DropdownMenuItem onSelect={() => onOpenTeamSim()}>
-          <ShieldCheck className="size-4" /> Team access simulation
+          <Icon icon={ShieldCheckIcon} className="size-4" /> Team access simulation
         </DropdownMenuItem>
       )}
       {canShare && (
         <DropdownMenuItem onSelect={() => onEditAccess()}>
-          <Users className="size-4" /> Sharing
+          <Icon icon={UserMultiple02Icon} className="size-4" /> Sharing
         </DropdownMenuItem>
       )}
       {canDelete && (
@@ -329,7 +332,7 @@ function AppHeader({
               });
             }}
           >
-            <Trash className="size-4" /> Delete
+            <Icon icon={Delete02Icon} className="size-4" /> Delete
           </DropdownMenuItem>
         </>
       )}
@@ -347,7 +350,7 @@ function AppHeader({
             title={work ? "App options" : undefined}
             disabled={busy}
           >
-            {work ? <CaretDown aria-hidden="true" /> : "Manage"}
+            {work ? <Icon icon={ArrowDown01Icon} aria-hidden="true" /> : "Manage"}
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align={work ? "start" : "end"} className={work ? "w-80 max-w-[calc(100vw-2rem)]" : "w-56"}>
@@ -409,7 +412,7 @@ function AppHeader({
             </span>
             {onOpenConnections && (
               <Button size="sm" variant="outline" onClick={onOpenConnections}>
-                <Plug className="size-3.5" /> Open Connections
+                <Icon icon={Plug01Icon} className="size-3.5" /> Open Connections
               </Button>
             )}
           </div>
@@ -568,7 +571,7 @@ export function AppsPage({
     ) : missing ? (
       <div className="flex h-full items-center justify-center p-6">
         <EmptyState
-          icon={SquaresFour}
+          icon={DashboardSquare01Icon}
           title="This app is gone"
           hint="It was deleted, or its owner stopped sharing it."
           action={
@@ -607,7 +610,7 @@ export function AppsPage({
                   title="Create app in chat"
                   onClick={onCreateApp}
                 >
-                  <Plus />
+                  <Icon icon={Add01Icon} />
                 </Button>
               )
             }
@@ -628,7 +631,7 @@ export function AppsPage({
             ) : apps?.length === 0 ? (
               <NoApps />
             ) : visible.length === 0 ? (
-              <EmptyState icon={SquaresFour} title="No matching apps" />
+              <EmptyState icon={DashboardSquare01Icon} title="No matching apps" />
             ) : (
               groups
                 .filter(({ items }) => items.length > 0)
@@ -658,11 +661,11 @@ export function AppsPage({
           {rowContext && (
             <>
               <DropdownMenuItem onSelect={() => navigate({ appId: rowContext.app.id })}>
-                <SquaresFour className="size-4" /> Open app
+                <Icon icon={DashboardSquare01Icon} className="size-4" /> Open app
               </DropdownMenuItem>
               {onOpenChat !== null && rowContext.app.chat_id !== null && (
                 <DropdownMenuItem onSelect={() => onOpenChat(rowContext.app.chat_id!)}>
-                  <Chat className="size-4" /> Open the chat that built it
+                  <Icon icon={BubbleChatIcon} className="size-4" /> Open the chat that built it
                 </DropdownMenuItem>
               )}
             </>
@@ -684,7 +687,7 @@ export function AppsPage({
             <span className="font-medium text-primary [overflow-wrap:anywhere]">{row.original.name}</span>
             {appHasLiveTools(row.original) && (
               <span className="inline-flex items-center gap-1 text-sm text-muted-foreground">
-                <Lightning className="size-3.5" /> {liveToolsLabel(row.original)}
+                <Icon icon={FlashIcon} className="size-3.5" /> {liveToolsLabel(row.original)}
               </span>
             )}
           </span>
@@ -733,7 +736,9 @@ export function AppsPage({
           search={(app) => `${app.name} ${app.description ?? ""} ${app.owner_label}`}
           searchPlaceholder="Search apps"
           onRowClick={(app) => navigate({ appId: app.id })}
-          empty={<EmptyState icon={SquaresFour} title={apps?.length ? "No matching apps" : "No apps published"} />}
+          empty={
+            <EmptyState icon={DashboardSquare01Icon} title={apps?.length ? "No matching apps" : "No apps published"} />
+          }
         />
       </div>
     </section>

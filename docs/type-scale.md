@@ -4,10 +4,11 @@ One scale, three roles. Every element that shows text belongs to one of
 them. A view names a step; it never sets a size of its own.
 
 The steps live in `packages/ui/src/theme.css` (`--text-3xs` … `--text-2xl`).
-A narrow screen shifts every step up by two pixels; nothing else changes.
-`body` carries `text-sm`, so an element that names no step still lands on
-the scale. Guild uses three classes across every section, including personal
-settings and organizational settings: UI text uses `text-sm` (14 px
+Mobile viewports (`<= 767 px`, matching `useIsMobile`) shift every step up
+by four pixels, with `--ui-scale` scaling icons, spacing, and controls to
+match. `body` carries `text-sm`, so an element that names no step still lands
+on the scale. Guild uses three classes across every section, including
+personal settings and organizational settings: UI text uses `text-sm` (14 px
 default), content uses `text-base` (15 px default), and page titles use
 `text-lg`, one step above content (17 px default). Appearance offers seven
 fixed sizes, and Command/Control + and − step through them. Each size also
@@ -46,9 +47,9 @@ without changing desktop density; the composer stays compact on a mouse.
   deliberate exception is the chat reading surface, which sets
   `leading-[1.85]` with generous paragraph spacing (`space-y-4`): prose in
   a conversation needs more vertical air than chrome does.
-- **One icon set, one stroke weight.** Every surface uses **Phosphor Icons**
-  (`@phosphor-icons/react`, `regular` weight via `IconContext`), sized
-  strictly by the role table above.
+- **One icon set, one stroke weight.** Every surface uses **Hugeicons**
+  (`@hugeicons/core-free-icons` rendered through `@guild/ui/components/icon`
+  at stroke width `1.85`), sized strictly by the role table above.
 - **Crisp Inter Variable rendering.** `packages/ui/src/theme.css` loads Inter
   Variable with both `wght` and `opsz` axes plus real variable italics
   (`standard.css` and `standard-italic.css`), uses standard weights (`400`
@@ -60,12 +61,14 @@ without changing desktop density; the composer stays compact on a mouse.
   forbidden across Work and Control Center; show status and metadata with
   plain muted or semantic text, a subtle status dot, or `·`-separated
   metadata.
-- **The phone shifts the text steps.** It adds two pixels to each text step
-  and three pixels to each line height, and layout spacing follows that
-  effective UI size.
+- **The phone shifts the text and icon scale.** Mobile viewports (`<= 767 px`)
+  add four pixels to each text step and six pixels to each line height, and
+  `--ui-scale` scales icons, touch controls, and layout spacing to match.
 - **Native window chrome does not scale.** The first row beside the macOS
   traffic lights and the Windows caption buttons keeps the Medium layout and
-  text tokens at every Appearance size.
+  text tokens at every Appearance size. On web without native window controls,
+  that lock applies at desktop widths (`md:`) so mobile headers inherit the
+  mobile font and icon scale.
 
 ## Adding an element
 

@@ -1897,22 +1897,19 @@ func (s *Store) HasConversationHistory(ctx context.Context, chatID string) (bool
 }
 
 type runtimeTurnPayload struct {
-	Principal      *PrincipalInfo          `json:"principal,omitempty"`
-	UserMessage    string                  `json:"user_message,omitempty"`
-	AttachmentIDs  []string                `json:"attachment_ids,omitempty"`
-	ProjectID      *string                 `json:"project_id,omitempty"`
-	MachineID      *string                 `json:"machine_id,omitempty"`
-	MachineLabel   *string                 `json:"machine_label,omitempty"`
-	MachineBinding *threads.MachineBinding `json:"machine_binding,omitempty"`
-	Unattended     bool                    `json:"unattended,omitempty"`
-	SendMode       string                  `json:"send_mode,omitempty"`
-	Metadata       map[string]string       `json:"metadata,omitempty"`
-	PrincipalKind  string                  `json:"principal_kind,omitempty"`
-	PrincipalRole  string                  `json:"principal_role,omitempty"`
-	PrincipalEmail string                  `json:"principal_email,omitempty"`
-	OIDCRoles      []string                `json:"oidc_roles,omitempty"`
-	TurnNum        int                     `json:"turn_num,omitempty"`
-	Usage          *UsageCheckpoint        `json:"usage,omitempty"`
+	Principal      *PrincipalInfo    `json:"principal,omitempty"`
+	UserMessage    string            `json:"user_message,omitempty"`
+	AttachmentIDs  []string          `json:"attachment_ids,omitempty"`
+	ProjectID      *string           `json:"project_id,omitempty"`
+	Unattended     bool              `json:"unattended,omitempty"`
+	SendMode       string            `json:"send_mode,omitempty"`
+	Metadata       map[string]string `json:"metadata,omitempty"`
+	PrincipalKind  string            `json:"principal_kind,omitempty"`
+	PrincipalRole  string            `json:"principal_role,omitempty"`
+	PrincipalEmail string            `json:"principal_email,omitempty"`
+	OIDCRoles      []string          `json:"oidc_roles,omitempty"`
+	TurnNum        int               `json:"turn_num,omitempty"`
+	Usage          *UsageCheckpoint  `json:"usage,omitempty"`
 }
 
 // AcceptRuntimeTurnCommand durably inserts a v0.9 turn_commands row (for user_message,
@@ -2001,12 +1998,12 @@ func acceptRuntimeTurnCommandTx(ctx context.Context, tx pgx.Tx, in RuntimeTurnIn
 	}
 
 	var out threads.TurnCommand
-	var projID, machineID, machineLabel *string
+	var projID *string
 	var archivedAt *time.Time
 	err = tx.QueryRow(ctx, `
-		SELECT project_id::text, machine_id, machine_label, archived_at
+		SELECT project_id::text, archived_at
 		FROM chats WHERE id = $1::uuid AND org_id = $2::uuid AND deleted_at IS NULL FOR UPDATE
-	`, in.ChatID, in.OrgID).Scan(&projID, &machineID, &machineLabel, &archivedAt)
+	`, in.ChatID, in.OrgID).Scan(&projID, &archivedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, "", ErrNotFound("no such thread")
 	}
@@ -2064,8 +2061,6 @@ func acceptRuntimeTurnCommandTx(ctx context.Context, tx pgx.Tx, in RuntimeTurnIn
 	}
 	if p.ProjectID == nil {
 		p.ProjectID = projID
-		p.MachineID = machineID
-		p.MachineLabel = machineLabel
 	}
 	if in.StopAndSend {
 		p.SendMode = "stop_and_send"
@@ -2191,23 +2186,7 @@ func (s *Store) AdmitNextTurn(ctx context.Context, chatID string) (*AdmittedTurn
 			SET status = 'running',
 			    invocation_id = 'runtime:' || tc.position,
 			    runtime_run_id = tc.id::text,
-			    payload = (tc.payload - 'machine_binding')
-			      || COALESCE(
-			        (SELECT jsonb_build_object(
-			           'machine_binding',
-			           jsonb_build_object(
-			             'project_id', p.id::text,
-			             'machine_id', p.machine_id,
-			             'folder_path', p.folder
-			           )
-			         )
-			         FROM projects p
-			         WHERE p.id = COALESCE(NULLIF(tc.payload->>'project_id', '')::uuid, c.project_id)
-			           AND p.org_id = tc.org_id
-			           AND p.user_id = tc.user_id
-			           AND p.archived_at IS NULL),
-			        '{}'::jsonb
-			      )
+			    payload = tc.payload - 'machine_binding'
 			FROM chats c
 			WHERE c.id = $1::uuid AND c.id = tc.chat_id
 			  AND tc.id = (
@@ -2251,7 +2230,6 @@ func (s *Store) AdmitNextTurn(ctx context.Context, chatID string) (*AdmittedTurn
 		cmd.Unattended = p.Unattended
 		cmd.SendMode = p.SendMode
 		cmd.Metadata = p.Metadata
-		cmd.MachineBinding = p.MachineBinding
 		cmd.PrincipalKind = p.PrincipalKind
 		cmd.PrincipalRole = p.PrincipalRole
 		cmd.PrincipalEmail = p.PrincipalEmail
@@ -2540,7 +2518,6 @@ func (s *Store) ActiveRunningTurns(ctx context.Context, chatID string) ([]Admitt
 		cmd.Unattended = p.Unattended
 		cmd.SendMode = p.SendMode
 		cmd.Metadata = p.Metadata
-		cmd.MachineBinding = p.MachineBinding
 		cmd.PrincipalKind = p.PrincipalKind
 		cmd.PrincipalRole = p.PrincipalRole
 		cmd.PrincipalEmail = p.PrincipalEmail

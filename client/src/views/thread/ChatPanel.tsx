@@ -5,13 +5,12 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { readDraft, writeDraft } from "../../lib/drafts";
-import { HAS_ENGINE, HAS_SHELL, apiUrl } from "../../lib/session";
+import { HAS_SHELL, apiUrl } from "../../lib/session";
 import { runningWebBundle, useWorkspaceIdentity, webBundleOutdated } from "../../lib/workspace-store";
-import { machineId } from "../../lib/machine-rpc";
 import { chatProjectOf, type PickedProject } from "../projects/projects";
 import { titleBarDrag } from "../../lib/titlebar";
 import { ThreadOverlays } from "./ThreadOverlays";
-import { agentDeleting, busyFrom, remoteMachine, pruneStopping, threadAccess, threadFacts } from "./status";
+import { agentDeleting, busyFrom, pruneStopping, threadAccess, threadFacts } from "./status";
 import { CHAT_ROOT, type ChatRoute } from "./route";
 import type { PushRoute } from "./hooks/use-thread-route";
 import { ThreadPane } from "./thread-pane";
@@ -20,8 +19,12 @@ import { ThreadHeader } from "./thread-header";
 import { ThreadComposer } from "./thread-composer";
 import { SubagentsPanel } from "./components/SubagentsPanel";
 import { NotificationsOffer } from "./notifications-offer";
+import { chatPaginationStore, isChatInventoryIncomplete } from "./chat-stores";
 import { useChatData } from "./hooks/use-chat-data";
 import { useThreadStore } from "./hooks/use-thread-store";
+import type { SpaceRef } from "@guild/wire/rest";
+import type { ChatApprovalMode } from "../../lib/api/approvals";
+import type { DraftAttachment } from "../../lib/outgoing-command";
 import { useComposer } from "./hooks/use-composer";
 import { useOutgoing } from "./hooks/use-outgoing";
 import { useMemberSocket } from "./hooks/use-member-socket";
@@ -33,12 +36,22 @@ import { PreviewPane, type PreviewTab } from "./preview/PreviewPane";
 import { PreviewProvider, type OpenPreview } from "./preview/PreviewContext";
 import type { PreviewRef } from "./route";
 
+export interface StartProjectChatOptions {
+  prompt: string;
+  attachments?: DraftAttachment[];
+  spaceRefs?: SpaceRef[];
+  approvalMode?: ChatApprovalMode | "default";
+}
+
 /** The chat column's imperative handle for the outer shell: navigation and
  *  route pages call these without subscribing to chat state. */
 export interface ChatBridge {
   focusComposer: () => void;
   /** Writes the creation prompt into the scratch draft and opens a new chat. */
   openCreationChat: (request: string) => void;
+  /** Starts and sends a new thread directly inside a Project from Project Home.
+   *  Returns false when the send cannot be accepted yet (e.g. another scratch send is in flight). */
+  startProjectChat: (project: PickedProject, opts: StartProjectChatOptions) => boolean;
   /** Requests a fresh WebSocket sync (used by Org Activity conversation views). */
   resync: () => void;
 }
@@ -89,8 +102,8 @@ export const ChatPanel = memo(function ChatPanel({
   onOnboarded,
   bridgeRef,
 }: ChatPanelProps) {
-  const { chats, chatStatus, subagentTrees, archivedChats, projects, machines } = useChatData();
-  const { renameChat, archiveChat, unarchiveChat, deleteChat } = useChatActions();
+  const { chats, chatStatus, subagentTrees, archivedChats, projects } = useChatData();
+  const { renameChat, archiveChat, unarchiveChat, deleteChat, moveChatToProject } = useChatActions();
   const [previewTabs, setPreviewTabs] = useState<PreviewTab[]>([]);
   const previewRef = route.preview ?? null;
   const openPreview = useCallback<OpenPreview>(
@@ -159,6 +172,7 @@ export const ChatPanel = memo(function ChatPanel({
     navigating,
     compacting,
     compactionAvailable,
+    approvalMode: threadApprovalMode,
     hasMore,
     phase,
     phaseStartedAt,
@@ -179,6 +193,7 @@ export const ChatPanel = memo(function ChatPanel({
     addFiles,
     restoreForChat,
     gcDraftKeys,
+    deleteDraftForChat,
     draftStorage,
   } = composer;
   const allAgents = useAgentList();
@@ -191,15 +206,15 @@ export const ChatPanel = memo(function ChatPanel({
   // own frame has not arrived yet. A reconnect cannot leave it stuck: the
   // resync's frame retires the pending send and `generating` takes over.
   const busy = busyFrom(openGenerating, pendingSend, viewChatId);
-  // The chat a pre-send pick belongs to: the first send creates the chat and
-  // persists the picked mode; the load effect below skips that chat once so
-  // the pick survives instead of being refetched back to "default".
-  const justCreatedApprovalRef = useRef<string | null>(null);
   // The chat this client just created: it has no sidebar row yet, so it
   // reads as an unknown thread rather than a read-only one until the row
   // lands.
   const justCreatedChatRef = useRef<string | null>(null);
-  const approval = useApprovalMode({ chatId: viewChatId, justCreatedApprovalRef });
+  const approval = useApprovalMode({
+    chatId: viewChatId,
+    threadApprovalMode,
+    store: thread.store,
+  });
   // The composer's project binding. The chip renders only when a project
   // is actually bound or pre-picked (project context) — a plain chat-mode
   // chat shows no project affordance at all. On a new (unsent) chat the
@@ -211,13 +226,19 @@ export const ChatPanel = memo(function ChatPanel({
   const openRow = viewChatId
     ? (chats?.find((c) => c.id === viewChatId) ?? archivedChats?.find((c) => c.id === viewChatId))
     : undefined;
+  // Reconcile the URL's projectId if the open chat is moved between projects
+  // (from the sidebar or from another connected session).
+  useEffect(() => {
+    if (!chatId || !openRow || openRow.id !== chatId) return;
+    const actualProjectId = openRow.project_id ?? null;
+    if (actualProjectId !== route.projectId) {
+      pushRoute({ projectId: actualProjectId }, { replace: true });
+    }
+  }, [chatId, openRow, route.projectId, pushRoute]);
   // The visible chat's subtree, from the per-chat map the socket fills. It
   // survives navigation, so returning to a chat renders its tree at once.
   const subagentNodes = viewChatId ? (subagentTrees[viewChatId] ?? []) : [];
   const currentProject = pickedProject ?? chatProjectOf(openRow);
-  // This client's own engine: its machine runs its own tools, so it is never
-  // a remote machine with presence to show.
-  const localMachineId = HAS_ENGINE ? machineId() : undefined;
   const outgoing = useOutgoing({
     composer,
     thread,
@@ -230,7 +251,6 @@ export const ChatPanel = memo(function ChatPanel({
       pickedProjectRef,
       approvalMode: approval.approvalMode,
     },
-    justCreatedApprovalRef,
     justCreatedChatRef,
     pushRoute,
   });
@@ -249,6 +269,7 @@ export const ChatPanel = memo(function ChatPanel({
     notificationScope: `${apiUrl("")}\n${email}`,
     agentsRoute: route.agents,
     role,
+    onChatDeleted: deleteDraftForChat,
   });
   // A thread open that outlives the first wait asks the socket for one more
   // sync (see use-thread-store's state wait).
@@ -287,11 +308,7 @@ export const ChatPanel = memo(function ChatPanel({
       return;
     }
     const p = projects?.find((x) => x.id === route.projectId);
-    setPickedProject(
-      p
-        ? { id: p.id, name: p.name, machine_label: p.machine_label }
-        : { id: route.projectId, name: "", machine_label: undefined },
-    );
+    setPickedProject(p ? { id: p.id, name: p.name } : { id: route.projectId, name: "" });
   }, [route.chatId, route.newChat, route.projectId, projects]);
 
   // Draft GC: per-chat draft keys would otherwise accumulate forever and
@@ -300,6 +317,8 @@ export const ChatPanel = memo(function ChatPanel({
   // key always stay, and unloaded lists prune nothing. A live activity
   // stamp rebuilds the chat array without changing the id set, so the
   // expensive localStorage walk runs only when membership changes.
+  const chatPagination = chatPaginationStore.use();
+  const hasMoreDraftScope = isChatInventoryIncomplete(chatPagination);
   const draftGcSignature = useRef<string | null>(null);
   const gcDraftKeysRef = useRef(gcDraftKeys);
   gcDraftKeysRef.current = gcDraftKeys;
@@ -314,11 +333,13 @@ export const ChatPanel = memo(function ChatPanel({
       (archivedChats ?? [])
         .map((c) => c.id)
         .sort()
-        .join(",");
+        .join(",") +
+      "|" +
+      (hasMoreDraftScope ? "1" : "0");
     if (draftGcSignature.current === signature) return;
     draftGcSignature.current = signature;
-    gcDraftKeysRef.current(chats, archivedChats);
-  }, [chats, archivedChats]);
+    gcDraftKeysRef.current(chats, archivedChats, hasMoreDraftScope);
+  }, [chats, archivedChats, hasMoreDraftScope]);
 
   // Chat switches keep cached content visible until the socket's History
   // frame overwrites it, then request a fresh sync for the new chat. The
@@ -433,15 +454,17 @@ export const ChatPanel = memo(function ChatPanel({
     await deleteChat(viewChatId);
     pushRoute(CHAT_ROOT);
   }, [viewChatId, deleteChat, pushRoute]);
-  const boundProject = projects?.find((project) => project.id === currentProject?.id);
-  const projectChat = currentProject && openRow?.project_id === currentProject.id ? openRow : undefined;
-  const isCloudOnlyProject = boundProject !== undefined && !boundProject.machine_id;
-  const projectMachineId = isCloudOnlyProject
-    ? undefined
-    : (projectChat?.machine_id ?? (boundProject?.machine_id || undefined));
-  const machineLabel = isCloudOnlyProject ? null : (projectChat?.machine_label ?? currentProject?.machine_label);
-  const machine = remoteMachine({ machineId: projectMachineId, rowLabel: machineLabel, machines, localMachineId });
-  const projectMachineLabel = isCloudOnlyProject ? null : (machine?.label ?? machineLabel);
+  const headerMoveToProject = useCallback(
+    async (projectId: string | null) => {
+      if (!viewChatId) return;
+      const ok = await moveChatToProject(viewChatId, projectId);
+      if (ok) {
+        pushRoute({ projectId }, { replace: true });
+      }
+    },
+    [viewChatId, moveChatToProject, pushRoute],
+  );
+  const projectMachineLabel = null;
 
   const loadEarlierNearTop = useCallback(() => {
     void loadEarlier();
@@ -567,6 +590,21 @@ export const ChatPanel = memo(function ChatPanel({
       composer.setPrompt(prompt);
       onNewChat();
     },
+    startProjectChat: (project: PickedProject, opts: StartProjectChatOptions) => {
+      if (!outgoing.canSendMessage(opts.prompt, opts.attachments)) return false;
+      pickedProjectRef.current = project;
+      setPickedProject(project);
+      if (opts.approvalMode && opts.approvalMode !== "default") {
+        approval.pickApprovalMode(opts.approvalMode);
+      }
+      void outgoing.send("normal", opts.prompt, {
+        attachments: opts.attachments,
+        spaceRefs: opts.spaceRefs,
+        approvalMode: opts.approvalMode,
+        preserveOriginDraft: true,
+      });
+      return true;
+    },
     resync: () => socketRef.current?.resync(),
   };
 
@@ -577,18 +615,8 @@ export const ChatPanel = memo(function ChatPanel({
     !holdingFirstSend &&
     access === "writable" &&
     !assistantInbox;
-  const onlineMachines = useMemo(
-    () => (machines ?? []).filter((m) => m.connected).map((m) => ({ name: m.name })),
-    [machines],
-  );
   const availableProjects = useMemo<PickedProject[]>(
-    () =>
-      (projects ?? []).map((p) => ({
-        id: p.id,
-        name: p.name,
-        machine_label: p.machine_label,
-        folder: p.folder || undefined,
-      })),
+    () => (projects ?? []).map((p) => ({ id: p.id, name: p.name })),
     [projects],
   );
   const handlePickProject = useCallback(
@@ -631,7 +659,7 @@ export const ChatPanel = memo(function ChatPanel({
         {...titleBarDrag}
         className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${hasTopHeader && !isMobile && !sidebarCollapsed ? "-mt-[44px]" : ""}`}
         onDragOver={(e) => {
-          if (![...e.dataTransfer.types].includes("Files")) return;
+          if (routePage || ![...e.dataTransfer.types].includes("Files")) return;
           e.preventDefault();
           setDragOver(true);
         }}
@@ -640,6 +668,7 @@ export const ChatPanel = memo(function ChatPanel({
           if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragOver(false);
         }}
         onDrop={(e) => {
+          if (routePage) return;
           const files = Array.from(e.dataTransfer.files ?? []);
           if (files.length === 0) return;
           e.preventDefault();
@@ -675,7 +704,7 @@ export const ChatPanel = memo(function ChatPanel({
                       : null
                 }
                 machineLabel={projectMachineLabel}
-                machineOnline={machine?.online}
+                machineOnline={undefined}
                 onOpenDevices={() => onOpenSettingsSection("machine")}
                 onOpenProject={(projectId) => {
                   pushRoute({ ...CHAT_ROOT, projectId });
@@ -698,9 +727,11 @@ export const ChatPanel = memo(function ChatPanel({
                 onRename={renameOpenChat}
                 onArchiveToggle={headerArchive}
                 onDelete={headerDelete}
+                projects={projects ?? []}
+                onMoveToProject={headerMoveToProject}
               />
 
-              <div className="relative z-10 shrink-0 [&:not(:empty)]:pt-11">
+              <div className="relative z-10 shrink-0 [&:not(:empty)]:pt-[calc(var(--spacing)*11+env(safe-area-inset-top)+0.5rem)]">
                 <NotificationsOffer />
 
                 <SubagentsPanel
@@ -774,10 +805,9 @@ export const ChatPanel = memo(function ChatPanel({
                 availableProjects={availableProjects}
                 onPickProject={handlePickProject}
                 machineLabel={projectMachineLabel}
-                machineOnline={machine?.online}
+                machineOnline={undefined}
                 centered={isNewThreadCentered}
                 centeredHeading={currentProject ? `Work in ${currentProject.name}` : "What should we work on?"}
-                onlineMachines={onlineMachines}
                 setComposerEl={scroll.setComposerEl}
               />
             </div>
@@ -805,8 +835,6 @@ export const ChatPanel = memo(function ChatPanel({
         onCloseCreateProject={onCloseCreateProject}
         onboarded={onboarded}
         onOnboarded={onOnboarded}
-        machines={machines}
-        projects={projects}
         pushRoute={pushRoute}
       />
     </>

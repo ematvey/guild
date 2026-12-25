@@ -117,7 +117,6 @@ func TestUsageAggregatesUnknownTokensAndScoping(t *testing.T) {
 	mux := http.NewServeMux()
 	h := analytics.NewHandler(
 		store,
-		nil,
 		func(next http.Handler) http.Handler { return next },
 		func(ctx context.Context) (analytics.Caller, bool) {
 			c, ok := ctx.Value(callerKey{}).(analytics.Caller)
@@ -383,7 +382,6 @@ func TestActivityConversationsFromPGAndRetiredCoordinator(t *testing.T) {
 	mux := http.NewServeMux()
 	h := analytics.NewHandler(
 		store,
-		nil,
 		func(next http.Handler) http.Handler { return next },
 		func(ctx context.Context) (analytics.Caller, bool) {
 			c, ok := ctx.Value(callerKey{}).(analytics.Caller)
@@ -573,7 +571,6 @@ func TestAgentThreadsListCreateAndTurns(t *testing.T) {
 	mux := http.NewServeMux()
 	h := analytics.NewHandler(
 		store,
-		nil,
 		func(next http.Handler) http.Handler { return next },
 		func(ctx context.Context) (analytics.Caller, bool) {
 			c, ok := ctx.Value(callerKey{}).(analytics.Caller)

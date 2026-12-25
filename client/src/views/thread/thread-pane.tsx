@@ -13,7 +13,14 @@ import {
   type UIEvent,
 } from "react";
 import Markdown from "react-markdown";
-import { ArrowDown, ArrowElbowUpLeft, SpinnerGap } from "@phosphor-icons/react";
+import {
+  ArrowDown02Icon,
+  CornerUpLeftIcon,
+  Folder01Icon,
+  Layers01Icon,
+  Loading02Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, chatUrlTransform, mdComponents, WRAP_ANYWHERE } from "../markdown";
 import { FRAME_ROW_CLASS, FrameToggleContext } from "../frame";
@@ -37,7 +44,56 @@ import { QuestionCard } from "./question-card";
 import { TurnRail, type TurnRailItem } from "./components/TurnRail";
 import { GenuiPlacementContext, answersAfter } from "../genui/actions";
 import { AttachmentImageThumb, AttachmentFileChip } from "./attachments";
+import { findInlineSpaceMentions, useMentionableSpaces, type MentionableSpace } from "./hooks/use-composer";
 import { FadeText } from "@guild/ui/components/fade-text";
+
+/** Renders user message text with inline `@Space` / `@Project` mentions styled
+ *  as plain inline links with an icon (no pill background or border). */
+function UserMessageText({ text, items }: { text: string; items: readonly MentionableSpace[] }) {
+  const matches = useMemo(() => findInlineSpaceMentions(text, items), [text, items]);
+  if (matches.length === 0) {
+    return <div className="whitespace-pre-wrap">{text}</div>;
+  }
+  const nodes: React.ReactNode[] = [];
+  let cursor = 0;
+  for (const m of matches) {
+    if (m.start > cursor) {
+      nodes.push(<span key={`t-${cursor}`}>{text.slice(cursor, m.start)}</span>);
+    }
+    const isProject = m.item.kind === "project";
+    const href =
+      isProject && m.item.projectId
+        ? `/project/${encodeURIComponent(m.item.projectId)}`
+        : `/spaces/${encodeURIComponent(m.item.id)}`;
+    nodes.push(
+      <a
+        key={`m-${m.start}`}
+        href={href}
+        title={isProject ? `Open project: ${m.item.name}` : `Open space: ${m.item.name}`}
+        onClick={(e) => {
+          if (e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+            e.preventDefault();
+            window.history.pushState(null, "", href);
+            window.dispatchEvent(new PopStateEvent("popstate"));
+          }
+        }}
+        className="inline-flex items-center gap-1 align-baseline font-medium text-foreground underline decoration-foreground/30 underline-offset-4 transition-colors hover:decoration-foreground"
+      >
+        {isProject ? (
+          <Icon icon={Folder01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        ) : (
+          <Icon icon={Layers01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        )}
+        <span>{m.item.name}</span>
+      </a>,
+    );
+    cursor = m.end;
+  }
+  if (cursor < text.length) {
+    nodes.push(<span key={`t-${cursor}`}>{text.slice(cursor)}</span>);
+  }
+  return <div className="whitespace-pre-wrap">{nodes}</div>;
+}
 
 /** A settled or live agent text block. Markdown parsing dominates a long
  *  transcript, and the reducer keeps earlier block objects identical across
@@ -195,7 +251,7 @@ const TextBlock = memo(function TextBlock({
             onClick={() => onOpenOrigin?.(origin.chat_id)}
             className="flex w-fit items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
           >
-            <ArrowElbowUpLeft className="size-3.5 shrink-0" aria-hidden="true" />
+            <Icon icon={CornerUpLeftIcon} className="size-3.5 shrink-0" aria-hidden="true" />
             <FadeText>Opened by the agent run</FadeText>
             <FadeText className="max-w-56 text-foreground">{origin.title}</FadeText>
           </button>
@@ -475,6 +531,7 @@ export function ThreadPane({
     return sections;
   }, [transcriptGroups]);
 
+  const mentionableSpaces = useMentionableSpaces();
   const sectionElements = useMemo(() => {
     const trailingElements = (
       <>
@@ -498,7 +555,7 @@ export function ThreadPane({
             exact FRAME_ROW_CLASS 28px chrome geometry as CompactionCard. */}
         {compacting && (
           <div className={`${FRAME_ROW_CLASS} text-muted-foreground`}>
-            <SpinnerGap className="size-3.5 shrink-0 animate-spin" />
+            <Icon icon={Loading02Icon} className="size-3.5 shrink-0 animate-spin" />
             <span>Compacting thread…</span>
           </div>
         )}
@@ -571,7 +628,7 @@ export function ThreadPane({
             <div
               className={`rounded-2xl bg-[var(--chat-user-message,var(--secondary))] px-4 py-2.5 text-base leading-[1.85] ${WRAP_ANYWHERE}`}
             >
-              {e.b.text && <div className="whitespace-pre-wrap">{e.b.text}</div>}
+              {e.b.text && <UserMessageText text={e.b.text} items={mentionableSpaces} />}
               {e.b.attachments && e.b.attachments.length > 0 && (
                 <div className="mt-1 flex max-w-full flex-wrap items-start justify-end gap-2">
                   {e.b.attachments
@@ -688,6 +745,7 @@ export function ThreadPane({
     highlightedSeq,
     expandSeq,
     revealKey,
+    mentionableSpaces,
   ]);
 
   if (blocks.length === 0) {
@@ -713,12 +771,12 @@ export function ThreadPane({
         <div
           ref={scroll.pane}
           data-scrollable
-          className="min-h-0 flex-1 overflow-x-clip overflow-y-auto overscroll-none [overflow-anchor:none] [scrollbar-gutter:stable] md:px-14"
+          className="min-h-0 flex-1 overflow-x-clip overflow-y-auto overscroll-none [overflow-anchor:none] [scrollbar-gutter:stable] md:pl-7 md:pr-2 lg:px-8"
           onScroll={handlePaneScroll}
         >
           <div
             ref={scroll.setContentEl}
-            className={`${CHAT_COLUMN_CLASS} flex flex-col gap-6 px-4 pt-16 text-sm text-[var(--chat-foreground)] [&_strong]:text-foreground [&_b]:text-foreground`}
+            className={`${CHAT_COLUMN_CLASS} flex flex-col gap-6 px-4 pt-[calc(var(--spacing)*20+env(safe-area-inset-top))] text-sm text-[var(--chat-foreground)] [&_strong]:text-foreground [&_b]:text-foreground`}
             style={{ paddingBottom: scroll.composerH + 8 }}
           >
             {originLink && originAsThreadLink && (
@@ -728,7 +786,7 @@ export function ThreadPane({
                   onClick={() => onOpenChat(originLink.chat_id)}
                   className="flex w-fit items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
                 >
-                  <ArrowElbowUpLeft className="size-3.5 shrink-0" aria-hidden="true" />
+                  <Icon icon={CornerUpLeftIcon} className="size-3.5 shrink-0" aria-hidden="true" />
                   <FadeText>Latest routine run</FadeText>
                   <FadeText className="max-w-56 text-foreground">{originLink.title}</FadeText>
                 </button>
@@ -770,7 +828,7 @@ export function ThreadPane({
           above the composer so it never covers it. */}
       {!scroll.atBottom && (
         <div
-          className="pointer-events-none absolute inset-x-0 z-20 px-3 sm:px-4 md:px-14"
+          className="pointer-events-none absolute inset-x-0 z-20 px-3 sm:px-4 md:pl-10 md:pr-4 lg:px-10"
           style={{ bottom: scroll.composerH }}
         >
           <div className={`${CHAT_COLUMN_CLASS} flex justify-end`}>
@@ -781,7 +839,7 @@ export function ThreadPane({
               title="Scroll to the bottom"
               className="pointer-events-auto flex size-9 items-center justify-center rounded-full border border-border bg-card text-muted-foreground shadow-lg transition-colors hover:bg-muted hover:text-foreground pointer-coarse:size-10"
             >
-              <ArrowDown className="size-4" />
+              <Icon icon={ArrowDown02Icon} className="size-4" />
             </button>
           </div>
         </div>

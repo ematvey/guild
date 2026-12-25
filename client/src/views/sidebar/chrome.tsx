@@ -1,4 +1,5 @@
-import { SidebarSimple, Sidebar, X } from "@phosphor-icons/react";
+import { Cancel01Icon, PanelLeftIcon, SidebarLeftIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { DesktopTooltip } from "../../components/desktop-tooltip";
@@ -28,7 +29,7 @@ export function CollapseButton({ onCollapse, expanded }: { onCollapse?: () => vo
         aria-expanded={expanded}
         aria-controls={expanded === undefined ? undefined : "work-sidebar"}
       >
-        {expanded === false ? <Sidebar /> : <SidebarSimple />}
+        {expanded === false ? <Icon icon={SidebarLeftIcon} /> : <Icon icon={PanelLeftIcon} />}
       </Button>
     </DesktopTooltip>
   ) : null;
@@ -46,7 +47,7 @@ export function CloseSidebarButton({ onClose }: { onClose: () => void }) {
       onClick={onClose}
       aria-label="Close sidebar"
     >
-      <X />
+      <Icon icon={Cancel01Icon} />
     </Button>
   );
 }

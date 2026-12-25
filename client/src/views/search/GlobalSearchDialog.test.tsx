@@ -213,13 +213,12 @@ describe("GlobalSearchPalette", () => {
     fireEvent.click(within(listbox).getByText("Deploy checklist").closest("button")!);
     expect(props.onOpenChat).toHaveBeenCalledWith("c-hit", 5);
 
-    // Clicking a project-workspace Space doc routes to /project/<id>/workspace/doc/<docId>.
+    // Clicking a Space doc routes to /spaces/<spaceId>/doc/<docId>.
     fireEvent.click(within(listbox).getByText("Nebula Runbook").closest("button")!);
     expect(props.onNavigate).toHaveBeenCalledWith(
       expect.objectContaining({
         searchOpen: false,
-        projectId: "p-1",
-        projectWorkspace: { docId: "doc-1", chunk: 2, page: 4 },
+        spaces: { spaceId: "sp-proj", docId: "doc-1", chunk: 2, page: 4 },
       }),
     );
 

@@ -445,6 +445,10 @@ const CAPABILITIES: &[&str] = &[
     RAW_READ_OP,
     PROJECT_READ_OP,
     PROJECT_WRITE_OP,
+    MACHINE_READ_TOOL,
+    MACHINE_WRITE_TOOL,
+    MACHINE_EDIT_TOOL,
+    MACHINE_EXEC_TOOL,
     PROJECT_READ_TOOL,
     PROJECT_WRITE_TOOL,
     PROJECT_EDIT_TOOL,
@@ -537,6 +541,10 @@ struct ExecOutcome {
 const RAW_READ_OP: &str = "fs.read_raw_v1";
 const PROJECT_READ_OP: &str = "fs.read_project_v1";
 const PROJECT_WRITE_OP: &str = "fs.write_project_v1";
+const MACHINE_READ_TOOL: &str = "machine_read";
+const MACHINE_WRITE_TOOL: &str = "machine_write";
+const MACHINE_EDIT_TOOL: &str = "machine_edit";
+const MACHINE_EXEC_TOOL: &str = "machine_exec";
 const PROJECT_READ_TOOL: &str = "project_read";
 const PROJECT_WRITE_TOOL: &str = "project_write";
 const PROJECT_EDIT_TOOL: &str = "project_edit";
@@ -636,7 +644,7 @@ async fn execute_paired_project_tool(
         }
     };
 
-    if name == PROJECT_EXEC_TOOL {
+    if name == MACHINE_EXEC_TOOL || name == PROJECT_EXEC_TOOL {
         if args.get("command").and_then(|v| v.as_str()).is_none() {
             if let Some(list_dir) = args
                 .get("list_dir")
@@ -723,7 +731,7 @@ async fn execute_paired_project_tool(
             return Err(invalid("expected a relative Project file path".into()));
         }
         match name {
-            PROJECT_READ_TOOL => {
+            MACHINE_READ_TOOL | PROJECT_READ_TOOL => {
                 let raw = read_raw(Path::new(dir), &[], path, MAX_RAW_READ_BYTES)
                     .await
                     .map_err(|e: RawFsError| e.to_json())?;
@@ -752,7 +760,7 @@ async fn execute_paired_project_tool(
                     "content_base64": data_b64,
                 }))
             }
-            PROJECT_WRITE_TOOL => {
+            MACHINE_WRITE_TOOL | PROJECT_WRITE_TOOL => {
                 let encoded = if let Some(b64) = args
                     .get("content_base64")
                     .or_else(|| args.get("data_b64"))
@@ -775,7 +783,7 @@ async fn execute_paired_project_tool(
                     .await
                     .map_err(|e: RawFsError| e.to_json())
             }
-            PROJECT_EDIT_TOOL => {
+            MACHINE_EDIT_TOOL | PROJECT_EDIT_TOOL => {
                 let old_text = args
                     .get("old_text")
                     .or_else(|| args.get("old_string"))
@@ -954,7 +962,14 @@ async fn execute_client_tool(
 ) -> ExecOutcome {
     if matches!(
         name,
-        PROJECT_READ_TOOL | PROJECT_WRITE_TOOL | PROJECT_EDIT_TOOL | PROJECT_EXEC_TOOL
+        MACHINE_READ_TOOL
+            | MACHINE_WRITE_TOOL
+            | MACHINE_EDIT_TOOL
+            | MACHINE_EXEC_TOOL
+            | PROJECT_READ_TOOL
+            | PROJECT_WRITE_TOOL
+            | PROJECT_EDIT_TOOL
+            | PROJECT_EXEC_TOOL
     ) {
         return execute_paired_project_tool(name, arguments, workdir).await;
     }
@@ -1942,6 +1957,10 @@ mod tests {
                 "fs.read_raw_v1",
                 "fs.read_project_v1",
                 "fs.write_project_v1",
+                "machine_read",
+                "machine_write",
+                "machine_edit",
+                "machine_exec",
                 "project_read",
                 "project_write",
                 "project_edit",

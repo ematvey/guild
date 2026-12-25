@@ -2,7 +2,8 @@
 // search dialog and account menu. It owns its store subscriptions (chats,
 // projects, machines, agents, connections) so chat state never renders it.
 import { memo, useCallback, useRef } from "react";
-import { ArrowUp } from "@phosphor-icons/react";
+import { ArrowUp02Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { Sheet, SheetContent, SheetTitle } from "@guild/ui/components/sheet";
 import { useAgentList } from "../../agents/agents-store";
@@ -34,8 +35,6 @@ export const ThreadSidebar = memo(function ThreadSidebar({
   onNewChat,
   onNewChatInProject,
   onOpenProject,
-  onOpenProjectWorkspace,
-  onBackToProjects,
   onHistoryFilter,
   onOpenChat,
   onOpenChatDeleted,
@@ -68,8 +67,6 @@ export const ThreadSidebar = memo(function ThreadSidebar({
   onNewChat: () => void;
   onNewChatInProject: (project: PickedProject) => void;
   onOpenProject: (projectId: string) => void;
-  onOpenProjectWorkspace?: (projectId: string) => void;
-  onBackToProjects: () => void;
   onHistoryFilter: (historyFilter: ChatRoute["historyFilter"] | null) => void;
   onOpenChat: (chatId: string, messageSeq?: number | null) => void;
   onOpenChatDeleted: () => void;
@@ -143,7 +140,10 @@ export const ThreadSidebar = memo(function ThreadSidebar({
               ? "routines"
               : railTab
       }
-      onNewChat={onNewChat}
+      onNewChat={() => {
+        closeMobile();
+        onNewChat();
+      }}
       showNewChatShortcut={!isMobile}
       onSearch={openSearch}
       onProjects={openProjects}
@@ -154,9 +154,8 @@ export const ThreadSidebar = memo(function ThreadSidebar({
     />
   );
 
-  const renderSidebar = (mode: "history" | "projects") => (
+  const renderSidebar = () => (
     <SidebarSurface
-      mode={mode}
       historyFilter={historyFilter}
       onHistoryFilter={onHistoryFilter}
       chatId={chatId}
@@ -165,9 +164,10 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       onNewChatInProject={onNewChatInProject}
       onNewProject={onNewProject}
       onOpenProject={onOpenProject}
-      onOpenProjectWorkspace={onOpenProjectWorkspace}
-      onBackToProjects={onBackToProjects}
+      onOpenProjectsDirectory={openProjects}
+      projectsPageActive={projectsDestination}
       onOpenChatDeleted={onOpenChatDeleted}
+      onOpenChatMoved={(nextProjectId) => pushRoute({ projectId: nextProjectId })}
     />
   );
 
@@ -212,7 +212,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
         ) : (
           <>
             {workNavigation}
-            {renderSidebar("history")}
+            {renderSidebar()}
           </>
         )}
       </div>
@@ -233,7 +233,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
             });
           }}
         >
-          <ArrowUp aria-hidden="true" />
+          <Icon icon={ArrowUp02Icon} aria-hidden="true" />
         </Button>
       )}
     </div>
@@ -277,7 +277,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
           <SheetContent
             id="work-sidebar"
             side="left"
-            className="guild-sidebar-theme w-72 gap-0 bg-sidebar p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+            className="guild-sidebar-theme w-72 max-w-[85vw] gap-0 bg-sidebar p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
             hideClose
           >
             <SheetTitle className="sr-only">Guild sidebar</SheetTitle>

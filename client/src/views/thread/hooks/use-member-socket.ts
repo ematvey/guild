@@ -13,15 +13,18 @@ import type { ThreadState } from "../../../lib/thread-events";
 import type { OutgoingCommand } from "../../../lib/outgoing-command";
 import { statusAfterGenerating } from "../status";
 import {
+  applyArchivedChatList,
   applyChatList,
   applyChatRow,
-  archivedChatsStore,
   archivedProjectsStore,
   bumpChatActivity,
   chatsStore,
   chatStatusStore,
+  invalidatePagedChatCaches,
   projectsStore,
+  removeChatRow,
   resetSubagentTrees,
+  setAddressedChatId,
   setSubagentTree,
 } from "../chat-stores";
 import type { ThreadStoreHandle } from "./use-thread-store";
@@ -81,6 +84,8 @@ export interface MemberSocketDeps {
   agentsRoute?: AgentsRoute | null;
   /** Current member role for Activity list queries. */
   role?: string;
+  /** Optional callback invoked when the server pushes an authoritative `chat_deleted` frame. */
+  onChatDeleted?: (chatId: string) => void;
 }
 
 /** Writes the chat-list stores from socket frames; the open view's thread
@@ -94,6 +99,7 @@ export function useMemberSocket(deps: MemberSocketDeps) {
     notificationScope,
     agentsRoute = null,
     role = "member",
+    onChatDeleted,
   } = deps;
   const agentsRouteRef = useRef<AgentsRoute | null>(agentsRoute);
   agentsRouteRef.current = agentsRoute;
@@ -242,8 +248,26 @@ export function useMemberSocket(deps: MemberSocketDeps) {
   // The socket's handlers are registered once for the component lifetime.
   // Each reads this render's callbacks through `latest`, so a callback that
   // changes between renders is never called stale.
-  const latest = useRef({ applyHistory, pushedRows, sendRead, signOut, applyChatTree, cancelPending, settleEchoes });
-  latest.current = { applyHistory, pushedRows, sendRead, signOut, applyChatTree, cancelPending, settleEchoes };
+  const latest = useRef({
+    applyHistory,
+    pushedRows,
+    sendRead,
+    signOut,
+    applyChatTree,
+    cancelPending,
+    settleEchoes,
+    onChatDeleted,
+  });
+  latest.current = {
+    applyHistory,
+    pushedRows,
+    sendRead,
+    signOut,
+    applyChatTree,
+    cancelPending,
+    settleEchoes,
+    onChatDeleted,
+  };
   const live = () => latest.current;
 
   // One member socket serves both browser tabs and Tauri webviews. The
@@ -258,6 +282,7 @@ export function useMemberSocket(deps: MemberSocketDeps) {
         readSentRef.current.clear();
         // The reconnect sync's state re-derives each open view in full.
         store.mutate((r) => r.invalidate());
+        invalidatePagedChatCaches();
         resetSubagentTrees();
         resetAgentSlices();
       },
@@ -298,16 +323,20 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       onAdminIdentity: applyAdminIdentity,
       onOrgEvent: applyOrgEvent,
       onChatTree: (tree) => live().applyChatTree(tree),
-      onArchivedThreadList: (next) => archivedChatsStore.set(next),
+      onArchivedThreadList: (next, meta) => {
+        setAddressedChatId(openChatIdRef.current);
+        applyArchivedChatList(next, meta);
+      },
       onContextUsage: applyContextUsage,
       onProjectList: (next, archived) => {
         projectsStore.set(next);
         archivedProjectsStore.set(archived);
       },
-      onThreadList: (nextChats) => {
+      onThreadList: (nextChats, meta) => {
         const open = openChatIdRef.current;
+        setAddressedChatId(open);
         const rows = live().pushedRows(nextChats);
-        applyChatList(rows);
+        applyChatList(rows, meta);
         // Feed unmasked server rows so routine deliveries to the open chat
         // still register as unread when the window is unfocused or minimized.
         notifyDesktop(desktopNotificationsRef.current.onThreadList(nextChats));
@@ -323,6 +352,10 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       onChatRow: (chat) => {
         applyChatRow(live().pushedRows([chat])[0]!);
         notifyDesktop(desktopNotificationsRef.current.onChatRow(chat));
+      },
+      onChatDeleted: (chatId) => {
+        removeChatRow(chatId);
+        live().onChatDeleted?.(chatId);
       },
       // A chat_status frame moves the spinner and the unread dot of every
       // chat but the open one. The open chat's turn belongs to its sequenced
@@ -455,6 +488,13 @@ export function useMemberSocket(deps: MemberSocketDeps) {
     };
     // The handler reads refs and `latest`; it is registered once.
   }, []);
+
+  // Keep the currently addressed chat retained if newer chats push it past the sidebar head.
+  const openChatId = openChatIdRef.current;
+  useEffect(() => {
+    setAddressedChatId(openChatId);
+  }, [openChatId]);
+  useEffect(() => () => setAddressedChatId(null), []);
 
   // Re-subscribe Activity views on route/role transitions without touching the open chat.
   useEffect(() => {

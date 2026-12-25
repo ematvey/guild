@@ -9,7 +9,8 @@
 // title into a column too narrow to read.
 
 import type { ReactNode } from "react";
-import { ArrowLeft } from "@phosphor-icons/react";
+import { ArrowLeft02Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../lib/titlebar";
 import { FadeText } from "@guild/ui/components/fade-text";
 
@@ -43,7 +44,7 @@ export function PageHeader({
       onClick={back.onClick}
       className={`${work && compact ? "shrink-0" : workPage ? "mb-2" : "mb-3"} flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground`}
     >
-      {(!work || workPage) && <ArrowLeft className="size-4" aria-hidden="true" />}
+      {(!work || workPage) && <Icon icon={ArrowLeft02Icon} className="size-4" aria-hidden="true" />}
       {back.label}
     </button>
   );
@@ -121,11 +122,11 @@ export function PageHeader({
       {...titleBarDragDeep}
       className={
         workPage
-          ? `shrink-0 pt-6 pb-3 sm:pt-10 sm:pb-4 ${CAPTION_BUTTONS_INSET}`
+          ? `shrink-0 pt-7 pb-3 sm:pt-10 sm:pb-4 ${CAPTION_BUTTONS_INSET}`
           : work
             ? `shrink-0 bg-background px-3 ${CAPTION_BUTTONS_INSET}`
             : bar
-              ? `shrink-0 border-b border-border bg-background px-4 pt-3 sm:px-6 ${CAPTION_BUTTONS_INSET}`
+              ? `shrink-0 border-b border-border bg-background px-4 pt-5 sm:px-6 sm:pt-3 ${CAPTION_BUTTONS_INSET}`
               : `mb-6 flex flex-col justify-center border-b border-border pb-4 ${CAPTION_BUTTONS_INSET}`
       }
     >
