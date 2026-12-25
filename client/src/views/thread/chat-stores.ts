@@ -70,6 +70,9 @@ export const archivedProjectsStore = createStore<Project[] | null>(null);
 /** Monotonic generation incremented on session reset and socket reconnect so
  *  in-flight pagination responses from an older session/connection are discarded. */
 let storeGeneration = 0;
+let mutationSeq = 0;
+let deletedChatSeq = new Map<string, number>();
+let updatedChatSeq = new Map<string, { seq: number; row: ChatSummary }>();
 
 /** Older active/archived rows loaded via "Show more" (beyond the WS head window). */
 let pagedActiveRows = new Map<string, ChatSummary>();
@@ -125,6 +128,8 @@ function cursorFromHead(rows: ChatSummary[], pageSize: number): ChatListCursor |
  *  sidebar, never the previous one's rows. */
 export function resetChatStores(): void {
   storeGeneration += 1;
+  deletedChatSeq = new Map();
+  updatedChatSeq = new Map();
   pagedActiveRows = new Map();
   pagedArchivedRows = new Map();
   hydratedChatRows = new Map();
@@ -144,6 +149,8 @@ export function resetChatStores(): void {
  *  until the fresh lists land (no skeleton flash). */
 export function invalidatePagedChatCaches(): void {
   storeGeneration += 1;
+  deletedChatSeq = new Map();
+  updatedChatSeq = new Map();
   pagedActiveRows = new Map();
   pagedArchivedRows = new Map();
   hydratedChatRows = new Map();
@@ -155,6 +162,11 @@ export function invalidatePagedChatCaches(): void {
  *  and merges live status (a child thread is never in the list, so its live
  *  status survives every push). */
 export function applyChatList(rows: ChatSummary[], meta?: ThreadListMeta): void {
+  mutationSeq += 1;
+  for (const row of rows) {
+    deletedChatSeq.delete(row.id);
+    updatedChatSeq.set(row.id, { seq: mutationSeq, row });
+  }
   const hasMoreRecent = Boolean(meta?.hasMore);
   const projectHasMoreSet = new Set(meta?.projectHasMore ?? []);
   const incomingIds = new Set(rows.map((r) => r.id));
@@ -274,6 +286,11 @@ export function applyChatList(rows: ChatSummary[], meta?: ThreadListMeta): void 
 /** Applies a pushed `archived_thread_list`, preserving any older archived pages
  *  loaded via "Show more" and pruning newly archived ids from paged active rows. */
 export function applyArchivedChatList(rows: ChatSummary[], meta?: ArchivedThreadListMeta): void {
+  mutationSeq += 1;
+  for (const row of rows) {
+    deletedChatSeq.delete(row.id);
+    updatedChatSeq.set(row.id, { seq: mutationSeq, row });
+  }
   const hasMoreArchived = Boolean(meta?.hasMore);
   const incomingIds = new Set(rows.map((r) => r.id));
   const prevPagination = chatPaginationStore.get();
@@ -349,6 +366,14 @@ export function upsertChatRow(rows: ChatSummary[], row: ChatSummary): ChatSummar
 /** One pushed row (the `chat_row` frame). Before the first list there is no
  *  list to place it in. Only active user threads belong in the sidebar list. */
 export function applyChatRow(row: ChatSummary): void {
+  mutationSeq += 1;
+  if (row.deleted) {
+    deletedChatSeq.set(row.id, mutationSeq);
+    updatedChatSeq.delete(row.id);
+  } else {
+    deletedChatSeq.delete(row.id);
+    updatedChatSeq.set(row.id, { seq: mutationSeq, row });
+  }
   if ((row.type ?? "user") === "user" && !row.deleted) {
     if (!row.archived) {
       hydratedChatRows.set(row.id, row);
@@ -381,6 +406,9 @@ export function applyChatRow(row: ChatSummary): void {
 
 /** Removes a chat from both active and archived stores + paged caches (after delete). */
 export function removeChatRow(id: string): void {
+  mutationSeq += 1;
+  deletedChatSeq.set(id, mutationSeq);
+  updatedChatSeq.delete(id);
   hydratedChatRows.delete(id);
   pagedActiveRows.delete(id);
   pagedArchivedRows.delete(id);
@@ -390,14 +418,48 @@ export function removeChatRow(id: string): void {
 
 /** Removes a chat from the active list + paged cache (after archive). */
 export function removeActiveChatRow(id: string): void {
+  const existing = chatsStore.get()?.find((c) => c.id === id) ?? pagedActiveRows.get(id);
+  if (existing) {
+    mutationSeq += 1;
+    deletedChatSeq.delete(id);
+    updatedChatSeq.set(id, { seq: mutationSeq, row: { ...existing, archived: true } });
+  }
   pagedActiveRows.delete(id);
   chatsStore.update((prev) => (prev === null ? prev : prev.filter((c) => c.id !== id)));
 }
 
 /** Removes a chat from the archived list + paged cache (after unarchive). */
 export function removeArchivedChatRow(id: string): void {
+  const existing = archivedChatsStore.get()?.find((c) => c.id === id) ?? pagedArchivedRows.get(id);
+  if (existing) {
+    mutationSeq += 1;
+    deletedChatSeq.delete(id);
+    updatedChatSeq.set(id, { seq: mutationSeq, row: { ...existing, archived: false } });
+  }
   pagedArchivedRows.delete(id);
   archivedChatsStore.update((prev) => (prev === null ? prev : prev.filter((c) => c.id !== id)));
+}
+
+/** Reconciles an HTTP page response against authoritative socket updates and
+ *  deletes received while the request was in flight. */
+function reconcilePagedChats(
+  incoming: ChatSummary[],
+  startSeq: number,
+  target: { archived: boolean; projectId?: string | null },
+): ChatSummary[] {
+  const result: ChatSummary[] = [];
+  for (const row of incoming) {
+    if ((deletedChatSeq.get(row.id) ?? 0) > startSeq) continue;
+    const updated = updatedChatSeq.get(row.id);
+    if (updated && updated.seq > startSeq) {
+      if (Boolean(updated.row.archived) !== target.archived || updated.row.deleted) continue;
+      if (target.projectId !== undefined && (updated.row.project_id ?? null) !== target.projectId) continue;
+      result.push(updated.row);
+    } else {
+      result.push(row);
+    }
+  }
+  return result;
 }
 
 function mergeRowsById(existing: ChatSummary[], incoming: ChatSummary[]): ChatSummary[] {
@@ -423,6 +485,7 @@ export async function loadMoreRecentChats(): Promise<void> {
   if (!cursor) return;
 
   const gen = storeGeneration;
+  const startSeq = mutationSeq;
   chatPaginationStore.update((prev) => ({
     ...prev,
     recent: { ...prev.recent, loading: true },
@@ -436,11 +499,12 @@ export async function loadMoreRecentChats(): Promise<void> {
       beforeId: cursor.before_id,
     });
     if (gen !== storeGeneration) return;
-    for (const row of page.chats) {
+    const rows = reconcilePagedChats(page.chats, startSeq, { archived: false, projectId: null });
+    for (const row of rows) {
       pagedActiveRows.set(row.id, row);
     }
-    chatsStore.update((prev) => mergeRowsById(prev ?? [], page.chats));
-    chatStatusStore.update((prev) => ({ ...statusFromThreads(page.chats), ...prev }));
+    chatsStore.update((prev) => mergeRowsById(prev ?? [], rows));
+    chatStatusStore.update((prev) => ({ ...statusFromThreads(rows), ...prev }));
     chatPaginationStore.update((prev) => ({
       ...prev,
       recent: {
@@ -475,6 +539,7 @@ export async function loadMoreProjectChats(projectId: string): Promise<void> {
   if (!cursor) return;
 
   const gen = storeGeneration;
+  const startSeq = mutationSeq;
   chatPaginationStore.update((prev) => ({
     ...prev,
     projects: {
@@ -491,11 +556,12 @@ export async function loadMoreProjectChats(projectId: string): Promise<void> {
       beforeId: cursor.before_id,
     });
     if (gen !== storeGeneration) return;
-    for (const row of page.chats) {
+    const rows = reconcilePagedChats(page.chats, startSeq, { archived: false, projectId });
+    for (const row of rows) {
       pagedActiveRows.set(row.id, row);
     }
-    chatsStore.update((prev) => mergeRowsById(prev ?? [], page.chats));
-    chatStatusStore.update((prev) => ({ ...statusFromThreads(page.chats), ...prev }));
+    chatsStore.update((prev) => mergeRowsById(prev ?? [], rows));
+    chatStatusStore.update((prev) => ({ ...statusFromThreads(rows), ...prev }));
     chatPaginationStore.update((prev) => ({
       ...prev,
       projects: {
@@ -530,6 +596,7 @@ export async function loadMoreArchivedChats(): Promise<void> {
   if (!cursor) return;
 
   const gen = storeGeneration;
+  const startSeq = mutationSeq;
   chatPaginationStore.update((prev) => ({
     ...prev,
     archived: { ...prev.archived, loading: true },
@@ -543,10 +610,11 @@ export async function loadMoreArchivedChats(): Promise<void> {
       beforeId: cursor.before_id,
     });
     if (gen !== storeGeneration) return;
-    for (const row of page.chats) {
+    const rows = reconcilePagedChats(page.chats, startSeq, { archived: true });
+    for (const row of rows) {
       pagedArchivedRows.set(row.id, row);
     }
-    archivedChatsStore.update((prev) => mergeRowsById(prev ?? [], page.chats));
+    archivedChatsStore.update((prev) => mergeRowsById(prev ?? [], rows));
     chatPaginationStore.update((prev) => ({
       ...prev,
       archived: {
@@ -575,6 +643,7 @@ export async function loadMoreProjectArchivedChats(projectId: string): Promise<v
   if (!scope?.paged && !state.archived.hasMore) return;
 
   const gen = storeGeneration;
+  const startSeq = mutationSeq;
   const cursor = scope?.paged ? scope.cursor : null;
   chatPaginationStore.update((prev) => ({
     ...prev,
@@ -597,10 +666,11 @@ export async function loadMoreProjectArchivedChats(projectId: string): Promise<v
       ...(cursor ? { beforeActivity: cursor.before_activity, beforeId: cursor.before_id } : {}),
     });
     if (gen !== storeGeneration) return;
-    for (const row of page.chats) {
+    const rows = reconcilePagedChats(page.chats, startSeq, { archived: true, projectId });
+    for (const row of rows) {
       pagedArchivedRows.set(row.id, row);
     }
-    archivedChatsStore.update((prev) => mergeRowsById(prev ?? [], page.chats));
+    archivedChatsStore.update((prev) => mergeRowsById(prev ?? [], rows));
     chatPaginationStore.update((prev) => ({
       ...prev,
       projectArchived: {

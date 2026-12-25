@@ -308,4 +308,107 @@ describe("chat stores", () => {
       spy.mockRestore();
     }
   });
+
+  it("preserves authoritative socket deletes and updates received while an HTTP page fetch is in flight", async () => {
+    let resolveRecent!: (value: chatsApi.ChatListPage) => void;
+    let resolveProject!: (value: chatsApi.ChatListPage) => void;
+    let resolveArchived!: (value: chatsApi.ChatListPage) => void;
+    const spy = vi
+      .spyOn(chatsApi, "listChatsPage")
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRecent = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveProject = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveArchived = resolve;
+          }),
+      );
+
+    try {
+      applyChatList(
+        [row("u-head", "2026-11-05T00:00:00Z"), row("p-head", "2026-11-05T00:00:00Z", { project_id: "proj-1" })],
+        { hasMore: true, projectHasMore: ["proj-1"] },
+      );
+      applyArchivedChatList([row("a-head", "2026-11-05T00:00:00Z", { archived: true })], { hasMore: true });
+
+      const recentPending = loadMoreRecentChats();
+      const projectPending = loadMoreProjectChats("proj-1");
+      const archivedPending = loadMoreArchivedChats();
+
+      // Authoritative socket events arrive while all three HTTP page fetches are in flight:
+      // 1. u-del and p-del are deleted.
+      removeChatRow("u-del");
+      removeChatRow("p-del");
+      // 2. u-renamed is renamed, u-archived is archived, p-moved moves to another project.
+      applyChatRow(row("u-renamed", "2026-11-01T00:00:00Z", { title: "Fresh Title" }));
+      applyChatRow(row("u-archived", "2026-11-01T00:00:00Z", { archived: true }));
+      applyChatRow(row("p-moved", "2026-11-01T00:00:00Z", { project_id: "proj-2", title: "Moved" }));
+      // 3. a-restored is restored to active.
+      applyChatRow(row("a-restored", "2026-11-01T00:00:00Z", { archived: false, title: "Restored" }));
+
+      // Stale HTTP snapshots resolve afterwards.
+      resolveRecent({
+        chats: [
+          row("u-del", "2026-11-01T00:00:00Z"),
+          row("u-renamed", "2026-11-01T00:00:00Z", { title: "Stale Title" }),
+          row("u-archived", "2026-11-01T00:00:00Z", { archived: false }),
+          row("u-ok", "2026-11-01T00:00:00Z"),
+        ],
+        hasMore: false,
+        nextCursor: null,
+      });
+      resolveProject({
+        chats: [
+          row("p-del", "2026-11-01T00:00:00Z", { project_id: "proj-1" }),
+          row("p-moved", "2026-11-01T00:00:00Z", { project_id: "proj-1", title: "Stale Project" }),
+          row("p-ok", "2026-11-01T00:00:00Z", { project_id: "proj-1" }),
+        ],
+        hasMore: false,
+        nextCursor: null,
+      });
+      resolveArchived({
+        chats: [
+          row("a-restored", "2026-11-01T00:00:00Z", { archived: true, title: "Stale Archived" }),
+          row("a-ok", "2026-11-01T00:00:00Z", { archived: true }),
+        ],
+        hasMore: false,
+        nextCursor: null,
+      });
+
+      await Promise.all([recentPending, projectPending, archivedPending]);
+
+      const active = chatsStore.get() ?? [];
+      const archived = archivedChatsStore.get() ?? [];
+
+      // Deleted chats are not resurrected.
+      expect(active.map((c) => c.id)).not.toContain("u-del");
+      expect(active.map((c) => c.id)).not.toContain("p-del");
+      // Renamed chat keeps its newer socket title.
+      expect(active.find((c) => c.id === "u-renamed")?.title).toBe("Fresh Title");
+      // Archived chat is not resurrected in active, and stays in archived.
+      expect(active.map((c) => c.id)).not.toContain("u-archived");
+      expect(archived.map((c) => c.id)).toContain("u-archived");
+      // Moved project chat keeps its newer project_id.
+      expect(active.find((c) => c.id === "p-moved")?.project_id).toBe("proj-2");
+      // Restored chat is not resurrected in archived, and stays in active.
+      expect(archived.map((c) => c.id)).not.toContain("a-restored");
+      expect(active.find((c) => c.id === "a-restored")?.title).toBe("Restored");
+      // Untouched paged rows merge normally.
+      expect(active.map((c) => c.id)).toContain("u-ok");
+      expect(active.map((c) => c.id)).toContain("p-ok");
+      expect(archived.map((c) => c.id)).toContain("a-ok");
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
