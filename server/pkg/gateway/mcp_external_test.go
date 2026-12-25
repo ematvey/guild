@@ -903,6 +903,25 @@ func TestMCPExternalProtocolVersionNegotiationAndInitializeInstructions(t *testi
 	if initResult.Result["instructions"] != "Read skill://guild/SKILL.md before calling any tool." {
 		t.Fatalf("initialize instructions mismatch: %+v", initResult.Result["instructions"])
 	}
+	caps, _ := initResult.Result["capabilities"].(map[string]any)
+	if _, ok := caps["resources"]; !ok {
+		t.Fatalf("initialize must advertise resources capability, got %+v", caps)
+	}
+	if _, ok := caps["tools"]; !ok {
+		t.Fatalf("initialize must advertise tools capability, got %+v", caps)
+	}
+
+	slugHeaders := headers.Clone()
+	slugHeaders.Set("MCP-Protocol-Version", "2025-03-26")
+	slugInit, _ := callExternalMCPWithStatus(t, srv, "/mcp/docs", slugHeaders, "initialize", map[string]any{
+		"protocolVersion": "2025-03-26",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "legacy-client", "version": "1.0.0"},
+	}, "", http.StatusOK)
+	slugCaps, _ := slugInit.Result["capabilities"].(map[string]any)
+	if _, ok := slugCaps["resources"]; ok {
+		t.Fatalf("integration-only endpoint must not advertise resources, got %+v", slugCaps)
+	}
 }
 
 func TestMCPExternalUnauthorizedWWWAuthenticate(t *testing.T) {

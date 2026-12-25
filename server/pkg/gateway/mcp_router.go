@@ -981,9 +981,13 @@ func (r *MCPRouter) ServeMCP(w http.ResponseWriter, req *http.Request, caller *C
 
 	switch rpcReq.Method {
 	case "initialize":
+		capabilities := map[string]any{"tools": map[string]any{}}
+		if onlySlug == "" && via == "mcp" {
+			capabilities["resources"] = map[string]any{}
+		}
 		result := map[string]any{
 			"protocolVersion": mcp.ProtocolVersion,
-			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"capabilities":    capabilities,
 			"serverInfo":      map[string]string{"name": "guild-gateway", "version": "0.8.0"},
 		}
 		if onlySlug == "" && via == "mcp" {
