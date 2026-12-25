@@ -46,7 +46,6 @@ function useHarness() {
     busy: true,
     outgoingScope: "test",
     target: { openRow: undefined, currentProject: null, pickedProjectRef: useRef(null), approvalMode: "default" },
-    justCreatedApprovalRef: useRef(null),
     justCreatedChatRef: useRef(null),
     pushRoute: () => {},
   });

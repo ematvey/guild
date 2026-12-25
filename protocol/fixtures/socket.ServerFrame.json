@@ -129,6 +129,7 @@
     "has_more_events": true,
     "compacting": true,
     "compaction_available": true,
+    "approval_mode": "ask",
     "queue": [
       {
         "id": "018f0b7c-0000-7000-8000-000000000051",

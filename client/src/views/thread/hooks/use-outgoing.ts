@@ -52,25 +52,14 @@ export interface OutgoingDeps {
     approvalMode: ChatApprovalMode | "default";
     kagentAgentUid?: string;
   };
-  /** Chats the first send created, whose fresh state the view must not
-   *  refetch over. */
-  justCreatedApprovalRef: RefObject<string | null>;
+  /** The chat this client just created (holds the unknown-thread guard
+   *  until its sidebar row lands). */
   justCreatedChatRef: RefObject<string | null>;
   pushRoute: (next: RoutePatch) => void;
 }
 
 export function useOutgoing(deps: OutgoingDeps) {
-  const {
-    composer,
-    thread,
-    chatId,
-    busy,
-    outgoingScope,
-    target,
-    justCreatedApprovalRef,
-    justCreatedChatRef,
-    pushRoute,
-  } = deps;
+  const { composer, thread, chatId, busy, outgoingScope, target, justCreatedChatRef, pushRoute } = deps;
   const {
     filesReady,
     promptRef,
@@ -292,15 +281,16 @@ export function useOutgoing(deps: OutgoingDeps) {
           if (!mountedRef.current) throw new Error("Chat session closed");
           const cid = await createChat("", project);
           if (!cid) throw new Error("Chat create failed");
+          if (approvalMode !== "default" && openChatIdRef.current === command.originChatId) {
+            store.mutate((r) => r.setApprovalMode(cid, approvalMode));
+            await setChatApproval(cid, approvalMode).catch(() => {
+              store.mutate((r) => r.setApprovalMode(cid, "default"));
+              toast.error("Could not save approval mode");
+            });
+          }
           return cid;
         },
-        created: (cid) => {
-          if (!mountedRef.current) return;
-          if (approvalMode !== "default" && openChatIdRef.current === command.originChatId) {
-            justCreatedApprovalRef.current = cid;
-            void setChatApproval(cid, approvalMode).catch(() => toast.error("Could not save approval mode"));
-          }
-        },
+        created: () => {},
         upload: (cid, attachment) => {
           if (!mountedRef.current) throw new Error("Chat session closed");
           return uploadAttachment(cid, attachment.file!);

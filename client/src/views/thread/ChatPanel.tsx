@@ -159,6 +159,7 @@ export const ChatPanel = memo(function ChatPanel({
     navigating,
     compacting,
     compactionAvailable,
+    approvalMode: threadApprovalMode,
     hasMore,
     phase,
     phaseStartedAt,
@@ -191,15 +192,15 @@ export const ChatPanel = memo(function ChatPanel({
   // own frame has not arrived yet. A reconnect cannot leave it stuck: the
   // resync's frame retires the pending send and `generating` takes over.
   const busy = busyFrom(openGenerating, pendingSend, viewChatId);
-  // The chat a pre-send pick belongs to: the first send creates the chat and
-  // persists the picked mode; the load effect below skips that chat once so
-  // the pick survives instead of being refetched back to "default".
-  const justCreatedApprovalRef = useRef<string | null>(null);
   // The chat this client just created: it has no sidebar row yet, so it
   // reads as an unknown thread rather than a read-only one until the row
   // lands.
   const justCreatedChatRef = useRef<string | null>(null);
-  const approval = useApprovalMode({ chatId: viewChatId, justCreatedApprovalRef });
+  const approval = useApprovalMode({
+    chatId: viewChatId,
+    threadApprovalMode,
+    store: thread.store,
+  });
   // The composer's project binding. The chip renders only when a project
   // is actually bound or pre-picked (project context) — a plain chat-mode
   // chat shows no project affordance at all. On a new (unsent) chat the
@@ -230,7 +231,6 @@ export const ChatPanel = memo(function ChatPanel({
       pickedProjectRef,
       approvalMode: approval.approvalMode,
     },
-    justCreatedApprovalRef,
     justCreatedChatRef,
     pushRoute,
   });
