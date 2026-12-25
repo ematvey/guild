@@ -7,22 +7,23 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowLeft,
-  ArrowRight,
-  ArrowsClockwise,
-  CaretRight,
-  CheckCircle,
-  Info,
-  Key,
-  Lock,
-  MagnifyingGlass,
-  Plug,
-  Plus,
-  Robot,
-  UserCheck,
-  WarningCircle,
-  Wrench,
-} from "@phosphor-icons/react";
+  Add01Icon,
+  AlertCircleIcon,
+  ArrowLeft02Icon,
+  ArrowRight01Icon,
+  ArrowRight02Icon,
+  CheckmarkCircle02Icon,
+  InformationCircleIcon,
+  Key01Icon,
+  Plug01Icon,
+  RefreshIcon,
+  Robot01Icon,
+  Search01Icon,
+  SquareLock02Icon,
+  UserCheck01Icon,
+  Wrench01Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
 import { UserIdentity } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
@@ -429,7 +430,7 @@ export function IntegrationsSection({
               Catalog{catalog ? ` (${catalog.length})` : ""}
             </Button>
             <Button size="sm" className="h-7 px-2.5 text-sm" onClick={() => onDetailChange("new")}>
-              <Plus className="size-3.5" /> Add integration
+              <Icon icon={Add01Icon} className="size-3.5" /> Add integration
             </Button>
           </div>
         </header>
@@ -496,7 +497,7 @@ export function IntegrationsSection({
             className="h-7 px-2 text-sm text-muted-foreground"
             onClick={() => onDetailChange(null)}
           >
-            <ArrowLeft className="size-3.5" /> All integrations
+            <Icon icon={ArrowLeft02Icon} className="size-3.5" /> All integrations
           </Button>
         </div>
       </header>
@@ -510,7 +511,7 @@ export function IntegrationsSection({
           role="alert"
           className="flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-sm text-destructive"
         >
-          <WarningCircle className="size-4 shrink-0" />
+          <Icon icon={AlertCircleIcon} className="size-4 shrink-0" />
           <span>{error}</span>
         </div>
       );
@@ -569,7 +570,7 @@ export function IntegrationsSection({
       if (!selectedInstalled) {
         return (
           <EmptyState
-            icon={Plug}
+            icon={Plug01Icon}
             title="Integration not found"
             hint="This integration may have been deleted or renamed."
             action={
@@ -643,7 +644,10 @@ export function IntegrationsSection({
               </span>
             )}
             <div className="relative w-52">
-              <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
+              <Icon
+                icon={Search01Icon}
+                className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground"
+              />
               <Input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
@@ -659,7 +663,7 @@ export function IntegrationsSection({
         <div className="grid gap-6 border-b border-border pb-5 md:grid-cols-2">
           <div className="flex items-start gap-3">
             <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md border border-border text-foreground">
-              <UserCheck className="size-4" />
+              <Icon icon={UserCheck01Icon} className="size-4" />
             </span>
             <div>
               <div className="text-sm font-semibold text-foreground">Personal integration</div>
@@ -671,7 +675,7 @@ export function IntegrationsSection({
           </div>
           <div className="flex items-start gap-3">
             <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md border border-border text-foreground">
-              <Key className="size-4" />
+              <Icon icon={Key01Icon} className="size-4" />
             </span>
             <div>
               <div className="text-sm font-semibold text-foreground">Shared integration</div>
@@ -687,7 +691,7 @@ export function IntegrationsSection({
           <SkeletonRows rows={5} />
         ) : serviceGroups.length === 0 ? (
           <EmptyState
-            icon={Wrench}
+            icon={Wrench01Icon}
             title={integrations?.length ? "No matching integrations" : "No integrations installed yet"}
             hint={
               integrations?.length
@@ -701,7 +705,7 @@ export function IntegrationsSection({
                     Browse catalog
                   </Button>
                   <Button size="sm" onClick={() => onDetailChange("new")}>
-                    <Plus className="size-4" /> Custom MCP
+                    <Icon icon={Add01Icon} className="size-4" /> Custom MCP
                   </Button>
                 </div>
               ) : undefined
@@ -770,9 +774,9 @@ export function IntegrationsSection({
                           <div className="min-w-0">
                             <div className="flex items-center gap-2 text-sm font-medium text-foreground">
                               {track === "personal" ? (
-                                <UserCheck className="size-4 shrink-0 text-muted-foreground" />
+                                <Icon icon={UserCheck01Icon} className="size-4 shrink-0 text-muted-foreground" />
                               ) : (
-                                <Key className="size-4 shrink-0 text-muted-foreground" />
+                                <Icon icon={Key01Icon} className="size-4 shrink-0 text-muted-foreground" />
                               )}
                               <FadeText>{row.label || row.name}</FadeText>
                             </div>
@@ -799,7 +803,7 @@ export function IntegrationsSection({
                             <span>{statusText}</span>
                           </div>
 
-                          <CaretRight className="hidden size-3.5 text-muted-foreground/60 md:block" />
+                          <Icon icon={ArrowRight01Icon} className="hidden size-3.5 text-muted-foreground/60 md:block" />
                         </button>
                       );
                     })}
@@ -810,7 +814,7 @@ export function IntegrationsSection({
                         onClick={() => onDetailChange(`new/${group.key}:${missingTrack}`)}
                         className="mt-1 inline-flex items-center gap-1.5 px-2.5 py-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
                       >
-                        <Plus className="size-3.5" />
+                        <Icon icon={Add01Icon} className="size-3.5" />
                         <span>
                           Add a separate {missingTrack === "shared" ? "Shared" : "Personal"} {group.name} integration
                         </span>
@@ -1027,7 +1031,7 @@ function InstalledDetail({
               : "border-transparent text-muted-foreground hover:text-foreground"
           }`}
         >
-          <Lock className="size-3.5" />
+          <Icon icon={SquareLock02Icon} className="size-3.5" />
           <span>Connection</span>
         </button>
       </div>
@@ -1159,7 +1163,7 @@ function OverviewTab({
           className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-destructive/40 bg-destructive/5 px-4 py-3.5 text-sm"
         >
           <div className="flex items-start gap-2.5 text-destructive">
-            <WarningCircle className="mt-0.5 size-4 shrink-0" />
+            <Icon icon={AlertCircleIcon} className="mt-0.5 size-4 shrink-0" />
             <div>
               <div className="font-medium">Last tool sync failed</div>
               <div className="mt-0.5 font-mono">{row.last_probe_error}</div>
@@ -1174,7 +1178,7 @@ function OverviewTab({
       {activeGaps > 0 && adoption && (
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-amber-500/40 bg-amber-500/5 px-4 py-3.5 text-sm">
           <div className="flex items-start gap-2.5">
-            <WarningCircle className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <Icon icon={AlertCircleIcon} className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
             <div>
               <div className="font-medium text-foreground">
                 {activeGaps} active required {activeGaps === 1 ? "member needs" : "members need"} attention
@@ -1239,9 +1243,9 @@ function OverviewTab({
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                   {priorityItems.length > 1 && <span className="font-mono text-muted-foreground">#{idx + 1}</span>}
                   {item.kind === "personal" ? (
-                    <UserCheck className="size-4 shrink-0 text-muted-foreground" />
+                    <Icon icon={UserCheck01Icon} className="size-4 shrink-0 text-muted-foreground" />
                   ) : (
-                    <Key className="size-4 shrink-0 text-muted-foreground" />
+                    <Icon icon={Key01Icon} className="size-4 shrink-0 text-muted-foreground" />
                   )}
                   <span className="font-medium text-foreground">{item.title}</span>
                   {item.slug && <code className="font-mono text-muted-foreground">{item.slug}</code>}
@@ -1254,7 +1258,7 @@ function OverviewTab({
                   {item.allowAutonomous && (
                     <span className="inline-flex items-center gap-1">
                       <span aria-hidden="true">·</span>
-                      <Robot className="size-3.5" /> Autonomous
+                      <Icon icon={Robot01Icon} className="size-3.5" /> Autonomous
                     </span>
                   )}
                 </div>
@@ -1276,7 +1280,7 @@ function OverviewTab({
                   <div className="mt-0.5 text-muted-foreground">{trackAudienceLine(sib)}</div>
                 </div>
                 <Button variant="outline" size="sm" onClick={() => onOpenSibling(sib.name)}>
-                  Open <ArrowRight className="size-3.5" />
+                  Open <Icon icon={ArrowRight02Icon} className="size-3.5" />
                 </Button>
               </div>
             ))}
@@ -1328,7 +1332,10 @@ function CatalogDirectory({
         </div>
         <div className="flex items-center gap-3">
           <div className="relative w-56">
-            <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
+            <Icon
+              icon={Search01Icon}
+              className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground"
+            />
             <Input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -1337,7 +1344,7 @@ function CatalogDirectory({
             />
           </div>
           <Button size="sm" onClick={onCustom}>
-            <Plus className="size-3.5" /> Custom MCP
+            <Icon icon={Add01Icon} className="size-3.5" /> Custom MCP
           </Button>
         </div>
       </div>
@@ -1371,7 +1378,7 @@ function CatalogDirectory({
                         {getAuthCapabilityLabel(entry)} · {stripMarkdown(entry.short_description)}
                       </FadeText>
                     </div>
-                    <CaretRight className="size-3.5 shrink-0 text-muted-foreground/60" />
+                    <Icon icon={ArrowRight01Icon} className="size-3.5 shrink-0 text-muted-foreground/60" />
                   </button>
                 ))}
               </div>
@@ -1415,11 +1422,11 @@ function CatalogLanding({
         <div className="flex flex-wrap items-center gap-2">
           {memberAuthAllowed && (
             <Button size="sm" onClick={() => onInstall("personal")}>
-              <UserCheck className="size-3.5" /> Install Personal
+              <Icon icon={UserCheck01Icon} className="size-3.5" /> Install Personal
             </Button>
           )}
           <Button size="sm" variant={memberAuthAllowed ? "outline" : "default"} onClick={() => onInstall("shared")}>
-            <Key className="size-3.5" /> Install Shared
+            <Icon icon={Key01Icon} className="size-3.5" /> Install Shared
           </Button>
         </div>
       </div>
@@ -1657,7 +1664,7 @@ function CreateIntegrationForm({
               }`}
             >
               <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
-                <UserCheck className="size-4" /> Personal integration
+                <Icon icon={UserCheck01Icon} className="size-4" /> Personal integration
               </div>
               <p className="mt-1 text-sm text-muted-foreground">
                 Each member signs in with their own account. Actions run under their permissions and never power
@@ -1676,7 +1683,7 @@ function CreateIntegrationForm({
               }`}
             >
               <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
-                <Key className="size-4" /> Shared integration
+                <Icon icon={Key01Icon} className="size-4" /> Shared integration
               </div>
               <p className="mt-1 text-sm text-muted-foreground">
                 Org-managed service credential scoped to Guild teams and a tool ceiling. Can power scheduled tasks and
@@ -1687,7 +1694,7 @@ function CreateIntegrationForm({
         </section>
       ) : (
         <div className="flex items-start gap-2.5 border-b border-border pb-5 text-sm text-muted-foreground">
-          <Info className="mt-0.5 size-4 shrink-0" />
+          <Icon icon={InformationCircleIcon} className="mt-0.5 size-4 shrink-0" />
           <span>
             Organization shared integration only — personal member accounts are not supported for this service.
           </span>
@@ -1948,12 +1955,15 @@ function AccessMatrixView() {
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
-          <ArrowsClockwise className={`size-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
+          <Icon icon={RefreshIcon} className={`size-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
         </Button>
       </div>
 
       <div className="relative max-w-md">
-        <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
+        <Icon
+          icon={Search01Icon}
+          className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground"
+        />
         <Input
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
@@ -1982,7 +1992,7 @@ function AccessMatrixView() {
               </div>
               {m.missing_required.length > 0 && (
                 <p className="flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
-                  <WarningCircle className="size-3.5 shrink-0" />
+                  <Icon icon={AlertCircleIcon} className="size-3.5 shrink-0" />
                   <span>Missing required personal connections: {m.missing_required.join(", ")}</span>
                 </p>
               )}
@@ -1997,7 +2007,8 @@ function AccessMatrixView() {
               )}
               {m.tools.length === 0 && (
                 <p className="flex items-center gap-1.5 text-muted-foreground">
-                  <CheckCircle className="size-3.5 shrink-0 opacity-60" /> No integration tools currently reachable.
+                  <Icon icon={CheckmarkCircle02Icon} className="size-3.5 shrink-0 opacity-60" /> No integration tools
+                  currently reachable.
                 </p>
               )}
             </li>

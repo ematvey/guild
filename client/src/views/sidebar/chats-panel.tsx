@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { CaretRight, Plus } from "@phosphor-icons/react";
+import { Add01Icon, ArrowRight01Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@guild/ui/components/select";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import type { ChatSummary } from "../../lib/api/chats";
@@ -64,7 +65,8 @@ function ChatSection({
               onClick={onToggle}
               className="inline-flex h-full w-4 shrink-0 items-center justify-center text-muted-foreground transition-colors hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
             >
-              <CaretRight
+              <Icon
+                icon={ArrowRight01Icon}
                 aria-hidden="true"
                 className={`size-3.5 shrink-0 transition-transform ${open ? "rotate-90" : ""}`}
               />
@@ -88,7 +90,8 @@ function ChatSection({
             className="flex h-full min-w-0 flex-1 items-center gap-2.5 text-left text-sm font-medium tracking-wide text-muted-foreground transition-colors hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
           >
             <span className="inline-flex w-4 shrink-0 items-center justify-center">
-              <CaretRight
+              <Icon
+                icon={ArrowRight01Icon}
                 aria-hidden="true"
                 className={`size-3.5 shrink-0 transition-transform ${open ? "rotate-90" : ""}`}
               />
@@ -466,7 +469,7 @@ export const ChatsPanel = memo(function ChatsPanel({
                 title="New project"
                 className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground pointer-coarse:size-8"
               >
-                <Plus className="size-3.5" aria-hidden="true" />
+                <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
               </button>
             )
           }

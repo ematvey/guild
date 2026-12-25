@@ -5,7 +5,8 @@
 
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import Markdown, { type Components } from "react-markdown";
-import { CaretDown } from "@phosphor-icons/react";
+import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { ContentImage } from "../genui/image";
 import { CHAT_MD_PLUGINS, chatUrlTransform, MD_CLASS, MD_TABLE_CLASS, mdComponents } from "../markdown";
@@ -245,7 +246,7 @@ export function ProgressiveMarkdown({
               className="h-8 gap-1.5 text-sm"
               onClick={() => setVisibleSlices((prev) => Math.min(slices.length, prev + 2))}
             >
-              <CaretDown className="size-3.5" />
+              <Icon icon={ArrowDown01Icon} className="size-3.5" />
               Load more
             </Button>
             <Button

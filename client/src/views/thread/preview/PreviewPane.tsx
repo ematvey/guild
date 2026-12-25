@@ -5,14 +5,15 @@
 // the download. On a narrow screen the pane is a full-window overlay.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  DownloadSimple,
-  ArrowSquareOut,
-  FileText,
-  Stack,
-  ArrowsOutSimple,
-  ArrowsInSimple,
-  X,
-} from "@phosphor-icons/react";
+  ArrowExpand01Icon,
+  ArrowShrink01Icon,
+  Cancel01Icon,
+  Download01Icon,
+  File01Icon,
+  Layers01Icon,
+  LinkSquare02Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import Markdown from "react-markdown";
 import { Button } from "@guild/ui/components/button";
 import { downloadSpaceOriginal } from "../../../lib/api/spaces";
@@ -168,9 +169,9 @@ function InlinePreviewTabs({
             }`}
           >
             {tab.ref.kind === "space_doc" ? (
-              <Stack className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <Icon icon={Layers01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
             ) : (
-              <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <Icon icon={File01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
             )}
             <FadeText
               as="button"
@@ -190,7 +191,7 @@ function InlinePreviewTabs({
               }`}
               onClick={() => onClose(tab.ref)}
             >
-              <X className="size-3" />
+              <Icon icon={Cancel01Icon} className="size-3" />
             </button>
           </div>
         );
@@ -276,9 +277,9 @@ export function PreviewPane(props: PreviewPaneProps) {
         ) : (
           <div className="flex min-w-0 flex-1 items-center gap-2">
             {isSpaceDoc ? (
-              <Stack className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <Icon icon={Layers01Icon} className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             ) : (
-              <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <Icon icon={File01Icon} className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             )}
             <FadeText className="min-w-0 flex-1 text-sm font-medium text-foreground" title={activeTitle}>
               {activeTitle}
@@ -299,7 +300,7 @@ export function PreviewPane(props: PreviewPaneProps) {
                 onClick={download}
                 title="Download"
               >
-                <DownloadSimple className="size-4" />
+                <Icon icon={Download01Icon} className="size-4" />
               </Button>
               <Button
                 variant="ghost"
@@ -308,7 +309,7 @@ export function PreviewPane(props: PreviewPaneProps) {
                 title="Open in a new window"
                 onClick={() => source?.url !== null && source !== null && openExternal(source.url)}
               >
-                <ArrowSquareOut className="size-4" />
+                <Icon icon={LinkSquare02Icon} className="size-4" />
               </Button>
             </>
           ) : (
@@ -324,7 +325,7 @@ export function PreviewPane(props: PreviewPaneProps) {
                       onOpenSpaceDoc(activeSpaceMeta.spaceId, activeSpaceMeta.docId, activeRef.chunk, activeRef.page)
                     }
                   >
-                    <ArrowSquareOut className="size-4" />
+                    <Icon icon={LinkSquare02Icon} className="size-4" />
                   </Button>
                 )}
                 <Button
@@ -334,7 +335,7 @@ export function PreviewPane(props: PreviewPaneProps) {
                   title="Download original"
                   onClick={() => void downloadSpaceOriginal(activeSpaceMeta.docId, activeSpaceMeta.filename)}
                 >
-                  <DownloadSimple className="size-4" />
+                  <Icon icon={Download01Icon} className="size-4" />
                 </Button>
               </>
             )
@@ -346,7 +347,11 @@ export function PreviewPane(props: PreviewPaneProps) {
             title={full ? "Leave full screen" : "Full screen"}
             onClick={onToggleFull}
           >
-            {full ? <ArrowsInSimple className="size-4" /> : <ArrowsOutSimple className="size-4" />}
+            {full ? (
+              <Icon icon={ArrowShrink01Icon} className="size-4" />
+            ) : (
+              <Icon icon={ArrowExpand01Icon} className="size-4" />
+            )}
           </Button>
           <Button
             variant="ghost"
@@ -355,7 +360,7 @@ export function PreviewPane(props: PreviewPaneProps) {
             title="Close preview"
             onClick={onCloseAll}
           >
-            <X className="size-4" />
+            <Icon icon={Cancel01Icon} className="size-4" />
           </Button>
         </div>
       </div>

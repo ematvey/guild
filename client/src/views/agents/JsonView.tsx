@@ -3,7 +3,8 @@
 // plain-text fallback.
 
 import { useEffect, useMemo, useState } from "react";
-import { CaretDown, CaretRight } from "@phosphor-icons/react";
+import { ArrowDown01Icon, ArrowRight01Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { cn } from "@guild/ui/lib/utils";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -180,7 +181,11 @@ function JsonNode({
           onClick={() => setOpen((current) => !current)}
           className="mt-0.5 flex size-3.5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
         >
-          {open ? <CaretDown className="size-3" /> : <CaretRight className="size-3" />}
+          {open ? (
+            <Icon icon={ArrowDown01Icon} className="size-3" />
+          ) : (
+            <Icon icon={ArrowRight01Icon} className="size-3" />
+          )}
         </button>
         <div className="min-w-0">
           {prefix}

@@ -6,7 +6,8 @@
 import { useEffect, useState } from "react";
 import { DropdownMenuItem } from "@guild/ui/components/dropdown-menu";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
-import { Plus, X } from "@phosphor-icons/react";
+import { Add01Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { HAS_ENGINE } from "../lib/session";
 import { serverList, serverSignOut, serverSwitch, type ServerList } from "../lib/api/servers";
 import { FadeText } from "@guild/ui/components/fade-text";
@@ -78,7 +79,7 @@ export function ServerMenuItems({
             aria-label="Add workspace"
             className="rounded p-1 text-muted-foreground outline-none hover:bg-accent hover:text-foreground"
           >
-            <Plus className="size-3.5" />
+            <Icon icon={Add01Icon} className="size-3.5" />
           </button>
         )}
       </div>
@@ -124,7 +125,7 @@ export function ServerMenuItems({
                   void signOutWs(w.base_url);
                 }}
               >
-                <X className="size-3.5" />
+                <Icon icon={Cancel01Icon} className="size-3.5" />
               </span>
             ) : (
               <span className="text-sm text-destructive">sign in again</span>

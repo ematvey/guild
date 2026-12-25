@@ -2,7 +2,8 @@
 // search dialog and account menu. It owns its store subscriptions (chats,
 // projects, machines, agents, connections) so chat state never renders it.
 import { memo, useCallback, useRef } from "react";
-import { ArrowUp } from "@phosphor-icons/react";
+import { ArrowUp02Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { Sheet, SheetContent, SheetTitle } from "@guild/ui/components/sheet";
 import { useAgentList } from "../../agents/agents-store";
@@ -231,7 +232,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
             });
           }}
         >
-          <ArrowUp aria-hidden="true" />
+          <Icon icon={ArrowUp02Icon} aria-hidden="true" />
         </Button>
       )}
     </div>

@@ -4,18 +4,19 @@
 // and Active. Responsive across desktop and mobile.
 import { useMemo, useState } from "react";
 import {
-  Archive,
-  ArrowCounterClockwise,
-  DotsThree,
-  Folder,
-  Link,
-  MagnifyingGlass,
-  PencilSimple,
-  Plus,
-  PushPin,
-  Trash,
-  Users,
-} from "@phosphor-icons/react";
+  Add01Icon,
+  Archive02Icon,
+  Delete02Icon,
+  Folder01Icon,
+  Link01Icon,
+  MoreHorizontalIcon,
+  PencilEdit01Icon,
+  PinIcon,
+  RotateCcwIcon,
+  Search01Icon,
+  UserMultiple02Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -87,19 +88,19 @@ function ProjectDirectoryRow({
     <>
       {!archived && onNewChat && (
         <DropdownMenuItem onSelect={onNewChat}>
-          <Plus />
+          <Icon icon={Add01Icon} />
           New chat
         </DropdownMenuItem>
       )}
       {!archived && onPin && (
         <DropdownMenuItem onSelect={onPin}>
-          <PushPin />
+          <Icon icon={PinIcon} />
           {project.pinned_at ? "Unpin" : "Pin"}
         </DropdownMenuItem>
       )}
       {!archived && onRename && (
         <DropdownMenuItem onSelect={onRename}>
-          <PencilSimple />
+          <Icon icon={PencilEdit01Icon} />
           Rename
         </DropdownMenuItem>
       )}
@@ -109,19 +110,19 @@ function ProjectDirectoryRow({
           void navigator.clipboard?.writeText(url).then(() => toast("Project URL copied"));
         }}
       >
-        <Link />
+        <Icon icon={Link01Icon} />
         Copy project URL
       </DropdownMenuItem>
       {(onArchiveToggle || onDelete) && <DropdownMenuSeparator />}
       {onArchiveToggle && (
         <DropdownMenuItem onSelect={onArchiveToggle}>
-          {archived ? <ArrowCounterClockwise /> : <Archive />}
+          {archived ? <Icon icon={RotateCcwIcon} /> : <Icon icon={Archive02Icon} />}
           {archived ? "Unarchive" : "Archive"}
         </DropdownMenuItem>
       )}
       {onDelete && (
         <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={onDelete}>
-          <Trash />
+          <Icon icon={Delete02Icon} />
           Delete project
         </DropdownMenuItem>
       )}
@@ -137,7 +138,8 @@ function ProjectDirectoryRow({
       className="group/row flex flex-col gap-2 rounded-xl border-b border-foreground/[0.045] px-3 py-3.5 transition-colors last:border-b-0 hover:border-transparent hover:bg-foreground/[0.04] sm:flex-row sm:items-start sm:justify-between sm:gap-5 sm:px-3.5"
     >
       <button type="button" onClick={onOpen} className="flex min-w-0 flex-1 items-start gap-2.5 text-left outline-none">
-        <Folder
+        <Icon
+          icon={Folder01Icon}
           className="mt-0.5 size-4 shrink-0 text-muted-foreground transition-colors group-hover/row:text-foreground"
           aria-hidden="true"
         />
@@ -164,7 +166,7 @@ function ProjectDirectoryRow({
               className="inline-flex items-center gap-1"
               title={project.share_summary ? `Shared with ${project.share_summary}` : "Shared project"}
             >
-              <Users className="size-3.5 shrink-0" aria-hidden="true" />
+              <Icon icon={UserMultiple02Icon} className="size-3.5 shrink-0" aria-hidden="true" />
               <FadeText className="max-w-36" fadeWidth={10}>
                 {project.share_summary || "Shared"}
               </FadeText>
@@ -190,7 +192,7 @@ function ProjectDirectoryRow({
                 title="Project options"
                 className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-100 transition-opacity hover:bg-foreground/[0.06] hover:text-foreground sm:opacity-0 sm:group-hover/row:opacity-100 sm:group-focus-within/row:opacity-100 data-[state=open]:opacity-100 pointer-coarse:size-8 pointer-coarse:opacity-100"
               >
-                <DotsThree className="size-4" weight="bold" />
+                <Icon icon={MoreHorizontalIcon} className="size-4" />
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-44">
@@ -328,7 +330,7 @@ export function ProjectsDirectoryView({ onOpenProject, onNewProject, onNewChatIn
             onClick={onNewProject}
             className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-foreground/[0.12] bg-foreground/[0.07] px-3 text-sm font-medium text-foreground transition-colors hover:border-foreground/[0.18] hover:bg-foreground/[0.12]"
           >
-            <Plus className="size-4 shrink-0" aria-hidden="true" />
+            <Icon icon={Add01Icon} className="size-4 shrink-0" aria-hidden="true" />
             <span>New project</span>
           </button>
         </div>
@@ -339,7 +341,7 @@ export function ProjectsDirectoryView({ onOpenProject, onNewProject, onNewChatIn
           {/* Inline filter + plain underline tabs (zero pills) */}
           <div className="flex flex-col gap-3 border-b border-border/70 pb-2.5 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex min-w-0 flex-1 items-center gap-2">
-              <MagnifyingGlass className="size-4 shrink-0 text-muted-foreground/70" aria-hidden="true" />
+              <Icon icon={Search01Icon} className="size-4 shrink-0 text-muted-foreground/70" aria-hidden="true" />
               <input
                 type="text"
                 value={query}
@@ -414,7 +416,7 @@ export function ProjectsDirectoryView({ onOpenProject, onNewProject, onNewChatIn
                     onClick={onNewProject}
                     className="mt-3 inline-flex h-8 items-center gap-1.5 rounded-lg border border-foreground/[0.12] bg-foreground/[0.07] px-3 text-sm font-medium text-foreground transition-colors hover:bg-foreground/[0.12]"
                   >
-                    <Plus className="size-3.5" aria-hidden="true" />
+                    <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
                     <span>New project</span>
                   </button>
                 )}

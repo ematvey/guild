@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, CaretRight, MagnifyingGlass } from "@phosphor-icons/react";
+import { ArrowLeft02Icon, ArrowRight01Icon, Search01Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Avatar } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
@@ -94,7 +95,7 @@ export function ActivityPage({
           aria-label="Activity filters"
         >
           <label className="flex min-w-0 items-center gap-2 rounded-md border px-3">
-            <MagnifyingGlass className="size-4 text-muted-foreground" />
+            <Icon icon={Search01Icon} className="size-4 text-muted-foreground" />
             <input
               aria-label="Search conversations"
               placeholder="Search conversations"
@@ -187,7 +188,7 @@ export function ActivityPage({
                     <time className="text-sm text-muted-foreground" dateTime={row.last_activity_at}>
                       {time(row.last_activity_at)}
                     </time>
-                    <CaretRight className="size-4 shrink-0 text-muted-foreground" />
+                    <Icon icon={ArrowRight01Icon} className="size-4 shrink-0 text-muted-foreground" />
                   </button>
                 </li>
               ))}
@@ -336,7 +337,7 @@ export function ConversationPage({
           aria-label="Back to Activity"
           onClick={() => onNavigate((origin && parseAgentsRoute(origin)) || AGENTS_ACTIVITY)}
         >
-          <ArrowLeft />
+          <Icon icon={ArrowLeft02Icon} />
         </Button>
         <div className="min-w-0">
           <FadeText as="h1" className="text-sm font-medium">

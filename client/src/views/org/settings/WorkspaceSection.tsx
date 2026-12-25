@@ -4,15 +4,16 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
-  WarningCircle,
-  ArrowUpRight,
-  Robot,
-  Buildings,
-  Images,
-  SpinnerGap,
-  ShieldCheck,
-  Trash,
-} from "@phosphor-icons/react";
+  Album02Icon,
+  AlertCircleIcon,
+  ArrowUpRight01Icon,
+  Building03Icon,
+  Delete02Icon,
+  Loading02Icon,
+  Robot01Icon,
+  ShieldCheckIcon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
 import { Input } from "@guild/ui/components/input";
@@ -70,7 +71,7 @@ function DefaultProfileRow({
       </div>
       {onManage && (
         <Button type="button" variant="outline" size="sm" onClick={() => onManage(profile?.id ?? null)}>
-          {profile ? "Edit profile" : "Configure"} <ArrowUpRight className="size-3.5" />
+          {profile ? "Edit profile" : "Configure"} <Icon icon={ArrowUpRight01Icon} className="size-3.5" />
         </Button>
       )}
     </div>
@@ -259,7 +260,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
           role="alert"
           className="flex items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive"
         >
-          <WarningCircle className="mt-0.5 size-4 shrink-0" />
+          <Icon icon={AlertCircleIcon} className="mt-0.5 size-4 shrink-0" />
           <span>{loadError}</span>
         </div>
       </section>
@@ -308,7 +309,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
                 {resolvedLogoSrc ? (
                   <img src={resolvedLogoSrc} alt="Workspace logo" className="size-full object-contain p-1" />
                 ) : (
-                  <Buildings className="size-6 text-muted-foreground" />
+                  <Icon icon={Building03Icon} className="size-6 text-muted-foreground" />
                 )}
               </div>
               <input
@@ -330,7 +331,11 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
                   disabled={uploadingLogo}
                   onClick={() => logoInputRef.current?.click()}
                 >
-                  {uploadingLogo ? <SpinnerGap className="animate-spin" /> : <Images className="size-4" />}
+                  {uploadingLogo ? (
+                    <Icon icon={Loading02Icon} className="animate-spin" />
+                  ) : (
+                    <Icon icon={Album02Icon} className="size-4" />
+                  )}
                   {logoUrl ? "Replace logo" : "Upload logo"}
                 </Button>
                 {logoUrl && (
@@ -342,7 +347,11 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
                     className="text-destructive hover:text-destructive"
                     onClick={() => void handleDeleteLogo()}
                   >
-                    {removingLogo ? <SpinnerGap className="animate-spin" /> : <Trash className="size-4" />}
+                    {removingLogo ? (
+                      <Icon icon={Loading02Icon} className="animate-spin" />
+                    ) : (
+                      <Icon icon={Delete02Icon} className="size-4" />
+                    )}
                     Remove logo
                   </Button>
                 )}
@@ -358,7 +367,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
 
           <div className="flex justify-end">
             <Button type="submit" size="sm" disabled={savingBrand || !brandDirty || !workspaceName.trim()}>
-              {savingBrand && <SpinnerGap className="animate-spin" />}
+              {savingBrand && <Icon icon={Loading02Icon} className="animate-spin" />}
               Save identity
             </Button>
           </div>
@@ -368,7 +377,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
               <h2 className="flex items-center gap-2 text-sm font-semibold">
-                <Robot className="size-4 text-muted-foreground" /> Default execution profiles
+                <Icon icon={Robot01Icon} className="size-4 text-muted-foreground" /> Default execution profiles
               </h2>
               <p className="mt-1 text-sm text-muted-foreground">
                 Threads and Routines inherit their model route, prompt, tool policy, and MCP hooks from the profiles
@@ -377,7 +386,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
             </div>
             {onOpenProfiles && (
               <Button type="button" variant="outline" size="sm" onClick={() => onOpenProfiles(null)}>
-                Manage profiles <ArrowUpRight className="size-3.5" />
+                Manage profiles <Icon icon={ArrowUpRight01Icon} className="size-3.5" />
               </Button>
             )}
           </div>
@@ -436,7 +445,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
 
           <div className="flex justify-end">
             <Button type="submit" size="sm" disabled={savingPolicy || !policyDirty}>
-              {savingPolicy && <SpinnerGap className="animate-spin" />}
+              {savingPolicy && <Icon icon={Loading02Icon} className="animate-spin" />}
               Save policy
             </Button>
           </div>
@@ -451,7 +460,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
         >
           <div>
             <h2 className="flex items-center gap-2 text-sm font-semibold">
-              <ShieldCheck className="size-4 text-muted-foreground" /> Auto-approval policy
+              <Icon icon={ShieldCheckIcon} className="size-4 text-muted-foreground" /> Auto-approval policy
             </h2>
             <p className="mt-1 text-sm text-muted-foreground">
               Natural-language rules evaluated when members select &ldquo;Approve for me&rdquo; for tool calls. Leave
@@ -492,7 +501,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
               </Button>
             )}
             <Button type="submit" size="sm" disabled={savingApproval || !approvalDirty}>
-              {savingApproval && <SpinnerGap className="animate-spin" />}
+              {savingApproval && <Icon icon={Loading02Icon} className="animate-spin" />}
               Save policy
             </Button>
           </div>

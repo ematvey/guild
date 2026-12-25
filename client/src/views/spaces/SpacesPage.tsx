@@ -11,31 +11,31 @@
 import { type DragEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
-  WarningCircle,
-  ArrowLeft,
-  Robot,
-  Check,
-  CaretDown,
-  CaretDoubleRight,
-  DownloadSimple,
-  FilePlus,
-  Folder,
-  FolderSimplePlus,
-  FolderPlus,
-  Folders,
-  Stack,
-  SpinnerGap,
-  DotsThree,
-  PencilSimple,
-  Plus,
-  ArrowCounterClockwise,
-  MagnifyingGlass,
-  ShareNetwork,
-  Sparkle,
-  Trash,
-  UploadSimple,
-  X,
-} from "@phosphor-icons/react";
+  Add01Icon,
+  AlertCircleIcon,
+  ArrowDown01Icon,
+  ArrowLeft02Icon,
+  ArrowRightDoubleIcon,
+  Cancel01Icon,
+  Delete02Icon,
+  Download01Icon,
+  FileAddIcon,
+  Folder01Icon,
+  FolderAddIcon,
+  FolderLibraryIcon,
+  Layers01Icon,
+  Loading02Icon,
+  MoreHorizontalIcon,
+  PencilEdit01Icon,
+  Robot01Icon,
+  RotateCcwIcon,
+  Search01Icon,
+  Share08Icon,
+  SparklesIcon,
+  Tick02Icon,
+  Upload01Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -407,7 +407,7 @@ function SpaceFormDialog({
               Cancel
             </Button>
             <Button type="submit" size="sm" disabled={saving || !name.trim()}>
-              {saving && <SpinnerGap className="size-3.5 animate-spin" />}
+              {saving && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
               {isEditing ? "Save changes" : "Create space"}
             </Button>
           </DialogFooter>
@@ -488,7 +488,7 @@ function FolderDialog({
               Cancel
             </Button>
             <Button type="submit" size="sm" disabled={saving || !name.trim()}>
-              {saving && <SpinnerGap className="size-3.5 animate-spin" />}
+              {saving && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
               {submitLabel}
             </Button>
           </DialogFooter>
@@ -573,7 +573,7 @@ function FolderReadmeSection({
           onClick={() => onOpenDoc(readmeDoc.id)}
           className="inline-flex min-w-0 items-center gap-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
         >
-          <Stack className="size-3.5 shrink-0" />
+          <Icon icon={Layers01Icon} className="size-3.5 shrink-0" />
           <FadeText>{readmeDoc.filename || readmeDoc.title}</FadeText>
         </button>
         <Button
@@ -583,7 +583,7 @@ function FolderReadmeSection({
           onClick={() => onOpenDoc(readmeDoc.id)}
           className="h-7 gap-1 px-2 text-sm text-muted-foreground hover:text-foreground"
         >
-          <PencilSimple className="size-3" />
+          <Icon icon={PencilEdit01Icon} className="size-3" />
           {canEdit ? "Edit page" : "Open page"}
         </Button>
       </div>
@@ -911,7 +911,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                   title="New space"
                   onClick={() => setCreateOpen(true)}
                 >
-                  <Plus />
+                  <Icon icon={Add01Icon} />
                 </Button>
               )}
               <DropdownMenu>
@@ -924,14 +924,14 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                     title="Spaces options"
                     className="text-muted-foreground hover:text-foreground"
                   >
-                    <DotsThree />
+                    <Icon icon={MoreHorizontalIcon} />
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-48">
                   <DropdownMenuItem onSelect={toggleShowDeleted} className="text-sm">
-                    <Trash className="size-3.5" />
+                    <Icon icon={Delete02Icon} className="size-3.5" />
                     <span>Show deleted</span>
-                    {showDeleted && <Check className="ml-auto size-3.5" />}
+                    {showDeleted && <Icon icon={Tick02Icon} className="ml-auto size-3.5" />}
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -953,7 +953,10 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
               }}
               className="relative"
             >
-              <MagnifyingGlass className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Icon
+                icon={Search01Icon}
+                className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+              />
               <Input
                 ref={searchInputRef}
                 type="text"
@@ -976,7 +979,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                 className="h-11 rounded-xl border-border bg-card pl-10 pr-20 text-sm shadow-2xs"
               />
               <div className="absolute right-2.5 top-1/2 flex -translate-y-1/2 items-center gap-1.5">
-                {searching && <SpinnerGap className="size-4 animate-spin text-muted-foreground" />}
+                {searching && <Icon icon={Loading02Icon} className="size-4 animate-spin text-muted-foreground" />}
                 {queryInput ? (
                   <button
                     type="button"
@@ -989,7 +992,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                     }}
                     className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   >
-                    <X className="size-4" />
+                    <Icon icon={Cancel01Icon} className="size-4" />
                   </button>
                 ) : (
                   <kbd className="pointer-events-none hidden select-none items-center gap-0.5 rounded-md border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-sm text-muted-foreground sm:inline-flex">
@@ -1008,14 +1011,14 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
             {queryInput.trim().length >= 2 &&
               (searching && !searchResult ? (
                 <div className="flex items-center gap-2 rounded-xl border border-border bg-card/60 px-4 py-6 text-sm text-muted-foreground">
-                  <SpinnerGap className="size-4 animate-spin" />
+                  <Icon icon={Loading02Icon} className="size-4 animate-spin" />
                   <span>Searching across spaces…</span>
                 </div>
               ) : searchResult ? (
                 <section className="overflow-hidden rounded-xl border border-border bg-card">
                   <div className="flex items-center justify-between gap-2 border-b border-border/70 px-4 py-2.5">
                     <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-                      <Sparkle className="size-3.5 text-muted-foreground" />
+                      <Icon icon={SparklesIcon} className="size-3.5 text-muted-foreground" />
                       <span>
                         {searchResult.hits.length === 0
                           ? "No matching passages"
@@ -1117,7 +1120,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                 !showDeleted || filteredDeletedSpaces.length === 0 ? (
                   <div className="py-12">
                     <EmptyState
-                      icon={Stack}
+                      icon={Layers01Icon}
                       title="No spaces yet"
                       hint={
                         canCreate
@@ -1127,7 +1130,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                       action={
                         canCreate ? (
                           <Button type="button" size="sm" onClick={() => setCreateOpen(true)} className="text-sm">
-                            <Plus className="size-4" />
+                            <Icon icon={Add01Icon} className="size-4" />
                             New space
                           </Button>
                         ) : undefined
@@ -1138,7 +1141,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
               ) : filteredSpaces.length === 0 ? (
                 <div className="py-10">
                   <EmptyState
-                    icon={Stack}
+                    icon={Layers01Icon}
                     title="No matching spaces"
                     hint={canCreate ? "Try another filter or create a new space." : "Try another search term."}
                   />
@@ -1162,7 +1165,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                           <div className="flex items-start justify-between gap-2.5">
                             <div className="flex min-w-0 flex-1 items-center gap-2.5">
                               <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/80 bg-muted/40 text-foreground">
-                                <Stack className="size-4" />
+                                <Icon icon={Layers01Icon} className="size-4" />
                               </span>
                               <FadeText as="h3" className="text-base font-semibold tracking-tight text-foreground">
                                 {space.name}
@@ -1186,7 +1189,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                                 title="Agents can create and edit Markdown pages"
                                 className="inline-flex items-center gap-1"
                               >
-                                <Robot className="size-3.5" />
+                                <Icon icon={Robot01Icon} className="size-3.5" />
                                 Agent write
                               </span>
                             )}
@@ -1204,7 +1207,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                               )}
                               {space.failed_count > 0 && (
                                 <span className="inline-flex items-center gap-1 font-medium text-destructive">
-                                  <WarningCircle className="size-3.5" />
+                                  <Icon icon={AlertCircleIcon} className="size-3.5" />
                                   {space.failed_count} failed
                                 </span>
                               )}
@@ -1229,7 +1232,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                 <section aria-label="Deleted spaces" className="space-y-3 border-t border-border/70 pt-6">
                   <div className="flex items-center justify-between gap-2">
                     <h2 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-                      <Trash className="size-3.5" />
+                      <Icon icon={Delete02Icon} className="size-3.5" />
                       <span>Deleted spaces</span>
                     </h2>
                     {ready && (
@@ -1272,7 +1275,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                               <div className="flex items-start justify-between gap-2.5">
                                 <div className="flex min-w-0 flex-1 items-center gap-2.5">
                                   <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/80 bg-background/70 text-muted-foreground">
-                                    <Trash className="size-4" />
+                                    <Icon icon={Delete02Icon} className="size-4" />
                                   </span>
                                   <FadeText
                                     as="h3"
@@ -1317,9 +1320,9 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                                     className="h-7 gap-1 px-2.5 text-sm"
                                   >
                                     {restoringThis ? (
-                                      <SpinnerGap className="size-3.5 animate-spin" />
+                                      <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
                                     ) : (
-                                      <ArrowCounterClockwise className="size-3.5" />
+                                      <Icon icon={RotateCcwIcon} className="size-3.5" />
                                     )}
                                     Restore
                                   </Button>
@@ -1332,7 +1335,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                                     onClick={() => setPermanentDeleteSpace(space)}
                                     className="h-7 gap-1 px-2 text-sm text-destructive hover:bg-destructive/10 hover:text-destructive"
                                   >
-                                    <Trash className="size-3.5" />
+                                    <Icon icon={Delete02Icon} className="size-3.5" />
                                     Delete permanently
                                   </Button>
                                 )}
@@ -1358,12 +1361,12 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                 onSelect={() => onNavigate({ spaceId: cardContext.space.id, showDeleted: true })}
                 className="text-sm"
               >
-                <Stack className="size-3.5" />
+                <Icon icon={Layers01Icon} className="size-3.5" />
                 Open space
               </DropdownMenuItem>
               {cardContext.space.can_manage && (
                 <DropdownMenuItem onSelect={() => void handleRestoreIndexSpace(cardContext.space)} className="text-sm">
-                  <ArrowCounterClockwise className="size-3.5" />
+                  <Icon icon={RotateCcwIcon} className="size-3.5" />
                   Restore
                 </DropdownMenuItem>
               )}
@@ -1374,7 +1377,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                     onSelect={() => setPermanentDeleteSpace(cardContext.space)}
                     className="text-sm text-destructive focus:text-destructive"
                   >
-                    <Trash className="size-3.5" />
+                    <Icon icon={Delete02Icon} className="size-3.5" />
                     Delete permanently
                   </DropdownMenuItem>
                 </>
@@ -1383,18 +1386,18 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
           ) : (
             <>
               <DropdownMenuItem onSelect={() => onNavigate({ spaceId: cardContext.space.id })} className="text-sm">
-                <Stack className="size-3.5" />
+                <Icon icon={Layers01Icon} className="size-3.5" />
                 Open space
               </DropdownMenuItem>
               {(cardContext.space.can_manage || cardContext.space.can_edit) && (
                 <DropdownMenuItem onSelect={() => setSharingSpace(cardContext.space)} className="text-sm">
-                  <ShareNetwork className="size-3.5" />
+                  <Icon icon={Share08Icon} className="size-3.5" />
                   Share &amp; settings
                 </DropdownMenuItem>
               )}
               {cardContext.space.can_edit && (
                 <DropdownMenuItem onSelect={() => setEditingSpace(cardContext.space)} className="text-sm">
-                  <PencilSimple className="size-3.5" />
+                  <Icon icon={PencilEdit01Icon} className="size-3.5" />
                   Rename &amp; description
                 </DropdownMenuItem>
               )}
@@ -1405,7 +1408,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                     onSelect={() => setDeletingSpace(cardContext.space)}
                     className="text-sm text-destructive focus:text-destructive"
                   >
-                    <Trash className="size-3.5" />
+                    <Icon icon={Delete02Icon} className="size-3.5" />
                     Move to trash
                   </DropdownMenuItem>
                 </>
@@ -1454,7 +1457,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
               onClick={() => void handleDeleteIndexSpace()}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              {deletingSpaceBusy && <SpinnerGap className="size-4 animate-spin" />}
+              {deletingSpaceBusy && <Icon icon={Loading02Icon} className="size-4 animate-spin" />}
               Move to trash
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -1479,7 +1482,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
               }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              {permanentDeleteBusy && <SpinnerGap className="size-4 animate-spin" />}
+              {permanentDeleteBusy && <Icon icon={Loading02Icon} className="size-4 animate-spin" />}
               Delete permanently
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -2361,7 +2364,7 @@ export function SpaceWorkspace({
   if (error || !detail || !space) {
     return (
       <div className="flex h-full min-h-0 flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-        <WarningCircle className="size-6 text-destructive" />
+        <Icon icon={AlertCircleIcon} className="size-6 text-destructive" />
         <p className="text-base font-semibold text-foreground">
           {isProject ? "Workspace unavailable" : "Space not found"}
         </p>
@@ -2373,7 +2376,7 @@ export function SpaceWorkspace({
         </p>
         {onBack && (
           <Button type="button" variant="outline" size="sm" onClick={onBack}>
-            <ArrowLeft className="size-4" />
+            <Icon icon={ArrowLeft02Icon} className="size-4" />
             {isProject ? "Back" : "All spaces"}
           </Button>
         )}
@@ -2422,7 +2425,7 @@ export function SpaceWorkspace({
           className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-destructive/25 bg-destructive/5 px-4 py-2 text-sm text-foreground"
         >
           <div className="flex min-w-0 items-center gap-2">
-            <Trash className="size-4 shrink-0 text-destructive" aria-hidden="true" />
+            <Icon icon={Delete02Icon} className="size-4 shrink-0 text-destructive" aria-hidden="true" />
             <span className="min-w-0">
               This space is in trash
               {space.deleted_at ? ` · Deleted ${relativeTime(space.deleted_at)}` : ""}
@@ -2440,9 +2443,9 @@ export function SpaceWorkspace({
                 className="h-7 gap-1.5 px-2.5 text-sm"
               >
                 {restoringSpace ? (
-                  <SpinnerGap className="size-3.5 animate-spin" />
+                  <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
                 ) : (
-                  <ArrowCounterClockwise className="size-3.5" />
+                  <Icon icon={RotateCcwIcon} className="size-3.5" />
                 )}
                 Restore space
               </Button>
@@ -2456,7 +2459,7 @@ export function SpaceWorkspace({
                 onClick={() => setPermanentDeleteSpaceOpen(true)}
                 className="h-7 gap-1.5 px-2.5 text-sm"
               >
-                <Trash className="size-3.5" />
+                <Icon icon={Delete02Icon} className="size-3.5" />
                 Delete permanently
               </Button>
             )}
@@ -2508,7 +2511,7 @@ export function SpaceWorkspace({
           <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-background/85 p-6 backdrop-blur-xs">
             <div className="flex max-w-md flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-primary bg-card px-10 py-8 text-center shadow-md">
               <div className="flex size-12 items-center justify-center rounded-full bg-primary/10 text-primary">
-                <UploadSimple className="size-6" />
+                <Icon icon={Upload01Icon} className="size-6" />
               </div>
               <div className="text-base font-semibold text-foreground">Drop files or folders to upload</div>
               <p className="text-sm text-muted-foreground">
@@ -2629,7 +2632,7 @@ export function SpaceWorkspace({
                     aria-label={isProject ? "Show workspace tree" : "Show space tree"}
                     className="size-7 shrink-0 text-muted-foreground hover:text-foreground"
                   >
-                    <CaretDoubleRight className="size-4" />
+                    <Icon icon={ArrowRightDoubleIcon} className="size-4" />
                   </Button>
                 )}
                 <nav
@@ -2681,7 +2684,7 @@ export function SpaceWorkspace({
                       className="-ml-1 size-8 shrink-0 text-muted-foreground pointer-coarse:size-10"
                       aria-label={currentFolder ? "Folder actions" : isProject ? "Workspace actions" : "Space actions"}
                     >
-                      <CaretDown className="size-4" />
+                      <Icon icon={ArrowDown01Icon} className="size-4" />
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start" className="w-64">
@@ -2698,19 +2701,19 @@ export function SpaceWorkspace({
                     <DropdownMenuSeparator />
                     {!isProject && !isSpaceTrashed && !workspaceFrozen && (
                       <DropdownMenuItem onSelect={() => setShareOpen(true)} className="text-sm">
-                        <ShareNetwork className="size-4" />
+                        <Icon icon={Share08Icon} className="size-4" />
                         Share &amp; settings
                       </DropdownMenuItem>
                     )}
                     {!currentFolder && !isProject && canEditActive && (
                       <DropdownMenuItem onSelect={() => setEditSpaceOpen(true)} className="text-sm">
-                        <PencilSimple className="size-4" />
+                        <Icon icon={PencilEdit01Icon} className="size-4" />
                         Rename &amp; description
                       </DropdownMenuItem>
                     )}
                     {currentFolder && canEditActive && (
                       <DropdownMenuItem onSelect={() => setRenamingFolder(currentFolder)} className="text-sm">
-                        <PencilSimple className="size-4" />
+                        <Icon icon={PencilEdit01Icon} className="size-4" />
                         Rename folder
                       </DropdownMenuItem>
                     )}
@@ -2722,19 +2725,19 @@ export function SpaceWorkspace({
                           onSelect={() => void handleCreateInstantPage(folderId ?? null)}
                           className="text-sm"
                         >
-                          <FilePlus className="size-4" />
+                          <Icon icon={FileAddIcon} className="size-4" />
                           New page
                         </DropdownMenuItem>
                         <DropdownMenuItem onSelect={() => triggerUploadFiles(folderId ?? null)} className="text-sm">
-                          <UploadSimple className="size-4" />
+                          <Icon icon={Upload01Icon} className="size-4" />
                           Upload files
                         </DropdownMenuItem>
                         <DropdownMenuItem onSelect={() => triggerUploadFolder(folderId ?? null)} className="text-sm">
-                          <Folders className="size-4" />
+                          <Icon icon={FolderLibraryIcon} className="size-4" />
                           Upload folder
                         </DropdownMenuItem>
                         <DropdownMenuItem onSelect={() => setNewFolderParentId(folderId ?? null)} className="text-sm">
-                          <FolderPlus className="size-4" />
+                          <Icon icon={FolderAddIcon} className="size-4" />
                           {currentFolder ? "New subfolder" : "New folder"}
                         </DropdownMenuItem>
                       </>
@@ -2746,7 +2749,7 @@ export function SpaceWorkspace({
                           onSelect={() => setDeletingFolder(currentFolder)}
                           className="text-sm text-destructive focus:text-destructive"
                         >
-                          <Trash className="size-4" />
+                          <Icon icon={Delete02Icon} className="size-4" />
                           Delete folder
                         </DropdownMenuItem>
                       </>
@@ -2755,7 +2758,7 @@ export function SpaceWorkspace({
                       <>
                         <DropdownMenuSeparator />
                         <DropdownMenuItem onSelect={() => void handleRestoreSpace()} className="text-sm">
-                          <ArrowCounterClockwise className="size-4" />
+                          <Icon icon={RotateCcwIcon} className="size-4" />
                           Restore space
                         </DropdownMenuItem>
                       </>
@@ -2771,7 +2774,7 @@ export function SpaceWorkspace({
                             onSelect={() => setPermanentDeleteSpaceOpen(true)}
                             className="text-sm text-destructive focus:text-destructive"
                           >
-                            <Trash className="size-4" />
+                            <Icon icon={Delete02Icon} className="size-4" />
                             Delete permanently
                           </DropdownMenuItem>
                         </>
@@ -2783,7 +2786,7 @@ export function SpaceWorkspace({
                           onSelect={() => setDeleteSpaceOpen(true)}
                           className="text-sm text-destructive focus:text-destructive"
                         >
-                          <Trash className="size-4" />
+                          <Icon icon={Delete02Icon} className="size-4" />
                           Move to trash
                         </DropdownMenuItem>
                       </>
@@ -2821,9 +2824,9 @@ export function SpaceWorkspace({
                           onClick={() => void handleCreateInstantPage(folderId ?? null)}
                         >
                           {creatingPage ? (
-                            <SpinnerGap className="size-3.5 animate-spin" />
+                            <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
                           ) : (
-                            <FilePlus className="size-3.5" />
+                            <Icon icon={FileAddIcon} className="size-3.5" />
                           )}
                           New page
                         </Button>
@@ -2834,7 +2837,7 @@ export function SpaceWorkspace({
                           className="text-sm"
                           onClick={() => triggerUploadFiles(folderId ?? null)}
                         >
-                          <UploadSimple className="size-3.5" />
+                          <Icon icon={Upload01Icon} className="size-3.5" />
                           Upload
                         </Button>
                         <Button
@@ -2844,7 +2847,7 @@ export function SpaceWorkspace({
                           className="text-sm text-muted-foreground hover:text-foreground"
                           onClick={() => setNewFolderParentId(folderId ?? null)}
                         >
-                          <FolderPlus className="size-3.5" />
+                          <Icon icon={FolderAddIcon} className="size-3.5" />
                           New folder
                         </Button>
                       </div>
@@ -2866,7 +2869,7 @@ export function SpaceWorkspace({
                   {overviewFolders.length === 0 && overviewDocs.length === 0 ? (
                     <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-muted/15 px-6 py-16 text-center">
                       <div className="mb-3 flex size-11 items-center justify-center rounded-xl border border-border bg-background text-muted-foreground">
-                        <UploadSimple className="size-5" />
+                        <Icon icon={Upload01Icon} className="size-5" />
                       </div>
                       <h2 className="text-base font-semibold text-foreground">
                         {currentFolder
@@ -2888,7 +2891,7 @@ export function SpaceWorkspace({
                             className="text-sm"
                             onClick={() => void handleCreateInstantPage(folderId ?? null)}
                           >
-                            <FilePlus className="size-3.5" />
+                            <Icon icon={FileAddIcon} className="size-3.5" />
                             New page
                           </Button>
                           <Button
@@ -2898,7 +2901,7 @@ export function SpaceWorkspace({
                             className="text-sm"
                             onClick={() => triggerUploadFiles(folderId ?? null)}
                           >
-                            <UploadSimple className="size-3.5" />
+                            <Icon icon={Upload01Icon} className="size-3.5" />
                             Upload files
                           </Button>
                           <Button
@@ -2908,7 +2911,7 @@ export function SpaceWorkspace({
                             className="text-sm"
                             onClick={() => triggerUploadFolder(folderId ?? null)}
                           >
-                            <Folders className="size-3.5" />
+                            <Icon icon={FolderLibraryIcon} className="size-3.5" />
                             Upload folder
                           </Button>
                         </div>
@@ -2937,7 +2940,7 @@ export function SpaceWorkspace({
                                 }}
                                 className="flex items-center gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 text-left transition-colors hover:border-foreground/25 hover:bg-accent/40"
                               >
-                                <Folder className="size-4 shrink-0 text-muted-foreground" />
+                                <Icon icon={Folder01Icon} className="size-4 shrink-0 text-muted-foreground" />
                                 <FadeText className="flex-1 text-sm font-medium text-foreground">
                                   {folder.name}
                                 </FadeText>
@@ -3018,7 +3021,7 @@ export function SpaceWorkspace({
                 }}
                 className="text-sm"
               >
-                <Folder className="size-3.5" />
+                <Icon icon={Folder01Icon} className="size-3.5" />
                 Open folder
               </DropdownMenuItem>
               {canEditActive && (
@@ -3028,23 +3031,23 @@ export function SpaceWorkspace({
                     onSelect={() => void handleCreateInstantPage(overviewContext.folder.id)}
                     className="text-sm"
                   >
-                    <FilePlus className="size-3.5" />
+                    <Icon icon={FileAddIcon} className="size-3.5" />
                     New page
                   </DropdownMenuItem>
                   <DropdownMenuItem onSelect={() => triggerUploadFiles(overviewContext.folder.id)} className="text-sm">
-                    <UploadSimple className="size-3.5" />
+                    <Icon icon={Upload01Icon} className="size-3.5" />
                     Upload files
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     onSelect={() => setNewFolderParentId(overviewContext.folder.id)}
                     className="text-sm"
                   >
-                    <FolderPlus className="size-3.5" />
+                    <Icon icon={FolderAddIcon} className="size-3.5" />
                     New subfolder
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onSelect={() => setRenamingFolder(overviewContext.folder)} className="text-sm">
-                    <PencilSimple className="size-3.5" />
+                    <Icon icon={PencilEdit01Icon} className="size-3.5" />
                     Rename
                   </DropdownMenuItem>
                   {(folders.length > 1 || Boolean(overviewContext.folder.parent_id)) && (
@@ -3059,7 +3062,7 @@ export function SpaceWorkspace({
                       }
                       className="text-sm"
                     >
-                      <FolderSimplePlus className="size-3.5" />
+                      <Icon icon={FolderAddIcon} className="size-3.5" />
                       Move to…
                     </DropdownMenuItem>
                   )}
@@ -3068,7 +3071,7 @@ export function SpaceWorkspace({
                     onSelect={() => setDeletingFolder(overviewContext.folder)}
                     className="text-sm text-destructive focus:text-destructive"
                   >
-                    <Trash className="size-3.5" />
+                    <Icon icon={Delete02Icon} className="size-3.5" />
                     Delete folder
                   </DropdownMenuItem>
                 </>
@@ -3098,7 +3101,7 @@ export function SpaceWorkspace({
                     }
                     className="text-sm"
                   >
-                    <PencilSimple className="size-3.5" />
+                    <Icon icon={PencilEdit01Icon} className="size-3.5" />
                     Edit
                   </DropdownMenuItem>
                 )
@@ -3112,12 +3115,12 @@ export function SpaceWorkspace({
                     }
                     className="text-sm"
                   >
-                    <DownloadSimple className="size-3.5" />
+                    <Icon icon={Download01Icon} className="size-3.5" />
                     Download
                   </DropdownMenuItem>
                   {canEditActive && (
                     <DropdownMenuItem onSelect={() => triggerReplaceDocument(overviewContext.doc)} className="text-sm">
-                      <UploadSimple className="size-3.5" />
+                      <Icon icon={Upload01Icon} className="size-3.5" />
                       Replace file
                     </DropdownMenuItem>
                   )}
@@ -3135,7 +3138,7 @@ export function SpaceWorkspace({
                   }
                   className="text-sm"
                 >
-                  <FolderSimplePlus className="size-3.5" />
+                  <Icon icon={FolderAddIcon} className="size-3.5" />
                   Move to…
                 </DropdownMenuItem>
               )}
@@ -3146,7 +3149,7 @@ export function SpaceWorkspace({
                     onSelect={() => void handleDeleteDocument(overviewContext.doc)}
                     className="text-sm text-destructive focus:text-destructive"
                   >
-                    <Trash className="size-3.5" />
+                    <Icon icon={Delete02Icon} className="size-3.5" />
                     Move to trash
                   </DropdownMenuItem>
                 </>
@@ -3234,7 +3237,7 @@ export function SpaceWorkspace({
                     }}
                     className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                   >
-                    {deletingSpace && <SpinnerGap className="size-3.5 animate-spin" />}
+                    {deletingSpace && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
                     Move to trash
                   </AlertDialogAction>
                 </AlertDialogFooter>
@@ -3259,7 +3262,7 @@ export function SpaceWorkspace({
                     }}
                     className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                   >
-                    {permanentDeletingSpace && <SpinnerGap className="size-3.5 animate-spin" />}
+                    {permanentDeletingSpace && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
                     Delete permanently
                   </AlertDialogAction>
                 </AlertDialogFooter>
@@ -3290,7 +3293,7 @@ export function SpaceWorkspace({
                 }}
                 className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
               >
-                {permanentDeletingDoc && <SpinnerGap className="size-3.5 animate-spin" />}
+                {permanentDeletingDoc && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
                 Delete permanently
               </AlertDialogAction>
             </AlertDialogFooter>

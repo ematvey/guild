@@ -3,7 +3,8 @@
 // it, when applicable), with raw tool arguments tucked behind a collapsible
 // Details toggle.
 import { useState } from "react";
-import { CaretDown, CaretUp, ShieldWarning, ShieldCheck } from "@phosphor-icons/react";
+import { ArrowDown01Icon, ArrowUp01Icon, ShieldAlertIcon, ShieldCheckIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { Frame } from "../frame";
 import { postApproval } from "../../lib/api/approvals";
@@ -167,9 +168,9 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
     <Frame
       icon={
         settled && status !== "approved" ? (
-          <ShieldWarning className="size-3 shrink-0 text-muted-foreground" />
+          <Icon icon={ShieldAlertIcon} className="size-3 shrink-0 text-muted-foreground" />
         ) : (
-          <ShieldCheck className="size-3 shrink-0 text-muted-foreground" />
+          <Icon icon={ShieldCheckIcon} className="size-3 shrink-0 text-muted-foreground" />
         )
       }
       title={
@@ -252,9 +253,9 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
             >
               <span>{detailsOpen ? "Hide details" : "Details"}</span>
               {detailsOpen ? (
-                <CaretUp className="size-3 shrink-0" aria-hidden="true" />
+                <Icon icon={ArrowUp01Icon} className="size-3 shrink-0" aria-hidden="true" />
               ) : (
-                <CaretDown className="size-3 shrink-0" aria-hidden="true" />
+                <Icon icon={ArrowDown01Icon} className="size-3 shrink-0" aria-hidden="true" />
               )}
             </button>
           )}

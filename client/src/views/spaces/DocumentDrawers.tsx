@@ -5,19 +5,20 @@
 
 import { useEffect, useState } from "react";
 import {
-  Check,
-  Copy,
-  Eye,
-  FileCode,
-  FileText,
-  ClockCounterClockwise,
-  Info,
-  Stack,
-  Link,
-  SpinnerGap,
-  ArrowsClockwise,
-  ArrowCounterClockwise,
-} from "@phosphor-icons/react";
+  Copy01Icon,
+  File01Icon,
+  FileCodeIcon,
+  HistoryIcon,
+  InformationCircleIcon,
+  Layers01Icon,
+  Link01Icon,
+  Loading02Icon,
+  RefreshIcon,
+  RotateCcwIcon,
+  Tick02Icon,
+  ViewIcon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@guild/ui/components/sheet";
@@ -64,7 +65,7 @@ export function VersionHistoryDrawer({
       >
         <div className="shrink-0 border-b border-border/70 px-5 py-4 pr-11">
           <SheetTitle className="flex items-center gap-2 text-base font-semibold">
-            <ClockCounterClockwise className="size-4 text-muted-foreground" />
+            <Icon icon={HistoryIcon} className="size-4 text-muted-foreground" />
             Version history
           </SheetTitle>
           <SheetDescription className="mt-0.5 min-w-0 text-sm">
@@ -125,7 +126,7 @@ export function VersionHistoryDrawer({
                             onOpenChange(false);
                           }}
                         >
-                          <Eye className="size-3" />
+                          <Icon icon={ViewIcon} className="size-3" />
                           {isCurrent ? "View latest" : "Preview"}
                         </Button>
                         {!isCurrent && canEdit && (
@@ -138,9 +139,9 @@ export function VersionHistoryDrawer({
                             onClick={() => onRestoreVersion(ver)}
                           >
                             {restoringId === ver.id ? (
-                              <SpinnerGap className="size-3 animate-spin" />
+                              <Icon icon={Loading02Icon} className="size-3 animate-spin" />
                             ) : (
-                              <ArrowCounterClockwise className="size-3" />
+                              <Icon icon={RotateCcwIcon} className="size-3" />
                             )}
                             Restore
                           </Button>
@@ -265,7 +266,7 @@ export function RagDetailsDrawer({
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              <Stack className="size-3.5" />
+              <Icon icon={Layers01Icon} className="size-3.5" />
               Chunks ({displayedChunkCount})
             </button>
             {!isMarkdown && (
@@ -278,7 +279,7 @@ export function RagDetailsDrawer({
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
-                <FileCode className="size-3.5" />
+                <Icon icon={FileCodeIcon} className="size-3.5" />
                 Extracted text
               </button>
             )}
@@ -291,7 +292,7 @@ export function RagDetailsDrawer({
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              <Info className="size-3.5" />
+              <Icon icon={InformationCircleIcon} className="size-3.5" />
               Backlinks &amp; Info
               {backlinks.length > 0 && (
                 <span className="rounded-full bg-muted px-1.5 py-0.2 text-sm tabular-nums text-foreground">
@@ -341,7 +342,7 @@ export function RagDetailsDrawer({
             <section className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="flex items-center gap-1.5 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-                  <Link className="size-3.5" />
+                  <Icon icon={Link01Icon} className="size-3.5" />
                   Backlinks ({backlinks.length})
                 </h3>
               </div>
@@ -363,7 +364,7 @@ export function RagDetailsDrawer({
                       className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-accent/50"
                     >
                       <span className="flex min-w-0 items-center gap-2">
-                        <FileText className="size-3.5 shrink-0 text-muted-foreground" />
+                        <Icon icon={File01Icon} className="size-3.5 shrink-0 text-muted-foreground" />
                         <FadeText className="flex-1 text-sm font-medium text-foreground">
                           {bl.title || bl.filename}
                         </FadeText>
@@ -389,9 +390,9 @@ export function RagDetailsDrawer({
                     className="h-7 gap-1.5 px-2.5 text-sm"
                   >
                     {retrying || isIndexingStatus(doc.status) ? (
-                      <SpinnerGap className="size-3 animate-spin" />
+                      <Icon icon={Loading02Icon} className="size-3 animate-spin" />
                     ) : (
-                      <ArrowsClockwise className="size-3" />
+                      <Icon icon={RefreshIcon} className="size-3" />
                     )}
                     Re-index
                   </Button>
@@ -453,7 +454,11 @@ export function RagDetailsDrawer({
                         title="Copy full SHA-256"
                         className="rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                       >
-                        {copiedSha ? <Check className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                        {copiedSha ? (
+                          <Icon icon={Tick02Icon} className="size-3 text-emerald-600" />
+                        ) : (
+                          <Icon icon={Copy01Icon} className="size-3" />
+                        )}
                       </button>
                     </dd>
                   </div>

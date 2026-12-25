@@ -3,29 +3,30 @@
 // Spaces, Sharing AccessPanel, and private per-member chats list.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Archive,
-  ArrowCounterClockwise,
-  ArrowUp,
-  CalendarDot,
-  CaretLeft,
-  CaretRight,
-  Check,
-  DotsThree,
-  Folder,
-  Link,
-  MagnifyingGlass,
-  Paperclip,
-  PencilSimple,
-  Plus,
-  PushPin,
-  Repeat,
-  SlidersHorizontal,
-  SpinnerGap,
-  Stack,
-  Trash,
-  Users,
-  X,
-} from "@phosphor-icons/react";
+  Add01Icon,
+  Archive02Icon,
+  ArrowLeft01Icon,
+  ArrowRight01Icon,
+  ArrowUp02Icon,
+  Attachment01Icon,
+  Calendar03Icon,
+  Cancel01Icon,
+  Delete02Icon,
+  Folder01Icon,
+  Layers01Icon,
+  Link01Icon,
+  Loading02Icon,
+  MoreHorizontalIcon,
+  PencilEdit01Icon,
+  PinIcon,
+  RepeatIcon,
+  RotateCcwIcon,
+  Search01Icon,
+  SlidersHorizontalIcon,
+  Tick02Icon,
+  UserMultiple02Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -190,7 +191,11 @@ function ProjectChatRow({
             className="size-2 shrink-0 rounded-full bg-red-500"
           />
         ) : status.generating || status.working ? (
-          <SpinnerGap className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-label="Working" />
+          <Icon
+            icon={Loading02Icon}
+            className="size-3.5 shrink-0 animate-spin text-muted-foreground"
+            aria-label="Working"
+          />
         ) : status.unread ? (
           <span
             role="img"
@@ -200,9 +205,17 @@ function ProjectChatRow({
           />
         ) : null}
         {routine !== undefined ? (
-          <Repeat className="size-3.5 shrink-0 text-muted-foreground" aria-label={`Scheduled task: ${routine}`} />
+          <Icon
+            icon={RepeatIcon}
+            className="size-3.5 shrink-0 text-muted-foreground"
+            aria-label={`Scheduled task: ${routine}`}
+          />
         ) : scheduledTask ? (
-          <CalendarDot className="size-3.5 shrink-0 text-muted-foreground" aria-label="Scheduled task run" />
+          <Icon
+            icon={Calendar03Icon}
+            className="size-3.5 shrink-0 text-muted-foreground"
+            aria-label="Scheduled task run"
+          />
         ) : null}
         {lastActivity && (
           <time
@@ -223,13 +236,13 @@ function ProjectChatRow({
               title="Chat options"
               className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-foreground/[0.06] hover:text-foreground group-hover/chat:opacity-100 group-focus-within/chat:opacity-100 data-[state=open]:opacity-100 pointer-coarse:opacity-100"
             >
-              <DotsThree className="size-4" weight="bold" />
+              <Icon icon={MoreHorizontalIcon} className="size-4" />
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="min-w-36">
             {onPin && (
               <DropdownMenuItem onSelect={onPin}>
-                <PushPin />
+                <Icon icon={PinIcon} />
                 {pinned ? "Unpin" : "Pin"}
               </DropdownMenuItem>
             )}
@@ -240,13 +253,13 @@ function ProjectChatRow({
                   setEditing(true);
                 }}
               >
-                <PencilSimple />
+                <Icon icon={PencilEdit01Icon} />
                 Rename
               </DropdownMenuItem>
             )}
             {onArchive && (
               <DropdownMenuItem onSelect={onArchive}>
-                {archiveLabel === "Unarchive" ? <ArrowCounterClockwise /> : <Archive />}
+                {archiveLabel === "Unarchive" ? <Icon icon={RotateCcwIcon} /> : <Icon icon={Archive02Icon} />}
                 {archiveLabel ?? "Archive"}
               </DropdownMenuItem>
             )}
@@ -254,7 +267,7 @@ function ProjectChatRow({
               <>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={onDelete}>
-                  <Trash />
+                  <Icon icon={Delete02Icon} />
                   Delete
                 </DropdownMenuItem>
               </>
@@ -773,17 +786,17 @@ export function ProjectWorkspaceView({
     <>
       {canEdit && !isArchived && (
         <DropdownMenuItem onSelect={openDetailsModal}>
-          <PencilSimple />
+          <Icon icon={PencilEdit01Icon} />
           Edit details
         </DropdownMenuItem>
       )}
       <DropdownMenuItem onSelect={openInstructionsModal}>
-        <SlidersHorizontal />
+        <Icon icon={SlidersHorizontalIcon} />
         {canEdit ? "Instructions" : "View instructions"}
       </DropdownMenuItem>
       {!isArchived && (
         <DropdownMenuItem onSelect={() => setShareOpen(true)}>
-          <Users />
+          <Icon icon={UserMultiple02Icon} />
           Sharing
         </DropdownMenuItem>
       )}
@@ -794,21 +807,21 @@ export function ProjectWorkspaceView({
           void navigator.clipboard?.writeText(url).then(() => toast("Project URL copied"));
         }}
       >
-        <Link />
+        <Icon icon={Link01Icon} />
         Copy project URL
       </DropdownMenuItem>
       {isOwner && (
         <>
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={() => void handleArchiveToggle()}>
-            {isArchived ? <ArrowCounterClockwise /> : <Archive />}
+            {isArchived ? <Icon icon={RotateCcwIcon} /> : <Icon icon={Archive02Icon} />}
             {isArchived ? "Unarchive" : "Archive"}
           </DropdownMenuItem>
           <DropdownMenuItem
             className="text-destructive focus:text-destructive"
             onSelect={() => setDeleteProjectOpen(true)}
           >
-            <Trash />
+            <Icon icon={Delete02Icon} />
             Delete project
           </DropdownMenuItem>
         </>
@@ -827,7 +840,7 @@ export function ProjectWorkspaceView({
           aria-label="Project options"
           title="Project options"
         >
-          <DotsThree className="size-4" weight="bold" />
+          <Icon icon={MoreHorizontalIcon} className="size-4" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-44">
@@ -878,7 +891,7 @@ export function ProjectWorkspaceView({
               className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-sm text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground sm:h-7"
               title="Project sharing"
             >
-              <Users className="size-4 shrink-0" aria-hidden="true" />
+              <Icon icon={UserMultiple02Icon} className="size-4 shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">{sharingButtonLabel}</span>
             </button>
           )}
@@ -1008,9 +1021,17 @@ export function ProjectWorkspaceView({
                           }`}
                         >
                           {item.kind === "project" ? (
-                            <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                            <Icon
+                              icon={Folder01Icon}
+                              className="size-3.5 shrink-0 text-muted-foreground"
+                              aria-hidden="true"
+                            />
                           ) : (
-                            <Stack className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                            <Icon
+                              icon={Layers01Icon}
+                              className="size-3.5 shrink-0 text-muted-foreground"
+                              aria-hidden="true"
+                            />
                           )}
                           <FadeText className="max-w-[55%] shrink-0 text-sm font-medium text-foreground" fadeWidth={14}>
                             {item.name}
@@ -1024,7 +1045,11 @@ export function ProjectWorkspaceView({
                             </FadeText>
                           )}
                           {picked && (
-                            <Check className="ml-auto size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                            <Icon
+                              icon={Tick02Icon}
+                              className="ml-auto size-3.5 shrink-0 text-muted-foreground"
+                              aria-hidden="true"
+                            />
                           )}
                         </button>
                       );
@@ -1132,7 +1157,7 @@ export function ProjectWorkspaceView({
                           title="Add files or reference spaces"
                           aria-label="Add files or reference spaces"
                         >
-                          <Plus className="size-4" />
+                          <Icon icon={Add01Icon} className="size-4" />
                         </Button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent
@@ -1151,7 +1176,7 @@ export function ProjectWorkspaceView({
                                 fileInputRef.current?.click();
                               }}
                             >
-                              <Paperclip className="size-4" />
+                              <Icon icon={Attachment01Icon} className="size-4" />
                               Attach files
                             </DropdownMenuItem>
                             {mentionableSpaces.length > 0 && (
@@ -1161,12 +1186,12 @@ export function ProjectWorkspaceView({
                                   setPlusSubmenu("spaces");
                                 }}
                               >
-                                <Stack className="size-4" />
+                                <Icon icon={Layers01Icon} className="size-4" />
                                 <span className="flex-1">Reference space or project</span>
                                 {selectedSpaceIds.size > 0 && (
                                   <span className="text-sm text-muted-foreground">{selectedSpaceIds.size}</span>
                                 )}
-                                <CaretRight className="size-3.5 text-muted-foreground" />
+                                <Icon icon={ArrowRight01Icon} className="size-3.5 text-muted-foreground" />
                               </DropdownMenuItem>
                             )}
                           </>
@@ -1182,12 +1207,13 @@ export function ProjectWorkspaceView({
                                 className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
                                 aria-label="Back"
                               >
-                                <CaretLeft className="size-3.5" />
+                                <Icon icon={ArrowLeft01Icon} className="size-3.5" />
                               </button>
                               <span className="text-sm font-medium text-muted-foreground">Spaces &amp; Projects</span>
                             </div>
                             <div className="relative mb-1.5 px-1">
-                              <MagnifyingGlass
+                              <Icon
+                                icon={Search01Icon}
                                 className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
                                 aria-hidden="true"
                               />
@@ -1214,18 +1240,27 @@ export function ProjectWorkspaceView({
                                       className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-accent"
                                     >
                                       {item.kind === "project" ? (
-                                        <Folder
+                                        <Icon
+                                          icon={Folder01Icon}
                                           className="size-3.5 shrink-0 text-muted-foreground"
                                           aria-hidden="true"
                                         />
                                       ) : (
-                                        <Stack className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                                        <Icon
+                                          icon={Layers01Icon}
+                                          className="size-3.5 shrink-0 text-muted-foreground"
+                                          aria-hidden="true"
+                                        />
                                       )}
                                       <FadeText className="min-w-0 flex-1 text-foreground" fadeWidth={12}>
                                         {item.name}
                                       </FadeText>
                                       {checked && (
-                                        <Check className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                                        <Icon
+                                          icon={Tick02Icon}
+                                          className="size-3.5 shrink-0 text-muted-foreground"
+                                          aria-hidden="true"
+                                        />
                                       )}
                                     </button>
                                   );
@@ -1270,7 +1305,7 @@ export function ProjectWorkspaceView({
                                 >
                                   {m.label}
                                 </span>
-                                {selected && <Check className="size-3.5 shrink-0 text-foreground" />}
+                                {selected && <Icon icon={Tick02Icon} className="size-3.5 shrink-0 text-foreground" />}
                               </div>
                               <span className="text-sm leading-snug text-muted-foreground">{m.hint}</span>
                             </DropdownMenuItem>
@@ -1288,7 +1323,7 @@ export function ProjectWorkspaceView({
                     aria-label="Send"
                     onClick={submitHomePrompt}
                   >
-                    <ArrowUp />
+                    <Icon icon={ArrowUp02Icon} />
                   </Button>
                 </div>
               </div>
@@ -1318,13 +1353,17 @@ export function ProjectWorkspaceView({
                         type="button"
                         className="inline-flex items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
                       >
-                        <Plus className="size-3" aria-hidden="true" />
+                        <Icon icon={Add01Icon} className="size-3" aria-hidden="true" />
                         <span>Link space</span>
                       </button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="w-72 p-1.5">
                       <div className="mb-1.5 flex items-center gap-1.5 rounded-md bg-foreground/[0.04] px-2 py-1">
-                        <MagnifyingGlass className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        <Icon
+                          icon={Search01Icon}
+                          className="size-3.5 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
                         <input
                           autoFocus
                           type="text"
@@ -1350,7 +1389,11 @@ export function ProjectWorkspaceView({
                               onSelect={() => void handleLinkSpace(sp)}
                               className="flex items-center gap-2"
                             >
-                              <Stack className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                              <Icon
+                                icon={Layers01Icon}
+                                className="size-3.5 shrink-0 text-muted-foreground"
+                                aria-hidden="true"
+                              />
                               <FadeText className="min-w-0 flex-1 text-sm text-foreground" fadeWidth={12}>
                                 {sp.name}
                               </FadeText>
@@ -1369,7 +1412,7 @@ export function ProjectWorkspaceView({
                     onClick={() => setCreateSpaceOpen(true)}
                     className="inline-flex items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
                   >
-                    <Plus className="size-3" aria-hidden="true" />
+                    <Icon icon={Add01Icon} className="size-3" aria-hidden="true" />
                     <span>New space</span>
                   </button>
                 </div>
@@ -1391,7 +1434,8 @@ export function ProjectWorkspaceView({
                           onClick={() => openLinkedSpace(sp.space_id)}
                           className="flex min-w-0 flex-1 items-center gap-2 text-left"
                         >
-                          <Stack
+                          <Icon
+                            icon={Layers01Icon}
                             className="size-4 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground"
                             aria-hidden="true"
                           />
@@ -1415,7 +1459,7 @@ export function ProjectWorkspaceView({
                             aria-label={`Unlink ${sp.name}`}
                             className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 opacity-100 transition-opacity hover:bg-foreground/[0.06] hover:text-foreground sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 pointer-coarse:size-8 pointer-coarse:opacity-100"
                           >
-                            <X className="size-3.5" aria-hidden="true" />
+                            <Icon icon={Cancel01Icon} className="size-3.5" aria-hidden="true" />
                           </button>
                         )}
                       </div>
@@ -1469,14 +1513,14 @@ export function ProjectWorkspaceView({
                   title="Filter chats"
                   className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
                 >
-                  <MagnifyingGlass className="size-3.5" aria-hidden="true" />
+                  <Icon icon={Search01Icon} className="size-3.5" aria-hidden="true" />
                 </button>
               )}
             </div>
 
             {filterOpen && projectChats.length > 0 && (
               <div className="mb-3 flex items-center gap-2 border-b border-foreground/[0.08] pb-1.5">
-                <MagnifyingGlass className="size-3.5 shrink-0 text-muted-foreground/70" aria-hidden="true" />
+                <Icon icon={Search01Icon} className="size-3.5 shrink-0 text-muted-foreground/70" aria-hidden="true" />
                 <input
                   autoFocus
                   type="text"
@@ -1493,7 +1537,7 @@ export function ProjectWorkspaceView({
                     aria-label="Clear filter"
                     className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
                   >
-                    <X className="size-3.5" />
+                    <Icon icon={Cancel01Icon} className="size-3.5" />
                   </button>
                 )}
               </div>

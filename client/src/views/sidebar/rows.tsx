@@ -2,21 +2,22 @@ import { useEffect, useRef, useState, type HTMLAttributes } from "react";
 import { createPortal } from "react-dom";
 import { FadeTitle } from "./chrome";
 import {
-  Archive,
-  ArrowCounterClockwise,
-  CaretRight,
-  CalendarDot,
-  Folder,
-  FolderOpen,
-  DotsThreeVertical,
-  SpinnerGap,
-  ChatCircle,
-  PencilSimple,
-  PushPin,
-  Plus,
-  Repeat,
-  Trash,
-} from "@phosphor-icons/react";
+  Add01Icon,
+  Archive02Icon,
+  ArrowRight01Icon,
+  Calendar03Icon,
+  Delete02Icon,
+  Folder01Icon,
+  FolderOpenIcon,
+  Loading02Icon,
+  Message01Icon,
+  MoreVerticalIcon,
+  PencilEdit01Icon,
+  PinIcon,
+  RepeatIcon,
+  RotateCcwIcon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import {
   type ContextMenuPoint,
   DropdownMenu,
@@ -91,25 +92,29 @@ function RowActionItems({
     <>
       {onPin && (
         <DropdownMenuItem onSelect={onPin}>
-          <PushPin aria-hidden="true" className="size-4" />
+          <Icon icon={PinIcon} aria-hidden="true" className="size-4" />
           {pinned ? "Unpin" : "Pin"}
         </DropdownMenuItem>
       )}
       {onMoveToProject && (
         <DropdownMenuItem onSelect={onMoveToProject}>
-          <Folder aria-hidden="true" className="size-4" />
+          <Icon icon={Folder01Icon} aria-hidden="true" className="size-4" />
           Move to project
         </DropdownMenuItem>
       )}
       {onRename && (
         <DropdownMenuItem onSelect={() => onRename()}>
-          <PencilSimple className="size-4" />
+          <Icon icon={PencilEdit01Icon} className="size-4" />
           Rename
         </DropdownMenuItem>
       )}
       {onArchive && (
         <DropdownMenuItem onSelect={() => onArchive()}>
-          {archiveLabel === "Unarchive" ? <ArrowCounterClockwise className="size-4" /> : <Archive className="size-4" />}
+          {archiveLabel === "Unarchive" ? (
+            <Icon icon={RotateCcwIcon} className="size-4" />
+          ) : (
+            <Icon icon={Archive02Icon} className="size-4" />
+          )}
           {archiveLabel ?? "Archive"}
         </DropdownMenuItem>
       )}
@@ -117,7 +122,7 @@ function RowActionItems({
         <>
           <DropdownMenuSeparator />
           <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => onDelete()}>
-            <Trash className="size-4" />
+            <Icon icon={Delete02Icon} className="size-4" />
             Delete
           </DropdownMenuItem>
         </>
@@ -145,7 +150,7 @@ function RowActions({
     <DropdownMenu modal={false} open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>
         <button type="button" aria-label="Row actions" title="Row actions" className={ROW_BUTTON}>
-          <DotsThreeVertical aria-hidden="true" className="size-4" />
+          <Icon icon={MoreVerticalIcon} aria-hidden="true" className="size-4" />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-36">
@@ -187,7 +192,8 @@ function RowStatus({ status }: { status: RowState }) {
       );
     case "working":
       return (
-        <SpinnerGap
+        <Icon
+          icon={Loading02Icon}
           className="size-4 shrink-0 animate-spin text-muted-foreground"
           aria-label={status.generating ? "Generating" : "Working"}
         />
@@ -352,7 +358,9 @@ export function ChatListItem({
         type="button"
         className="flex h-8 min-w-0 flex-1 items-center gap-1.5 pl-2 text-left outline-none"
       >
-        {showChatIcon && <ChatCircle aria-hidden="true" className="mr-0.5 size-4 shrink-0 text-muted-foreground" />}
+        {showChatIcon && (
+          <Icon icon={Message01Icon} aria-hidden="true" className="mr-0.5 size-4 shrink-0 text-muted-foreground" />
+        )}
         <span className="flex min-w-0 flex-1 items-baseline gap-2">
           <span className="flex min-w-0">
             {displayTitle === "" ? (
@@ -366,16 +374,19 @@ export function ChatListItem({
         </span>
         <RowStatus status={status} />
         {routine !== undefined ? (
-          <Repeat
+          <Icon
+            icon={RepeatIcon}
             data-routine-mark
             aria-label={`Scheduled task: ${routine}`}
             className="size-3.5 shrink-0 text-muted-foreground"
-          >
-            <title>{`Scheduled task: ${routine}`}</title>
-          </Repeat>
+          />
         ) : (
           scheduledTask && (
-            <CalendarDot aria-label="Scheduled task run" className="size-3.5 shrink-0 text-muted-foreground" />
+            <Icon
+              icon={Calendar03Icon}
+              aria-label="Scheduled task run"
+              className="size-3.5 shrink-0 text-muted-foreground"
+            />
           )
         )}
         {lastActivity && (
@@ -428,7 +439,7 @@ export function ChatListItem({
               <div className="mt-1 flex items-center justify-between gap-2 text-sm text-muted-foreground">
                 {projectName ? (
                   <span className="inline-flex min-w-0 items-center gap-1">
-                    <Folder className="size-3 shrink-0" aria-hidden="true" />
+                    <Icon icon={Folder01Icon} className="size-3 shrink-0" aria-hidden="true" />
                     <FadeText className="min-w-0 flex-1" fadeWidth={10}>
                       {projectName}
                     </FadeText>
@@ -498,7 +509,7 @@ export function ProjectHeader({
       className={ROW_BUTTON}
       onClick={onNewChat}
     >
-      <Plus aria-hidden="true" className="size-4" />
+      <Icon icon={Add01Icon} aria-hidden="true" className="size-4" />
     </button>
   );
   if (editing) {
@@ -534,7 +545,11 @@ export function ProjectHeader({
         aria-label={open ? `Collapse ${name}` : `Expand ${name}`}
         className="ml-2 inline-flex h-8 w-4 shrink-0 items-center justify-center text-muted-foreground/75 transition-colors hover:text-foreground pointer-coarse:h-10"
       >
-        <CaretRight aria-hidden="true" className={`size-3 shrink-0 transition-transform ${open ? "rotate-90" : ""}`} />
+        <Icon
+          icon={ArrowRight01Icon}
+          aria-hidden="true"
+          className={`size-3 shrink-0 transition-transform ${open ? "rotate-90" : ""}`}
+        />
       </button>
       <button
         {...dragProps}
@@ -545,9 +560,19 @@ export function ProjectHeader({
         className="flex h-8 min-w-0 flex-1 items-center gap-2 pl-2.5 text-left outline-none pointer-coarse:h-10"
       >
         {open ? (
-          <FolderOpen data-icon="folder-open" aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+          <Icon
+            icon={FolderOpenIcon}
+            data-icon="folder-open"
+            aria-hidden="true"
+            className="size-4 shrink-0 text-muted-foreground"
+          />
         ) : (
-          <Folder data-icon="folder" aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+          <Icon
+            icon={Folder01Icon}
+            data-icon="folder"
+            aria-hidden="true"
+            className="size-4 shrink-0 text-muted-foreground"
+          />
         )}
         <span className="flex min-w-10 flex-1 items-center gap-1.5">
           <FadeTitle text={name} fadeWidth={10} />

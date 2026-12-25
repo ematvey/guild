@@ -5,7 +5,8 @@
 // path adapter; the body owns only the interaction.
 
 import { useEffect, useReducer, useRef, useState } from "react";
-import { CaretRight, ArrowElbowDownLeft, Folder, FolderOpen } from "@phosphor-icons/react";
+import { ArrowRight01Icon, CornerDownLeftIcon, Folder01Icon, FolderOpenIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import type { DirEntry } from "../../lib/api/folders";
@@ -154,7 +155,7 @@ export function FolderBrowser({
       <div className="flex items-center gap-0.5 overflow-x-auto text-sm">
         {crumbs.map((c, i) => (
           <span key={c.path} className="flex shrink-0 items-center">
-            {i > 0 && <CaretRight className="size-3 text-muted-foreground/50" />}
+            {i > 0 && <Icon icon={ArrowRight01Icon} className="size-3 text-muted-foreground/50" />}
             <button
               type="button"
               className={`rounded px-1 py-0.5 hover:bg-accent ${
@@ -205,9 +206,9 @@ export function FolderBrowser({
             >
               {entry.is_dir ? (
                 i === state.highlight ? (
-                  <FolderOpen className="size-3.5 shrink-0" />
+                  <Icon icon={FolderOpenIcon} className="size-3.5 shrink-0" />
                 ) : (
-                  <Folder className="size-3.5 shrink-0" />
+                  <Icon icon={Folder01Icon} className="size-3.5 shrink-0" />
                 )
               ) : (
                 <span className="size-3.5 shrink-0" />
@@ -230,7 +231,7 @@ export function FolderBrowser({
           onClick={() => state.cwd && onConfirm(canonical(state.cwd))}
           title={confirmable ? "Add this folder" : "Navigate to a folder first"}
         >
-          <ArrowElbowDownLeft className="size-3.5" />
+          <Icon icon={CornerDownLeftIcon} className="size-3.5" />
           {confirmable ? "Add folder" : "Confirm"}
         </Button>
       </div>

@@ -3,7 +3,16 @@
 // extra charts, follow-up chips and the richer form inputs.
 
 import { useContext, useMemo } from "react";
-import { Check, CaretRight, Circle, RadioButton, Plus, Trash, X } from "@phosphor-icons/react";
+import {
+  Add01Icon,
+  ArrowRight01Icon,
+  Cancel01Icon,
+  CircleIcon,
+  Delete02Icon,
+  RadioButtonIcon,
+  Tick02Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { useIsStreaming, useStateField, useTriggerAction, type ComponentRenderer } from "@openuidev/react-lang";
 import {
   PolarAngleAxis,
@@ -64,7 +73,8 @@ export const Accordion: R<"Accordion"> = ({ props, renderNode }) => (
 export const AccordionItem: R<"AccordionItem"> = ({ props, renderNode }) => (
   <details className="group/acc" open={props.open}>
     <summary className="flex cursor-pointer list-none items-center gap-2 py-3 text-base font-medium text-foreground [&::-webkit-details-marker]:hidden">
-      <CaretRight
+      <Icon
+        icon={ArrowRight01Icon}
         className="size-4 shrink-0 text-muted-foreground transition-transform group-open/acc:rotate-90"
         aria-hidden
       />
@@ -101,10 +111,10 @@ export const Carousel: R<"Carousel"> = ({ props, renderNode }) => (
 );
 
 const STEP_ICON = {
-  done: <Check className="size-3.5" aria-hidden />,
-  current: <RadioButton className="size-3.5" aria-hidden />,
-  pending: <Circle className="size-3.5" aria-hidden />,
-  failed: <X className="size-3.5" aria-hidden />,
+  done: <Icon icon={Tick02Icon} className="size-3.5" aria-hidden />,
+  current: <Icon icon={RadioButtonIcon} className="size-3.5" aria-hidden />,
+  pending: <Icon icon={CircleIcon} className="size-3.5" aria-hidden />,
+  failed: <Icon icon={Cancel01Icon} className="size-3.5" aria-hidden />,
 } as const;
 const STEP_TONE = {
   done: "border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
@@ -380,7 +390,7 @@ export const FollowUps: R<"FollowUps"> = ({ props }) => {
                 : "bg-muted/45 text-foreground/85 enabled:hover:bg-muted enabled:hover:text-foreground disabled:opacity-55"
             }`}
           >
-            {chosen && <Check className="size-3.5 shrink-0" aria-hidden />}
+            {chosen && <Icon icon={Tick02Icon} className="size-3.5 shrink-0" aria-hidden />}
             {text}
           </button>
         );
@@ -540,7 +550,7 @@ export const OptionCards: R<"OptionCards"> = ({ props }) => {
           >
             <span className="flex w-full items-center justify-between gap-2 text-sm font-medium text-foreground">
               {o.title}
-              {on && <Check className="size-4 shrink-0" aria-hidden />}
+              {on && <Icon icon={Tick02Icon} className="size-4 shrink-0" aria-hidden />}
             </span>
             {o.description && <span className="text-sm text-muted-foreground">{o.description}</span>}
           </button>
@@ -634,7 +644,7 @@ export const EditableTable: R<"EditableTable"> = ({ props }) => {
                       onClick={() => field.setValue(rows.filter((_, i) => i !== r))}
                       className="rounded p-1 text-muted-foreground hover:text-foreground"
                     >
-                      <Trash className="size-3" aria-hidden />
+                      <Icon icon={Delete02Icon} className="size-3" aria-hidden />
                     </button>
                   </td>
                 )}
@@ -651,7 +661,7 @@ export const EditableTable: R<"EditableTable"> = ({ props }) => {
           className="w-fit text-base"
           onClick={() => field.setValue([...rows, props.columns.map(() => "")])}
         >
-          <Plus className="size-3.5" aria-hidden />
+          <Icon icon={Add01Icon} className="size-3.5" aria-hidden />
           Add row
         </Button>
       )}

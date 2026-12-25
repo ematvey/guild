@@ -5,16 +5,17 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  WarningCircle,
-  CaretDown,
-  CaretRight,
-  FileText,
-  Stack,
-  SpinnerGap,
-  MagnifyingGlass,
-  Sparkle,
-  X,
-} from "@phosphor-icons/react";
+  AlertCircleIcon,
+  ArrowDown01Icon,
+  ArrowRight01Icon,
+  Cancel01Icon,
+  File01Icon,
+  Layers01Icon,
+  Loading02Icon,
+  Search01Icon,
+  SparklesIcon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { Input } from "@guild/ui/components/input";
@@ -95,7 +96,7 @@ function ChunkCard({
                 }
                 className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-sm font-medium text-primary transition-colors hover:bg-accent"
               >
-                <FileText className="size-3.5" />
+                <Icon icon={File01Icon} className="size-3.5" />
                 {pageLabel}
               </button>
             ) : (
@@ -108,7 +109,7 @@ function ChunkCard({
               title="Highlight this passage in the document"
               className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-sm font-medium text-primary transition-colors hover:bg-accent"
             >
-              <FileText className="size-3.5" />
+              <Icon icon={File01Icon} className="size-3.5" />
               Highlight
             </button>
           )}
@@ -128,7 +129,7 @@ function ChunkCard({
       {/* Contextual Retrieval Prefix Pill */}
       {chunk.context_prefix && chunk.context_prefix.trim() !== "" && (
         <div className="mb-2.5 flex items-start gap-1.5 rounded-lg border border-border/80 bg-muted/40 px-2.5 py-1.5 text-sm text-muted-foreground">
-          <Sparkle className="mt-0.5 size-3.5 shrink-0 text-primary/70" />
+          <Icon icon={SparklesIcon} className="mt-0.5 size-3.5 shrink-0 text-primary/70" />
           <span className="min-w-0 break-words leading-snug">{chunk.context_prefix}</span>
         </div>
       )}
@@ -144,7 +145,11 @@ function ChunkCard({
             onClick={() => setParentOpen((prev) => !prev)}
             className="inline-flex items-center gap-1 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
           >
-            {parentOpen ? <CaretDown className="size-3.5" /> : <CaretRight className="size-3.5" />}
+            {parentOpen ? (
+              <Icon icon={ArrowDown01Icon} className="size-3.5" />
+            ) : (
+              <Icon icon={ArrowRight01Icon} className="size-3.5" />
+            )}
             <span>Parent section</span>
           </button>
           {parentOpen && (
@@ -241,7 +246,10 @@ export function ChunksInspector({
         {/* Filter Bar */}
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="relative min-w-48 flex-1 sm:max-w-sm">
-            <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Icon
+              icon={Search01Icon}
+              className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+            />
             <Input
               type="search"
               aria-label="Filter loaded chunks"
@@ -257,7 +265,7 @@ export function ChunksInspector({
                 onClick={() => setFilter("")}
                 className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
               >
-                <X className="size-3.5" />
+                <Icon icon={Cancel01Icon} className="size-3.5" />
               </button>
             )}
           </div>
@@ -271,12 +279,12 @@ export function ChunksInspector({
         {/* Body */}
         {loading ? (
           <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
-            <SpinnerGap className="size-4 animate-spin" />
+            <Icon icon={Loading02Icon} className="size-4 animate-spin" />
             Loading chunks…
           </div>
         ) : error ? (
           <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-destructive/40 bg-destructive/5 p-6 text-center">
-            <WarningCircle className="size-5 text-destructive" />
+            <Icon icon={AlertCircleIcon} className="size-5 text-destructive" />
             <p className="text-sm font-medium text-foreground">Unable to load chunks</p>
             <p className="text-sm text-muted-foreground">{error}</p>
             <Button
@@ -292,9 +300,9 @@ export function ChunksInspector({
         ) : chunks.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border p-10 text-center">
             {isIndexing ? (
-              <SpinnerGap className="size-5 animate-spin text-amber-600 dark:text-amber-400" />
+              <Icon icon={Loading02Icon} className="size-5 animate-spin text-amber-600 dark:text-amber-400" />
             ) : (
-              <Stack className="size-5 text-muted-foreground" />
+              <Icon icon={Layers01Icon} className="size-5 text-muted-foreground" />
             )}
             <p className="text-sm font-medium text-foreground">
               {isIndexing ? "Indexing document…" : "No indexed chunks yet"}
@@ -333,7 +341,7 @@ export function ChunksInspector({
               className="gap-1.5 text-sm"
               onClick={() => void loadPage(chunks.length, true)}
             >
-              {loadingMore && <SpinnerGap className="size-3.5 animate-spin" />}
+              {loadingMore && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
               Load more chunks ({chunks.length} of {total})
             </Button>
           </div>

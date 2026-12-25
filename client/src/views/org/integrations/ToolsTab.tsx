@@ -4,7 +4,8 @@
 // per-tool enable switches.
 
 import { useEffect, useMemo, useState } from "react";
-import { ArrowsClockwise, MagnifyingGlass, Wrench } from "@phosphor-icons/react";
+import { RefreshIcon, Search01Icon, Wrench01Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
 import { EmptyState } from "@guild/ui/components/empty-state";
@@ -150,7 +151,7 @@ export function ToolsTab({
   if (discovered.length === 0) {
     return (
       <EmptyState
-        icon={Wrench}
+        icon={Wrench01Icon}
         title="No tools synced yet"
         hint={
           row.enabled
@@ -160,7 +161,7 @@ export function ToolsTab({
         action={
           row.enabled ? (
             <Button size="sm" variant="outline" onClick={() => void onRefresh()} disabled={refreshing}>
-              <ArrowsClockwise className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} /> Refresh now
+              <Icon icon={RefreshIcon} className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} /> Refresh now
             </Button>
           ) : undefined
         }
@@ -193,7 +194,7 @@ export function ToolsTab({
                 aria-label="Refresh tool catalog now"
                 className="inline-flex items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
               >
-                <ArrowsClockwise className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
+                <Icon icon={RefreshIcon} className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
                 <span>Refresh</span>
               </button>
             )}
@@ -224,7 +225,10 @@ export function ToolsTab({
           ))}
         </div>
         <div className="relative w-56">
-          <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
+          <Icon
+            icon={Search01Icon}
+            className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground"
+          />
           <Input
             value={query}
             onChange={(e) => setQuery(e.target.value)}

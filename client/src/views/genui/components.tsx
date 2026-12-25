@@ -5,7 +5,8 @@
 import { useContext, useEffect, useMemo, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ArrowDownRight, ArrowRight, ArrowUpRight, Check } from "@phosphor-icons/react";
+import { ArrowDownRight01Icon, ArrowRight02Icon, ArrowUpRight01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import {
   FormNameContext,
   FormValidationContext,
@@ -153,19 +154,19 @@ const Text: R<"Text"> = ({ props }) => (
   </div>
 );
 
-const TREND_ICON = { up: ArrowUpRight, down: ArrowDownRight, flat: ArrowRight } as const;
+const TREND_ICON = { up: ArrowUpRight01Icon, down: ArrowDownRight01Icon, flat: ArrowRight02Icon } as const;
 
 const Metric: R<"Metric"> = ({ props }) => {
-  const Icon = props.trend ? TREND_ICON[props.trend] : null;
+  const trendIcon = props.trend ? TREND_ICON[props.trend] : null;
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1 rounded-lg bg-muted/25 px-4 py-3">
       <FadeText className="text-sm text-muted-foreground">{props.label}</FadeText>
       <FadeText className="text-xl font-semibold tabular-nums tracking-tight text-foreground">
         {String(props.value)}
       </FadeText>
-      {(props.delta || Icon) && (
+      {(props.delta || trendIcon) && (
         <span className="flex items-center gap-1 text-sm text-muted-foreground">
-          {Icon && <Icon className="size-3.5 shrink-0" aria-hidden />}
+          {trendIcon && <Icon icon={trendIcon} className="size-3.5 shrink-0" aria-hidden />}
           {props.delta}
         </span>
       )}
@@ -459,7 +460,7 @@ const GenButton: R<"Button"> = ({ props }) => {
         void triggerAction(props.label, formName, props.action as Parameters<typeof triggerAction>[2]);
       }}
     >
-      {chosen && <Check className="size-3.5" aria-hidden />}
+      {chosen && <Icon icon={Tick02Icon} className="size-3.5" aria-hidden />}
       {props.label}
     </Button>
   );

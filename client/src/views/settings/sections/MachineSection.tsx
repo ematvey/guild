@@ -4,7 +4,8 @@
 //! across chats, governed by approval mode and static exec policy.
 
 import { useState } from "react";
-import { Cpu, Folder, FolderPlus, Plus, X } from "@phosphor-icons/react";
+import { Add01Icon, Cancel01Icon, CpuIcon, Folder01Icon, FolderAddIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { SkeletonForm } from "@guild/ui/components/skeleton";
 import { Button } from "@guild/ui/components/button";
@@ -104,7 +105,7 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
               title="Set up a device"
               onClick={onSetupDevice}
             >
-              <Plus />
+              <Icon icon={Add01Icon} />
             </Button>
           )
         }
@@ -131,7 +132,7 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
                       ) : (
                         <span className="size-2 shrink-0 rounded-full bg-muted-foreground/40" />
                       )}
-                      <Cpu className="size-3.5 shrink-0 text-muted-foreground" />
+                      <Icon icon={CpuIcon} className="size-3.5 shrink-0 text-muted-foreground" />
                       <FadeText className="min-w-0 font-medium text-foreground" fadeWidth={12}>
                         {m.name}
                       </FadeText>
@@ -158,7 +159,7 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
                         className="h-8 gap-1.5 px-2 text-sm text-muted-foreground hover:text-foreground sm:h-7 pointer-coarse:h-9"
                         onClick={() => void handleAddFolder(m)}
                       >
-                        <FolderPlus className="size-3.5" />
+                        <Icon icon={FolderAddIcon} className="size-3.5" />
                         <span>Add folder</span>
                       </Button>
                     )}
@@ -189,7 +190,8 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
                           className="group flex items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-sm hover:bg-foreground/[0.04] sm:items-center sm:py-1"
                         >
                           <div className="flex min-w-0 flex-1 items-start gap-2 sm:items-center">
-                            <Folder
+                            <Icon
+                              icon={Folder01Icon}
                               className="mt-0.5 size-3.5 shrink-0 text-muted-foreground sm:mt-0"
                               aria-hidden="true"
                             />
@@ -207,7 +209,7 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
                             title={`Remove ${r.label}`}
                             className="inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-foreground/[0.08] hover:text-foreground sm:size-5 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:size-8 pointer-coarse:opacity-100"
                           >
-                            <X className="size-3.5 sm:size-3" />
+                            <Icon icon={Cancel01Icon} className="size-3.5 sm:size-3" />
                           </button>
                         </div>
                       ))}

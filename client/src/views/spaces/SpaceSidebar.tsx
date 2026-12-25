@@ -16,43 +16,43 @@ import {
   useState,
 } from "react";
 import {
-  ArrowLeft,
-  Check,
-  CaretDown,
-  CaretRight,
-  CaretDoubleLeft,
-  CaretUpDown,
-  DownloadSimple,
-  File,
-  FileAudio,
-  FileCode,
-  FileCsv,
-  FileDoc,
-  FileImage,
-  FilePdf,
-  FilePlus,
-  FilePpt,
-  FileXls,
-  FileText,
-  FileTxt,
-  FileVideo,
-  FileZip,
-  Folder,
-  FolderSimplePlus,
-  FolderOpen,
-  FolderPlus,
-  Folders,
-  SpinnerGap,
-  DotsThree,
-  PencilSimple,
-  Plus,
-  ArrowCounterClockwise,
-  MagnifyingGlass,
-  ShareNetwork,
-  Trash,
-  UploadSimple,
-  X,
-} from "@phosphor-icons/react";
+  Add01Icon,
+  ArrowDown01Icon,
+  ArrowLeft02Icon,
+  ArrowLeftDoubleIcon,
+  ArrowRight01Icon,
+  Cancel01Icon,
+  Csv01Icon,
+  Delete02Icon,
+  Doc01Icon,
+  Download01Icon,
+  File01Icon,
+  FileAddIcon,
+  FileAudioIcon,
+  FileCodeIcon,
+  FileEmpty01Icon,
+  FileImageIcon,
+  FileVideoIcon,
+  FileZipIcon,
+  Folder01Icon,
+  FolderAddIcon,
+  FolderLibraryIcon,
+  FolderOpenIcon,
+  Loading02Icon,
+  MoreHorizontalIcon,
+  Pdf01Icon,
+  PencilEdit01Icon,
+  Ppt01Icon,
+  RotateCcwIcon,
+  Search01Icon,
+  Share08Icon,
+  Tick02Icon,
+  Txt01Icon,
+  UnfoldMoreIcon,
+  Upload01Icon,
+  Xls01Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { CAPTION_BUTTONS_INSET_MOBILE, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
@@ -143,14 +143,14 @@ export function FileTypeIcon({
   const ct = contentType.split(";", 1)[0].trim().toLowerCase();
   const kind = classifyDocument(doc);
 
-  if (kind === "markdown") return <FileText className={cls} aria-hidden="true" />;
-  if (kind === "pdf") return <FilePdf className={cls} aria-hidden="true" />;
-  if (kind === "image") return <FileImage className={cls} aria-hidden="true" />;
+  if (kind === "markdown") return <Icon icon={File01Icon} className={cls} aria-hidden="true" />;
+  if (kind === "pdf") return <Icon icon={Pdf01Icon} className={cls} aria-hidden="true" />;
+  if (kind === "image") return <Icon icon={FileImageIcon} className={cls} aria-hidden="true" />;
   if (kind === "tabular") {
     return isDelimitedFile(doc) ? (
-      <FileCsv className={cls} aria-hidden="true" />
+      <Icon icon={Csv01Icon} className={cls} aria-hidden="true" />
     ) : (
-      <FileXls className={cls} aria-hidden="true" />
+      <Icon icon={Xls01Icon} className={cls} aria-hidden="true" />
     );
   }
   if (
@@ -160,7 +160,7 @@ export function FileTypeIcon({
     ct === "application/vnd.oasis.opendocument.text" ||
     ct === "application/rtf"
   ) {
-    return <FileDoc className={cls} aria-hidden="true" />;
+    return <Icon icon={Doc01Icon} className={cls} aria-hidden="true" />;
   }
   if (
     PPT_EXTS.has(ext) ||
@@ -168,16 +168,18 @@ export function FileTypeIcon({
     ct === "application/vnd.openxmlformats-officedocument.presentationml.presentation" ||
     ct === "application/vnd.oasis.opendocument.presentation"
   ) {
-    return <FilePpt className={cls} aria-hidden="true" />;
+    return <Icon icon={Ppt01Icon} className={cls} aria-hidden="true" />;
   }
-  if (AUDIO_EXTS.has(ext) || ct.startsWith("audio/")) return <FileAudio className={cls} aria-hidden="true" />;
-  if (VIDEO_EXTS.has(ext) || ct.startsWith("video/")) return <FileVideo className={cls} aria-hidden="true" />;
+  if (AUDIO_EXTS.has(ext) || ct.startsWith("audio/"))
+    return <Icon icon={FileAudioIcon} className={cls} aria-hidden="true" />;
+  if (VIDEO_EXTS.has(ext) || ct.startsWith("video/"))
+    return <Icon icon={FileVideoIcon} className={cls} aria-hidden="true" />;
   if (ARCHIVE_EXTS.has(ext) || ct === "application/zip" || ct === "application/gzip" || ct === "application/x-tar") {
-    return <FileZip className={cls} aria-hidden="true" />;
+    return <Icon icon={FileZipIcon} className={cls} aria-hidden="true" />;
   }
-  if (TXT_EXTS.has(ext) || ct === "text/plain") return <FileTxt className={cls} aria-hidden="true" />;
-  if (kind === "code") return <FileCode className={cls} aria-hidden="true" />;
-  return <File className={cls} aria-hidden="true" />;
+  if (TXT_EXTS.has(ext) || ct === "text/plain") return <Icon icon={Txt01Icon} className={cls} aria-hidden="true" />;
+  if (kind === "code") return <Icon icon={FileCodeIcon} className={cls} aria-hidden="true" />;
+  return <Icon icon={FileEmpty01Icon} className={cls} aria-hidden="true" />;
 }
 
 export function DocTypeIcon({ doc, className = "size-3.5" }: { doc: SpaceDocument; className?: string }) {
@@ -329,7 +331,11 @@ export function MoveToFolderDialog({
                     onClick={() => setExpanded((prev) => ({ ...prev, [folder.id]: !prev[folder.id] }))}
                     className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground"
                   >
-                    {isOpen ? <CaretDown className="size-3.5" /> : <CaretRight className="size-3.5" />}
+                    {isOpen ? (
+                      <Icon icon={ArrowDown01Icon} className="size-3.5" />
+                    ) : (
+                      <Icon icon={ArrowRight01Icon} className="size-3.5" />
+                    )}
                   </button>
                 ) : (
                   <span className="size-5 shrink-0" aria-hidden="true" />
@@ -344,15 +350,15 @@ export function MoveToFolderDialog({
                   className="flex min-w-0 flex-1 items-center gap-2 py-0.5 pr-1.5 text-left"
                 >
                   {isOpen && hasKids ? (
-                    <FolderOpen className="size-3.5 shrink-0 text-muted-foreground" />
+                    <Icon icon={FolderOpenIcon} className="size-3.5 shrink-0 text-muted-foreground" />
                   ) : (
-                    <Folder className="size-3.5 shrink-0 text-muted-foreground" />
+                    <Icon icon={Folder01Icon} className="size-3.5 shrink-0 text-muted-foreground" />
                   )}
                   <FadeText className="flex-1" fadeWidth={14}>
                     {folder.name}
                   </FadeText>
                   {isCurrent && <span className="shrink-0 text-sm text-muted-foreground">Current</span>}
-                  {isSelected && <Check className="size-3.5 shrink-0 text-foreground" />}
+                  {isSelected && <Icon icon={Tick02Icon} className="size-3.5 shrink-0 text-foreground" />}
                 </button>
               </div>
               {hasKids && isOpen && renderBranch(folder.id, depth + 1)}
@@ -378,7 +384,7 @@ export function MoveToFolderDialog({
 
         {/* Hairline filter strip */}
         <div className="flex items-center gap-2 border-b border-border/70 px-4 py-2">
-          <MagnifyingGlass className="size-3.5 shrink-0 text-muted-foreground/80" />
+          <Icon icon={Search01Icon} className="size-3.5 shrink-0 text-muted-foreground/80" />
           <input
             type="text"
             role="searchbox"
@@ -397,7 +403,7 @@ export function MoveToFolderDialog({
               onClick={() => setQuery("")}
               className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
             >
-              <X className="size-3.5" />
+              <Icon icon={Cancel01Icon} className="size-3.5" />
             </button>
           )}
         </div>
@@ -415,14 +421,14 @@ export function MoveToFolderDialog({
                   : "text-foreground/85 hover:bg-muted/70 hover:text-foreground"
               }`}
             >
-              <Folder className="size-3.5 shrink-0 text-muted-foreground" />
+              <Icon icon={Folder01Icon} className="size-3.5 shrink-0 text-muted-foreground" />
               <FadeText className="flex-1" fadeWidth={14}>
                 {`${spaceName} (root)`}
               </FadeText>
               {target?.currentParentId === null && (
                 <span className="shrink-0 text-sm text-muted-foreground">Current</span>
               )}
-              {selectedParentId === null && <Check className="size-3.5 shrink-0 text-foreground" />}
+              {selectedParentId === null && <Icon icon={Tick02Icon} className="size-3.5 shrink-0 text-foreground" />}
             </button>
           )}
 
@@ -857,13 +863,13 @@ export function SpaceSidebar({
     <>
       {showShareItem && onOpenShare && (
         <DropdownMenuItem onSelect={onOpenShare} className="text-sm">
-          <ShareNetwork className="size-3.5" />
+          <Icon icon={Share08Icon} className="size-3.5" />
           Share &amp; settings
         </DropdownMenuItem>
       )}
       {showEditSpaceItem && onOpenEditSpace && (
         <DropdownMenuItem onSelect={onOpenEditSpace} className="text-sm">
-          <PencilSimple className="size-3.5" />
+          <Icon icon={PencilEdit01Icon} className="size-3.5" />
           Rename &amp; description
         </DropdownMenuItem>
       )}
@@ -871,15 +877,15 @@ export function SpaceSidebar({
         <>
           {(showShareItem || showEditSpaceItem) && <DropdownMenuSeparator />}
           <DropdownMenuItem onSelect={() => onOpenNewFolder(activeFolderId)} className="text-sm">
-            <FolderPlus className="size-3.5" />
+            <Icon icon={FolderAddIcon} className="size-3.5" />
             New folder
           </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => onTriggerUploadFiles(activeFolderId)} className="text-sm">
-            <UploadSimple className="size-3.5" />
+            <Icon icon={Upload01Icon} className="size-3.5" />
             Upload files
           </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => onTriggerUploadFolder(activeFolderId)} className="text-sm">
-            <Folders className="size-3.5" />
+            <Icon icon={FolderLibraryIcon} className="size-3.5" />
             Upload folder
           </DropdownMenuItem>
         </>
@@ -888,9 +894,9 @@ export function SpaceSidebar({
         <>
           {(showShareItem || showEditSpaceItem || canEdit) && <DropdownMenuSeparator />}
           <DropdownMenuItem onSelect={onToggleShowDeleted} className="text-sm">
-            <Trash className="size-3.5" />
+            <Icon icon={Delete02Icon} className="size-3.5" />
             <span>Show deleted</span>
-            {showDeleted && <Check className="ml-auto size-3.5" />}
+            {showDeleted && <Icon icon={Tick02Icon} className="ml-auto size-3.5" />}
           </DropdownMenuItem>
         </>
       )}
@@ -898,7 +904,7 @@ export function SpaceSidebar({
         <>
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={onRestoreSpace} className="text-sm">
-            <ArrowCounterClockwise className="size-3.5" />
+            <Icon icon={RotateCcwIcon} className="size-3.5" />
             Restore space
           </DropdownMenuItem>
         </>
@@ -910,7 +916,7 @@ export function SpaceSidebar({
             onSelect={onPermanentDeleteSpace}
             className="text-sm text-destructive focus:text-destructive"
           >
-            <Trash className="size-3.5" />
+            <Icon icon={Delete02Icon} className="size-3.5" />
             Delete permanently
           </DropdownMenuItem>
         </>
@@ -919,7 +925,7 @@ export function SpaceSidebar({
         <>
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={onOpenDeleteSpace} className="text-sm text-destructive focus:text-destructive">
-            <Trash className="size-3.5" />
+            <Icon icon={Delete02Icon} className="size-3.5" />
             Move to trash
           </DropdownMenuItem>
         </>
@@ -932,22 +938,22 @@ export function SpaceSidebar({
       {includeCreate && (
         <>
           <DropdownMenuItem onSelect={() => onCreateInstantPage(folder.id)} className="text-sm">
-            <FilePlus className="size-3.5" />
+            <Icon icon={FileAddIcon} className="size-3.5" />
             New page
           </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => onTriggerUploadFiles(folder.id)} className="text-sm">
-            <UploadSimple className="size-3.5" />
+            <Icon icon={Upload01Icon} className="size-3.5" />
             Upload files
           </DropdownMenuItem>
         </>
       )}
       <DropdownMenuItem onSelect={() => onOpenNewFolder(folder.id)} className="text-sm">
-        <FolderPlus className="size-3.5" />
+        <Icon icon={FolderAddIcon} className="size-3.5" />
         New subfolder
       </DropdownMenuItem>
       {includeCreate && <DropdownMenuSeparator />}
       <DropdownMenuItem onSelect={() => onRenameFolder(folder)} className="text-sm">
-        <PencilSimple className="size-3.5" />
+        <Icon icon={PencilEdit01Icon} className="size-3.5" />
         Rename
       </DropdownMenuItem>
       {(folders.length > 1 || Boolean(folder.parent_id)) && (
@@ -962,7 +968,7 @@ export function SpaceSidebar({
           }
           className="text-sm"
         >
-          <FolderSimplePlus className="size-3.5" />
+          <Icon icon={FolderAddIcon} className="size-3.5" />
           Move to…
         </DropdownMenuItem>
       )}
@@ -971,7 +977,7 @@ export function SpaceSidebar({
         onSelect={() => onDeleteFolder(folder)}
         className="text-sm text-destructive focus:text-destructive"
       >
-        <Trash className="size-3.5" />
+        <Icon icon={Delete02Icon} className="size-3.5" />
         Delete folder
       </DropdownMenuItem>
     </>
@@ -985,7 +991,7 @@ export function SpaceSidebar({
             onSelect={() => onNavigate({ spaceId: space.id, docId: doc.id, folderId: null, mode: "edit" })}
             className="text-sm"
           >
-            <PencilSimple className="size-3.5" />
+            <Icon icon={PencilEdit01Icon} className="size-3.5" />
             Edit
           </DropdownMenuItem>
         )
@@ -999,12 +1005,12 @@ export function SpaceSidebar({
             }
             className="text-sm"
           >
-            <DownloadSimple className="size-3.5" />
+            <Icon icon={Download01Icon} className="size-3.5" />
             Download
           </DropdownMenuItem>
           {canEdit && onReplaceDocument && (
             <DropdownMenuItem onSelect={() => onReplaceDocument(doc)} className="text-sm">
-              <UploadSimple className="size-3.5" />
+              <Icon icon={Upload01Icon} className="size-3.5" />
               Replace file
             </DropdownMenuItem>
           )}
@@ -1022,7 +1028,7 @@ export function SpaceSidebar({
           }
           className="text-sm"
         >
-          <FolderSimplePlus className="size-3.5" />
+          <Icon icon={FolderAddIcon} className="size-3.5" />
           Move to…
         </DropdownMenuItem>
       )}
@@ -1033,7 +1039,7 @@ export function SpaceSidebar({
             onSelect={() => onDeleteDocument(doc)}
             className="text-sm text-destructive focus:text-destructive"
           >
-            <Trash className="size-3.5" />
+            <Icon icon={Delete02Icon} className="size-3.5" />
             Move to trash
           </DropdownMenuItem>
         </>
@@ -1055,7 +1061,7 @@ export function SpaceSidebar({
         </DropdownMenuItem>
         {canRestoreDoc && onRestoreDocument && (
           <DropdownMenuItem onSelect={() => onRestoreDocument(doc)} className="text-sm">
-            <ArrowCounterClockwise className="size-3.5" />
+            <Icon icon={RotateCcwIcon} className="size-3.5" />
             Restore
           </DropdownMenuItem>
         )}
@@ -1066,7 +1072,7 @@ export function SpaceSidebar({
               onSelect={() => onPermanentDeleteDocument(doc)}
               className="text-sm text-destructive focus:text-destructive"
             >
-              <Trash className="size-3.5" />
+              <Icon icon={Delete02Icon} className="size-3.5" />
               Delete permanently
             </DropdownMenuItem>
           </>
@@ -1139,7 +1145,11 @@ export function SpaceSidebar({
                   onClick={() => onToggleFolderExpanded(folder.id)}
                   className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground"
                 >
-                  {isExpanded ? <CaretDown className="size-3.5" /> : <CaretRight className="size-3.5" />}
+                  {isExpanded ? (
+                    <Icon icon={ArrowDown01Icon} className="size-3.5" />
+                  ) : (
+                    <Icon icon={ArrowRight01Icon} className="size-3.5" />
+                  )}
                 </button>
                 <button
                   type="button"
@@ -1150,9 +1160,9 @@ export function SpaceSidebar({
                   className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left"
                 >
                   {isExpanded ? (
-                    <FolderOpen className="size-3.5 shrink-0 text-muted-foreground" />
+                    <Icon icon={FolderOpenIcon} className="size-3.5 shrink-0 text-muted-foreground" />
                   ) : (
-                    <Folder className="size-3.5 shrink-0 text-muted-foreground" />
+                    <Icon icon={Folder01Icon} className="size-3.5 shrink-0 text-muted-foreground" />
                   )}
                   <FadeText className="flex-1 text-sm" fadeWidth={12}>
                     {folder.name}
@@ -1181,20 +1191,20 @@ export function SpaceSidebar({
                           title={`Add to ${folder.name}`}
                           className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground pointer-coarse:size-8"
                         >
-                          <Plus className="size-3.5" />
+                          <Icon icon={Add01Icon} className="size-3.5" />
                         </button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
                         <DropdownMenuItem onSelect={() => onCreateInstantPage(folder.id)} className="text-sm">
-                          <FilePlus className="size-3.5" />
+                          <Icon icon={FileAddIcon} className="size-3.5" />
                           New page
                         </DropdownMenuItem>
                         <DropdownMenuItem onSelect={() => onTriggerUploadFiles(folder.id)} className="text-sm">
-                          <UploadSimple className="size-3.5" />
+                          <Icon icon={Upload01Icon} className="size-3.5" />
                           Upload files
                         </DropdownMenuItem>
                         <DropdownMenuItem onSelect={() => onOpenNewFolder(folder.id)} className="text-sm">
-                          <FolderPlus className="size-3.5" />
+                          <Icon icon={FolderAddIcon} className="size-3.5" />
                           New subfolder
                         </DropdownMenuItem>
                       </DropdownMenuContent>
@@ -1207,7 +1217,7 @@ export function SpaceSidebar({
                           aria-label={`Folder actions for ${folder.name}`}
                           className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground pointer-coarse:size-8"
                         >
-                          <DotsThree className="size-3.5" />
+                          <Icon icon={MoreHorizontalIcon} className="size-3.5" />
                         </button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">{renderFolderMenuItems(folder)}</DropdownMenuContent>
@@ -1299,7 +1309,7 @@ export function SpaceSidebar({
                           aria-label={`Actions for ${doc.title}`}
                           className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground pointer-coarse:size-8"
                         >
-                          <DotsThree className="size-3.5" />
+                          <Icon icon={MoreHorizontalIcon} className="size-3.5" />
                         </button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end" className="w-48">
@@ -1365,7 +1375,7 @@ export function SpaceSidebar({
               aria-label={isProject ? `Back to ${sidebarTitle}` : "Back to all spaces"}
               className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground pointer-coarse:size-9"
             >
-              <ArrowLeft className="size-4" />
+              <Icon icon={ArrowLeft02Icon} className="size-4" />
             </button>
           )}
 
@@ -1386,7 +1396,7 @@ export function SpaceSidebar({
                   aria-label={isProject ? "Workspace options" : "Space options"}
                   className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground pointer-coarse:size-9"
                 >
-                  <CaretDown className="size-4" />
+                  <Icon icon={ArrowDown01Icon} className="size-4" />
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start">{renderSpaceMenuItems()}</DropdownMenuContent>
@@ -1415,7 +1425,7 @@ export function SpaceSidebar({
                 : "text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
             }`}
           >
-            <MagnifyingGlass className="size-4" />
+            <Icon icon={Search01Icon} className="size-4" />
           </button>
 
           <button
@@ -1425,7 +1435,7 @@ export function SpaceSidebar({
             aria-label={isProject ? "Hide workspace tree" : "Hide space tree"}
             className="hidden size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground md:inline-flex"
           >
-            <CaretDoubleLeft className="size-4" />
+            <Icon icon={ArrowLeftDoubleIcon} className="size-4" />
           </button>
         </div>
       </div>
@@ -1433,7 +1443,7 @@ export function SpaceSidebar({
       {/* Collapsible Sleek Hairline Search Strip (hidden by default so tree breathes) */}
       {isSearchVisible && (
         <div className="flex shrink-0 items-center gap-2 border-b border-border/70 px-3 py-1.5">
-          <MagnifyingGlass className="size-3.5 shrink-0 text-muted-foreground/80" />
+          <Icon icon={Search01Icon} className="size-3.5 shrink-0 text-muted-foreground/80" />
           <input
             ref={searchInputRef}
             type="text"
@@ -1453,7 +1463,9 @@ export function SpaceSidebar({
             }}
             className="guild-plain-input min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground outline-none focus:outline-none focus-visible:outline-none focus-visible:ring-0 placeholder:text-muted-foreground/70"
           />
-          {inSpaceSearching && <SpinnerGap className="size-3.5 shrink-0 animate-spin text-muted-foreground" />}
+          {inSpaceSearching && (
+            <Icon icon={Loading02Icon} className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+          )}
           <button
             type="button"
             aria-label="Clear filter"
@@ -1463,7 +1475,7 @@ export function SpaceSidebar({
             }}
             className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
           >
-            <X className="size-3.5" />
+            <Icon icon={Cancel01Icon} className="size-3.5" />
           </button>
         </div>
       )}
@@ -1473,7 +1485,7 @@ export function SpaceSidebar({
         <div className="mx-2.5 mt-2 shrink-0 rounded-md bg-muted/50 px-2.5 py-1.5 text-sm">
           <div className="flex items-center justify-between gap-2 text-foreground">
             <span className="flex min-w-0 flex-1 items-center gap-1.5">
-              <SpinnerGap className="size-3 shrink-0 animate-spin" />
+              <Icon icon={Loading02Icon} className="size-3 shrink-0 animate-spin" />
               <FadeText className="flex-1" fadeWidth={12}>
                 {uploadProgress.current}
               </FadeText>
@@ -1517,7 +1529,11 @@ export function SpaceSidebar({
                   aria-label="New page"
                   className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground/80 transition-colors hover:bg-sidebar-accent hover:text-foreground disabled:opacity-50 pointer-coarse:size-8"
                 >
-                  {creatingPage ? <SpinnerGap className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
+                  {creatingPage ? (
+                    <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
+                  ) : (
+                    <Icon icon={Add01Icon} className="size-3.5" />
+                  )}
                 </button>
 
                 <button
@@ -1527,7 +1543,7 @@ export function SpaceSidebar({
                   aria-label="New folder"
                   className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground/80 transition-colors hover:bg-sidebar-accent hover:text-foreground pointer-coarse:size-8"
                 >
-                  <FolderPlus className="size-3.5" />
+                  <Icon icon={FolderAddIcon} className="size-3.5" />
                 </button>
 
                 <DropdownMenu>
@@ -1538,16 +1554,16 @@ export function SpaceSidebar({
                       aria-label="Upload files or folder"
                       className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground/80 transition-colors hover:bg-sidebar-accent hover:text-foreground pointer-coarse:size-8"
                     >
-                      <UploadSimple className="size-3.5" />
+                      <Icon icon={Upload01Icon} className="size-3.5" />
                     </button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
                     <DropdownMenuItem onSelect={() => onTriggerUploadFiles(activeFolderId)} className="text-sm">
-                      <UploadSimple className="size-3.5" />
+                      <Icon icon={Upload01Icon} className="size-3.5" />
                       Upload files
                     </DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => onTriggerUploadFolder(activeFolderId)} className="text-sm">
-                      <Folders className="size-3.5" />
+                      <Icon icon={FolderLibraryIcon} className="size-3.5" />
                       Upload folder
                     </DropdownMenuItem>
                   </DropdownMenuContent>
@@ -1563,7 +1579,7 @@ export function SpaceSidebar({
                 aria-label={anyFolderExpanded ? "Collapse all folders" : "Expand all folders"}
                 className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground/80 transition-colors hover:bg-sidebar-accent hover:text-foreground pointer-coarse:size-8"
               >
-                <CaretUpDown className="size-3.5" />
+                <Icon icon={UnfoldMoreIcon} className="size-3.5" />
               </button>
             )}
           </div>
@@ -1590,11 +1606,11 @@ export function SpaceSidebar({
             >
               <span className="flex min-w-0 items-center gap-1.5">
                 {deletedSectionOpen ? (
-                  <CaretDown className="size-3.5 shrink-0" />
+                  <Icon icon={ArrowDown01Icon} className="size-3.5 shrink-0" />
                 ) : (
-                  <CaretRight className="size-3.5 shrink-0" />
+                  <Icon icon={ArrowRight01Icon} className="size-3.5 shrink-0" />
                 )}
-                <Trash className="size-3.5 shrink-0" />
+                <Icon icon={Delete02Icon} className="size-3.5 shrink-0" />
                 <FadeText>Deleted</FadeText>
               </span>
               <span className="shrink-0 tabular-nums text-sm text-muted-foreground/75">{deletedDocuments.length}</span>
@@ -1628,7 +1644,7 @@ export function SpaceSidebar({
                           }
                           className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-6 pr-1 text-left text-sm"
                         >
-                          <Trash className="size-3.5 shrink-0 text-muted-foreground/80" />
+                          <Icon icon={Delete02Icon} className="size-3.5 shrink-0 text-muted-foreground/80" />
                           <FadeText
                             className="flex-1 text-sm line-through decoration-muted-foreground/45"
                             fadeWidth={12}
@@ -1645,7 +1661,7 @@ export function SpaceSidebar({
                                 aria-label={`Deleted actions for ${doc.title}`}
                                 className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground pointer-coarse:size-8"
                               >
-                                <DotsThree className="size-3.5" />
+                                <Icon icon={MoreHorizontalIcon} className="size-3.5" />
                               </button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end" className="w-48">
@@ -1666,7 +1682,7 @@ export function SpaceSidebar({
           <div className="mt-4 border-t border-border/70 pt-3">
             <div className="mb-1.5 flex items-center justify-between px-2 text-sm font-medium text-muted-foreground/80">
               <span>Content matches</span>
-              {inSpaceSearching && <SpinnerGap className="size-3 animate-spin" />}
+              {inSpaceSearching && <Icon icon={Loading02Icon} className="size-3 animate-spin" />}
             </div>
             {inSpaceHits && inSpaceHits.length > 0 ? (
               <div className="space-y-0.5">
@@ -1729,20 +1745,20 @@ export function SpaceSidebar({
         ) : contextMenu?.kind === "tree" ? (
           <>
             <DropdownMenuItem onSelect={() => onCreateInstantPage(activeFolderId)} className="text-sm">
-              <FilePlus className="size-3.5" />
+              <Icon icon={FileAddIcon} className="size-3.5" />
               New page
             </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => onOpenNewFolder(activeFolderId)} className="text-sm">
-              <FolderPlus className="size-3.5" />
+              <Icon icon={FolderAddIcon} className="size-3.5" />
               New folder
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={() => onTriggerUploadFiles(activeFolderId)} className="text-sm">
-              <UploadSimple className="size-3.5" />
+              <Icon icon={Upload01Icon} className="size-3.5" />
               Upload files
             </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => onTriggerUploadFolder(activeFolderId)} className="text-sm">
-              <Folders className="size-3.5" />
+              <Icon icon={FolderLibraryIcon} className="size-3.5" />
               Upload folder
             </DropdownMenuItem>
           </>

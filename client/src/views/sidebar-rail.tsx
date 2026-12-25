@@ -1,20 +1,21 @@
 import { useEffect, useState } from "react";
 import {
-  Stack,
-  Buildings,
-  CalendarDot,
-  CaretRight,
-  ArrowLeft,
-  ArrowRight,
-  Devices,
-  MagnifyingGlass,
-  NotePencil,
-  Gear,
-  Plus,
-  SquaresFour,
-  Package,
-  Plug,
-} from "@phosphor-icons/react";
+  Add01Icon,
+  ArrowLeft02Icon,
+  ArrowRight01Icon,
+  ArrowRight02Icon,
+  Building03Icon,
+  Calendar03Icon,
+  DashboardSquare01Icon,
+  LaptopPhoneSyncIcon,
+  Layers01Icon,
+  PackageIcon,
+  PencilEdit02Icon,
+  PlugSocketIcon,
+  Search01Icon,
+  Settings01Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon, type IconData } from "@guild/ui/components/icon";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -65,7 +66,7 @@ export function WorkSidebarHeader({
               window.history.back();
             }}
           >
-            <ArrowLeft />
+            <Icon icon={ArrowLeft02Icon} />
           </Button>
           <Button
             variant="ghost"
@@ -78,7 +79,7 @@ export function WorkSidebarHeader({
               window.history.forward();
             }}
           >
-            <ArrowRight />
+            <Icon icon={ArrowRight02Icon} />
           </Button>
         </div>
         <CloseSidebarButton onClose={onClose} />
@@ -102,7 +103,7 @@ export function WorkSidebarHeader({
             title="Go back"
             onClick={() => window.history.back()}
           >
-            <ArrowLeft />
+            <Icon icon={ArrowLeft02Icon} />
           </Button>
           <Button
             variant="ghost"
@@ -112,7 +113,7 @@ export function WorkSidebarHeader({
             title="Go forward"
             onClick={() => window.history.forward()}
           >
-            <ArrowRight />
+            <Icon icon={ArrowRight02Icon} />
           </Button>
         </div>
       )}
@@ -152,32 +153,32 @@ export function WorkNavigation({
   const primaryItems: {
     id?: string;
     label: string;
-    icon: typeof NotePencil;
+    icon: IconData;
     open?: () => void;
     badge?: number;
     shortcut?: string | null;
     haspopup?: "dialog";
   }[] = [
-    { label: "New chat", icon: NotePencil, open: onNewChat, shortcut: newChatShortcut },
-    { label: "Search", icon: MagnifyingGlass, open: onSearch, shortcut: searchShortcut, haspopup: "dialog" },
-    { id: "spaces", label: "Spaces", icon: Stack, open: () => onTabChange("spaces") },
-    { id: "apps", label: "Apps", icon: SquaresFour, open: () => onTabChange("apps") },
+    { label: "New chat", icon: PencilEdit02Icon, open: onNewChat, shortcut: newChatShortcut },
+    { label: "Search", icon: Search01Icon, open: onSearch, shortcut: searchShortcut, haspopup: "dialog" },
+    { id: "spaces", label: "Spaces", icon: Layers01Icon, open: () => onTabChange("spaces") },
+    { id: "apps", label: "Apps", icon: DashboardSquare01Icon, open: () => onTabChange("apps") },
     {
       id: "connections",
       label: "Connections",
-      icon: Plug,
+      icon: PlugSocketIcon,
       open: onConnections,
       badge: requiredConnectionsCount > 0 ? requiredConnectionsCount : undefined,
     },
   ];
-  const secondaryItems = [
-    { id: "routines", label: "Scheduled tasks", icon: CalendarDot, open: onOpenRoutines },
-    { id: "skills", label: "Customize", icon: Package, open: () => onTabChange("skills") },
+  const secondaryItems: { id: string; label: string; icon: IconData; open?: () => void }[] = [
+    { id: "routines", label: "Scheduled tasks", icon: Calendar03Icon, open: onOpenRoutines },
+    { id: "skills", label: "Customize", icon: PackageIcon, open: () => onTabChange("skills") },
   ];
 
   return (
     <nav aria-label="Guild navigation" className="shrink-0 space-y-0.5 px-2 pb-3 pt-1">
-      {primaryItems.map(({ id, label, icon: Icon, open, badge, shortcut, haspopup }) => (
+      {primaryItems.map(({ id, label, icon, open, badge, shortcut, haspopup }) => (
         <Button
           key={label}
           variant="ghost"
@@ -189,7 +190,7 @@ export function WorkNavigation({
           disabled={!open}
         >
           <span className="inline-flex w-4 shrink-0 items-center justify-center text-muted-foreground group-hover:text-sidebar-foreground">
-            <Icon aria-hidden="true" className="size-4" />
+            <Icon icon={icon} aria-hidden="true" className="size-4" />
           </span>
           <FadeText>{label}</FadeText>
           {badge !== undefined && (
@@ -215,7 +216,8 @@ export function WorkNavigation({
           className="flex h-8 w-full items-center gap-2.5 rounded-md px-2 text-left text-sm text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground pointer-coarse:h-10"
         >
           <span className="inline-flex w-4 shrink-0 items-center justify-center">
-            <CaretRight
+            <Icon
+              icon={ArrowRight01Icon}
               aria-hidden="true"
               className={`size-3.5 shrink-0 transition-transform ${moreOpen ? "rotate-90" : ""}`}
             />
@@ -229,7 +231,7 @@ export function WorkNavigation({
         </button>
         {moreOpen && (
           <div className="ml-4 mt-0.5 space-y-0.5 border-l border-foreground/[0.08] pl-2">
-            {secondaryItems.map(({ id, label, icon: Icon, open }) => (
+            {secondaryItems.map(({ id, label, icon, open }) => (
               <Button
                 key={label}
                 variant="ghost"
@@ -240,7 +242,7 @@ export function WorkNavigation({
                 disabled={!open}
               >
                 <span className="inline-flex w-4 shrink-0 items-center justify-center text-muted-foreground group-hover:text-sidebar-foreground">
-                  <Icon aria-hidden="true" className="size-4" />
+                  <Icon icon={icon} aria-hidden="true" className="size-4" />
                 </span>
                 <FadeText>{label}</FadeText>
               </Button>
@@ -300,16 +302,16 @@ export function SidebarMenu({
             )
           )}
           <DropdownMenuItem className="text-sm" onSelect={() => onOpenSettings("account")}>
-            <Gear />
+            <Icon icon={Settings01Icon} />
             Settings
           </DropdownMenuItem>
           <DropdownMenuItem className="text-sm" onSelect={() => onOpenSettings("machine")}>
-            <Devices />
+            <Icon icon={LaptopPhoneSyncIcon} />
             Devices
           </DropdownMenuItem>
           {onOpenOrgSettings && (
             <DropdownMenuItem className="text-sm" onSelect={onOpenOrgSettings}>
-              <Buildings />
+              <Icon icon={Building03Icon} />
               Organization settings
             </DropdownMenuItem>
           )}
@@ -331,7 +333,7 @@ export function SidebarMenu({
             title={onlineCount > 0 ? `Devices (${onlineCount} online)` : "Devices"}
             className="relative shrink-0 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
           >
-            <Devices />
+            <Icon icon={LaptopPhoneSyncIcon} />
             {onlineCount > 0 && (
               <span
                 aria-hidden="true"
@@ -378,11 +380,11 @@ export function SidebarMenu({
           )}
           <DropdownMenuSeparator />
           <DropdownMenuItem className="text-sm" onSelect={() => onOpenSettings("machine")}>
-            <Gear />
+            <Icon icon={Settings01Icon} />
             Manage devices &amp; folders
           </DropdownMenuItem>
           <DropdownMenuItem className="text-sm" onSelect={onSetupDevice}>
-            <Plus />
+            <Icon icon={Add01Icon} />
             Set up a device
           </DropdownMenuItem>
         </DropdownMenuContent>

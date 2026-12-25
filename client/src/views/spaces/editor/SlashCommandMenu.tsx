@@ -4,20 +4,20 @@
 import { FadeText } from "@guild/ui/components/fade-text";
 import type { Editor } from "@tiptap/core";
 import {
-  CheckSquare,
-  CodeSimple,
-  FileText,
-  TextHOne,
-  TextHTwo,
-  TextHThree,
-  Images,
-  ListBullets,
-  ListNumbers,
-  type Icon as PhosphorIcon,
-  Minus,
-  Quotes,
-  Table as TableIcon,
-} from "@phosphor-icons/react";
+  Album02Icon,
+  CheckmarkSquare02Icon,
+  File01Icon,
+  Heading01Icon,
+  Heading02Icon,
+  Heading03Icon,
+  LeftToRightListBulletIcon,
+  LeftToRightListNumberIcon,
+  MinusSignIcon,
+  QuoteDownIcon,
+  SourceCodeIcon,
+  TableIcon,
+} from "@hugeicons/core-free-icons";
+import { Icon, type IconData } from "@guild/ui/components/icon";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 export interface SlashTriggerMatch {
@@ -30,7 +30,7 @@ export interface SlashCommandItem {
   title: string;
   description: string;
   keywords: string[];
-  icon: PhosphorIcon;
+  icon: IconData;
   shortcut?: string;
   run: (editor: Editor, range: { from: number; to: number }) => void;
 }
@@ -85,7 +85,7 @@ export function SlashCommandMenu({
         title: "Heading 1",
         description: "Large document title",
         keywords: ["h1", "heading", "title", "#"],
-        icon: TextHOne,
+        icon: Heading01Icon,
         shortcut: "#",
         run: (ed, range) => ed.chain().focus().deleteRange(range).setHeading({ level: 1 }).run(),
       },
@@ -94,7 +94,7 @@ export function SlashCommandMenu({
         title: "Heading 2",
         description: "Section heading",
         keywords: ["h2", "heading", "section", "##"],
-        icon: TextHTwo,
+        icon: Heading02Icon,
         shortcut: "##",
         run: (ed, range) => ed.chain().focus().deleteRange(range).setHeading({ level: 2 }).run(),
       },
@@ -103,7 +103,7 @@ export function SlashCommandMenu({
         title: "Heading 3",
         description: "Subsection heading",
         keywords: ["h3", "heading", "subsection", "###"],
-        icon: TextHThree,
+        icon: Heading03Icon,
         shortcut: "###",
         run: (ed, range) => ed.chain().focus().deleteRange(range).setHeading({ level: 3 }).run(),
       },
@@ -112,7 +112,7 @@ export function SlashCommandMenu({
         title: "Bullet list",
         description: "Unordered list of items",
         keywords: ["bullet", "list", "ul", "-"],
-        icon: ListBullets,
+        icon: LeftToRightListBulletIcon,
         run: (ed, range) => ed.chain().focus().deleteRange(range).toggleBulletList().run(),
       },
       {
@@ -120,7 +120,7 @@ export function SlashCommandMenu({
         title: "Numbered list",
         description: "Ordered sequential list",
         keywords: ["number", "numbered", "ordered", "list", "ol", "1."],
-        icon: ListNumbers,
+        icon: LeftToRightListNumberIcon,
         run: (ed, range) => ed.chain().focus().deleteRange(range).toggleOrderedList().run(),
       },
       {
@@ -128,7 +128,7 @@ export function SlashCommandMenu({
         title: "Task checklist",
         description: "Interactive checkboxes",
         keywords: ["task", "todo", "checklist", "checkbox", "check"],
-        icon: CheckSquare,
+        icon: CheckmarkSquare02Icon,
         run: (ed, range) => ed.chain().focus().deleteRange(range).toggleTaskList().run(),
       },
       {
@@ -136,7 +136,7 @@ export function SlashCommandMenu({
         title: "Code block",
         description: "Syntax-highlighted code",
         keywords: ["code", "fence", "snippet", "pre", "```"],
-        icon: CodeSimple,
+        icon: SourceCodeIcon,
         shortcut: "```",
         run: (ed, range) => ed.chain().focus().deleteRange(range).toggleCodeBlock().run(),
       },
@@ -154,7 +154,7 @@ export function SlashCommandMenu({
         title: "Callout / Quote",
         description: "Highlighted note or quotation",
         keywords: ["quote", "callout", "blockquote", "note", ">"],
-        icon: Quotes,
+        icon: QuoteDownIcon,
         shortcut: ">",
         run: (ed, range) => ed.chain().focus().deleteRange(range).toggleBlockquote().run(),
       },
@@ -163,7 +163,7 @@ export function SlashCommandMenu({
         title: "Divider",
         description: "Horizontal section rule",
         keywords: ["divider", "hr", "line", "separator", "---"],
-        icon: Minus,
+        icon: MinusSignIcon,
         shortcut: "---",
         run: (ed, range) => ed.chain().focus().deleteRange(range).setHorizontalRule().run(),
       },
@@ -172,7 +172,7 @@ export function SlashCommandMenu({
         title: "Image",
         description: "Upload an image to this space",
         keywords: ["image", "img", "photo", "picture", "upload"],
-        icon: Images,
+        icon: Album02Icon,
         run: (_ed, range) => {
           onTriggerImageUpload(range);
         },
@@ -182,7 +182,7 @@ export function SlashCommandMenu({
         title: "Link to document",
         description: "Insert a [[ wiki-link to a space doc",
         keywords: ["link", "wiki", "doc", "document", "reference", "[["],
-        icon: FileText,
+        icon: File01Icon,
         shortcut: "[[",
         run: (ed, range) => ed.chain().focus().deleteRange(range).insertContent("[[").run(),
       },
@@ -291,7 +291,6 @@ export function SlashCommandMenu({
           <div className="px-3 py-3 text-sm text-muted-foreground">No matching commands</div>
         ) : (
           filtered.map((item, idx) => {
-            const Icon = item.icon;
             const isSelected = idx === selectedIndex;
             return (
               <button
@@ -310,7 +309,7 @@ export function SlashCommandMenu({
                 }`}
               >
                 <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border/70 bg-background text-muted-foreground">
-                  <Icon className="size-3.5" aria-hidden="true" />
+                  <Icon icon={item.icon} className="size-3.5" aria-hidden="true" />
                 </span>
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <FadeText fadeWidth={12} className="block text-sm font-medium leading-snug">

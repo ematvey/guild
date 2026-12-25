@@ -3,7 +3,8 @@
 // with optional description and standing instructions.
 
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { Check, Folder, MagnifyingGlass, Plus, Stack } from "@phosphor-icons/react";
+import { Add01Icon, Folder01Icon, Layers01Icon, Search01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
@@ -201,7 +202,7 @@ export function CreateProjectDialog({
                         : "text-muted-foreground hover:text-foreground"
                     }`}
                   >
-                    <Plus className="size-3.5 shrink-0" aria-hidden="true" />
+                    <Icon icon={Add01Icon} className="size-3.5 shrink-0" aria-hidden="true" />
                     <span>New space</span>
                   </button>
                 )}
@@ -212,7 +213,8 @@ export function CreateProjectDialog({
               <div className="space-y-2">
                 {standaloneSpaces.length > 5 && (
                   <div className="relative">
-                    <MagnifyingGlass
+                    <Icon
+                      icon={Search01Icon}
                       className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
                       aria-hidden="true"
                     />
@@ -251,7 +253,11 @@ export function CreateProjectDialog({
                             checked ? "bg-foreground/[0.05]" : ""
                           }`}
                         >
-                          <Stack className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                          <Icon
+                            icon={Layers01Icon}
+                            className="size-4 shrink-0 text-muted-foreground"
+                            aria-hidden="true"
+                          />
                           <FadeText className="min-w-0 flex-1 text-sm text-foreground" fadeWidth={12}>
                             {sp.name}
                           </FadeText>
@@ -259,7 +265,9 @@ export function CreateProjectDialog({
                             {sp.document_count} {sp.document_count === 1 ? "doc" : "docs"}
                           </span>
                           <span className="inline-flex size-4 shrink-0 items-center justify-center">
-                            {checked && <Check className="size-3.5 text-foreground" aria-hidden="true" />}
+                            {checked && (
+                              <Icon icon={Tick02Icon} className="size-3.5 text-foreground" aria-hidden="true" />
+                            )}
                           </span>
                         </button>
                       );
@@ -389,7 +397,8 @@ export function MoveToProjectDialog({
         </DialogHeader>
         {projects.length > 6 && (
           <div className="relative">
-            <MagnifyingGlass
+            <Icon
+              icon={Search01Icon}
               className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
               aria-hidden="true"
             />
@@ -412,7 +421,9 @@ export function MoveToProjectDialog({
             }`}
           >
             <span className="min-w-0 flex-1 text-foreground">No project</span>
-            {currentProjectId === null && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
+            {currentProjectId === null && (
+              <Icon icon={Tick02Icon} className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
+            )}
           </button>
           {filtered.map((p) => {
             const selected = currentProjectId === p.id;
@@ -426,7 +437,7 @@ export function MoveToProjectDialog({
                   selected ? "bg-foreground/[0.06]" : ""
                 }`}
               >
-                <Folder className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <Icon icon={Folder01Icon} className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <div className="min-w-0 flex-1">
                   <FadeText className="text-sm text-foreground" fadeWidth={12}>
                     {p.name}
@@ -437,7 +448,9 @@ export function MoveToProjectDialog({
                     </FadeText>
                   )}
                 </div>
-                {selected && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
+                {selected && (
+                  <Icon icon={Tick02Icon} className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
+                )}
               </button>
             );
           })}

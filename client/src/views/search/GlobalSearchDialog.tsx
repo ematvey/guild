@@ -6,29 +6,29 @@ import {
   useMemo,
   useRef,
   useState,
-  type ComponentType,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
 import {
-  Archive,
-  CalendarDot,
-  ArrowElbowDownLeft,
-  FileText,
-  Folder,
-  FolderPlus,
-  Stack,
-  SquaresFour,
-  SpinnerGap,
-  Chat,
-  Devices,
-  Package,
-  Plug,
-  MagnifyingGlass,
-  Gear,
-  NotePencil,
-  X,
-} from "@phosphor-icons/react";
+  Archive02Icon,
+  BubbleChatIcon,
+  Calendar03Icon,
+  Cancel01Icon,
+  CornerDownLeftIcon,
+  DashboardSquare01Icon,
+  File01Icon,
+  Folder01Icon,
+  FolderAddIcon,
+  LaptopPhoneSyncIcon,
+  Layers01Icon,
+  Loading02Icon,
+  PackageIcon,
+  PencilEdit02Icon,
+  Plug01Icon,
+  Search01Icon,
+  Settings01Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon, type IconData } from "@guild/ui/components/icon";
 import { Dialog, DialogContent, DialogTitle } from "@guild/ui/components/dialog";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
@@ -75,7 +75,7 @@ const FILTER_TABS: readonly FilterTabSpec[] = [
   { id: "actions", label: "Actions" },
 ];
 
-type PaletteIcon = ComponentType<{ className?: string; "aria-hidden"?: boolean | "true" }>;
+type PaletteIcon = IconData;
 
 interface PaletteItem {
   key: string;
@@ -320,7 +320,7 @@ export function GlobalSearchPalette({
         id: "new-chat",
         title: "New chat",
         keywords: "new thread start conversation compose",
-        icon: NotePencil,
+        icon: PencilEdit02Icon,
         shortcut: newChatShortcut,
         featured: true,
         onSelect: () => closeAnd(onNewChat),
@@ -329,7 +329,7 @@ export function GlobalSearchPalette({
         id: "new-project",
         title: "New project",
         keywords: "create folder workspace project",
-        icon: FolderPlus,
+        icon: FolderAddIcon,
         featured: true,
         onSelect: () => closeAnd(onNewProject),
       },
@@ -337,7 +337,7 @@ export function GlobalSearchPalette({
         id: "go-spaces",
         title: "Open Spaces",
         keywords: "knowledge documents rag wiki files spaces",
-        icon: Stack,
+        icon: Layers01Icon,
         featured: true,
         onSelect: () => onNavigate({ ...CHAT_ROOT, searchOpen: false, spaces: { spaceId: null } }),
       },
@@ -345,7 +345,7 @@ export function GlobalSearchPalette({
         id: "go-settings",
         title: "Open Settings",
         keywords: "preferences account appearance profile api keys settings",
-        icon: Gear,
+        icon: Settings01Icon,
         featured: true,
         onSelect: () =>
           onNavigate({
@@ -363,21 +363,21 @@ export function GlobalSearchPalette({
         id: "go-projects",
         title: "Browse Projects",
         keywords: "folders repositories workspaces projects",
-        icon: Folder,
+        icon: Folder01Icon,
         onSelect: () => onNavigate({ ...CHAT_ROOT, searchOpen: false, tab: "chats", agents: null, projectsPage: true }),
       },
       {
         id: "go-apps",
         title: "Open Apps",
         keywords: "dashboards tools web apps",
-        icon: SquaresFour,
+        icon: DashboardSquare01Icon,
         onSelect: () => onNavigate({ ...CHAT_ROOT, searchOpen: false, apps: { appId: null } }),
       },
       {
         id: "go-connections",
         title: "Manage Connections",
         keywords: "integrations oauth mcp connectors",
-        icon: Plug,
+        icon: Plug01Icon,
         onSelect: () =>
           onNavigate({
             ...CHAT_ROOT,
@@ -392,14 +392,14 @@ export function GlobalSearchPalette({
         id: "go-routines",
         title: "Scheduled tasks",
         keywords: "routines cron schedule automation tasks",
-        icon: CalendarDot,
+        icon: Calendar03Icon,
         onSelect: () => openRoutine(),
       },
       {
         id: "go-skills",
         title: "Customize skills",
         keywords: "skills registry prompts customize",
-        icon: Package,
+        icon: PackageIcon,
         onSelect: () =>
           onNavigate({
             ...CHAT_ROOT,
@@ -411,7 +411,7 @@ export function GlobalSearchPalette({
         id: "setup-device",
         title: "Set up a device",
         keywords: "pair machine desktop cli device",
-        icon: Devices,
+        icon: LaptopPhoneSyncIcon,
         onSelect: () => onNavigate({ searchOpen: false, overlay: { kind: "device" } }),
       },
     ],
@@ -536,7 +536,7 @@ export function GlobalSearchPalette({
       return {
         key: `chat:${chat.id}`,
         section: "chats",
-        icon: chat.type === "routine" ? CalendarDot : Chat,
+        icon: chat.type === "routine" ? Calendar03Icon : BubbleChatIcon,
         title: displayTitle === "" ? "New thread" : displayTitle,
         untitled: displayTitle === "",
         previewKindLabel: chat.type === "routine" ? "Scheduled task thread" : "Thread",
@@ -575,7 +575,7 @@ export function GlobalSearchPalette({
         const liveProjItems: PaletteItem[] = (projects ?? []).slice(0, 12).map((p) => ({
           key: `project:${p.id}`,
           section: "projects",
-          icon: Folder,
+          icon: Folder01Icon,
           title: p.name,
           subtitle: p.description || undefined,
           preview: p.description || undefined,
@@ -634,7 +634,7 @@ export function GlobalSearchPalette({
         reconciledServerChats.push({
           key: `chat:${hit.id}:${seq}`,
           section: "chats",
-          icon: live?.type === "routine" ? CalendarDot : Chat,
+          icon: live?.type === "routine" ? Calendar03Icon : BubbleChatIcon,
           title: displayTitle === "" ? "New thread" : displayTitle,
           untitled: displayTitle === "",
           preview: previewText,
@@ -663,7 +663,7 @@ export function GlobalSearchPalette({
         .map((hit) => ({
           key: `project:${hit.id}`,
           section: "projects",
-          icon: Folder,
+          icon: Folder01Icon,
           title: hit.title,
           subtitle: hit.subtitle,
           preview: hit.preview || hit.snippet || readMetaString(hit.meta, "folder") || undefined,
@@ -684,7 +684,7 @@ export function GlobalSearchPalette({
         spaceHits.map((hit) => ({
           key: `${hit.kind}:${hit.id}`,
           section: "spaces",
-          icon: hit.kind === "space" ? Stack : FileText,
+          icon: hit.kind === "space" ? Layers01Icon : File01Icon,
           title: hit.title,
           subtitle: hit.subtitle,
           preview: hit.preview || hit.snippet || undefined,
@@ -705,7 +705,7 @@ export function GlobalSearchPalette({
           .map((hit) => ({
             key: `app:${hit.id}`,
             section: "apps",
-            icon: SquaresFour,
+            icon: DashboardSquare01Icon,
             title: hit.title,
             subtitle: hit.subtitle,
             preview: hit.preview || hit.snippet || undefined,
@@ -726,7 +726,7 @@ export function GlobalSearchPalette({
           .map((hit) => ({
             key: `routine:${hit.id}`,
             section: "tasks",
-            icon: CalendarDot,
+            icon: Calendar03Icon,
             title: hit.title,
             subtitle: hit.subtitle,
             preview: hit.preview || hit.snippet || undefined,
@@ -747,7 +747,7 @@ export function GlobalSearchPalette({
           .map((hit) => ({
             key: `skill:${hit.id}`,
             section: "skills",
-            icon: Package,
+            icon: PackageIcon,
             title: hit.title,
             subtitle: hit.subtitle,
             preview: hit.preview || hit.snippet || undefined,
@@ -768,7 +768,7 @@ export function GlobalSearchPalette({
           .map((hit) => ({
             key: `connection:${hit.id}`,
             section: "connections",
-            icon: Plug,
+            icon: Plug01Icon,
             title: hit.title,
             subtitle: hit.subtitle,
             preview: hit.preview || hit.snippet || undefined,
@@ -884,7 +884,7 @@ export function GlobalSearchPalette({
     <div className="flex min-h-0 flex-1 flex-col text-sm">
       {/* Top command input */}
       <div className="flex shrink-0 items-center gap-2.5 border-b border-border/70 px-4 py-3">
-        <MagnifyingGlass aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+        <Icon icon={Search01Icon} aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
         <input
           ref={inputRef}
           type="text"
@@ -901,7 +901,11 @@ export function GlobalSearchPalette({
           className="min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground outline-none focus:outline-none focus-visible:outline-none"
         />
         {searching && (
-          <SpinnerGap aria-label="Searching" className="size-4 shrink-0 animate-spin text-muted-foreground" />
+          <Icon
+            icon={Loading02Icon}
+            aria-label="Searching"
+            className="size-4 shrink-0 animate-spin text-muted-foreground"
+          />
         )}
         {query !== "" ? (
           <button
@@ -913,7 +917,7 @@ export function GlobalSearchPalette({
             }}
             className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
-            <X aria-hidden="true" className="size-3.5" />
+            <Icon icon={Cancel01Icon} aria-hidden="true" className="size-3.5" />
           </button>
         ) : (
           <button
@@ -943,7 +947,6 @@ export function GlobalSearchPalette({
                 {section.items.map((item) => {
                   const idx = runningIndex++;
                   const isSelected = idx === activeIndex;
-                  const Icon = item.icon;
                   const timestamp = item.ts ? formatSearchTimestamp(item.ts) : null;
                   return (
                     <button
@@ -965,6 +968,7 @@ export function GlobalSearchPalette({
                       }`}
                     >
                       <Icon
+                        icon={item.icon}
                         aria-hidden="true"
                         className={`size-4 shrink-0 ${isSelected ? "text-foreground" : "text-muted-foreground"}`}
                       />
@@ -976,10 +980,18 @@ export function GlobalSearchPalette({
                         {item.title}
                       </FadeText>
                       {item.projectBadge && (
-                        <Folder aria-label="Project chat" className="size-3.5 shrink-0 text-muted-foreground" />
+                        <Icon
+                          icon={Folder01Icon}
+                          aria-label="Project chat"
+                          className="size-3.5 shrink-0 text-muted-foreground"
+                        />
                       )}
                       {item.archivedBadge && (
-                        <Archive aria-label="Archived" className="size-3.5 shrink-0 text-muted-foreground" />
+                        <Icon
+                          icon={Archive02Icon}
+                          aria-label="Archived"
+                          className="size-3.5 shrink-0 text-muted-foreground"
+                        />
                       )}
                       {item.shortcut && (
                         <kbd className="shrink-0 whitespace-nowrap font-sans text-sm text-muted-foreground">
@@ -1012,7 +1024,7 @@ export function GlobalSearchPalette({
               className="flex items-center justify-center gap-2 px-4 py-10 text-sm text-muted-foreground"
               role="status"
             >
-              <SpinnerGap aria-hidden="true" className="size-4 animate-spin" />
+              <Icon icon={Loading02Icon} aria-hidden="true" className="size-4 animate-spin" />
               <span>Searching…</span>
             </div>
           )}
@@ -1045,7 +1057,7 @@ export function GlobalSearchPalette({
                   className="min-h-0 flex-1 overflow-y-auto overscroll-none px-4 py-3.5"
                 >
                   <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                    <activeItem.icon aria-hidden="true" className="size-3.5 shrink-0" />
+                    <Icon icon={activeItem.icon} aria-hidden="true" className="size-3.5 shrink-0" />
                     <FadeText className="min-w-0 flex-1">{activeItem.previewKindLabel ?? "Result"}</FadeText>
                     {activeTimestamp && (
                       <time
@@ -1101,7 +1113,7 @@ export function GlobalSearchPalette({
                   onClick={activeItem.onSelect}
                   className="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
                 >
-                  <ArrowElbowDownLeft aria-hidden="true" className="size-3.5 shrink-0" />
+                  <Icon icon={CornerDownLeftIcon} aria-hidden="true" className="size-3.5 shrink-0" />
                   <span>{activeItem.actionLabel ?? "Open"}</span>
                 </button>
               </div>
