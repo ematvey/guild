@@ -955,7 +955,7 @@ export function ProjectWorkspaceView({
 
       {/* Main full-width content surface */}
       <div ref={scrollRef} data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
-          <div className="work-page-content pb-12 pt-8 sm:pb-16 sm:pt-16">
+          <div className="work-page-content pb-12 pt-20 sm:pb-16 sm:pt-24">
             {/* Project title, description & quiet metadata */}
             <div>
               <h1 className="text-lg font-bold tracking-tight text-foreground">{project.name}</h1>
