@@ -58,7 +58,6 @@ import type { ChatApprovalMode } from "../../lib/api/approvals";
 import {
   deleteProject,
   linkProjectSpace,
-  listProjectSpaces,
   shareSpaceWithProject,
   unlinkProjectSpace,
   updateProject,
@@ -278,10 +277,6 @@ export interface ProjectWorkspaceViewProps {
   onOpenChatDeleted?: () => void;
 }
 
-// Module-level stale-while-revalidate cache keyed by projectId so switching
-// between projects renders immediately without skeleton flashes or stale data.
-const linkedSpacesCache = new Map<string, LinkedProjectSpace[]>();
-
 export function ProjectWorkspaceView({
   projectId,
   chatId = null,
@@ -334,10 +329,6 @@ export function ProjectWorkspaceView({
   const approval = useApprovalMode({ chatId: null });
   const mentionableSpaces = useMentionableSpaces();
 
-  const [linkedSpacesState, setLinkedSpacesState] = useState<{
-    projectId: string;
-    items: LinkedProjectSpace[];
-  } | null>(null);
   const [linkMenuOpen, setLinkMenuOpen] = useState(false);
   const [linkMenuQuery, setLinkMenuQuery] = useState("");
   const [allSpaces, setAllSpaces] = useState<SpaceSummary[] | null>(null);
@@ -347,27 +338,22 @@ export function ProjectWorkspaceView({
   const [newSpaceDesc, setNewSpaceDesc] = useState("");
   const [creatingSpace, setCreatingSpace] = useState(false);
 
-  const cachedLinkedSpaces = linkedSpacesCache.get(projectId);
-  const linkedSpaces: LinkedProjectSpace[] | null =
-    linkedSpacesState?.projectId === projectId
-      ? linkedSpacesState.items
-      : cachedLinkedSpaces !== undefined
-        ? cachedLinkedSpaces
-        : project && (project.linked_space_count ?? 0) === 0
-          ? []
-          : null;
+  const linkedSpaces: LinkedProjectSpace[] = project?.linked_spaces ?? [];
 
   const updateLinkedSpaces = useCallback(
     (targetProjectId: string, updater: (prev: LinkedProjectSpace[]) => LinkedProjectSpace[]) => {
-      const base =
-        linkedSpacesState?.projectId === targetProjectId
-          ? linkedSpacesState.items
-          : (linkedSpacesCache.get(targetProjectId) ?? []);
-      const next = updater(base);
-      linkedSpacesCache.set(targetProjectId, next);
-      setLinkedSpacesState({ projectId: targetProjectId, items: next });
+      const patchList = (prev: typeof projects) =>
+        prev
+          ? prev.map((p) => {
+              if (p.id !== targetProjectId) return p;
+              const next = updater(p.linked_spaces ?? []);
+              return { ...p, linked_spaces: next, linked_space_count: next.length };
+            })
+          : prev;
+      projectsStore.update(patchList);
+      archivedProjectsStore.update(patchList);
     },
-    [linkedSpacesState],
+    [],
   );
 
   const autoGrowHomeComposer = useCallback(() => {
@@ -536,49 +522,6 @@ export function ProjectWorkspaceView({
     [selectedSpaceIds, homePrompt, mentionableSpaces, pickedMentions, autoGrowHomeComposer, acceptHomeSpaceMention],
   );
 
-  // Load linked standalone Spaces whenever Project Home is active or sharing changes.
-  const refreshLinkedSpaces = useCallback(async () => {
-    if (!project) return;
-    const targetId = project.id;
-    try {
-      const items = await listProjectSpaces(targetId);
-      linkedSpacesCache.set(targetId, items);
-      setLinkedSpacesState({ projectId: targetId, items });
-    } catch {
-      if (!linkedSpacesCache.has(targetId)) {
-        setLinkedSpacesState({ projectId: targetId, items: [] });
-      }
-    }
-  }, [project?.id]);
-
-  useEffect(() => {
-    if (!project) return;
-    const targetId = project.id;
-    let cancelled = false;
-    void listProjectSpaces(targetId)
-      .then((items) => {
-        if (cancelled) return;
-        linkedSpacesCache.set(targetId, items);
-        setLinkedSpacesState({ projectId: targetId, items });
-      })
-      .catch(() => {
-        if (cancelled) return;
-        if (!linkedSpacesCache.has(targetId)) {
-          setLinkedSpacesState({ projectId: targetId, items: [] });
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    project?.id,
-    project?.linked_space_count,
-    project?.shared,
-    project?.member_count,
-    project?.visibility,
-    shareOpen,
-  ]);
-
   useEffect(() => {
     if (!linkMenuOpen) return;
     let cancelled = false;
@@ -660,7 +603,6 @@ export function ProjectWorkspaceView({
       setNewSpaceName("");
       setNewSpaceDesc("");
       toast.success(`Created and linked "${created.name}"`);
-      void refreshLinkedSpaces();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not create space");
     } finally {
@@ -1434,16 +1376,7 @@ export function ProjectWorkspaceView({
               )}
             </div>
 
-            {linkedSpaces === null ? (
-              <div className="divide-y divide-foreground/[0.06] rounded-xl border border-foreground/[0.08] bg-card/35">
-                {Array.from({ length: Math.min(Math.max(project.linked_space_count ?? 1, 1), 4) }, (_, idx) => (
-                  <div key={idx} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-                    <Skeleton className="h-5 w-44 rounded" />
-                    <Skeleton className="h-4 w-12 rounded" />
-                  </div>
-                ))}
-              </div>
-            ) : linkedSpaces.length > 0 ? (
+            {linkedSpaces.length > 0 ? (
               <div className="divide-y divide-foreground/[0.06] rounded-xl border border-foreground/[0.08] bg-card/35">
                 {linkedSpaces.map((sp) => {
                   const hasAccessGap = Boolean(sp.missing_org_wide || (sp.missing_members_count ?? 0) > 0);
@@ -1611,7 +1544,7 @@ export function ProjectWorkspaceView({
                     </div>
                   );
                 })}
-                {!isArchived && projectPagination?.hasMore && (
+                {projectPagination?.hasMore && (
                   <div className="pt-2">
                     <button
                       type="button"

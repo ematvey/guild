@@ -906,6 +906,11 @@ func (s *Store) DeleteChat(ctx context.Context, orgID, chatID string, user *auth
 		}
 
 		affectedUsers := map[string]struct{}{user.ID: {}}
+		type deletedChatOwner struct {
+			chatID string
+			userID string
+		}
+		deletedChats := []deletedChatOwner{{chatID: chatID, userID: user.ID}}
 		if len(descendants) > 0 {
 			dRows, err := tx.Query(ctx,
 				`UPDATE chats
@@ -916,19 +921,20 @@ func (s *Store) DeleteChat(ctx context.Context, orgID, chatID string, user *auth
 				       COALESCE((SELECT MAX(seq) FROM thread_events WHERE chat_id = chats.id), 0)
 				     ) + 1
 				 WHERE org_id = $1 AND id = ANY($2::uuid[])
-				 RETURNING user_id::text`,
+				 RETURNING id::text, user_id::text`,
 				orgID, descendants,
 			)
 			if err != nil {
 				return err
 			}
 			for dRows.Next() {
-				var uid string
-				if err := dRows.Scan(&uid); err != nil {
+				var cid, uid string
+				if err := dRows.Scan(&cid, &uid); err != nil {
 					dRows.Close()
 					return err
 				}
 				affectedUsers[uid] = struct{}{}
+				deletedChats = append(deletedChats, deletedChatOwner{chatID: cid, userID: uid})
 			}
 			dRows.Close()
 			if err := dRows.Err(); err != nil {
@@ -945,6 +951,17 @@ func (s *Store) DeleteChat(ctx context.Context, orgID, chatID string, user *auth
 			return err
 		}
 
+		for _, dc := range deletedChats {
+			delPayload, _ := json.Marshal(map[string]string{
+				"org_id":  orgID,
+				"user_id": dc.userID,
+				"chat_id": dc.chatID,
+				"action":  "deleted",
+			})
+			if err := db.Notify(ctx, tx, "guild_chats", string(delPayload)); err != nil {
+				return err
+			}
+		}
 		for uid := range affectedUsers {
 			if err := notifyWorkspaceTx(ctx, tx, orgID, uid, []string{"chats", "archived"}); err != nil {
 				return err

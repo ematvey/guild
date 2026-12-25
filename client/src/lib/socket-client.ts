@@ -69,6 +69,9 @@ export interface SocketHandlers {
   /** One active-list row changed in place (sent instead of the whole list
    *  to a socket that declared `chat_row`). */
   onChatRow?: (chat: ChatSummary) => void;
+  /** One chat was deleted (in this or another session): remove it from active,
+   *  archived, and paginated caches. */
+  onChatDeleted?: (chatId: string) => void;
   /** One chat's context usage (its sync bracket, then every change). */
   onContextUsage?: (chatId: string, usage: ContextUsage) => void;
   /** The archived chats list, sent with every workspace push. */
@@ -315,6 +318,9 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
       return;
     case "chat_row":
       handlers.onChatRow?.(message.chat);
+      return;
+    case "chat_deleted":
+      handlers.onChatDeleted?.(message.chat_id);
       return;
     case "context_usage":
       handlers.onContextUsage?.(message.chat_id, {

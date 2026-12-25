@@ -69,6 +69,53 @@ describe("ChatsPanel archived section", () => {
     fireEvent.click(screen.getByText("old-notes"));
     expect(screen.getByText("No chats yet.")).toBeDefined();
   });
+
+  it("allows loading older active chats inside an archived project", () => {
+    const archived = project("p-arch-paged", "Archived paged");
+    const onLoadMoreProject = vi.fn();
+    const activeInArchived = {
+      ...chat("c-active-1", "Active in archived", archived.id),
+      archived: false,
+    };
+    const { rerender } = render(
+      <ChatsPanel
+        grouping={sidebarGrouping([activeInArchived])}
+        archivedChats={[]}
+        loadingChats={false}
+        projects={[]}
+        archivedProjects={[archived]}
+        chatId={null}
+        onOpenChat={() => {}}
+        onNewProject={() => {}}
+        hasMoreProject={(id) => id === archived.id}
+        onLoadMoreProject={onLoadMoreProject}
+      />,
+    );
+    fireEvent.click(screen.getByText("Archived"));
+    fireEvent.click(screen.getByText("Archived paged"));
+    const archivedRegion = within(screen.getByRole("region", { name: "Archived" }));
+    fireEvent.click(archivedRegion.getByRole("button", { name: "Show more" }));
+    expect(onLoadMoreProject).toHaveBeenCalledWith(archived.id);
+
+    rerender(
+      <ChatsPanel
+        grouping={sidebarGrouping([activeInArchived])}
+        archivedChats={[]}
+        loadingChats={false}
+        projects={[]}
+        archivedProjects={[archived]}
+        chatId={null}
+        onOpenChat={() => {}}
+        onNewProject={() => {}}
+        hasMoreProject={(id) => id === archived.id}
+        loadingMoreProject={(id) => id === archived.id}
+        onLoadMoreProject={onLoadMoreProject}
+      />,
+    );
+    expect(
+      within(screen.getByRole("region", { name: "Archived" })).getByRole("button", { name: "Loading…" }),
+    ).toBeDefined();
+  });
 });
 
 it("shows synced pins, keeps project threads under their project tree, and hides archived project threads", () => {

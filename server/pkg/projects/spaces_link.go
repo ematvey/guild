@@ -114,7 +114,7 @@ func (s *Store) ListLinkedSpaces(ctx context.Context, orgID, projectID, userID s
 		        (`+spaceEditableByUserSQL+` OR $4::boolean) AS can_edit,
 		        ps.created_at
 		 FROM project_spaces ps
-		 JOIN spaces s ON s.id = ps.space_id AND s.org_id = $1 AND s.kind = 'standalone'
+		 JOIN spaces s ON s.id = ps.space_id AND s.org_id = $1 AND s.kind = 'standalone' AND s.deleted_at IS NULL
 		 WHERE ps.project_id = $3 AND `+spaceVisibleToUserSQL+`
 		 ORDER BY lower(s.name) ASC, ps.created_at ASC`,
 		orgID, userID, projectID, isAdmin,
@@ -214,14 +214,15 @@ func (s *Store) LinkSpace(ctx context.Context, orgID, projectID, spaceID, userID
 		return nil, errBadRequest("invalid project_id or space_id")
 	}
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		var projOwner string
-		var projEditable bool
+		var projOwner, projVis string
+		var projEditable, hasAnyGrant bool
 		err := tx.QueryRow(ctx,
-			`SELECT p.user_id::text, (`+projectEditableByUserSQL+` OR $4::boolean)
+			`SELECT p.user_id::text, p.visibility, (`+projectEditableByUserSQL+` OR $4::boolean),
+			        EXISTS (SELECT 1 FROM project_access g WHERE g.project_id = p.id)
 			 FROM projects p
 			 WHERE p.org_id = $1 AND p.id = $3 AND p.archived_at IS NULL AND `+projectAccessibleSQL,
 			orgID, userID, projectID, isAdmin,
-		).Scan(&projOwner, &projEditable)
+		).Scan(&projOwner, &projVis, &projEditable, &hasAnyGrant)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("project not found")
 		}
@@ -235,7 +236,7 @@ func (s *Store) LinkSpace(ctx context.Context, orgID, projectID, spaceID, userID
 		var kind string
 		err = tx.QueryRow(ctx,
 			`SELECT s.kind FROM spaces s
-			 WHERE s.org_id = $1 AND s.id = $3 AND `+spaceVisibleToUserSQL,
+			 WHERE s.org_id = $1 AND s.id = $3 AND s.deleted_at IS NULL AND `+spaceVisibleToUserSQL,
 			orgID, userID, spaceID,
 		).Scan(&kind)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -256,7 +257,11 @@ func (s *Store) LinkSpace(ctx context.Context, orgID, projectID, spaceID, userID
 		); err != nil {
 			return err
 		}
-		return notifyProjectsTx(ctx, tx, orgID, projOwner, projectID, "updated")
+		notifyTarget := projOwner
+		if projVis == "org" || hasAnyGrant {
+			notifyTarget = ""
+		}
+		return notifyProjectsTx(ctx, tx, orgID, notifyTarget, projectID, "updated")
 	})
 	if err != nil {
 		return nil, err
@@ -279,14 +284,15 @@ func (s *Store) UnlinkSpace(ctx context.Context, orgID, projectID, spaceID, user
 		return errBadRequest("invalid project_id or space_id")
 	}
 	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		var projOwner string
-		var projEditable bool
+		var projOwner, projVis string
+		var projEditable, hasAnyGrant bool
 		err := tx.QueryRow(ctx,
-			`SELECT p.user_id::text, (`+projectEditableByUserSQL+` OR $4::boolean)
+			`SELECT p.user_id::text, p.visibility, (`+projectEditableByUserSQL+` OR $4::boolean),
+			        EXISTS (SELECT 1 FROM project_access g WHERE g.project_id = p.id)
 			 FROM projects p
 			 WHERE p.org_id = $1 AND p.id = $3 AND `+projectAccessibleSQL,
 			orgID, userID, projectID, isAdmin,
-		).Scan(&projOwner, &projEditable)
+		).Scan(&projOwner, &projVis, &projEditable, &hasAnyGrant)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("project not found")
 		}
@@ -302,7 +308,11 @@ func (s *Store) UnlinkSpace(ctx context.Context, orgID, projectID, spaceID, user
 		); err != nil {
 			return err
 		}
-		return notifyProjectsTx(ctx, tx, orgID, projOwner, projectID, "updated")
+		notifyTarget := projOwner
+		if projVis == "org" || hasAnyGrant {
+			notifyTarget = ""
+		}
+		return notifyProjectsTx(ctx, tx, orgID, notifyTarget, projectID, "updated")
 	})
 }
 
@@ -316,12 +326,14 @@ func (s *Store) ShareSpaceWithProject(ctx context.Context, orgID, projectID, spa
 	}
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var projOwner, projVis string
+		var hasAnyGrant bool
 		err := tx.QueryRow(ctx,
-			`SELECT p.user_id::text, p.visibility
+			`SELECT p.user_id::text, p.visibility,
+			        EXISTS (SELECT 1 FROM project_access g WHERE g.project_id = p.id)
 			 FROM projects p
 			 WHERE p.org_id = $1 AND p.id = $3 AND `+projectAccessibleSQL,
 			orgID, userID, projectID,
-		).Scan(&projOwner, &projVis)
+		).Scan(&projOwner, &projVis, &hasAnyGrant)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("project not found")
 		}
@@ -333,7 +345,7 @@ func (s *Store) ShareSpaceWithProject(ctx context.Context, orgID, projectID, spa
 		err = tx.QueryRow(ctx,
 			`SELECT s.owner_user_id::text, s.kind
 			 FROM project_spaces ps
-			 JOIN spaces s ON s.id = ps.space_id AND s.org_id = $1
+			 JOIN spaces s ON s.id = ps.space_id AND s.org_id = $1 AND s.deleted_at IS NULL
 			 WHERE ps.project_id = $2::uuid AND ps.space_id = $3::uuid`,
 			orgID, projectID, spaceID,
 		).Scan(&spaceOwner, &spaceKind)
@@ -399,7 +411,11 @@ func (s *Store) ShareSpaceWithProject(ctx context.Context, orgID, projectID, spa
 		if err := notifySpaceTx(ctx, tx, orgID, spaceID, "updated"); err != nil {
 			return err
 		}
-		return notifyProjectsTx(ctx, tx, orgID, projOwner, projectID, "updated")
+		notifyTarget := projOwner
+		if projVis == "org" || hasAnyGrant {
+			notifyTarget = ""
+		}
+		return notifyProjectsTx(ctx, tx, orgID, notifyTarget, projectID, "updated")
 	})
 	if err != nil {
 		return nil, err

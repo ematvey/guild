@@ -98,12 +98,33 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked_space_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_spaces: Option<Vec<LinkedProjectSpace>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_count: Option<u32>,
     pub created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin_rank: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct LinkedProjectSpace {
+    pub space_id: Uuid,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub visibility: String,
+    pub document_count: u32,
+    pub can_edit: bool,
+    pub agent_writable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_members_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_org_wide: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_share_space: Option<bool>,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

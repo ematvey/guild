@@ -63,10 +63,11 @@ type ProjectRow struct {
 	CanManage    *bool   `json:"can_manage,omitempty"`
 	Shared       bool    `json:"shared,omitempty"`
 	ShareSummary string  `json:"share_summary,omitempty"`
-	MemberCount      int     `json:"member_count,omitempty"`
-	DocCount         int     `json:"doc_count,omitempty"`
-	LinkedSpaceCount int     `json:"linked_space_count,omitempty"`
-	ChatCount        int     `json:"chat_count,omitempty"`
+	MemberCount      int           `json:"member_count,omitempty"`
+	DocCount         int           `json:"doc_count,omitempty"`
+	LinkedSpaceCount int           `json:"linked_space_count,omitempty"`
+	LinkedSpaces     []LinkedSpace `json:"linked_spaces,omitempty"`
+	ChatCount        int           `json:"chat_count,omitempty"`
 	Folder           string  `json:"folder"`
 	MachineID    string  `json:"machine_id"`
 	MachineLabel *string `json:"machine_label"`
@@ -194,11 +195,12 @@ func (s *Store) hydrateProjectsAccess(ctx context.Context, userID string, isAdmi
 		`SELECT g.project_id::text,
 		        g.level,
 		        COALESCE(t.name, COALESCE(NULLIF(u.display_name, ''), u.email), '') AS label,
-		        (
-		          g.user_id = $2::uuid
+		        COALESCE(
+		          (g.user_id IS NOT NULL AND g.user_id = $2::uuid)
 		          OR (g.team_id IS NOT NULL AND EXISTS (
 		            SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $2::uuid
-		          ))
+		          )),
+		          FALSE
 		        ) AS matches_caller
 		 FROM project_access g
 		 LEFT JOIN users u ON u.id = g.user_id
@@ -223,26 +225,39 @@ func (s *Store) hydrateProjectsAccess(ctx context.Context, userID string, isAdmi
 		return err
 	}
 
-	linkedCounts := make(map[string]int, len(ids))
+	type linkedSpaceRow struct {
+		item       LinkedSpace
+		spaceOwner string
+	}
+	linkedByProject := make(map[string][]linkedSpaceRow, len(ids))
 	lrows, err := s.pool.Query(ctx,
-		`SELECT ps.project_id::text, COUNT(*)::int
+		`SELECT ps.project_id::text, s.id::text, s.name, s.description, s.visibility, s.owner_user_id::text,
+		        s.agent_writable,
+		        COALESCE((SELECT COUNT(*)::int FROM space_documents d WHERE d.space_id = s.id AND d.deleted_at IS NULL), 0) AS doc_count,
+		        (`+spaceEditableByUserSQL+` OR $3::boolean) AS can_edit,
+		        ps.created_at
 		 FROM project_spaces ps
-		 JOIN spaces s ON s.id = ps.space_id AND s.kind = 'standalone'
+		 JOIN spaces s ON s.id = ps.space_id AND s.kind = 'standalone' AND s.deleted_at IS NULL
 		 WHERE ps.project_id = ANY($1::uuid[]) AND `+spaceVisibleToUserSQL+`
-		 GROUP BY ps.project_id`,
-		ids, userID,
+		 ORDER BY lower(s.name) ASC, ps.created_at ASC`,
+		ids, userID, isAdmin,
 	)
 	if err != nil {
 		return err
 	}
 	for lrows.Next() {
-		var pid string
-		var cnt int
-		if err := lrows.Scan(&pid, &cnt); err != nil {
+		var pid, spaceOwner string
+		var item LinkedSpace
+		var createdAt time.Time
+		if err := lrows.Scan(
+			&pid, &item.SpaceID, &item.Name, &item.Description, &item.Visibility, &spaceOwner,
+			&item.AgentWritable, &item.DocumentCount, &item.CanEdit, &createdAt,
+		); err != nil {
 			lrows.Close()
 			return err
 		}
-		linkedCounts[pid] = cnt
+		item.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
+		linkedByProject[pid] = append(linkedByProject[pid], linkedSpaceRow{item: item, spaceOwner: spaceOwner})
 	}
 	lrows.Close()
 	if err := lrows.Err(); err != nil {
@@ -283,9 +298,42 @@ func (s *Store) hydrateProjectsAccess(ctx context.Context, userID string, isAdmi
 
 	for i := range list {
 		p := &list[i]
-		p.LinkedSpaceCount = linkedCounts[p.ID]
-		p.ChatCount = chatCounts[p.ID]
 		grants := byProject[p.ID]
+		rawLinked := linkedByProject[p.ID]
+		p.LinkedSpaceCount = len(rawLinked)
+		if len(rawLinked) > 0 {
+			var projMembers []string
+			membersLoaded := false
+			linked := make([]LinkedSpace, 0, len(rawLinked))
+			for _, row := range rawLinked {
+				item := row.item
+				item.CanShareSpace = isAdmin || row.spaceOwner == userID
+				if item.Visibility != "org" {
+					if p.Visibility == "org" {
+						item.MissingOrgWide = true
+					} else if len(grants) > 0 {
+						if !membersLoaded {
+							var merr error
+							projMembers, merr = s.projectExplicitMemberIDs(ctx, p.ID, p.UserID)
+							if merr != nil {
+								return merr
+							}
+							membersLoaded = true
+						}
+						if len(projMembers) > 1 {
+							missing, merr := s.countMembersMissingSpaceAccess(ctx, item.SpaceID, row.spaceOwner, projMembers)
+							if merr != nil {
+								return merr
+							}
+							item.MissingMembersCount = missing
+						}
+					}
+				}
+				linked = append(linked, item)
+			}
+			p.LinkedSpaces = linked
+		}
+		p.ChatCount = chatCounts[p.ID]
 		isOwner := p.UserID == userID
 		if isOwner {
 			p.AccessLevel = "owner"

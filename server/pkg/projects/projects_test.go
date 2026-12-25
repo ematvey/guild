@@ -618,3 +618,218 @@ func TestSharedProjectsAccessInstructionsAndMachineIsolation(t *testing.T) {
 		t.Fatalf("unlinking space must not delete the standalone space")
 	}
 }
+
+func TestProjectTeamGrantScanNonMember(t *testing.T) {
+	pool, store, _, _, orgID, aliceID, bobID, _ := setupProjectFixture(t)
+	ctx := context.Background()
+
+	carolID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'carol@example.com', '', 'member')`,
+		carolID, orgID,
+	); err != nil {
+		t.Fatalf("insert carol: %v", err)
+	}
+
+	proj, err := store.CreateWithOptions(ctx, orgID, aliceID, projects.CreateOptions{Name: "Team Shared"})
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+
+	// Create a team containing only Bob (Alice and Carol are NOT members).
+	teamID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO teams (id, org_id, name) VALUES ($1::uuid, $2::uuid, 'Design')`, teamID, orgID); err != nil {
+		t.Fatalf("insert team: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO team_members (team_id, user_id) VALUES ($1::uuid, $2::uuid)`, teamID, bobID); err != nil {
+		t.Fatalf("insert team_member: %v", err)
+	}
+	// Grant the team edit access and Carol direct read access.
+	if _, err := pool.Exec(ctx, `INSERT INTO project_access (project_id, team_id, level) VALUES ($1::uuid, $2::uuid, 'edit')`, proj.ID, teamID); err != nil {
+		t.Fatalf("insert team grant: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO project_access (project_id, user_id, level) VALUES ($1::uuid, $2::uuid, 'read')`, proj.ID, carolID); err != nil {
+		t.Fatalf("insert carol grant: %v", err)
+	}
+
+	// Owner (not in team) must not fail scanning matches_caller.
+	gotAlice, err := store.GetForCaller(ctx, orgID, proj.ID, aliceID, false)
+	if err != nil {
+		t.Fatalf("alice GetForCaller failed: %v", err)
+	}
+	if gotAlice.AccessLevel != "owner" || !gotAlice.Shared {
+		t.Fatalf("unexpected alice project: %+v", gotAlice)
+	}
+	aliceList, err := store.ListForCaller(ctx, orgID, aliceID, false, false)
+	if err != nil || len(aliceList) != 1 {
+		t.Fatalf("alice ListForCaller failed: len=%d err=%v", len(aliceList), err)
+	}
+
+	// Carol (direct read grant, not in team) must not fail scanning matches_caller and keeps read level.
+	gotCarol, err := store.GetForCaller(ctx, orgID, proj.ID, carolID, false)
+	if err != nil {
+		t.Fatalf("carol GetForCaller failed: %v", err)
+	}
+	if gotCarol.AccessLevel != "read" {
+		t.Fatalf("expected carol access_level=read, got %q", gotCarol.AccessLevel)
+	}
+
+	// Bob (team member) gets edit access.
+	gotBob, err := store.GetForCaller(ctx, orgID, proj.ID, bobID, false)
+	if err != nil {
+		t.Fatalf("bob GetForCaller failed: %v", err)
+	}
+	if gotBob.AccessLevel != "edit" {
+		t.Fatalf("expected bob access_level=edit, got %q", gotBob.AccessLevel)
+	}
+}
+
+func TestLinkedSpaceChangesNotifyCollaborators(t *testing.T) {
+	pool, store, _, notifyHub, orgID, aliceID, bobID, _ := setupProjectFixture(t)
+	ctx := context.Background()
+
+	privProj, err := store.CreateWithOptions(ctx, orgID, aliceID, projects.CreateOptions{Name: "Private Proj"})
+	if err != nil {
+		t.Fatalf("create private project: %v", err)
+	}
+	sharedProj, err := store.CreateWithOptions(ctx, orgID, aliceID, projects.CreateOptions{Name: "Shared Proj"})
+	if err != nil {
+		t.Fatalf("create shared project: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO project_access (project_id, user_id, level) VALUES ($1::uuid, $2::uuid, 'edit')`, sharedProj.ID, bobID); err != nil {
+		t.Fatalf("share project: %v", err)
+	}
+
+	spaceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO spaces (id, org_id, owner_user_id, name, description, visibility, auto_search, agent_writable, kind)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, 'Specs', 'Specs', 'private', false, true, 'standalone')`,
+		spaceID, orgID, aliceID,
+	); err != nil {
+		t.Fatalf("insert space: %v", err)
+	}
+
+	notifCh := make(chan string, 32)
+	unsub := notifyHub.Subscribe(projects.NotifyChannelProjects, func(_, payload string) {
+		notifCh <- payload
+	})
+	defer unsub()
+
+	waitNotify := func(wantProjectID string) string {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		for {
+			select {
+			case raw := <-notifCh:
+				var payload struct {
+					ProjectID string `json:"project_id"`
+					UserID    string `json:"user_id"`
+				}
+				if json.Unmarshal([]byte(raw), &payload) == nil && payload.ProjectID == wantProjectID {
+					return payload.UserID
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for guild_projects notify for %s", wantProjectID)
+				return ""
+			}
+		}
+	}
+
+	// Private project: notifications stay scoped to owner.
+	if _, err := store.LinkSpace(ctx, orgID, privProj.ID, spaceID, aliceID, false); err != nil {
+		t.Fatalf("link private: %v", err)
+	}
+	if uid := waitNotify(privProj.ID); uid != aliceID {
+		t.Fatalf("expected private LinkSpace notify user_id=%s, got %q", aliceID, uid)
+	}
+	if err := store.UnlinkSpace(ctx, orgID, privProj.ID, spaceID, aliceID, false); err != nil {
+		t.Fatalf("unlink private: %v", err)
+	}
+	if uid := waitNotify(privProj.ID); uid != aliceID {
+		t.Fatalf("expected private UnlinkSpace notify user_id=%s, got %q", aliceID, uid)
+	}
+
+	// Shared project: LinkSpace, ShareSpaceWithProject, and UnlinkSpace all broadcast (user_id == "").
+	if _, err := store.LinkSpace(ctx, orgID, sharedProj.ID, spaceID, aliceID, false); err != nil {
+		t.Fatalf("link shared: %v", err)
+	}
+	if uid := waitNotify(sharedProj.ID); uid != "" {
+		t.Fatalf("expected shared LinkSpace notify user_id=\"\", got %q", uid)
+	}
+	if _, err := store.ShareSpaceWithProject(ctx, orgID, sharedProj.ID, spaceID, aliceID, false); err != nil {
+		t.Fatalf("share space with project: %v", err)
+	}
+	if uid := waitNotify(sharedProj.ID); uid != "" {
+		t.Fatalf("expected shared ShareSpaceWithProject notify user_id=\"\", got %q", uid)
+	}
+	if err := store.UnlinkSpace(ctx, orgID, sharedProj.ID, spaceID, bobID, false); err != nil {
+		t.Fatalf("unlink shared: %v", err)
+	}
+	if uid := waitNotify(sharedProj.ID); uid != "" {
+		t.Fatalf("expected shared UnlinkSpace notify user_id=\"\", got %q", uid)
+	}
+}
+
+func TestLinkedSpacesHydratedAndExcludesTrashed(t *testing.T) {
+	pool, store, _, _, orgID, aliceID, _, _ := setupProjectFixture(t)
+	ctx := context.Background()
+
+	proj, err := store.CreateWithOptions(ctx, orgID, aliceID, projects.CreateOptions{Name: "Hydrated Proj"})
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+
+	spaceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO spaces (id, org_id, owner_user_id, name, description, visibility, auto_search, agent_writable, kind)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, 'Initial Name', 'Notes', 'private', false, true, 'standalone')`,
+		spaceID, orgID, aliceID,
+	); err != nil {
+		t.Fatalf("insert space: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO space_documents (id, space_id, org_id, title, filename, content_type, file_ext, created_by, updated_by)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, 'Doc 1', 'doc-1.md', 'text/markdown', '.md', $4::uuid, $4::uuid)`,
+		crypto.UUIDv7(), spaceID, orgID, aliceID,
+	); err != nil {
+		t.Fatalf("insert space doc: %v", err)
+	}
+
+	if _, err := store.LinkSpace(ctx, orgID, proj.ID, spaceID, aliceID, false); err != nil {
+		t.Fatalf("link space: %v", err)
+	}
+
+	got, err := store.GetForCaller(ctx, orgID, proj.ID, aliceID, false)
+	if err != nil {
+		t.Fatalf("GetForCaller: %v", err)
+	}
+	if got.LinkedSpaceCount != 1 || len(got.LinkedSpaces) != 1 {
+		t.Fatalf("expected 1 hydrated linked space, got count=%d items=%+v", got.LinkedSpaceCount, got.LinkedSpaces)
+	}
+	if got.LinkedSpaces[0].Name != "Initial Name" || got.LinkedSpaces[0].DocumentCount != 1 {
+		t.Fatalf("unexpected linked space display state: %+v", got.LinkedSpaces[0])
+	}
+
+	// Soft-delete the Space: both ListLinkedSpaces and hydrateProjectsAccess must exclude it.
+	if _, err := pool.Exec(ctx, `UPDATE spaces SET deleted_at = now() WHERE id = $1::uuid`, spaceID); err != nil {
+		t.Fatalf("soft-delete space: %v", err)
+	}
+	listed, err := store.ListLinkedSpaces(ctx, orgID, proj.ID, aliceID, false)
+	if err != nil {
+		t.Fatalf("ListLinkedSpaces after trash: %v", err)
+	}
+	if len(listed) != 0 {
+		t.Fatalf("expected trashed space to be excluded from ListLinkedSpaces, got %+v", listed)
+	}
+	gotAfterTrash, err := store.GetForCaller(ctx, orgID, proj.ID, aliceID, false)
+	if err != nil {
+		t.Fatalf("GetForCaller after trash: %v", err)
+	}
+	if gotAfterTrash.LinkedSpaceCount != 0 || len(gotAfterTrash.LinkedSpaces) != 0 {
+		t.Fatalf("expected trashed space to be excluded from GetForCaller, got count=%d items=%+v",
+			gotAfterTrash.LinkedSpaceCount, gotAfterTrash.LinkedSpaces)
+	}
+	if _, err := store.LinkSpace(ctx, orgID, proj.ID, spaceID, aliceID, false); err == nil {
+		t.Fatal("expected LinkSpace to reject soft-deleted space")
+	}
+}

@@ -339,20 +339,20 @@ export const ChatsPanel = memo(function ChatsPanel({
             {!loadingChats && history.length === 0 && (
               <p className="px-2 py-1 text-sm text-muted-foreground">No chats yet.</p>
             )}
-            {(history.length > limit || (!archived && Boolean(hasMoreProject?.(project.id)))) && (
+            {(history.length > limit || Boolean(hasMoreProject?.(project.id))) && (
               <button
                 type="button"
-                disabled={!archived && Boolean(loadingMoreProject?.(project.id))}
+                disabled={Boolean(loadingMoreProject?.(project.id))}
                 onClick={() => {
                   const nextLimit = limit + PROJECT_PAGE_STEP;
                   setLimits((current) => ({ ...current, [project.id]: nextLimit }));
-                  if (!archived && hasMoreProject?.(project.id) && history.length < nextLimit) {
+                  if (hasMoreProject?.(project.id) && history.length < nextLimit) {
                     onLoadMoreProject?.(project.id);
                   }
                 }}
                 className="ml-1 mt-0.5 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
               >
-                {!archived && loadingMoreProject?.(project.id) ? "Loading…" : "Show more"}
+                {loadingMoreProject?.(project.id) ? "Loading…" : "Show more"}
               </button>
             )}
           </div>

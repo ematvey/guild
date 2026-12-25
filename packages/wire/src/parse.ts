@@ -58,6 +58,7 @@ const SERVER_TAG_NAMES = [
   "admin_identity",
   "chat_tree",
   "chat_row",
+  "chat_deleted",
   "context_usage",
 ] as const satisfies readonly ServerFrame["type"][];
 

@@ -21,6 +21,7 @@ import {
   chatsStore,
   chatStatusStore,
   projectsStore,
+  removeChatRow,
   resetSubagentTrees,
   setSubagentTree,
 } from "../chat-stores";
@@ -323,6 +324,9 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       onChatRow: (chat) => {
         applyChatRow(live().pushedRows([chat])[0]!);
         notifyDesktop(desktopNotificationsRef.current.onChatRow(chat));
+      },
+      onChatDeleted: (chatId) => {
+        removeChatRow(chatId);
       },
       // A chat_status frame moves the spinner and the unread dot of every
       // chat but the open one. The open chat's turn belongs to its sequenced

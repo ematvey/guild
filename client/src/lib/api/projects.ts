@@ -1,12 +1,12 @@
 // Projects: a named folder bound to a machine (spec §1/§2).
 
-import type { CreateProjectRequest, Project, UpdateProjectRequest } from "@guild/wire/rest";
+import type { CreateProjectRequest, LinkedProjectSpace, Project, UpdateProjectRequest } from "@guild/wire/rest";
 
 import { request } from "./request";
 
 // ---- Projects (spec §1/§2: a named folder bound to a machine) ----
 
-export type { Project, CreateProjectRequest };
+export type { Project, CreateProjectRequest, LinkedProjectSpace };
 
 /** The signed-in user's projects (admin: all org projects). */
 export async function listProjects(): Promise<Project[] | null> {
@@ -32,20 +32,6 @@ export function updateProject(id: string, patch: UpdateProjectRequest): Promise<
 /** Deletes a project (owner-only). */
 export function deleteProject(id: string): Promise<{ ok: boolean }> {
   return request<{ ok: boolean }>("DELETE", `/api/v1/projects/${encodeURIComponent(id)}`);
-}
-
-export interface LinkedProjectSpace {
-  space_id: string;
-  name: string;
-  description?: string;
-  visibility: string;
-  document_count: number;
-  can_edit: boolean;
-  agent_writable: boolean;
-  missing_members_count?: number;
-  missing_org_wide?: boolean;
-  can_share_space?: boolean;
-  created_at: string;
 }
 
 /** Lists standalone Spaces linked to a project (strictly filtered by caller Space ACL). */

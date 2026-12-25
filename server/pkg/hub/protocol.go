@@ -487,6 +487,7 @@ var DeferredUntilSync = map[string]bool{
 	"member_connections":        false,
 	"chat_tree":                 true,
 	"chat_row":                  false,
+	"chat_deleted":              false,
 	"context_usage":             true,
 }
 

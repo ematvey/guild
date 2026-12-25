@@ -287,6 +287,8 @@ export type ServerFrame =
   /** One active-list row changed in place: replace it by id. Sent only to
    *  sockets that connected with `features=chat_row`. */
   | { type: "chat_row"; chat: Chat }
+  /** One chat was deleted: remove it from active, archived, and paginated caches. */
+  | { type: "chat_deleted"; chat_id: Uuid }
   /** One chat's context usage: its last completed request's tokens and the
    *  model it ran on. */
   | {

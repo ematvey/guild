@@ -1033,8 +1033,12 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 				OrgID  string `json:"org_id"`
 				UserID string `json:"user_id"`
 				ChatID string `json:"chat_id"`
+				Action string `json:"action"`
 			}
 			if json.Unmarshal([]byte(trimmed), &msg) == nil {
+				if msg.Action == "deleted" && msg.UserID != "" && msg.ChatID != "" {
+					f.sendToUser(msg.UserID, ServerFrame{Type: "chat_deleted", ChatID: msg.ChatID})
+				}
 				if msg.ChatID != "" {
 					f.pushTreeForChatAndAncestors(ctx, msg.ChatID, msg.OrgID)
 				} else if msg.UserID != "" || msg.OrgID != "" {
@@ -1062,7 +1066,7 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 			Status     string `json:"status"`
 		}
 		if json.Unmarshal([]byte(payload), &msg) == nil && msg.OrgID != "" &&
-			(f.providers.Spaces != nil || f.providers.CanViewSpace != nil || f.providers.SpaceEventSnapshot != nil) {
+			(f.providers.Spaces != nil || f.providers.CanViewSpace != nil || f.providers.SpaceEventSnapshot != nil || f.providers.Projects != nil) {
 			eventKind := normalizeSpaceEventKind(msg.Kind, msg.Action)
 			for _, uid := range f.hub.MemberUsersOfOrg(msg.OrgID) {
 				var spacesRaw json.RawMessage
@@ -1074,6 +1078,9 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 					frame := f.buildSpaceListFrame(ctx, msg.OrgID, uid, raw)
 					spacesRaw = frame.Spaces
 					f.sendToUser(uid, frame)
+				}
+				if f.providers.Projects != nil && eventKind != "settings_updated" {
+					f.pushWorkspaceParts(ctx, msg.OrgID, uid, []string{"projects"})
 				}
 				if eventKind == "" {
 					continue

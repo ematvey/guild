@@ -436,6 +436,11 @@ pub enum WsServerMsg {
     ChatRow {
         chat: serde_json::Value,
     },
+    /// One chat was deleted: remove it from active, archived, and paginated
+    /// caches. Daemons tag-peek and ignore it.
+    ChatDeleted {
+        chat_id: Uuid,
+    },
     /// One chat's context usage: the last completed request's tokens and
     /// the model it ran on. Sent inside the chat's sync bracket and when it
     /// changes. Daemons tag-peek and ignore it.

@@ -38,6 +38,7 @@
     "Message": { "$ref": "#/$defs/Message" },
     "MessageAudio": { "$ref": "#/$defs/MessageAudio" },
     "Project": { "$ref": "#/$defs/Project" },
+    "LinkedProjectSpace": { "$ref": "#/$defs/LinkedProjectSpace" },
     "CreateProjectRequest": { "$ref": "#/$defs/CreateProjectRequest" },
     "BundleManifest": { "$ref": "#/$defs/BundleManifest" },
     "McpManifest": { "$ref": "#/$defs/McpManifest" },
@@ -637,7 +638,31 @@
         "member_count": { "type": "integer", "minimum": 0, "description": "Count of members or access entries with access to this project." },
         "doc_count": { "type": "integer", "minimum": 0, "description": "Count of active documents in this project's workspace Space." },
         "linked_space_count": { "type": "integer", "minimum": 0, "description": "Count of standalone Spaces linked to this project that the caller can access." },
+        "linked_spaces": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/LinkedProjectSpace" },
+          "description": "Standalone Spaces linked to this project that the caller can access, ordered by name. Omitted when empty."
+        },
         "chat_count": { "type": "integer", "minimum": 0, "description": "Count of the caller's active non-deleted chats in this project." },
+        "created_at": { "$ref": "#/$defs/DateTime" }
+      }
+    },
+    "LinkedProjectSpace": {
+      "description": "One standalone Space linked to a Project, visible to the caller under strict Space ACLs.",
+      "type": "object",
+      "required": ["space_id", "name", "visibility", "document_count", "can_edit", "agent_writable", "created_at"],
+      "additionalProperties": false,
+      "properties": {
+        "space_id": { "$ref": "#/$defs/Uuid" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "visibility": { "type": "string" },
+        "document_count": { "type": "integer", "minimum": 0 },
+        "can_edit": { "type": "boolean" },
+        "agent_writable": { "type": "boolean" },
+        "missing_members_count": { "type": "integer", "minimum": 0 },
+        "missing_org_wide": { "type": "boolean" },
+        "can_share_space": { "type": "boolean" },
         "created_at": { "$ref": "#/$defs/DateTime" }
       }
     },

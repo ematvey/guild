@@ -903,7 +903,24 @@ export interface Project {
   member_count?: number;
   doc_count?: number;
   linked_space_count?: number;
+  linked_spaces?: LinkedProjectSpace[];
   chat_count?: number;
+  /** RFC 3339 timestamp. */
+  created_at: string;
+}
+
+/** One standalone Space linked to a Project, visible to the caller under strict Space ACLs. */
+export interface LinkedProjectSpace {
+  space_id: string;
+  name: string;
+  description?: string;
+  visibility: string;
+  document_count: number;
+  can_edit: boolean;
+  agent_writable: boolean;
+  missing_members_count?: number;
+  missing_org_wide?: boolean;
+  can_share_space?: boolean;
   /** RFC 3339 timestamp. */
   created_at: string;
 }
