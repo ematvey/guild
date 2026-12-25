@@ -143,6 +143,104 @@ describe("ChatsPanel archived section", () => {
     expect(chatsRegion.getByText("Regular chat")).toBeDefined();
     expect(screen.queryByText("Secret Owner Project")).toBeNull();
   });
+
+  it("paginates orphaned shared-project chats under Chats without exposing project metadata", () => {
+    const visibleProject = project("p-visible", "Visible Project");
+    const archivedProject = project("p-archived", "Own Archived Project");
+    const orphanedId = "p-archived-by-owner";
+    const onLoadMoreRecent = vi.fn();
+    const onLoadMoreProject = vi.fn();
+    const chats = [
+      { ...chat("c-normal", "Regular chat", null), archived: false },
+      { ...chat("c-vis", "Visible project chat", visibleProject.id), archived: false },
+      { ...chat("c-arch", "Archived project chat", archivedProject.id), archived: false },
+      {
+        ...chat("c-orphan", "Collaborator private chat", orphanedId),
+        archived: false,
+        project_name: "Secret Owner Project",
+      },
+    ];
+    const grouping = sidebarGrouping(chats);
+
+    // While projects are still loading (null), project scopes are not treated as orphaned.
+    const { rerender } = render(
+      <ChatsPanel
+        grouping={grouping}
+        projects={null}
+        archivedProjects={null}
+        loadingChats={false}
+        chatId={null}
+        onOpenChat={() => {}}
+        hasMoreProject={(id) => id === orphanedId || id === visibleProject.id || id === archivedProject.id}
+        onLoadMoreRecent={onLoadMoreRecent}
+        onLoadMoreProject={onLoadMoreProject}
+      />,
+    );
+    expect(
+      within(screen.getByRole("region", { name: "Chats" })).queryByRole("button", { name: "Show more" }),
+    ).toBeNull();
+
+    // Once projects load, orphaned scopes show "Show more" under Chats and paginate only orphaned scopes.
+    rerender(
+      <ChatsPanel
+        grouping={grouping}
+        projects={[visibleProject]}
+        archivedProjects={[archivedProject]}
+        loadingChats={false}
+        chatId={null}
+        onOpenChat={() => {}}
+        hasMoreProject={(id) => id === orphanedId || id === visibleProject.id || id === archivedProject.id}
+        onLoadMoreRecent={onLoadMoreRecent}
+        onLoadMoreProject={onLoadMoreProject}
+      />,
+    );
+    const chatsRegion = within(screen.getByRole("region", { name: "Chats" }));
+    expect(screen.queryByText("Secret Owner Project")).toBeNull();
+    fireEvent.click(chatsRegion.getByRole("button", { name: "Show more" }));
+    expect(onLoadMoreRecent).not.toHaveBeenCalled();
+    expect(onLoadMoreProject).toHaveBeenCalledTimes(1);
+    expect(onLoadMoreProject).toHaveBeenCalledWith(orphanedId);
+
+    // Loading state for an orphaned project disables and labels the Chats "Show more" button.
+    rerender(
+      <ChatsPanel
+        grouping={grouping}
+        projects={[visibleProject]}
+        archivedProjects={[archivedProject]}
+        loadingChats={false}
+        chatId={null}
+        onOpenChat={() => {}}
+        hasMoreProject={(id) => id === orphanedId}
+        loadingMoreProject={(id) => id === orphanedId}
+        onLoadMoreRecent={onLoadMoreRecent}
+        onLoadMoreProject={onLoadMoreProject}
+      />,
+    );
+    const loadingBtn = within(screen.getByRole("region", { name: "Chats" })).getByRole("button", { name: "Loading…" });
+    expect((loadingBtn as HTMLButtonElement).disabled).toBe(true);
+
+    // When both recent and orphaned scopes have more pages, clicking "Show more" loads both.
+    onLoadMoreRecent.mockClear();
+    onLoadMoreProject.mockClear();
+    rerender(
+      <ChatsPanel
+        grouping={grouping}
+        projects={[visibleProject]}
+        archivedProjects={[archivedProject]}
+        loadingChats={false}
+        chatId={null}
+        onOpenChat={() => {}}
+        hasMoreRecent
+        hasMoreProject={(id) => id === orphanedId}
+        onLoadMoreRecent={onLoadMoreRecent}
+        onLoadMoreProject={onLoadMoreProject}
+      />,
+    );
+    fireEvent.click(within(screen.getByRole("region", { name: "Chats" })).getByRole("button", { name: "Show more" }));
+    expect(onLoadMoreRecent).toHaveBeenCalledTimes(1);
+    expect(onLoadMoreProject).toHaveBeenCalledTimes(1);
+    expect(onLoadMoreProject).toHaveBeenCalledWith(orphanedId);
+  });
 });
 
 it("shows synced pins, keeps project threads under their project tree, and hides archived project threads", () => {
