@@ -19,6 +19,7 @@ import (
 
 const (
 	NotifyChannelProjects  = "guild_projects"
+	NotifyChannelMachines  = "guild_machines"
 	NotifyChannelWorkspace = "guild_workspace"
 
 	// MaxAgentsMDBytes caps the size of AGENTS.md fetched from a paired Machine.
@@ -212,17 +213,59 @@ func (s *Store) hydrateProjectsAccess(ctx context.Context, userID string, isAdmi
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
 	for rows.Next() {
 		var pid, level, label string
 		var matches bool
 		if err := rows.Scan(&pid, &level, &label, &matches); err != nil {
+			rows.Close()
 			return err
 		}
 		byProject[pid] = append(byProject[pid], grantInfo{label: label, level: level, matches: matches})
 	}
+	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
+	}
+
+	sharedIDs := make([]string, 0, len(byProject))
+	for pid := range byProject {
+		sharedIDs = append(sharedIDs, pid)
+	}
+	membersByProject := make(map[string][]string, len(sharedIDs))
+	if len(sharedIDs) > 0 {
+		mrows, err := s.pool.Query(ctx,
+			`SELECT p.id::text, m.uid::text
+			 FROM projects p
+			 CROSS JOIN LATERAL (
+			   SELECT p.user_id AS uid
+			   UNION
+			   SELECT pa.user_id AS uid
+			   FROM project_access pa
+			   WHERE pa.project_id = p.id AND pa.user_id IS NOT NULL
+			   UNION
+			   SELECT tm.user_id AS uid
+			   FROM project_access pa
+			   JOIN team_members tm ON tm.team_id = pa.team_id
+			   WHERE pa.project_id = p.id AND pa.team_id IS NOT NULL
+			 ) m
+			 WHERE p.id = ANY($1::uuid[])`,
+			sharedIDs,
+		)
+		if err != nil {
+			return err
+		}
+		for mrows.Next() {
+			var pid, uid string
+			if err := mrows.Scan(&pid, &uid); err != nil {
+				mrows.Close()
+				return err
+			}
+			membersByProject[pid] = append(membersByProject[pid], uid)
+		}
+		mrows.Close()
+		if err := mrows.Err(); err != nil {
+			return err
+		}
 	}
 
 	type linkedSpaceRow struct {
@@ -300,10 +343,9 @@ func (s *Store) hydrateProjectsAccess(ctx context.Context, userID string, isAdmi
 		p := &list[i]
 		grants := byProject[p.ID]
 		rawLinked := linkedByProject[p.ID]
+		projMembers := membersByProject[p.ID]
 		p.LinkedSpaceCount = len(rawLinked)
 		if len(rawLinked) > 0 {
-			var projMembers []string
-			membersLoaded := false
 			linked := make([]LinkedSpace, 0, len(rawLinked))
 			for _, row := range rawLinked {
 				item := row.item
@@ -311,22 +353,12 @@ func (s *Store) hydrateProjectsAccess(ctx context.Context, userID string, isAdmi
 				if item.Visibility != "org" {
 					if p.Visibility == "org" {
 						item.MissingOrgWide = true
-					} else if len(grants) > 0 {
-						if !membersLoaded {
-							var merr error
-							projMembers, merr = s.projectExplicitMemberIDs(ctx, p.ID, p.UserID)
-							if merr != nil {
-								return merr
-							}
-							membersLoaded = true
+					} else if len(projMembers) > 1 {
+						missing, merr := s.countMembersMissingSpaceAccess(ctx, item.SpaceID, row.spaceOwner, projMembers)
+						if merr != nil {
+							return merr
 						}
-						if len(projMembers) > 1 {
-							missing, merr := s.countMembersMissingSpaceAccess(ctx, item.SpaceID, row.spaceOwner, projMembers)
-							if merr != nil {
-								return merr
-							}
-							item.MissingMembersCount = missing
-						}
+						item.MissingMembersCount = missing
 					}
 				}
 				linked = append(linked, item)
@@ -356,13 +388,17 @@ func (s *Store) hydrateProjectsAccess(ctx context.Context, userID string, isAdmi
 		canManage := isOwner || isAdmin
 		p.CanManage = &canManage
 
+		distinctMembers := len(projMembers)
+		if distinctMembers < 1 {
+			distinctMembers = 1
+		}
 		if p.Visibility == "org" {
 			p.Shared = true
 			p.ShareSummary = "Everyone in org"
-			p.MemberCount = 1 + len(grants)
+			p.MemberCount = distinctMembers
 		} else if len(grants) > 0 {
 			p.Shared = true
-			p.MemberCount = 1 + len(grants)
+			p.MemberCount = distinctMembers
 			labels := make([]string, 0, len(grants))
 			for _, g := range grants {
 				if g.label != "" {
@@ -393,6 +429,16 @@ func lockBindableMachine(ctx context.Context, tx pgx.Tx, machineID, userID, orgI
 		return errBadRequest("unknown machine")
 	}
 	return err
+}
+
+func notifyMachinesTx(ctx context.Context, tx pgx.Tx, orgID, userID, machineID, action string) error {
+	payload, _ := json.Marshal(map[string]string{
+		"org_id":     orgID,
+		"user_id":    userID,
+		"machine_id": machineID,
+		"action":     action,
+	})
+	return db.Notify(ctx, tx, NotifyChannelMachines, string(payload))
 }
 
 func notifyProjectsTx(ctx context.Context, tx pgx.Tx, orgID, userID, projectID, action string) error {
@@ -520,13 +566,19 @@ func (s *Store) CreateWithOptions(ctx context.Context, orgID, userID string, opt
 			}
 		}
 		if isMachineProject {
-			if _, err := tx.Exec(ctx,
+			tag, err := tx.Exec(ctx,
 				`INSERT INTO machine_roots (org_id, user_id, machine_id, label, folder)
 				 VALUES ($1, $2, $3, $4, $5)
 				 ON CONFLICT (org_id, user_id, machine_id, folder) DO NOTHING`,
 				orgID, userID, machineID, name, folder,
-			); err != nil {
+			)
+			if err != nil {
 				return err
+			}
+			if tag.RowsAffected() > 0 {
+				if err := notifyMachinesTx(ctx, tx, orgID, userID, machineID, "updated"); err != nil {
+					return err
+				}
 			}
 		}
 		return notifyProjectsTx(ctx, tx, orgID, userID, id, "created")

@@ -52,7 +52,7 @@ export function WorkSidebarHeader({
     return (
       <div
         {...titleBarDragDeep}
-        className={`flex shrink-0 items-center justify-between gap-2 px-2 ${TOP_ROW} ${showDivider ? "border-b border-border/60" : "border-b border-transparent"}`}
+        className={`flex shrink-0 items-center justify-between gap-2 px-2 ${TOP_ROW} ${TRAFFIC_LIGHTS_INSET} ${showDivider ? "border-b border-border/60" : "border-b border-transparent"}`}
       >
         <div className="flex shrink-0 items-center gap-0.5">
           <Button

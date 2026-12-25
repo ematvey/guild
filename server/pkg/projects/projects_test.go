@@ -920,3 +920,178 @@ func TestListLinkedSpacesSingleConnPoolNoDeadlock(t *testing.T) {
 		t.Fatalf("expected 1 linked space with MissingMembersCount=1, got %+v", items)
 	}
 }
+
+func TestProjectCreateNotifiesMachinesWhenApprovingRoot(t *testing.T) {
+	pool, store, mux, notifyHub, orgID, aliceID, _, machineID := setupProjectFixture(t)
+	ctx := context.Background()
+
+	machineCh := make(chan string, 8)
+	unsub := notifyHub.Subscribe(projects.NotifyChannelMachines, func(_, payload string) {
+		machineCh <- payload
+	})
+	defer unsub()
+
+	alice := projects.Caller{OrgID: orgID, UserID: aliceID}
+
+	// 1. Cloud-only project does not touch machine_roots and does not emit guild_machines.
+	rec := doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
+		"name": "Cloud Only",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create cloud project: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Machine-bound project with a new folder approves a machine_root and emits guild_machines.
+	rec = doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
+		"name":       "Local Repo",
+		"folder":     "/home/user/workspace/local-repo",
+		"machine_id": machineID,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create machine project: %d %s", rec.Code, rec.Body.String())
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	select {
+	case raw := <-machineCh:
+		var msg struct {
+			OrgID     string `json:"org_id"`
+			UserID    string `json:"user_id"`
+			MachineID string `json:"machine_id"`
+			Action    string `json:"action"`
+		}
+		if err := json.Unmarshal([]byte(raw), &msg); err != nil {
+			t.Fatalf("invalid guild_machines payload %q: %v", raw, err)
+		}
+		if msg.OrgID != orgID || msg.UserID != aliceID || msg.MachineID != machineID || msg.Action != "updated" {
+			t.Fatalf("unexpected guild_machines payload: %+v", msg)
+		}
+	case <-waitCtx.Done():
+		t.Fatalf("expected guild_machines notification on machine-bound project create: %v", waitCtx.Err())
+	}
+
+	// 3. Pre-approved root does not emit a duplicate guild_machines notification.
+	preApproved := "/home/user/workspace/already-approved"
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO machine_roots (org_id, user_id, machine_id, label, folder)
+		 VALUES ($1, $2, $3, 'Already Approved', $4)`,
+		orgID, aliceID, machineID, preApproved,
+	); err != nil {
+		t.Fatalf("seed machine_root: %v", err)
+	}
+	if _, err := store.Create(ctx, orgID, aliceID, "Already Approved", preApproved, machineID); err != nil {
+		t.Fatalf("create project for existing root: %v", err)
+	}
+	select {
+	case raw := <-machineCh:
+		t.Fatalf("unexpected guild_machines notification for already-approved root: %s", raw)
+	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+func TestProjectMemberCountDistinctAcrossTeamsAndDirectGrants(t *testing.T) {
+	pool, store, _, _, orgID, aliceID, bobID, _ := setupProjectFixture(t)
+	ctx := context.Background()
+
+	carolID := crypto.UUIDv7()
+	daveID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role)
+		 VALUES ($1, $3, 'carol@example.com', '', 'member'), ($2, $3, 'dave@example.com', '', 'member')`,
+		carolID, daveID, orgID,
+	); err != nil {
+		t.Fatalf("insert extra users: %v", err)
+	}
+
+	// Team A has 3 members: Bob, Carol, Dave.
+	teamAID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO teams (id, org_id, name) VALUES ($1::uuid, $2::uuid, 'Engineering')`, teamAID, orgID); err != nil {
+		t.Fatalf("insert team A: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO team_members (team_id, user_id) VALUES ($1::uuid, $2::uuid), ($1::uuid, $3::uuid), ($1::uuid, $4::uuid)`,
+		teamAID, bobID, carolID, daveID,
+	); err != nil {
+		t.Fatalf("insert team A members: %v", err)
+	}
+
+	// Team B has 2 members: Alice (owner) and Bob.
+	teamBID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO teams (id, org_id, name) VALUES ($1::uuid, $2::uuid, 'Leads')`, teamBID, orgID); err != nil {
+		t.Fatalf("insert team B: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO team_members (team_id, user_id) VALUES ($1::uuid, $2::uuid), ($1::uuid, $3::uuid)`,
+		teamBID, aliceID, bobID,
+	); err != nil {
+		t.Fatalf("insert team B members: %v", err)
+	}
+
+	// Project 1: owned by Alice, granted to Team A (Bob, Carol, Dave) AND direct grant to Bob.
+	// Grants count = 2 (1+2 = 3 if counted naively), but distinct users = 4 (Alice, Bob, Carol, Dave).
+	proj1, err := store.CreateWithOptions(ctx, orgID, aliceID, projects.CreateOptions{Name: "Multi Member Team"})
+	if err != nil {
+		t.Fatalf("create proj1: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO project_access (project_id, team_id, level) VALUES ($1::uuid, $2::uuid, 'read')`,
+		proj1.ID, teamAID,
+	); err != nil {
+		t.Fatalf("grant team A: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO project_access (project_id, user_id, level) VALUES ($1::uuid, $2::uuid, 'edit')`,
+		proj1.ID, bobID,
+	); err != nil {
+		t.Fatalf("grant bob direct on proj1: %v", err)
+	}
+
+	// Project 2: owned by Alice, granted to Team B (Alice, Bob) AND direct grant to Bob.
+	// Grants count = 2 (1+2 = 3 if counted naively), but distinct users = 2 (Alice, Bob).
+	proj2, err := store.CreateWithOptions(ctx, orgID, aliceID, projects.CreateOptions{Name: "Overlapping Owner And Direct"})
+	if err != nil {
+		t.Fatalf("create proj2: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO project_access (project_id, team_id, level) VALUES ($1::uuid, $2::uuid, 'read')`,
+		proj2.ID, teamBID,
+	); err != nil {
+		t.Fatalf("grant team B: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO project_access (project_id, user_id, level) VALUES ($1::uuid, $2::uuid, 'edit')`,
+		proj2.ID, bobID,
+	); err != nil {
+		t.Fatalf("grant bob direct on proj2: %v", err)
+	}
+
+	got1, err := store.GetForCaller(ctx, orgID, proj1.ID, aliceID, false)
+	if err != nil {
+		t.Fatalf("GetForCaller proj1: %v", err)
+	}
+	if got1.MemberCount != 4 {
+		t.Fatalf("proj1 MemberCount = %d, want 4 (Alice + Bob + Carol + Dave)", got1.MemberCount)
+	}
+
+	got2, err := store.GetForCaller(ctx, orgID, proj2.ID, aliceID, false)
+	if err != nil {
+		t.Fatalf("GetForCaller proj2: %v", err)
+	}
+	if got2.MemberCount != 2 {
+		t.Fatalf("proj2 MemberCount = %d, want 2 (Alice + Bob)", got2.MemberCount)
+	}
+
+	// Verify batched ListForCaller computes the exact same counts without N+1 queries.
+	listed, err := store.ListForCaller(ctx, orgID, aliceID, false, false)
+	if err != nil {
+		t.Fatalf("ListForCaller: %v", err)
+	}
+	counts := make(map[string]int, len(listed))
+	for _, p := range listed {
+		counts[p.ID] = p.MemberCount
+	}
+	if counts[proj1.ID] != 4 || counts[proj2.ID] != 2 {
+		t.Fatalf("ListForCaller MemberCounts = %v, want proj1=4 proj2=2", counts)
+	}
+}
