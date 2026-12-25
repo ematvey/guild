@@ -4,22 +4,23 @@
 // project chip, approval mode, context ring, send / stop).
 import { useMemo, useRef, useState } from "react";
 import {
-  ArrowUp,
-  Stack,
-  Check,
-  CaretDown,
-  CaretLeft,
-  CaretRight,
-  ArrowElbowDownRight,
-  Folder,
-  SpinnerGap,
-  NavigationArrow,
-  Paperclip,
-  Plus,
-  MagnifyingGlass,
-  Square,
-  Trash,
-} from "@phosphor-icons/react";
+  Add01Icon,
+  ArrowDown01Icon,
+  ArrowLeft01Icon,
+  ArrowRight01Icon,
+  ArrowUp02Icon,
+  Attachment01Icon,
+  CornerDownRightIcon,
+  Delete02Icon,
+  Folder01Icon,
+  Layers01Icon,
+  Loading02Icon,
+  Navigation03Icon,
+  Search01Icon,
+  SquareIcon,
+  Tick02Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
@@ -135,18 +136,18 @@ function ProjectSelector({
           }`}
           title={project ? `Project: ${project.name}` : "Select a project"}
         >
-          <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <Icon icon={Folder01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           <FadeText className="min-w-0 max-w-28" fadeWidth={12}>
             {project?.name || "Project"}
           </FadeText>
-          <CaretDown className="size-3 shrink-0 text-muted-foreground/80" aria-hidden="true" />
+          <Icon icon={ArrowDown01Icon} className="size-3 shrink-0 text-muted-foreground/80" aria-hidden="true" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-64">
         <DropdownMenuLabel>Project</DropdownMenuLabel>
         <DropdownMenuItem onSelect={() => onPick(null)} className={!project ? "bg-foreground/[0.06]" : undefined}>
           <span className="flex-1 text-sm text-foreground">No project</span>
-          {!project && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
+          {!project && <Icon icon={Tick02Icon} className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <div data-scrollable className="max-h-60 overflow-y-auto">
@@ -158,7 +159,7 @@ function ProjectSelector({
                 onSelect={() => onPick(p)}
                 className={selected ? "bg-foreground/[0.06]" : undefined}
               >
-                <Folder className="size-4 shrink-0" aria-hidden="true" />
+                <Icon icon={Folder01Icon} className="size-4 shrink-0" aria-hidden="true" />
                 <div className="min-w-0 flex-1">
                   <FadeText className="text-sm text-foreground" fadeWidth={12}>
                     {p.name}
@@ -169,7 +170,9 @@ function ProjectSelector({
                     </FadeText>
                   )}
                 </div>
-                {selected && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
+                {selected && (
+                  <Icon icon={Tick02Icon} className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
+                )}
               </DropdownMenuItem>
             );
           })}
@@ -235,7 +238,7 @@ function ApprovalModeMenu({
                   </div>
                   <div className="mt-0.5 text-xs text-muted-foreground">{entry.hint}</div>
                 </div>
-                {selected && <Check className="mt-0.5 size-3.5 shrink-0 text-foreground" />}
+                {selected && <Icon icon={Tick02Icon} className="mt-0.5 size-3.5 shrink-0 text-foreground" />}
               </div>
             </DropdownMenuItem>
           );
@@ -517,7 +520,7 @@ export function ThreadComposer({
                 const chipPreview = stripMarkdown(b.text);
                 return (
                   <div key={b.key} className="flex items-center gap-2 rounded-xl bg-background/40 px-3 py-2 text-sm">
-                    <ArrowElbowDownRight className="size-3.5 shrink-0 text-muted-foreground" />
+                    <Icon icon={CornerDownRightIcon} className="size-3.5 shrink-0 text-muted-foreground" />
                     <FadeText className="min-w-0 flex-1 " title={chipPreview}>
                       {chipPreview}
                     </FadeText>
@@ -551,7 +554,7 @@ export function ThreadComposer({
                         className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
                         onClick={() => void withdrawChip(b)}
                       >
-                        <Trash className="size-3.5" />
+                        <Icon icon={Delete02Icon} className="size-3.5" />
                       </button>
                     )}
                   </div>
@@ -585,7 +588,7 @@ export function ThreadComposer({
                       className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
                       onClick={() => dismissOutgoing(command)}
                     >
-                      <Trash className="size-3.5" />
+                      <Icon icon={Delete02Icon} className="size-3.5" />
                     </button>
                   </div>
                   {command.error && (
@@ -668,9 +671,17 @@ export function ThreadComposer({
                     }`}
                   >
                     {item.kind === "project" ? (
-                      <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      <Icon
+                        icon={Folder01Icon}
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
                     ) : (
-                      <Stack className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      <Icon
+                        icon={Layers01Icon}
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
                     )}
                     <FadeText className="max-w-[55%] shrink-0 text-sm font-medium text-foreground" fadeWidth={14}>
                       {item.name}
@@ -683,7 +694,13 @@ export function ThreadComposer({
                         {subtitle}
                       </FadeText>
                     )}
-                    {picked && <Check className="ml-auto size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />}
+                    {picked && (
+                      <Icon
+                        icon={Tick02Icon}
+                        className="ml-auto size-3.5 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                    )}
                   </button>
                 );
               })}
@@ -835,7 +852,7 @@ export function ThreadComposer({
                     title="Add files or reference a space or project"
                     aria-label="Add files or reference a space or project"
                   >
-                    <Plus className="size-4" />
+                    <Icon icon={Add01Icon} className="size-4" />
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start" className="min-w-56 w-max max-w-[calc(100vw-2rem)]">
@@ -847,7 +864,7 @@ export function ThreadComposer({
                           fileInput.current?.click();
                         }}
                       >
-                        <Paperclip aria-hidden="true" />
+                        <Icon icon={Attachment01Icon} aria-hidden="true" />
                         <span className="text-sm text-foreground">Attach files</span>
                       </DropdownMenuItem>
                       {mentionableSpaces.length > 0 && (
@@ -857,9 +874,9 @@ export function ThreadComposer({
                             setAddMenuView("spaces");
                           }}
                         >
-                          <Stack aria-hidden="true" />
+                          <Icon icon={Layers01Icon} aria-hidden="true" />
                           <span className="flex-1 text-sm text-foreground">Reference space or project</span>
-                          <CaretRight className="ml-2 size-3.5 shrink-0" aria-hidden="true" />
+                          <Icon icon={ArrowRight01Icon} className="ml-2 size-3.5 shrink-0" aria-hidden="true" />
                         </DropdownMenuItem>
                       )}
                     </>
@@ -876,14 +893,15 @@ export function ThreadComposer({
                             setSpacePickerQuery("");
                           }}
                         >
-                          <CaretLeft className="size-3.5" aria-hidden="true" />
+                          <Icon icon={ArrowLeft01Icon} className="size-3.5" aria-hidden="true" />
                           <span>Spaces & Projects</span>
                         </Button>
                       </div>
                       {mentionableSpaces.length > 1 && (
                         <div className="px-1 pb-1.5">
                           <div className="relative">
-                            <MagnifyingGlass
+                            <Icon
+                              icon={Search01Icon}
                               className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
                               aria-hidden="true"
                             />
@@ -925,9 +943,17 @@ export function ThreadComposer({
                                 className="flex items-center gap-2 px-2 py-1.5"
                               >
                                 {item.kind === "project" ? (
-                                  <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                                  <Icon
+                                    icon={Folder01Icon}
+                                    className="size-3.5 shrink-0 text-muted-foreground"
+                                    aria-hidden="true"
+                                  />
                                 ) : (
-                                  <Stack className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                                  <Icon
+                                    icon={Layers01Icon}
+                                    className="size-3.5 shrink-0 text-muted-foreground"
+                                    aria-hidden="true"
+                                  />
                                 )}
                                 <FadeText
                                   className="max-w-[60%] shrink-0 text-sm font-medium text-foreground"
@@ -940,7 +966,9 @@ export function ThreadComposer({
                                     {subtitle}
                                   </FadeText>
                                 )}
-                                {selected && <Check className="ml-auto size-3.5 shrink-0" aria-hidden="true" />}
+                                {selected && (
+                                  <Icon icon={Tick02Icon} className="ml-auto size-3.5 shrink-0" aria-hidden="true" />
+                                )}
                               </DropdownMenuItem>
                             );
                           })
@@ -973,9 +1001,9 @@ export function ThreadComposer({
                   onClick={() => void handleSteer()}
                 >
                   {steering ? (
-                    <SpinnerGap className="size-3.5 animate-spin" />
+                    <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
                   ) : (
-                    <NavigationArrow className="size-3.5" aria-hidden="true" />
+                    <Icon icon={Navigation03Icon} className="size-3.5" aria-hidden="true" />
                   )}
                   <span>Steer</span>
                 </Button>
@@ -991,7 +1019,7 @@ export function ThreadComposer({
                   title={isStopping ? "Stopping…" : "Stop"}
                   aria-label={isStopping ? "Stopping" : "Stop"}
                 >
-                  <Square className={`size-3.5 fill-current ${isStopping ? "animate-pulse" : ""}`} />
+                  <Icon icon={SquareIcon} className={`size-3.5 fill-current ${isStopping ? "animate-pulse" : ""}`} />
                 </Button>
               )}
               <Button
@@ -1016,11 +1044,14 @@ export function ThreadComposer({
                 }
               >
                 {mode === "stop" || mode === "stopping" ? (
-                  <Square className={`size-3.5 fill-current ${mode === "stopping" ? "animate-pulse" : ""}`} />
+                  <Icon
+                    icon={SquareIcon}
+                    className={`size-3.5 fill-current ${mode === "stopping" ? "animate-pulse" : ""}`}
+                  />
                 ) : mode === "pending" ? (
-                  <SpinnerGap className="size-3.5 animate-spin" />
+                  <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
                 ) : (
-                  <ArrowUp />
+                  <Icon icon={ArrowUp02Icon} />
                 )}
               </Button>
             </div>

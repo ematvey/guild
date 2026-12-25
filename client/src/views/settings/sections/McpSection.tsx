@@ -20,7 +20,8 @@ import {
   SETTINGS_PATHS,
   updateMcpServer,
 } from "../../../lib/api/settings";
-import { CaretRight, Plug, Plus, Trash } from "@phosphor-icons/react";
+import { Add01Icon, ArrowRight01Icon, Delete02Icon, Plug01Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
 import {
@@ -125,12 +126,12 @@ function HeaderEditor({
             onChange={(e) => onChange(rows.map((r, j) => (j === i ? { ...r, value: e.target.value } : r)))}
           />
           <Button variant="ghost" size="sm" onClick={() => onChange(rows.filter((_, j) => j !== i))}>
-            <Trash className="size-4" />
+            <Icon icon={Delete02Icon} className="size-4" />
           </Button>
         </div>
       ))}
       <Button variant="outline" size="sm" onClick={() => onChange([...rows, { key: "", value: "" }])}>
-        <Plus className="mr-1 size-3" /> Add header
+        <Icon icon={Add01Icon} className="mr-1 size-3" /> Add header
       </Button>
     </div>
   );
@@ -156,7 +157,7 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
         header: "Server",
         cell: ({ row }) => (
           <div className="flex min-w-0 items-center gap-3">
-            <Plug className="size-4 shrink-0 text-muted-foreground" />
+            <Icon icon={Plug01Icon} className="size-4 shrink-0 text-muted-foreground" />
             <FadeText className="font-medium">{row.original.name}</FadeText>
           </div>
         ),
@@ -227,7 +228,7 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
         description="Tools from your enabled MCP servers are available in your chats."
         actions={
           <Button size="sm" onClick={() => open("new")}>
-            <Plus className="mr-1 size-4" /> Add server
+            <Icon icon={Add01Icon} className="mr-1 size-4" /> Add server
           </Button>
         }
       />
@@ -242,12 +243,12 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
         )
       ) : rows.length === 0 ? (
         <EmptyState
-          icon={Plug}
+          icon={Plug01Icon}
           title="No MCP servers yet"
           hint="Add a streamable-HTTP MCP server; its tools are discovered per turn and declared to the model."
           action={
             <Button size="sm" onClick={() => open("new")}>
-              <Plus className="mr-1 size-4" /> Add server
+              <Icon icon={Add01Icon} className="mr-1 size-4" /> Add server
             </Button>
           }
         />
@@ -477,7 +478,7 @@ function McpDetail({ server, onChanged, onBack }: { server: ServerRow; onChanged
               <span className="text-muted-foreground">Enabled</span>
             </label>
             <Button variant="destructive" size="sm" onClick={() => setDeleteOpen(true)}>
-              <Trash className="mr-1 size-4" /> Delete
+              <Icon icon={Delete02Icon} className="mr-1 size-4" /> Delete
             </Button>
           </div>
         }
@@ -531,7 +532,11 @@ function McpDetail({ server, onChanged, onBack }: { server: ServerRow; onChanged
                   {tool.description && (
                     <details name={`mcp-tools-${server.id}`} className="group">
                       <summary className="flex cursor-pointer list-none items-start gap-1.5 rounded-sm text-sm text-muted-foreground hover:text-foreground focus-visible:outline focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
-                        <CaretRight aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 group-open:rotate-90" />
+                        <Icon
+                          icon={ArrowRight01Icon}
+                          aria-hidden="true"
+                          className="mt-0.5 size-3.5 shrink-0 group-open:rotate-90"
+                        />
                         <FadeText className="min-w-0 group-open:whitespace-pre-wrap group-open:break-words">
                           {tool.description}
                         </FadeText>

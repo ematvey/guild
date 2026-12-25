@@ -1,7 +1,8 @@
 // System-style transcript blocks: the loading skeleton, the reasoning frame,
 // the compaction card and the hover stamps under messages.
 import { useEffect, useMemo, useState } from "react";
-import { Brain, Check, Copy } from "@phosphor-icons/react";
+import { Brain02Icon, Copy01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import Markdown from "react-markdown";
 import { NavigationProgress, Skeleton, SkeletonText } from "@guild/ui/components/skeleton";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
@@ -81,7 +82,7 @@ export function ReasoningFrame({ text, live }: { text: string; live: boolean }) 
   const head = useMemo(() => stripMarkdown(text), [text]);
   return (
     <Frame
-      icon={<Brain className="size-3 shrink-0 text-muted-foreground" />}
+      icon={<Icon icon={Brain02Icon} className="size-3 shrink-0 text-muted-foreground" />}
       title={(open) => (
         <>
           <span className="mr-3 font-medium text-foreground/80">{live ? "Thinking…" : "Thinking"}</span>
@@ -174,7 +175,11 @@ export function MessageStamp({ ts, copyText }: { ts?: string; copyText?: string 
           }}
           className="-m-1 rounded p-1 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         >
-          {copied ? <Check className="size-3.5" aria-hidden /> : <Copy className="size-3.5" aria-hidden />}
+          {copied ? (
+            <Icon icon={Tick02Icon} className="size-3.5" aria-hidden />
+          ) : (
+            <Icon icon={Copy01Icon} className="size-3.5" aria-hidden />
+          )}
         </button>
       )}
       {text && <span>{text}</span>}

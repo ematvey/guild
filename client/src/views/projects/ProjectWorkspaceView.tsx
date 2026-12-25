@@ -4,7 +4,17 @@
 // Keeps one rock-steady h-11 full-width chrome header (project identity,
 // Chats | Workspace tabs, + New chat) so switching tabs never shifts layout.
 import { useCallback, useMemo, useEffect, useState } from "react";
-import { CaretLeft, Cloud, Folder, Stack, Chat, Plus, MagnifyingGlass, X } from "@phosphor-icons/react";
+import {
+  Add01Icon,
+  ArrowLeft01Icon,
+  BubbleChatIcon,
+  Cancel01Icon,
+  CloudIcon,
+  Folder01Icon,
+  Layers01Icon,
+  Search01Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -232,16 +242,16 @@ export function ProjectWorkspaceView({
               aria-label="Back to Projects"
               title="Back to Projects"
             >
-              <CaretLeft className="size-4" aria-hidden="true" />
+              <Icon icon={ArrowLeft01Icon} className="size-4" aria-hidden="true" />
             </Button>
           )}
-          <Folder className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <Icon icon={Folder01Icon} className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           <FadeText as="h1" className="max-w-56 text-sm font-semibold text-foreground" fadeWidth={16}>
             {project.name}
           </FadeText>
           {isCloudOnly ? (
             <span className="inline-flex shrink-0 items-center gap-1 text-sm text-muted-foreground">
-              <Cloud className="size-3.5 shrink-0" aria-hidden="true" />
+              <Icon icon={CloudIcon} className="size-3.5 shrink-0" aria-hidden="true" />
               <span>Cloud</span>
             </span>
           ) : (
@@ -292,7 +302,7 @@ export function ProjectWorkspaceView({
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              <Chat className="size-3.5" aria-hidden="true" />
+              <Icon icon={BubbleChatIcon} className="size-3.5" aria-hidden="true" />
               <span>Chats</span>
             </button>
             <button
@@ -309,7 +319,7 @@ export function ProjectWorkspaceView({
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              <Stack className="size-3.5" aria-hidden="true" />
+              <Icon icon={Layers01Icon} className="size-3.5" aria-hidden="true" />
               <span>Workspace</span>
             </button>
           </div>
@@ -322,7 +332,7 @@ export function ProjectWorkspaceView({
               className="h-7 gap-1 px-2.5 text-sm"
               onClick={() => onNewChat(pickedProject)}
             >
-              <Plus className="size-3.5" aria-hidden="true" />
+              <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
               <span className="hidden sm:inline">New chat</span>
             </Button>
           )}
@@ -335,7 +345,7 @@ export function ProjectWorkspaceView({
           <div className="mx-auto w-full max-w-5xl px-4 pb-8 pt-20 sm:px-8">
             {projectChats.length > 0 && (
               <div className="mb-4 flex items-center gap-2 border-b border-border/60 pb-2">
-                <MagnifyingGlass className="size-3.5 shrink-0 text-muted-foreground/70" aria-hidden="true" />
+                <Icon icon={Search01Icon} className="size-3.5 shrink-0 text-muted-foreground/70" aria-hidden="true" />
                 <input
                   type="text"
                   value={chatQuery}
@@ -351,7 +361,7 @@ export function ProjectWorkspaceView({
                     aria-label="Clear filter"
                     className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
                   >
-                    <X className="size-3.5" />
+                    <Icon icon={Cancel01Icon} className="size-3.5" />
                   </button>
                 )}
               </div>
@@ -405,7 +415,7 @@ export function ProjectWorkspaceView({
             ) : (
               <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border/80 bg-muted/15 px-6 py-16 text-center">
                 <div className="mb-3 flex size-10 items-center justify-center rounded-xl border border-border bg-background text-muted-foreground">
-                  <Chat className="size-4" aria-hidden="true" />
+                  <Icon icon={BubbleChatIcon} className="size-4" aria-hidden="true" />
                 </div>
                 <p className="text-sm font-medium text-foreground">No chats in {project.name} yet</p>
                 <p className="mt-1 max-w-md text-sm text-muted-foreground">
@@ -415,7 +425,7 @@ export function ProjectWorkspaceView({
                 </p>
                 {!isArchived && (
                   <Button type="button" size="sm" className="mt-4 gap-1.5" onClick={() => onNewChat(pickedProject)}>
-                    <Plus className="size-3.5" aria-hidden="true" />
+                    <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
                     New chat
                   </Button>
                 )}

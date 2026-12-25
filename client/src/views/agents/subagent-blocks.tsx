@@ -2,7 +2,8 @@
 // and the close. Each is a record in the thread like a tool call — a
 // collapsible Frame — and each one opens the child thread it names.
 
-import { Robot, Prohibit, ArrowElbowUpRight, ArrowSquareOut } from "@phosphor-icons/react";
+import { CornerUpRightIcon, LinkSquare02Icon, Robot01Icon, UnavailableIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { Frame, FRAME_ROW_CLASS } from "../frame";
 import { PayloadPre } from "../payload-pre";
@@ -28,7 +29,7 @@ function OpenThreadButton({
       className="inline-flex items-center gap-1 rounded border border-border/60 px-1.5 py-0.5 text-sm text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground disabled:opacity-40"
       title={chatId ? `Open ${agentName} thread` : "This record carries no thread"}
     >
-      <ArrowSquareOut className="size-3" />
+      <Icon icon={LinkSquare02Icon} className="size-3" />
       Open thread
     </button>
   );
@@ -41,7 +42,7 @@ export function SubagentSpawnRecord({ block, onOpen }: { block: ChildSpawnBlock;
   const title = stripMarkdown(block.title);
   return (
     <Frame
-      icon={<Robot className="size-3 shrink-0 text-muted-foreground" />}
+      icon={<Icon icon={Robot01Icon} className="size-3 shrink-0 text-muted-foreground" />}
       title={
         <>
           <span className="mr-3 font-medium text-foreground/80">Created a subagent</span>
@@ -67,7 +68,7 @@ export function SubagentResultRecord({ block, onOpen }: { block: ChildResultBloc
   const title = stripMarkdown(block.title);
   return (
     <Frame
-      icon={<ArrowElbowUpRight className="size-3 shrink-0 text-muted-foreground" />}
+      icon={<Icon icon={CornerUpRightIcon} className="size-3 shrink-0 text-muted-foreground" />}
       title={
         <>
           <span className="mr-3 font-medium text-foreground/80">Subagent finished</span>
@@ -93,7 +94,7 @@ export function SubagentClosedRecord({ block, onOpen }: { block: ChildClosedBloc
   const title = stripMarkdown(block.title);
   return (
     <div className={`${FRAME_ROW_CLASS} text-sm text-muted-foreground`}>
-      <Prohibit className="size-3 shrink-0" />
+      <Icon icon={UnavailableIcon} className="size-3 shrink-0" />
       <FadeText className="min-w-0 flex-1 ">
         Closed subagent {block.agentName}
         {title ? ` · ${title}` : ""}

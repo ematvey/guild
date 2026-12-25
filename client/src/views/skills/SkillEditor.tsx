@@ -9,7 +9,8 @@
 // for navigation to the detail page.
 
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Plus, Trash } from "@phosphor-icons/react";
+import { Add01Icon, ArrowLeft02Icon, Delete02Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
@@ -346,7 +347,7 @@ export function SkillEditor({ mode, slug, onBack, onSaved, file = "SKILL.md", on
       <div className="flex min-h-0 w-full flex-1 flex-col">
         <div className="flex items-center gap-2 px-3 py-3">
           <Button variant="ghost" size="sm" onClick={onBack} aria-label="Back to skills">
-            <ArrowLeft className="size-4" />
+            <Icon icon={ArrowLeft02Icon} className="size-4" />
           </Button>
           <span className="font-semibold">Edit skill</span>
         </div>
@@ -363,7 +364,7 @@ export function SkillEditor({ mode, slug, onBack, onSaved, file = "SKILL.md", on
       <div className="flex min-h-0 w-full flex-1 flex-col">
         <div className="flex items-center gap-2 px-3 py-3">
           <Button variant="ghost" size="sm" onClick={onBack} aria-label="Back to skills">
-            <ArrowLeft className="size-4" />
+            <Icon icon={ArrowLeft02Icon} className="size-4" />
           </Button>
           <FadeText className="font-semibold">{slug}</FadeText>
         </div>
@@ -405,7 +406,7 @@ export function SkillEditor({ mode, slug, onBack, onSaved, file = "SKILL.md", on
     <div className="flex min-h-0 w-full flex-1 flex-col">
       <div className="flex items-center gap-2 px-3 py-3">
         <Button variant="ghost" size="sm" onClick={onBack} aria-label="Back to skills">
-          <ArrowLeft className="size-4" />
+          <Icon icon={ArrowLeft02Icon} className="size-4" />
         </Button>
         <FadeText className="font-semibold">{mode === "create" ? "New skill" : `Edit ${slug}`}</FadeText>
       </div>
@@ -502,7 +503,7 @@ export function SkillEditor({ mode, slug, onBack, onSaved, file = "SKILL.md", on
               </div>
             ) : (
               <Button variant="outline" size="sm" disabled={busy} onClick={() => setAddingFile(true)}>
-                <Plus className="size-3.5" />
+                <Icon icon={Add01Icon} className="size-3.5" />
                 New file
               </Button>
             )}
@@ -515,7 +516,7 @@ export function SkillEditor({ mode, slug, onBack, onSaved, file = "SKILL.md", on
                 disabled={busy}
                 onClick={deleteFile}
               >
-                <Trash className="size-3.5" />
+                <Icon icon={Delete02Icon} className="size-3.5" />
                 Delete file
               </Button>
             )}

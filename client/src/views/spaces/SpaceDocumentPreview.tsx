@@ -2,7 +2,8 @@
 // when a member clicks an inline Space document citation link.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { WarningCircle } from "@phosphor-icons/react";
+import { AlertCircleIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { NavigationProgress, Skeleton, SkeletonText } from "@guild/ui/components/skeleton";
 import {
@@ -237,7 +238,7 @@ export function SpaceDocumentPreview({ docId, chunk, page, onResolved }: SpaceDo
   if (error || !detail || !doc) {
     return (
       <div className="flex h-full min-h-48 flex-col items-center justify-center gap-2 p-6 text-center">
-        <WarningCircle className="size-5 text-destructive" />
+        <Icon icon={AlertCircleIcon} className="size-5 text-destructive" />
         <p className="text-sm font-medium text-foreground">Unable to preview document</p>
         <p className="text-sm text-muted-foreground">{error ?? "You may no longer have access to this space."}</p>
       </div>

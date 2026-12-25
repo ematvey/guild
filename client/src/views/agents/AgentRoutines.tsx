@@ -2,17 +2,18 @@ import Markdown from "react-markdown";
 import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, mdComponents, WRAP_ANYWHERE } from "../markdown";
 import { useCallback, useEffect, useState } from "react";
 import {
-  Warning,
-  Clock,
-  DotsThree,
-  ArrowSquareOut,
-  SpinnerGap,
-  Pause,
-  PencilSimple,
-  Play,
-  Plus,
-  Trash,
-} from "@phosphor-icons/react";
+  Add01Icon,
+  Alert02Icon,
+  Clock01Icon,
+  Delete02Icon,
+  LinkSquare02Icon,
+  Loading02Icon,
+  MoreHorizontalIcon,
+  PauseIcon,
+  PencilEdit01Icon,
+  PlayIcon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
 import { PageHeader } from "../../components/page-header";
 import { Button } from "@guild/ui/components/button";
@@ -383,7 +384,7 @@ function RoutineList({
       onClick={() => void start()}
       disabled={starting}
     >
-      {starting ? <SpinnerGap className="animate-spin" /> : <Plus />}
+      {starting ? <Icon icon={Loading02Icon} className="animate-spin" /> : <Icon icon={Add01Icon} />}
     </Button>
   );
 
@@ -401,7 +402,7 @@ function RoutineList({
         {routines === null && loadError === null && <LoadingRows rows={3} />}
         {routines !== null && routines.length === 0 && (
           <EmptyState
-            icon={Clock}
+            icon={Clock01Icon}
             title="No scheduled tasks yet"
             hint={
               canManage
@@ -433,7 +434,7 @@ function RoutineList({
                   }}
                   className="flex w-full items-center gap-3 border-b border-border px-3 py-2.5 text-left outline-none transition-colors last:border-b-0 hover:bg-accent/50"
                 >
-                  <Clock className="size-4 shrink-0 text-muted-foreground" />
+                  <Icon icon={Clock01Icon} className="size-4 shrink-0 text-muted-foreground" />
                   <span className="min-w-0 flex-1">
                     <span className="flex flex-wrap items-center gap-1.5">
                       <FadeText className="text-sm font-medium">{routine.name}</FadeText>
@@ -484,11 +485,11 @@ function RoutineList({
                 })
               }
             >
-              <Clock /> Open task
+              <Icon icon={Clock01Icon} /> Open task
             </DropdownMenuItem>
             {canManage && (
               <DropdownMenuItem onSelect={() => void onEditRoutine(rowContext.routine)}>
-                <PencilSimple /> Edit in chat
+                <Icon icon={PencilEdit01Icon} /> Edit in chat
               </DropdownMenuItem>
             )}
           </>
@@ -699,7 +700,7 @@ function RoutineDetail({
               )}
               {run.chat_id && (
                 <Button variant="outline" size="sm" onClick={() => onOpenChat(run.chat_id!)}>
-                  <ArrowSquareOut />
+                  <Icon icon={LinkSquare02Icon} />
                   Open run thread
                 </Button>
               )}
@@ -716,17 +717,17 @@ function RoutineDetail({
   const routineActionMenuItems = (
     <>
       <DropdownMenuItem onSelect={() => void edit()} disabled={editing}>
-        <PencilSimple /> Edit in chat
+        <Icon icon={PencilEdit01Icon} /> Edit in chat
       </DropdownMenuItem>
       {routine.kind === "cron" && (
         <DropdownMenuItem onSelect={() => void toggleSchedule()} disabled={changingSchedule}>
-          {routine.enabled ? <Pause /> : <Play />}
+          {routine.enabled ? <Icon icon={PauseIcon} /> : <Icon icon={PlayIcon} />}
           {routine.enabled ? "Pause schedule" : "Resume schedule"}
         </DropdownMenuItem>
       )}
       {memberOwned && (
         <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => setConfirmDelete(true)}>
-          <Trash /> Delete
+          <Icon icon={Delete02Icon} /> Delete
         </DropdownMenuItem>
       )}
     </>
@@ -753,7 +754,7 @@ function RoutineDetail({
             className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm"
           >
             <div className="flex items-start gap-2.5 text-destructive">
-              <Warning className="mt-0.5 size-4 shrink-0" />
+              <Icon icon={Alert02Icon} className="mt-0.5 size-4 shrink-0" />
               <div>
                 <p className="font-medium">Paused automatically after consecutive failed runs</p>
                 <p className="text-sm text-muted-foreground">
@@ -765,7 +766,7 @@ function RoutineDetail({
             </div>
             {canManage && (
               <Button size="sm" onClick={() => void toggleSchedule(true)} disabled={changingSchedule}>
-                {changingSchedule ? <SpinnerGap className="animate-spin" /> : <Play />}
+                {changingSchedule ? <Icon icon={Loading02Icon} className="animate-spin" /> : <Icon icon={PlayIcon} />}
                 Resume
               </Button>
             )}
@@ -809,7 +810,7 @@ function RoutineDetail({
           {canManage && (
             <div className="flex items-center gap-1">
               <Button variant="outline" onClick={() => void runNow()} disabled={running}>
-                {running ? <SpinnerGap className="animate-spin" /> : <Play />}
+                {running ? <Icon icon={Loading02Icon} className="animate-spin" /> : <Icon icon={PlayIcon} />}
                 Run now
               </Button>
               <DropdownMenu>
@@ -820,7 +821,7 @@ function RoutineDetail({
                     aria-label="Scheduled task actions"
                     title="Scheduled task actions"
                   >
-                    <DotsThree />
+                    <Icon icon={MoreHorizontalIcon} />
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">{routineActionMenuItems}</DropdownMenuContent>
@@ -850,7 +851,7 @@ function RoutineDetail({
             </SelectContent>
           </Select>
           <Button variant="ghost" onClick={() => void openDeliveryChat()} disabled={openingDelivery}>
-            {openingDelivery && <SpinnerGap className="animate-spin" />}
+            {openingDelivery && <Icon icon={Loading02Icon} className="animate-spin" />}
             Open
           </Button>
           {deliveryMessage && (
@@ -920,7 +921,7 @@ function RoutineDetail({
                         aria-label={`Open run thread for ${formatDate(date)}`}
                         title="Open run thread"
                       >
-                        <ArrowSquareOut />
+                        <Icon icon={LinkSquare02Icon} />
                       </Button>
                     )}
                   </li>

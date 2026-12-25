@@ -6,7 +6,8 @@
 // free — dragging any side or corner to resize.
 
 import { useEffect, useState } from "react";
-import { Copy, Minus, Square, X } from "@phosphor-icons/react";
+import { Cancel01Icon, Copy01Icon, MinusSignIcon, SquareIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { TOP_ROW, titleBarDragDeep } from "../lib/titlebar";
 
@@ -60,21 +61,21 @@ export function WindowsTitleBar() {
           own title and controls. */}
       <div {...titleBarDragDeep} className={`absolute right-0 top-0 z-[60] flex ${TOP_ROW} items-center`}>
         <button aria-label="Minimize" className={BUTTON} onClick={() => void win.minimize()}>
-          <Minus className="size-3.5" />
+          <Icon icon={MinusSignIcon} className="size-3.5" />
         </button>
         <button
           aria-label={maximized ? "Restore" : "Maximize"}
           className={BUTTON}
           onClick={() => void win.toggleMaximize()}
         >
-          {maximized ? <Copy className="size-3" /> : <Square className="size-3" />}
+          {maximized ? <Icon icon={Copy01Icon} className="size-3" /> : <Icon icon={SquareIcon} className="size-3" />}
         </button>
         <button
           aria-label="Close"
           className={`${BUTTON} hover:bg-[#c42b1c] hover:text-white`}
           onClick={() => void win.close()}
         >
-          <X className="size-4" />
+          <Icon icon={Cancel01Icon} className="size-4" />
         </button>
       </div>
       {/* A maximized window has no edges to drag. */}

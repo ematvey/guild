@@ -3,7 +3,8 @@
 // permission prompt. An install cannot subscribe itself.
 
 import { useEffect, useState } from "react";
-import { BellRinging, X } from "@phosphor-icons/react";
+import { BellRingIcon, Cancel01Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
 import { dismissNotificationsOffer, enablePush, notificationsOfferWanted, pushErrorMessage } from "../../lib/push";
@@ -46,7 +47,7 @@ export function NotificationsOffer() {
 
   return (
     <div role="status" className="flex items-center gap-2 border-b bg-muted/40 px-4 py-2 text-sm">
-      <BellRinging className="size-4 shrink-0 text-muted-foreground" />
+      <Icon icon={BellRingIcon} className="size-4 shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1 text-muted-foreground">
         Get a notification when a run finishes while the app is closed.
       </span>
@@ -59,7 +60,7 @@ export function NotificationsOffer() {
         className="rounded p-1 text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-foreground"
         onClick={dismiss}
       >
-        <X className="size-4" />
+        <Icon icon={Cancel01Icon} className="size-4" />
       </button>
     </div>
   );

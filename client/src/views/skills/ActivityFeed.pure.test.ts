@@ -4,7 +4,14 @@
 // `npm test` (vitest).
 
 import { describe, expect, it } from "vitest";
-import { DownloadSimple, EyeSlash, GitFork, PushPin, ArrowsClockwise, UploadSimple } from "@phosphor-icons/react";
+import {
+  Download01Icon,
+  GitForkIcon,
+  PinIcon,
+  RefreshIcon,
+  Upload01Icon,
+  ViewOffSlashIcon,
+} from "@hugeicons/core-free-icons";
 import {
   activityEmptyState,
   activityIcon,
@@ -83,7 +90,7 @@ describe("activityText", () => {
     expect(rows).toEqual([
       {
         event: publishedByActor,
-        icon: UploadSimple,
+        icon: Upload01Icon,
         text: "maya published `sql-explorer` v3",
         time: "2026-10-13 10:00",
       },
@@ -98,18 +105,18 @@ describe("activityText", () => {
 describe("activityKind + activityIcon", () => {
   it("maps each event kind to its row icon", () => {
     expect(activityKind(published)).toBe("publish");
-    expect(activityIcon(published)).toBe(UploadSimple);
+    expect(activityIcon(published)).toBe(Upload01Icon);
     expect(
       activityIcon({
         ts: "2026-10-13T10:00:00Z",
         kind: "registry.updated",
         payload: { slug: "s", version: "v2" },
       }),
-    ).toBe(ArrowsClockwise);
-    expect(activityIcon(forked)).toBe(GitFork);
-    expect(activityIcon(installed)).toBe(DownloadSimple);
-    expect(activityIcon(pinned)).toBe(PushPin);
-    expect(activityIcon(unpublished)).toBe(EyeSlash);
+    ).toBe(RefreshIcon);
+    expect(activityIcon(forked)).toBe(GitForkIcon);
+    expect(activityIcon(installed)).toBe(Download01Icon);
+    expect(activityIcon(pinned)).toBe(PinIcon);
+    expect(activityIcon(unpublished)).toBe(ViewOffSlashIcon);
   });
 
   it("is null for unknown kinds", () => {
@@ -137,7 +144,7 @@ describe("activityRows", () => {
       "changes",
     );
     expect(rows).toEqual([
-      { event: published, icon: UploadSimple, text: "Published `sql-explorer` v3", time: "2026-10-13 10:00" },
+      { event: published, icon: Upload01Icon, text: "Published `sql-explorer` v3", time: "2026-10-13 10:00" },
     ]);
   });
 });

@@ -3,7 +3,8 @@
 // a directory folds it, a click on a file selects it.
 
 import { useState } from "react";
-import { CaretDown, CaretRight, File, Folder } from "@phosphor-icons/react";
+import { ArrowDown01Icon, ArrowRight01Icon, FileEmpty01Icon, Folder01Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import type { FileTreeNode } from "./skill-files";
 import { FadeText } from "@guild/ui/components/fade-text";
 
@@ -37,11 +38,11 @@ export function FileTree({ nodes, selected, onSelect }: FileTreeProps) {
             style={{ paddingLeft: `${8 + depth * 14}px` }}
           >
             {collapsed.has(node.path) ? (
-              <CaretRight className="size-3.5 shrink-0 text-muted-foreground" />
+              <Icon icon={ArrowRight01Icon} className="size-3.5 shrink-0 text-muted-foreground" />
             ) : (
-              <CaretDown className="size-3.5 shrink-0 text-muted-foreground" />
+              <Icon icon={ArrowDown01Icon} className="size-3.5 shrink-0 text-muted-foreground" />
             )}
-            <Folder className="size-3.5 shrink-0 text-muted-foreground" />
+            <Icon icon={Folder01Icon} className="size-3.5 shrink-0 text-muted-foreground" />
             <FadeText>{node.name}/</FadeText>
           </button>
           {collapsed.has(node.path) ? null : render(node.children, depth + 1)}
@@ -56,7 +57,7 @@ export function FileTree({ nodes, selected, onSelect }: FileTreeProps) {
             selected === node.path ? "bg-secondary" : ""
           }`}
         >
-          <File className="size-3.5 shrink-0 text-muted-foreground" />
+          <Icon icon={FileEmpty01Icon} className="size-3.5 shrink-0 text-muted-foreground" />
           <FadeText>{node.name}</FadeText>
         </button>
       ),

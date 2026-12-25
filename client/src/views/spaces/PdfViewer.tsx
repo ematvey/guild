@@ -6,7 +6,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as pdfjsLib from "pdfjs-dist";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist/types/src/display/api";
-import { WarningCircle, ArrowsOutSimple, Minus, Plus } from "@phosphor-icons/react";
+import { Add01Icon, AlertCircleIcon, ArrowExpand01Icon, MinusSignIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { Input } from "@guild/ui/components/input";
 import { NavigationProgress, Skeleton, SkeletonText } from "@guild/ui/components/skeleton";
@@ -227,7 +228,7 @@ function PdfPageRow({
           role="alert"
           className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-background/95 p-4 text-center"
         >
-          <WarningCircle className="size-4 text-destructive" aria-hidden="true" />
+          <Icon icon={AlertCircleIcon} className="size-4 text-destructive" aria-hidden="true" />
           <p className="text-sm font-medium text-foreground">Unable to render page {pageNumber}</p>
           <p className="max-w-xs text-sm text-muted-foreground">{pageError}</p>
         </div>
@@ -749,7 +750,7 @@ export function PdfViewer({
             aria-label="Zoom out"
             onClick={() => zoomBy(-ZOOM_STEP)}
           >
-            <Minus className="size-3.5" />
+            <Icon icon={MinusSignIcon} className="size-3.5" />
           </Button>
           <button
             type="button"
@@ -768,7 +769,7 @@ export function PdfViewer({
             aria-label="Zoom in"
             onClick={() => zoomBy(ZOOM_STEP)}
           >
-            <Plus className="size-3.5" />
+            <Icon icon={Add01Icon} className="size-3.5" />
           </Button>
           <Button
             type="button"
@@ -778,7 +779,7 @@ export function PdfViewer({
             onClick={toggleFitWidth}
             title="Fit page width (up to 100%)"
           >
-            <ArrowsOutSimple className="size-3" />
+            <Icon icon={ArrowExpand01Icon} className="size-3" />
             Fit
           </Button>
         </div>
@@ -813,7 +814,7 @@ export function PdfViewer({
             </div>
           ) : error ? (
             <div className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center gap-2 py-16 text-center">
-              <WarningCircle className="size-5 text-destructive" />
+              <Icon icon={AlertCircleIcon} className="size-5 text-destructive" />
               <p className="text-sm font-medium text-foreground">Unable to display PDF</p>
               <p className="text-sm text-muted-foreground">{error}</p>
             </div>

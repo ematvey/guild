@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { WarningCircle, SpinnerGap } from "@phosphor-icons/react";
+import { AlertCircleIcon, Loading02Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@guild/ui/components/card";
 import {
@@ -239,7 +240,7 @@ export function WebLogin({
     return (
       <div className="flex min-h-screen items-center justify-center bg-background p-4 text-foreground">
         <div role="status" className="flex items-center gap-2.5 text-sm text-muted-foreground">
-          <SpinnerGap className="size-4 animate-spin" aria-hidden="true" />
+          <Icon icon={Loading02Icon} className="size-4 animate-spin" aria-hidden="true" />
           <span>Redirecting to sign in…</span>
         </div>
       </div>
@@ -267,7 +268,7 @@ export function WebLogin({
               role="alert"
               className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2.5 text-sm text-destructive"
             >
-              <WarningCircle className="mt-0.5 size-4 shrink-0" />
+              <Icon icon={AlertCircleIcon} className="mt-0.5 size-4 shrink-0" />
               <span>{error}</span>
             </div>
           )}

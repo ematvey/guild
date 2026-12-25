@@ -5,7 +5,15 @@
 // behind the lock on the Connection tab.
 
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, Key, Lock, Robot, UserCheck } from "@phosphor-icons/react";
+import {
+  ArrowDown02Icon,
+  ArrowUp02Icon,
+  Key01Icon,
+  Robot01Icon,
+  SquareLock02Icon,
+  UserCheck01Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
@@ -145,7 +153,7 @@ function SharedAccessRow({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
           {total > 1 && <span className="font-mono text-sm text-muted-foreground">#{index + 1}</span>}
-          <Key className="size-4 shrink-0 text-muted-foreground" />
+          <Icon icon={Key01Icon} className="size-4 shrink-0 text-muted-foreground" />
           <FadeText className="text-sm font-medium text-foreground">{conn.label || conn.name}</FadeText>
           <code className="font-mono text-sm text-muted-foreground">{conn.name}</code>
           {!enabled && <span className="text-sm text-muted-foreground">· Disabled</span>}
@@ -162,7 +170,7 @@ function SharedAccessRow({
                 aria-label={`Move ${conn.name} up`}
                 onClick={() => void onMove(-1)}
               >
-                <ArrowUp className="size-3.5" />
+                <Icon icon={ArrowUp02Icon} className="size-3.5" />
               </Button>
               <Button
                 type="button"
@@ -173,7 +181,7 @@ function SharedAccessRow({
                 aria-label={`Move ${conn.name} down`}
                 onClick={() => void onMove(1)}
               >
-                <ArrowDown className="size-3.5" />
+                <Icon icon={ArrowDown02Icon} className="size-3.5" />
               </Button>
             </>
           )}
@@ -245,7 +253,7 @@ function SharedAccessRow({
               }}
             />
             <span className="inline-flex items-center gap-1.5">
-              <Robot className="size-3.5 text-muted-foreground" />
+              <Icon icon={Robot01Icon} className="size-3.5 text-muted-foreground" />
               {allowAutonomous ? "Allowed for routines" : "Interactive chats only"}
             </span>
           </label>
@@ -428,7 +436,7 @@ export function AccessTab({
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-1">
               <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
-                <UserCheck className="size-4 text-muted-foreground" />
+                <Icon icon={UserCheck01Icon} className="size-4 text-muted-foreground" />
                 Team access &amp; onboarding requirements
               </h2>
               <p className="max-w-2xl text-sm text-muted-foreground">
@@ -487,7 +495,7 @@ export function AccessTab({
               <span className="block text-sm text-muted-foreground">Autonomous routines</span>
               <div className="flex h-8 items-center justify-between rounded-md border border-border bg-muted/20 px-3 text-sm text-muted-foreground">
                 <span>Not allowed on Personal</span>
-                <Lock className="size-3.5 shrink-0 opacity-70" />
+                <Icon icon={SquareLock02Icon} className="size-3.5 shrink-0 opacity-70" />
               </div>
             </div>
           </div>
@@ -620,7 +628,7 @@ export function AccessTab({
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1">
               <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
-                <Key className="size-4 text-muted-foreground" />
+                <Icon icon={Key01Icon} className="size-4 text-muted-foreground" />
                 Shared access &amp; team rules
               </h2>
               <p className="max-w-2xl text-sm text-muted-foreground">
@@ -629,7 +637,7 @@ export function AccessTab({
               </p>
             </div>
             <Button type="button" variant="outline" size="sm" onClick={onOpenConnection}>
-              <Lock className="size-3.5" /> Credentials &amp; tiers
+              <Icon icon={SquareLock02Icon} className="size-3.5" /> Credentials &amp; tiers
             </Button>
           </div>
 

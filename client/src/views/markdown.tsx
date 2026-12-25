@@ -4,7 +4,8 @@
 // placeholders instead of loading) and the Generated UI blocks.
 
 import type { ComponentPropsWithoutRef } from "react";
-import { Stack } from "@phosphor-icons/react";
+import { Layers01Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
@@ -108,7 +109,7 @@ function MarkdownAnchor({ node: _node, href, children, ...rest }: ComponentProps
         }}
         className="inline-flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 align-baseline text-sm font-medium text-foreground/90 underline decoration-border underline-offset-2 transition-colors hover:bg-muted/60 hover:text-foreground"
       >
-        <Stack className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <Icon icon={Layers01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
         <span>{children}</span>
       </a>
     );

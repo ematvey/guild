@@ -8,7 +8,8 @@
 // user action navigates through onNavigate (see skills-route.ts); only the
 // catalog's search/filter/sort stay local component state.
 
-import { Lock, Plus, MagnifyingGlass } from "@phosphor-icons/react";
+import { Add01Icon, Search01Icon, SquareLock02Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { HAS_ENGINE } from "../../lib/session";
 import { Input } from "@guild/ui/components/input";
 import { Button } from "@guild/ui/components/button";
@@ -276,7 +277,10 @@ export function SkillsPanel({
 
   const searchField = (
     <div className="relative w-full sm:w-[280px]">
-      <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+      <Icon
+        icon={Search01Icon}
+        className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+      />
       <Input
         type="search"
         value={query}
@@ -292,7 +296,7 @@ export function SkillsPanel({
       size="sm"
       onClick={() => onNavigate(toCatalog({ view: "catalog", slug: null, editor: "new", management: true }))}
     >
-      <Plus />
+      <Icon icon={Add01Icon} />
       New skill
     </Button>
   ) : (
@@ -304,7 +308,7 @@ export function SkillsPanel({
         title="Create skill in chat"
         onClick={onCreateSkill}
       >
-        <Plus />
+        <Icon icon={Add01Icon} />
       </Button>
     )
   );
@@ -437,7 +441,7 @@ export function SkillsPanel({
                                 className="inline-flex items-center gap-1 text-sm text-muted-foreground"
                                 title="Publishing updates is limited to the owner/team and admins"
                               >
-                                <Lock className="size-3.5" /> {row.gatedLabel}
+                                <Icon icon={SquareLock02Icon} className="size-3.5" /> {row.gatedLabel}
                               </span>
                             )}
                             {row.installed && (

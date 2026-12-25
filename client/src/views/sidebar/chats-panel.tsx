@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { CaretRight, Cloud, Stack, Chat, Plus } from "@phosphor-icons/react";
+import { Add01Icon, ArrowRight01Icon, BubbleChatIcon, CloudIcon, Layers01Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@guild/ui/components/select";
 import { PageHeader } from "../../components/page-header";
@@ -57,7 +58,7 @@ function ChatSection({
           onClick={onToggle}
           className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 text-left text-sm font-medium text-muted-foreground hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
         >
-          <CaretRight aria-hidden="true" className={`size-3.5 shrink-0 ${open ? "rotate-90" : ""}`} />
+          <Icon icon={ArrowRight01Icon} aria-hidden="true" className={`size-3.5 shrink-0 ${open ? "rotate-90" : ""}`} />
           <FadeText className="whitespace-nowrap">{label}</FadeText>
         </button>
         {action}
@@ -347,7 +348,7 @@ export const ChatsPanel = memo(function ChatsPanel({
                     title="New chat"
                     onClick={() => onNewChatInProject?.(project)}
                   >
-                    <Plus />
+                    <Icon icon={Add01Icon} />
                   </Button>
                 )
               : !projectId && (
@@ -358,7 +359,7 @@ export const ChatsPanel = memo(function ChatsPanel({
                     title="New project"
                     onClick={onNewProject}
                   >
-                    <Plus />
+                    <Icon icon={Add01Icon} />
                   </Button>
                 )
           }
@@ -371,7 +372,7 @@ export const ChatsPanel = memo(function ChatsPanel({
                   <p className="flex flex-wrap items-baseline gap-x-2 text-muted-foreground">
                     {isCloudProject ? (
                       <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
-                        <Cloud className="size-3.5 shrink-0" aria-hidden="true" />
+                        <Icon icon={CloudIcon} className="size-3.5 shrink-0" aria-hidden="true" />
                         <span>Cloud project</span>
                       </span>
                     ) : (
@@ -405,7 +406,7 @@ export const ChatsPanel = memo(function ChatsPanel({
                         aria-selected="true"
                         className="inline-flex items-center gap-1.5 rounded-md bg-background px-2.5 py-1 font-medium text-foreground shadow-xs"
                       >
-                        <Chat className="size-3.5" aria-hidden="true" />
+                        <Icon icon={BubbleChatIcon} className="size-3.5" aria-hidden="true" />
                         <span>Chats</span>
                       </button>
                       <button
@@ -415,7 +416,7 @@ export const ChatsPanel = memo(function ChatsPanel({
                         onClick={() => onOpenProjectWorkspace(project.id)}
                         className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium text-muted-foreground transition-colors hover:text-foreground"
                       >
-                        <Stack className="size-3.5" aria-hidden="true" />
+                        <Icon icon={Layers01Icon} className="size-3.5" aria-hidden="true" />
                         <span>Workspace</span>
                       </button>
                     </div>

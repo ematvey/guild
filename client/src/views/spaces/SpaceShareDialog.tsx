@@ -5,16 +5,17 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
-  Robot,
-  Globe,
-  Info,
-  SpinnerGap,
-  MagnifyingGlass,
-  Sparkle,
-  Trash,
-  UserPlus,
-  Users,
-} from "@phosphor-icons/react";
+  Delete02Icon,
+  Globe02Icon,
+  InformationCircleIcon,
+  Loading02Icon,
+  Robot01Icon,
+  Search01Icon,
+  SparklesIcon,
+  UserAdd01Icon,
+  UserMultiple02Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Avatar } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
@@ -301,7 +302,7 @@ export function SpaceShareDialog({
 
         {loading ? (
           <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
-            <SpinnerGap className="size-4 animate-spin" />
+            <Icon icon={Loading02Icon} className="size-4 animate-spin" />
             Loading sharing settings…
           </div>
         ) : (
@@ -309,7 +310,7 @@ export function SpaceShareDialog({
             {/* Read-only notice for non-managers */}
             {!effectiveCanManage && (
               <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/35 px-3 py-2.5 text-sm text-muted-foreground">
-                <Info className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                <Icon icon={InformationCircleIcon} className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
                 <span>
                   View-only access. Only the space owner and organization admins can change sharing or space behavior.
                 </span>
@@ -324,7 +325,7 @@ export function SpaceShareDialog({
               <div className="flex items-start justify-between gap-3 rounded-lg border border-border bg-muted/20 px-3.5 py-3 sm:items-center">
                 <div className="flex min-w-0 items-center gap-2.5">
                   <div className="flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-background">
-                    <Globe className="size-4 text-muted-foreground" />
+                    <Icon icon={Globe02Icon} className="size-4 text-muted-foreground" />
                   </div>
                   <div className="min-w-0">
                     <div className="text-sm font-medium text-foreground">Everyone in the organization can read</div>
@@ -345,7 +346,10 @@ export function SpaceShareDialog({
               {effectiveCanManage && (
                 <div className="space-y-2">
                   <div className="relative">
-                    <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                    <Icon
+                      icon={Search01Icon}
+                      className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+                    />
                     <Input
                       type="search"
                       value={pickerQuery}
@@ -373,7 +377,7 @@ export function SpaceShareDialog({
                           >
                             {cand.kind === "team" ? (
                               <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted">
-                                <Users className="size-3.5 text-muted-foreground" />
+                                <Icon icon={UserMultiple02Icon} className="size-3.5 text-muted-foreground" />
                               </span>
                             ) : (
                               <Avatar
@@ -394,7 +398,7 @@ export function SpaceShareDialog({
                               )}
                             </span>
                             <span className="inline-flex shrink-0 items-center gap-1 text-sm text-muted-foreground">
-                              <UserPlus className="size-3" />
+                              <Icon icon={UserAdd01Icon} className="size-3" />
                               {cand.kind === "team" ? "Team" : "Member"}
                             </span>
                           </button>
@@ -431,7 +435,7 @@ export function SpaceShareDialog({
                           <div className="flex min-w-0 flex-1 items-center gap-2.5">
                             {entry.subject_kind === "team" ? (
                               <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted">
-                                <Users className="size-3.5 text-muted-foreground" />
+                                <Icon icon={UserMultiple02Icon} className="size-3.5 text-muted-foreground" />
                               </span>
                             ) : (
                               <Avatar
@@ -481,7 +485,7 @@ export function SpaceShareDialog({
                                   disabled={saving}
                                   onClick={() => removeEntry(entry)}
                                 >
-                                  <Trash className="size-3.5" />
+                                  <Icon icon={Delete02Icon} className="size-3.5" />
                                 </Button>
                               </>
                             ) : (
@@ -509,7 +513,7 @@ export function SpaceShareDialog({
               <div className="flex items-start justify-between gap-3 rounded-lg border border-border bg-muted/15 px-3.5 py-3">
                 <div className="flex min-w-0 items-start gap-2.5">
                   <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-background">
-                    <Sparkle className="size-3.5 text-muted-foreground" />
+                    <Icon icon={SparklesIcon} className="size-3.5 text-muted-foreground" />
                   </div>
                   <div className="min-w-0">
                     <div className="text-sm font-medium text-foreground">Include in chat search by default</div>
@@ -532,7 +536,7 @@ export function SpaceShareDialog({
               <div className="flex items-start justify-between gap-3 rounded-lg border border-border bg-muted/15 px-3.5 py-3">
                 <div className="flex min-w-0 items-start gap-2.5">
                   <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-background">
-                    <Robot className="size-3.5 text-muted-foreground" />
+                    <Icon icon={Robot01Icon} className="size-3.5 text-muted-foreground" />
                   </div>
                   <div className="min-w-0">
                     <div className="text-sm font-medium text-foreground">Allow agents to create &amp; edit pages</div>
@@ -567,7 +571,7 @@ export function SpaceShareDialog({
           </Button>
           {effectiveCanManage && (
             <Button type="button" size="sm" disabled={loading || saving || !isDirty} onClick={() => void handleSave()}>
-              {saving && <SpinnerGap className="size-3.5 animate-spin" />}
+              {saving && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
               Save changes
             </Button>
           )}

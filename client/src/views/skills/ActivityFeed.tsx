@@ -6,14 +6,14 @@
 import { useEffect, useState } from "react";
 import { useSkillActivityEvents } from "./skills-store";
 import {
-  DownloadSimple,
-  EyeSlash,
-  GitFork,
-  PushPin,
-  ArrowsClockwise,
-  UploadSimple,
-  type Icon,
-} from "@phosphor-icons/react";
+  Download01Icon,
+  GitForkIcon,
+  PinIcon,
+  RefreshIcon,
+  Upload01Icon,
+  ViewOffSlashIcon,
+} from "@hugeicons/core-free-icons";
+import { Icon, type IconData } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { skillsActivity, type SkillActivityEvent, type SkillActivityFilter } from "./skills-api";
@@ -44,22 +44,22 @@ export function activityKind(event: SkillActivityEvent): ActivityRowKind | null 
   }
 }
 
-export function activityIcon(event: SkillActivityEvent): Icon | null {
+export function activityIcon(event: SkillActivityEvent): IconData | null {
   switch (activityKind(event)) {
     case "publish":
-      return UploadSimple;
+      return Upload01Icon;
     case "update":
-      return ArrowsClockwise;
+      return RefreshIcon;
     case "fork":
-      return GitFork;
+      return GitForkIcon;
     case "install":
-      return DownloadSimple;
+      return Download01Icon;
     case "pin":
-      return PushPin;
+      return PinIcon;
     case "unpublish":
-      return EyeSlash;
+      return ViewOffSlashIcon;
     case "uninstall":
-      return EyeSlash;
+      return ViewOffSlashIcon;
     default:
       return null;
   }
@@ -120,7 +120,7 @@ export function activityTime(ts: string): string {
 /** One rendered row. */
 export interface ActivityRow {
   event: SkillActivityEvent;
-  icon: Icon;
+  icon: IconData;
   text: string;
   time: string;
 }
@@ -208,7 +208,7 @@ export function ActivityFeed() {
           key={`${row.event.kind}:${row.event.ts}:${row.event.payload.slug ?? ""}`}
           className="mb-1.5 flex items-start gap-2 rounded-md border border-border p-2.5"
         >
-          <row.icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+          <Icon icon={row.icon} className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
           <div className="min-w-0 flex-1">
             <FadeText as="p" className="">
               {row.text}

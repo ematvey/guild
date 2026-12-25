@@ -5,7 +5,8 @@
 // machine's executor socket (read-only ops).
 
 import { useEffect, useState, type FormEvent } from "react";
-import { Cloud, HardDrive, Monitor, X as XIcon } from "@phosphor-icons/react";
+import { Cancel01Icon, CloudIcon, ComputerIcon, HardDriveIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
@@ -161,7 +162,7 @@ export function CreateProjectDialog({
                   onClick={() => setView({ kind: "sources" })}
                   title="Back to sources"
                 >
-                  <XIcon />
+                  <Icon icon={Cancel01Icon} />
                 </Button>
               </div>
               <RemotePathSpecifier
@@ -185,7 +186,7 @@ export function CreateProjectDialog({
                   onClick={() => setView({ kind: "sources" })}
                   title="Back to sources"
                 >
-                  <XIcon />
+                  <Icon icon={Cancel01Icon} />
                 </Button>
               </div>
               <PathSpecifier
@@ -198,7 +199,7 @@ export function CreateProjectDialog({
             <div className="flex min-h-0 flex-col gap-4 overflow-y-auto pr-0.5">
               <form onSubmit={(e) => void commitCloudProject(e)} className="space-y-2">
                 <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
-                  <Cloud className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <Icon icon={CloudIcon} className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span>Cloud project</span>
                 </div>
                 <div className="flex items-center gap-2">
@@ -230,7 +231,7 @@ export function CreateProjectDialog({
                       onClick={() => void pickNativeFolder()}
                       className="flex w-full items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2.5 text-left hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
                     >
-                      <Monitor className="size-4 shrink-0 text-muted-foreground" />
+                      <Icon icon={ComputerIcon} className="size-4 shrink-0 text-muted-foreground" />
                       <FadeText className="block min-w-0 flex-1 text-sm font-medium">
                         This computer ({localLabel})
                       </FadeText>
@@ -249,7 +250,7 @@ export function CreateProjectDialog({
                           className={`size-2 shrink-0 rounded-full ${d.running ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
                           title={d.running ? "running" : "stopped"}
                         />
-                        <HardDrive className="size-4 shrink-0 text-muted-foreground" />
+                        <Icon icon={HardDriveIcon} className="size-4 shrink-0 text-muted-foreground" />
                         <FadeText className="block min-w-0 flex-1 text-sm font-medium">
                           WSL: {d.name}
                           {d.pretty_name ? ` (${d.pretty_name})` : ""}
@@ -288,7 +289,7 @@ export function CreateProjectDialog({
                         className={`size-2 shrink-0 rounded-full ${m.connected ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
                         title={m.connected ? "online" : "offline"}
                       />
-                      <HardDrive className="size-4 shrink-0 text-muted-foreground" />
+                      <Icon icon={HardDriveIcon} className="size-4 shrink-0 text-muted-foreground" />
                       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                         <FadeText className="block text-sm font-medium leading-snug">{m.name}</FadeText>
                         {!m.connected && (

@@ -13,7 +13,14 @@ import {
   type UIEvent,
 } from "react";
 import Markdown from "react-markdown";
-import { ArrowDown, ArrowElbowUpLeft, Folder, SpinnerGap, Stack } from "@phosphor-icons/react";
+import {
+  ArrowDown02Icon,
+  CornerUpLeftIcon,
+  Folder01Icon,
+  Layers01Icon,
+  Loading02Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, chatUrlTransform, mdComponents, WRAP_ANYWHERE } from "../markdown";
 import { FRAME_ROW_CLASS, FrameToggleContext } from "../frame";
@@ -61,9 +68,9 @@ function UserMessageText({ text, items }: { text: string; items: readonly Mentio
         className="mx-0.5 inline-flex items-center gap-1 rounded-md bg-foreground/[0.09] px-1.5 py-0.5 align-baseline text-sm font-medium leading-snug text-foreground"
       >
         {isProject ? (
-          <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <Icon icon={Folder01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
         ) : (
-          <Stack className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <Icon icon={Layers01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
         )}
         <span>{m.item.name}</span>
       </span>,
@@ -232,7 +239,7 @@ const TextBlock = memo(function TextBlock({
             onClick={() => onOpenOrigin?.(origin.chat_id)}
             className="flex w-fit items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
           >
-            <ArrowElbowUpLeft className="size-3.5 shrink-0" aria-hidden="true" />
+            <Icon icon={CornerUpLeftIcon} className="size-3.5 shrink-0" aria-hidden="true" />
             <FadeText>Opened by the agent run</FadeText>
             <FadeText className="max-w-56 text-foreground">{origin.title}</FadeText>
           </button>
@@ -536,7 +543,7 @@ export function ThreadPane({
             exact FRAME_ROW_CLASS 28px chrome geometry as CompactionCard. */}
         {compacting && (
           <div className={`${FRAME_ROW_CLASS} text-muted-foreground`}>
-            <SpinnerGap className="size-3.5 shrink-0 animate-spin" />
+            <Icon icon={Loading02Icon} className="size-3.5 shrink-0 animate-spin" />
             <span>Compacting thread…</span>
           </div>
         )}
@@ -767,7 +774,7 @@ export function ThreadPane({
                   onClick={() => onOpenChat(originLink.chat_id)}
                   className="flex w-fit items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
                 >
-                  <ArrowElbowUpLeft className="size-3.5 shrink-0" aria-hidden="true" />
+                  <Icon icon={CornerUpLeftIcon} className="size-3.5 shrink-0" aria-hidden="true" />
                   <FadeText>Latest routine run</FadeText>
                   <FadeText className="max-w-56 text-foreground">{originLink.title}</FadeText>
                 </button>
@@ -820,7 +827,7 @@ export function ThreadPane({
               title="Scroll to the bottom"
               className="pointer-events-auto flex size-9 items-center justify-center rounded-full border border-border bg-card text-muted-foreground shadow-lg transition-colors hover:bg-muted hover:text-foreground pointer-coarse:size-10"
             >
-              <ArrowDown className="size-4" />
+              <Icon icon={ArrowDown02Icon} className="size-4" />
             </button>
           </div>
         </div>

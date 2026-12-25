@@ -3,7 +3,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
-import { Info, Plug, UsersThree } from "@phosphor-icons/react";
+import { InformationCircleIcon, Plug01Icon, UserGroupIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
 import { UserIdentity } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
@@ -52,7 +53,7 @@ export default function TeamsSection({ detail = null, onDetailChange }: SectionD
         header: "Team",
         cell: ({ row }) => (
           <div className="flex items-center gap-2.5">
-            <UsersThree className="size-4 shrink-0 text-muted-foreground" />
+            <Icon icon={UserGroupIcon} className="size-4 shrink-0 text-muted-foreground" />
             <span className="font-medium">{row.original.name}</span>
             {row.original.scim_managed && (
               <>
@@ -99,7 +100,7 @@ export default function TeamsSection({ detail = null, onDetailChange }: SectionD
           <EmptyState
             title="Team not found"
             hint="This group is no longer present in the directory."
-            icon={UsersThree}
+            icon={UserGroupIcon}
           />
         </div>
       );
@@ -114,7 +115,7 @@ export default function TeamsSection({ detail = null, onDetailChange }: SectionD
         description="Groups synchronized from your identity provider / SCIM directory for shared access."
       />
       <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
-        <Info className="mt-0.5 size-4 shrink-0" />
+        <Icon icon={InformationCircleIcon} className="mt-0.5 size-4 shrink-0" />
         <span>
           Identity provider / SCIM groups own teams and team membership. Create, rename, or delete groups and manage
           members in your identity provider.
@@ -129,7 +130,7 @@ export default function TeamsSection({ detail = null, onDetailChange }: SectionD
         onRowClick={(t) => onDetailChange(rowDetailCodec.format(t.id))}
         empty={
           <EmptyState
-            icon={UsersThree}
+            icon={UserGroupIcon}
             title="No teams yet"
             hint="Teams appear here automatically when synced from SCIM or when members sign in with identity provider group claims."
           />
@@ -217,7 +218,8 @@ function TeamOnboardingCard({ teamName }: { teamName: string }) {
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
         <div>
           <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
-            <Plug className="size-4 text-muted-foreground" /> Required personal integrations (onboarding)
+            <Icon icon={Plug01Icon} className="size-4 text-muted-foreground" /> Required personal integrations
+            (onboarding)
           </h2>
           <p className="mt-0.5 text-sm text-muted-foreground">
             Members in this team are prompted in Work → Connections until they connect each checked integration.
@@ -293,7 +295,7 @@ function TeamDetail({ team, onBack }: { team: TeamRow; onBack: () => void }) {
         back={{ label: "Teams", onClick: onBack }}
       />
       <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
-        <Info className="mt-0.5 size-4 shrink-0" />
+        <Icon icon={InformationCircleIcon} className="mt-0.5 size-4 shrink-0" />
         <span>
           Membership for this team is owned by your identity provider / SCIM directory. Add or remove members in the
           matching identity provider group.

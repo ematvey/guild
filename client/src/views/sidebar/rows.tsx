@@ -1,20 +1,21 @@
 import { useRef, useState, type HTMLAttributes } from "react";
 import { FadeTitle } from "./chrome";
 import {
-  Archive,
-  ArrowCounterClockwise,
-  Stack,
-  CalendarDot,
-  Cloud,
-  DotsThreeVertical,
-  SpinnerGap,
-  ChatCircle,
-  PencilSimple,
-  PushPin,
-  Plus,
-  Repeat,
-  Trash,
-} from "@phosphor-icons/react";
+  Add01Icon,
+  Archive02Icon,
+  Calendar03Icon,
+  CloudIcon,
+  Delete02Icon,
+  Layers01Icon,
+  Loading02Icon,
+  Message01Icon,
+  MoreVerticalIcon,
+  PencilEdit01Icon,
+  PinIcon,
+  RepeatIcon,
+  RotateCcwIcon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -92,34 +93,34 @@ function RowActions({
     <DropdownMenu modal={false} open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>
         <button type="button" aria-label="Row actions" title="Row actions" className={ROW_BUTTON}>
-          <DotsThreeVertical aria-hidden="true" className="size-4" />
+          <Icon icon={MoreVerticalIcon} aria-hidden="true" className="size-4" />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-36">
         {onOpenWorkspace && (
           <DropdownMenuItem onSelect={onOpenWorkspace}>
-            <Stack className="size-4" />
+            <Icon icon={Layers01Icon} className="size-4" />
             Workspace
           </DropdownMenuItem>
         )}
         {onPin && (
           <DropdownMenuItem onSelect={onPin}>
-            <PushPin aria-hidden="true" className="size-4" />
+            <Icon icon={PinIcon} aria-hidden="true" className="size-4" />
             {pinned ? "Unpin" : "Pin"}
           </DropdownMenuItem>
         )}
         {onRename && (
           <DropdownMenuItem onSelect={() => onRename()}>
-            <PencilSimple className="size-4" />
+            <Icon icon={PencilEdit01Icon} className="size-4" />
             Rename
           </DropdownMenuItem>
         )}
         {onArchive && (
           <DropdownMenuItem onSelect={() => onArchive()}>
             {archiveLabel === "Unarchive" ? (
-              <ArrowCounterClockwise className="size-4" />
+              <Icon icon={RotateCcwIcon} className="size-4" />
             ) : (
-              <Archive className="size-4" />
+              <Icon icon={Archive02Icon} className="size-4" />
             )}
             {archiveLabel ?? "Archive"}
           </DropdownMenuItem>
@@ -128,7 +129,7 @@ function RowActions({
           <>
             <DropdownMenuSeparator />
             <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => onDelete()}>
-              <Trash className="size-4" />
+              <Icon icon={Delete02Icon} className="size-4" />
               Delete
             </DropdownMenuItem>
           </>
@@ -162,7 +163,8 @@ function RowStatus({ status }: { status: RowState }) {
       );
     case "working":
       return (
-        <SpinnerGap
+        <Icon
+          icon={Loading02Icon}
           className="size-4 shrink-0 animate-spin text-muted-foreground"
           aria-label={status.generating ? "Generating" : "Working"}
         />
@@ -260,7 +262,9 @@ export function ChatListItem({
         type="button"
         className="flex h-8 min-w-0 flex-1 items-center gap-1.5 pl-2 text-left outline-none"
       >
-        {showChatIcon && <ChatCircle aria-hidden="true" className="mr-0.5 size-4 shrink-0 text-muted-foreground" />}
+        {showChatIcon && (
+          <Icon icon={Message01Icon} aria-hidden="true" className="mr-0.5 size-4 shrink-0 text-muted-foreground" />
+        )}
         <span className="flex min-w-0 flex-1 items-baseline gap-2">
           <span className="flex min-w-0">
             {displayTitle === "" ? (
@@ -274,16 +278,21 @@ export function ChatListItem({
         </span>
         <RowStatus status={status} />
         {routine !== undefined ? (
-          <Repeat
+          <Icon
+            icon={RepeatIcon}
             data-routine-mark
             aria-label={`Scheduled task: ${routine}`}
             className="size-3.5 shrink-0 text-muted-foreground"
           >
             <title>{`Scheduled task: ${routine}`}</title>
-          </Repeat>
+          </Icon>
         ) : (
           scheduledTask && (
-            <CalendarDot aria-label="Scheduled task run" className="size-3.5 shrink-0 text-muted-foreground" />
+            <Icon
+              icon={Calendar03Icon}
+              aria-label="Scheduled task run"
+              className="size-3.5 shrink-0 text-muted-foreground"
+            />
           )
         )}
         {lastActivity && (
@@ -377,7 +386,7 @@ export function ProjectHeader({
         title="Cloud project"
         className="flex w-32 min-w-0 max-w-[42%] shrink-0 items-center gap-1.5 text-sm text-muted-foreground"
       >
-        <Cloud aria-hidden="true" className="size-3.5 shrink-0" />
+        <Icon icon={CloudIcon} aria-hidden="true" className="size-3.5 shrink-0" />
         <FadeTitle text="Cloud" fadeWidth={10} />
       </span>
     ) : null);
@@ -389,7 +398,7 @@ export function ProjectHeader({
       className={ROW_BUTTON}
       onClick={onOpenWorkspace}
     >
-      <Stack aria-hidden="true" className="size-3.5" />
+      <Icon icon={Layers01Icon} aria-hidden="true" className="size-3.5" />
     </button>
   );
   const newChatButton = onNewChat && (
@@ -400,7 +409,7 @@ export function ProjectHeader({
       className={ROW_BUTTON}
       onClick={onNewChat}
     >
-      <Plus aria-hidden="true" className="size-4" />
+      <Icon icon={Add01Icon} aria-hidden="true" className="size-4" />
     </button>
   );
   if (editing) {

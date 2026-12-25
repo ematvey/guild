@@ -1,18 +1,19 @@
 import type { ReactNode } from "react";
-import { Tray, type Icon as PhosphorIcon } from "@phosphor-icons/react";
+import { InboxIcon } from "@hugeicons/core-free-icons";
 
+import { Icon, type IconData } from "./icon";
 import { cn } from "../lib/utils";
 
 /** The standard "nothing here yet" block for a list, a page or a card: an
  *  icon, a heading, an optional hint and an optional action. */
 function EmptyState({
-  icon: Icon = Tray,
+  icon = InboxIcon,
   title,
   hint,
   action,
   className,
 }: {
-  icon?: PhosphorIcon;
+  icon?: IconData;
   title: string;
   hint?: ReactNode;
   action?: ReactNode;
@@ -26,7 +27,7 @@ function EmptyState({
       )}
     >
       <div className="mb-3 flex size-11 items-center justify-center rounded-full border border-border bg-background text-muted-foreground">
-        <Icon className="size-5" />
+        <Icon icon={icon} className="size-5" />
       </div>
       <p className="text-lg font-semibold tracking-tight">{title}</p>
       {hint !== undefined && <div className="mt-1 max-w-md text-sm text-muted-foreground">{hint}</div>}

@@ -4,7 +4,8 @@
 
 import { useState } from "react";
 import { toast } from "sonner";
-import { Copy, Key, Plus } from "@phosphor-icons/react";
+import { Add01Icon, Copy01Icon, Key01Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { Input } from "@guild/ui/components/input";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
@@ -64,7 +65,7 @@ function Snippet({ label, code }: { label: string; code: string }) {
           className="h-6 px-2 text-sm"
           onClick={() => void copyText(code)}
         >
-          <Copy className="size-3" /> Copy
+          <Icon icon={Copy01Icon} className="size-3" /> Copy
         </Button>
       </div>
       <pre className="overflow-x-auto rounded-lg border border-border bg-muted p-3 text-sm leading-relaxed">
@@ -287,7 +288,7 @@ codex --model "${exampleModel}"`,
             title="New API key"
             onClick={() => setCreating(true)}
           >
-            <Plus />
+            <Icon icon={Add01Icon} />
           </Button>
         }
       />
@@ -296,7 +297,7 @@ codex --model "${exampleModel}"`,
         <div className="flex items-center justify-between gap-2">
           <h2 className="font-semibold">Personal API keys</h2>
           <Button type="button" variant="outline" size="sm" onClick={() => setCreating(true)}>
-            <Plus className="size-3.5" /> New API key
+            <Icon icon={Add01Icon} className="size-3.5" /> New API key
           </Button>
         </div>
 
@@ -315,7 +316,7 @@ codex --model "${exampleModel}"`,
             {keys.map((k) => (
               <div key={k.id} className="flex items-center justify-between gap-2 py-2.5 text-sm">
                 <div className="flex min-w-0 items-center gap-2">
-                  <Key className="size-3.5 shrink-0 text-muted-foreground" />
+                  <Icon icon={Key01Icon} className="size-3.5 shrink-0 text-muted-foreground" />
                   <div className="min-w-0">
                     <p className="break-words">{k.name}</p>
                     <p className="text-sm text-muted-foreground">
@@ -358,7 +359,7 @@ codex --model "${exampleModel}"`,
                 aria-label="Copy gateway Base URL"
                 onClick={() => void copyText(gatewayBase, "Base URL copied")}
               >
-                <Copy className="size-3" /> Copy
+                <Icon icon={Copy01Icon} className="size-3" /> Copy
               </Button>
             </dd>
           </div>
@@ -374,7 +375,7 @@ codex --model "${exampleModel}"`,
                 aria-label="Copy Anthropic Base URL"
                 onClick={() => void copyText(anthropicBase, "Anthropic Base URL copied")}
               >
-                <Copy className="size-3" /> Copy
+                <Icon icon={Copy01Icon} className="size-3" /> Copy
               </Button>
             </dd>
           </div>
@@ -421,7 +422,7 @@ codex --model "${exampleModel}"`,
                       onClick={() => void copyText(rt.model, `Copied ${rt.model}`)}
                     >
                       <span>{rt.model}</span>
-                      <Copy className="size-3 text-muted-foreground" />
+                      <Icon icon={Copy01Icon} className="size-3 text-muted-foreground" />
                     </Button>
                     {showAlias && <span className="text-sm text-muted-foreground">{rt.alias}</span>}
                   </div>
