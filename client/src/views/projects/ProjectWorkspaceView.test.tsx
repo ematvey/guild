@@ -321,4 +321,29 @@ describe("ProjectWorkspaceView", () => {
     );
     expect((screen.getByLabelText("Start a chat in Alpha") as HTMLTextAreaElement).value).toBe("");
   });
+
+  it("stops Project Home file drag/drop events from bubbling to an outer drop target", () => {
+    const projectId = "018f0b7c-0000-7000-8000-000000000072";
+    const parentOnDragOver = vi.fn();
+    const parentOnDrop = vi.fn();
+
+    projectsStore.set([makeProject(projectId, { name: "Drop Home", linked_spaces: [] })]);
+    archivedProjectsStore.set([]);
+    applyChatList([]);
+
+    render(
+      <div onDragOver={parentOnDragOver} onDrop={parentOnDrop}>
+        <ProjectWorkspaceView projectId={projectId} onOpenChat={() => {}} onNewChat={() => {}} />
+      </div>,
+    );
+
+    const textarea = screen.getByLabelText("Start a chat in Drop Home");
+    const file = new File(["hello"], "spec.txt", { type: "text/plain" });
+    fireEvent.dragOver(textarea, { dataTransfer: { types: ["Files"], files: [file] } });
+    fireEvent.drop(textarea, { dataTransfer: { types: ["Files"], files: [file] } });
+
+    expect(parentOnDragOver).not.toHaveBeenCalled();
+    expect(parentOnDrop).not.toHaveBeenCalled();
+    expect(screen.getByText("spec.txt")).toBeDefined();
+  });
 });

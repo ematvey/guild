@@ -1004,9 +1004,11 @@ export function ProjectWorkspaceView({
                 onDragOver={(e) => {
                   if (![...e.dataTransfer.types].includes("Files")) return;
                   e.preventDefault();
+                  e.stopPropagation();
                   setComposerDragOver(true);
                 }}
                 onDragLeave={(e) => {
+                  e.stopPropagation();
                   if (!e.currentTarget.contains(e.relatedTarget as Node)) setComposerDragOver(false);
                 }}
                 onDrop={(e) => {
@@ -1014,6 +1016,7 @@ export function ProjectWorkspaceView({
                   setComposerDragOver(false);
                   if (files.length === 0) return;
                   e.preventDefault();
+                  e.stopPropagation();
                   addHomeFiles(files);
                 }}
                 className={`rounded-3xl bg-[var(--chat-composer-background,var(--secondary))] p-2 text-sm transition-shadow ${

@@ -662,7 +662,7 @@ export const ChatPanel = memo(function ChatPanel({
         {...titleBarDrag}
         className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${hasTopHeader && !isMobile && !sidebarCollapsed ? "-mt-[44px]" : ""}`}
         onDragOver={(e) => {
-          if (![...e.dataTransfer.types].includes("Files")) return;
+          if (routePage || ![...e.dataTransfer.types].includes("Files")) return;
           e.preventDefault();
           setDragOver(true);
         }}
@@ -671,6 +671,7 @@ export const ChatPanel = memo(function ChatPanel({
           if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragOver(false);
         }}
         onDrop={(e) => {
+          if (routePage) return;
           const files = Array.from(e.dataTransfer.files ?? []);
           if (files.length === 0) return;
           e.preventDefault();

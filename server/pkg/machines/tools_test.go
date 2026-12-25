@@ -213,3 +213,72 @@ func TestToolHandlerApprovedRootsAndExactApprovals(t *testing.T) {
 			len(mbRoot.Label), utf8.ValidString(mbRoot.Label), mbRoot.Label)
 	}
 }
+
+func TestUpsertConnectedCascadesMachineIDToApprovedRoots(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	userID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'alice@example.com', '', 'member')`,
+		userID, orgID,
+	); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+
+	store := machines.NewStore(pool)
+	oldID := "mach-old-" + crypto.UUIDv7()
+	newID := "mach-new-" + crypto.UUIDv7()
+	label := "Workstation"
+	fp := "hw-fp-cascade-test"
+	osName := "linux"
+
+	if _, err := store.UpsertConnected(ctx, machines.UpsertInput{
+		MachineID:           oldID,
+		OrgID:               orgID,
+		UserID:              userID,
+		Label:               &label,
+		HardwareFingerprint: &fp,
+		OS:                  &osName,
+	}); err != nil {
+		t.Fatalf("initial UpsertConnected: %v", err)
+	}
+
+	root, err := store.AddRoot(ctx, orgID, userID, oldID, "/home/user/workspace", "Workspace")
+	if err != nil {
+		t.Fatalf("AddRoot: %v", err)
+	}
+
+	outcome, err := store.UpsertConnected(ctx, machines.UpsertInput{
+		MachineID:           newID,
+		OrgID:               orgID,
+		UserID:              userID,
+		Label:               &label,
+		HardwareFingerprint: &fp,
+		OS:                  &osName,
+	})
+	if err != nil {
+		t.Fatalf("reconnect UpsertConnected with new machine_id failed: %v", err)
+	}
+	if outcome.AdoptedFrom == nil || *outcome.AdoptedFrom != oldID || outcome.Row.MachineID != newID {
+		t.Fatalf("expected adoption from %q to %q, got %+v", oldID, newID, outcome)
+	}
+
+	listed, err := store.ListForUser(ctx, orgID, userID)
+	if err != nil {
+		t.Fatalf("ListForUser: %v", err)
+	}
+	if len(listed) != 1 || listed[0].MachineID != newID {
+		t.Fatalf("expected single adopted machine %q, got %+v", newID, listed)
+	}
+	if len(listed[0].Roots) != 1 || listed[0].Roots[0].ID != root.ID || listed[0].Roots[0].MachineID != newID {
+		t.Fatalf("expected approved root %q to cascade to %q, got %+v", root.ID, newID, listed[0].Roots)
+	}
+}

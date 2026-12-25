@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS machine_roots (
     id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     org_id      UUID NOT NULL,
     user_id     UUID NOT NULL,
-    machine_id  TEXT NOT NULL REFERENCES machines(machine_id) ON DELETE CASCADE,
+    machine_id  TEXT NOT NULL REFERENCES machines(machine_id) ON UPDATE CASCADE ON DELETE CASCADE,
     label       TEXT NOT NULL DEFAULT '',
     folder      TEXT NOT NULL,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
