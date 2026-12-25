@@ -872,3 +872,51 @@ func TestAdminLinksAndViewsPrivateSpaceInProject(t *testing.T) {
 			got.LinkedSpaceCount, got.LinkedSpaces, err)
 	}
 }
+
+func TestListLinkedSpacesSingleConnPoolNoDeadlock(t *testing.T) {
+	pool, store, _, _, orgID, aliceID, bobID, _ := setupProjectFixture(t)
+	ctx := context.Background()
+
+	proj, err := store.CreateWithOptions(ctx, orgID, aliceID, projects.CreateOptions{Name: "Single Conn Proj"})
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO project_access (project_id, user_id, level) VALUES ($1::uuid, $2::uuid, 'read')`,
+		proj.ID, bobID,
+	); err != nil {
+		t.Fatalf("share project: %v", err)
+	}
+	spaceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO spaces (id, org_id, owner_user_id, name, description, visibility, auto_search, agent_writable, kind)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, 'Private Space', '', 'private', false, false, 'standalone')`,
+		spaceID, orgID, aliceID,
+	); err != nil {
+		t.Fatalf("insert space: %v", err)
+	}
+	if _, err := store.LinkSpace(ctx, orgID, proj.ID, spaceID, aliceID, false); err != nil {
+		t.Fatalf("link space: %v", err)
+	}
+
+	// Open a 1-connection pool against the same database to prove ListLinkedSpaces
+	// releases the outer rows before running countMembersMissingSpaceAccess.
+	cfg := pool.Config().Copy()
+	cfg.MaxConns = 1
+	singlePool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatalf("new single-conn pool: %v", err)
+	}
+	defer singlePool.Close()
+
+	singleStore := projects.NewStore(singlePool)
+	tctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	items, err := singleStore.ListLinkedSpaces(tctx, orgID, proj.ID, aliceID, false)
+	if err != nil {
+		t.Fatalf("ListLinkedSpaces on 1-conn pool failed: %v", err)
+	}
+	if len(items) != 1 || items[0].MissingMembersCount != 1 {
+		t.Fatalf("expected 1 linked space with MissingMembersCount=1, got %+v", items)
+	}
+}

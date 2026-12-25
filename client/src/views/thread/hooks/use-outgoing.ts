@@ -202,7 +202,7 @@ export function useOutgoing(deps: OutgoingDeps) {
         },
       });
     const keepDraftDuringUpload = target !== null && command.attachments.length > 0;
-    if (!keepDraftDuringUpload) detachDraft();
+    if (!keepDraftDuringUpload && !command.preserveOriginDraft) detachDraft();
     if (command.accepted) {
       deliveringRef.current.delete(command.id);
       return;
@@ -218,16 +218,19 @@ export function useOutgoing(deps: OutgoingDeps) {
       if (loadSeq.current !== mySeq || openChatIdRef.current !== command.originChatId) return;
       // No follow-up typing exists on the frozen composer: the sent content
       // travels as the optimistic send, and the thread opens empty-handed.
+      // Sends originating from Project Home leave the `/chats/new` scratch draft intact.
       writeDraft(draftStorage, cid, "");
-      writeDraft(draftStorage, command.originChatId, "");
       pendingDraftsRef.current.set(cid, []);
-      pendingDraftsRef.current.set(command.originChatId, []);
       persistFiles(cid, []);
-      persistFiles(command.originChatId, []);
-      promptRef.current = "";
-      setPrompt("");
-      setPending([]);
-      requestAnimationFrame(autoGrow);
+      if (!command.preserveOriginDraft) {
+        writeDraft(draftStorage, command.originChatId, "");
+        pendingDraftsRef.current.set(command.originChatId, []);
+        persistFiles(command.originChatId, []);
+        promptRef.current = "";
+        setPrompt("");
+        setPending([]);
+        requestAnimationFrame(autoGrow);
+      }
       // Seed the created chat's view with the sent message so the route
       // push lands straight on the thread — no skeleton in between.
       store.mutate((r) =>
@@ -308,7 +311,7 @@ export function useOutgoing(deps: OutgoingDeps) {
         },
         submit: async (cid, id, body) => {
           if (!mountedRef.current) throw new Error("Chat session closed");
-          if (keepDraftDuringUpload) detachDraft();
+          if (keepDraftDuringUpload && !command.preserveOriginDraft) detachDraft();
           rememberCommand(localStorage, outgoingScope, command);
           await sendChatNoStream(
             cid,
@@ -354,6 +357,7 @@ export function useOutgoing(deps: OutgoingDeps) {
       attachments?: DraftAttachment[];
       spaceRefs?: SpaceRef[];
       approvalMode?: ChatApprovalMode | "default";
+      preserveOriginDraft?: boolean;
     },
   ) => {
     if (!mountedRef.current || !filesReady) return;
@@ -426,6 +430,7 @@ export function useOutgoing(deps: OutgoingDeps) {
       projectId: outgoingProjectId(pickedProjectRef.current),
       prepareLocally: HAS_ENGINE,
       sendMode: busy ? (mode === "stop_and_send" ? "stop_and_send" : "queue") : undefined,
+      ...(override?.preserveOriginDraft ? { preserveOriginDraft: true } : {}),
       ...(spaceRefs.length > 0 ? { spaceRefs } : {}),
       attachments,
     });

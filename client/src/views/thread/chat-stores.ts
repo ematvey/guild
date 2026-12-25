@@ -67,6 +67,10 @@ export const subagentTreesStore = createStore<Record<string, ChatSubagentNode[]>
 export const projectsStore = createStore<Project[] | null>(null);
 export const archivedProjectsStore = createStore<Project[] | null>(null);
 
+/** Monotonic generation incremented on session reset and socket reconnect so
+ *  in-flight pagination responses from an older session/connection are discarded. */
+let storeGeneration = 0;
+
 /** Older active/archived rows loaded via "Show more" (beyond the WS head window). */
 let pagedActiveRows = new Map<string, ChatSummary>();
 let pagedArchivedRows = new Map<string, ChatSummary>();
@@ -102,6 +106,7 @@ function cursorFromHead(rows: ChatSummary[], pageSize: number): ChatListCursor |
 /** Back to nothing pushed: a new workspace scope starts from an empty
  *  sidebar, never the previous one's rows. */
 export function resetChatStores(): void {
+  storeGeneration += 1;
   pagedActiveRows = new Map();
   pagedArchivedRows = new Map();
   hydratedChatRows = new Map();
@@ -112,6 +117,18 @@ export function resetChatStores(): void {
   subagentTreesStore.reset();
   projectsStore.reset();
   archivedProjectsStore.reset();
+}
+
+/** Clears cached older pages, sync-hydrated rows, and pagination cursors on
+ *  socket reconnect so stale rows changed while offline never linger across
+ *  the fresh head push. Leaves `chatsStore`/`archivedChatsStore` visible
+ *  until the fresh lists land (no skeleton flash). */
+export function invalidatePagedChatCaches(): void {
+  storeGeneration += 1;
+  pagedActiveRows = new Map();
+  pagedArchivedRows = new Map();
+  hydratedChatRows = new Map();
+  chatPaginationStore.set(emptyPagination());
 }
 
 /** A whole pushed list: replaces the WS head rows, preserves older pages the
@@ -366,6 +383,7 @@ export async function loadMoreRecentChats(): Promise<void> {
     );
   if (!cursor) return;
 
+  const gen = storeGeneration;
   chatPaginationStore.update((prev) => ({
     ...prev,
     recent: { ...prev.recent, loading: true },
@@ -378,6 +396,7 @@ export async function loadMoreRecentChats(): Promise<void> {
       beforeActivity: cursor.before_activity,
       beforeId: cursor.before_id,
     });
+    if (gen !== storeGeneration) return;
     for (const row of page.chats) {
       pagedActiveRows.set(row.id, row);
     }
@@ -393,6 +412,7 @@ export async function loadMoreRecentChats(): Promise<void> {
       },
     }));
   } catch {
+    if (gen !== storeGeneration) return;
     chatPaginationStore.update((prev) => ({
       ...prev,
       recent: { ...prev.recent, loading: false },
@@ -415,6 +435,7 @@ export async function loadMoreProjectChats(projectId: string): Promise<void> {
     );
   if (!cursor) return;
 
+  const gen = storeGeneration;
   chatPaginationStore.update((prev) => ({
     ...prev,
     projects: {
@@ -430,6 +451,7 @@ export async function loadMoreProjectChats(projectId: string): Promise<void> {
       beforeActivity: cursor.before_activity,
       beforeId: cursor.before_id,
     });
+    if (gen !== storeGeneration) return;
     for (const row of page.chats) {
       pagedActiveRows.set(row.id, row);
     }
@@ -448,6 +470,7 @@ export async function loadMoreProjectChats(projectId: string): Promise<void> {
       },
     }));
   } catch {
+    if (gen !== storeGeneration) return;
     chatPaginationStore.update((prev) => ({
       ...prev,
       projects: {
@@ -467,6 +490,7 @@ export async function loadMoreArchivedChats(): Promise<void> {
   const cursor = state.archived.cursor ?? cursorFromHead(archivedChatsStore.get() ?? [], ARCHIVED_PAGE_INITIAL);
   if (!cursor) return;
 
+  const gen = storeGeneration;
   chatPaginationStore.update((prev) => ({
     ...prev,
     archived: { ...prev.archived, loading: true },
@@ -479,6 +503,7 @@ export async function loadMoreArchivedChats(): Promise<void> {
       beforeActivity: cursor.before_activity,
       beforeId: cursor.before_id,
     });
+    if (gen !== storeGeneration) return;
     for (const row of page.chats) {
       pagedArchivedRows.set(row.id, row);
     }
@@ -493,6 +518,7 @@ export async function loadMoreArchivedChats(): Promise<void> {
       },
     }));
   } catch {
+    if (gen !== storeGeneration) return;
     chatPaginationStore.update((prev) => ({
       ...prev,
       archived: { ...prev.archived, loading: false },
@@ -509,6 +535,7 @@ export async function loadMoreProjectArchivedChats(projectId: string): Promise<v
   if (scope?.paged && !scope.hasMore) return;
   if (!scope?.paged && !state.archived.hasMore) return;
 
+  const gen = storeGeneration;
   const cursor = scope?.paged ? scope.cursor : null;
   chatPaginationStore.update((prev) => ({
     ...prev,
@@ -530,6 +557,7 @@ export async function loadMoreProjectArchivedChats(projectId: string): Promise<v
       limit: PROJECT_PAGE_STEP,
       ...(cursor ? { beforeActivity: cursor.before_activity, beforeId: cursor.before_id } : {}),
     });
+    if (gen !== storeGeneration) return;
     for (const row of page.chats) {
       pagedArchivedRows.set(row.id, row);
     }
@@ -547,6 +575,7 @@ export async function loadMoreProjectArchivedChats(projectId: string): Promise<v
       },
     }));
   } catch {
+    if (gen !== storeGeneration) return;
     chatPaginationStore.update((prev) => ({
       ...prev,
       projectArchived: {

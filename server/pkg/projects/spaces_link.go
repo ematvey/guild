@@ -124,7 +124,11 @@ func (s *Store) ListLinkedSpaces(ctx context.Context, orgID, projectID, userID s
 	}
 	defer rows.Close()
 
-	out := make([]LinkedSpace, 0)
+	type scannedSpace struct {
+		item       LinkedSpace
+		spaceOwner string
+	}
+	scanned := make([]scannedSpace, 0)
 	for rows.Next() {
 		var item LinkedSpace
 		var spaceOwner string
@@ -133,15 +137,26 @@ func (s *Store) ListLinkedSpaces(ctx context.Context, orgID, projectID, userID s
 			&item.SpaceID, &item.Name, &item.Description, &item.Visibility, &spaceOwner,
 			&item.AgentWritable, &item.DocumentCount, &item.CanEdit, &createdAt,
 		); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		item.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
 		item.CanShareSpace = isAdmin || spaceOwner == userID
+		scanned = append(scanned, scannedSpace{item: item, spaceOwner: spaceOwner})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	out := make([]LinkedSpace, 0, len(scanned))
+	for _, row := range scanned {
+		item := row.item
 		if item.Visibility != "org" {
 			if projVis == "org" {
 				item.MissingOrgWide = true
 			} else if len(projMembers) > 1 {
-				missing, merr := s.countMembersMissingSpaceAccess(ctx, item.SpaceID, spaceOwner, projMembers)
+				missing, merr := s.countMembersMissingSpaceAccess(ctx, item.SpaceID, row.spaceOwner, projMembers)
 				if merr != nil {
 					return nil, merr
 				}
@@ -149,9 +164,6 @@ func (s *Store) ListLinkedSpaces(ctx context.Context, orgID, projectID, userID s
 			}
 		}
 		out = append(out, item)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	return out, nil
 }

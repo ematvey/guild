@@ -36,6 +36,10 @@ export type OutgoingCommand = {
   projectFolder?: string;
   prepareLocally: boolean;
   sendMode?: "queue" | "stop_and_send";
+  /** True when the send originated outside the `/chats/new` scratch composer
+   *  (e.g. Project Home), so opening the created chat must not clear the
+   *  scratch composer's draft or attachments. */
+  preserveOriginDraft?: boolean;
   spaceRefs?: SpaceRef[];
   attachments: DraftAttachment[];
   uploaded: Map<string, MessageAttachmentMeta>;

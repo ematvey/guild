@@ -604,6 +604,7 @@ export const ChatPanel = memo(function ChatPanel({
         attachments: opts.attachments,
         spaceRefs: opts.spaceRefs,
         approvalMode: opts.approvalMode,
+        preserveOriginDraft: true,
       });
       return true;
     },

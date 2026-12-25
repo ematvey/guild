@@ -13,6 +13,7 @@ import {
   chatPaginationStore,
   chatsStore,
   chatStatusStore,
+  invalidatePagedChatCaches,
   loadMoreArchivedChats,
   loadMoreProjectChats,
   loadMoreRecentChats,
@@ -241,5 +242,45 @@ describe("chat stores", () => {
     // Deleting it removes it cleanly.
     removeChatRow("old-deep-link");
     expect(chatsStore.get()?.map((c) => c.id)).not.toContain("old-deep-link");
+  });
+
+  it("discards in-flight pagination responses after resetChatStores and clears stale paged caches on reconnect", async () => {
+    let resolvePage!: (value: chatsApi.ChatListPage) => void;
+    const spy = vi.spyOn(chatsApi, "listChatsPage").mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePage = resolve;
+        }),
+    );
+    try {
+      applyChatList([row("head-1", "2026-11-05T00:00:00Z")], { hasMore: true });
+      const pending = loadMoreRecentChats();
+      // User signs out / switches workspaces before the page response lands.
+      resetChatStores();
+      resolvePage({
+        chats: [row("stale-from-old-session", "2026-10-01T00:00:00Z")],
+        hasMore: false,
+        nextCursor: null,
+      });
+      await pending;
+      expect(chatsStore.get()).toBeNull();
+      expect(chatPaginationStore.get().recent.paged).toBe(false);
+
+      // Reconnect invalidates cached older pages so rows deleted/archived offline disappear.
+      applyChatList([row("head-2", "2026-11-06T00:00:00Z")], { hasMore: true });
+      spy.mockResolvedValueOnce({
+        chats: [row("deleted-offline", "2026-10-01T00:00:00Z")],
+        hasMore: true,
+        nextCursor: { before_activity: "2026-10-01T00:00:00Z", before_id: "deleted-offline" },
+      });
+      await loadMoreRecentChats();
+      expect(chatsStore.get()?.map((c) => c.id)).toContain("deleted-offline");
+
+      invalidatePagedChatCaches();
+      applyChatList([row("head-2", "2026-11-06T00:00:00Z")], { hasMore: true });
+      expect(chatsStore.get()?.map((c) => c.id)).not.toContain("deleted-offline");
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

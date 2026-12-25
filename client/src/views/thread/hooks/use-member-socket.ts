@@ -20,6 +20,7 @@ import {
   bumpChatActivity,
   chatsStore,
   chatStatusStore,
+  invalidatePagedChatCaches,
   projectsStore,
   removeChatRow,
   resetSubagentTrees,
@@ -280,6 +281,7 @@ export function useMemberSocket(deps: MemberSocketDeps) {
         readSentRef.current.clear();
         // The reconnect sync's state re-derives each open view in full.
         store.mutate((r) => r.invalidate());
+        invalidatePagedChatCaches();
         resetSubagentTrees();
         resetAgentSlices();
       },
