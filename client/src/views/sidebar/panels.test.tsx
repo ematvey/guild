@@ -28,6 +28,8 @@ describe("ChatListItem", () => {
     expect(html).toContain("Deploy notes");
     expect(html).toContain("bg-sidebar-accent");
     expect(html).toContain("Row actions");
+    expect(html).toContain("pointer-coarse:hidden");
+    expect(html).not.toContain("pointer-coarse:max-w-none");
   });
 
   it("leads a routine's chat with the routine mark", () => {

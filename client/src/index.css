@@ -913,3 +913,14 @@ html[data-work-ui] body .guild-tiptap td,
   color: var(--muted-foreground);
   opacity: 0.55;
 }
+
+@media (pointer: coarse) {
+  /* Suppress iOS Safari's native touch callout on chrome controls so Guild's
+     global long-press context menu opens cleanly instead. */
+  [data-slot="sheet-content"] button,
+  [data-slot="sheet-content"] a,
+  header button,
+  header a {
+    -webkit-touch-callout: none;
+  }
+}

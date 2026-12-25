@@ -4,8 +4,10 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./index.css";
 import "./scroll-activity";
+import { installTouchContextMenu } from "./lib/touch-context-menu";
 import { ensureServiceWorker, resubmitSubscription } from "./lib/push";
 
+installTouchContextMenu();
 ensureServiceWorker();
 void resubmitSubscription();
 

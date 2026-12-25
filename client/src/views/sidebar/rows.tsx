@@ -18,11 +18,13 @@ import {
   Trash,
 } from "@phosphor-icons/react";
 import {
+  type ContextMenuPoint,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  PointerContextMenu,
 } from "@guild/ui/components/dropdown-menu";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { FadeText } from "@guild/ui/components/fade-text";
@@ -64,7 +66,69 @@ const ROW_FOCUS = "has-[>button:focus-visible]:bg-sidebar-accent";
 const ROW_BUTTON =
   "flex h-6 w-5 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground data-[state=open]:bg-sidebar-accent";
 const ROW_ACTIONS =
-  "flex max-w-0 shrink-0 items-center overflow-hidden group-hover/row:max-w-none group-focus-within/row:max-w-none group-has-[[data-state=open]]/row:max-w-none pointer-coarse:max-w-none";
+  "flex max-w-0 shrink-0 items-center overflow-hidden group-hover/row:max-w-none group-focus-within/row:max-w-none group-has-[[data-state=open]]/row:max-w-none pointer-coarse:hidden";
+
+type RowActionProps = {
+  onMoveToProject?: () => void;
+  onRename?: () => void;
+  onArchive?: () => void;
+  onDelete?: () => void;
+  pinned?: boolean;
+  onPin?: () => void;
+  archiveLabel?: string;
+};
+
+function RowActionItems({
+  onMoveToProject,
+  onRename,
+  onArchive,
+  onDelete,
+  pinned,
+  onPin,
+  archiveLabel,
+}: RowActionProps) {
+  return (
+    <>
+      {onPin && (
+        <DropdownMenuItem onSelect={onPin}>
+          <PushPin aria-hidden="true" className="size-4" />
+          {pinned ? "Unpin" : "Pin"}
+        </DropdownMenuItem>
+      )}
+      {onMoveToProject && (
+        <DropdownMenuItem onSelect={onMoveToProject}>
+          <Folder aria-hidden="true" className="size-4" />
+          Move to project
+        </DropdownMenuItem>
+      )}
+      {onRename && (
+        <DropdownMenuItem onSelect={() => onRename()}>
+          <PencilSimple className="size-4" />
+          Rename
+        </DropdownMenuItem>
+      )}
+      {onArchive && (
+        <DropdownMenuItem onSelect={() => onArchive()}>
+          {archiveLabel === "Unarchive" ? (
+            <ArrowCounterClockwise className="size-4" />
+          ) : (
+            <Archive className="size-4" />
+          )}
+          {archiveLabel ?? "Archive"}
+        </DropdownMenuItem>
+      )}
+      {onDelete && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => onDelete()}>
+            <Trash className="size-4" />
+            Delete
+          </DropdownMenuItem>
+        </>
+      )}
+    </>
+  );
+}
 
 function RowActions({
   onMoveToProject,
@@ -76,14 +140,7 @@ function RowActions({
   archiveLabel,
   open,
   onOpenChange,
-}: {
-  onMoveToProject?: () => void;
-  onRename?: () => void;
-  onArchive?: () => void;
-  onDelete?: () => void;
-  pinned?: boolean;
-  onPin?: () => void;
-  archiveLabel?: string;
+}: RowActionProps & {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }) {
@@ -96,43 +153,15 @@ function RowActions({
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-36">
-        {onPin && (
-          <DropdownMenuItem onSelect={onPin}>
-            <PushPin aria-hidden="true" className="size-4" />
-            {pinned ? "Unpin" : "Pin"}
-          </DropdownMenuItem>
-        )}
-        {onMoveToProject && (
-          <DropdownMenuItem onSelect={onMoveToProject}>
-            <Folder aria-hidden="true" className="size-4" />
-            Move to project
-          </DropdownMenuItem>
-        )}
-        {onRename && (
-          <DropdownMenuItem onSelect={() => onRename()}>
-            <PencilSimple className="size-4" />
-            Rename
-          </DropdownMenuItem>
-        )}
-        {onArchive && (
-          <DropdownMenuItem onSelect={() => onArchive()}>
-            {archiveLabel === "Unarchive" ? (
-              <ArrowCounterClockwise className="size-4" />
-            ) : (
-              <Archive className="size-4" />
-            )}
-            {archiveLabel ?? "Archive"}
-          </DropdownMenuItem>
-        )}
-        {onDelete && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => onDelete()}>
-              <Trash className="size-4" />
-              Delete
-            </DropdownMenuItem>
-          </>
-        )}
+        <RowActionItems
+          onMoveToProject={onMoveToProject}
+          onRename={onRename}
+          onArchive={onArchive}
+          onDelete={onDelete}
+          pinned={pinned}
+          onPin={onPin}
+          archiveLabel={archiveLabel}
+        />
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -247,6 +276,7 @@ export function ChatListItem({
 }) {
   const [editing, setEditing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [contextPoint, setContextPoint] = useState<ContextMenuPoint | null>(null);
   const [hoverPos, setHoverPos] = useState<{ top: number; left: number } | null>(null);
   const rowRef = useRef<HTMLDivElement | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
@@ -254,7 +284,7 @@ export function ChatListItem({
   const displayTitle = stripMarkdown(title);
   const previewText = lastMessagePreview ? stripMarkdown(lastMessagePreview) : "";
   const hoverStamp = formatHoverDateTime(hoverActivity ?? lastActivity);
-  const canHoverPreview = Boolean(!editing && !menuOpen && (displayTitle || previewText || hoverStamp));
+  const canHoverPreview = Boolean(!editing && !menuOpen && !contextPoint && (displayTitle || previewText || hoverStamp));
 
   const clearHover = () => {
     if (hoverTimerRef.current !== null) {
@@ -265,11 +295,11 @@ export function ChatListItem({
   };
 
   useEffect(() => {
-    if (editing || menuOpen) clearHover();
+    if (editing || menuOpen || contextPoint) clearHover();
     return () => {
       if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
     };
-  }, [editing, menuOpen]);
+  }, [editing, menuOpen, contextPoint]);
 
   if (editing) {
     return (
@@ -304,11 +334,12 @@ export function ChatListItem({
           ? (event) => {
               event.preventDefault();
               clearHover();
-              setMenuOpen(true);
+              setMenuOpen(false);
+              setContextPoint({ x: event.clientX, y: event.clientY });
             }
           : undefined
       }
-      className={`${ROW_FOCUS} group/row relative z-0 flex w-full items-center overflow-hidden rounded-lg pr-1 transition-colors hover:z-10 has-[[data-state=open]]:z-10 ${
+      className={`${ROW_FOCUS} group/row relative z-0 flex w-full select-none items-center overflow-hidden rounded-lg pr-1 transition-colors [-webkit-touch-callout:none] hover:z-10 has-[[data-state=open]]:z-10 ${
         active
           ? "guild-sidebar-selected bg-sidebar-accent text-sidebar-foreground"
           : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
@@ -358,19 +389,32 @@ export function ChatListItem({
         )}
       </button>
       {hasActions && (
-        <div className={ROW_ACTIONS}>
-          <RowActions
-            open={menuOpen}
-            onOpenChange={setMenuOpen}
-            onMoveToProject={onMoveToProject}
-            onRename={onRename ? () => setEditing(true) : undefined}
-            onArchive={onArchive}
-            onDelete={onDelete}
-            archiveLabel={archiveLabel}
-            pinned={pinned}
-            onPin={onPin}
-          />
-        </div>
+        <>
+          <div className={ROW_ACTIONS}>
+            <RowActions
+              open={menuOpen}
+              onOpenChange={setMenuOpen}
+              onMoveToProject={onMoveToProject}
+              onRename={onRename ? () => setEditing(true) : undefined}
+              onArchive={onArchive}
+              onDelete={onDelete}
+              archiveLabel={archiveLabel}
+              pinned={pinned}
+              onPin={onPin}
+            />
+          </div>
+          <PointerContextMenu point={contextPoint} onClose={() => setContextPoint(null)} className="min-w-36">
+            <RowActionItems
+              onMoveToProject={onMoveToProject}
+              onRename={onRename ? () => setEditing(true) : undefined}
+              onArchive={onArchive}
+              onDelete={onDelete}
+              archiveLabel={archiveLabel}
+              pinned={pinned}
+              onPin={onPin}
+            />
+          </PointerContextMenu>
+        </>
       )}
       {hoverPos &&
         typeof document !== "undefined" &&
@@ -448,6 +492,8 @@ export function ProjectHeader({
 }) {
   const [editing, setEditing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [contextPoint, setContextPoint] = useState<ContextMenuPoint | null>(null);
+  const hasActions = Boolean(onRename || onArchive || onPin);
   const newChatButton = onNewChat && (
     <button
       type="button"
@@ -474,11 +520,16 @@ export function ProjectHeader({
   }
   return (
     <div
-      className={`${ROW_FOCUS} group/row relative flex w-full items-center overflow-hidden rounded-lg pr-1 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground ${active ? "guild-sidebar-selected bg-sidebar-accent text-sidebar-foreground" : ""}`}
-      onContextMenu={(event) => {
-        event.preventDefault();
-        setMenuOpen(true);
-      }}
+      className={`${ROW_FOCUS} group/row relative flex w-full select-none items-center overflow-hidden rounded-lg pr-1 text-sidebar-foreground [-webkit-touch-callout:none] hover:bg-sidebar-accent hover:text-sidebar-foreground ${active ? "guild-sidebar-selected bg-sidebar-accent text-sidebar-foreground" : ""}`}
+      onContextMenu={
+        hasActions
+          ? (event) => {
+              event.preventDefault();
+              setMenuOpen(false);
+              setContextPoint({ x: event.clientX, y: event.clientY });
+            }
+          : undefined
+      }
     >
       <button
         type="button"
@@ -511,17 +562,30 @@ export function ProjectHeader({
         <RowStatus status={status} />
       </button>
       {newChatButton}
-      <div className={ROW_ACTIONS}>
-        <RowActions
-          open={menuOpen}
-          onOpenChange={setMenuOpen}
-          onRename={onRename ? () => setEditing(true) : undefined}
-          onArchive={onArchive}
-          archiveLabel={archiveLabel}
-          pinned={pinned}
-          onPin={onPin}
-        />
-      </div>
+      {hasActions && (
+        <>
+          <div className={ROW_ACTIONS}>
+            <RowActions
+              open={menuOpen}
+              onOpenChange={setMenuOpen}
+              onRename={onRename ? () => setEditing(true) : undefined}
+              onArchive={onArchive}
+              archiveLabel={archiveLabel}
+              pinned={pinned}
+              onPin={onPin}
+            />
+          </div>
+          <PointerContextMenu point={contextPoint} onClose={() => setContextPoint(null)} className="min-w-36">
+            <RowActionItems
+              onRename={onRename ? () => setEditing(true) : undefined}
+              onArchive={onArchive}
+              archiveLabel={archiveLabel}
+              pinned={pinned}
+              onPin={onPin}
+            />
+          </PointerContextMenu>
+        </>
+      )}
     </div>
   );
 }

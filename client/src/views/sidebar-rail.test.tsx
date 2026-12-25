@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { SidebarMenu, WorkSidebarHeader } from "./sidebar-rail";
+import { MobileNavBar } from "./thread/surfaces/route-page";
 
 function menu(extra: Partial<Parameters<typeof SidebarMenu>[0]> = {}) {
   return renderToStaticMarkup(
@@ -41,5 +42,20 @@ describe("SidebarMenu", () => {
       expect(html).toContain('aria-label="Go back"');
       expect(html).toContain('aria-label="Go forward"');
     }
+  });
+
+  it("includes back and forward controls in the mobile drawer header", () => {
+    const mobile = renderToStaticMarkup(<WorkSidebarHeader onClose={() => {}} />);
+    expect(mobile).toContain('aria-label="Go back"');
+    expect(mobile).toContain('aria-label="Go forward"');
+    expect(mobile).toContain('aria-label="Close sidebar"');
+  });
+
+  it("includes sidebar, back, and forward controls in the mobile nav bar", () => {
+    const bar = renderToStaticMarkup(<MobileNavBar onOpenDrawer={() => {}} title="Spaces" />);
+    expect(bar).toContain('aria-label="Open sidebar"');
+    expect(bar).toContain('aria-label="Go back"');
+    expect(bar).toContain('aria-label="Go forward"');
+    expect(bar).toContain("Spaces");
   });
 });

@@ -51,8 +51,36 @@ export function WorkSidebarHeader({
     return (
       <div
         {...titleBarDragDeep}
-        className={`flex shrink-0 items-center justify-end gap-2 px-2 ${TOP_ROW} ${showDivider ? "border-b border-border/60" : "border-b border-transparent"}`}
+        className={`flex shrink-0 items-center justify-between gap-2 px-2 ${TOP_ROW} ${showDivider ? "border-b border-border/60" : "border-b border-transparent"}`}
       >
+        <div className="flex shrink-0 items-center gap-0.5">
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-8 pointer-coarse:size-9"
+            aria-label="Go back"
+            title="Go back"
+            onClick={() => {
+              onClose();
+              window.history.back();
+            }}
+          >
+            <ArrowLeft />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-8 pointer-coarse:size-9"
+            aria-label="Go forward"
+            title="Go forward"
+            onClick={() => {
+              onClose();
+              window.history.forward();
+            }}
+          >
+            <ArrowRight />
+          </Button>
+        </div>
         <CloseSidebarButton onClose={onClose} />
       </div>
     );
