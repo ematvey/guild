@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // An admin section opened by a member's address renders the default section
 // instead, so none of the admin section's requests leave the client.
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../lib/session", () => ({
@@ -19,6 +19,7 @@ import { WorkAppearanceProvider } from "../../theme";
 import { SETTINGS_SECTIONS } from "./settings-catalog";
 import { SettingsSectionPane } from "./settings-sections";
 import { clearSettingsCaches } from "./use-cached-api";
+import { applyGuildMcpServerClients } from "./mcp-server-store";
 
 let fetchMock: ReturnType<typeof vi.fn>;
 let copied: string[];
@@ -133,9 +134,7 @@ describe("SettingsSectionPane", () => {
     expect(screen.getByText("Generic MCP client config")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Copy generic client config" }));
     await waitFor(() => expect(copied).toHaveLength(1));
-    expect(copied[0]).toBe(
-      '{"mcpServers":{"guild":{"type":"http","url":"https://guild.example.test/mcp"}}}',
-    );
+    expect(copied[0]).toBe('{"mcpServers":{"guild":{"type":"http","url":"https://guild.example.test/mcp"}}}');
     fireEvent.click(screen.getByRole("button", { name: "Copy endpoint URL" }));
     await waitFor(() => expect(copied).toHaveLength(2));
     expect(copied[1]).toBe(endpoint);
@@ -198,6 +197,44 @@ describe("SettingsSectionPane", () => {
     fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
     await waitFor(() => expect(deleteCalls).toEqual([`/api/v1/mcp/server/clients/${clientId}`]));
     expect(await screen.findByText("No external clients are connected.")).toBeTruthy();
+  });
+
+  it("updates connected Guild MCP clients from the pushed frame", async () => {
+    fetchMock.mockImplementation((input: string) => {
+      if (input === "/api/v1/mcp/server") {
+        return Promise.resolve(
+          Response.json({
+            endpoint_url: "https://guild.example.test/mcp",
+            oauth_issuer: "https://guild.example.test",
+            scope: "guild",
+            clients: [
+              {
+                id: "00000000-0000-4000-8000-000000000002",
+                client_name: "Old client",
+                created_at: "2026-01-02T03:04:05Z",
+                last_used_at: "2026-01-03T04:05:06Z",
+              },
+            ],
+          }),
+        );
+      }
+      if (input === "/api/v1/mcp/servers") return Promise.resolve(Response.json({ servers: [] }));
+      return new Promise<Response>(() => {});
+    });
+    render(<SettingsSectionPane sectionId="mcp" onDetailChange={() => {}} email="m@example.com" role="member" />);
+    expect(await screen.findByText("Old client")).toBeTruthy();
+    act(() => {
+      applyGuildMcpServerClients([
+        {
+          id: "00000000-0000-4000-8000-000000000003",
+          client_name: "New client",
+          created_at: "2026-01-04T03:04:05Z",
+          last_used_at: "2026-01-05T04:05:06Z",
+        },
+      ]);
+    });
+    expect(screen.getByText("New client")).toBeTruthy();
+    expect(screen.queryByText("Old client")).toBeNull();
   });
 
   it("marks every workspace section admin-only", () => {

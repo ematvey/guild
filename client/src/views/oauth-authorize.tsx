@@ -116,11 +116,7 @@ export function OAuthAuthorizePage({
               </div>
               <div className="space-y-1">
                 <span className="text-sm text-muted-foreground">Redirects to</span>
-                <FadeText
-                  as="div"
-                  className="font-mono text-sm text-muted-foreground"
-                  title={request.redirect_uri}
-                >
+                <FadeText as="div" className="font-mono text-sm text-muted-foreground" title={request.redirect_uri}>
                   {request.redirect_uri}
                 </FadeText>
               </div>

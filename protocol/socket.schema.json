@@ -54,6 +54,7 @@
     "SpaceList": { "$ref": "#/$defs/SpaceList" },
     "SpaceEvent": { "$ref": "#/$defs/SpaceEvent" },
     "MemberConnections": { "$ref": "#/$defs/MemberConnections" },
+    "McpServerClients": { "$ref": "#/$defs/McpServerClients" },
     "Profiles": { "$ref": "#/$defs/Profiles" },
     "AdminProfiles": { "$ref": "#/$defs/AdminProfiles" },
     "Harnesses": { "$ref": "#/$defs/Harnesses" },
@@ -92,7 +93,7 @@
     "WorkServerFrame": {
       "allOf": [
         {"$ref": "#/$defs/ServerFrame"},
-        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "skill_catalog", "app_list", "space_list", "space_event", "member_connections", "profiles", "org_event", "thread_list", "chat_status", "thread_events", "sync_begin", "thread_state", "sync_done", "live_frame", "subagent_tree", "machine_status", "archived_thread_list", "project_list", "machine_list", "chat_tree", "chat_row", "chat_deleted", "context_usage"]}}}
+        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "skill_catalog", "app_list", "space_list", "space_event", "member_connections", "mcp_server_clients", "profiles", "org_event", "thread_list", "chat_status", "thread_events", "sync_begin", "thread_state", "sync_done", "live_frame", "subagent_tree", "machine_status", "archived_thread_list", "project_list", "machine_list", "chat_tree", "chat_row", "chat_deleted", "context_usage"]}}}
       ]
     },
     "ControlServerFrame": {
@@ -153,6 +154,7 @@
         { "$ref": "#/$defs/SpaceList" },
         { "$ref": "#/$defs/SpaceEvent" },
         { "$ref": "#/$defs/MemberConnections" },
+        { "$ref": "#/$defs/McpServerClients" },
         { "$ref": "#/$defs/Profiles" },
         { "$ref": "#/$defs/AdminProfiles" },
         { "$ref": "#/$defs/Harnesses" },
@@ -751,6 +753,29 @@
         "connections": {
           "type": "array",
           "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/MemberConnection" }
+        }
+      }
+    },
+    "McpServerClients": {
+      "description": "The member's connected external MCP clients with their OAuth activity. Sent on connect and whenever a client connects or is revoked.",
+      "type": "object",
+      "required": ["type", "clients"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "mcp_server_clients" },
+        "clients": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "client_name", "created_at", "last_used_at"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string" },
+              "client_name": { "type": "string" },
+              "created_at": { "type": "string" },
+              "last_used_at": { "type": "string" }
+            }
+          }
         }
       }
     },

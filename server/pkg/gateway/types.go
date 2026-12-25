@@ -556,5 +556,8 @@ type CallerIdentity struct {
 	SubagentRunID string
 	ToolAllowlist []string
 	ToolDenylist  []string
+	// MCPOnly marks a Guild OAuth access token issued for the /mcp resource.
+	// Gateway routes outside MCP reject it.
+	MCPOnly       bool
 	internalRunID string
 }

@@ -23,6 +23,7 @@ import (
 	"guild.dev/server/pkg/auth"
 	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/db"
 )
 
 const (
@@ -33,6 +34,8 @@ const (
 	mcpOAuthCodeTTL       = 5 * time.Minute
 	mcpOAuthAccessTTL     = time.Hour
 	mcpOAuthRefreshTTL    = 30 * 24 * time.Hour
+
+	mcpServerClientsNotifyChannel = "guild_mcp_server_clients"
 )
 
 type oauthClient struct {
@@ -838,6 +841,7 @@ func (h *mcpOAuthHandler) exchangeAuthorizationCode(w http.ResponseWriter, r *ht
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to issue tokens")
 		return
 	}
+	h.notifyServerClients(r.Context(), orgID, userID)
 	writeTokenResponse(w, tokens)
 }
 
@@ -891,6 +895,7 @@ func (h *mcpOAuthHandler) exchangeRefreshToken(w http.ResponseWriter, r *http.Re
 			writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to refresh token")
 			return
 		}
+		h.notifyServerClients(r.Context(), orgID, userID)
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "refresh token is invalid, expired, or already rotated")
 		return
 	}
@@ -960,8 +965,8 @@ func (h *mcpOAuthHandler) handleRevoke(w http.ResponseWriter, r *http.Request) {
 		client = c
 	}
 	tokenHash := crypto.SHA256HexString(rawToken)
-	var tokenClientID string
-	err := h.pool.QueryRow(r.Context(), `SELECT client_id FROM oauth_mcp_tokens WHERE token_hash = $1`, tokenHash).Scan(&tokenClientID)
+	var tokenClientID, tokenOrgID, tokenUserID string
+	err := h.pool.QueryRow(r.Context(), `SELECT client_id, org_id::text, user_id::text FROM oauth_mcp_tokens WHERE token_hash = $1`, tokenHash).Scan(&tokenClientID, &tokenOrgID, &tokenUserID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		w.WriteHeader(http.StatusOK)
 		return
@@ -984,7 +989,61 @@ func (h *mcpOAuthHandler) handleRevoke(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to revoke token")
 		return
 	}
+	h.notifyServerClients(r.Context(), tokenOrgID, tokenUserID)
 	w.WriteHeader(http.StatusOK)
+}
+
+type guildMCPClient struct {
+	ID         string `json:"id"`
+	ClientName string `json:"client_name"`
+	CreatedAt  string `json:"created_at"`
+	LastUsedAt string `json:"last_used_at"`
+}
+
+func listGuildMCPServerClients(ctx context.Context, pool *pgxpool.Pool, orgID, userID string) ([]guildMCPClient, error) {
+	rows, err := pool.Query(ctx,
+		`SELECT c.client_id, c.client_name,
+		        to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+		        to_char(MAX(COALESCE(t.last_used_at, t.created_at)) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') 
+		 FROM oauth_mcp_clients c
+		 JOIN oauth_mcp_tokens t ON t.client_id = c.client_id
+		 JOIN users u ON u.id = t.user_id AND u.org_id = t.org_id
+		 WHERE t.org_id = $1::uuid AND t.user_id = $2::uuid AND t.revoked_at IS NULL
+		   AND t.expires_at > now() AND t.auth_generation = u.auth_generation
+		 GROUP BY c.client_id, c.client_name, c.created_at
+		 ORDER BY MAX(COALESCE(t.last_used_at, t.created_at)) DESC, c.client_id`,
+		orgID, userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	clients := make([]guildMCPClient, 0)
+	for rows.Next() {
+		var c guildMCPClient
+		if err := rows.Scan(&c.ID, &c.ClientName, &c.CreatedAt, &c.LastUsedAt); err != nil {
+			return nil, err
+		}
+		clients = append(clients, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return clients, nil
+}
+
+// notifyServerClients publishes the member's connected-client list change to the member WebSocket.
+func (h *mcpOAuthHandler) notifyServerClients(ctx context.Context, orgID, userID string) {
+	if orgID == "" || userID == "" {
+		return
+	}
+	payload, err := json.Marshal(map[string]string{"org_id": orgID, "user_id": userID})
+	if err != nil {
+		return
+	}
+	if err := db.Notify(ctx, h.pool, mcpServerClientsNotifyChannel, string(payload)); err != nil {
+		h.logger.Warn("notify mcp server clients failed", "error", err)
+	}
 }
 
 func (h *mcpOAuthHandler) handleServerInfo(w http.ResponseWriter, r *http.Request) {
@@ -993,40 +1052,9 @@ func (h *mcpOAuthHandler) handleServerInfo(w http.ResponseWriter, r *http.Reques
 		WriteError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
-	rows, err := h.pool.Query(r.Context(),
-		`SELECT c.client_id, c.client_name,
-		        to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-		        to_char(MAX(COALESCE(t.last_used_at, t.created_at)) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-		 FROM oauth_mcp_clients c
-		 JOIN oauth_mcp_tokens t ON t.client_id = c.client_id
-		 JOIN users u ON u.id = t.user_id AND u.org_id = t.org_id
-		 WHERE t.org_id = $1::uuid AND t.user_id = $2::uuid AND t.revoked_at IS NULL
-		   AND t.expires_at > now() AND t.auth_generation = u.auth_generation
-		 GROUP BY c.client_id, c.client_name, c.created_at
-		 ORDER BY MAX(COALESCE(t.last_used_at, t.created_at)) DESC, c.client_id`,
-		user.OrgID, user.ID,
-	)
+	clients, err := listGuildMCPServerClients(r.Context(), h.pool, user.OrgID, user.ID)
 	if err != nil {
 		h.logger.Error("oauth server clients query failed", "error", err)
-		WriteError(w, http.StatusInternalServerError, "internal", "internal server error")
-		return
-	}
-	defer rows.Close()
-	clients := make([]map[string]any, 0)
-	for rows.Next() {
-		var clientID, clientName, createdAt, lastUsedAt string
-		if err := rows.Scan(&clientID, &clientName, &createdAt, &lastUsedAt); err != nil {
-			WriteError(w, http.StatusInternalServerError, "internal", "internal server error")
-			return
-		}
-		clients = append(clients, map[string]any{
-			"id":           clientID,
-			"client_name":  clientName,
-			"created_at":   createdAt,
-			"last_used_at": lastUsedAt,
-		})
-	}
-	if err := rows.Err(); err != nil {
 		WriteError(w, http.StatusInternalServerError, "internal", "internal server error")
 		return
 	}
@@ -1049,14 +1077,18 @@ func (h *mcpOAuthHandler) handleDeleteServerClient(w http.ResponseWriter, r *htt
 		WriteError(w, http.StatusBadRequest, "bad_request", "missing client_id")
 		return
 	}
-	if _, err := h.pool.Exec(r.Context(),
+	tag, err := h.pool.Exec(r.Context(),
 		`UPDATE oauth_mcp_tokens SET revoked_at = now()
 		 WHERE org_id = $1::uuid AND user_id = $2::uuid AND client_id = $3 AND revoked_at IS NULL`,
 		user.OrgID, user.ID, clientID,
-	); err != nil {
+	)
+	if err != nil {
 		h.logger.Error("oauth client revoke failed", "error", err)
 		WriteError(w, http.StatusInternalServerError, "internal", "internal server error")
 		return
+	}
+	if tag.RowsAffected() > 0 {
+		h.notifyServerClients(r.Context(), user.OrgID, user.ID)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

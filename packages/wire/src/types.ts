@@ -264,6 +264,16 @@ export type ServerFrame =
       required_missing_count: number;
       connections: MemberConnection[];
     }
+  /** The member's connected external MCP clients with their OAuth activity. */
+  | {
+      type: "mcp_server_clients";
+      clients: {
+        id: string;
+        client_name: string;
+        created_at: string;
+        last_used_at: string;
+      }[];
+    }
   /** The member's authorized Execution Profiles available in Work. */
   | { type: "profiles"; profiles: WorkProfile[] }
   /** Full organization Execution Profiles pushed to Control Center admins. */

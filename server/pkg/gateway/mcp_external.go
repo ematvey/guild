@@ -919,6 +919,13 @@ func (r *MCPRouter) guildToolCatalogForCaller(ctx context.Context, caller *Calle
 	for _, e := range integrationEntries {
 		taken[e.advertisedName] = struct{}{}
 	}
+	filtered := tools[:0]
+	for _, t := range tools {
+		if ToolPermittedByPolicy(caller.ToolAllowlist, caller.ToolDenylist, "guild-tools", t.Name) {
+			filtered = append(filtered, t)
+		}
+	}
+	tools = filtered
 	sort.Slice(tools, func(i, j int) bool { return tools[i].Name < tools[j].Name })
 	out := make([]guildCatalogEntry, 0, len(tools))
 	for _, t := range tools {

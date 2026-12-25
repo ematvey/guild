@@ -167,9 +167,7 @@ function guildOAuthAuthorizeQuery(params: GuildOAuthAuthorizeRequest): string {
   return query.toString();
 }
 
-export function getGuildOAuthAuthorizeContext(
-  params: GuildOAuthAuthorizeRequest,
-): Promise<GuildOAuthConsentContext> {
+export function getGuildOAuthAuthorizeContext(params: GuildOAuthAuthorizeRequest): Promise<GuildOAuthConsentContext> {
   return request<GuildOAuthConsentContext>(
     "GET",
     `/api/v1/oauth/authorize/context?${guildOAuthAuthorizeQuery(params)}`,

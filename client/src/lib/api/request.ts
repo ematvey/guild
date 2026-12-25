@@ -41,7 +41,8 @@ export async function apiErrorFrom(res: Response): Promise<ApiError> {
       }
     } else {
       if (typeof envelope.error?.code === "string") code = envelope.error.code;
-      if (typeof envelope.error?.message === "string" && envelope.error.message !== "") message = envelope.error.message;
+      if (typeof envelope.error?.message === "string" && envelope.error.message !== "")
+        message = envelope.error.message;
     }
   } catch {
     // Non-JSON body: the status stands.

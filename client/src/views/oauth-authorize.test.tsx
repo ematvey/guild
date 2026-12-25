@@ -154,12 +154,7 @@ describe("OAuthAuthorizePage", () => {
       }),
     );
     render(
-      <OAuthAuthorizePage
-        request={parsedRequest()}
-        signedIn={false}
-        loginNavigate={navigate}
-        navigate={() => {}}
-      />,
+      <OAuthAuthorizePage request={parsedRequest()} signedIn={false} loginNavigate={navigate} navigate={() => {}} />,
     );
 
     await waitFor(() => expect(navigate).toHaveBeenCalledTimes(1));

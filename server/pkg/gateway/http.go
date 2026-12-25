@@ -532,13 +532,14 @@ func (s *Server) resolveOAuthAccessToken(ctx context.Context, rawToken string) (
 		teams, _ = s.store.MemberTeams(ctx, orgID, userID)
 	}
 	return &CallerIdentity{
-		OrgID:  orgID,
-		UserID: userID,
-		Email:  email,
-		Role:   role,
-		Teams:  teams,
-		Roles:  roles,
-		IsBot:  false,
+		OrgID:   orgID,
+		UserID:  userID,
+		Email:   email,
+		Role:    role,
+		Teams:   teams,
+		Roles:   roles,
+		IsBot:   false,
+		MCPOnly: true,
 	}, nil
 }
 
@@ -612,6 +613,10 @@ func (s *Server) withCaller(next func(http.ResponseWriter, *http.Request, *Calle
 				return
 			}
 			writeJSONError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+			return
+		}
+		if caller.MCPOnly {
+			writeJSONError(w, http.StatusUnauthorized, "invalid_token", "OAuth token is valid only for the MCP endpoint")
 			return
 		}
 		next(w, r, caller)
@@ -699,6 +704,10 @@ func (s *Server) handleActorMCP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized", "invalid actor credentials")
+		return
+	}
+	if caller.MCPOnly {
+		writeJSONError(w, http.StatusUnauthorized, "invalid_token", "OAuth token is valid only for the MCP endpoint")
 		return
 	}
 	s.mcp.ServeMCP(w, r, caller, "", "actor_mcp")

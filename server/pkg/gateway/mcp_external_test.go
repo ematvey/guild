@@ -759,6 +759,20 @@ func TestOpaqueOAuthTokenResolution(t *testing.T) {
 		t.Fatalf("expected successful token resolution to update last_used_at")
 	}
 
+	// The MCP access token is valid only for /mcp; other gateway routes reject it.
+	for _, route := range []struct{ method, path, body string }{
+		{http.MethodGet, "/api/v1/gateway/connections", ""},
+		{http.MethodPost, "/v1/chat/completions", `{"model":"test","messages":[]}`},
+	} {
+		req := httptest.NewRequest(route.method, route.path, strings.NewReader(route.body))
+		req.Header.Set("Authorization", "Bearer "+valid)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "invalid_token") {
+			t.Fatalf("MCP token on %s expected 401 invalid_token, got %d: %s", route.path, rec.Code, rec.Body.String())
+		}
+	}
+
 	// Moving the user to another org invalidates tokens issued for the old org.
 	movedOrgID := crypto.UUIDv7()
 	if _, err := tdbPool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Moved Org')`, movedOrgID); err != nil {

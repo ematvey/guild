@@ -56,6 +56,7 @@ import { applyOrgEvent, applySkillCatalog } from "../../skills/skills-store";
 import { applyAppList } from "../../apps/apps-store";
 import { applySpaceEvent, applySpaceList } from "../../spaces/spaces-store";
 import { applyMemberConnections } from "../../connections/connections-store";
+import { applyGuildMcpServerClients } from "../../settings/mcp-server-store";
 import { applyWorkProfiles } from "../work-profiles-store";
 import { applyAdminProfiles } from "../../org/runtime/profiles-store";
 import { applyAdminCompliance, applyAdminIntegrations } from "../../org/integrations/integrations-store";
@@ -315,6 +316,7 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       onSpaceList: (spaces, canCreate, deletedSpaces) => applySpaceList(spaces, canCreate, deletedSpaces),
       onSpaceEvent: applySpaceEvent,
       onMemberConnections: applyMemberConnections,
+      onMcpServerClients: applyGuildMcpServerClients,
       onProfiles: applyWorkProfiles,
       onAdminProfiles: applyAdminProfiles,
       onAdminIntegrations: applyAdminIntegrations,

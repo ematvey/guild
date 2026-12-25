@@ -191,9 +191,7 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
       {
         accessorKey: "created_at",
         header: "Created",
-        cell: ({ row }) => (
-          <span className="text-sm text-muted-foreground">{formatDay(row.original.created_at)}</span>
-        ),
+        cell: ({ row }) => <span className="text-sm text-muted-foreground">{formatDay(row.original.created_at)}</span>,
       },
     ],
     [],
@@ -311,9 +309,7 @@ function GuildMcpServerBlock() {
     }
   };
 
-  const snippet = data
-    ? JSON.stringify({ mcpServers: { guild: { type: "http", url: data.endpoint_url } } })
-    : "";
+  const snippet = data ? JSON.stringify({ mcpServers: { guild: { type: "http", url: data.endpoint_url } } }) : "";
 
   return (
     <section className="mb-6 rounded-lg border border-border">
@@ -333,10 +329,7 @@ function GuildMcpServerBlock() {
           <div className="space-y-1.5">
             <div className="text-sm font-medium">Endpoint</div>
             <div className="flex items-center gap-2">
-              <FadeText
-                className="min-w-0 flex-1 font-mono text-sm text-muted-foreground"
-                title={data.endpoint_url}
-              >
+              <FadeText className="min-w-0 flex-1 font-mono text-sm text-muted-foreground" title={data.endpoint_url}>
                 {data.endpoint_url}
               </FadeText>
               <Button

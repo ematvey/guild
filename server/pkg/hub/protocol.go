@@ -96,6 +96,7 @@ type ServerFrame struct {
 	Settings             json.RawMessage `json:"settings,omitempty"`
 	RequiredMissingCount *int            `json:"required_missing_count,omitempty"`
 	Connections          json.RawMessage `json:"connections,omitempty"`
+	MCPClients           json.RawMessage `json:"clients,omitempty"`
 	Profiles             json.RawMessage `json:"profiles,omitempty"`
 	Harnesses            json.RawMessage `json:"harnesses,omitempty"`
 	Integrations         json.RawMessage `json:"integrations,omitempty"`
@@ -485,6 +486,7 @@ var DeferredUntilSync = map[string]bool{
 	"space_list":                false,
 	"space_event":               false,
 	"member_connections":        false,
+	"mcp_server_clients":        false,
 	"chat_tree":                 true,
 	"chat_row":                  false,
 	"chat_deleted":              false,
