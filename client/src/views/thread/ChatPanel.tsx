@@ -19,7 +19,7 @@ import { ThreadHeader } from "./thread-header";
 import { ThreadComposer } from "./thread-composer";
 import { SubagentsPanel } from "./components/SubagentsPanel";
 import { NotificationsOffer } from "./notifications-offer";
-import { chatPaginationStore } from "./chat-stores";
+import { chatPaginationStore, isChatInventoryIncomplete } from "./chat-stores";
 import { useChatData } from "./hooks/use-chat-data";
 import { useThreadStore } from "./hooks/use-thread-store";
 import type { SpaceRef } from "@guild/wire/rest";
@@ -318,10 +318,7 @@ export const ChatPanel = memo(function ChatPanel({
   // stamp rebuilds the chat array without changing the id set, so the
   // expensive localStorage walk runs only when membership changes.
   const chatPagination = chatPaginationStore.use();
-  const hasMoreDraftScope =
-    chatPagination.recent.hasMore ||
-    chatPagination.archived.hasMore ||
-    Object.values(chatPagination.projects).some((scope) => scope.hasMore);
+  const hasMoreDraftScope = isChatInventoryIncomplete(chatPagination);
   const draftGcSignature = useRef<string | null>(null);
   const gcDraftKeysRef = useRef(gcDraftKeys);
   gcDraftKeysRef.current = gcDraftKeys;

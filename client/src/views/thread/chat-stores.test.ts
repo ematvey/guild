@@ -4,6 +4,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as chatsApi from "../../lib/api/chats";
 import type { ChatSummary } from "../../lib/api/chats";
+import { completeDraftInventory } from "../../lib/drafts";
 import {
   applyArchivedChatList,
   applyChatList,
@@ -14,6 +15,7 @@ import {
   chatsStore,
   chatStatusStore,
   invalidatePagedChatCaches,
+  isChatInventoryIncomplete,
   loadMoreArchivedChats,
   loadMoreProjectChats,
   loadMoreRecentChats,
@@ -410,5 +412,71 @@ describe("chat stores", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it("keeps chat inventory incomplete across reconnect until both active and archived lists arrive", () => {
+    applyChatList([row("active-1", "2026-11-05T00:00:00Z")], { hasMore: true });
+    applyArchivedChatList([row("arch-1", "2026-11-04T00:00:00Z", { archived: true })], { hasMore: false });
+    expect(isChatInventoryIncomplete(chatPaginationStore.get())).toBe(true);
+
+    // Reconnect invalidates paged caches while keeping stale arrays visible.
+    invalidatePagedChatCaches();
+    expect(chatsStore.get()?.map((c) => c.id)).toEqual(["active-1"]);
+    expect(archivedChatsStore.get()?.map((c) => c.id)).toEqual(["arch-1"]);
+    expect(chatPaginationStore.get().awaitingActiveSync).toBe(true);
+    expect(chatPaginationStore.get().awaitingArchivedSync).toBe(true);
+    expect(isChatInventoryIncomplete(chatPaginationStore.get())).toBe(true);
+    expect(
+      completeDraftInventory(
+        chatsStore.get(),
+        archivedChatsStore.get(),
+        null,
+        isChatInventoryIncomplete(chatPaginationStore.get()),
+      ),
+    ).toBeNull();
+
+    // Replacement active list arrives first (even with hasMore: false) — still waiting on archived list.
+    applyChatList([row("active-2", "2026-11-06T00:00:00Z")], { hasMore: false });
+    expect(chatPaginationStore.get().awaitingActiveSync).toBe(false);
+    expect(chatPaginationStore.get().awaitingArchivedSync).toBe(true);
+    expect(isChatInventoryIncomplete(chatPaginationStore.get())).toBe(true);
+    expect(
+      completeDraftInventory(
+        chatsStore.get(),
+        archivedChatsStore.get(),
+        null,
+        isChatInventoryIncomplete(chatPaginationStore.get()),
+      ),
+    ).toBeNull();
+
+    // Replacement archived list arrives — inventory is now complete.
+    applyArchivedChatList([row("arch-2", "2026-11-05T00:00:00Z", { archived: true })], { hasMore: false });
+    expect(chatPaginationStore.get().awaitingActiveSync).toBe(false);
+    expect(chatPaginationStore.get().awaitingArchivedSync).toBe(false);
+    expect(isChatInventoryIncomplete(chatPaginationStore.get())).toBe(false);
+    expect([
+      ...completeDraftInventory(
+        chatsStore.get(),
+        archivedChatsStore.get(),
+        null,
+        isChatInventoryIncomplete(chatPaginationStore.get()),
+      )!,
+    ]).toEqual(["active-2", "arch-2"]);
+
+    // Reverse arrival order (archived first, active second) also blocks draft GC until both land.
+    invalidatePagedChatCaches();
+    applyArchivedChatList([row("arch-3", "2026-11-06T00:00:00Z", { archived: true })], { hasMore: false });
+    expect(chatPaginationStore.get().awaitingActiveSync).toBe(true);
+    expect(chatPaginationStore.get().awaitingArchivedSync).toBe(false);
+    expect(isChatInventoryIncomplete(chatPaginationStore.get())).toBe(true);
+    applyChatList([row("active-3", "2026-11-07T00:00:00Z")], { hasMore: true });
+    expect(chatPaginationStore.get().awaitingActiveSync).toBe(false);
+    expect(isChatInventoryIncomplete(chatPaginationStore.get())).toBe(true);
+
+    // resetChatStores clears both pending sync flags.
+    invalidatePagedChatCaches();
+    resetChatStores();
+    expect(chatPaginationStore.get().awaitingActiveSync).toBe(false);
+    expect(chatPaginationStore.get().awaitingArchivedSync).toBe(false);
   });
 });
