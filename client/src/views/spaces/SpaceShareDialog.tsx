@@ -4,16 +4,7 @@
 // and Space behavior toggle (`agent_writable`).
 
 import { useEffect, useMemo, useState } from "react";
-import {
-  Robot,
-  Globe,
-  Info,
-  SpinnerGap,
-  MagnifyingGlass,
-  Trash,
-  UserPlus,
-  Users,
-} from "@phosphor-icons/react";
+import { Robot, Globe, Info, SpinnerGap, MagnifyingGlass, Trash, UserPlus, Users } from "@phosphor-icons/react";
 import { Avatar } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";

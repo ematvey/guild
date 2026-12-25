@@ -109,11 +109,7 @@ function RowActionItems({
       )}
       {onArchive && (
         <DropdownMenuItem onSelect={() => onArchive()}>
-          {archiveLabel === "Unarchive" ? (
-            <ArrowCounterClockwise className="size-4" />
-          ) : (
-            <Archive className="size-4" />
-          )}
+          {archiveLabel === "Unarchive" ? <ArrowCounterClockwise className="size-4" /> : <Archive className="size-4" />}
           {archiveLabel ?? "Archive"}
         </DropdownMenuItem>
       )}
@@ -283,7 +279,9 @@ export function ChatListItem({
   const displayTitle = stripMarkdown(title);
   const previewText = lastMessagePreview ? stripMarkdown(lastMessagePreview) : "";
   const hoverStamp = formatHoverDateTime(hoverActivity ?? lastActivity);
-  const canHoverPreview = Boolean(!editing && !menuOpen && !contextPoint && (displayTitle || previewText || hoverStamp));
+  const canHoverPreview = Boolean(
+    !editing && !menuOpen && !contextPoint && (displayTitle || previewText || hoverStamp),
+  );
 
   const clearHover = () => {
     if (hoverTimerRef.current !== null) {
@@ -536,10 +534,7 @@ export function ProjectHeader({
         aria-label={open ? `Collapse ${name}` : `Expand ${name}`}
         className="ml-2 inline-flex h-8 w-4 shrink-0 items-center justify-center text-muted-foreground/75 transition-colors hover:text-foreground pointer-coarse:h-10"
       >
-        <CaretRight
-          aria-hidden="true"
-          className={`size-3 shrink-0 transition-transform ${open ? "rotate-90" : ""}`}
-        />
+        <CaretRight aria-hidden="true" className={`size-3 shrink-0 transition-transform ${open ? "rotate-90" : ""}`} />
       </button>
       <button
         {...dragProps}

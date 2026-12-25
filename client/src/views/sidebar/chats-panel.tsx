@@ -474,7 +474,9 @@ export const ChatsPanel = memo(function ChatsPanel({
           {projects === null && <SkeletonRows rows={3} className="[&>div]:h-8 [&>div]:px-2" />}
           {projects !== null && unpinnedProjects.length === 0 && (
             <p className="px-2 py-1 text-sm text-muted-foreground">
-              {pins.some((p) => projects.some((pr) => pr.id === p.id)) ? "All projects are pinned." : "No projects yet."}
+              {pins.some((p) => projects.some((pr) => pr.id === p.id))
+                ? "All projects are pinned."
+                : "No projects yet."}
             </p>
           )}
           {unpinnedProjects.map((project) => renderProject(project))}

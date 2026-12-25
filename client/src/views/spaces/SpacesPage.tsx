@@ -289,11 +289,7 @@ function SpaceFormDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initial?: { name: string; description: string };
-  onSubmit: (values: {
-    name: string;
-    description: string;
-    agent_writable?: boolean;
-  }) => Promise<void>;
+  onSubmit: (values: { name: string; description: string; agent_writable?: boolean }) => Promise<void>;
 }) {
   const isEditing = Boolean(initial);
   const [name, setName] = useState(initial?.name ?? "");
@@ -801,11 +797,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
     });
   }, [deletedSpaces, activeFilter, queryInput]);
 
-  const handleCreate = async (values: {
-    name: string;
-    description: string;
-    agent_writable?: boolean;
-  }) => {
+  const handleCreate = async (values: { name: string; description: string; agent_writable?: boolean }) => {
     const created = await createSpace({
       name: values.name,
       description: values.description,

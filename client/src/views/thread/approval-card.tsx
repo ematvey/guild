@@ -230,7 +230,13 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
               <Button size="sm" className="pointer-coarse:h-9" onClick={() => act(true)} disabled={busy}>
                 Approve
               </Button>
-              <Button size="sm" variant="outline" className="pointer-coarse:h-9" onClick={() => act(false)} disabled={busy}>
+              <Button
+                size="sm"
+                variant="outline"
+                className="pointer-coarse:h-9"
+                onClick={() => act(false)}
+                disabled={busy}
+              >
                 Deny
               </Button>
               {busy && <span className="text-sm text-muted-foreground">Sending…</span>}

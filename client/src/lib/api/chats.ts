@@ -4,14 +4,7 @@
 import { HAS_ENGINE } from "../session";
 import { clientId, machineId } from "../machine-rpc";
 import type { MessageAttachmentMeta } from "../thread-events";
-import type {
-  Chat,
-  ChatTree,
-  SpaceRef,
-  SubagentNode,
-  ThreadType,
-  UpdateChatRequest,
-} from "@guild/wire/rest";
+import type { Chat, ChatTree, SpaceRef, SubagentNode, ThreadType, UpdateChatRequest } from "@guild/wire/rest";
 import { ApiError, request, requestResponse } from "./request";
 
 const thread = (chatId: string) => `/api/v1/threads/${encodeURIComponent(chatId)}`;

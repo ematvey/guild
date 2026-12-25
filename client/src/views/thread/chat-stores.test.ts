@@ -150,7 +150,11 @@ describe("chat stores", () => {
 
       // A fresh WS thread_list push (still capped at page 1 with has_more=true) preserves the already-fetched u-0.
       applyChatList(
-        [row("u-3", "2026-11-06T00:00:00Z"), row("u-2", "2026-11-05T00:00:00Z"), row("p-2", "2026-11-05T00:00:00Z", { project_id: "proj-1" })],
+        [
+          row("u-3", "2026-11-06T00:00:00Z"),
+          row("u-2", "2026-11-05T00:00:00Z"),
+          row("p-2", "2026-11-05T00:00:00Z", { project_id: "proj-1" }),
+        ],
         { hasMore: true, projectHasMore: ["proj-1"] },
       );
       const idsAfterPush = chatsStore.get()?.map((c) => c.id) ?? [];

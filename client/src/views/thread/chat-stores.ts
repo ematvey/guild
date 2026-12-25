@@ -137,7 +137,12 @@ export function applyChatList(rows: ChatSummary[], meta?: ThreadListMeta): void 
   for (const prev of prevChats) {
     if (incomingIds.has(prev.id)) continue;
     if (!prev.project_id) {
-      if (hasMoreRecent && prevPagination.recent.paged && headRecentCursor && isOlderThanCursor(prev, headRecentCursor)) {
+      if (
+        hasMoreRecent &&
+        prevPagination.recent.paged &&
+        headRecentCursor &&
+        isOlderThanCursor(prev, headRecentCursor)
+      ) {
         pagedActiveRows.set(prev.id, prev);
       }
     } else {
@@ -293,7 +298,10 @@ export async function loadMoreRecentChats(): Promise<void> {
 
   const cursor =
     state.recent.cursor ??
-    cursorFromHead((chatsStore.get() ?? []).filter((c) => !c.project_id), RECENT_PAGE_INITIAL);
+    cursorFromHead(
+      (chatsStore.get() ?? []).filter((c) => !c.project_id),
+      RECENT_PAGE_INITIAL,
+    );
   if (!cursor) return;
 
   chatPaginationStore.update((prev) => ({
@@ -339,7 +347,10 @@ export async function loadMoreProjectChats(projectId: string): Promise<void> {
 
   const cursor =
     scope.cursor ??
-    cursorFromHead((chatsStore.get() ?? []).filter((c) => c.project_id === projectId), PROJECT_PAGE_INITIAL);
+    cursorFromHead(
+      (chatsStore.get() ?? []).filter((c) => c.project_id === projectId),
+      PROJECT_PAGE_INITIAL,
+    );
   if (!cursor) return;
 
   chatPaginationStore.update((prev) => ({

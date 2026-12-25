@@ -94,9 +94,7 @@ export function CreateProjectDialog({
   };
 
   const hasValidSpace =
-    spaceMode === "existing"
-      ? selectedSpaceIds.length > 0
-      : canCreateSpace && effectiveNewSpaceName.trim().length > 0;
+    spaceMode === "existing" ? selectedSpaceIds.length > 0 : canCreateSpace && effectiveNewSpaceName.trim().length > 0;
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();

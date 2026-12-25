@@ -220,6 +220,8 @@ describe("ChatsPanel history pagination", () => {
         onLoadMoreRecent={onLoadMoreRecent}
       />,
     );
-    expect(within(screen.getByRole("region", { name: "Chats" })).getByRole("button", { name: "Loading…" })).toBeDefined();
+    expect(
+      within(screen.getByRole("region", { name: "Chats" })).getByRole("button", { name: "Loading…" }),
+    ).toBeDefined();
   });
 });

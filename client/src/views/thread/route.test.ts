@@ -10,14 +10,7 @@ import {
   type MentionableSpace,
   type PickedSpaceMention,
 } from "./hooks/use-composer";
-import {
-  applyRoutePatch,
-  canonicalRoute,
-  chatRoutePath,
-  isOrgRoute,
-  parseChatRoute,
-  previewQuery,
-} from "./route";
+import { applyRoutePatch, canonicalRoute, chatRoutePath, isOrgRoute, parseChatRoute, previewQuery } from "./route";
 
 describe("preview pane in the address", () => {
   const id = "018f2c4e-0000-7000-8000-000000000001";

@@ -747,25 +747,11 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
   const projectsPage =
     next.projectsPage ??
     (route.projectsPage &&
-      !(
-        "chatId" in next ||
-        "tab" in next ||
-        opensOther ||
-        onSurface ||
-        ov !== null ||
-        next.connectionsPage === true
-      ));
+      !("chatId" in next || "tab" in next || opensOther || onSurface || ov !== null || next.connectionsPage === true));
   const connectionsPage =
     next.connectionsPage ??
     (route.connectionsPage &&
-      !(
-        "chatId" in next ||
-        "tab" in next ||
-        opensOther ||
-        onSurface ||
-        ov !== null ||
-        next.projectsPage === true
-      ));
+      !("chatId" in next || "tab" in next || opensOther || onSurface || ov !== null || next.projectsPage === true));
   const connectionDetail = !connectionsPage
     ? null
     : "connectionDetail" in next

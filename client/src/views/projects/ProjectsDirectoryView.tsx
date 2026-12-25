@@ -136,11 +136,7 @@ function ProjectDirectoryRow({
       }}
       className="group/row flex flex-col gap-2 rounded-xl border-b border-foreground/[0.045] px-3 py-3.5 transition-colors last:border-b-0 hover:border-transparent hover:bg-foreground/[0.04] sm:flex-row sm:items-start sm:justify-between sm:gap-5 sm:px-3.5"
     >
-      <button
-        type="button"
-        onClick={onOpen}
-        className="flex min-w-0 flex-1 items-start gap-2.5 text-left outline-none"
-      >
+      <button type="button" onClick={onOpen} className="flex min-w-0 flex-1 items-start gap-2.5 text-left outline-none">
         <Folder
           className="mt-0.5 size-4 shrink-0 text-muted-foreground transition-colors group-hover/row:text-foreground"
           aria-hidden="true"
@@ -149,9 +145,7 @@ function ProjectDirectoryRow({
           <FadeText className="text-sm font-semibold text-foreground" fadeWidth={14}>
             {project.name}
           </FadeText>
-          {subtitle && (
-            <p className="mt-0.5 line-clamp-1 text-sm leading-relaxed text-muted-foreground">{subtitle}</p>
-          )}
+          {subtitle && <p className="mt-0.5 line-clamp-1 text-sm leading-relaxed text-muted-foreground">{subtitle}</p>}
         </div>
       </button>
 
@@ -213,11 +207,7 @@ function ProjectDirectoryRow({
   );
 }
 
-export function ProjectsDirectoryView({
-  onOpenProject,
-  onNewProject,
-  onNewChatInProject,
-}: ProjectsDirectoryViewProps) {
+export function ProjectsDirectoryView({ onOpenProject, onNewProject, onNewChatInProject }: ProjectsDirectoryViewProps) {
   const projects = projectsStore.use();
   const archivedProjects = archivedProjectsStore.use();
   const { grouping, archivedRows } = useSidebarRows();
@@ -268,11 +258,7 @@ export function ProjectsDirectoryView({
     const base = (projects ?? []).filter((p) => (tab === "shared" ? Boolean(p.shared) : true)).filter(matches);
     const pinned = base
       .filter((p) => Boolean(p.pinned_at))
-      .sort(
-        (a, b) =>
-          (a.pin_rank ?? -1) - (b.pin_rank ?? -1) ||
-          (b.pinned_at ?? "").localeCompare(a.pinned_at ?? ""),
-      );
+      .sort((a, b) => (a.pin_rank ?? -1) - (b.pin_rank ?? -1) || (b.pinned_at ?? "").localeCompare(a.pinned_at ?? ""));
     const active = sortProjects(base.filter((p) => !p.pinned_at));
     return { pinned, active };
   }, [projects, archivedProjects, tab, query, metaByProject]);
@@ -334,10 +320,7 @@ export function ProjectsDirectoryView({
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-      <header
-        {...titleBarDragDeep}
-        className={`shrink-0 pt-6 pb-2 sm:pt-10 sm:pb-3 ${CAPTION_BUTTONS_INSET}`}
-      >
+      <header {...titleBarDragDeep} className={`shrink-0 pt-6 pb-2 sm:pt-10 sm:pb-3 ${CAPTION_BUTTONS_INSET}`}>
         <div className="work-page-content flex items-center justify-between gap-3">
           <h1 className="text-lg font-bold tracking-tight text-foreground">Projects</h1>
           <button
