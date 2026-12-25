@@ -5,8 +5,6 @@ import { useState } from "react";
 import {
   Archive,
   ArrowCounterClockwise,
-  ArrowLeft,
-  ArrowRight,
   CaretDown,
   Folder,
   Link,
@@ -172,38 +170,16 @@ export function ThreadHeader({
       className={`${quiet ? "absolute inset-x-0 top-0 z-20 bg-transparent" : "guild-liquid-glass-header [--guild-header-glass-bg:var(--chat-background,var(--background))]"} flex shrink-0 items-center gap-2 px-3 ${TOP_ROW} pt-[env(safe-area-inset-top)] text-sm ${hasHeaderMenu ? "select-none [-webkit-touch-callout:none]" : ""} ${previewOpen ? "" : CAPTION_BUTTONS_INSET}`}
     >
       {onOpenDrawer && (
-        <div className="flex shrink-0 items-center gap-0.5">
-          <Button
-            variant="ghost"
-            size="icon"
-            className="-ml-1.5 size-9 pointer-coarse:size-10"
-            onClick={onOpenDrawer}
-            aria-label="Open sidebar"
-            title="Open sidebar"
-          >
-            <SidebarSimple />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-8 pointer-coarse:size-9"
-            onClick={() => window.history.back()}
-            aria-label="Go back"
-            title="Go back"
-          >
-            <ArrowLeft />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-8 pointer-coarse:size-9"
-            onClick={() => window.history.forward()}
-            aria-label="Go forward"
-            title="Go forward"
-          >
-            <ArrowRight />
-          </Button>
-        </div>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="-ml-1.5 size-9 pointer-coarse:size-10"
+          onClick={onOpenDrawer}
+          aria-label="Open sidebar"
+          title="Open sidebar"
+        >
+          <SidebarSimple />
+        </Button>
       )}
       {quiet ? null : isChildThread && childTree?.parent ? (
         <ChildThreadHeader tree={childTree} onBack={onOpenChat} />
