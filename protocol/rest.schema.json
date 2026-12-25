@@ -105,6 +105,7 @@
     "CreateChatRequest": { "$ref": "#/$defs/CreateChatRequest" },
     "UpdateChatRequest": { "$ref": "#/$defs/UpdateChatRequest" },
     "UpdateProjectRequest": { "$ref": "#/$defs/UpdateProjectRequest" },
+    "MachineRoot": { "$ref": "#/$defs/MachineRoot" },
     "MachineInfo": { "$ref": "#/$defs/MachineInfo" },
     "ChatCompletionRequest": { "$ref": "#/$defs/ChatCompletionRequest" }
   },
