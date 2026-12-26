@@ -350,7 +350,14 @@ export const ChatsPanel = memo(function ChatsPanel({
             open={open}
             active={chatId === null && projectId === project.id}
             onToggle={() => setExpanded((current) => ({ ...current, [project.id]: !open }))}
-            onOpenProject={!archived && onOpenProject ? () => onOpenProject(project.id) : undefined}
+            onOpenProject={
+              !archived && onOpenProject
+                ? () => {
+                    setExpanded((current) => (current[project.id] ? current : { ...current, [project.id]: true }));
+                    onOpenProject(project.id);
+                  }
+                : undefined
+            }
             onRename={canEdit && onRenameProject ? (name) => onRenameProject(project.id, name) : undefined}
             onArchive={isOwner ? () => (archived ? onUnarchiveProject : onArchiveProject)?.(project.id) : undefined}
             archiveLabel={archived ? "Unarchive" : undefined}
