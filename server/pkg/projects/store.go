@@ -277,11 +277,11 @@ func (s *Store) hydrateProjectsAccess(ctx context.Context, userID string, isAdmi
 		`SELECT ps.project_id::text, s.id::text, s.name, s.description, s.visibility, s.owner_user_id::text,
 		        s.agent_writable,
 		        COALESCE((SELECT COUNT(*)::int FROM space_documents d WHERE d.space_id = s.id AND d.deleted_at IS NULL), 0) AS doc_count,
-		        (`+spaceEditableByUserSQL+` OR $3::boolean) AS can_edit,
+		        (`+spaceEditableByUserSQL+` OR ($3::boolean AND `+spaceSharedSQL+`)) AS can_edit,
 		        ps.created_at
 		 FROM project_spaces ps
 		 JOIN spaces s ON s.id = ps.space_id AND s.kind = 'standalone' AND s.deleted_at IS NULL
-		 WHERE ps.project_id = ANY($1::uuid[]) AND ($3::boolean OR `+spaceVisibleToUserSQL+`)
+		 WHERE ps.project_id = ANY($1::uuid[]) AND (`+spaceVisibleToUserSQL+` OR ($3::boolean AND `+spaceSharedSQL+`))
 		 ORDER BY lower(s.name) ASC, ps.created_at ASC`,
 		ids, userID, isAdmin,
 	)
@@ -547,7 +547,7 @@ func (s *Store) CreateWithOptions(ctx context.Context, orgID, userID string, opt
 				`SELECT EXISTS (
 				   SELECT 1 FROM spaces s
 				   WHERE s.id = $1::uuid AND s.org_id = $3 AND s.kind = 'standalone' AND s.deleted_at IS NULL
-				     AND ($4 OR `+spaceVisibleToUserSQL+`)
+				     AND (`+spaceVisibleToUserSQL+` OR ($4 AND `+spaceSharedSQL+`))
 				 )`,
 				sid, userID, orgID, opts.IsAdmin,
 			).Scan(&allowed); err != nil {

@@ -699,10 +699,16 @@ func TestSpaces_EventSnapshotsForTrashAndRestore(t *testing.T) {
 	bobViewer := spaces.Viewer{OrgID: orgID, UserID: bob.ID, Email: bob.Email, Role: bob.Role}
 	adminViewer := spaces.Viewer{OrgID: orgID, UserID: adminUser.ID, Email: adminUser.Email, Role: adminUser.Role}
 
-	// Alice creates a private Space, a folder with a doc, and two root docs.
+	// Alice creates a Space shared with admin (not with Bob), a folder with a doc, and two root docs.
 	sp, err := svc.CreateSpace(ctx, aliceViewer, "Private Trash Space", "Snapshot test", spaces.VisibilityPrivate)
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
+	}
+	if _, err := svc.Store().Pool().Exec(ctx,
+		`INSERT INTO space_access (space_id, user_id, level) VALUES ($1::uuid, $2::uuid, 'read')`,
+		sp.ID, adminUser.ID,
+	); err != nil {
+		t.Fatalf("share space with admin: %v", err)
 	}
 	folder, err := svc.CreateFolder(ctx, aliceViewer, sp.ID, nil, "ArchiveFolder")
 	if err != nil {

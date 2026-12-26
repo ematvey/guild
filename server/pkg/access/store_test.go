@@ -401,3 +401,99 @@ func TestProjectSpaceAccessRejected(t *testing.T) {
 		t.Fatalf("project space access mutated: visibility=%q grants=%d", vis, grantCount)
 	}
 }
+
+func TestUnsharedPrivateSpaceAccessHiddenFromAdmin(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	ownerID := crypto.UUIDv7()
+	coworkerID := crypto.UUIDv7()
+	adminID := crypto.UUIDv7()
+	privSpaceID := crypto.UUIDv7()
+	grantSpaceID := crypto.UUIDv7()
+	orgSpaceID := crypto.UUIDv7()
+
+	mustExec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q, args...); err != nil {
+			t.Fatalf("exec %q: %v", q, err)
+		}
+	}
+
+	mustExec(`INSERT INTO orgs (id, name) VALUES ($1, 'Private Space Org')`, orgID)
+	mustExec(`INSERT INTO users (id, org_id, email, password_hash, role, display_name)
+		VALUES ($1, $4, 'owner@example.com', 'hash', 'member', 'Owner'),
+		       ($2, $4, 'coworker@example.com', 'hash', 'member', 'Coworker'),
+		       ($3, $4, 'admin@example.com', 'hash', 'admin', 'Admin')`,
+		ownerID, coworkerID, adminID, orgID)
+	mustExec(`INSERT INTO spaces (id, org_id, owner_user_id, name, visibility, kind)
+		VALUES ($1, $4, $5, 'Unshared Private', 'private', 'standalone'),
+		       ($2, $4, $5, 'Granted Space', 'private', 'standalone'),
+		       ($3, $4, $5, 'Org Space', 'org', 'standalone')`,
+		privSpaceID, grantSpaceID, orgSpaceID, orgID, ownerID)
+	mustExec(`INSERT INTO space_access (space_id, user_id, level) VALUES ($1, $2, 'read')`, grantSpaceID, coworkerID)
+
+	store := access.NewStore(pool)
+
+	// Unshared private Space: owner has edit + CanManage; Org admin gets "" + CanManage=false.
+	if lv, err := store.Level(ctx, orgID, access.KindSpace, privSpaceID, ownerID, false); err != nil || lv != access.LevelEdit {
+		t.Fatalf("owner Level(privSpace) = (%q, %v), want edit", lv, err)
+	}
+	if lv, err := store.Level(ctx, orgID, access.KindSpace, privSpaceID, adminID, true); err != nil || lv != "" {
+		t.Fatalf("admin Level(privSpace) = (%q, %v), want empty", lv, err)
+	}
+	if ok, err := store.CanManage(ctx, orgID, access.KindSpace, privSpaceID, adminID, true); err != nil || ok {
+		t.Fatalf("admin CanManage(privSpace) = (%v, %v), want (false, nil)", ok, err)
+	}
+
+	// Shared Spaces (either via space_access to another user or visibility='org'): Org admin gets edit + CanManage=true.
+	for name, sid := range map[string]string{"grantSpace": grantSpaceID, "orgSpace": orgSpaceID} {
+		if lv, err := store.Level(ctx, orgID, access.KindSpace, sid, adminID, true); err != nil || lv != access.LevelEdit {
+			t.Fatalf("admin Level(%s) = (%q, %v), want edit", name, lv, err)
+		}
+		if ok, err := store.CanManage(ctx, orgID, access.KindSpace, sid, adminID, true); err != nil || !ok {
+			t.Fatalf("admin CanManage(%s) = (%v, %v), want (true, nil)", name, ok, err)
+		}
+	}
+
+	// HTTP /api/v1/access/space/{id}: admin gets 404 on unshared private Space, 200 on shared Spaces.
+	var caller access.Caller
+	h := access.NewHandler(
+		store,
+		func(next http.Handler) http.Handler { return next },
+		func(context.Context) (access.Caller, bool) { return caller, true },
+	)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	caller = access.Caller{OrgID: orgID, UserID: adminID, IsAdmin: true}
+	getPriv := httptest.NewRecorder()
+	mux.ServeHTTP(getPriv, httptest.NewRequest(http.MethodGet, "/api/v1/access/space/"+privSpaceID, nil))
+	if getPriv.Code != http.StatusNotFound {
+		t.Fatalf("admin GET /api/v1/access/space/{privSpaceID} = %d, want 404; body=%s", getPriv.Code, getPriv.Body.String())
+	}
+	putPriv := httptest.NewRecorder()
+	mux.ServeHTTP(putPriv, httptest.NewRequest(http.MethodPut, "/api/v1/access/space/"+privSpaceID,
+		bytes.NewBufferString(`{"entries":[{"subject_kind":"org","level":"read"}]}`)))
+	if putPriv.Code != http.StatusNotFound {
+		t.Fatalf("admin PUT /api/v1/access/space/{privSpaceID} = %d, want 404; body=%s", putPriv.Code, putPriv.Body.String())
+	}
+
+	for name, sid := range map[string]string{"grantSpace": grantSpaceID, "orgSpace": orgSpaceID} {
+		getShared := httptest.NewRecorder()
+		mux.ServeHTTP(getShared, httptest.NewRequest(http.MethodGet, "/api/v1/access/space/"+sid, nil))
+		if getShared.Code != http.StatusOK {
+			t.Fatalf("admin GET /api/v1/access/space/{%s} = %d, want 200; body=%s", name, getShared.Code, getShared.Body.String())
+		}
+		putShared := httptest.NewRecorder()
+		mux.ServeHTTP(putShared, httptest.NewRequest(http.MethodPut, "/api/v1/access/space/"+sid,
+			bytes.NewBufferString(`{"entries":[{"subject_kind":"org","level":"read"}]}`)))
+		if putShared.Code != http.StatusOK {
+			t.Fatalf("admin PUT /api/v1/access/space/{%s} = %d, want 200; body=%s", name, putShared.Code, putShared.Body.String())
+		}
+	}
+}
