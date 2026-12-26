@@ -7,6 +7,7 @@ import type { ChatSummary } from "../../lib/api/chats";
 import type { Project } from "../../lib/api/projects";
 import {
   byRecentActivity,
+  chatActivityMs,
   PROJECT_PAGE_INITIAL,
   PROJECT_PAGE_STEP,
   RECENT_PAGE_INITIAL,
@@ -427,6 +428,44 @@ export const ChatsPanel = memo(function ChatsPanel({
   );
   const activeHistoryIndex = chatId === null ? -1 : history.findIndex((chat) => chat.id === chatId);
   const recentLimit = Math.max(limits.recent ?? RECENT_PAGE_INITIAL, activeHistoryIndex + 1);
+  const displayedChats = history.slice(0, recentLimit);
+  const chronologicalCutoff = displayedChats[displayedChats.length - 1];
+
+  // Before merging scopes, extend every truncated scope whose oldest loaded row
+  // is newer than the displayed cutoff. Its missing rows can still belong in
+  // the visible chronological head. Pinned and generating rows are always sent
+  // by the server, so they do not mark the pagination frontier.
+  useEffect(() => {
+    if (loadingChats || !sections.recent || !chronologicalCutoff) return;
+    const cutoffMs = chatActivityMs(chronologicalCutoff);
+    const scopeNeedsRows = (chats: ChatSummary[]) => {
+      let oldest: ChatSummary | undefined;
+      for (const chat of chats) {
+        if (chat.pinned_at || chat.generating) continue;
+        if (!oldest || chatActivityMs(chat) < chatActivityMs(oldest)) oldest = chat;
+      }
+      return !oldest || chatActivityMs(oldest) > cutoffMs;
+    };
+    if (hasMoreRecent && !loadingMoreRecent && onLoadMoreRecent && scopeNeedsRows(grouping.visible)) {
+      onLoadMoreRecent();
+    }
+    for (const pid of recentProjectIdsWithMore) {
+      if (loadingMoreProject?.(pid) || !onLoadMoreProject) continue;
+      if (scopeNeedsRows(grouping.chatsByProject[pid] ?? [])) onLoadMoreProject(pid);
+    }
+  }, [
+    loadingChats,
+    sections.recent,
+    chronologicalCutoff,
+    hasMoreRecent,
+    loadingMoreRecent,
+    onLoadMoreRecent,
+    recentProjectIdsWithMore,
+    loadingMoreProject,
+    onLoadMoreProject,
+    grouping,
+  ]);
+
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col text-sm">
       <div className="px-2">
@@ -533,7 +572,7 @@ export const ChatsPanel = memo(function ChatsPanel({
           }
         >
           {loadingChats && <SkeletonRows rows={5} className="[&>div]:h-8 [&>div]:px-2" />}
-          {!loadingChats && history.slice(0, recentLimit).map((chat) => renderChat(chat))}
+          {!loadingChats && displayedChats.map((chat) => renderChat(chat))}
           {!loadingChats && (history.length > recentLimit || hasMoreRecent || hasMoreRecentProjects) && (
             <button
               type="button"
@@ -541,14 +580,8 @@ export const ChatsPanel = memo(function ChatsPanel({
               onClick={() => {
                 const nextLimit = recentLimit + RECENT_PAGE_STEP;
                 setLimits((current) => ({ ...current, recent: nextLimit }));
-                if (history.length < nextLimit) {
-                  if (hasMoreRecent) {
-                    onLoadMoreRecent?.();
-                  }
-                  for (const pid of recentProjectIdsWithMore) {
-                    onLoadMoreProject?.(pid);
-                  }
-                }
+                if (hasMoreRecent) onLoadMoreRecent?.();
+                for (const pid of recentProjectIdsWithMore) onLoadMoreProject?.(pid);
               }}
               className="ml-1.5 mt-1 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
             >
