@@ -161,7 +161,7 @@ describe("SettingsSectionPane", () => {
     expect(empty.classList.contains("text-muted-foreground")).toBe(true);
   });
 
-  it("revokes a connected Guild MCP client and refreshes the list", async () => {
+  it("revokes a connected Guild MCP client and applies the pushed list without refetching", async () => {
     const clientId = "00000000-0000-4000-8000-000000000002";
     let clients = [
       {
@@ -172,9 +172,11 @@ describe("SettingsSectionPane", () => {
       },
     ];
     const deleteCalls: string[] = [];
+    let serverGets = 0;
     fetchMock.mockImplementation((input: string, init?: RequestInit) => {
       const method = init?.method ?? "GET";
       if (input === "/api/v1/mcp/server" && method === "GET") {
+        serverGets += 1;
         return Promise.resolve(
           Response.json({
             endpoint_url: "https://guild.example.test/mcp",
@@ -197,7 +199,12 @@ describe("SettingsSectionPane", () => {
     expect(screen.getByText("Last used 2026-01-03")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
     await waitFor(() => expect(deleteCalls).toEqual([`/api/v1/mcp/server/clients/${clientId}`]));
+    expect(serverGets).toBe(1);
+    act(() => {
+      applyGuildMcpServerClients([]);
+    });
     expect(await screen.findByText("No external clients are connected.")).toBeTruthy();
+    expect(serverGets).toBe(1);
   });
 
   it("updates connected Guild MCP clients from the pushed frame", async () => {
