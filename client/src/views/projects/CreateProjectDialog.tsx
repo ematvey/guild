@@ -10,7 +10,6 @@ import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { Input } from "@guild/ui/components/input";
 import { Textarea } from "@guild/ui/components/textarea";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import { toast } from "sonner";
 import { addMachineRoot, type MachineInfo } from "../../lib/api/machines";
 import { createProject, type Project } from "../../lib/api/projects";
@@ -54,16 +53,13 @@ export function CreateProjectDialog({
   const [busy, setBusy] = useState(false);
   const [picker, setPicker] = useState<PickerKind | null>(null);
   const [spaceQuery, setSpaceQuery] = useState("");
-  const [folderQuery, setFolderQuery] = useState("");
   const [selectedSpaceId, setSelectedSpaceId] = useState<string | null>(null);
   const [newSpaceDraft, setNewSpaceDraft] = useState<NewSpaceDraft | null>(null);
   const [spaceNewOpen, setSpaceNewOpen] = useState(false);
   const [newSpaceName, setNewSpaceName] = useState("");
   const [newSpaceTouched, setNewSpaceTouched] = useState(false);
   const [newSpaceDesc, setNewSpaceDesc] = useState("");
-  const [selectedRootId, setSelectedRootId] = useState<string | null>(null);
-  const [newRoots, setNewRoots] = useState<LocalRootChoice[]>([]);
-  const [folderBrowserOpen, setFolderBrowserOpen] = useState(false);
+  const [selectedRoot, setSelectedRoot] = useState<LocalRootChoice | null>(null);
   const [addFolderMachineId, setAddFolderMachineId] = useState("");
   const [addingFolder, setAddingFolder] = useState(false);
 
@@ -94,16 +90,13 @@ export function CreateProjectDialog({
     setInstructions("");
     setPicker(null);
     setSpaceQuery("");
-    setFolderQuery("");
     setSelectedSpaceId(null);
     setNewSpaceDraft(null);
     setSpaceNewOpen(false);
     setNewSpaceName("");
     setNewSpaceTouched(false);
     setNewSpaceDesc("");
-    setSelectedRootId(null);
-    setNewRoots([]);
-    setFolderBrowserOpen(false);
+    setSelectedRoot(null);
     setAddFolderMachineId("");
     setAddingFolder(false);
   }, [open]);
@@ -112,38 +105,18 @@ export function CreateProjectDialog({
 
   const addableMachines = useMemo(() => (machines ?? []).filter((m) => m.connected), [machines]);
   const selectedAddMachine: MachineInfo | null = useMemo(
-    () => addableMachines.find((m) => m.machine_id === addFolderMachineId) ?? addableMachines[0] ?? null,
+    () => addableMachines.find((m) => m.machine_id === addFolderMachineId) ?? null,
     [addableMachines, addFolderMachineId],
   );
 
-  const rootChoices = useMemo(() => {
-    const byId = new Map<string, LocalRootChoice>();
-    for (const machine of machines ?? []) {
-      for (const root of machine.roots ?? []) {
-        byId.set(root.id, {
-          rootId: root.id,
-          label: root.label || root.folder.split(/[\\/]/).filter(Boolean).pop() || "Local folder",
-          folder: root.folder,
-          machineName: machine.name,
-        });
-      }
-    }
-    for (const root of newRoots) {
-      byId.set(root.rootId, root);
-    }
-    return [...byId.values()];
-  }, [machines, newRoots]);
-
   const selectedSpace = selectedSpaceId ? (standaloneSpaces.find((s) => s.id === selectedSpaceId) ?? null) : null;
-  const selectedRoot = selectedRootId ? (rootChoices.find((r) => r.rootId === selectedRootId) ?? null) : null;
   const hasSource = Boolean(selectedSpace || newSpaceDraft || selectedRoot);
   const canSubmit = name.trim().length > 0 && hasSource && !busy;
 
   const openPicker = (kind: PickerKind) => {
     setSpaceQuery("");
-    setFolderQuery("");
     setSpaceNewOpen(false);
-    setFolderBrowserOpen(false);
+    if (kind === "folder") setAddFolderMachineId("");
     setPicker(kind);
   };
 
@@ -151,9 +124,8 @@ export function CreateProjectDialog({
     if (addingFolder || busy) return;
     setPicker(null);
     setSpaceQuery("");
-    setFolderQuery("");
     setSpaceNewOpen(false);
-    setFolderBrowserOpen(false);
+    setAddFolderMachineId("");
   };
 
   const chooseSpace = (spaceId: string) => {
@@ -172,12 +144,6 @@ export function CreateProjectDialog({
     setSpaceNewOpen(false);
   };
 
-  const chooseRoot = (rootId: string) => {
-    setSelectedRootId(rootId);
-    setPicker(null);
-    setFolderBrowserOpen(false);
-  };
-
   const handleAddRoot = async (machine: MachineInfo, folder: string) => {
     if (addingFolder || busy) return null;
     setAddingFolder(true);
@@ -189,9 +155,7 @@ export function CreateProjectDialog({
         folder: root.folder,
         machineName: machine.name,
       };
-      setNewRoots((prev) => [...prev.filter((r) => r.rootId !== root.id), choice]);
-      setSelectedRootId(root.id);
-      setFolderBrowserOpen(false);
+      setSelectedRoot(choice);
       toast.success(`Added folder on ${machine.name}`);
       return choice;
     } catch (err) {
@@ -528,120 +492,63 @@ export function CreateProjectDialog({
               <DialogHeader>
                 <DialogTitle>Choose a local folder</DialogTitle>
                 <DialogDescription>
-                  A local folder is a folder on your device. Its path stays private to you, and only your chats can work
-                  in it.
+                  Choose a device, then pick a folder on that machine. Its path stays private to you, and only your
+                  chats can work in it.
                 </DialogDescription>
               </DialogHeader>
-              {folderBrowserOpen ? (
+              {selectedAddMachine ? (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-medium text-foreground">
-                      Add folder
-                      {selectedAddMachine && addableMachines.length === 1 ? ` on ${selectedAddMachine.name}` : ""}
-                    </span>
+                    <span className="text-sm font-medium text-foreground">{selectedAddMachine.name}</span>
                     <button
                       type="button"
                       disabled={addingFolder || busy}
-                      onClick={() => setFolderBrowserOpen(false)}
+                      onClick={() => setAddFolderMachineId("")}
                       className="text-sm text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
                     >
-                      Choose existing
+                      Change device
                     </button>
                   </div>
-                  {addableMachines.length > 1 && (
-                    <div className="flex items-center gap-2 text-sm">
-                      <span className="shrink-0 text-muted-foreground">Device</span>
-                      <Select value={selectedAddMachine?.machine_id ?? ""} onValueChange={setAddFolderMachineId}>
-                        <SelectTrigger className="h-8 min-w-0 flex-1 text-sm">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {addableMachines.map((machine) => (
-                            <SelectItem key={machine.machine_id} value={machine.machine_id} className="text-sm">
-                              {machine.name}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  )}
-                  {selectedAddMachine ? (
-                    <div className="flex h-72 w-full min-w-0 flex-col">
-                      <RemotePathSpecifier
-                        machineId={selectedAddMachine.machine_id}
-                        os={selectedAddMachine.os}
-                        onConfirm={(folder) =>
-                          void handleAddRoot(selectedAddMachine, folder).then((added) => {
-                            if (added) setPicker(null);
-                          })
-                        }
-                      />
-                    </div>
-                  ) : (
-                    <p className="text-sm text-muted-foreground">
-                      No connected device. Connect a device in Settings → Devices.
-                    </p>
-                  )}
-                  <div className="flex justify-end gap-2 pt-1">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setFolderBrowserOpen(false)}
-                      disabled={addingFolder || busy}
-                    >
-                      Back
-                    </Button>
+                  <div className="flex h-72 w-full min-w-0 flex-col">
+                    <RemotePathSpecifier
+                      machineId={selectedAddMachine.machine_id}
+                      os={selectedAddMachine.os}
+                      onConfirm={(folder) =>
+                        void handleAddRoot(selectedAddMachine, folder).then((added) => {
+                          if (added) setPicker(null);
+                        })
+                      }
+                    />
                   </div>
                 </div>
+              ) : addableMachines.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  No connected device. Connect a device in Settings → Devices.
+                </p>
               ) : (
-                <>
-                  <LinkPickerList
-                    options={rootChoices.map((root) => ({
-                      id: root.rootId,
-                      label: root.label,
-                      meta: root.machineName,
-                      kind: "folder",
-                      searchText: `${root.label} ${root.machineName} ${root.folder}`,
-                    }))}
-                    query={folderQuery}
-                    onQueryChange={setFolderQuery}
-                    placeholder="Filter folders…"
-                    searchLabel="Filter local folders"
-                    selectedIds={selectedRootId ? [selectedRootId] : []}
-                    onPick={chooseRoot}
-                    autoFocusSearch
-                    emptyText="No approved local folders yet. Add a new folder below."
-                    noMatchText="No matching folders."
-                    noun="folders"
-                    newLabel="New folder"
-                    onNew={() => {
-                      setAddFolderMachineId(addableMachines[0]?.machine_id ?? "");
-                      setFolderBrowserOpen(true);
-                    }}
-                    newDisabled={busy || addingFolder || addableMachines.length === 0}
-                    newHint={addableMachines.length === 0 ? "No connected device" : undefined}
-                  />
-                  <div className="flex justify-end gap-2 pt-1">
-                    {selectedRootId && (
-                      <Button
+                <div className="space-y-2">
+                  <div className="text-sm font-medium text-muted-foreground">Choose a device</div>
+                  <div data-scrollable className="max-h-56 space-y-1 overflow-y-auto">
+                    {addableMachines.map((machine) => (
+                      <button
+                        key={machine.machine_id}
                         type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => {
-                          setSelectedRootId(null);
-                          closePicker();
-                        }}
+                        disabled={busy || addingFolder}
+                        onClick={() => setAddFolderMachineId(machine.machine_id)}
+                        className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm transition-colors hover:bg-accent/60"
                       >
-                        Clear selection
-                      </Button>
-                    )}
-                    <Button type="button" variant="ghost" size="sm" onClick={closePicker}>
-                      Cancel
-                    </Button>
+                        <span className="min-w-0 flex-1 text-foreground">{machine.name}</span>
+                        <span className="shrink-0 text-sm text-muted-foreground">{machine.os}</span>
+                      </button>
+                    ))}
                   </div>
-                </>
+                </div>
               )}
+              <div className="flex justify-end gap-2 pt-1">
+                <Button type="button" variant="ghost" size="sm" onClick={closePicker} disabled={addingFolder || busy}>
+                  Cancel
+                </Button>
+              </div>
             </>
           )}
         </DialogContent>

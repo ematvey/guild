@@ -87,6 +87,19 @@ describe("CreateProjectDialog", () => {
     const rootId = "018f0b7c-0000-7000-8000-000000000062";
     applySpaceList([makeSpace(spaceId, "Discovery Space")], true);
     applyMachineList([makeMachine([{ id: rootId, label: "Alice Root", folder: "/home/alice/root" }])]);
+    vi.spyOn(foldersApi, "remoteHome").mockResolvedValue("/home/alice");
+    vi.spyOn(foldersApi, "listRemoteDir").mockImplementation(async (_machineId, path) =>
+      path.replace(/\/+$/, "").endsWith("/root") ? [] : [{ name: "root", is_dir: true }],
+    );
+    vi.spyOn(machinesApi, "addMachineRoot").mockResolvedValue({
+      root: {
+        id: rootId,
+        label: "root",
+        folder: "/home/alice/root/",
+        created_at: "2026-11-01T00:00:00Z",
+      },
+      machine: makeMachine([{ id: rootId, label: "root", folder: "/home/alice/root/" }]),
+    });
     const createProjectSpy = vi
       .spyOn(projectsApi, "createProject")
       .mockResolvedValue(makeCreatedProject("Both Project"));
@@ -99,8 +112,14 @@ describe("CreateProjectDialog", () => {
     expect(screen.getByRole("button", { name: /Discovery Space/ })).toBeDefined();
 
     fireEvent.click(screen.getByRole("button", { name: /^Local folder/ }));
-    fireEvent.click(screen.getByRole("button", { name: /Alice Root/ }));
-    expect(screen.getByRole("button", { name: /Alice Root/ })).toBeDefined();
+    expect(screen.getByText("Choose a device")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: /WORKSTATION-A/ }));
+    await waitFor(() => expect(screen.getByText("root")).toBeDefined());
+    fireEvent.click(screen.getByText("root"));
+    await waitFor(() => expect(screen.getByText("Empty folder.")).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: /Add folder/ }));
+    await waitFor(() => expect(machinesApi.addMachineRoot).toHaveBeenCalledWith("machine-alice", "/home/alice/root/"));
+    await waitFor(() => expect(screen.getByRole("button", { name: /Local folder.*root/ })).toBeDefined());
 
     fireEvent.click(screen.getByRole("button", { name: "Create project" }));
 
@@ -116,7 +135,7 @@ describe("CreateProjectDialog", () => {
   it("creates a folder-only project and adds a new local folder in the folder picker", async () => {
     const rootId = "018f0b7c-0000-7000-8000-000000000063";
     applySpaceList([], false);
-    applyMachineList([makeMachine([])]);
+    applyMachineList([makeMachine([{ id: "old-root", label: "Old Root", folder: "/home/alice/old" }])]);
     vi.spyOn(foldersApi, "remoteHome").mockResolvedValue("/home/alice");
     vi.spyOn(foldersApi, "listRemoteDir").mockImplementation(async (_machineId, path) =>
       path.replace(/\/+$/, "").endsWith("/work") ? [] : [{ name: "work", is_dir: true }],
@@ -138,7 +157,10 @@ describe("CreateProjectDialog", () => {
 
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Folder Only" } });
     fireEvent.click(screen.getByRole("button", { name: /^Local folder/ }));
-    fireEvent.click(screen.getByRole("button", { name: /New folder/ }));
+    expect(screen.getByText("Choose a device")).toBeDefined();
+    expect(screen.queryByText("Old Root")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /WORKSTATION-A/ }));
+    await waitFor(() => expect(screen.getByPlaceholderText("~")).toBeDefined());
     await waitFor(() => expect(screen.getByText("work")).toBeDefined());
     fireEvent.click(screen.getByText("work"));
     await waitFor(() => expect(screen.getByText("Empty folder.")).toBeDefined());
