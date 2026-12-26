@@ -293,8 +293,8 @@ export function CreateProjectDialog({
                       noun="spaces"
                       newLabel="New space"
                       onNew={() => setSpaceMode("new")}
-                      newDisabled={!canCreateSpace}
-                      newHint={!canCreateSpace ? "Not available" : undefined}
+                      newDisabled={spacesReady && !canCreateSpace}
+                      newHint={spacesReady && !canCreateSpace ? "Not available" : undefined}
                     />
                     {standaloneSpaces.length > 0 && selectedSpaceIds.length === 0 && (
                       <p className="text-sm text-muted-foreground">Select at least one space, or uncheck Space.</p>

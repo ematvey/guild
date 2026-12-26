@@ -1571,8 +1571,8 @@ export function ProjectWorkspaceView({
                             setLinkMenuQuery("");
                             setCreateSpaceOpen(true);
                           }}
-                          newDisabled={!canCreateSpace}
-                          newHint={!canCreateSpace ? "Not available" : undefined}
+                          newDisabled={spacesReady && !canCreateSpace}
+                          newHint={spacesReady && !canCreateSpace ? "Not available" : undefined}
                         />
                       </DropdownMenuContent>
                     </DropdownMenu>
