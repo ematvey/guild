@@ -185,15 +185,6 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
                       <FadeText className="min-w-0 font-medium text-foreground" fadeWidth={12}>
                         {m.name}
                       </FadeText>
-                      <button
-                        type="button"
-                        onClick={() => openRename(m)}
-                        aria-label={`Rename ${m.name}`}
-                        title="Rename device"
-                        className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 opacity-100 transition-opacity hover:bg-foreground/[0.06] hover:text-foreground sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 pointer-coarse:size-8 pointer-coarse:opacity-100"
-                      >
-                        <Icon icon={PencilEdit01Icon} className="size-3.5" aria-hidden="true" />
-                      </button>
                     </div>
                     <span className="shrink-0 text-sm text-muted-foreground sm:hidden">
                       {m.connected ? "connected" : `last seen ${relativeTime(m.last_seen_at)}`}
@@ -221,6 +212,18 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
                     <span className="hidden text-sm text-muted-foreground sm:inline">
                       {m.connected ? "connected" : ""}
                     </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      aria-label={`Rename ${m.name}`}
+                      title="Rename device"
+                      className="h-8 gap-1.5 px-2 text-sm text-muted-foreground hover:text-foreground sm:h-7 pointer-coarse:h-9"
+                      onClick={() => openRename(m)}
+                    >
+                      <Icon icon={PencilEdit01Icon} className="size-3.5" aria-hidden="true" />
+                      <span>Rename</span>
+                    </Button>
                     <Button
                       variant="ghost"
                       size="sm"
