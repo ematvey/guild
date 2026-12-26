@@ -67,6 +67,18 @@ afterEach(() => {
 });
 
 describe("CreateProjectDialog", () => {
+  it("explains the difference between a Space and a local folder", () => {
+    applySpaceList([], false);
+    applyMachineList([]);
+
+    render(<CreateProjectDialog open onOpenChange={() => {}} />);
+
+    expect(screen.getByText(/Searchable knowledge stored on Guild/)).toBeDefined();
+    expect(screen.getByText(/A folder on your own device/)).toBeDefined();
+    expect(screen.getByText("On Guild")).toBeDefined();
+    expect(screen.getByText("On your device")).toBeDefined();
+  });
+
   it("creates a project with a selected Space and an existing local folder", async () => {
     const spaceId = "018f0b7c-0000-7000-8000-000000000061";
     const rootId = "018f0b7c-0000-7000-8000-000000000062";

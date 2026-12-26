@@ -2,14 +2,7 @@
 // Space links, local folder links, description, and standing instructions.
 
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import {
-  Add01Icon,
-  Folder01Icon,
-  FolderAddIcon,
-  Layers01Icon,
-  Search01Icon,
-  Tick02Icon,
-} from "@hugeicons/core-free-icons";
+import { Folder01Icon, Layers01Icon, Search01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
 import { Button } from "@guild/ui/components/button";
@@ -23,6 +16,7 @@ import { createProject, type Project } from "../../lib/api/projects";
 import { createSpace, listSpaces, type SpaceSummary } from "../../lib/api/spaces";
 import { useMachines } from "../../lib/machines-store";
 import { useSpaces } from "../spaces/spaces-store";
+import { LinkPickerList } from "./LinkPicker";
 import { RemotePathSpecifier } from "./RemotePathSpecifier";
 
 type SpaceMode = "existing" | "new";
@@ -60,6 +54,7 @@ export function CreateProjectDialog({
   const [includeSpace, setIncludeSpace] = useState(true);
   const [includeLocalFolder, setIncludeLocalFolder] = useState(false);
   const [selectedRootIds, setSelectedRootIds] = useState<string[]>([]);
+  const [folderQuery, setFolderQuery] = useState("");
   const [newRoots, setNewRoots] = useState<LocalRootChoice[]>([]);
   const [folderBrowserOpen, setFolderBrowserOpen] = useState(false);
   const [addFolderMachineId, setAddFolderMachineId] = useState("");
@@ -99,6 +94,7 @@ export function CreateProjectDialog({
       setIncludeSpace(true);
       setIncludeLocalFolder(false);
       setSelectedRootIds([]);
+      setFolderQuery("");
       setNewRoots([]);
       setFolderBrowserOpen(false);
       setAddFolderMachineId("");
@@ -114,14 +110,6 @@ export function CreateProjectDialog({
   }, [open, standaloneSpaces.length === 0, canCreateSpace]);
 
   const effectiveNewSpaceName = newSpaceTouched ? newSpaceName : name;
-
-  const filteredSpaces = useMemo(() => {
-    const q = spaceQuery.trim().toLowerCase();
-    if (!q) return standaloneSpaces;
-    return standaloneSpaces.filter(
-      (s) => s.name.toLowerCase().includes(q) || (s.description ?? "").toLowerCase().includes(q),
-    );
-  }, [standaloneSpaces, spaceQuery]);
 
   const toggleSpace = (id: string) => {
     setSelectedSpaceIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -220,11 +208,11 @@ export function CreateProjectDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-lg">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>New project</DialogTitle>
           <DialogDescription>
-            Group chats, linked Spaces, and standing instructions. Share with teammates anytime.
+            Group chats, instructions, and the knowledge they use. Add a shared Space, a private local folder, or both.
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={(e) => void handleSubmit(e)} className="min-w-0 space-y-3.5">
@@ -259,287 +247,199 @@ export function CreateProjectDialog({
             />
           </div>
 
-          <div className="min-w-0 space-y-2 rounded-lg border border-border bg-muted/20 p-3">
-            <div className="flex items-center justify-between gap-2">
-              <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-muted-foreground">
-                <input
-                  type="checkbox"
-                  checked={includeSpace}
-                  disabled={busy || (standaloneSpaces.length === 0 && !canCreateSpace)}
-                  onChange={(e) => setIncludeSpace(e.target.checked)}
-                  className="size-4 shrink-0 rounded border-border accent-primary"
-                />
-                <Icon icon={Layers01Icon} className="size-3.5 shrink-0" aria-hidden="true" />
-                <span>Space</span>
-              </label>
-              {includeSpace && (
-                <div role="tablist" aria-label="Project space source" className="flex items-center gap-4 text-sm">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={spaceMode === "existing"}
-                    disabled={busy}
-                    onClick={() => setSpaceMode("existing")}
-                    className={`border-b-[1.5px] pb-0.5 transition-colors ${
-                      spaceMode === "existing"
-                        ? "border-foreground font-medium text-foreground"
-                        : "border-transparent text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    Choose existing
-                  </button>
-                  {canCreateSpace && (
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={spaceMode === "new"}
-                      disabled={busy}
-                      onClick={() => setSpaceMode("new")}
-                      className={`inline-flex items-center gap-1 border-b-[1.5px] pb-0.5 transition-colors ${
-                        spaceMode === "new"
-                          ? "border-foreground font-medium text-foreground"
-                          : "border-transparent text-muted-foreground hover:text-foreground"
-                      }`}
-                    >
-                      <Icon icon={Add01Icon} className="size-3.5 shrink-0" aria-hidden="true" />
-                      <span>New space</span>
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {includeSpace &&
-              (spaceMode === "existing" ? (
-                <div className="space-y-2">
-                  {standaloneSpaces.length > 5 && (
-                    <div className="relative">
-                      <Icon
-                        icon={Search01Icon}
-                        className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
-                        aria-hidden="true"
-                      />
-                      <Input
-                        value={spaceQuery}
-                        onChange={(e) => setSpaceQuery(e.target.value)}
-                        placeholder="Filter spaces…"
-                        disabled={busy}
-                        className="h-8 pl-8 text-sm"
-                      />
-                    </div>
-                  )}
-                  {standaloneSpaces.length === 0 ? (
-                    <p className="py-2 text-sm text-muted-foreground">
-                      {canCreateSpace
-                        ? "No spaces yet. Switch to New space to create one."
-                        : "No spaces are available to link yet."}
-                    </p>
-                  ) : filteredSpaces.length === 0 ? (
-                    <p className="py-2 text-sm text-muted-foreground">No matching spaces.</p>
-                  ) : (
-                    <div
-                      data-scrollable
-                      className="max-h-40 divide-y divide-foreground/[0.06] overflow-y-auto rounded-lg border border-foreground/[0.08] bg-background/40"
-                    >
-                      {filteredSpaces.map((sp) => {
-                        const checked = selectedSpaceIds.includes(sp.id);
-                        return (
-                          <button
-                            key={sp.id}
-                            type="button"
-                            disabled={busy}
-                            onClick={() => toggleSpace(sp.id)}
-                            aria-pressed={checked}
-                            className={`flex w-full items-center gap-2 px-2.5 py-2 text-left text-sm transition-colors hover:bg-accent/60 ${
-                              checked ? "bg-foreground/[0.05]" : ""
-                            }`}
-                          >
-                            <Icon
-                              icon={Layers01Icon}
-                              className="size-4 shrink-0 text-muted-foreground"
-                              aria-hidden="true"
-                            />
-                            <FadeText className="min-w-0 flex-1 text-sm text-foreground" fadeWidth={12}>
-                              {sp.name}
-                            </FadeText>
-                            <span className="shrink-0 text-sm text-muted-foreground">
-                              {sp.document_count} {sp.document_count === 1 ? "doc" : "docs"}
-                            </span>
-                            <span className="inline-flex size-4 shrink-0 items-center justify-center">
-                              {checked && (
-                                <Icon icon={Tick02Icon} className="size-3.5 text-foreground" aria-hidden="true" />
-                              )}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                  {standaloneSpaces.length > 0 && selectedSpaceIds.length === 0 && (
-                    <p className="text-sm text-muted-foreground">
-                      Select at least one space, or uncheck Space to create without one.
-                    </p>
-                  )}
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  <Input
-                    aria-label="New space name"
-                    maxLength={120}
-                    value={effectiveNewSpaceName}
-                    onChange={(e) => {
-                      setNewSpaceTouched(true);
-                      setNewSpaceName(e.target.value);
-                    }}
-                    placeholder={name.trim() || "Space name"}
-                    disabled={busy}
-                    className="h-9 text-sm"
+          <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="min-w-0 space-y-2 rounded-lg border border-border bg-muted/20 p-3">
+              <div className="flex items-start justify-between gap-2">
+                <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-foreground">
+                  <input
+                    type="checkbox"
+                    checked={includeSpace}
+                    disabled={busy || (standaloneSpaces.length === 0 && !canCreateSpace)}
+                    onChange={(e) => setIncludeSpace(e.target.checked)}
+                    className="size-4 shrink-0 rounded border-border accent-primary"
                   />
-                  <Input
-                    aria-label="New space description"
-                    maxLength={300}
-                    value={newSpaceDesc}
-                    onChange={(e) => setNewSpaceDesc(e.target.value)}
-                    placeholder="What belongs in this space (optional)"
-                    disabled={busy}
-                    className="h-9 text-sm"
-                  />
-                  <p className="text-sm text-muted-foreground">
-                    Creates a private, agent-writable Space linked to this project.
-                  </p>
-                </div>
-              ))}
-          </div>
+                  <Icon icon={Layers01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span>Space</span>
+                </label>
+                <span className="shrink-0 text-sm text-muted-foreground">On Guild</span>
+              </div>
+              <p className="text-sm leading-snug text-muted-foreground">
+                Searchable knowledge stored on Guild. Share a Space so teammates and their agents can use it.
+              </p>
 
-          <div className="min-w-0 space-y-2 rounded-lg border border-border bg-muted/20 p-3">
-            <div className="flex items-center justify-between gap-2">
-              <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-muted-foreground">
-                <input
-                  type="checkbox"
-                  checked={includeLocalFolder}
-                  disabled={busy}
-                  onChange={(e) => setIncludeLocalFolder(e.target.checked)}
-                  className="size-4 shrink-0 rounded border-border accent-primary"
-                />
-                <Icon icon={Folder01Icon} className="size-3.5 shrink-0" aria-hidden="true" />
-                <span>Local folder</span>
-              </label>
-              <span className="text-sm text-muted-foreground">Private to you</span>
-            </div>
-
-            {includeLocalFolder &&
-              (folderBrowserOpen ? (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-medium text-foreground">
-                      Add folder
-                      {selectedAddMachine && addableMachines.length === 1 ? ` on ${selectedAddMachine.name}` : ""}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={addingFolder || busy}
-                      onClick={() => setFolderBrowserOpen(false)}
-                      className="text-sm text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
-                    >
-                      Cancel
-                    </button>
+              {includeSpace &&
+                (spaceMode === "existing" ? (
+                  <div className="space-y-2">
+                    <LinkPickerList
+                      options={standaloneSpaces.map((sp) => ({
+                        id: sp.id,
+                        label: sp.name,
+                        meta: `${sp.document_count} ${sp.document_count === 1 ? "doc" : "docs"}`,
+                        kind: "space",
+                        searchText: `${sp.name} ${sp.description ?? ""}`,
+                      }))}
+                      query={spaceQuery}
+                      onQueryChange={setSpaceQuery}
+                      placeholder="Filter spaces…"
+                      searchLabel="Filter spaces"
+                      selectedIds={selectedSpaceIds}
+                      onPick={toggleSpace}
+                      emptyText={
+                        canCreateSpace
+                          ? "No spaces yet. Add a new space below."
+                          : "No spaces are available to link yet."
+                      }
+                      noMatchText="No matching spaces."
+                      noun="spaces"
+                      newLabel="New space"
+                      onNew={() => setSpaceMode("new")}
+                      newDisabled={!canCreateSpace}
+                      newHint={!canCreateSpace ? "Not available" : undefined}
+                    />
+                    {standaloneSpaces.length > 0 && selectedSpaceIds.length === 0 && (
+                      <p className="text-sm text-muted-foreground">Select at least one space, or uncheck Space.</p>
+                    )}
                   </div>
-                  {addableMachines.length > 1 && (
-                    <div className="flex items-center gap-2 text-sm">
-                      <span className="shrink-0 text-muted-foreground">Device</span>
-                      <Select value={selectedAddMachine?.machine_id ?? ""} onValueChange={setAddFolderMachineId}>
-                        <SelectTrigger className="h-8 min-w-0 flex-1 text-sm">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {addableMachines.map((machine) => (
-                            <SelectItem key={machine.machine_id} value={machine.machine_id} className="text-sm">
-                              {machine.name}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  )}
-                  {selectedAddMachine ? (
-                    <div className="flex h-72 w-full min-w-0 flex-col">
-                      <RemotePathSpecifier
-                        machineId={selectedAddMachine.machine_id}
-                        os={selectedAddMachine.os}
-                        onConfirm={(folder) => void handleAddRoot(selectedAddMachine, folder)}
-                      />
-                    </div>
-                  ) : (
-                    <p className="text-sm text-muted-foreground">
-                      No connected device. Connect a device in Settings → Devices.
-                    </p>
-                  )}
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {rootChoices.length === 0 ? (
-                    <p className="py-1 text-sm text-muted-foreground">No approved local folders yet.</p>
-                  ) : (
-                    <div
-                      data-scrollable
-                      className="max-h-40 divide-y divide-foreground/[0.06] overflow-y-auto rounded-lg border border-foreground/[0.08] bg-background/40"
-                    >
-                      {rootChoices.map((root) => {
-                        const checked = selectedRootIds.includes(root.rootId);
-                        return (
-                          <button
-                            key={root.rootId}
-                            type="button"
-                            disabled={busy}
-                            onClick={() => toggleRoot(root.rootId)}
-                            aria-pressed={checked}
-                            className={`flex w-full items-center gap-2 px-2.5 py-2 text-left text-sm transition-colors hover:bg-accent/60 ${
-                              checked ? "bg-foreground/[0.05]" : ""
-                            }`}
-                          >
-                            <Icon
-                              icon={Folder01Icon}
-                              className="size-4 shrink-0 text-muted-foreground"
-                              aria-hidden="true"
-                            />
-                            <FadeText className="min-w-0 flex-1 text-sm text-foreground" fadeWidth={12}>
-                              {root.label}
-                            </FadeText>
-                            <span className="shrink-0 text-sm text-muted-foreground">{root.machineName}</span>
-                            <span className="inline-flex size-4 shrink-0 items-center justify-center">
-                              {checked && (
-                                <Icon icon={Tick02Icon} className="size-3.5 text-foreground" aria-hidden="true" />
-                              )}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                  <div className="flex items-center justify-between gap-2">
+                ) : (
+                  <div className="space-y-2">
                     <button
                       type="button"
-                      disabled={busy || addingFolder || addableMachines.length === 0}
-                      onClick={() => {
+                      disabled={busy}
+                      onClick={() => setSpaceMode("existing")}
+                      className="text-sm text-muted-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline"
+                    >
+                      Choose an existing space
+                    </button>
+                    <Input
+                      aria-label="New space name"
+                      maxLength={120}
+                      value={effectiveNewSpaceName}
+                      onChange={(e) => {
+                        setNewSpaceTouched(true);
+                        setNewSpaceName(e.target.value);
+                      }}
+                      placeholder={name.trim() || "Space name"}
+                      disabled={busy}
+                      className="h-9 text-sm"
+                    />
+                    <Input
+                      aria-label="New space description"
+                      maxLength={300}
+                      value={newSpaceDesc}
+                      onChange={(e) => setNewSpaceDesc(e.target.value)}
+                      placeholder="What belongs in this space (optional)"
+                      disabled={busy}
+                      className="h-9 text-sm"
+                    />
+                    <p className="text-sm text-muted-foreground">
+                      Creates a private, agent-writable Space linked to this project.
+                    </p>
+                  </div>
+                ))}
+            </div>
+
+            <div className="min-w-0 space-y-2 rounded-lg border border-border bg-muted/20 p-3">
+              <div className="flex items-start justify-between gap-2">
+                <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-foreground">
+                  <input
+                    type="checkbox"
+                    checked={includeLocalFolder}
+                    disabled={busy}
+                    onChange={(e) => setIncludeLocalFolder(e.target.checked)}
+                    className="size-4 shrink-0 rounded border-border accent-primary"
+                  />
+                  <Icon icon={Folder01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span>Local folder</span>
+                </label>
+                <span className="shrink-0 text-sm text-muted-foreground">On your device</span>
+              </div>
+              <p className="text-sm leading-snug text-muted-foreground">
+                A folder on your own device. Its path stays private to you, and only your chats can work in it.
+              </p>
+
+              {includeLocalFolder &&
+                (folderBrowserOpen ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-medium text-foreground">
+                        Add folder
+                        {selectedAddMachine && addableMachines.length === 1 ? ` on ${selectedAddMachine.name}` : ""}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={addingFolder || busy}
+                        onClick={() => setFolderBrowserOpen(false)}
+                        className="text-sm text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
+                      >
+                        Choose existing
+                      </button>
+                    </div>
+                    {addableMachines.length > 1 && (
+                      <div className="flex items-center gap-2 text-sm">
+                        <span className="shrink-0 text-muted-foreground">Device</span>
+                        <Select value={selectedAddMachine?.machine_id ?? ""} onValueChange={setAddFolderMachineId}>
+                          <SelectTrigger className="h-8 min-w-0 flex-1 text-sm">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {addableMachines.map((machine) => (
+                              <SelectItem key={machine.machine_id} value={machine.machine_id} className="text-sm">
+                                {machine.name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
+                    {selectedAddMachine ? (
+                      <div className="flex h-72 w-full min-w-0 flex-col">
+                        <RemotePathSpecifier
+                          machineId={selectedAddMachine.machine_id}
+                          os={selectedAddMachine.os}
+                          onConfirm={(folder) => void handleAddRoot(selectedAddMachine, folder)}
+                        />
+                      </div>
+                    ) : (
+                      <p className="text-sm text-muted-foreground">
+                        No connected device. Connect a device in Settings → Devices.
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <LinkPickerList
+                      options={rootChoices.map((root) => ({
+                        id: root.rootId,
+                        label: root.label,
+                        meta: root.machineName,
+                        kind: "folder",
+                        searchText: `${root.label} ${root.machineName} ${root.folder}`,
+                      }))}
+                      query={folderQuery}
+                      onQueryChange={setFolderQuery}
+                      placeholder="Filter folders…"
+                      searchLabel="Filter local folders"
+                      selectedIds={selectedRootIds}
+                      onPick={toggleRoot}
+                      emptyText="No approved local folders yet. Add a new folder below."
+                      noMatchText="No matching folders."
+                      noun="folders"
+                      newLabel="New folder"
+                      onNew={() => {
                         setAddFolderMachineId(addableMachines[0]?.machine_id ?? "");
                         setFolderBrowserOpen(true);
                       }}
-                      className="inline-flex items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
-                    >
-                      <Icon icon={FolderAddIcon} className="size-3.5 shrink-0" aria-hidden="true" />
-                      <span>New folder…</span>
-                    </button>
-                    {addableMachines.length === 0 && (
-                      <span className="text-sm text-muted-foreground">No connected device</span>
+                      newDisabled={busy || addingFolder || addableMachines.length === 0}
+                      newHint={addableMachines.length === 0 ? "No connected device" : undefined}
+                    />
+                    {selectedRootIds.length === 0 && (
+                      <p className="text-sm text-muted-foreground">
+                        Select at least one local folder, or uncheck Local folder.
+                      </p>
                     )}
                   </div>
-                  {selectedRootIds.length === 0 && (
-                    <p className="text-sm text-muted-foreground">
-                      Select at least one local folder, or uncheck Local folder.
-                    </p>
-                  )}
-                </div>
-              ))}
+                ))}
+            </div>
           </div>
 
           <div className="space-y-1.5">

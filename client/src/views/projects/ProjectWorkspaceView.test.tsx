@@ -290,6 +290,109 @@ describe("ProjectWorkspaceView", () => {
     expect(listSpacesSpy).not.toHaveBeenCalled();
   });
 
+  it("uses the same searchable bounded picker for Link folder and Link space", () => {
+    const projectId = "018f0b7c-0000-7000-8000-000000000045";
+    const makeSpace = (i: number): SpaceSummary => ({
+      id: `sp-${i}`,
+      org_id: "o",
+      name: `Space ${i}`,
+      description: "",
+      visibility: "private",
+      kind: "standalone",
+      owner_user_id: "u",
+      owner_label: "Alice",
+      document_count: i,
+      indexing_count: 0,
+      failed_count: 0,
+      total_size_bytes: 0,
+      access_level: "owner",
+      can_edit: true,
+      can_delete: true,
+      agent_writable: true,
+      created_at: "2026-11-01T00:00:00Z",
+      updated_at: "2026-11-01T00:00:00Z",
+    });
+    projectsStore.set([makeProject(projectId, { name: "Picker Limit", linked_spaces: [] })]);
+    archivedProjectsStore.set([]);
+    applyChatList([]);
+    applySpaceList(
+      Array.from({ length: 7 }, (_, i) => makeSpace(i + 1)),
+      true,
+    );
+    applyMachineList([
+      {
+        machine_id: "machine-alice",
+        name: "WORKSTATION-A",
+        os: "linux",
+        first_connected_at: "2026-11-01T00:00:00Z",
+        last_connected_at: "2026-11-01T00:00:00Z",
+        last_seen_at: "2026-11-01T00:00:00Z",
+        connected: true,
+        roots: Array.from({ length: 7 }, (_, i) => ({
+          id: `root-${i + 1}`,
+          label: `Root ${i + 1}`,
+          folder: `/home/alice/root-${i + 1}`,
+          created_at: "2026-11-01T00:00:00Z",
+        })),
+      },
+    ]);
+
+    render(<ProjectWorkspaceView projectId={projectId} onOpenChat={() => {}} onNewChat={() => {}} />);
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Link folder" }));
+    expect(screen.getByPlaceholderText("Filter folders…")).toBeDefined();
+    expect(screen.getByText("Root 1")).toBeDefined();
+    expect(screen.queryByText("Root 6")).toBeNull();
+    expect(screen.getByText("Showing 5 of 7 folders. Type to search the rest.")).toBeDefined();
+    fireEvent.change(screen.getByLabelText("Filter folders to link"), { target: { value: "Root 7" } });
+    expect(screen.getByText("Root 7")).toBeDefined();
+    expect(screen.queryByText("Showing 5 of 7 folders. Type to search the rest.")).toBeNull();
+  });
+
+  it("limits the Link space preview, searches the rest, and offers New space in the same picker", () => {
+    const projectId = "018f0b7c-0000-7000-8000-000000000046";
+    const makeSpace = (i: number): SpaceSummary => ({
+      id: `sp-${i}`,
+      org_id: "o",
+      name: `Space ${i}`,
+      description: "",
+      visibility: "private",
+      kind: "standalone",
+      owner_user_id: "u",
+      owner_label: "Alice",
+      document_count: i,
+      indexing_count: 0,
+      failed_count: 0,
+      total_size_bytes: 0,
+      access_level: "owner",
+      can_edit: true,
+      can_delete: true,
+      agent_writable: true,
+      created_at: "2026-11-01T00:00:00Z",
+      updated_at: "2026-11-01T00:00:00Z",
+    });
+    projectsStore.set([makeProject(projectId, { name: "Space Limit", linked_spaces: [] })]);
+    archivedProjectsStore.set([]);
+    applyChatList([]);
+    applySpaceList(
+      Array.from({ length: 7 }, (_, i) => makeSpace(i + 1)),
+      true,
+    );
+
+    render(<ProjectWorkspaceView projectId={projectId} onOpenChat={() => {}} onNewChat={() => {}} />);
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Link space" }));
+    expect(screen.getByPlaceholderText("Filter spaces…")).toBeDefined();
+    expect(screen.getByText("Space 1")).toBeDefined();
+    expect(screen.queryByText("Space 6")).toBeNull();
+    expect(screen.getByText("Showing 5 of 7 spaces. Type to search the rest.")).toBeDefined();
+    fireEvent.change(screen.getByLabelText("Filter spaces to link"), { target: { value: "Space 7" } });
+    expect(screen.getByText("Space 7")).toBeDefined();
+
+    fireEvent.click(screen.getByRole("menuitem", { name: /New space/ }));
+    expect(screen.getByText(/A Space is searchable knowledge stored on Guild/)).toBeDefined();
+  });
+
   it("preserves composer text when onStartProjectChat rejects a concurrent submission", () => {
     const projectId = "018f0b7c-0000-7000-8000-000000000050";
     const onStartProjectChat = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
