@@ -227,7 +227,7 @@ export function CreateProjectDialog({
             Group chats, linked Spaces, and standing instructions. Share with teammates anytime.
           </DialogDescription>
         </DialogHeader>
-        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5">
+        <form onSubmit={(e) => void handleSubmit(e)} className="min-w-0 space-y-3.5">
           <div className="space-y-1.5">
             <label htmlFor="new-project-name" className="text-sm font-medium text-muted-foreground">
               Name
@@ -259,7 +259,7 @@ export function CreateProjectDialog({
             />
           </div>
 
-          <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3">
+          <div className="min-w-0 space-y-2 rounded-lg border border-border bg-muted/20 p-3">
             <div className="flex items-center justify-between gap-2">
               <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-muted-foreground">
                 <input
@@ -411,7 +411,7 @@ export function CreateProjectDialog({
               ))}
           </div>
 
-          <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3">
+          <div className="min-w-0 space-y-2 rounded-lg border border-border bg-muted/20 p-3">
             <div className="flex items-center justify-between gap-2">
               <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-muted-foreground">
                 <input
@@ -462,7 +462,7 @@ export function CreateProjectDialog({
                     </div>
                   )}
                   {selectedAddMachine ? (
-                    <div className="flex h-72 min-w-0 flex-col">
+                    <div className="flex h-72 w-full min-w-0 flex-col">
                       <RemotePathSpecifier
                         machineId={selectedAddMachine.machine_id}
                         os={selectedAddMachine.os}
