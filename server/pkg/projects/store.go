@@ -99,6 +99,8 @@ type UpdatePatch struct {
 	Name         *string
 	Description  *string
 	Instructions *string
+	Folder       *string
+	MachineID    *string
 	Archived     *bool
 	Pinned       *bool
 }
@@ -717,12 +719,27 @@ func (s *Store) Update(ctx context.Context, orgID, projectID, userID string, pat
 		}
 		patch.Instructions = &trimmed
 	}
+	if patch.Folder != nil {
+		trimmed := strings.TrimSpace(*patch.Folder)
+		if trimmed == "" {
+			patch.Folder = nil
+		} else {
+			patch.Folder = &trimmed
+		}
+	}
+	if patch.MachineID != nil {
+		trimmed := strings.TrimSpace(*patch.MachineID)
+		if trimmed == "" {
+			return nil, errBadRequest("unknown machine")
+		}
+		patch.MachineID = &trimmed
+	}
 
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		var ownerID, curVis string
+		var ownerID, curName, curVis string
 		var hasEditGrant, hasAnyGrant bool
 		err := tx.QueryRow(ctx,
-			`SELECT p.user_id::text, p.visibility,
+			`SELECT p.user_id::text, p.name, p.visibility,
 			        EXISTS (
 			          SELECT 1 FROM project_access g
 			          WHERE g.project_id = p.id AND g.level = 'edit' AND (
@@ -737,7 +754,7 @@ func (s *Store) Update(ctx context.Context, orgID, projectID, userID string, pat
 			 WHERE p.org_id = $1 AND p.id = $3 AND `+projectAccessibleSQL+`
 			 FOR UPDATE`,
 			orgID, userID, projectID,
-		).Scan(&ownerID, &curVis, &hasEditGrant, &hasAnyGrant)
+		).Scan(&ownerID, &curName, &curVis, &hasEditGrant, &hasAnyGrant)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("no such project")
 		}
@@ -748,8 +765,76 @@ func (s *Store) Update(ctx context.Context, orgID, projectID, userID string, pat
 		if !isOwner && !hasEditGrant {
 			return errForbidden("you do not have permission to edit this project")
 		}
+		if !isOwner && (patch.Folder != nil || patch.MachineID != nil) {
+			return errForbidden("only the project owner can change the project's local folder")
+		}
 		if !isOwner && (patch.Archived != nil || patch.Pinned != nil) {
 			return errForbidden("only the project owner can archive or pin this project")
+		}
+		if patch.Folder != nil || patch.MachineID != nil {
+			var curFolder, curMachineID string
+			err := tx.QueryRow(ctx,
+				`SELECT r.machine_id, r.folder
+				 FROM project_machine_roots pmr
+				 JOIN machine_roots r ON r.id = pmr.root_id
+				 WHERE pmr.project_id = $1 AND r.org_id = $2 AND r.user_id = $3
+				 ORDER BY pmr.created_at DESC LIMIT 1`,
+				projectID, orgID, ownerID,
+			).Scan(&curMachineID, &curFolder)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			nextMachineID := curMachineID
+			if patch.MachineID != nil {
+				nextMachineID = *patch.MachineID
+			}
+			nextFolder := curFolder
+			if patch.Folder != nil {
+				nextFolder = *patch.Folder
+			}
+			if (nextFolder == "") != (nextMachineID == "") {
+				return errBadRequest("folder and machine_id must both be provided")
+			}
+			var machineExists bool
+			if err := tx.QueryRow(ctx,
+				`SELECT EXISTS (SELECT 1 FROM machines WHERE machine_id = $1 AND org_id = $2 AND user_id = $3)`,
+				nextMachineID, orgID, ownerID,
+			).Scan(&machineExists); err != nil {
+				return err
+			}
+			if !machineExists {
+				return errBadRequest("unknown machine")
+			}
+			label := curName
+			if patch.Name != nil {
+				label = *patch.Name
+			}
+			if label == "" {
+				label = FolderBasename(nextFolder)
+			}
+			var rootID string
+			if err := tx.QueryRow(ctx,
+				`INSERT INTO machine_roots (org_id, user_id, machine_id, label, folder)
+				 VALUES ($1, $2, $3, $4, $5)
+				 ON CONFLICT (org_id, user_id, machine_id, folder)
+				 DO UPDATE SET label = COALESCE(NULLIF(machine_roots.label, ''), EXCLUDED.label)
+				 RETURNING id::text`,
+				orgID, ownerID, nextMachineID, label, nextFolder,
+			).Scan(&rootID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `DELETE FROM project_machine_roots WHERE project_id = $1`, projectID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO project_machine_roots (project_id, root_id) VALUES ($1, $2)`,
+				projectID, rootID,
+			); err != nil {
+				return err
+			}
+			if err := notifyMachinesTx(ctx, tx, orgID, ownerID, nextMachineID, "updated"); err != nil {
+				return err
+			}
 		}
 		var updatedID string
 		err = tx.QueryRow(ctx,

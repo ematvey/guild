@@ -177,8 +177,10 @@ pub struct UpdateProjectRequest {
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
+    /// Legacy field; translated to an approved local folder link.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// Legacy field; translated to an approved local folder link.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine_id: Option<String>,
     /// Soft-hide: archived projects drop out of every list; `false`
