@@ -2202,8 +2202,8 @@ func (s *Store) AdmitNextTurn(ctx context.Context, chatID string) (*AdmittedTurn
 			          tc.last_harness_seq, tc.stop_requested,
 			          tc.created_at, tc.position, tc.stop_and_send,
 			          tc.payload,
-			          (SELECT jsonb_build_object('id', p.id::text, 'name', p.name, 'folder', p.folder, 'machine', m.label)
-			           FROM projects p LEFT JOIN machines m ON m.machine_id = p.machine_id
+			          (SELECT jsonb_build_object('id', p.id::text, 'name', p.name)
+			           FROM projects p
 			           WHERE p.id = COALESCE(NULLIF(tc.payload->>'project_id', '')::uuid, c.project_id)
 			             AND p.org_id = tc.org_id AND p.user_id = tc.user_id AND p.archived_at IS NULL)
 		`, chatID).Scan(

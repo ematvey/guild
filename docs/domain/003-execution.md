@@ -90,7 +90,9 @@ own paired Machines so any Turn owned by that Member dynamically discovers
 online Machines and operates inside those folders via `machine_list`,
 `machine_read`, `machine_write`, `machine_edit`, and `machine_exec` without
 requiring a Project binding; other Members never see or access
-another Member's Machines even inside a Shared Project. Unattended runs deny
+another Member's Machines even inside a Shared Project. A Project local folder
+link is display state for the owner and does not constrain which approved
+roots that Member's Turns may use. Unattended runs deny
 calls that still require a human decision.
 
 ## Substrate sandboxes
@@ -161,7 +163,7 @@ Spaces (`project_spaces`, filtered by the caller's Space Access lists) alongside
 permitted Spaces in Space search and tools
 (`spaces_list`, `spaces_search`, `space_list_documents`,
 `space_read_document`, `space_create_document`, `space_update_document`,
-`space_create`, `project_link_space`). Past-conversation recall is pull-only through PostgreSQL-backed
+`space_create`, `project_link_space`, `project_link_local_folder`). Past-conversation recall is pull-only through PostgreSQL-backed
 `guild-tools` (`recent_threads`, `thread_search` over indexed multilingual
 full-text search on message text and Thread titles, and `thread_history` with
 backward, forward, and centered sequence pagination), and is disabled uniformly
@@ -176,4 +178,4 @@ and tells the model to inspect it with `exec` and shell tools such as `grep`,
 `sed`, `head`, and `tail`. Tool results and errors use short text made for
 the model, and the loop adds an advisory context message when the same tool
 call repeats three, five, or eight times. Each attachment may contain up to 64 MiB.
-A paired Project's working files stay on its Machine.
+Local project folders stay on their owner's paired Machine; the Project keeps only the link to the approved root.

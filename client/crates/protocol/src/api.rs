@@ -100,6 +100,10 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked_spaces: Option<Vec<LinkedProjectSpace>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_folder_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_folders: Option<Vec<LocalProjectFolder>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_count: Option<u32>,
     pub created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -128,6 +132,24 @@ pub struct LinkedProjectSpace {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct LocalProjectFolder {
+    pub root_id: Uuid,
+    pub owner_user_id: Uuid,
+    pub owner_label: String,
+    pub label: String,
+    pub mine: bool,
+    /// Legacy field; translated to an approved local folder link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// Legacy field; translated to an approved local folder link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_name: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct CreateProjectRequest {
     /// Display label; defaults to the folder's basename when omitted.
     pub name: Option<String>,
@@ -141,6 +163,8 @@ pub struct CreateProjectRequest {
     pub machine_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space_ids: Option<Vec<Uuid>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_folder_root_ids: Option<Vec<Uuid>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -153,8 +177,10 @@ pub struct UpdateProjectRequest {
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
+    /// Legacy field; translated to an approved local folder link.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// Legacy field; translated to an approved local folder link.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine_id: Option<String>,
     /// Soft-hide: archived projects drop out of every list; `false`
@@ -325,8 +351,11 @@ pub struct MachineRoot {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct MachineInfo {
     pub machine_id: String,
-    /// Hostname label; falls back to machine_id when unset.
+    /// Display label; falls back to the device name, then machine_id.
     pub name: String,
+    /// Hostname reported at connect.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub os: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

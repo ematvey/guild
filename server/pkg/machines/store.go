@@ -32,14 +32,18 @@ func (e *APIError) Error() string     { return e.Message }
 func (e *APIError) HTTPStatus() int   { return e.Status }
 func (e *APIError) ErrorCode() string { return e.Code }
 
-func errBadRequest(msg string) *APIError   { return &APIError{http.StatusBadRequest, "bad_request", msg} }
-func errUnauthorized(msg string) *APIError { return &APIError{http.StatusUnauthorized, "unauthorized", msg} }
-func errForbidden(msg string) *APIError    { return &APIError{http.StatusForbidden, "forbidden", msg} }
-func errNotFound(msg string) *APIError     { return &APIError{http.StatusNotFound, "not_found", msg} }
+func errBadRequest(msg string) *APIError { return &APIError{http.StatusBadRequest, "bad_request", msg} }
+func errUnauthorized(msg string) *APIError {
+	return &APIError{http.StatusUnauthorized, "unauthorized", msg}
+}
+func errForbidden(msg string) *APIError { return &APIError{http.StatusForbidden, "forbidden", msg} }
+func errNotFound(msg string) *APIError  { return &APIError{http.StatusNotFound, "not_found", msg} }
 func errConflict(code, msg string) *APIError {
 	return &APIError{http.StatusConflict, code, msg}
 }
-func errInternal(msg string) *APIError { return &APIError{http.StatusInternalServerError, "internal", msg} }
+func errInternal(msg string) *APIError {
+	return &APIError{http.StatusInternalServerError, "internal", msg}
+}
 
 // MachineRoot is one Member-approved local root folder exposed by a paired Machine.
 type MachineRoot struct {
@@ -56,6 +60,7 @@ type MachineRow struct {
 	OrgID               string        `json:"org_id"`
 	UserID              string        `json:"user_id"`
 	Label               *string       `json:"label"`
+	DeviceName          *string       `json:"device_name"`
 	HardwareFingerprint *string       `json:"hardware_fingerprint"`
 	OS                  *string       `json:"os"`
 	OSVersion           *string       `json:"os_version"`
@@ -73,6 +78,7 @@ type MachineRow struct {
 type MachineInfo struct {
 	MachineID        string        `json:"machine_id"`
 	Name             string        `json:"name"`
+	DeviceName       string        `json:"device_name,omitempty"`
 	OS               string        `json:"os,omitempty"`
 	OSVersion        string        `json:"os_version,omitempty"`
 	AppVersion       string        `json:"app_version,omitempty"`
@@ -89,6 +95,8 @@ func (r MachineRow) ToInfo() MachineInfo {
 	name := r.MachineID
 	if r.Label != nil && strings.TrimSpace(*r.Label) != "" {
 		name = *r.Label
+	} else if r.DeviceName != nil && strings.TrimSpace(*r.DeviceName) != "" {
+		name = *r.DeviceName
 	}
 	info := MachineInfo{
 		MachineID:        r.MachineID,
@@ -97,6 +105,9 @@ func (r MachineRow) ToInfo() MachineInfo {
 		LastConnectedAt:  r.LastConnectedAt,
 		LastSeenAt:       r.LastSeenAt,
 		Connected:        r.Online,
+	}
+	if r.DeviceName != nil && *r.DeviceName != "" {
+		info.DeviceName = *r.DeviceName
 	}
 	if r.OS != nil && *r.OS != "" {
 		info.OS = *r.OS
@@ -172,7 +183,7 @@ func NewStore(pool *pgxpool.Pool) *Store {
 }
 
 const machineSelectColumns = `
-	machine_id, org_id::text, user_id::text, label, hardware_fingerprint,
+	machine_id, org_id::text, user_id::text, label, device_name, hardware_fingerprint,
 	os, os_version, app_version, last_ip,
 	first_connected_at, last_connected_at, last_seen_at, re_paired_at
 `
@@ -182,7 +193,7 @@ func scanMachine(row pgx.Row) (*MachineRow, error) {
 	var firstConn, lastConn, lastSeen time.Time
 	var rePaired *time.Time
 	err := row.Scan(
-		&m.MachineID, &m.OrgID, &m.UserID, &m.Label, &m.HardwareFingerprint,
+		&m.MachineID, &m.OrgID, &m.UserID, &m.Label, &m.DeviceName, &m.HardwareFingerprint,
 		&m.OS, &m.OSVersion, &m.AppVersion, &m.LastIP,
 		&firstConn, &lastConn, &lastSeen, &rePaired,
 	)
@@ -226,6 +237,69 @@ func notifyMachinesTx(ctx context.Context, exec db.Querier, orgID, userID, machi
 		"parts":   []string{"machines"},
 	})
 	return db.Notify(ctx, exec, NotifyChannelWorkspace, string(wsPayload))
+}
+
+// notifyProjectFoldersTx tells the Project list to refresh after a machine root
+// changes, because Project local folder links cascade with the root. When a
+// linked Project is shared with more Members than its owner, the refresh must
+// reach every Member in the Organization, not only the root owner.
+func notifyProjectFoldersTx(ctx context.Context, exec db.Querier, orgID, userID, rootID string) error {
+	var linked int
+	var shared bool
+	err := exec.QueryRow(ctx,
+		`SELECT COUNT(*),
+		        COALESCE(BOOL_OR(
+		          p.visibility = 'org'
+		          OR EXISTS (SELECT 1 FROM project_access g WHERE g.project_id = p.id)
+		        ), false)
+		 FROM project_machine_roots pmr
+		 JOIN projects p ON p.id = pmr.project_id AND p.org_id = $2
+		 WHERE pmr.root_id = $1::uuid`,
+		rootID, orgID,
+	).Scan(&linked, &shared)
+	if err != nil {
+		return err
+	}
+	if linked == 0 {
+		return nil
+	}
+	payload := map[string]string{"org_id": orgID, "user_id": userID}
+	if shared {
+		payload["user_id"] = ""
+	}
+	raw, _ := json.Marshal(payload)
+	return db.Notify(ctx, exec, "guild_projects", string(raw))
+}
+
+// notifyMachineProjectsTx refreshes Projects whose linked folders belong to the
+// changed Machine, because Project local_folders hydrate the machine name/id.
+func notifyMachineProjectsTx(ctx context.Context, exec db.Querier, orgID, userID, machineID string) error {
+	var linked int
+	var shared bool
+	err := exec.QueryRow(ctx,
+		`SELECT COUNT(*),
+		        COALESCE(BOOL_OR(
+		          p.visibility = 'org'
+		          OR EXISTS (SELECT 1 FROM project_access g WHERE g.project_id = p.id)
+		        ), false)
+		 FROM project_machine_roots pmr
+		 JOIN machine_roots r ON r.id = pmr.root_id
+		 JOIN projects p ON p.id = pmr.project_id AND p.org_id = $2
+		 WHERE r.machine_id = $1`,
+		machineID, orgID,
+	).Scan(&linked, &shared)
+	if err != nil {
+		return err
+	}
+	if linked == 0 {
+		return nil
+	}
+	payload := map[string]string{"org_id": orgID, "user_id": userID}
+	if shared {
+		payload["user_id"] = ""
+	}
+	raw, _ := json.Marshal(payload)
+	return db.Notify(ctx, exec, "guild_projects", string(raw))
 }
 
 // NotifyStatus emits a guild_machine_status PG NOTIFY when a Machine goes online or offline.
@@ -287,7 +361,8 @@ func (s *Store) UpsertConnected(ctx context.Context, in UpsertInput) (*UpsertOut
 			}
 			updated, err := scanMachine(tx.QueryRow(ctx,
 				fmt.Sprintf(`UPDATE machines SET
-				   label = COALESCE($2, label),
+				   device_name = COALESCE($2, device_name),
+				   label = COALESCE(NULLIF(label, ''), $2),
 				   hardware_fingerprint = COALESCE($3, hardware_fingerprint),
 				   os = COALESCE($4, os),
 				   os_version = COALESCE($5, os_version),
@@ -303,7 +378,10 @@ func (s *Store) UpsertConnected(ctx context.Context, in UpsertInput) (*UpsertOut
 				return err
 			}
 			outcome.Row = *updated
-			return notifyMachinesTx(ctx, tx, in.OrgID, in.UserID, in.MachineID, "updated")
+			if err := notifyMachinesTx(ctx, tx, in.OrgID, in.UserID, in.MachineID, "updated"); err != nil {
+				return err
+			}
+			return notifyMachineProjectsTx(ctx, tx, in.OrgID, in.UserID, in.MachineID)
 		}
 
 		// New registration: adopt same-org same-user fingerprint if present.
@@ -322,7 +400,8 @@ func (s *Store) UpsertConnected(ctx context.Context, in UpsertInput) (*UpsertOut
 				adopted, err := scanMachine(tx.QueryRow(ctx,
 					fmt.Sprintf(`UPDATE machines SET
 					   machine_id = $2,
-					   label = COALESCE($3, label),
+					   device_name = COALESCE($3, device_name),
+					   label = COALESCE(NULLIF(label, ''), $3),
 					   os = COALESCE($4, os),
 					   os_version = COALESCE($5, os_version),
 					   app_version = COALESCE($6, app_version),
@@ -336,22 +415,22 @@ func (s *Store) UpsertConnected(ctx context.Context, in UpsertInput) (*UpsertOut
 				if err != nil {
 					return err
 				}
-				if _, err := tx.Exec(ctx, `UPDATE projects SET machine_id = $2 WHERE machine_id = $1 AND org_id = $3`, oldID, in.MachineID, in.OrgID); err != nil {
-					return err
-				}
 				if _, err := tx.Exec(ctx, `UPDATE chats SET machine_id = $2 WHERE machine_id = $1 AND org_id = $3`, oldID, in.MachineID, in.OrgID); err != nil {
 					return err
 				}
 				outcome.Row = *adopted
 				outcome.AdoptedFrom = &oldID
-				return notifyMachinesTx(ctx, tx, in.OrgID, in.UserID, in.MachineID, "adopted")
+				if err := notifyMachinesTx(ctx, tx, in.OrgID, in.UserID, in.MachineID, "adopted"); err != nil {
+					return err
+				}
+				return notifyMachineProjectsTx(ctx, tx, in.OrgID, in.UserID, in.MachineID)
 			}
 		}
 
 		inserted, err := scanMachine(tx.QueryRow(ctx,
 			fmt.Sprintf(`INSERT INTO machines
-			   (machine_id, org_id, user_id, label, hardware_fingerprint, os, os_version, app_version, last_ip, session_hash)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			   (machine_id, org_id, user_id, label, device_name, hardware_fingerprint, os, os_version, app_version, last_ip, session_hash)
+			 VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, $9, $10)
 			 RETURNING %s`, machineSelectColumns),
 			in.MachineID, in.OrgID, in.UserID, label, fp, osName, osVer, appVer, ip, sessHash,
 		))
@@ -359,7 +438,10 @@ func (s *Store) UpsertConnected(ctx context.Context, in UpsertInput) (*UpsertOut
 			return err
 		}
 		outcome.Row = *inserted
-		return notifyMachinesTx(ctx, tx, in.OrgID, in.UserID, in.MachineID, "created")
+		if err := notifyMachinesTx(ctx, tx, in.OrgID, in.UserID, in.MachineID, "created"); err != nil {
+			return err
+		}
+		return notifyMachineProjectsTx(ctx, tx, in.OrgID, in.UserID, in.MachineID)
 	})
 	if err != nil {
 		return nil, err
@@ -515,7 +597,10 @@ func (s *Store) AddRoot(ctx context.Context, orgID, userID, machineID, folder, l
 			return err
 		}
 		out.CreatedAt = created.UTC().Format(time.RFC3339Nano)
-		return notifyMachinesTx(ctx, tx, orgID, userID, machineID, "updated")
+		if err := notifyMachinesTx(ctx, tx, orgID, userID, machineID, "updated"); err != nil {
+			return err
+		}
+		return notifyProjectFoldersTx(ctx, tx, orgID, userID, out.ID)
 	})
 	if err != nil {
 		return nil, err
@@ -531,16 +616,28 @@ func (s *Store) RemoveRoot(ctx context.Context, orgID, userID, machineID, rootID
 		return errBadRequest("machine_id and root_id are required")
 	}
 	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx,
+		var rootExists bool
+		if err := tx.QueryRow(ctx,
+			`SELECT EXISTS (
+			   SELECT 1 FROM machine_roots
+			   WHERE id = $1::uuid AND org_id = $2 AND user_id = $3 AND machine_id = $4
+			 )`,
+			rootID, orgID, userID, machineID,
+		).Scan(&rootExists); err != nil {
+			return err
+		}
+		if !rootExists {
+			return errNotFound("no such folder")
+		}
+		if err := notifyProjectFoldersTx(ctx, tx, orgID, userID, rootID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
 			`DELETE FROM machine_roots
 			 WHERE id = $1::uuid AND org_id = $2 AND user_id = $3 AND machine_id = $4`,
 			rootID, orgID, userID, machineID,
-		)
-		if err != nil {
+		); err != nil {
 			return err
-		}
-		if tag.RowsAffected() == 0 {
-			return errNotFound("no such folder")
 		}
 		return notifyMachinesTx(ctx, tx, orgID, userID, machineID, "updated")
 	})
@@ -549,6 +646,10 @@ func (s *Store) RemoveRoot(ctx context.Context, orgID, userID, machineID, rootID
 // Update modifies editable metadata on an owned Machine and notifies listeners.
 func (s *Store) Update(ctx context.Context, orgID, userID, machineID string, patch UpdatePatch) (*MachineRow, error) {
 	label := nonEmptyPtr(patch.Label)
+	if label != nil {
+		trimmed := truncateUTF8(*label, 120)
+		label = &trimmed
+	}
 	osName := nonEmptyPtr(patch.OS)
 	osVer := nonEmptyPtr(patch.OSVersion)
 	appVer := nonEmptyPtr(patch.AppVersion)
@@ -580,7 +681,10 @@ func (s *Store) Update(ctx context.Context, orgID, userID, machineID string, pat
 			}
 		}
 		updated = m
-		return notifyMachinesTx(ctx, tx, orgID, userID, machineID, "updated")
+		if err := notifyMachinesTx(ctx, tx, orgID, userID, machineID, "updated"); err != nil {
+			return err
+		}
+		return notifyMachineProjectsTx(ctx, tx, orgID, userID, machineID)
 	})
 	if err != nil {
 		return nil, err
@@ -607,6 +711,32 @@ func (s *Store) Deauthorize(ctx context.Context, orgID, userID, machineID string
 			return err
 		}
 
+		rows, err := tx.Query(ctx,
+			`SELECT id::text FROM machine_roots
+			 WHERE org_id = $1 AND user_id = $2 AND machine_id = $3`,
+			orgID, userID, machineID,
+		)
+		if err != nil {
+			return err
+		}
+		var rootIDs []string
+		for rows.Next() {
+			var rootID string
+			if err := rows.Scan(&rootID); err != nil {
+				rows.Close()
+				return err
+			}
+			rootIDs = append(rootIDs, rootID)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, rootID := range rootIDs {
+			if err := notifyProjectFoldersTx(ctx, tx, orgID, userID, rootID); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(ctx,
 			`UPDATE chats SET machine_id = NULL, machine_label = NULL WHERE machine_id = $1 AND org_id = $2`,
 			machineID, orgID,

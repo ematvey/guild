@@ -377,7 +377,7 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 		}
 	}
 	var serverApprovalSummary string
-	if (call.Name == "app_call_function" || call.Name == "space_create" || call.Name == "project_link_space") && prepareErr != nil {
+	if (call.Name == "app_call_function" || call.Name == "space_create" || call.Name == "project_link_space" || call.Name == "project_link_local_folder") && prepareErr != nil {
 		if classifier, ok := w.deps.GuildTools.(interface {
 			RequiresToolApproval(context.Context, SubmitRequest, agentloop.ToolCall) (ToolApprovalRequirement, error)
 		}); ok {

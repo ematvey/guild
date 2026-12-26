@@ -102,6 +102,19 @@ only what the repo cannot tell you.
 - **Codex PR review requires a manual trigger.** Automatic review on PR open
   is off; comment `@codex review` on a PR when a Codex review is needed (such
   as a release promotion PR or a requested review pass).
+- **UI proof of functionality is a browser recording from the real deployment.**
+  For every change that affects the user interface, deploy the branch to the dev
+  installation and record a video there while moving the cursor and performing
+  the changed actions. Move the cursor quickly between targets, and keep the
+  recording short. Do not use a mock, fixture, or local preview page for this
+  proof. Use real sign-in and real data on the deployed origin. Remove any test
+  data and revoke any test session when the recording is complete. Attach the
+  recording to the pull request so it is visible inline, not only as a bare
+  link. If native upload is unavailable, embed an animated preview and link the
+  full video. When a UI change makes an earlier recording obsolete, replace or
+  delete it. The pull request must show only recordings that match the current
+  deployed UI. Remove obsolete proof sections from the pull request and delete
+  obsolete proof releases or attachments.
 - **Sessions run this repo concurrently.** Check `git log` / `git status`
   for fresh commits before and after editing; pull/rebase rather than
   clobber.

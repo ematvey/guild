@@ -234,7 +234,7 @@ func TestWorkerCallbacksParityPolicyAndDispatch(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO machine_roots (org_id, user_id, machine_id, label, folder) VALUES ($1, $2, $3, 'Repo', '/repo')`, orgID, userID, machineID); err != nil {
 		t.Fatalf("insert machine root: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO projects (id, org_id, user_id, name, folder, machine_id) VALUES ($1, $2, $3, 'Repo', '/repo', $4)`, projectID, orgID, userID, machineID); err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO projects (id, org_id, user_id, name) VALUES ($1, $2, $3, 'Repo')`, projectID, orgID, userID); err != nil {
 		t.Fatalf("insert project: %v", err)
 	}
 
@@ -570,8 +570,8 @@ func TestWorkerCallbacks_CloudProjectSpaceResolutionAndNoMachineBinding(t *testi
 	if err != nil {
 		t.Fatalf("Create cloud project: %v", err)
 	}
-	if cloudProj.SpaceID != nil {
-		t.Fatalf("expected nil legacy space_id on cloud project")
+	if cloudProj.LinkedSpaceCount != 1 {
+		t.Fatalf("expected one linked space on cloud project, got %d", cloudProj.LinkedSpaceCount)
 	}
 
 	threadsStore := threads.NewStore(pool, nil)

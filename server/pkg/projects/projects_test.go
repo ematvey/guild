@@ -82,7 +82,7 @@ func doReq(mux *http.ServeMux, caller projects.Caller, method, path string, body
 }
 
 func TestProjectsCRUDAndNotify(t *testing.T) {
-	_, _, mux, notifyHub, orgID, aliceID, bobID, machineID := setupProjectFixture(t)
+	_, _, mux, notifyHub, orgID, aliceID, bobID, _ := setupProjectFixture(t)
 	ctx := context.Background()
 
 	type notif struct {
@@ -102,19 +102,8 @@ func TestProjectsCRUDAndNotify(t *testing.T) {
 	alice := projects.Caller{OrgID: orgID, UserID: aliceID, IsAdmin: false}
 	bobAdmin := projects.Caller{OrgID: orgID, UserID: bobID, IsAdmin: true}
 
-	// Bob (even as admin) cannot bind a project to Alice's machine.
-	rec := doReq(mux, bobAdmin, http.MethodPost, "/api/v1/projects", map[string]any{
-		"folder":     "/home/user/repo",
-		"machine_id": machineID,
-	})
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 when binding coworker machine, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	// Alice creates a project; name defaults to folder basename.
-	rec = doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
-		"folder":     "/home/user/workspace/my-app/",
-		"machine_id": machineID,
+	rec := doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
+		"name": "My App",
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("create project: %d %s", rec.Code, rec.Body.String())
@@ -123,23 +112,11 @@ func TestProjectsCRUDAndNotify(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
 		t.Fatalf("decode created: %v", err)
 	}
-	if created.Name != "my-app" {
-		t.Fatalf("expected default basename my-app, got %q", created.Name)
-	}
-	if created.MachineLabel == nil || *created.MachineLabel != "WORKSTATION-A" {
-		t.Fatalf("expected machine_label WORKSTATION-A, got %v", created.MachineLabel)
+	if created.Name != "My App" || created.Folder != "" || created.MachineID != "" || created.MachineLabel != nil {
+		t.Fatalf("unexpected created project: %+v", created)
 	}
 
-	// Duplicate folder on same machine conflicts (409).
-	rec = doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
-		"folder":     "/home/user/workspace/MY-APP",
-		"machine_id": machineID,
-	})
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("expected 409 for duplicate live folder, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	// Bob (admin) cannot read Alice's project.
+	// Bob (admin) cannot read Alice's private project.
 	rec = doReq(mux, bobAdmin, http.MethodGet, "/api/v1/projects/"+created.ID, nil)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for non-owner get, got %d", rec.Code)
@@ -200,167 +177,316 @@ func TestProjectsCRUDAndNotify(t *testing.T) {
 	}
 }
 
-func TestProjectUpdateBlocksMachineAndFolderDuringActiveTurn(t *testing.T) {
-	pool, _ := testutil.NewTestDB(t)
+func TestCreateProjectTranslatesLegacyFolderBinding(t *testing.T) {
+	pool, _, mux, _, orgID, aliceID, _, machineID := setupProjectFixture(t)
 	ctx := context.Background()
-	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
-		t.Fatalf("migrations: %v", err)
-	}
-
-	orgID := crypto.UUIDv7()
-	aliceID := crypto.UUIDv7()
-	machineA := "machine-alice-1"
-	machineB := "machine-alice-2"
-	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
-		t.Fatalf("insert org: %v", err)
-	}
-	if _, err := pool.Exec(ctx,
-		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'alice@example.com', '', 'member')`,
-		aliceID, orgID,
-	); err != nil {
-		t.Fatalf("insert user: %v", err)
-	}
-	if _, err := pool.Exec(ctx,
-		`INSERT INTO machines (machine_id, org_id, user_id, label)
-		 VALUES ($1, $3, $4, 'WORKSTATION-A'), ($2, $3, $4, 'WORKSTATION-B')`,
-		machineA, machineB, orgID, aliceID,
-	); err != nil {
-		t.Fatalf("insert machines: %v", err)
-	}
-
-	store := projects.NewStore(pool)
-	mux := http.NewServeMux()
-	h := projects.NewHandler(
-		store,
-		func(next http.Handler) http.Handler { return next },
-		func(ctx context.Context) (projects.Caller, bool) {
-			c, ok := ctx.Value(callerKey{}).(projects.Caller)
-			return c, ok
-		},
-	)
-	h.RegisterRoutes(mux)
-
 	alice := projects.Caller{OrgID: orgID, UserID: aliceID}
-	proj, err := store.Create(ctx, orgID, aliceID, "demo", "/home/user/demo-a", machineA)
-	if err != nil {
-		t.Fatalf("Create project: %v", err)
-	}
 
-	// Bind a chat to the project and insert an active running turn_command.
-	chatID := crypto.UUIDv7()
-	cmdID := crypto.UUIDv7()
-	if _, err := pool.Exec(ctx,
-		`INSERT INTO chats (id, org_id, user_id, title, project_id, machine_id)
-		 VALUES ($1, $2, $3, 'Active Thread', $4, $5)`,
-		chatID, orgID, aliceID, proj.ID, machineA,
-	); err != nil {
-		t.Fatalf("insert chat: %v", err)
-	}
-	if _, err := pool.Exec(ctx,
-		`INSERT INTO turn_commands (id, org_id, user_id, chat_id, request, payload, status, invocation_id)
-		 VALUES ($1, $2, $3, $4, '{}'::jsonb, '{}'::jsonb, 'running', 'kagent:1')`,
-		cmdID, orgID, aliceID, chatID,
-	); err != nil {
-		t.Fatalf("insert turn_command: %v", err)
-	}
-
-	// Changing folder while turn is running -> 409 Conflict (turn_in_progress).
-	rec := doReq(mux, alice, http.MethodPatch, "/api/v1/projects/"+proj.ID, map[string]any{
-		"folder": "/home/user/demo-b",
-	})
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("expected 409 changing folder during running turn, got %d: %s", rec.Code, rec.Body.String())
-	}
-	var errResp struct {
-		Error struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
-		t.Fatalf("decode error response: %v (%s)", err, rec.Body.String())
-	}
-	if errResp.Error.Code != "turn_in_progress" {
-		t.Fatalf("expected error.code=turn_in_progress, got %+v", errResp.Error)
-	}
-
-	// Changing machine_id while turn is running -> 409 Conflict (turn_in_progress).
-	rec = doReq(mux, alice, http.MethodPatch, "/api/v1/projects/"+proj.ID, map[string]any{
-		"machine_id": machineB,
-	})
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("expected 409 changing machine_id during running turn, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	// Non-target metadata update (name/pinned) still succeeds during an active turn.
-	rec = doReq(mux, alice, http.MethodPatch, "/api/v1/projects/"+proj.ID, map[string]any{
-		"name": "demo-renamed",
+	rec := doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
+		"folder":     "/home/alice/legacy-work",
+		"machine_id": machineID,
 	})
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 renaming project during active turn, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("create legacy project: %d %s", rec.Code, rec.Body.String())
+	}
+	var created projects.ProjectRow
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created: %v", err)
+	}
+	if created.Name != "legacy-work" || created.LocalFolderCount != 1 || len(created.LocalFolders) != 1 {
+		t.Fatalf("unexpected legacy-created project: %+v", created)
+	}
+	folder := created.LocalFolders[0]
+	if folder.Folder != "/home/alice/legacy-work" || folder.MachineID != machineID || !folder.Mine {
+		t.Fatalf("unexpected translated local folder: %+v", folder)
+	}
+	var rootCount int
+	if err := pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM machine_roots WHERE org_id = $1 AND user_id = $2 AND machine_id = $3 AND folder = '/home/alice/legacy-work'`,
+		orgID, aliceID, machineID,
+	).Scan(&rootCount); err != nil || rootCount != 1 {
+		t.Fatalf("expected one approved root (count=%d err=%v)", rootCount, err)
 	}
 
-	// Also blocked while turn is in 'submitted' status.
-	if _, err := pool.Exec(ctx, `UPDATE turn_commands SET status = 'submitted' WHERE id = $1`, cmdID); err != nil {
-		t.Fatalf("set status=submitted: %v", err)
-	}
-	rec = doReq(mux, alice, http.MethodPatch, "/api/v1/projects/"+proj.ID, map[string]any{
-		"folder": "/home/user/demo-b",
+	rec = doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
+		"folder":     "/home/alice/orphan",
+		"machine_id": "missing-machine",
 	})
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("expected 409 changing folder during submitted turn, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 unknown machine, got %d: %s", rec.Code, rec.Body.String())
 	}
+}
 
-	// Once turn completes, changing both machine_id and folder succeeds!
-	if _, err := pool.Exec(ctx, `UPDATE turn_commands SET status = 'completed', finished_at = now() WHERE id = $1`, cmdID); err != nil {
-		t.Fatalf("set status=completed: %v", err)
-	}
-	rec = doReq(mux, alice, http.MethodPatch, "/api/v1/projects/"+proj.ID, map[string]any{
-		"machine_id": machineB,
-		"folder":     "/home/user/demo-b",
+func TestUpdateProjectTranslatesLegacyFolderUpdate(t *testing.T) {
+	pool, _, mux, _, orgID, aliceID, bobID, machineID := setupProjectFixture(t)
+	ctx := context.Background()
+	alice := projects.Caller{OrgID: orgID, UserID: aliceID}
+
+	rec := doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
+		"name":       "Legacy Moves",
+		"folder":     "/home/alice/first",
+		"machine_id": machineID,
 	})
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 updating machine/folder after turn completion, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("create legacy project: %d %s", rec.Code, rec.Body.String())
+	}
+	var created projects.ProjectRow
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created: %v", err)
+	}
+	bobRootID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO machine_roots (id, org_id, user_id, machine_id, label, folder)
+		 VALUES ($1, $2, $3, $4, 'Bob Folder', '/home/bob/work')`,
+		bobRootID, orgID, bobID, machineID,
+	); err != nil {
+		t.Fatalf("insert bob root: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO project_machine_roots (project_id, root_id) VALUES ($1, $2)`,
+		created.ID, bobRootID,
+	); err != nil {
+		t.Fatalf("link bob root: %v", err)
+	}
+	rec = doReq(mux, alice, http.MethodPut, "/api/v1/projects/"+created.ID, map[string]any{
+		"folder": "/home/alice/second",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update legacy folder: %d %s", rec.Code, rec.Body.String())
 	}
 	var updated projects.ProjectRow
 	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
 		t.Fatalf("decode updated: %v", err)
 	}
-	if updated.MachineID != machineB || updated.Folder != "/home/user/demo-b" {
-		t.Fatalf("unexpected updated project target: %+v", updated)
+	if updated.LocalFolderCount != 2 || len(updated.LocalFolders) != 2 {
+		t.Fatalf("expected owner replacement plus collaborator link: %+v", updated)
+	}
+	var linkedNew, linkedBob int
+	if err := pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM project_machine_roots pmr
+		 JOIN machine_roots r ON r.id = pmr.root_id
+		 WHERE pmr.project_id = $1 AND r.folder = '/home/alice/second' AND r.machine_id = $2`,
+		created.ID, machineID,
+	).Scan(&linkedNew); err != nil || linkedNew != 1 {
+		t.Fatalf("expected new owner folder link (count=%d err=%v)", linkedNew, err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM project_machine_roots WHERE project_id = $1 AND root_id = $2`,
+		created.ID, bobRootID,
+	).Scan(&linkedBob); err != nil || linkedBob != 1 {
+		t.Fatalf("expected collaborator link preserved (count=%d err=%v)", linkedBob, err)
+	}
+	var linkedOld int
+	if err := pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM project_machine_roots pmr
+		 JOIN machine_roots r ON r.id = pmr.root_id
+		 WHERE pmr.project_id = $1 AND r.folder = '/home/alice/first'`,
+		created.ID,
+	).Scan(&linkedOld); err != nil || linkedOld != 0 {
+		t.Fatalf("expected old owner folder link removed (count=%d err=%v)", linkedOld, err)
+	}
+}
+
+func TestProjectLocalFolderLinks(t *testing.T) {
+	pool, store, mux, _, orgID, aliceID, bobID, machineID := setupProjectFixture(t)
+	ctx := context.Background()
+
+	carolID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO users (id, org_id, email, display_name, password_hash, role) VALUES ($1, $2, 'carol@example.com', 'Carol', '', 'member')`, carolID, orgID); err != nil {
+		t.Fatalf("insert carol: %v", err)
+	}
+
+	rootID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO machine_roots (id, org_id, user_id, machine_id, label, folder)
+		 VALUES ($1, $2, $3, $4, 'Alice Workspace', '/home/alice/work')`,
+		rootID, orgID, aliceID, machineID,
+	); err != nil {
+		t.Fatalf("insert root: %v", err)
+	}
+
+	alice := projects.Caller{OrgID: orgID, UserID: aliceID}
+	bob := projects.Caller{OrgID: orgID, UserID: bobID}
+	carol := projects.Caller{OrgID: orgID, UserID: carolID}
+
+	proj, err := store.Create(ctx, orgID, aliceID, "Shared Project")
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO project_access (project_id, user_id, level) VALUES ($1, $2, 'read'), ($1, $3, 'edit')`,
+		proj.ID, bobID, carolID,
+	); err != nil {
+		t.Fatalf("grant project access: %v", err)
+	}
+
+	// Non-owners cannot link another Member's root.
+	rec := doReq(mux, bob, http.MethodPost, "/api/v1/projects/"+proj.ID+"/local-folders", map[string]any{"root_id": rootID})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 linking another Member's root, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Alice links her own root.
+	rec = doReq(mux, alice, http.MethodPost, "/api/v1/projects/"+proj.ID+"/local-folders", map[string]any{"root_id": rootID})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alice link folder: %d %s", rec.Code, rec.Body.String())
+	}
+	var linked projects.LocalFolderLink
+	if err := json.Unmarshal(rec.Body.Bytes(), &linked); err != nil {
+		t.Fatalf("decode linked: %v", err)
+	}
+	if linked.RootID != rootID || linked.Label != "Alice Workspace" || !linked.Mine || linked.Folder != "/home/alice/work" || linked.MachineName != "WORKSTATION-A" {
+		t.Fatalf("unexpected owner link: %+v", linked)
+	}
+
+	// Bob (admin) sees the link as a stub: no path, no Machine, not mine.
+	rec = doReq(mux, bob, http.MethodGet, "/api/v1/projects/"+proj.ID+"/local-folders", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bob list folders: %d %s", rec.Code, rec.Body.String())
+	}
+	var bobFolders struct {
+		LocalFolders []projects.LocalFolderLink `json:"local_folders"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &bobFolders)
+	if len(bobFolders.LocalFolders) != 1 {
+		t.Fatalf("expected 1 visible folder link for Bob, got %+v", bobFolders.LocalFolders)
+	}
+	stub := bobFolders.LocalFolders[0]
+	if stub.Mine || stub.Folder != "" || stub.MachineID != "" || stub.MachineName != "" || stub.Label != "Alice Workspace" {
+		t.Fatalf("expected stub folder link for non-owner, got %+v", stub)
+	}
+
+	// Project detail hydrates the link and count.
+	got, err := store.GetForCaller(ctx, orgID, proj.ID, aliceID, false)
+	if err != nil {
+		t.Fatalf("get project: %v", err)
+	}
+	if got.LocalFolderCount != 1 || len(got.LocalFolders) != 1 || !got.LocalFolders[0].Mine {
+		t.Fatalf("expected hydrated local folder on project, got %+v", got)
+	}
+
+	// A Project reader can link their own root: read access suffices.
+	rec = doReq(mux, bob, http.MethodPost, "/api/v1/projects/"+proj.ID+"/local-folders", map[string]any{"root_id": rootID})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for Bob linking Alice's root, got %d", rec.Code)
+	}
+
+	// Bob cannot unlink Alice's folder.
+	rec = doReq(mux, bob, http.MethodDelete, "/api/v1/projects/"+proj.ID+"/local-folders/"+rootID, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when non-owner unlinks folder, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Carol (read access) links her own second root: linking is private and needs only project read.
+	bobRootID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO machine_roots (id, org_id, user_id, machine_id, label, folder)
+		 VALUES ($1, $2, $3, $4, 'Carol Notes', '/home/carol/notes')`,
+		bobRootID, orgID, carolID, machineID,
+	); err != nil {
+		t.Fatalf("insert carol root: %v", err)
+	}
+	rec = doReq(mux, carol, http.MethodPost, "/api/v1/projects/"+proj.ID+"/local-folders", map[string]any{"root_id": bobRootID})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected reader Carol to link her own root, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Alice unlinks her own folder; the root survives.
+	rec = doReq(mux, alice, http.MethodDelete, "/api/v1/projects/"+proj.ID+"/local-folders/"+rootID, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alice unlink folder: %d %s", rec.Code, rec.Body.String())
+	}
+	var rootExists bool
+	_ = pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM machine_roots WHERE id = $1)`, rootID).Scan(&rootExists)
+	if !rootExists {
+		t.Fatalf("unlinking folder must not delete the machine root")
+	}
+
+	// Deleting a root cascades its Project links.
+	if _, err := pool.Exec(ctx, `DELETE FROM machine_roots WHERE id = $1`, bobRootID); err != nil {
+		t.Fatalf("delete root: %v", err)
+	}
+	got, err = store.GetForCaller(ctx, orgID, proj.ID, aliceID, false)
+	if err != nil {
+		t.Fatalf("get project after root delete: %v", err)
+	}
+	if got.LocalFolderCount != 0 || len(got.LocalFolders) != 0 {
+		t.Fatalf("expected cascaded folder links removed, got %+v", got.LocalFolders)
+	}
+}
+
+func TestCreateProjectWithSpaceAndLocalFolder(t *testing.T) {
+	pool, _, mux, _, orgID, aliceID, bobID, machineID := setupProjectFixture(t)
+	ctx := context.Background()
+
+	rootID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO machine_roots (id, org_id, user_id, machine_id, label, folder)
+		 VALUES ($1, $2, $3, $4, 'Alice Workspace', '/home/alice/work')`,
+		rootID, orgID, aliceID, machineID,
+	); err != nil {
+		t.Fatalf("insert root: %v", err)
+	}
+	spaceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO spaces (id, org_id, owner_user_id, name, description, visibility, auto_search, agent_writable, kind)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, 'Strategy Space', '', 'private', false, true, 'standalone')`,
+		spaceID, orgID, aliceID,
+	); err != nil {
+		t.Fatalf("insert standalone space: %v", err)
+	}
+
+	alice := projects.Caller{OrgID: orgID, UserID: aliceID}
+	rec := doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
+		"name":                  "Research With Both",
+		"space_ids":             []string{spaceID},
+		"local_folder_root_ids": []string{rootID},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create project with space and local folder: %d %s", rec.Code, rec.Body.String())
+	}
+	var created projects.ProjectRow
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created: %v", err)
+	}
+	if created.LinkedSpaceCount != 1 || created.LocalFolderCount != 1 || len(created.LocalFolders) != 1 {
+		t.Fatalf("expected one linked Space and one local folder, got %+v", created)
+	}
+	if !created.LocalFolders[0].Mine || created.LocalFolders[0].RootID != rootID {
+		t.Fatalf("unexpected local folder link: %+v", created.LocalFolders[0])
+	}
+
+	bobRootID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO machine_roots (id, org_id, user_id, machine_id, label, folder)
+		 VALUES ($1, $2, $3, $4, 'Bob Workspace', '/home/bob/work')`,
+		bobRootID, orgID, bobID, machineID,
+	); err != nil {
+		t.Fatalf("insert bob root: %v", err)
+	}
+	rec = doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
+		"name":                  "Other Member Root",
+		"local_folder_root_ids": []string{bobRootID},
+	})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 linking another Member's root on create, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
 func TestProjectsCloudWorkspacesEnsureSpaceRenameAndDelete(t *testing.T) {
-	pool, _, mux, notifyHub, orgID, aliceID, bobID, machineID := setupProjectFixture(t)
+	pool, _, mux, notifyHub, orgID, aliceID, bobID, _ := setupProjectFixture(t)
 	ctx := context.Background()
 
 	alice := projects.Caller{OrgID: orgID, UserID: aliceID, IsAdmin: false}
 	bobAdmin := projects.Caller{OrgID: orgID, UserID: bobID, IsAdmin: true}
 
-	// Half-specified machine/folder is rejected with 400.
-	rec := doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
-		"name":   "Bad Half Project",
-		"folder": "/home/user/only-folder",
-	})
+	// Project without name is rejected with 400.
+	rec := doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{})
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for folder without machine_id, got %d: %s", rec.Code, rec.Body.String())
-	}
-	rec = doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
-		"name":       "Bad Half Project 2",
-		"machine_id": machineID,
-	})
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for machine_id without folder, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 400 for nameless project, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// Cloud project without name is rejected with 400.
-	rec = doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{})
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for nameless cloud project, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	// Alice creates two cloud projects (empty machine_id & folder); both succeed without unique conflict.
+	// Alice creates a project with no linked Space.
 	rec = doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
 		"name": "Q3 Strategy",
 	})
@@ -372,10 +498,10 @@ func TestProjectsCloudWorkspacesEnsureSpaceRenameAndDelete(t *testing.T) {
 		t.Fatalf("decode cloud1: %v", err)
 	}
 	if cloud1.Folder != "" || cloud1.MachineID != "" || cloud1.MachineLabel != nil {
-		t.Fatalf("expected empty machine/folder on cloud project, got %+v", cloud1)
+		t.Fatalf("expected empty machine/folder on project, got %+v", cloud1)
 	}
-	if cloud1.SpaceID != nil {
-		t.Fatalf("expected nil space_id (no hidden auto-created space), got %+v", cloud1)
+	if cloud1.LinkedSpaceCount != 0 {
+		t.Fatalf("expected no hidden linked space, got %+v", cloud1)
 	}
 
 	// Create a standalone Space and create a cloud project linked to it in one POST /api/v1/projects request.
@@ -398,9 +524,6 @@ func TestProjectsCloudWorkspacesEnsureSpaceRenameAndDelete(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &cloud2); err != nil {
 		t.Fatalf("decode cloud2: %v", err)
 	}
-	if cloud2.SpaceID != nil {
-		t.Fatalf("expected nil space_id on cloud2, got %+v", cloud2.SpaceID)
-	}
 	if cloud2.LinkedSpaceCount != 1 {
 		t.Fatalf("expected LinkedSpaceCount=1 on cloud2, got %d", cloud2.LinkedSpaceCount)
 	}
@@ -420,26 +543,6 @@ func TestProjectsCloudWorkspacesEnsureSpaceRenameAndDelete(t *testing.T) {
 		t.Fatalf("expected standalone space name unchanged 'Strategy Space', got %q", spName)
 	}
 
-	// Attaching only folder to a cloud project fails with 400; attaching both machine_id and folder succeeds.
-	rec = doReq(mux, alice, http.MethodPatch, "/api/v1/projects/"+cloud1.ID, map[string]any{
-		"folder": "/home/user/strategy",
-	})
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 attaching only folder to cloud project, got %d: %s", rec.Code, rec.Body.String())
-	}
-	rec = doReq(mux, alice, http.MethodPatch, "/api/v1/projects/"+cloud1.ID, map[string]any{
-		"folder":     "/home/user/strategy",
-		"machine_id": machineID,
-	})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("attach machine+folder to cloud project: %d %s", rec.Code, rec.Body.String())
-	}
-	var attached projects.ProjectRow
-	_ = json.Unmarshal(rec.Body.Bytes(), &attached)
-	if attached.MachineID != machineID || attached.Folder != "/home/user/strategy" || attached.MachineLabel == nil || *attached.MachineLabel != "WORKSTATION-A" {
-		t.Fatalf("unexpected attached project: %+v", attached)
-	}
-
 	// Deleting cloud2 preserves the standalone Space (only the project_spaces link cascades).
 	rec = doReq(mux, alice, http.MethodDelete, "/api/v1/projects/"+cloud2.ID, nil)
 	if rec.Code != http.StatusOK {
@@ -457,7 +560,7 @@ func TestProjectsCloudWorkspacesEnsureSpaceRenameAndDelete(t *testing.T) {
 }
 
 func TestSharedProjectsAccessInstructionsAndMachineIsolation(t *testing.T) {
-	pool, store, mux, _, orgID, aliceID, bobID, machineID := setupProjectFixture(t)
+	pool, store, mux, _, orgID, aliceID, bobID, _ := setupProjectFixture(t)
 	ctx := context.Background()
 
 	carolID := crypto.UUIDv7()
@@ -469,13 +572,11 @@ func TestSharedProjectsAccessInstructionsAndMachineIsolation(t *testing.T) {
 	bob := projects.Caller{OrgID: orgID, UserID: bobID, IsAdmin: false}
 	carol := projects.Caller{OrgID: orgID, UserID: carolID, IsAdmin: false}
 
-	// Alice creates a project with description, instructions, and a local Machine folder.
+	// Alice creates a project with description and standing instructions.
 	rec := doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
 		"name":         "Q3 Launch",
 		"description":  "Pricing and regional rollout",
 		"instructions": "Always cite baseline figures.",
-		"folder":       "/home/alice/q3-launch",
-		"machine_id":   machineID,
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("create project: %d %s", rec.Code, rec.Body.String())
@@ -972,75 +1073,6 @@ func TestListLinkedSpacesSingleConnPoolNoDeadlock(t *testing.T) {
 	}
 	if len(items) != 1 || items[0].MissingMembersCount != 1 {
 		t.Fatalf("expected 1 linked space with MissingMembersCount=1, got %+v", items)
-	}
-}
-
-func TestProjectCreateNotifiesMachinesWhenApprovingRoot(t *testing.T) {
-	pool, store, mux, notifyHub, orgID, aliceID, _, machineID := setupProjectFixture(t)
-	ctx := context.Background()
-
-	machineCh := make(chan string, 8)
-	unsub := notifyHub.Subscribe(projects.NotifyChannelMachines, func(_, payload string) {
-		machineCh <- payload
-	})
-	defer unsub()
-
-	alice := projects.Caller{OrgID: orgID, UserID: aliceID}
-
-	// 1. Cloud-only project does not touch machine_roots and does not emit guild_machines.
-	rec := doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
-		"name": "Cloud Only",
-	})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("create cloud project: %d %s", rec.Code, rec.Body.String())
-	}
-
-	// 2. Machine-bound project with a new folder approves a machine_root and emits guild_machines.
-	rec = doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
-		"name":       "Local Repo",
-		"folder":     "/home/user/workspace/local-repo",
-		"machine_id": machineID,
-	})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("create machine project: %d %s", rec.Code, rec.Body.String())
-	}
-
-	waitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	select {
-	case raw := <-machineCh:
-		var msg struct {
-			OrgID     string `json:"org_id"`
-			UserID    string `json:"user_id"`
-			MachineID string `json:"machine_id"`
-			Action    string `json:"action"`
-		}
-		if err := json.Unmarshal([]byte(raw), &msg); err != nil {
-			t.Fatalf("invalid guild_machines payload %q: %v", raw, err)
-		}
-		if msg.OrgID != orgID || msg.UserID != aliceID || msg.MachineID != machineID || msg.Action != "updated" {
-			t.Fatalf("unexpected guild_machines payload: %+v", msg)
-		}
-	case <-waitCtx.Done():
-		t.Fatalf("expected guild_machines notification on machine-bound project create: %v", waitCtx.Err())
-	}
-
-	// 3. Pre-approved root does not emit a duplicate guild_machines notification.
-	preApproved := "/home/user/workspace/already-approved"
-	if _, err := pool.Exec(ctx,
-		`INSERT INTO machine_roots (org_id, user_id, machine_id, label, folder)
-		 VALUES ($1, $2, $3, 'Already Approved', $4)`,
-		orgID, aliceID, machineID, preApproved,
-	); err != nil {
-		t.Fatalf("seed machine_root: %v", err)
-	}
-	if _, err := store.Create(ctx, orgID, aliceID, "Already Approved", preApproved, machineID); err != nil {
-		t.Fatalf("create project for existing root: %v", err)
-	}
-	select {
-	case raw := <-machineCh:
-		t.Fatalf("unexpected guild_machines notification for already-approved root: %s", raw)
-	case <-time.After(150 * time.Millisecond):
 	}
 }
 

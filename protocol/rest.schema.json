@@ -39,6 +39,7 @@
     "MessageAudio": { "$ref": "#/$defs/MessageAudio" },
     "Project": { "$ref": "#/$defs/Project" },
     "LinkedProjectSpace": { "$ref": "#/$defs/LinkedProjectSpace" },
+    "LocalProjectFolder": { "$ref": "#/$defs/LocalProjectFolder" },
     "CreateProjectRequest": { "$ref": "#/$defs/CreateProjectRequest" },
     "BundleManifest": { "$ref": "#/$defs/BundleManifest" },
     "McpManifest": { "$ref": "#/$defs/McpManifest" },
@@ -605,7 +606,7 @@
     },
 
     "Project": {
-      "description": "One project: a named workspace optionally bound to a paired machine folder and/or a Space.",
+      "description": "One project: a workstream grouping private Threads, linked Spaces, per-Member local folders, and optional standing instructions.",
       "type": "object",
       "required": ["id", "name", "folder", "machine_id", "machine_label", "created_at"],
       "additionalProperties": false,
@@ -616,15 +617,18 @@
         "name": { "type": "string" },
         "folder": {
           "type": "string",
-          "description": "Windows path; UNC (`\\\\wsl.localhost\\…`) for a WSL distro folder. Empty string for cloud-only projects."
+          "description": "Legacy field, always empty: Projects do not bind a Machine folder."
         },
-        "machine_id": { "type": "string" },
+        "machine_id": {
+          "type": "string",
+          "description": "Legacy field, always empty: Projects do not bind a Machine."
+        },
         "machine_label": {
-          "description": "Always serialized. null when unset.",
+          "description": "Legacy field, always null.",
           "type": ["string", "null"]
         },
         "space_id": {
-          "description": "Linked Space for this Project, when one is attached. Omitted or null when unset.",
+          "description": "Legacy field, omitted.",
           "type": ["string", "null"],
           "format": "uuid"
         },
@@ -636,12 +640,18 @@
         "shared": { "type": "boolean", "description": "True when the project is shared with teams, members, or the org." },
         "share_summary": { "type": "string", "description": "Human-readable sharing summary (e.g. team or member names)." },
         "member_count": { "type": "integer", "minimum": 0, "description": "Count of members or access entries with access to this project." },
-        "doc_count": { "type": "integer", "minimum": 0, "description": "Count of active documents in this project's workspace Space." },
+        "doc_count": { "type": "integer", "minimum": 0, "description": "Count of active documents across linked Spaces visible to the caller." },
         "linked_space_count": { "type": "integer", "minimum": 0, "description": "Count of standalone Spaces linked to this project that the caller can access." },
         "linked_spaces": {
           "type": "array",
           "items": { "$ref": "#/$defs/LinkedProjectSpace" },
           "description": "Standalone Spaces linked to this project that the caller can access, ordered by name. Omitted when empty."
+        },
+        "local_folder_count": { "type": "integer", "minimum": 0, "description": "Count of local folders linked to this project." },
+        "local_folders": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/LocalProjectFolder" },
+          "description": "Local folders linked to this project, ordered by name. Omitted when empty."
         },
         "chat_count": { "type": "integer", "minimum": 0, "description": "Count of the caller's active non-deleted chats in this project." },
         "created_at": { "$ref": "#/$defs/DateTime" }
@@ -666,8 +676,25 @@
         "created_at": { "$ref": "#/$defs/DateTime" }
       }
     },
+    "LocalProjectFolder": {
+      "description": "One approved local folder on a Member-owned Machine linked to a Project. Only the owner receives the path and Machine; other Project members see a stub.",
+      "type": "object",
+      "required": ["root_id", "owner_user_id", "owner_label", "label", "mine", "created_at"],
+      "additionalProperties": false,
+      "properties": {
+        "root_id": { "$ref": "#/$defs/Uuid" },
+        "owner_user_id": { "$ref": "#/$defs/Uuid" },
+        "owner_label": { "type": "string" },
+        "label": { "type": "string" },
+        "mine": { "type": "boolean" },
+        "folder": { "type": "string", "description": "Owner only: the approved folder path." },
+        "machine_id": { "type": "string", "description": "Owner only: the paired Machine id." },
+        "machine_name": { "type": "string", "description": "Owner only: the paired Machine display name." },
+        "created_at": { "$ref": "#/$defs/DateTime" }
+      }
+    },
     "CreateProjectRequest": {
-      "description": "Creates a project: a cloud-only project (with `name`) or a named folder bound to a machine (`folder` + `machine_id`, optional `name`). Request-only: the server reads it and never writes it, so presence follows the reader. An absent `name` and a null `name` both mean the same thing.",
+      "description": "Creates a project with `name`. Request-only: the server reads it and never writes it, so presence follows the reader. An absent `name` and a null `name` both mean the same thing.",
       "type": "object",
       "required": [],
       "additionalProperties": false,
@@ -680,16 +707,21 @@
         "instructions": { "type": ["string", "null"] },
         "folder": {
           "type": "string",
-          "description": "Optional machine folder path. Omitted for cloud-only projects."
+          "description": "Legacy field; translated to an approved local folder link."
         },
         "machine_id": {
           "type": "string",
-          "description": "Optional paired machine id. Omitted for cloud-only projects."
+          "description": "Legacy field; translated to an approved local folder link."
         },
         "space_ids": {
           "type": "array",
           "items": { "$ref": "#/$defs/Uuid" },
           "description": "Standalone Space IDs to link to the new project at creation time."
+        },
+        "local_folder_root_ids": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Uuid" },
+          "description": "Caller-owned approved machine root IDs to link to the new project at creation time."
         }
       }
     },
@@ -1946,8 +1978,14 @@
         "name": { "type": "string", "description": "Omitted when unchanged." },
         "description": { "type": "string", "description": "Omitted when unchanged." },
         "instructions": { "type": "string", "description": "Omitted when unchanged." },
-        "folder": { "type": "string", "description": "Omitted when unchanged." },
-        "machine_id": { "type": "string", "description": "Omitted when unchanged." },
+        "folder": {
+          "type": "string",
+          "description": "Legacy field; translated to an approved local folder link."
+        },
+        "machine_id": {
+          "type": "string",
+          "description": "Legacy field; translated to an approved local folder link."
+        },
         "archived": {
           "type": "boolean",
           "description": "Omitted when unchanged. `false` unarchives."
@@ -1982,7 +2020,11 @@
         "machine_id": { "type": "string" },
         "name": {
           "type": "string",
-          "description": "Hostname label; falls back to machine_id."
+          "description": "Display label; falls back to the device name, then machine_id."
+        },
+        "device_name": {
+          "type": "string",
+          "description": "Hostname reported at connect. Omitted when unset."
         },
         "os": { "type": "string", "description": "Omitted when unset." },
         "os_version": { "type": "string", "description": "Omitted when unset." },

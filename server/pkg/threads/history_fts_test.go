@@ -155,7 +155,7 @@ func TestThreadSearchPerChatCapAndFilters(t *testing.T) {
 	// Create a project for Alice.
 	projID := crypto.UUIDv7()
 	if _, err := f.store.Pool().Exec(ctx,
-		`INSERT INTO projects (id, org_id, user_id, name, machine_id, folder) VALUES ($1, $2, $3, 'Alpha Repo', 'm-1', '/home/alice/alpha')`,
+		`INSERT INTO projects (id, org_id, user_id, name) VALUES ($1, $2, $3, 'Alpha Repo')`,
 		projID, f.orgID, f.alice.ID,
 	); err != nil {
 		t.Fatalf("insert project: %v", err)
@@ -234,7 +234,7 @@ func TestRecentThreadsFiltersAndPreviews(t *testing.T) {
 
 	projID := crypto.UUIDv7()
 	if _, err := f.store.Pool().Exec(ctx,
-		`INSERT INTO projects (id, org_id, user_id, name, machine_id, folder) VALUES ($1, $2, $3, 'Core Engine', 'm-1', '/home/alice/core')`,
+		`INSERT INTO projects (id, org_id, user_id, name) VALUES ($1, $2, $3, 'Core Engine')`,
 		projID, f.orgID, f.alice.ID,
 	); err != nil {
 		t.Fatalf("insert project: %v", err)

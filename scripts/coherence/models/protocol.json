@@ -261,6 +261,7 @@
         "Message",
         "MessageAudio",
         "Project",
+        "LocalProjectFolder",
         "CreateProjectRequest"
       ],
       "aliases": [],

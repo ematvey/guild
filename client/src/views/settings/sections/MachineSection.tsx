@@ -4,11 +4,19 @@
 //! across chats, governed by approval mode and static exec policy.
 
 import { useState } from "react";
-import { Add01Icon, Cancel01Icon, CpuIcon, Folder01Icon, FolderAddIcon } from "@hugeicons/core-free-icons";
+import {
+  Add01Icon,
+  Cancel01Icon,
+  CpuIcon,
+  Folder01Icon,
+  FolderAddIcon,
+  PencilEdit01Icon,
+} from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { SkeletonForm } from "@guild/ui/components/skeleton";
 import { Button } from "@guild/ui/components/button";
+import { Input } from "@guild/ui/components/input";
 import { FadeText } from "@guild/ui/components/fade-text";
 import {
   Dialog,
@@ -19,7 +27,13 @@ import {
   DialogTitle,
 } from "@guild/ui/components/dialog";
 import { toast } from "sonner";
-import { addMachineRoot, deauthorizeMachine, removeMachineRoot, type MachineInfo } from "../../../lib/api/machines";
+import {
+  addMachineRoot,
+  deauthorizeMachine,
+  removeMachineRoot,
+  renameMachine,
+  type MachineInfo,
+} from "../../../lib/api/machines";
 import { machineId as localEngineMachineId } from "../../../lib/machine-rpc";
 import { useMachines } from "../../../lib/machines-store";
 import { relativeTime } from "../../../lib/relative-time";
@@ -33,6 +47,9 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
   const machines = useMachines();
   const [target, setTarget] = useState<MachineInfo | null>(null);
   const [browsingMachine, setBrowsingMachine] = useState<MachineInfo | null>(null);
+  const [renameTarget, setRenameTarget] = useState<MachineInfo | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [renaming, setRenaming] = useState(false);
   const [working, setWorking] = useState(false);
   const [addingRoot, setAddingRoot] = useState(false);
   const localMachineId = HAS_ENGINE ? localEngineMachineId() : "";
@@ -48,6 +65,30 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
       toast.error("Deauthorize failed", { description: (e as Error).message });
     } finally {
       setWorking(false);
+    }
+  };
+
+  const openRename = (machine: MachineInfo) => {
+    setRenameValue(machine.name);
+    setRenameTarget(machine);
+  };
+
+  const commitRename = async () => {
+    const trimmed = renameValue.trim();
+    if (!renameTarget || !trimmed || renaming) return;
+    if (trimmed === renameTarget.name) {
+      setRenameTarget(null);
+      return;
+    }
+    setRenaming(true);
+    try {
+      await renameMachine(renameTarget.machine_id, trimmed);
+      toast.success(`Renamed device to "${trimmed}"`);
+      setRenameTarget(null);
+    } catch (e) {
+      toast.error("Rename failed", { description: (e as Error).message });
+    } finally {
+      setRenaming(false);
     }
   };
 
@@ -119,11 +160,19 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
       ) : (
         <div className="divide-y divide-border border-y border-border">
           {machines.map((m) => {
-            const meta = [m.os, m.app_version, m.last_ip].filter(Boolean).join(", ");
+            const osText = [m.os, m.os_version].filter(Boolean).join(" ");
+            const params = [
+              m.device_name ? `Device name: ${m.device_name}` : "",
+              osText,
+              m.app_version ? `Guild ${m.app_version}` : "",
+              m.last_ip,
+            ]
+              .filter(Boolean)
+              .join(" · ");
             const roots = m.roots ?? [];
             const canPickFolder = m.connected || (HAS_ENGINE && m.machine_id === localMachineId);
             return (
-              <div key={m.machine_id} className="space-y-2.5 py-3.5 text-sm">
+              <div key={m.machine_id} className="group space-y-2.5 py-3.5 text-sm">
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex min-w-0 items-center justify-between gap-2 sm:flex-1 sm:justify-start">
                     <div className="flex min-w-0 items-center gap-2">
@@ -146,9 +195,6 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
                       </span>
                     )}
                   </div>
-                  {!m.connected && meta && (
-                    <span className="block break-words pl-5 text-sm text-muted-foreground sm:hidden">{meta}</span>
-                  )}
                   <div className="flex shrink-0 flex-wrap items-center gap-1.5 pl-4 sm:gap-2 sm:pl-3">
                     {canPickFolder && (
                       <Button
@@ -167,6 +213,18 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
                       {m.connected ? "connected" : ""}
                     </span>
                     <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      aria-label={`Rename ${m.name}`}
+                      title="Rename device"
+                      className="h-8 gap-1.5 px-2 text-sm text-muted-foreground hover:text-foreground sm:h-7 pointer-coarse:h-9"
+                      onClick={() => openRename(m)}
+                    >
+                      <Icon icon={PencilEdit01Icon} className="size-3.5" aria-hidden="true" />
+                      <span>Rename</span>
+                    </Button>
+                    <Button
                       variant="ghost"
                       size="sm"
                       className="h-8 px-2 text-sm text-destructive sm:h-7 pointer-coarse:h-9"
@@ -176,8 +234,8 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
                     </Button>
                   </div>
                 </div>
-                {!m.connected && meta && (
-                  <span className="hidden break-words pl-6 text-sm text-muted-foreground sm:block">{meta}</span>
+                {params && (
+                  <span className="block break-words pl-5 text-sm text-muted-foreground sm:pl-6">{params}</span>
                 )}
 
                 {/* Approved local folders on this device */}
@@ -243,6 +301,53 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
               />
             </div>
           )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={renameTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !renaming) setRenameTarget(null);
+        }}
+      >
+        <DialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Rename device</DialogTitle>
+            <DialogDescription>
+              Set a display name for this device. The device name stays visible in the device preview.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-1.5">
+            <label htmlFor="machine-rename-input" className="text-sm font-medium text-muted-foreground">
+              Name
+            </label>
+            <Input
+              id="machine-rename-input"
+              autoFocus
+              maxLength={120}
+              value={renameValue}
+              onChange={(e) => setRenameValue(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void commitRename();
+                }
+              }}
+              disabled={renaming}
+              className="h-9 text-sm"
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRenameTarget(null)} disabled={renaming}>
+              Cancel
+            </Button>
+            <Button
+              disabled={!renameValue.trim() || renameValue.trim() === renameTarget?.name || renaming}
+              onClick={() => void commitRename()}
+            >
+              {renaming ? "Renaming…" : "Rename"}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 
