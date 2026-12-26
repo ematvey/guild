@@ -149,6 +149,8 @@ func (h *Handler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		Name         *string `json:"name"`
 		Description  *string `json:"description"`
 		Instructions *string `json:"instructions"`
+		Folder       *string `json:"folder"`
+		MachineID    *string `json:"machine_id"`
 		Archived     *bool   `json:"archived"`
 		Pinned       *bool   `json:"pinned"`
 	}
@@ -160,6 +162,8 @@ func (h *Handler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		Name:         body.Name,
 		Description:  body.Description,
 		Instructions: body.Instructions,
+		Folder:       body.Folder,
+		MachineID:    body.MachineID,
 		Archived:     body.Archived,
 		Pinned:       body.Pinned,
 	})

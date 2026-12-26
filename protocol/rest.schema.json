@@ -1978,8 +1978,14 @@
         "name": { "type": "string", "description": "Omitted when unchanged." },
         "description": { "type": "string", "description": "Omitted when unchanged." },
         "instructions": { "type": "string", "description": "Omitted when unchanged." },
-        "folder": { "type": "string", "description": "Legacy field, ignored." },
-        "machine_id": { "type": "string", "description": "Legacy field, ignored." },
+        "folder": {
+          "type": "string",
+          "description": "Legacy field; translated to an approved local folder link."
+        },
+        "machine_id": {
+          "type": "string",
+          "description": "Legacy field; translated to an approved local folder link."
+        },
         "archived": {
           "type": "boolean",
           "description": "Omitted when unchanged. `false` unarchives."
