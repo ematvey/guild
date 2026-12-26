@@ -287,6 +287,95 @@ func TestUpdateProjectTranslatesLegacyFolderUpdate(t *testing.T) {
 	}
 }
 
+func TestLegacyFolderUpdatePreservesUnrelatedOwnerLinks(t *testing.T) {
+	pool, _, mux, _, orgID, aliceID, _, machineID := setupProjectFixture(t)
+	ctx := context.Background()
+
+	otherMachineID := "machine-alice-2"
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO machines (machine_id, org_id, user_id, label) VALUES ($1, $2, $3, 'WORKSTATION-B')`,
+		otherMachineID, orgID, aliceID,
+	); err != nil {
+		t.Fatalf("insert second machine: %v", err)
+	}
+	extraRootID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO machine_roots (id, org_id, user_id, machine_id, label, folder)
+		 VALUES ($1, $2, $3, $4, 'Second Machine', '/home/alice/other')`,
+		extraRootID, orgID, aliceID, otherMachineID,
+	); err != nil {
+		t.Fatalf("insert extra owner root: %v", err)
+	}
+
+	alice := projects.Caller{OrgID: orgID, UserID: aliceID}
+	rec := doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
+		"name":                  "Multi Folder",
+		"local_folder_root_ids": []string{extraRootID},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create project: %d %s", rec.Code, rec.Body.String())
+	}
+	var created projects.ProjectRow
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created: %v", err)
+	}
+
+	// Link a second owner root later so it is the most recent binding.
+	latestRootID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO machine_roots (id, org_id, user_id, machine_id, label, folder)
+		 VALUES ($1, $2, $3, $4, 'Primary', '/home/alice/primary')`,
+		latestRootID, orgID, aliceID, machineID,
+	); err != nil {
+		t.Fatalf("insert latest root: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO project_machine_roots (project_id, root_id, created_at)
+		 VALUES ($1, $2, now() + interval '1 second')`,
+		created.ID, latestRootID,
+	); err != nil {
+		t.Fatalf("link latest root: %v", err)
+	}
+
+	// Resubmitting the current folder unchanged must preserve both owner links.
+	rec = doReq(mux, alice, http.MethodPut, "/api/v1/projects/"+created.ID, map[string]any{
+		"folder":     "/home/alice/primary",
+		"machine_id": machineID,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("resubmit unchanged legacy folder: %d %s", rec.Code, rec.Body.String())
+	}
+	var same projects.ProjectRow
+	if err := json.Unmarshal(rec.Body.Bytes(), &same); err != nil {
+		t.Fatalf("decode same: %v", err)
+	}
+	if same.LocalFolderCount != 2 || len(same.LocalFolders) != 2 {
+		t.Fatalf("expected both owner links preserved on unchanged resubmit, got %+v", same.LocalFolders)
+	}
+
+	// Updating the legacy folder replaces only the selected current binding and preserves the unrelated owner link.
+	rec = doReq(mux, alice, http.MethodPut, "/api/v1/projects/"+created.ID, map[string]any{
+		"folder": "/home/alice/replaced",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update legacy folder: %d %s", rec.Code, rec.Body.String())
+	}
+	var updated projects.ProjectRow
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+		t.Fatalf("decode updated: %v", err)
+	}
+	if updated.LocalFolderCount != 2 || len(updated.LocalFolders) != 2 {
+		t.Fatalf("expected unrelated owner link plus replaced link, got %+v", updated.LocalFolders)
+	}
+	var keptExtra, keptReplaced, keptOld int
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM project_machine_roots WHERE project_id = $1 AND root_id = $2`, created.ID, extraRootID).Scan(&keptExtra)
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM project_machine_roots pmr JOIN machine_roots r ON r.id = pmr.root_id WHERE pmr.project_id = $1 AND r.folder = '/home/alice/replaced'`, created.ID).Scan(&keptReplaced)
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM project_machine_roots WHERE project_id = $1 AND root_id = $2`, created.ID, latestRootID).Scan(&keptOld)
+	if keptExtra != 1 || keptReplaced != 1 || keptOld != 0 {
+		t.Fatalf("unexpected links after replacement: extra=%d replaced=%d old=%d", keptExtra, keptReplaced, keptOld)
+	}
+}
+
 func TestProjectLocalFolderLinks(t *testing.T) {
 	pool, store, mux, _, orgID, aliceID, bobID, machineID := setupProjectFixture(t)
 	ctx := context.Background()
@@ -377,18 +466,49 @@ func TestProjectLocalFolderLinks(t *testing.T) {
 		t.Fatalf("expected 403 when non-owner unlinks folder, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// Carol (read access) links her own second root: linking is private and needs only project read.
+	// Bob (read access) links his own root: linking is private and needs only project read.
+	bobMachineID := "machine-bob-1"
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO machines (machine_id, org_id, user_id, label, device_name) VALUES ($1, $2, $3, NULL, 'WORKSTATION-B')`,
+		bobMachineID, orgID, bobID,
+	); err != nil {
+		t.Fatalf("insert bob machine: %v", err)
+	}
 	bobRootID := crypto.UUIDv7()
 	if _, err := pool.Exec(ctx,
 		`INSERT INTO machine_roots (id, org_id, user_id, machine_id, label, folder)
-		 VALUES ($1, $2, $3, $4, 'Carol Notes', '/home/carol/notes')`,
-		bobRootID, orgID, carolID, machineID,
+		 VALUES ($1, $2, $3, $4, 'Bob Notes', '/home/bob/notes')`,
+		bobRootID, orgID, bobID, bobMachineID,
 	); err != nil {
-		t.Fatalf("insert carol root: %v", err)
+		t.Fatalf("insert bob root: %v", err)
 	}
-	rec = doReq(mux, carol, http.MethodPost, "/api/v1/projects/"+proj.ID+"/local-folders", map[string]any{"root_id": bobRootID})
+	rec = doReq(mux, bob, http.MethodPost, "/api/v1/projects/"+proj.ID+"/local-folders", map[string]any{"root_id": bobRootID})
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected reader Carol to link her own root, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected reader Bob to link his own root, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var bobLinked projects.LocalFolderLink
+	if err := json.Unmarshal(rec.Body.Bytes(), &bobLinked); err != nil {
+		t.Fatalf("decode bob linked: %v", err)
+	}
+	if bobLinked.MachineName != "WORKSTATION-B" {
+		t.Fatalf("expected machine_name fallback to device_name WORKSTATION-B, got %+v", bobLinked)
+	}
+
+	// Carol (edit collaborator, not owner/admin) cannot unlink Bob's folder.
+	rec = doReq(mux, carol, http.MethodDelete, "/api/v1/projects/"+proj.ID+"/local-folders/"+bobRootID, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when edit collaborator unlinks another Member's folder, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Alice (Project owner) can unlink Bob's folder without deleting Bob's root.
+	rec = doReq(mux, alice, http.MethodDelete, "/api/v1/projects/"+proj.ID+"/local-folders/"+bobRootID, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected project owner Alice to unlink collaborator folder, got %d: %s", rec.Code, rec.Body.String())
+	}
+	// Re-link Bob's root so we also verify root deletion cascades links.
+	rec = doReq(mux, bob, http.MethodPost, "/api/v1/projects/"+proj.ID+"/local-folders", map[string]any{"root_id": bobRootID})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("re-link bob root: %d %s", rec.Code, rec.Body.String())
 	}
 
 	// Alice unlinks her own folder; the root survives.

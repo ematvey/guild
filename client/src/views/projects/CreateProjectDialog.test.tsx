@@ -198,6 +198,38 @@ describe("CreateProjectDialog", () => {
     expect((screen.getByRole("button", { name: "Create project" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("clears a selected local folder from the folder picker", async () => {
+    const rootId = "018f0b7c-0000-7000-8000-000000000065";
+    applySpaceList([], true);
+    applyMachineList([makeMachine([])]);
+    vi.spyOn(foldersApi, "remoteHome").mockResolvedValue("/home/alice");
+    vi.spyOn(foldersApi, "listRemoteDir").mockResolvedValue([]);
+    vi.spyOn(machinesApi, "addMachineRoot").mockResolvedValue({
+      root: {
+        id: rootId,
+        label: "alice",
+        folder: "/home/alice/",
+        created_at: "2026-11-01T00:00:00Z",
+      },
+      machine: makeMachine([{ id: rootId, label: "alice", folder: "/home/alice/" }]),
+    });
+
+    render(<CreateProjectDialog open onOpenChange={() => {}} />);
+
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Clear Folder Project" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Local folder/ }));
+    fireEvent.click(screen.getByRole("button", { name: /WORKSTATION-A/ }));
+    await waitFor(() => expect(screen.getByText("Empty folder.")).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: /Add folder/ }));
+    await waitFor(() => expect(screen.getByRole("button", { name: /Local folder.*alice/ })).toBeDefined());
+
+    fireEvent.click(screen.getByRole("button", { name: /^Local folder/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear selection" }));
+
+    expect(screen.getByText("Choose a folder →")).toBeDefined();
+    expect((screen.getByRole("button", { name: "Create project" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("creates a new Space from the Cloud picker and links it to the project", async () => {
     const createdSpace = makeSpace("018f0b7c-0000-7000-8000-000000000064", "Cloud Project");
     applySpaceList([], true);

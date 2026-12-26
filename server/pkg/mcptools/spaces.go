@@ -217,24 +217,6 @@ func spaceToolDefinitions() []toolDefinition {
 			},
 		},
 		{
-			Name:        "project_link_local_folder",
-			Description: "Link one of the active Member's approved local folders on a paired Machine to the current Project (always requires member approval). Only the owner's Threads can act in the folder; other Project members see the link without its path or Machine.",
-			InputSchema: map[string]any{
-				"type":     "object",
-				"required": []string{"root_id"},
-				"properties": map[string]any{
-					"root_id": map[string]any{
-						"type":        "string",
-						"description": "UUID of an approved local folder root owned by the active Member.",
-					},
-					"project_id": map[string]any{
-						"type":        "string",
-						"description": "Optional Project UUID (defaults to the active Thread's Project).",
-					},
-				},
-			},
-		},
-		{
 			Name:        "project_link_space",
 			Description: "Link an existing accessible standalone Space to the current Project (always requires member approval). Linking does not widen the Space's sharing permissions.",
 			InputSchema: map[string]any{
@@ -244,6 +226,29 @@ func spaceToolDefinitions() []toolDefinition {
 					"space_id": map[string]any{
 						"type":        "string",
 						"description": "UUID of the standalone Space to link to the current Project.",
+					},
+					"project_id": map[string]any{
+						"type":        "string",
+						"description": "Optional Project UUID (defaults to the active Thread's Project).",
+					},
+				},
+			},
+		},
+	}
+}
+
+func projectLocalFolderToolDefinitions() []toolDefinition {
+	return []toolDefinition{
+		{
+			Name:        "project_link_local_folder",
+			Description: "Link one of the active Member's approved local folders on a paired Machine to the current Project (always requires member approval). Only the owner's Threads can act in the folder; other Project members see the link without its path or Machine.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"root_id"},
+				"properties": map[string]any{
+					"root_id": map[string]any{
+						"type":        "string",
+						"description": "UUID of an approved local folder root owned by the active Member.",
 					},
 					"project_id": map[string]any{
 						"type":        "string",

@@ -90,4 +90,38 @@ describe("FolderBrowser", () => {
     expect(displayPath("/Users/alice/work/", "/Users/alice/")).toBe("~/work/");
     expect(expandPath("~/work", "/Users/alice/")).toBe("/Users/alice/work/");
   });
+
+  it("disables confirmation while the new source home directory is still resolving", async () => {
+    let resolveSecondHome!: (home: string | null) => void;
+    const secondHome = new Promise<string | null>((resolve) => {
+      resolveSecondHome = resolve;
+    });
+
+    const { rerender } = render(
+      <FolderBrowser
+        source="machine-a"
+        home={async () => "/home/alice"}
+        list={async () => []}
+        canonical={linuxCanonical}
+        onConfirm={() => {}}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByRole("button", { name: /Add folder/i })).toBeDefined());
+    expect((screen.getByRole("button", { name: /Add folder/i }) as HTMLButtonElement).disabled).toBe(false);
+
+    rerender(
+      <FolderBrowser
+        source="machine-b"
+        home={() => secondHome}
+        list={async () => []}
+        canonical={linuxCanonical}
+        onConfirm={() => {}}
+      />,
+    );
+
+    expect((screen.getByRole("button", { name: /Confirm/i }) as HTMLButtonElement).disabled).toBe(true);
+    resolveSecondHome("/home/bob");
+    await waitFor(() => expect(screen.getByRole("button", { name: /Add folder/i })).toBeDefined());
+  });
 });

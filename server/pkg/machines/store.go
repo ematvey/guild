@@ -272,8 +272,11 @@ func notifyProjectFoldersTx(ctx context.Context, exec db.Querier, orgID, userID,
 }
 
 // notifyMachineProjectsTx refreshes Projects whose linked folders belong to the
-// changed Machine, because Project local_folders hydrate the machine name/id.
-func notifyMachineProjectsTx(ctx context.Context, exec db.Querier, orgID, userID, machineID string) error {
+// changed Machine. When includeCollaborators is false (label/device_name/id
+// updates visible only to the owner), only the owner's Projects refresh; when
+// true (machine deletion cascading roots away), shared Projects refresh for
+// every Member in the Organization.
+func notifyMachineProjectsTx(ctx context.Context, exec db.Querier, orgID, userID, machineID string, includeCollaborators bool) error {
 	var linked int
 	var shared bool
 	err := exec.QueryRow(ctx,
@@ -285,8 +288,8 @@ func notifyMachineProjectsTx(ctx context.Context, exec db.Querier, orgID, userID
 		 FROM project_machine_roots pmr
 		 JOIN machine_roots r ON r.id = pmr.root_id
 		 JOIN projects p ON p.id = pmr.project_id AND p.org_id = $2
-		 WHERE r.machine_id = $1`,
-		machineID, orgID,
+		 WHERE r.machine_id = $1 AND r.org_id = $2 AND r.user_id = $3::uuid`,
+		machineID, orgID, userID,
 	).Scan(&linked, &shared)
 	if err != nil {
 		return err
@@ -295,7 +298,7 @@ func notifyMachineProjectsTx(ctx context.Context, exec db.Querier, orgID, userID
 		return nil
 	}
 	payload := map[string]string{"org_id": orgID, "user_id": userID}
-	if shared {
+	if includeCollaborators && shared {
 		payload["user_id"] = ""
 	}
 	raw, _ := json.Marshal(payload)
@@ -381,7 +384,7 @@ func (s *Store) UpsertConnected(ctx context.Context, in UpsertInput) (*UpsertOut
 			if err := notifyMachinesTx(ctx, tx, in.OrgID, in.UserID, in.MachineID, "updated"); err != nil {
 				return err
 			}
-			return notifyMachineProjectsTx(ctx, tx, in.OrgID, in.UserID, in.MachineID)
+			return notifyMachineProjectsTx(ctx, tx, in.OrgID, in.UserID, in.MachineID, false)
 		}
 
 		// New registration: adopt same-org same-user fingerprint if present.
@@ -423,7 +426,7 @@ func (s *Store) UpsertConnected(ctx context.Context, in UpsertInput) (*UpsertOut
 				if err := notifyMachinesTx(ctx, tx, in.OrgID, in.UserID, in.MachineID, "adopted"); err != nil {
 					return err
 				}
-				return notifyMachineProjectsTx(ctx, tx, in.OrgID, in.UserID, in.MachineID)
+				return notifyMachineProjectsTx(ctx, tx, in.OrgID, in.UserID, in.MachineID, false)
 			}
 		}
 
@@ -438,10 +441,7 @@ func (s *Store) UpsertConnected(ctx context.Context, in UpsertInput) (*UpsertOut
 			return err
 		}
 		outcome.Row = *inserted
-		if err := notifyMachinesTx(ctx, tx, in.OrgID, in.UserID, in.MachineID, "created"); err != nil {
-			return err
-		}
-		return notifyMachineProjectsTx(ctx, tx, in.OrgID, in.UserID, in.MachineID)
+		return notifyMachinesTx(ctx, tx, in.OrgID, in.UserID, in.MachineID, "created")
 	})
 	if err != nil {
 		return nil, err
@@ -684,7 +684,10 @@ func (s *Store) Update(ctx context.Context, orgID, userID, machineID string, pat
 		if err := notifyMachinesTx(ctx, tx, orgID, userID, machineID, "updated"); err != nil {
 			return err
 		}
-		return notifyMachineProjectsTx(ctx, tx, orgID, userID, machineID)
+		if label != nil {
+			return notifyMachineProjectsTx(ctx, tx, orgID, userID, machineID, false)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -711,31 +714,8 @@ func (s *Store) Deauthorize(ctx context.Context, orgID, userID, machineID string
 			return err
 		}
 
-		rows, err := tx.Query(ctx,
-			`SELECT id::text FROM machine_roots
-			 WHERE org_id = $1 AND user_id = $2 AND machine_id = $3`,
-			orgID, userID, machineID,
-		)
-		if err != nil {
+		if err := notifyMachineProjectsTx(ctx, tx, orgID, userID, machineID, true); err != nil {
 			return err
-		}
-		var rootIDs []string
-		for rows.Next() {
-			var rootID string
-			if err := rows.Scan(&rootID); err != nil {
-				rows.Close()
-				return err
-			}
-			rootIDs = append(rootIDs, rootID)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		for _, rootID := range rootIDs {
-			if err := notifyProjectFoldersTx(ctx, tx, orgID, userID, rootID); err != nil {
-				return err
-			}
 		}
 		if _, err := tx.Exec(ctx,
 			`UPDATE chats SET machine_id = NULL, machine_label = NULL WHERE machine_id = $1 AND org_id = $2`,

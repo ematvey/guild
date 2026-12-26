@@ -104,7 +104,7 @@ export function FolderBrowser({
     setTyped(state.cwd ? displayPath(state.cwd, homeLinux) : "");
   }, [state.cwd, homeLinux, homeSettled]);
 
-  const confirmable = state.entries !== null && state.cwd !== null;
+  const confirmable = homeSettled && state.entries !== null && state.cwd !== null;
   const dirty = state.cwd !== null && typed !== displayPath(state.cwd, homeLinux);
 
   const commitInput = () => {

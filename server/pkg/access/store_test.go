@@ -497,3 +497,78 @@ func TestUnsharedPrivateSpaceAccessHiddenFromAdmin(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectAccessRevokePrunesLocalFolderLinks(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	ownerID := crypto.UUIDv7()
+	bobID := crypto.UUIDv7()
+	carolID := crypto.UUIDv7()
+	projID := crypto.UUIDv7()
+	ownerRootID := crypto.UUIDv7()
+	bobRootID := crypto.UUIDv7()
+	carolRootID := crypto.UUIDv7()
+
+	mustExec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q, args...); err != nil {
+			t.Fatalf("exec %q: %v", q, err)
+		}
+	}
+
+	mustExec(`INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID)
+	mustExec(`INSERT INTO users (id, org_id, email, password_hash, role, display_name)
+		VALUES ($1, $4, 'alice@example.com', 'hash', 'member', 'Alice'),
+		       ($2, $4, 'bob@example.com', 'hash', 'member', 'Bob'),
+		       ($3, $4, 'carol@example.com', 'hash', 'member', 'Carol')`,
+		ownerID, bobID, carolID, orgID)
+	mustExec(`INSERT INTO projects (id, org_id, user_id, name) VALUES ($1, $2, $3, 'Shared Project')`, projID, orgID, ownerID)
+	mustExec(`INSERT INTO machines (machine_id, org_id, user_id, label)
+		VALUES ('m-alice', $1, $2, 'WORKSTATION-A'),
+		       ('m-bob', $1, $3, 'WORKSTATION-B'),
+		       ('m-carol', $1, $4, 'WORKSTATION-C')`,
+		orgID, ownerID, bobID, carolID)
+	mustExec(`INSERT INTO machine_roots (id, org_id, user_id, machine_id, label, folder)
+		VALUES ($1, $4, $5, 'm-alice', 'Alice Folder', '/home/alice/work'),
+		       ($2, $4, $6, 'm-bob', 'Bob Folder', '/home/bob/work'),
+		       ($3, $4, $7, 'm-carol', 'Carol Folder', '/home/carol/work')`,
+		ownerRootID, bobRootID, carolRootID, orgID, ownerID, bobID, carolID)
+	mustExec(`INSERT INTO project_access (project_id, user_id, level) VALUES ($1, $2, 'read'), ($1, $3, 'read')`, projID, bobID, carolID)
+	mustExec(`INSERT INTO project_machine_roots (project_id, root_id) VALUES ($1, $2), ($1, $3), ($1, $4)`,
+		projID, ownerRootID, bobRootID, carolRootID)
+
+	store := access.NewStore(pool)
+	// Keep Carol, revoke Bob.
+	if err := store.Replace(ctx, orgID, access.KindProject, projID, []access.Input{
+		{SubjectKind: access.SubjectUser, SubjectID: &carolID, Level: access.LevelRead},
+	}); err != nil {
+		t.Fatalf("Replace(project): %v", err)
+	}
+
+	var remaining []string
+	rows, err := pool.Query(ctx, `SELECT root_id::text FROM project_machine_roots WHERE project_id = $1`, projID)
+	if err != nil {
+		t.Fatalf("query remaining roots: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var rid string
+		if err := rows.Scan(&rid); err != nil {
+			t.Fatalf("scan root_id: %v", err)
+		}
+		remaining = append(remaining, rid)
+	}
+	if len(remaining) != 2 {
+		t.Fatalf("expected 2 remaining links (owner + Carol), got %v", remaining)
+	}
+	for _, rid := range remaining {
+		if rid == bobRootID {
+			t.Fatalf("expected revoked collaborator Bob's folder link to be pruned, got %v", remaining)
+		}
+	}
+}

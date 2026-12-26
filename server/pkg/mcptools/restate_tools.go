@@ -137,15 +137,35 @@ func (h *Handler) RestateToolApprovalSummary(ctx context.Context, actor *ActorId
 			return "Link an existing space to this project."
 		}
 	case "project_link_local_folder":
+		rootID := strings.TrimSpace(strArg(args, "root_id"))
+		folderDesc := ""
+		if h.deps.Projects != nil && crypto.IsUUID(rootID) {
+			if label, folder, ok, err := h.deps.Projects.LookupOwnedLocalFolder(ctx, actor.OrgID, actor.UserID, rootID); err == nil && ok {
+				switch {
+				case label != "" && folder != "":
+					folderDesc = fmt.Sprintf("%q (%s)", label, folder)
+				case label != "":
+					folderDesc = fmt.Sprintf("%q", label)
+				case folder != "":
+					folderDesc = folder
+				}
+			}
+		}
 		pid := strings.TrimSpace(strArg(args, "project_id"))
 		if pid == "" {
 			pid = strings.TrimSpace(actor.ProjectID)
 		}
 		projName := resolveProjectName(pid)
-		if projName != "" {
+		switch {
+		case folderDesc != "" && projName != "":
+			return fmt.Sprintf("Link local folder %s to project %q.", folderDesc, projName)
+		case folderDesc != "":
+			return fmt.Sprintf("Link local folder %s to this project.", folderDesc)
+		case projName != "":
 			return fmt.Sprintf("Link a local folder on your paired Machine to project %q.", projName)
+		default:
+			return "Link a local folder on your paired Machine to this project."
 		}
-		return "Link a local folder on your paired Machine to this project."
 	}
 	return ""
 }

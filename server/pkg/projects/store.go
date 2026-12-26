@@ -772,15 +772,15 @@ func (s *Store) Update(ctx context.Context, orgID, projectID, userID string, pat
 			return errForbidden("only the project owner can archive or pin this project")
 		}
 		if patch.Folder != nil || patch.MachineID != nil {
-			var curFolder, curMachineID string
+			var curRootID, curFolder, curMachineID string
 			err := tx.QueryRow(ctx,
-				`SELECT r.machine_id, r.folder
+				`SELECT r.id::text, r.machine_id, r.folder
 				 FROM project_machine_roots pmr
 				 JOIN machine_roots r ON r.id = pmr.root_id
 				 WHERE pmr.project_id = $1 AND r.org_id = $2 AND r.user_id = $3
 				 ORDER BY pmr.created_at DESC LIMIT 1`,
 				projectID, orgID, ownerID,
-			).Scan(&curMachineID, &curFolder)
+			).Scan(&curRootID, &curMachineID, &curFolder)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
@@ -823,19 +823,17 @@ func (s *Store) Update(ctx context.Context, orgID, projectID, userID string, pat
 			).Scan(&rootID); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx,
-				`DELETE FROM project_machine_roots pmr
-				 USING machine_roots r
-				 WHERE pmr.project_id = $1
-				   AND pmr.root_id = r.id
-				   AND r.org_id = $2
-				   AND r.user_id = $3`,
-				projectID, orgID, ownerID,
-			); err != nil {
-				return err
+			if curRootID != "" && curRootID != rootID {
+				if _, err := tx.Exec(ctx,
+					`DELETE FROM project_machine_roots WHERE project_id = $1 AND root_id = $2`,
+					projectID, curRootID,
+				); err != nil {
+					return err
+				}
 			}
 			if _, err := tx.Exec(ctx,
-				`INSERT INTO project_machine_roots (project_id, root_id) VALUES ($1, $2)`,
+				`INSERT INTO project_machine_roots (project_id, root_id) VALUES ($1, $2)
+				 ON CONFLICT (project_id, root_id) DO NOTHING`,
 				projectID, rootID,
 			); err != nil {
 				return err

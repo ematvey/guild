@@ -19,6 +19,7 @@ export function RemotePathSpecifier({
   const win = isWindowsOs(os);
   return (
     <FolderBrowser
+      key={machineId}
       source={machineId}
       initialRoot={win ? "C:\\" : "/"}
       home={() => remoteHome(machineId)}
