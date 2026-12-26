@@ -29,6 +29,11 @@ type LinkedSpace struct {
 	CreatedAt           string `json:"created_at"`
 }
 
+const spaceSharedSQL = `(
+	s.visibility = 'org'
+	OR EXISTS (SELECT 1 FROM space_access sa WHERE sa.space_id = s.id)
+)`
+
 const spaceVisibleToUserSQL = `(
 	s.owner_user_id = $2
 	OR s.visibility = 'org'
@@ -111,11 +116,11 @@ func (s *Store) ListLinkedSpaces(ctx context.Context, orgID, projectID, userID s
 		`SELECT s.id::text, s.name, s.description, s.visibility, s.owner_user_id::text,
 		        s.agent_writable,
 		        COALESCE((SELECT COUNT(*)::int FROM space_documents d WHERE d.space_id = s.id AND d.deleted_at IS NULL), 0) AS doc_count,
-		        (`+spaceEditableByUserSQL+` OR $4::boolean) AS can_edit,
+		        (`+spaceEditableByUserSQL+` OR ($4::boolean AND `+spaceSharedSQL+`)) AS can_edit,
 		        ps.created_at
 		 FROM project_spaces ps
 		 JOIN spaces s ON s.id = ps.space_id AND s.org_id = $1 AND s.kind = 'standalone' AND s.deleted_at IS NULL
-		 WHERE ps.project_id = $3 AND ($4::boolean OR `+spaceVisibleToUserSQL+`)
+		 WHERE ps.project_id = $3 AND (`+spaceVisibleToUserSQL+` OR ($4::boolean AND `+spaceSharedSQL+`))
 		 ORDER BY lower(s.name) ASC, ps.created_at ASC`,
 		orgID, userID, projectID, isAdmin,
 	)
@@ -248,7 +253,7 @@ func (s *Store) LinkSpace(ctx context.Context, orgID, projectID, spaceID, userID
 		var kind string
 		err = tx.QueryRow(ctx,
 			`SELECT s.kind FROM spaces s
-			 WHERE s.org_id = $1 AND s.id = $3 AND s.deleted_at IS NULL AND ($4::boolean OR `+spaceVisibleToUserSQL+`)`,
+			 WHERE s.org_id = $1 AND s.id = $3 AND s.deleted_at IS NULL AND (`+spaceVisibleToUserSQL+` OR ($4::boolean AND `+spaceSharedSQL+`))`,
 			orgID, userID, spaceID, isAdmin,
 		).Scan(&kind)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -354,13 +359,14 @@ func (s *Store) ShareSpaceWithProject(ctx context.Context, orgID, projectID, spa
 		}
 
 		var spaceOwner, spaceKind string
+		var spaceShared bool
 		err = tx.QueryRow(ctx,
-			`SELECT s.owner_user_id::text, s.kind
+			`SELECT s.owner_user_id::text, s.kind, `+spaceSharedSQL+` AS is_shared
 			 FROM project_spaces ps
 			 JOIN spaces s ON s.id = ps.space_id AND s.org_id = $1 AND s.deleted_at IS NULL
 			 WHERE ps.project_id = $2::uuid AND ps.space_id = $3::uuid`,
 			orgID, projectID, spaceID,
-		).Scan(&spaceOwner, &spaceKind)
+		).Scan(&spaceOwner, &spaceKind, &spaceShared)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("linked space not found")
 		}
@@ -369,6 +375,9 @@ func (s *Store) ShareSpaceWithProject(ctx context.Context, orgID, projectID, spa
 		}
 		if spaceKind != "standalone" {
 			return errBadRequest("only standalone spaces can be shared")
+		}
+		if spaceOwner != userID && !spaceShared {
+			return errNotFound("linked space not found")
 		}
 		if !isAdmin && spaceOwner != userID {
 			return errForbidden("only the space owner or an organization admin can share this space")
