@@ -1768,7 +1768,7 @@ dependencies = [
 
 [[package]]
 name = "guild-app-server"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -1800,7 +1800,7 @@ dependencies = [
 
 [[package]]
 name = "guild-core"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1820,7 +1820,7 @@ dependencies = [
 
 [[package]]
 name = "guild-desktop"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -3465,7 +3465,7 @@ dependencies = [
 
 [[package]]
 name = "protocol"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "chrono",
  "serde",
