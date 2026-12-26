@@ -46,10 +46,12 @@ Use the project checks:
   or historical wording in documents and comments.
 - For any change that affects the user interface, deploy the branch to the dev
   installation and open the deployed origin. Record a browser video there that
-  shows the cursor moving and performing the changed actions. Do not use a
-  mocked preview page or fixture data. Use real sign-in and real data. Remove
-  test data and revoke test sessions after the recording. Attach the recording
-  to the pull request.
+  shows the cursor moving and performing the changed actions. Move the cursor
+  quickly between targets, and keep the recording short. Do not use a mocked
+  preview page or fixture data. Use real sign-in and real data. Remove test
+  data and revoke test sessions after the recording. Attach the recording to
+  the pull request so it is visible inline, not only as a bare link. If native
+  upload is unavailable, embed an animated preview and link the full video.
 - Do not commit credentials, hostnames, addresses, or deployment values of a
   particular installation.
 
