@@ -425,8 +425,26 @@ func TestMCPExternalDiscoverSkillsResourcesAndGuildTools(t *testing.T) {
 	if _, ok := ext["io.modelcontextprotocol/skills"]; !ok {
 		t.Fatalf("missing skills extension capability: %+v", caps)
 	}
-	if instructions, _ := discover.Result["instructions"].(string); !strings.Contains(instructions, "skill://guild/SKILL.md") {
-		t.Fatalf("instructions should point to skill://guild/SKILL.md, got %q", instructions)
+	instructions, _ := discover.Result["instructions"].(string)
+	for _, want := range []string{"Example Org", "Docs MCP", "Legacy Guild", "skill://guild/SKILL.md"} {
+		if !strings.Contains(instructions, want) {
+			t.Fatalf("instructions should contain %q, got %q", want, instructions)
+		}
+	}
+	if strings.Contains(instructions, "Sales Hub") {
+		t.Fatalf("instructions must not advertise an unavailable domain, got %q", instructions)
+	}
+	serverInfo, _ := discover.Result["serverInfo"].(map[string]any)
+	if serverInfo["name"] != "guild-gateway" || !strings.Contains(fmt.Sprint(serverInfo["title"]), "Example Org") ||
+		!strings.Contains(fmt.Sprint(serverInfo["description"]), "Unified MCP gateway for Example Org") ||
+		!strings.Contains(fmt.Sprint(serverInfo["description"]), "Docs MCP") ||
+		strings.Contains(fmt.Sprint(serverInfo["description"]), "Sales Hub") {
+		t.Fatalf("unexpected serverInfo: %+v", serverInfo)
+	}
+	meta, _ := discover.Result["_meta"].(map[string]any)
+	metaServerInfo, _ := meta["io.modelcontextprotocol/serverInfo"].(map[string]any)
+	if metaServerInfo["description"] != serverInfo["description"] {
+		t.Fatalf("serverInfo metadata mismatch: %+v vs %+v", metaServerInfo, serverInfo)
 	}
 
 	// tools/list merges Guild tools, hides always_ask and team-restricted integrations, and resolves collision.
@@ -579,7 +597,12 @@ func TestMCPExternalDiscoverSkillsResourcesAndGuildTools(t *testing.T) {
 	}
 	block, _ := contents[0].(map[string]any)
 	text, _ := block["text"].(string)
-	if !strings.HasPrefix(text, "---\nname: guild\n") || !strings.Contains(text, "skill://registry/<slug>/<name>/SKILL.md") {
+	if !strings.HasPrefix(text, "---\nname: guild\n") ||
+		!strings.Contains(text, "description: Guild unified MCP gateway for Example Org") ||
+		!strings.Contains(text, "# Guild MCP Gateway for Example Org") ||
+		!strings.Contains(text, "Docs MCP") ||
+		strings.Contains(text, "Sales Hub") ||
+		!strings.Contains(text, "skill://registry/<slug>/<name>/SKILL.md") {
 		t.Fatalf("unexpected generated SKILL.md: %q", text)
 	}
 	// Confirm the digest in skills/list matches the served bytes.
@@ -900,8 +923,18 @@ func TestMCPExternalProtocolVersionNegotiationAndInitializeInstructions(t *testi
 	if initResult.Result["protocolVersion"] != "2025-03-26" {
 		t.Fatalf("unexpected initialize protocolVersion: %+v", initResult.Result)
 	}
-	if initResult.Result["instructions"] != "Read skill://guild/SKILL.md before calling any tool." {
-		t.Fatalf("initialize instructions mismatch: %+v", initResult.Result["instructions"])
+	initInstructions, _ := initResult.Result["instructions"].(string)
+	for _, want := range []string{"Example Org", "skill://guild/SKILL.md"} {
+		if !strings.Contains(initInstructions, want) {
+			t.Fatalf("initialize instructions should contain %q, got %q", want, initInstructions)
+		}
+	}
+	initServerInfo, _ := initResult.Result["serverInfo"].(map[string]any)
+	if initServerInfo["title"] != "Guild MCP Gateway for Example Org" ||
+		initServerInfo["description"] != "Unified MCP gateway for Example Org. Provides Guild workspace tools, connected integration domains, and Org Skills." ||
+		initServerInfo["websiteUrl"] != "https://guild.example.com" ||
+		initServerInfo["version"] != "dev" {
+		t.Fatalf("unexpected initialize serverInfo: %+v", initServerInfo)
 	}
 	caps, _ := initResult.Result["capabilities"].(map[string]any)
 	if _, ok := caps["resources"]; !ok {
@@ -921,6 +954,14 @@ func TestMCPExternalProtocolVersionNegotiationAndInitializeInstructions(t *testi
 	slugCaps, _ := slugInit.Result["capabilities"].(map[string]any)
 	if _, ok := slugCaps["resources"]; ok {
 		t.Fatalf("integration-only endpoint must not advertise resources, got %+v", slugCaps)
+	}
+	if slugInit.Result["instructions"] != "This is the Guild MCP gateway for Example Org, serving the docs integration tools." {
+		t.Fatalf("unexpected integration endpoint instructions: %+v", slugInit.Result["instructions"])
+	}
+	slugInfo, _ := slugInit.Result["serverInfo"].(map[string]any)
+	if slugInfo["title"] != "Guild MCP Gateway for Example Org: docs" ||
+		slugInfo["description"] != "MCP gateway for Example Org serving docs integration tools." {
+		t.Fatalf("unexpected integration endpoint serverInfo: %+v", slugInfo)
 	}
 }
 

@@ -21,19 +21,17 @@ import (
 )
 
 const (
-	generatedGuildSkillName        = "guild"
-	generatedGuildSkillDescription = "Guild workspace tools and integrations for external MCP clients"
-	generatedGuildSkillURI         = "skill://guild/SKILL.md"
-	guildSkillInstructions         = "Read skill://guild/SKILL.md before calling any tool."
-	registrySkillPrefix            = "skill://registry/"
-	guildToolsInternalPath         = "/internal/mcp/guild-tools"
-	guildSkillsInternalPath        = "/internal/mcp/skills"
-	guildSkillFileInternalPath     = "/internal/mcp/skills/file"
-	serverInfoMetaKey              = "io.modelcontextprotocol/serverInfo"
-	mcpProtocolVersion20260728     = "2026-07-28"
-	mcpProtocolVersionLegacy       = "2025-03-26"
-	mcpMetaProtocolVersionKey      = "io.modelcontextprotocol/protocolVersion"
-	skillsListPageSize             = 50
+	generatedGuildSkillName    = "guild"
+	generatedGuildSkillURI     = "skill://guild/SKILL.md"
+	registrySkillPrefix        = "skill://registry/"
+	guildToolsInternalPath     = "/internal/mcp/guild-tools"
+	guildSkillsInternalPath    = "/internal/mcp/skills"
+	guildSkillFileInternalPath = "/internal/mcp/skills/file"
+	serverInfoMetaKey          = "io.modelcontextprotocol/serverInfo"
+	mcpProtocolVersion20260728 = "2026-07-28"
+	mcpProtocolVersionLegacy   = "2025-03-26"
+	mcpMetaProtocolVersionKey  = "io.modelcontextprotocol/protocolVersion"
+	skillsListPageSize         = 50
 )
 
 type skillResource struct {
@@ -116,6 +114,14 @@ func (r *MCPRouter) setGuildServer(baseURL, internalKey string) {
 	if r.guildHTTPClient == nil {
 		r.guildHTTPClient = &http.Client{Timeout: 20 * time.Second}
 	}
+}
+
+func (r *MCPRouter) setServerMetadata(version, publicOrigin string) {
+	r.version = strings.TrimSpace(version)
+	if r.version == "" {
+		r.version = "dev"
+	}
+	r.publicOrigin = strings.TrimRight(strings.TrimSpace(publicOrigin), "/")
 }
 
 func (r *MCPRouter) guildServerConfigErr() error {
@@ -442,36 +448,166 @@ func (r *MCPRouter) guildHTTP() *http.Client {
 	return http.DefaultClient
 }
 
-func serverInfoMeta() map[string]any {
-	return map[string]any{
-		serverInfoMetaKey: map[string]any{
-			"name":    "guild-gateway",
-			"version": "0.8.0",
-		},
-	}
+func serverInfoMeta(info map[string]any) map[string]any {
+	return map[string]any{serverInfoMetaKey: info}
 }
 
-func (r *MCPRouter) handleServerDiscover(w http.ResponseWriter, id json.RawMessage, _ *CallerIdentity, onlySlug, via string) {
-	capabilities := map[string]any{"tools": map[string]any{}}
+func advertisedDomainLabels(entries []advertisedToolEntry) []string {
+	seen := map[string]struct{}{}
+	for _, e := range entries {
+		label := strings.TrimSpace(e.integration.Label)
+		if label == "" {
+			label = strings.TrimSpace(e.integration.Name)
+		}
+		if label != "" {
+			seen[label] = struct{}{}
+		}
+	}
+	labels := make([]string, 0, len(seen))
+	for label := range seen {
+		labels = append(labels, label)
+	}
+	sort.Strings(labels)
+	return labels
+}
+
+func (r *MCPRouter) connectedDomainLabels(ctx context.Context, caller *CallerIdentity, onlySlug, via string) []string {
+	entries, err := r.advertisedToolsForCallerCached(ctx, caller, onlySlug, isExternalMCPCaller(caller, via))
+	if err != nil {
+		return nil
+	}
+	return advertisedDomainLabels(entries)
+}
+
+func (r *MCPRouter) integrationDomainLabel(ctx context.Context, caller *CallerIdentity, slug string) string {
+	if r == nil || r.store == nil || caller == nil {
+		return slug
+	}
+	it, err := r.store.CachedIntegration(ctx, caller.OrgID, slug)
+	if err == nil && it != nil {
+		if label := strings.TrimSpace(it.Label); label != "" {
+			return label
+		}
+		if name := strings.TrimSpace(it.Name); name != "" {
+			return name
+		}
+	}
+	return slug
+}
+
+func guildServerDescription(orgName string, labels []string) string {
+	description := "Unified MCP gateway"
+	if orgName != "" {
+		description += " for " + orgName
+	}
+	if len(labels) > 0 {
+		description += " with connected tools including " + strings.Join(labels, ", ")
+	}
+	description += ". Provides Guild workspace tools, connected integration domains, and Org Skills."
+	return description
+}
+
+func guildSkillDescription(orgName string, labels []string) string {
+	description := "Guild unified MCP gateway"
+	if orgName != "" {
+		description += " for " + orgName
+	}
+	description += ". Provides Guild workspace tools and connected integrations"
+	if len(labels) > 0 {
+		description += ": " + strings.Join(labels, ", ")
+	}
+	description += "."
+	return description
+}
+
+func guildServerInstructions(orgName string, labels []string) string {
+	instructions := "This is the Guild unified MCP gateway"
+	if orgName != "" {
+		instructions += " for " + orgName
+	}
+	if len(labels) > 0 {
+		instructions += " with connected tools including " + strings.Join(labels, ", ")
+	}
+	instructions += ". Read skill://guild/SKILL.md before calling any tool."
+	return instructions
+}
+
+func (r *MCPRouter) mcpServerIdentity(ctx context.Context, caller *CallerIdentity, onlySlug, via string) (map[string]any, string) {
+	orgName := ""
+	if r != nil && r.store != nil && caller != nil {
+		orgName = strings.TrimSpace(r.store.CachedOrgName(ctx, caller.OrgID))
+	}
+	labels := r.connectedDomainLabels(ctx, caller, onlySlug, via)
+	title := "Guild MCP Gateway"
+	if orgName != "" {
+		title += " for " + orgName
+	}
+	description := guildServerDescription(orgName, labels)
 	instructions := ""
+	if via == "mcp" {
+		if onlySlug == "" {
+			instructions = guildServerInstructions(orgName, labels)
+		} else {
+			label := ""
+			if len(labels) > 0 {
+				label = labels[0]
+			} else {
+				label = r.integrationDomainLabel(ctx, caller, onlySlug)
+			}
+			if label != "" {
+				title += ": " + label
+			}
+			description = "MCP gateway"
+			if orgName != "" {
+				description += " for " + orgName
+			}
+			if label != "" {
+				description += " serving " + label + " integration tools"
+			}
+			description += "."
+			instructions = "This is the Guild MCP gateway"
+			if orgName != "" {
+				instructions += " for " + orgName
+			}
+			if label != "" {
+				instructions += ", serving the " + label + " integration tools"
+			}
+			instructions += "."
+		}
+	}
+	version := "dev"
+	if r != nil && strings.TrimSpace(r.version) != "" {
+		version = strings.TrimSpace(r.version)
+	}
+	info := map[string]any{
+		"name":        "guild-gateway",
+		"version":     version,
+		"title":       title,
+		"description": description,
+	}
+	if r != nil && r.publicOrigin != "" {
+		info["websiteUrl"] = r.publicOrigin
+	}
+	return info, instructions
+}
+
+func (r *MCPRouter) handleServerDiscover(w http.ResponseWriter, id json.RawMessage, ctx context.Context, caller *CallerIdentity, onlySlug, via string) {
+	capabilities := map[string]any{"tools": map[string]any{}}
 	if onlySlug == "" && via == "mcp" {
 		capabilities["resources"] = map[string]any{}
 		capabilities["extensions"] = map[string]any{
 			"io.modelcontextprotocol/skills": map[string]any{},
 		}
-		instructions = guildSkillInstructions
 	}
+	serverInfo, instructions := r.mcpServerIdentity(ctx, caller, onlySlug, via)
 	result := map[string]any{
 		"resultType":        "complete",
 		"supportedVersions": []string{mcpProtocolVersion20260728, "2025-03-26"},
 		"capabilities":      capabilities,
-		"serverInfo": map[string]any{
-			"name":    "guild-gateway",
-			"version": "0.8.0",
-		},
-		"_meta":      serverInfoMeta(),
-		"ttlMs":      0,
-		"cacheScope": "private",
+		"serverInfo":        serverInfo,
+		"_meta":             serverInfoMeta(serverInfo),
+		"ttlMs":             0,
+		"cacheScope":        "private",
 	}
 	if instructions != "" {
 		result["instructions"] = instructions
@@ -801,13 +937,24 @@ func (r *MCPRouter) buildGeneratedGuildSkill(ctx context.Context, caller *Caller
 	sort.Slice(guildTools, func(i, j int) bool {
 		return guildTools[i].advertisedName < guildTools[j].advertisedName
 	})
+	orgName := ""
+	if r.store != nil && caller != nil {
+		orgName = strings.TrimSpace(r.store.CachedOrgName(ctx, caller.OrgID))
+	}
+	domainLabels := advertisedDomainLabels(entries)
+	skillDescription := guildSkillDescription(orgName, domainLabels)
 
 	var skillBody bytes.Buffer
 	skillBody.WriteString("---\n")
 	skillBody.WriteString("name: " + generatedGuildSkillName + "\n")
-	skillBody.WriteString("description: " + generatedGuildSkillDescription + "\n")
+	skillBody.WriteString("description: " + skillDescription + "\n")
 	skillBody.WriteString("---\n\n")
-	skillBody.WriteString("# Guild\n\n")
+	if orgName != "" {
+		skillBody.WriteString("# Guild MCP Gateway for " + orgName + "\n\n")
+	} else {
+		skillBody.WriteString("# Guild MCP Gateway\n\n")
+	}
+	skillBody.WriteString(guildServerDescription(orgName, domainLabels) + "\n\n")
 	skillBody.WriteString("Read this skill before you call Guild or integration tools.\n\n")
 	skillBody.WriteString("## Guild tools\n\n")
 	if len(guildTools) == 0 {
@@ -883,7 +1030,7 @@ func (r *MCPRouter) buildGeneratedGuildSkill(ctx context.Context, caller *Caller
 		URI: skillURI,
 		Frontmatter: map[string]any{
 			"name":        generatedGuildSkillName,
-			"description": generatedGuildSkillDescription,
+			"description": skillDescription,
 		},
 		Resources: resources,
 	}

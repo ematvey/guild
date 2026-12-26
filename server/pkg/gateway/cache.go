@@ -32,6 +32,7 @@ type CachedProvider struct {
 // Hot paths (ServeMCP, LLMProxy, CheckAppTool, InvokeAppTool) read exclusively from this snapshot via atomic.Pointer.
 type RuntimeSnapshot struct {
 	LoadedAt           time.Time
+	OrgNames           map[string]string
 	Integrations       map[string]map[string]*IntegrationRow
 	IntegrationList    map[string][]*IntegrationRow
 	SharedSecrets      map[string]map[string]map[string]map[string]string // orgID -> slug -> connName -> key -> val
@@ -123,6 +124,7 @@ func (s *Store) RefreshCache(ctx context.Context) error {
 
 	snap := &RuntimeSnapshot{
 		LoadedAt:           time.Now().UTC(),
+		OrgNames:           make(map[string]string),
 		Integrations:       make(map[string]map[string]*IntegrationRow),
 		IntegrationList:    make(map[string][]*IntegrationRow),
 		SharedSecrets:      make(map[string]map[string]map[string]map[string]string),
@@ -131,7 +133,24 @@ func (s *Store) RefreshCache(ctx context.Context) error {
 		ModelRoutes:        make(map[string][]LLMModelRouteRow),
 	}
 
-	// 1. Load all integrations.
+	// 1. Load organization display names.
+	orgRows, err := s.pool.Query(ctx, `SELECT id::text, COALESCE(name, '') FROM orgs`)
+	if err != nil {
+		return err
+	}
+	defer orgRows.Close()
+	for orgRows.Next() {
+		var orgID, name string
+		if err := orgRows.Scan(&orgID, &name); err != nil {
+			return err
+		}
+		snap.OrgNames[orgID] = name
+	}
+	if err := orgRows.Err(); err != nil {
+		return err
+	}
+
+	// 2. Load all integrations.
 	iRows, err := s.pool.Query(ctx, `
 		SELECT org_id::text, name, kind, label, mode, url, enabled, config,
 		       oauth_config,
@@ -162,7 +181,7 @@ func (s *Store) RefreshCache(ctx context.Context) error {
 		return err
 	}
 
-	// 2. Load all named shared connections.
+	// 3. Load all named shared connections.
 	cRows, err := s.pool.Query(ctx, `
 		SELECT org_id::text, integration_name, name, label, priority, enabled,
 		       url_override, COALESCE(ceiling, ''), audience_mode, COALESCE(allowed_teams, '{}'),
@@ -220,7 +239,7 @@ func (s *Store) RefreshCache(ctx context.Context) error {
 		return err
 	}
 
-	// 3. Load and decrypt all org integration secrets scoped by (org_id, integration, connection_name, name).
+	// 4. Load and decrypt all org integration secrets scoped by (org_id, integration, connection_name, name).
 	sRows, err := s.pool.Query(ctx, `
 		SELECT org_id::text, integration, connection_name, name, secret_enc
 		FROM integration_secrets
@@ -326,7 +345,7 @@ func (s *Store) RefreshCache(ctx context.Context) error {
 		})
 	}
 
-	// 4. Load and decrypt all LLM providers.
+	// 5. Load and decrypt all LLM providers.
 	pRows, err := s.pool.Query(ctx, `
 		SELECT id::text, org_id::text, provider, COALESCE(protocol, 'openai'), base_url,
 		       encrypted_key, created_at, COALESCE(updated_at, created_at)
@@ -361,7 +380,7 @@ func (s *Store) RefreshCache(ctx context.Context) error {
 		return err
 	}
 
-	// 5. Load all LLM model routes.
+	// 6. Load all LLM model routes.
 	mRows, err := s.pool.Query(ctx, `
 		SELECT org_id::text, model, COALESCE(NULLIF(alias, ''), model),
 		       COALESCE(NULLIF(upstream_model, ''), model), provider, enabled,
@@ -388,6 +407,18 @@ func (s *Store) RefreshCache(ctx context.Context) error {
 
 	s.cache.snapshot.Store(snap)
 	return nil
+}
+
+// CachedOrgName returns the display name of an Org from the in-RAM snapshot.
+func (s *Store) CachedOrgName(ctx context.Context, orgID string) string {
+	if s == nil || orgID == "" {
+		return ""
+	}
+	snap, err := s.Snapshot(ctx)
+	if err != nil || snap == nil {
+		return ""
+	}
+	return snap.OrgNames[orgID]
 }
 
 // CachedIntegrations returns all Integrations for an Org from the in-RAM snapshot.
