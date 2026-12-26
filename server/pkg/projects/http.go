@@ -47,6 +47,9 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/projects/{id}/spaces", h.requireUser(http.HandlerFunc(h.handleLinkSpace)))
 	mux.Handle("DELETE /api/v1/projects/{id}/spaces/{spaceId}", h.requireUser(http.HandlerFunc(h.handleUnlinkSpace)))
 	mux.Handle("POST /api/v1/projects/{id}/spaces/{spaceId}/share-with-project", h.requireUser(http.HandlerFunc(h.handleShareSpaceWithProject)))
+	mux.Handle("GET /api/v1/projects/{id}/local-folders", h.requireUser(http.HandlerFunc(h.handleListLocalFolders)))
+	mux.Handle("POST /api/v1/projects/{id}/local-folders", h.requireUser(http.HandlerFunc(h.handleLinkLocalFolder)))
+	mux.Handle("DELETE /api/v1/projects/{id}/local-folders/{rootId}", h.requireUser(http.HandlerFunc(h.handleUnlinkLocalFolder)))
 }
 
 func (h *Handler) handleList(w http.ResponseWriter, r *http.Request) {
@@ -75,8 +78,6 @@ func (h *Handler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		Name         *string  `json:"name"`
 		Description  *string  `json:"description"`
 		Instructions *string  `json:"instructions"`
-		Folder       *string  `json:"folder"`
-		MachineID    *string  `json:"machine_id"`
 		SpaceIDs     []string `json:"space_ids"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
@@ -95,12 +96,6 @@ func (h *Handler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Instructions != nil {
 		opts.Instructions = *body.Instructions
-	}
-	if body.Folder != nil {
-		opts.Folder = *body.Folder
-	}
-	if body.MachineID != nil {
-		opts.MachineID = *body.MachineID
 	}
 	created, err := h.store.CreateWithOptions(r.Context(), c.OrgID, c.UserID, opts)
 	if err != nil {
@@ -144,8 +139,6 @@ func (h *Handler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		Name         *string `json:"name"`
 		Description  *string `json:"description"`
 		Instructions *string `json:"instructions"`
-		Folder       *string `json:"folder"`
-		MachineID    *string `json:"machine_id"`
 		Archived     *bool   `json:"archived"`
 		Pinned       *bool   `json:"pinned"`
 	}
@@ -157,8 +150,6 @@ func (h *Handler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		Name:         body.Name,
 		Description:  body.Description,
 		Instructions: body.Instructions,
-		Folder:       body.Folder,
-		MachineID:    body.MachineID,
 		Archived:     body.Archived,
 		Pinned:       body.Pinned,
 	})
@@ -304,4 +295,68 @@ func writeError(w http.ResponseWriter, err error) {
 			"message": apiErr.Message,
 		},
 	})
+}
+
+func (h *Handler) handleListLocalFolders(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	id := r.PathValue("id")
+	if !crypto.IsUUID(id) {
+		writeError(w, errBadRequest("invalid project id"))
+		return
+	}
+	items, err := h.store.ListLocalFolders(r.Context(), c.OrgID, id, c.UserID, c.IsAdmin)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"local_folders": items})
+}
+
+func (h *Handler) handleLinkLocalFolder(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	id := r.PathValue("id")
+	if !crypto.IsUUID(id) {
+		writeError(w, errBadRequest("invalid project id"))
+		return
+	}
+	var body struct {
+		RootID string `json:"root_id"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, err)
+		return
+	}
+	linked, err := h.store.LinkLocalFolder(r.Context(), c.OrgID, id, body.RootID, c.UserID, c.IsAdmin)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, linked)
+}
+
+func (h *Handler) handleUnlinkLocalFolder(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	id := r.PathValue("id")
+	rootID := r.PathValue("rootId")
+	if !crypto.IsUUID(id) || !crypto.IsUUID(rootID) {
+		writeError(w, errBadRequest("invalid project id or root id"))
+		return
+	}
+	if err := h.store.UnlinkLocalFolder(r.Context(), c.OrgID, id, rootID, c.UserID, c.IsAdmin); err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

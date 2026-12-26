@@ -227,33 +227,16 @@ const standaloneSharedSQL = `(
 // Project Spaces inherit edit access from their owning Project.
 const canEditSQL = `(
 	s.owner_user_id = $3::uuid
-	OR (s.kind = 'standalone' AND (
-		($2::boolean AND ` + standaloneSharedSQL + `)
-		OR EXISTS (
-			SELECT 1 FROM space_access g
-			WHERE g.space_id = s.id AND g.level = 'edit' AND (
-				g.user_id = $3::uuid
-				OR (g.team_id IS NOT NULL AND EXISTS (
-					SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $3::uuid
-				))
-			)
+	OR ($2::boolean AND ` + standaloneSharedSQL + `)
+	OR EXISTS (
+		SELECT 1 FROM space_access g
+		WHERE g.space_id = s.id AND g.level = 'edit' AND (
+			g.user_id = $3::uuid
+			OR (g.team_id IS NOT NULL AND EXISTS (
+				SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $3::uuid
+			))
 		)
-	))
-	OR (s.kind = 'project' AND EXISTS (
-		SELECT 1 FROM projects p
-		WHERE p.space_id = s.id AND p.org_id = s.org_id AND (
-			p.user_id = $3::uuid
-			OR EXISTS (
-				SELECT 1 FROM project_access g
-				WHERE g.project_id = p.id AND g.level = 'edit' AND (
-					g.user_id = $3::uuid
-					OR (g.team_id IS NOT NULL AND EXISTS (
-						SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $3::uuid
-					))
-				)
-			)
-		)
-	))
+	)
 )`
 
 // canViewSQL checks whether ($2::boolean isAdmin, $3::uuid userID) may view space alias "s".
@@ -261,35 +244,17 @@ const canEditSQL = `(
 // Project Spaces inherit view access from their owning Project.
 const canViewSQL = `(
 	s.owner_user_id = $3::uuid
-	OR (s.kind = 'standalone' AND (
-		($2::boolean AND ` + standaloneSharedSQL + `)
-		OR s.visibility = 'org'
-		OR EXISTS (
-			SELECT 1 FROM space_access g
-			WHERE g.space_id = s.id AND (
-				g.user_id = $3::uuid
-				OR (g.team_id IS NOT NULL AND EXISTS (
-					SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $3::uuid
-				))
-			)
+	OR ($2::boolean AND ` + standaloneSharedSQL + `)
+	OR s.visibility = 'org'
+	OR EXISTS (
+		SELECT 1 FROM space_access g
+		WHERE g.space_id = s.id AND (
+			g.user_id = $3::uuid
+			OR (g.team_id IS NOT NULL AND EXISTS (
+				SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $3::uuid
+			))
 		)
-	))
-	OR (s.kind = 'project' AND EXISTS (
-		SELECT 1 FROM projects p
-		WHERE p.space_id = s.id AND p.org_id = s.org_id AND (
-			p.user_id = $3::uuid
-			OR p.visibility = 'org'
-			OR EXISTS (
-				SELECT 1 FROM project_access g
-				WHERE g.project_id = p.id AND (
-					g.user_id = $3::uuid
-					OR (g.team_id IS NOT NULL AND EXISTS (
-						SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $3::uuid
-					))
-				)
-			)
-		)
-	))
+	)
 )`
 
 const spaceSummarySelect = `

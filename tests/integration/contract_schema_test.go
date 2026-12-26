@@ -350,9 +350,9 @@ func TestProtocolSchemaContracts(t *testing.T) {
 	}
 	projectID := crypto.UUIDv7()
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO projects (id, user_id, org_id, name, folder, machine_id)
-		 VALUES ($1, $2, $3, 'Contract Project', '/home/user/project', $4)`,
-		projectID, fx.AliceUserID, fx.OrgID, machineID); err != nil {
+		`INSERT INTO projects (id, user_id, org_id, name)
+		 VALUES ($1, $2, $3, 'Contract Project')`,
+		projectID, fx.AliceUserID, fx.OrgID); err != nil {
 		t.Fatalf("seed project: %v", err)
 	}
 
@@ -756,7 +756,9 @@ func TestProtocolSchemaContracts(t *testing.T) {
 		if err != nil || mintResp.StatusCode != http.StatusOK {
 			t.Fatalf("mint member work ticket failed: err=%v status=%v", err, mintResp)
 		}
-		var t1 struct{ Ticket string `json:"ticket"` }
+		var t1 struct {
+			Ticket string `json:"ticket"`
+		}
 		_ = json.NewDecoder(mintResp.Body).Decode(&t1)
 		mintResp.Body.Close()
 		wsBase := "ws" + strings.TrimPrefix(srv.URL, "http")
@@ -770,7 +772,9 @@ func TestProtocolSchemaContracts(t *testing.T) {
 		mintReq2, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/ws/ticket", nil)
 		mintReq2.Header.Set("Authorization", "Bearer "+memberToken)
 		mintResp2, _ := http.DefaultClient.Do(mintReq2)
-		var t2 struct{ Ticket string `json:"ticket"` }
+		var t2 struct {
+			Ticket string `json:"ticket"`
+		}
 		_ = json.NewDecoder(mintResp2.Body).Decode(&t2)
 		mintResp2.Body.Close()
 		if conn, resp, err := websocket.DefaultDialer.Dial(wsBase+"/api/v1/control/ws?ticket="+t2.Ticket, nil); err == nil {
@@ -808,7 +812,9 @@ func TestProtocolSchemaContracts(t *testing.T) {
 		if err != nil || adminTicketResp.StatusCode != http.StatusOK {
 			t.Fatalf("admin POST /api/v1/control/ws/ticket failed: err=%v resp=%v", err, adminTicketResp)
 		}
-		var at struct{ Ticket string `json:"ticket"` }
+		var at struct {
+			Ticket string `json:"ticket"`
+		}
 		_ = json.NewDecoder(adminTicketResp.Body).Decode(&at)
 		adminTicketResp.Body.Close()
 		conn, _, err := websocket.DefaultDialer.Dial(wsBase+"/api/v1/control/ws?ticket="+at.Ticket, nil)

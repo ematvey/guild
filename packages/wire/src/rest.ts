@@ -878,18 +878,19 @@ export interface MessageAudio {
   format: string;
 }
 
-/** One project: a named workspace optionally bound to a paired machine folder and/or a Space. */
+/** One project: a workstream grouping private Threads, linked Spaces, per-Member local folders, and standing instructions. */
 export interface Project {
   pinned_at?: string;
   pin_rank?: number;
   id: string;
   name: string;
-  /** Windows path; UNC (`\\wsl.localhost\…`) for a WSL distro folder. Empty string for cloud-only projects. */
+  /** Legacy field, always empty: Projects do not bind a Machine folder. */
   folder: string;
+  /** Legacy field, always empty: Projects do not bind a Machine. */
   machine_id: string;
-  /** Always serialized. null when unset. */
+  /** Legacy field, always null. */
   machine_label: string | null;
-  /** Linked Space for this Project, when one is attached. Omitted or null when unset. */
+  /** Legacy field, omitted. */
   space_id?: string | null;
   /** Short project summary. Omitted when empty. */
   description?: string;
@@ -904,6 +905,8 @@ export interface Project {
   doc_count?: number;
   linked_space_count?: number;
   linked_spaces?: LinkedProjectSpace[];
+  local_folder_count?: number;
+  local_folders?: LocalProjectFolder[];
   chat_count?: number;
   /** RFC 3339 timestamp. */
   created_at: string;
@@ -925,16 +928,33 @@ export interface LinkedProjectSpace {
   created_at: string;
 }
 
-/** Creates a project: a cloud-only project (with `name`) or a named folder bound
- *  to a machine (`folder` + `machine_id`, optional `name`). */
+/** One approved local folder on a Member-owned Machine linked to a Project.
+ *  Only the owner receives the path and Machine; other Project members see a stub. */
+export interface LocalProjectFolder {
+  root_id: string;
+  owner_user_id: string;
+  owner_label: string;
+  label: string;
+  mine: boolean;
+  /** Owner only: the approved folder path. */
+  folder?: string;
+  /** Owner only: the paired Machine id. */
+  machine_id?: string;
+  /** Owner only: the paired Machine display name. */
+  machine_name?: string;
+  /** RFC 3339 timestamp. */
+  created_at: string;
+}
+
+/** Creates a project. */
 export interface CreateProjectRequest {
   /** Omitted or null when unset. */
   name?: string | null;
   description?: string | null;
   instructions?: string | null;
-  /** Optional machine folder path. Omitted for cloud-only projects. */
+  /** Legacy field, ignored. */
   folder?: string;
-  /** Optional paired machine id. Omitted for cloud-only projects. */
+  /** Legacy field, ignored. */
   machine_id?: string;
   /** Standalone Space IDs to link to the new project at creation time. */
   space_ids?: string[];
@@ -1138,7 +1158,9 @@ export interface UpdateProjectRequest {
   name?: string;
   description?: string;
   instructions?: string;
+  /** Legacy field, ignored. */
   folder?: string;
+  /** Legacy field, ignored. */
   machine_id?: string;
   /** `false` unarchives. */
   archived?: boolean;

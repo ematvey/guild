@@ -978,9 +978,6 @@ func TestSpaceMCPTools_ProjectWorkspaceSpaceIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create cloud project: %v", err)
 	}
-	if proj.SpaceID != nil {
-		t.Fatalf("expected nil legacy space_id, got %+v", proj.SpaceID)
-	}
 	projSpaceID := linkedSpace.ID
 
 	h := mcptools.NewHandler(mcptools.Deps{Spaces: spaceSvc, Projects: projStore})

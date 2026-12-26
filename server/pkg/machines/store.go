@@ -32,14 +32,18 @@ func (e *APIError) Error() string     { return e.Message }
 func (e *APIError) HTTPStatus() int   { return e.Status }
 func (e *APIError) ErrorCode() string { return e.Code }
 
-func errBadRequest(msg string) *APIError   { return &APIError{http.StatusBadRequest, "bad_request", msg} }
-func errUnauthorized(msg string) *APIError { return &APIError{http.StatusUnauthorized, "unauthorized", msg} }
-func errForbidden(msg string) *APIError    { return &APIError{http.StatusForbidden, "forbidden", msg} }
-func errNotFound(msg string) *APIError     { return &APIError{http.StatusNotFound, "not_found", msg} }
+func errBadRequest(msg string) *APIError { return &APIError{http.StatusBadRequest, "bad_request", msg} }
+func errUnauthorized(msg string) *APIError {
+	return &APIError{http.StatusUnauthorized, "unauthorized", msg}
+}
+func errForbidden(msg string) *APIError { return &APIError{http.StatusForbidden, "forbidden", msg} }
+func errNotFound(msg string) *APIError  { return &APIError{http.StatusNotFound, "not_found", msg} }
 func errConflict(code, msg string) *APIError {
 	return &APIError{http.StatusConflict, code, msg}
 }
-func errInternal(msg string) *APIError { return &APIError{http.StatusInternalServerError, "internal", msg} }
+func errInternal(msg string) *APIError {
+	return &APIError{http.StatusInternalServerError, "internal", msg}
+}
 
 // MachineRoot is one Member-approved local root folder exposed by a paired Machine.
 type MachineRoot struct {
@@ -228,6 +232,16 @@ func notifyMachinesTx(ctx context.Context, exec db.Querier, orgID, userID, machi
 	return db.Notify(ctx, exec, NotifyChannelWorkspace, string(wsPayload))
 }
 
+// notifyProjectFoldersTx tells the Project list to refresh after a machine root
+// changes, because Project local folder links cascade with the root.
+func notifyProjectFoldersTx(ctx context.Context, exec db.Querier, orgID, userID string) error {
+	payload, _ := json.Marshal(map[string]string{
+		"org_id":  orgID,
+		"user_id": userID,
+	})
+	return db.Notify(ctx, exec, "guild_projects", string(payload))
+}
+
 // NotifyStatus emits a guild_machine_status PG NOTIFY when a Machine goes online or offline.
 func (s *Store) NotifyStatus(ctx context.Context, orgID, userID, machineID string, online bool) error {
 	payload, _ := json.Marshal(map[string]any{
@@ -334,9 +348,6 @@ func (s *Store) UpsertConnected(ctx context.Context, in UpsertInput) (*UpsertOut
 					oldID, in.MachineID, label, osName, osVer, appVer, ip, sessHash,
 				))
 				if err != nil {
-					return err
-				}
-				if _, err := tx.Exec(ctx, `UPDATE projects SET machine_id = $2 WHERE machine_id = $1 AND org_id = $3`, oldID, in.MachineID, in.OrgID); err != nil {
 					return err
 				}
 				if _, err := tx.Exec(ctx, `UPDATE chats SET machine_id = $2 WHERE machine_id = $1 AND org_id = $3`, oldID, in.MachineID, in.OrgID); err != nil {
@@ -515,7 +526,10 @@ func (s *Store) AddRoot(ctx context.Context, orgID, userID, machineID, folder, l
 			return err
 		}
 		out.CreatedAt = created.UTC().Format(time.RFC3339Nano)
-		return notifyMachinesTx(ctx, tx, orgID, userID, machineID, "updated")
+		if err := notifyMachinesTx(ctx, tx, orgID, userID, machineID, "updated"); err != nil {
+			return err
+		}
+		return notifyProjectFoldersTx(ctx, tx, orgID, userID)
 	})
 	if err != nil {
 		return nil, err
@@ -542,7 +556,10 @@ func (s *Store) RemoveRoot(ctx context.Context, orgID, userID, machineID, rootID
 		if tag.RowsAffected() == 0 {
 			return errNotFound("no such folder")
 		}
-		return notifyMachinesTx(ctx, tx, orgID, userID, machineID, "updated")
+		if err := notifyMachinesTx(ctx, tx, orgID, userID, machineID, "updated"); err != nil {
+			return err
+		}
+		return notifyProjectFoldersTx(ctx, tx, orgID, userID)
 	})
 }
 

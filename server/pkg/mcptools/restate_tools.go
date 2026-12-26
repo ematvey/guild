@@ -50,7 +50,7 @@ func (h *Handler) RestateToolRequiresApproval(ctx context.Context, actor *ActorI
 		return false, false, errors.New("tool is disabled by profile policy")
 	}
 	switch call.Name {
-	case "space_create", "project_link_space":
+	case "space_create", "project_link_space", "project_link_local_folder":
 		if actor.DisableSpaceTools {
 			return false, false, errors.New("space tools are unavailable")
 		}
@@ -136,6 +136,16 @@ func (h *Handler) RestateToolApprovalSummary(ctx context.Context, actor *ActorId
 		default:
 			return "Link an existing space to this project."
 		}
+	case "project_link_local_folder":
+		pid := strings.TrimSpace(strArg(args, "project_id"))
+		if pid == "" {
+			pid = strings.TrimSpace(actor.ProjectID)
+		}
+		projName := resolveProjectName(pid)
+		if projName != "" {
+			return fmt.Sprintf("Link a local folder on your paired Machine to project %q.", projName)
+		}
+		return "Link a local folder on your paired Machine to this project."
 	}
 	return ""
 }

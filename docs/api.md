@@ -165,6 +165,15 @@ curl -X PUT http://localhost:8080/api/v1/access/space/$SPACE_ID \
 curl -X POST http://localhost:8080/api/v1/projects/$PROJECT_ID/spaces \
   -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d "{\"space_id\":\"$SPACE_ID\"}"
+
+# Link one of your own approved local folders to a Project (owner sees path and Machine; others see a stub):
+curl -X POST http://localhost:8080/api/v1/projects/$PROJECT_ID/local-folders \
+  -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d "{\"root_id\":\"$ROOT_ID\"}"
+
+# Unlink your own local folder from a Project:
+curl -X DELETE http://localhost:8080/api/v1/projects/$PROJECT_ID/local-folders/$ROOT_ID \
+  -H "authorization: Bearer $TOKEN"
 ```
 
 Spaces store folders, immutable versioned files in S3, collaborative Markdown

@@ -114,6 +114,46 @@ describe("ProjectWorkspaceView", () => {
     expect(listSpacesSpy).not.toHaveBeenCalled();
   });
 
+  it("renders local folder links with paths for the owner and a stub for other members", () => {
+    const projectId = "018f0b7c-0000-7000-8000-000000000011";
+    projectsStore.set([
+      makeProject(projectId, {
+        local_folder_count: 2,
+        local_folders: [
+          {
+            root_id: "018f0b7c-0000-7000-8000-000000000021",
+            owner_user_id: "018f0b7c-0000-7000-8000-000000000031",
+            owner_label: "alice@example.com",
+            label: "Alice Work",
+            mine: true,
+            folder: "/home/alice/work",
+            machine_id: "machine-alice",
+            machine_name: "WORKSTATION-A",
+            created_at: "2026-11-01T00:00:00Z",
+          },
+          {
+            root_id: "018f0b7c-0000-7000-8000-000000000022",
+            owner_user_id: "018f0b7c-0000-7000-8000-000000000032",
+            owner_label: "Bob",
+            label: "Bob Notes",
+            mine: false,
+            created_at: "2026-11-01T00:00:00Z",
+          },
+        ],
+      }),
+    ]);
+    archivedProjectsStore.set([]);
+    applyChatList([]);
+
+    render(<ProjectWorkspaceView projectId={projectId} onOpenChat={() => {}} onNewChat={() => {}} />);
+
+    expect(screen.getByText("Alice Work")).toBeDefined();
+    expect(screen.getByText("WORKSTATION-A · /home/alice/work")).toBeDefined();
+    expect(screen.getByText("Bob Notes")).toBeDefined();
+    expect(screen.getByText("On Bob's machine")).toBeDefined();
+    expect(screen.queryByText(/Bob Notes's/)).toBeNull();
+  });
+
   it("allows loading older active chats in an archived project", async () => {
     const projectId = "018f0b7c-0000-7000-8000-000000000030";
     const listPageSpy = vi.spyOn(chatsApi, "listChatsPage").mockResolvedValueOnce({

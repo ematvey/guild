@@ -1,12 +1,18 @@
 // Projects: a named folder bound to a machine (spec §1/§2).
 
-import type { CreateProjectRequest, LinkedProjectSpace, Project, UpdateProjectRequest } from "@guild/wire/rest";
+import type {
+  CreateProjectRequest,
+  LinkedProjectSpace,
+  LocalProjectFolder,
+  Project,
+  UpdateProjectRequest,
+} from "@guild/wire/rest";
 
 import { request } from "./request";
 
 // ---- Projects (spec §1/§2: a named folder bound to a machine) ----
 
-export type { Project, CreateProjectRequest, LinkedProjectSpace };
+export type { Project, CreateProjectRequest, LinkedProjectSpace, LocalProjectFolder };
 
 /** The signed-in user's projects (admin: all org projects). */
 export async function listProjects(): Promise<Project[] | null> {
@@ -63,5 +69,29 @@ export function shareSpaceWithProject(projectId: string, spaceId: string): Promi
   return request<LinkedProjectSpace>(
     "POST",
     `/api/v1/projects/${encodeURIComponent(projectId)}/spaces/${encodeURIComponent(spaceId)}/share-with-project`,
+  );
+}
+
+/** Lists local folder links on a project (full data for the owner, stubs for others). */
+export async function listProjectLocalFolders(projectId: string): Promise<LocalProjectFolder[]> {
+  const res = await request<{ local_folders?: LocalProjectFolder[] }>(
+    "GET",
+    `/api/v1/projects/${encodeURIComponent(projectId)}/local-folders`,
+  );
+  return res?.local_folders ?? [];
+}
+
+/** Links one of the caller's own approved machine roots to a project. */
+export function linkProjectLocalFolder(projectId: string, rootId: string): Promise<LocalProjectFolder> {
+  return request<LocalProjectFolder>("POST", `/api/v1/projects/${encodeURIComponent(projectId)}/local-folders`, {
+    root_id: rootId,
+  });
+}
+
+/** Detaches the caller's own local folder from a project. */
+export function unlinkProjectLocalFolder(projectId: string, rootId: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(
+    "DELETE",
+    `/api/v1/projects/${encodeURIComponent(projectId)}/local-folders/${encodeURIComponent(rootId)}`,
   );
 }

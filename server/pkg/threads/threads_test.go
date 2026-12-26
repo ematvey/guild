@@ -1132,11 +1132,11 @@ func TestUnifiedSidebarPinOrderIncludesProjects(t *testing.T) {
 	unpinnedProjID := crypto.UUIDv7()
 	baseTime := time.Now().UTC().Add(-10 * time.Minute)
 	if _, err := f.store.Pool().Exec(ctx,
-		`INSERT INTO projects (id, user_id, org_id, name, folder, machine_id, pinned_at, pin_rank)
+		`INSERT INTO projects (id, user_id, org_id, name, pinned_at, pin_rank)
 		 VALUES
-		   ($1, $4, $5, 'Project Alpha', '/home/user/alpha', 'WORKSTATION-A', $6, NULL),
-		   ($2, $4, $5, 'Project Beta', '/home/user/beta', 'WORKSTATION-A', $7, NULL),
-		   ($3, $4, $5, 'Project Unpinned', '/home/user/gamma', 'WORKSTATION-A', NULL, NULL)`,
+		   ($1, $4, $5, 'Project Alpha', $6, NULL),
+		   ($2, $4, $5, 'Project Beta', $7, NULL),
+		   ($3, $4, $5, 'Project Unpinned', NULL, NULL)`,
 		proj1ID, proj2ID, unpinnedProjID, f.alice.ID, f.orgID,
 		baseTime.Add(1*time.Minute), baseTime.Add(2*time.Minute),
 	); err != nil {
@@ -2581,8 +2581,8 @@ func TestSidebarBootstrapAndCursorPagination(t *testing.T) {
 	// Create a project for per-project pagination checks.
 	projectID := crypto.UUIDv7()
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO projects (id, org_id, user_id, name, folder, machine_id)
-		 VALUES ($1, $2, $3, 'Alpha', '', '')`,
+		`INSERT INTO projects (id, org_id, user_id, name)
+		 VALUES ($1, $2, $3, 'Alpha')`,
 		projectID, f.orgID, f.alice.ID,
 	); err != nil {
 		t.Fatalf("insert project: %v", err)
@@ -2815,69 +2815,5 @@ func TestCaptureThreadStateApprovalModeAndSetAdvancesStateSeq(t *testing.T) {
 	}
 	if cleared.Seq <= updated.Seq {
 		t.Fatalf("expected state_seq to advance after clearing approval policy: updated=%d cleared=%d", updated.Seq, cleared.Seq)
-	}
-}
-
-func TestCollaboratorChatRedactsOwnerProjectMachineLabel(t *testing.T) {
-	f := setupThreadsTest(t)
-	ctx := context.Background()
-
-	// Alice owns a machine-bound project and shares it with Bob.
-	machineID := "mach-alice-secret"
-	if _, err := f.store.Pool().Exec(ctx,
-		`INSERT INTO machines (machine_id, org_id, user_id, label) VALUES ($1, $2, $3, 'WORKSTATION-A')`,
-		machineID, f.orgID, f.alice.ID,
-	); err != nil {
-		t.Fatalf("insert machine: %v", err)
-	}
-	projID := crypto.UUIDv7()
-	if _, err := f.store.Pool().Exec(ctx,
-		`INSERT INTO projects (id, org_id, user_id, name, folder, machine_id) VALUES ($1, $2, $3, 'Shared Repo', '/home/user/repo', $4)`,
-		projID, f.orgID, f.alice.ID, machineID,
-	); err != nil {
-		t.Fatalf("insert project: %v", err)
-	}
-	if _, err := f.store.Pool().Exec(ctx,
-		`INSERT INTO project_access (project_id, user_id, level) VALUES ($1, $2, 'edit')`,
-		projID, f.bob.ID,
-	); err != nil {
-		t.Fatalf("share project: %v", err)
-	}
-
-	aliceChat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, &projID)
-	if err != nil {
-		t.Fatalf("alice CreateChat: %v", err)
-	}
-	bobChat, err := f.store.CreateChat(ctx, f.orgID, f.bob.ID, nil, &projID)
-	if err != nil {
-		t.Fatalf("bob CreateChat: %v", err)
-	}
-
-	// Owner's own chat keeps her project's machine label.
-	gotAlice, err := f.store.GetChat(ctx, f.orgID, aliceChat.ID, f.alice)
-	if err != nil || gotAlice.ProjectMachineLabel == nil || *gotAlice.ProjectMachineLabel != "WORKSTATION-A" {
-		t.Fatalf("expected owner GetChat to include WORKSTATION-A, got %+v err=%v", gotAlice, err)
-	}
-
-	// Collaborator's chat must redact the project owner's machine label across all chat queries.
-	gotBob, err := f.store.GetChat(ctx, f.orgID, bobChat.ID, f.bob)
-	if err != nil || gotBob.ProjectMachineLabel != nil {
-		t.Fatalf("expected collaborator GetChat to redact project_machine_label, got %+v err=%v", gotBob.ProjectMachineLabel, err)
-	}
-	sidebar, err := f.store.ListSidebarChats(ctx, f.orgID, f.bob.ID, 30, 5)
-	if err != nil || len(sidebar.Chats) != 1 || sidebar.Chats[0].ProjectMachineLabel != nil {
-		t.Fatalf("expected collaborator ListSidebarChats to redact project_machine_label, got %+v err=%v", sidebar, err)
-	}
-	page, err := f.store.ListChatsPage(ctx, f.orgID, f.bob.ID, threads.ListChatsOptions{ProjectID: projID, Limit: 10})
-	if err != nil || len(page.Chats) != 1 || page.Chats[0].ProjectMachineLabel != nil {
-		t.Fatalf("expected collaborator ListChatsPage to redact project_machine_label, got %+v err=%v", page, err)
-	}
-	listed, err := f.store.ListChats(ctx, f.orgID, f.bob.ID, false)
-	if err != nil || len(listed) != 1 || listed[0].ProjectMachineLabel != nil {
-		t.Fatalf("expected collaborator ListChats to redact project_machine_label, got %+v err=%v", listed, err)
-	}
-	state, err := f.store.CaptureThreadState(ctx, f.orgID, bobChat.ID, f.bob, threads.LiveBuffers{}, false)
-	if err != nil || state.ProjectMachineLabel != nil {
-		t.Fatalf("expected collaborator CaptureThreadState to redact project_machine_label, got %+v err=%v", state.ProjectMachineLabel, err)
 	}
 }

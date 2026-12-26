@@ -218,7 +218,7 @@ func TestRestateHeadlessRunStreamsThroughGuildServer(t *testing.T) {
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `INSERT INTO machine_roots(org_id,user_id,machine_id,label,folder) VALUES($1,$2,'mach-no-tools','Repo','/workspace')`, org, user)
 	require.NoError(t, err)
-	_, err = pool.Exec(ctx, `INSERT INTO projects(id,org_id,user_id,name,folder,machine_id) VALUES($1,$2,$3,'Repo','/workspace','mach-no-tools')`, machProjID, org, user)
+	_, err = pool.Exec(ctx, `INSERT INTO projects(id,org_id,user_id,name) VALUES($1,$2,$3,'Repo')`, machProjID, org, user)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,profile_id,project_id) VALUES($1,$2,$3,$4,$5)`, machChatID, org, user, noMachineProfile.ID, machProjID)
 	require.NoError(t, err)
