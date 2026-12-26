@@ -51,6 +51,27 @@ describe("ChatsPanel archived section", () => {
     expect(screen.queryByText("No chats yet.")).toBeNull();
   });
 
+  it("expands a live project and opens its home when the project row is clicked", () => {
+    const live = project("p-live", "Big project");
+    const onOpenProject = vi.fn();
+    const liveChat = { ...chat("c-live", "Live project chat", live.id), archived: false };
+    render(
+      <ChatsPanel
+        grouping={sidebarGrouping([liveChat])}
+        loadingChats={false}
+        projects={[live]}
+        chatId={null}
+        onOpenChat={() => {}}
+        onOpenProject={onOpenProject}
+      />,
+    );
+    const projects = within(screen.getByRole("region", { name: "Projects" }));
+    expect(projects.queryByText("Live project chat")).toBeNull();
+    fireEvent.click(projects.getByText("Big project"));
+    expect(onOpenProject).toHaveBeenCalledWith(live.id);
+    expect(projects.getByText("Live project chat")).toBeDefined();
+  });
+
   it("says a project is empty only when its archived chats are gone", () => {
     const archived = project("p-arch", "old-notes");
     render(
