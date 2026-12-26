@@ -958,6 +958,8 @@ export interface CreateProjectRequest {
   machine_id?: string;
   /** Standalone Space IDs to link to the new project at creation time. */
   space_ids?: string[];
+  /** Caller-owned approved machine root IDs to link to the new project at creation time. */
+  local_folder_root_ids?: string[];
 }
 
 /** A registry bundle manifest, shared by the hub and the machines. */

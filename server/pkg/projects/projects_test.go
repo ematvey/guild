@@ -305,6 +305,64 @@ func TestProjectLocalFolderLinks(t *testing.T) {
 	}
 }
 
+func TestCreateProjectWithSpaceAndLocalFolder(t *testing.T) {
+	pool, _, mux, _, orgID, aliceID, bobID, machineID := setupProjectFixture(t)
+	ctx := context.Background()
+
+	rootID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO machine_roots (id, org_id, user_id, machine_id, label, folder)
+		 VALUES ($1, $2, $3, $4, 'Alice Workspace', '/home/alice/work')`,
+		rootID, orgID, aliceID, machineID,
+	); err != nil {
+		t.Fatalf("insert root: %v", err)
+	}
+	spaceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO spaces (id, org_id, owner_user_id, name, description, visibility, auto_search, agent_writable, kind)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, 'Strategy Space', '', 'private', false, true, 'standalone')`,
+		spaceID, orgID, aliceID,
+	); err != nil {
+		t.Fatalf("insert standalone space: %v", err)
+	}
+
+	alice := projects.Caller{OrgID: orgID, UserID: aliceID}
+	rec := doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
+		"name":                  "Research With Both",
+		"space_ids":             []string{spaceID},
+		"local_folder_root_ids": []string{rootID},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create project with space and local folder: %d %s", rec.Code, rec.Body.String())
+	}
+	var created projects.ProjectRow
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created: %v", err)
+	}
+	if created.LinkedSpaceCount != 1 || created.LocalFolderCount != 1 || len(created.LocalFolders) != 1 {
+		t.Fatalf("expected one linked Space and one local folder, got %+v", created)
+	}
+	if !created.LocalFolders[0].Mine || created.LocalFolders[0].RootID != rootID {
+		t.Fatalf("unexpected local folder link: %+v", created.LocalFolders[0])
+	}
+
+	bobRootID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO machine_roots (id, org_id, user_id, machine_id, label, folder)
+		 VALUES ($1, $2, $3, $4, 'Bob Workspace', '/home/bob/work')`,
+		bobRootID, orgID, bobID, machineID,
+	); err != nil {
+		t.Fatalf("insert bob root: %v", err)
+	}
+	rec = doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
+		"name":                  "Other Member Root",
+		"local_folder_root_ids": []string{bobRootID},
+	})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 linking another Member's root on create, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestProjectsCloudWorkspacesEnsureSpaceRenameAndDelete(t *testing.T) {
 	pool, _, mux, notifyHub, orgID, aliceID, bobID, _ := setupProjectFixture(t)
 	ctx := context.Background()

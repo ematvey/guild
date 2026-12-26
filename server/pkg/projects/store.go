@@ -84,11 +84,12 @@ type ProjectRow struct {
 
 // CreateOptions holds fields for creating a Project.
 type CreateOptions struct {
-	Name         string
-	Description  string
-	Instructions string
-	SpaceIDs     []string
-	IsAdmin      bool
+	Name               string
+	Description        string
+	Instructions       string
+	SpaceIDs           []string
+	LocalFolderRootIDs []string
+	IsAdmin            bool
 }
 
 // UpdatePatch holds optional fields for updating a Project.
@@ -471,6 +472,23 @@ func (s *Store) CreateWithOptions(ctx context.Context, orgID, userID string, opt
 		spaceIDs = append(spaceIDs, sid)
 	}
 
+	seenRoots := make(map[string]struct{}, len(opts.LocalFolderRootIDs))
+	rootIDs := make([]string, 0, len(opts.LocalFolderRootIDs))
+	for _, raw := range opts.LocalFolderRootIDs {
+		rid := strings.TrimSpace(raw)
+		if rid == "" {
+			continue
+		}
+		if !crypto.IsUUID(rid) {
+			return nil, errBadRequest("invalid local_folder_root_id")
+		}
+		if _, dup := seenRoots[rid]; dup {
+			continue
+		}
+		seenRoots[rid] = struct{}{}
+		rootIDs = append(rootIDs, rid)
+	}
+
 	id := crypto.UUIDv7()
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx,
@@ -501,6 +519,29 @@ func (s *Store) CreateWithOptions(ctx context.Context, orgID, userID string, opt
 				 VALUES ($1::uuid, $2::uuid, $3::uuid)
 				 ON CONFLICT (project_id, space_id) DO NOTHING`,
 				id, sid, userID,
+			); err != nil {
+				return err
+			}
+		}
+		for _, rid := range rootIDs {
+			var allowed bool
+			if err := tx.QueryRow(ctx,
+				`SELECT EXISTS (
+				   SELECT 1 FROM machine_roots
+				   WHERE id = $1::uuid AND org_id = $2 AND user_id = $3
+				 )`,
+				rid, orgID, userID,
+			).Scan(&allowed); err != nil {
+				return err
+			}
+			if !allowed {
+				return errNotFound("no such local folder")
+			}
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO project_machine_roots (project_id, root_id)
+				 VALUES ($1::uuid, $2::uuid)
+				 ON CONFLICT (project_id, root_id) DO NOTHING`,
+				id, rid,
 			); err != nil {
 				return err
 			}

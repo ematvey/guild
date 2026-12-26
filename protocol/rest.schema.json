@@ -717,6 +717,11 @@
           "type": "array",
           "items": { "$ref": "#/$defs/Uuid" },
           "description": "Standalone Space IDs to link to the new project at creation time."
+        },
+        "local_folder_root_ids": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Uuid" },
+          "description": "Caller-owned approved machine root IDs to link to the new project at creation time."
         }
       }
     },
