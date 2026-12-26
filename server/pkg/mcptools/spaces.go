@@ -27,7 +27,8 @@ func isSpaceTool(name string) bool {
 		name == "space_create_document" ||
 		name == "space_update_document" ||
 		name == "space_create" ||
-		name == "project_link_space"
+		name == "project_link_space" ||
+		name == "project_link_local_folder"
 }
 
 func spaceViewer(a *ActorIdentity) spaces.Viewer {
@@ -211,6 +212,24 @@ func spaceToolDefinitions() []toolDefinition {
 					"link_to_project": map[string]any{
 						"type":        "boolean",
 						"description": "When inside a Project, link the newly created Space to that Project (defaults to true).",
+					},
+				},
+			},
+		},
+		{
+			Name:        "project_link_local_folder",
+			Description: "Link one of the active Member's approved local folders on a paired Machine to the current Project (always requires member approval). Only the owner's Threads can act in the folder; other Project members see the link without its path or Machine.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"root_id"},
+				"properties": map[string]any{
+					"root_id": map[string]any{
+						"type":        "string",
+						"description": "UUID of an approved local folder root owned by the active Member.",
+					},
+					"project_id": map[string]any{
+						"type":        "string",
+						"description": "Optional Project UUID (defaults to the active Thread's Project).",
 					},
 				},
 			},
@@ -930,6 +949,35 @@ func (h *Handler) callProjectLinkSpace(ctx context.Context, actor *ActorIdentity
 	})
 }
 
+func (h *Handler) callProjectLinkLocalFolder(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
+	if h.deps.Projects == nil {
+		return toolError("projects store is not configured")
+	}
+	rootID := strings.TrimSpace(strArg(args, "root_id"))
+	if !crypto.IsUUID(rootID) {
+		return toolError("valid root_id is required")
+	}
+	projectID := strings.TrimSpace(strArg(args, "project_id"))
+	if projectID == "" {
+		projectID = strings.TrimSpace(actor.ProjectID)
+	}
+	if !crypto.IsUUID(projectID) {
+		return toolError("no active Project to link this local folder to; pass project_id or run inside a Project thread")
+	}
+	isAdmin := strings.EqualFold(strings.TrimSpace(actor.Role), "admin")
+	linked, err := h.deps.Projects.LinkLocalFolder(ctx, actor.OrgID, projectID, rootID, actor.UserID, isAdmin)
+	if err != nil {
+		return toolError(err.Error())
+	}
+	return toolJSON(map[string]any{
+		"project_id":   projectID,
+		"root_id":      linked.RootID,
+		"label":        linked.Label,
+		"machine_name": linked.MachineName,
+		"folder":       linked.Folder,
+	})
+}
+
 func spaceDocumentURL(spaceID, docID string) string {
 	return fmt.Sprintf("/spaces/%s/doc/%s", spaceID, docID)
 }
@@ -1040,7 +1088,7 @@ func (h *Handler) BuildSpacesPromptSection(
 	b.WriteString("You can browse, search, read, and (where editable) author Markdown documents across Spaces using `spaces_list`, `spaces_search`, `space_list_documents`, `space_read_document`, `space_create_document`, and `space_update_document`.\n")
 	b.WriteString("Use `space_list_documents(space_id)` (with optional `path`) to browse folders and documents in a Space instead of guessing search queries or running shell `ls` on `/data/workspace`.\n")
 	if crypto.IsUUID(strings.TrimSpace(actor.ProjectID)) {
-		b.WriteString("Inside a Project, you may read and search any accessible Space freely. Author new documents in a Space linked to this Project; if you want to write to an unlinked Space, call `project_link_space(space_id)` first to ask the member to link it, or call `space_create(name, description)` to create and link a new Space (both require member approval).\n")
+		b.WriteString("Inside a Project, you may read and search any accessible Space freely. Author new documents in a Space linked to this Project; if you want to write to an unlinked Space, call `project_link_space(space_id)` first to ask the member to link it, or call `space_create(name, description)` to create and link a new Space (both require member approval). Use `project_link_local_folder(root_id)` to add one of the member's approved local folders to this Project (requires member approval; only its owner sees the path and acts in it).\n")
 	} else {
 		b.WriteString("You can create a new standalone Space with `space_create(name, description)` (requires member approval).\n")
 	}

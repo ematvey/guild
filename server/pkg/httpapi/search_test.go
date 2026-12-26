@@ -83,7 +83,7 @@ func TestGlobalSearchFederatesAllDomainsAndEnforcesACLs(t *testing.T) {
 	}
 
 	// 2. Seed Project (Alice only) with a linked standalone Space + markdown document.
-	proj, err := projectsStore.Create(ctx, orgID, aliceID, "Nebula Workspace", "", "")
+	proj, err := projectsStore.Create(ctx, orgID, aliceID, "Nebula Workspace")
 	if err != nil {
 		t.Fatalf("projects.Create: %v", err)
 	}

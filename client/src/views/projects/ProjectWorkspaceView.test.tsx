@@ -1,12 +1,15 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import * as chatsApi from "../../lib/api/chats";
+import * as foldersApi from "../../lib/api/folders";
+import * as machinesApi from "../../lib/api/machines";
 import * as projectsApi from "../../lib/api/projects";
 import * as spacesApi from "../../lib/api/spaces";
 import type { ChatSummary } from "../../lib/api/chats";
 import type { Project } from "../../lib/api/projects";
 import type { SpaceSummary } from "../../lib/api/spaces";
+import { applyMachineList } from "../../lib/machines-store";
 import { applySpaceList } from "../spaces/spaces-store";
 import {
   applyArchivedChatList,
@@ -55,6 +58,7 @@ afterEach(() => {
   cleanup();
   resetChatStores();
   applySpaceList([]);
+  applyMachineList([]);
   vi.restoreAllMocks();
 });
 
@@ -112,6 +116,103 @@ describe("ProjectWorkspaceView", () => {
     expect(screen.getByText("Renamed Space")).toBeDefined();
     expect(screen.getByText("5 docs")).toBeDefined();
     expect(listSpacesSpy).not.toHaveBeenCalled();
+  });
+
+  it("renders local folder links with paths for the owner and a stub for other members", () => {
+    const projectId = "018f0b7c-0000-7000-8000-000000000011";
+    projectsStore.set([
+      makeProject(projectId, {
+        local_folder_count: 2,
+        local_folders: [
+          {
+            root_id: "018f0b7c-0000-7000-8000-000000000021",
+            owner_user_id: "018f0b7c-0000-7000-8000-000000000031",
+            owner_label: "alice@example.com",
+            label: "Alice Work",
+            mine: true,
+            folder: "/home/alice/work",
+            machine_id: "machine-alice",
+            machine_name: "WORKSTATION-A",
+            created_at: "2026-11-01T00:00:00Z",
+          },
+          {
+            root_id: "018f0b7c-0000-7000-8000-000000000022",
+            owner_user_id: "018f0b7c-0000-7000-8000-000000000032",
+            owner_label: "Bob",
+            label: "Bob Notes",
+            mine: false,
+            created_at: "2026-11-01T00:00:00Z",
+          },
+        ],
+      }),
+    ]);
+    archivedProjectsStore.set([]);
+    applyChatList([]);
+
+    render(<ProjectWorkspaceView projectId={projectId} onOpenChat={() => {}} onNewChat={() => {}} />);
+
+    expect(screen.getByText("Alice Work")).toBeDefined();
+    expect(screen.getByText("WORKSTATION-A · /home/alice/work")).toBeDefined();
+    expect(screen.getByText("Bob Notes")).toBeDefined();
+    expect(screen.getByText("On Bob's machine")).toBeDefined();
+    expect(screen.queryByText(/Bob Notes's/)).toBeNull();
+  });
+
+  it("adds a new local folder on a connected device and links it to the project", async () => {
+    const projectId = "018f0b7c-0000-7000-8000-000000000012";
+    const rootId = "018f0b7c-0000-7000-8000-000000000023";
+    const machine = {
+      machine_id: "machine-alice",
+      name: "WORKSTATION-A",
+      os: "linux",
+      first_connected_at: "2026-11-01T00:00:00Z",
+      last_connected_at: "2026-11-01T00:00:00Z",
+      last_seen_at: "2026-11-01T00:00:00Z",
+      connected: true,
+      roots: [],
+    };
+    projectsStore.set([makeProject(projectId, { name: "New Folder Project", linked_spaces: [] })]);
+    archivedProjectsStore.set([]);
+    applyChatList([]);
+    applyMachineList([machine]);
+
+    vi.spyOn(foldersApi, "remoteHome").mockResolvedValue("/home/alice");
+    vi.spyOn(foldersApi, "listRemoteDir").mockImplementation(async (_machineId, path) =>
+      path.replace(/\/+$/, "").endsWith("/work") ? [] : [{ name: "work", is_dir: true }],
+    );
+    const addRootSpy = vi.spyOn(machinesApi, "addMachineRoot").mockResolvedValue({
+      root: {
+        id: rootId,
+        label: "work",
+        folder: "/home/alice/work/",
+        created_at: "2026-11-01T00:00:00Z",
+      },
+      machine: { ...machine, roots: [] },
+    });
+    const linkFolderSpy = vi.spyOn(projectsApi, "linkProjectLocalFolder").mockResolvedValue({
+      root_id: rootId,
+      owner_user_id: "018f0b7c-0000-7000-8000-000000000031",
+      owner_label: "Alice",
+      label: "work",
+      mine: true,
+      folder: "/home/alice/work/",
+      machine_id: machine.machine_id,
+      machine_name: machine.name,
+      created_at: "2026-11-01T00:00:00Z",
+    });
+
+    render(<ProjectWorkspaceView projectId={projectId} onOpenChat={() => {}} onNewChat={() => {}} />);
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: /Link folder/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /New folder/ }));
+    await waitFor(() => expect(screen.getByText("work")).toBeDefined());
+    fireEvent.click(screen.getByText("work"));
+    await waitFor(() => expect(screen.getByText("Empty folder.")).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: /Add folder/i }));
+
+    await waitFor(() => expect(addRootSpy).toHaveBeenCalledWith("machine-alice", "/home/alice/work/"));
+    await waitFor(() => expect(linkFolderSpy).toHaveBeenCalledWith(projectId, rootId));
+    expect(await screen.findByText("WORKSTATION-A · /home/alice/work/")).toBeDefined();
   });
 
   it("allows loading older active chats in an archived project", async () => {
@@ -187,6 +288,109 @@ describe("ProjectWorkspaceView", () => {
     expect(screen.getByText("Renamed Picker Space")).toBeDefined();
     expect(screen.getByText("Fresh Space")).toBeDefined();
     expect(listSpacesSpy).not.toHaveBeenCalled();
+  });
+
+  it("uses the same searchable bounded picker for Link folder and Link space", () => {
+    const projectId = "018f0b7c-0000-7000-8000-000000000045";
+    const makeSpace = (i: number): SpaceSummary => ({
+      id: `sp-${i}`,
+      org_id: "o",
+      name: `Space ${i}`,
+      description: "",
+      visibility: "private",
+      kind: "standalone",
+      owner_user_id: "u",
+      owner_label: "Alice",
+      document_count: i,
+      indexing_count: 0,
+      failed_count: 0,
+      total_size_bytes: 0,
+      access_level: "owner",
+      can_edit: true,
+      can_delete: true,
+      agent_writable: true,
+      created_at: "2026-11-01T00:00:00Z",
+      updated_at: "2026-11-01T00:00:00Z",
+    });
+    projectsStore.set([makeProject(projectId, { name: "Picker Limit", linked_spaces: [] })]);
+    archivedProjectsStore.set([]);
+    applyChatList([]);
+    applySpaceList(
+      Array.from({ length: 7 }, (_, i) => makeSpace(i + 1)),
+      true,
+    );
+    applyMachineList([
+      {
+        machine_id: "machine-alice",
+        name: "WORKSTATION-A",
+        os: "linux",
+        first_connected_at: "2026-11-01T00:00:00Z",
+        last_connected_at: "2026-11-01T00:00:00Z",
+        last_seen_at: "2026-11-01T00:00:00Z",
+        connected: true,
+        roots: Array.from({ length: 7 }, (_, i) => ({
+          id: `root-${i + 1}`,
+          label: `Root ${i + 1}`,
+          folder: `/home/alice/root-${i + 1}`,
+          created_at: "2026-11-01T00:00:00Z",
+        })),
+      },
+    ]);
+
+    render(<ProjectWorkspaceView projectId={projectId} onOpenChat={() => {}} onNewChat={() => {}} />);
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Link folder" }));
+    expect(screen.getByPlaceholderText("Filter folders…")).toBeDefined();
+    expect(screen.getByText("Root 1")).toBeDefined();
+    expect(screen.queryByText("Root 6")).toBeNull();
+    expect(screen.getByText("Showing 5 of 7 folders. Type to search the rest.")).toBeDefined();
+    fireEvent.change(screen.getByLabelText("Filter folders to link"), { target: { value: "Root 7" } });
+    expect(screen.getByText("Root 7")).toBeDefined();
+    expect(screen.queryByText("Showing 5 of 7 folders. Type to search the rest.")).toBeNull();
+  });
+
+  it("limits the Link space preview, searches the rest, and offers New space in the same picker", () => {
+    const projectId = "018f0b7c-0000-7000-8000-000000000046";
+    const makeSpace = (i: number): SpaceSummary => ({
+      id: `sp-${i}`,
+      org_id: "o",
+      name: `Space ${i}`,
+      description: "",
+      visibility: "private",
+      kind: "standalone",
+      owner_user_id: "u",
+      owner_label: "Alice",
+      document_count: i,
+      indexing_count: 0,
+      failed_count: 0,
+      total_size_bytes: 0,
+      access_level: "owner",
+      can_edit: true,
+      can_delete: true,
+      agent_writable: true,
+      created_at: "2026-11-01T00:00:00Z",
+      updated_at: "2026-11-01T00:00:00Z",
+    });
+    projectsStore.set([makeProject(projectId, { name: "Space Limit", linked_spaces: [] })]);
+    archivedProjectsStore.set([]);
+    applyChatList([]);
+    applySpaceList(
+      Array.from({ length: 7 }, (_, i) => makeSpace(i + 1)),
+      true,
+    );
+
+    render(<ProjectWorkspaceView projectId={projectId} onOpenChat={() => {}} onNewChat={() => {}} />);
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Link space" }));
+    expect(screen.getByPlaceholderText("Filter spaces…")).toBeDefined();
+    expect(screen.getByText("Space 1")).toBeDefined();
+    expect(screen.queryByText("Space 6")).toBeNull();
+    expect(screen.getByText("Showing 5 of 7 spaces. Type to search the rest.")).toBeDefined();
+    fireEvent.change(screen.getByLabelText("Filter spaces to link"), { target: { value: "Space 7" } });
+    expect(screen.getByText("Space 7")).toBeDefined();
+
+    fireEvent.click(screen.getByRole("menuitem", { name: /New space/ }));
+    expect(screen.getByText(/A Space is searchable knowledge stored on Guild/)).toBeDefined();
   });
 
   it("preserves composer text when onStartProjectChat rejects a concurrent submission", () => {

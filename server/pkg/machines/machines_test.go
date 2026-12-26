@@ -413,18 +413,18 @@ func TestMachineRegistryCRUDAndBoundProjectGuard(t *testing.T) {
 		t.Fatalf("patch machine: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Projects are decoupled from machines: legacy projects.machine_id rows must
-	// not block deauthorization, and the project row must remain intact.
+	// Projects are decoupled from machines: the project row must remain intact
+	// after deauthorizing the machine.
 	projID := crypto.UUIDv7()
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO projects (id, org_id, user_id, name, folder, machine_id) VALUES ($1, $2, $3, 'demo', '/home/user/demo', 'm-1')`,
+		`INSERT INTO projects (id, org_id, user_id, name) VALUES ($1, $2, $3, 'demo')`,
 		projID, orgID, aliceID,
 	); err != nil {
 		t.Fatalf("insert project: %v", err)
 	}
 	rec = doReq(http.MethodDelete, "/api/v1/machines/m-1", nil)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 deleting machine even with legacy project machine_id, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 200 deleting machine, got %d: %s", rec.Code, rec.Body.String())
 	}
 	var projExists bool
 	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM projects WHERE id = $1)`, projID).Scan(&projExists); err != nil || !projExists {
@@ -503,7 +503,6 @@ func recordExactApproval(
 		t.Fatalf("insert approval_decision: %v", err)
 	}
 }
-
 
 func TestMachineToolCancelDispatcher(t *testing.T) {
 	orgID := crypto.UUIDv7()
@@ -969,4 +968,3 @@ func TestMachineDisconnectScopedToConnection(t *testing.T) {
 		}
 	})
 }
-

@@ -168,12 +168,10 @@ type TurnCommand struct {
 	FinishedAt   *time.Time      `json:"finished_at,omitempty"`
 }
 
-// ProjectContext identifies the bound paired-Machine Project on a Turn.
+// ProjectContext identifies the bound Project on a Turn.
 type ProjectContext struct {
-	ID      string  `json:"id,omitempty"`
-	Name    string  `json:"name"`
-	Folder  string  `json:"folder,omitempty"`
-	Machine *string `json:"machine"`
+	ID   string `json:"id,omitempty"`
+	Name string `json:"name"`
 }
 
 // TurnPayload holds structured fields decoded from turn_commands.payload.

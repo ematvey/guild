@@ -560,7 +560,7 @@ func (h *Handler) toolDefinitions(includeHistory, includeApps, includeSpaces boo
 	if h.deps.Routines != nil {
 		all = append(all, routineToolDefinitions()...)
 	}
-	if h.deps.Spaces != nil {
+	if h.deps.Spaces != nil || h.deps.Projects != nil {
 		all = append(all, spaceToolDefinitions()...)
 	}
 	defs := make([]toolDefinition, 0, len(all))
@@ -638,6 +638,8 @@ func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name s
 		return h.callSpaceCreate(ctx, actor, args), nil
 	case "project_link_space":
 		return h.callProjectLinkSpace(ctx, actor, args), nil
+	case "project_link_local_folder":
+		return h.callProjectLinkLocalFolder(ctx, actor, args), nil
 	default:
 		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("unknown tool: %s", name)}
 	}

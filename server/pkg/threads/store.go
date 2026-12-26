@@ -62,15 +62,10 @@ func (s *Store) CreateChat(ctx context.Context, orgID, userID string, title *str
 	}
 
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		var machineID, machineLabel *string
 		if projectID != nil && *projectID != "" {
-			var ownerID string
-			var mid string
-			var lbl *string
 			err := tx.QueryRow(ctx,
-				`SELECT p.user_id::text, p.machine_id, m.label
+				`SELECT p.user_id::text
 				 FROM projects p
-				 LEFT JOIN machines m ON m.machine_id = p.machine_id AND p.machine_id <> ''
 				 WHERE p.id = $1 AND p.org_id = $2 AND p.archived_at IS NULL
 				   AND (
 				     p.user_id = $3
@@ -86,24 +81,19 @@ func (s *Store) CreateChat(ctx context.Context, orgID, userID string, title *str
 				     )
 				   )`,
 				*projectID, orgID, userID,
-			).Scan(&ownerID, &mid, &lbl)
+			).Scan(new(string))
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNotFound("no such project")
 			}
 			if err != nil {
 				return err
 			}
-			// Only the Project owner's Threads bind to their paired Machine.
-			if ownerID == userID && mid != "" {
-				machineID = &mid
-				machineLabel = lbl
-			}
 		}
 
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO chats (id, org_id, user_id, title, project_id, machine_id, machine_label)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			id, orgID, userID, cleanTitle, projectID, machineID, machineLabel,
+			 VALUES ($1, $2, $3, $4, $5, NULL, NULL)`,
+			id, orgID, userID, cleanTitle, projectID,
 		); err != nil {
 			return err
 		}
@@ -207,7 +197,7 @@ func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID str
 	query := fmt.Sprintf(`
 		SELECT c.id::text, c.org_id::text, c.user_id::text, c.title, c.created_at,
 		       c.machine_id, c.machine_label, c.generating,
-		       c.project_id::text, p.name, pm.label,
+		       c.project_id::text, p.name, NULL::text,
 		       c.archived_at IS NOT NULL, c.deleted_at IS NOT NULL,
 		       c.pinned_at, c.pin_rank,
 		       c.kagent_agent, c.kagent_session_id,
@@ -222,7 +212,6 @@ func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID str
 		       %s
 		FROM chats c
 		LEFT JOIN projects p ON p.id = c.project_id
-		LEFT JOIN machines pm ON pm.machine_id = p.machine_id AND p.machine_id <> '' AND p.user_id = c.user_id
 		%s
 		WHERE c.id = $1 AND c.org_id = $2 %s
 	`, chatBlockedSQL, chatLastMessageJoinSQL, extraClause)
@@ -356,7 +345,7 @@ func (s *Store) ListSidebarChats(ctx context.Context, orgID, userID string, ungr
 		)
 		SELECT c.id::text, c.org_id::text, c.user_id::text, c.title, c.created_at,
 		       c.machine_id, c.machine_label, c.generating,
-		       c.project_id::text, p.name, pm.label,
+		       c.project_id::text, p.name, NULL::text,
 		       c.archived_at IS NOT NULL, c.deleted_at IS NOT NULL,
 		       c.pinned_at, c.pin_rank,
 		       c.kagent_agent, c.kagent_session_id,
@@ -373,7 +362,6 @@ func (s *Store) ListSidebarChats(ctx context.Context, orgID, userID string, ungr
 		FROM ranked r
 		JOIN chats c ON c.id = r.id
 		LEFT JOIN projects p ON p.id = c.project_id
-		LEFT JOIN machines pm ON pm.machine_id = p.machine_id AND p.machine_id <> '' AND p.user_id = c.user_id
 		%s
 		WHERE (r.project_id IS NULL AND r.rn <= $3)
 		   OR (r.project_id IS NOT NULL AND r.rn <= $4)
@@ -495,7 +483,7 @@ func (s *Store) ListChatsPage(ctx context.Context, orgID, userID string, opts Li
 		)
 		SELECT c.id::text, c.org_id::text, c.user_id::text, c.title, c.created_at,
 		       c.machine_id, c.machine_label, c.generating,
-		       c.project_id::text, p.name, pm.label,
+		       c.project_id::text, p.name, NULL::text,
 		       c.archived_at IS NOT NULL, c.deleted_at IS NOT NULL,
 		       c.pinned_at, c.pin_rank,
 		       c.kagent_agent, c.kagent_session_id,
@@ -511,7 +499,6 @@ func (s *Store) ListChatsPage(ctx context.Context, orgID, userID string, opts Li
 		FROM page pg
 		JOIN chats c ON c.id = pg.id
 		LEFT JOIN projects p ON p.id = c.project_id
-		LEFT JOIN machines pm ON pm.machine_id = p.machine_id AND p.machine_id <> '' AND p.user_id = c.user_id
 		%s
 		ORDER BY pg.last_activity DESC, c.id DESC
 	`, strings.Join(baseConds, " AND "), cursorWhere, limitClause, chatBlockedSQL, chatLastMessageJoinSQL)
@@ -563,7 +550,7 @@ func (s *Store) ListChats(ctx context.Context, orgID, userID string, archived bo
 	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
 		SELECT c.id::text, c.org_id::text, c.user_id::text, c.title, c.created_at,
 		       c.machine_id, c.machine_label, c.generating,
-		       c.project_id::text, p.name, pm.label,
+		       c.project_id::text, p.name, NULL::text,
 		       c.archived_at IS NOT NULL, c.deleted_at IS NOT NULL,
 		       c.pinned_at, c.pin_rank,
 		       c.kagent_agent, c.kagent_session_id,
@@ -578,7 +565,6 @@ func (s *Store) ListChats(ctx context.Context, orgID, userID string, archived bo
 		       %s
 		FROM chats c
 		LEFT JOIN projects p ON p.id = c.project_id
-		LEFT JOIN machines pm ON pm.machine_id = p.machine_id AND p.machine_id <> '' AND p.user_id = c.user_id
 		%s
 		WHERE c.org_id = $1 AND c.user_id = $2
 		  AND c.deleted_at IS NULL
@@ -1048,12 +1034,8 @@ func (s *Store) SetProject(ctx context.Context, orgID, chatID string, user *auth
 				return err
 			}
 		} else {
-			var ownerID string
-			var machineID string
-			var label *string
 			err := tx.QueryRow(ctx,
-				`SELECT p.user_id::text, p.machine_id, m.label FROM projects p
-				 LEFT JOIN machines m ON m.machine_id = p.machine_id AND p.machine_id <> ''
+				`SELECT p.user_id::text FROM projects p
 				 WHERE p.id = $1 AND p.org_id = $2 AND p.archived_at IS NULL
 				   AND (
 				     p.user_id = $3
@@ -1069,23 +1051,17 @@ func (s *Store) SetProject(ctx context.Context, orgID, chatID string, user *auth
 				     )
 				   )`,
 				*projectID, orgID, user.ID,
-			).Scan(&ownerID, &machineID, &label)
+			).Scan(new(string))
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNotFound("no such project")
 			}
 			if err != nil {
 				return err
 			}
-			var chatMachineID *string
-			var chatMachineLabel *string
-			if ownerID == user.ID && machineID != "" {
-				chatMachineID = &machineID
-				chatMachineLabel = label
-			}
 			if _, err := tx.Exec(ctx,
-				`UPDATE chats SET project_id = $3, machine_id = $4, machine_label = $5
+				`UPDATE chats SET project_id = $3, machine_id = NULL, machine_label = NULL
 				 WHERE id = $1 AND org_id = $2`,
-				chatID, orgID, *projectID, chatMachineID, chatMachineLabel,
+				chatID, orgID, *projectID,
 			); err != nil {
 				return err
 			}
@@ -1648,10 +1624,9 @@ func (s *Store) CaptureThreadState(
 	var approvalRaw []byte
 	var projectID, projectName, projectMachineLabel *string
 	err = tx.QueryRow(ctx,
-		`SELECT c.user_id::text, c.generating, c.state_seq, c.approval, c.project_id::text, p.name, pm.label
+		`SELECT c.user_id::text, c.generating, c.state_seq, c.approval, c.project_id::text, p.name, NULL::text
 		 FROM chats c
 		 LEFT JOIN projects p ON p.id = c.project_id
-		 LEFT JOIN machines pm ON pm.machine_id = p.machine_id AND p.machine_id <> '' AND p.user_id = c.user_id
 		 WHERE c.id = $1 AND c.org_id = $2`,
 		chatID, orgID,
 	).Scan(&ownerID, &generating, &stateSeq, &approvalRaw, &projectID, &projectName, &projectMachineLabel)

@@ -396,9 +396,9 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 	}
 	projectID := crypto.UUIDv7()
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO projects (id, user_id, org_id, name, folder, machine_id)
-		 VALUES ($1, $2, $3, 'Demo Project', '/home/user/demo', $4)`,
-		projectID, fx.AliceUserID, fx.OrgID, machineID); err != nil {
+		`INSERT INTO projects (id, user_id, org_id, name)
+		 VALUES ($1, $2, $3, 'Demo Project')`,
+		projectID, fx.AliceUserID, fx.OrgID); err != nil {
 		t.Fatalf("seed project: %v", err)
 	}
 

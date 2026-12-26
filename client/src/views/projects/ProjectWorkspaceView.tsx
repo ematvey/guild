@@ -52,20 +52,26 @@ import {
 } from "@guild/ui/components/dropdown-menu";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { Input } from "@guild/ui/components/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import { Skeleton, SkeletonRows } from "@guild/ui/components/skeleton";
 import { Textarea } from "@guild/ui/components/textarea";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import type { ChatApprovalMode } from "../../lib/api/approvals";
+import { addMachineRoot, type MachineInfo } from "../../lib/api/machines";
 import {
   deleteProject,
+  linkProjectLocalFolder,
   linkProjectSpace,
   shareSpaceWithProject,
+  unlinkProjectLocalFolder,
   unlinkProjectSpace,
   updateProject,
   type LinkedProjectSpace,
+  type LocalProjectFolder,
 } from "../../lib/api/projects";
 import { createSpace, type SpaceSummary } from "../../lib/api/spaces";
 import { readDraft, removeDraft, scopedDraftStorage, writeDraft } from "../../lib/drafts";
+import { useMachines } from "../../lib/machines-store";
 import type { DraftAttachment } from "../../lib/outgoing-command";
 import { relativeTime } from "../../lib/relative-time";
 import { apiUrl, shareableUrl } from "../../lib/session";
@@ -96,6 +102,8 @@ import {
 } from "../thread/hooks/use-composer";
 import { isImeEnter } from "../thread/route";
 import { byRecentActivity, type PickedProject } from "./projects";
+import { LinkPickerList } from "./LinkPicker";
+import { RemotePathSpecifier } from "./RemotePathSpecifier";
 
 /** Airy full-width thread row for Project Home (`Your chats`), using compact
  *  relative timestamps and hover-revealed actions instead of sidebar chrome. */
@@ -370,7 +378,13 @@ export function ProjectWorkspaceView({
 
   const [linkMenuOpen, setLinkMenuOpen] = useState(false);
   const [linkMenuQuery, setLinkMenuQuery] = useState("");
-  const { spaces: liveSpaces, ready: spacesReady } = useSpaces();
+  const [linkFolderMenuOpen, setLinkFolderMenuOpen] = useState(false);
+  const [linkFolderQuery, setLinkFolderQuery] = useState("");
+  const [addFolderOpen, setAddFolderOpen] = useState(false);
+  const [addFolderMachineId, setAddFolderMachineId] = useState("");
+  const [addingFolder, setAddingFolder] = useState(false);
+  const { spaces: liveSpaces, ready: spacesReady, canCreate: canCreateSpace } = useSpaces();
+  const machines = useMachines();
   const [sharingSpaceId, setSharingSpaceId] = useState<string | null>(null);
   const [createSpaceOpen, setCreateSpaceOpen] = useState(false);
   const [newSpaceName, setNewSpaceName] = useState("");
@@ -378,6 +392,7 @@ export function ProjectWorkspaceView({
   const [creatingSpace, setCreatingSpace] = useState(false);
 
   const linkedSpaces: LinkedProjectSpace[] = project?.linked_spaces ?? [];
+  const localFolders: LocalProjectFolder[] = project?.local_folders ?? [];
 
   const updateLinkedSpaces = useCallback(
     (targetProjectId: string, updater: (prev: LinkedProjectSpace[]) => LinkedProjectSpace[]) => {
@@ -387,6 +402,22 @@ export function ProjectWorkspaceView({
               if (p.id !== targetProjectId) return p;
               const next = updater(p.linked_spaces ?? []);
               return { ...p, linked_spaces: next, linked_space_count: next.length };
+            })
+          : prev;
+      projectsStore.update(patchList);
+      archivedProjectsStore.update(patchList);
+    },
+    [],
+  );
+
+  const updateLocalFolders = useCallback(
+    (targetProjectId: string, updater: (prev: LocalProjectFolder[]) => LocalProjectFolder[]) => {
+      const patchList = (prev: typeof projects) =>
+        prev
+          ? prev.map((p) => {
+              if (p.id !== targetProjectId) return p;
+              const next = updater(p.local_folders ?? []);
+              return { ...p, local_folders: next, local_folder_count: next.length };
             })
           : prev;
       projectsStore.update(patchList);
@@ -470,6 +501,8 @@ export function ProjectWorkspaceView({
     setSpacePickerQuery("");
     setLinkMenuOpen(false);
     setLinkMenuQuery("");
+    setLinkFolderMenuOpen(false);
+    setLinkFolderQuery("");
     setCreateSpaceOpen(false);
     setNewSpaceName("");
     setNewSpaceDesc("");
@@ -586,14 +619,8 @@ export function ProjectWorkspaceView({
 
   const linkableSpaces = useMemo(() => {
     const linkedSet = new Set((linkedSpaces ?? []).map((s) => s.space_id));
-    const q = linkMenuQuery.trim().toLowerCase();
-    return liveSpaces.filter((s) => {
-      if (s.kind !== "standalone") return false;
-      if (linkedSet.has(s.id)) return false;
-      if (!q) return true;
-      return s.name.toLowerCase().includes(q) || (s.description ?? "").toLowerCase().includes(q);
-    });
-  }, [liveSpaces, linkedSpaces, linkMenuQuery]);
+    return liveSpaces.filter((s) => s.kind === "standalone" && !linkedSet.has(s.id));
+  }, [liveSpaces, linkedSpaces]);
 
   const handleLinkSpace = async (space: SpaceSummary) => {
     if (!project) return;
@@ -605,6 +632,68 @@ export function ProjectWorkspaceView({
       toast.success(`Linked "${space.name}"`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not link space");
+    }
+  };
+
+  const linkableRoots = useMemo(() => {
+    const linkedSet = new Set(localFolders.map((f) => f.root_id));
+    const out: { rootId: string; label: string; folder: string; machineName: string }[] = [];
+    for (const machine of machines ?? []) {
+      for (const root of machine.roots ?? []) {
+        if (linkedSet.has(root.id)) continue;
+        out.push({
+          rootId: root.id,
+          label: root.label || root.folder.split(/[\\/]/).filter(Boolean).pop() || "Local folder",
+          folder: root.folder,
+          machineName: machine.name,
+        });
+      }
+    }
+    return out;
+  }, [machines, localFolders]);
+
+  const handleLinkLocalFolder = async (rootId: string, label: string) => {
+    if (!project) return;
+    setLinkFolderMenuOpen(false);
+    try {
+      const linked = await linkProjectLocalFolder(project.id, rootId);
+      updateLocalFolders(project.id, (prev) => [...prev.filter((f) => f.root_id !== linked.root_id), linked]);
+      toast.success(`Linked "${label}"`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not link folder");
+    }
+  };
+
+  const addableMachines = useMemo(() => (machines ?? []).filter((m) => m.connected), [machines]);
+  const selectedAddMachine: MachineInfo | null = useMemo(
+    () => addableMachines.find((m) => m.machine_id === addFolderMachineId) ?? addableMachines[0] ?? null,
+    [addableMachines, addFolderMachineId],
+  );
+
+  const handleAddAndLinkFolder = async (machine: MachineInfo, folder: string) => {
+    if (!project || addingFolder) return;
+    setAddingFolder(true);
+    try {
+      const { root } = await addMachineRoot(machine.machine_id, folder);
+      const linked = await linkProjectLocalFolder(project.id, root.id);
+      updateLocalFolders(project.id, (prev) => [...prev.filter((f) => f.root_id !== linked.root_id), linked]);
+      setAddFolderOpen(false);
+      toast.success(`Linked "${root.label}"`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not add folder");
+    } finally {
+      setAddingFolder(false);
+    }
+  };
+
+  const handleUnlinkLocalFolder = async (folder: LocalProjectFolder) => {
+    if (!project) return;
+    try {
+      await unlinkProjectLocalFolder(project.id, folder.root_id);
+      updateLocalFolders(project.id, (prev) => prev.filter((f) => f.root_id !== folder.root_id));
+      toast.success(`Unlinked "${folder.label}"`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not unlink folder");
     }
   };
 
@@ -1380,16 +1469,16 @@ export function ProjectWorkspaceView({
           )}
 
           {/* Linked spaces section (Option A: Projects link to 0..N standalone Spaces with strict ACL) */}
-          <section className="mt-9" aria-label="Linked spaces">
+          <section className="mt-9" aria-label="Linked spaces and folders">
             <div className="mb-3 flex items-center justify-between gap-2">
-              <h2 className="text-sm font-medium text-muted-foreground">Linked spaces</h2>
-              {canEdit && !isArchived && (
+              <h2 className="text-sm font-medium text-muted-foreground">Linked spaces and folders</h2>
+              {!isArchived && (
                 <div className="flex items-center gap-3">
                   <DropdownMenu
-                    open={linkMenuOpen}
+                    open={linkFolderMenuOpen}
                     onOpenChange={(open) => {
-                      setLinkMenuOpen(open);
-                      if (!open) setLinkMenuQuery("");
+                      setLinkFolderMenuOpen(open);
+                      if (!open) setLinkFolderQuery("");
                     }}
                   >
                     <DropdownMenuTrigger asChild>
@@ -1398,72 +1487,101 @@ export function ProjectWorkspaceView({
                         className="inline-flex items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
                       >
                         <Icon icon={Add01Icon} className="size-3" aria-hidden="true" />
-                        <span>Link space</span>
+                        <span>Link folder</span>
                       </button>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-72 p-1.5">
-                      <div className="mb-1.5 flex items-center gap-1.5 rounded-md bg-foreground/[0.04] px-2 py-1">
-                        <Icon
-                          icon={Search01Icon}
-                          className="size-3.5 shrink-0 text-muted-foreground"
-                          aria-hidden="true"
-                        />
-                        <input
-                          autoFocus
-                          type="text"
-                          value={linkMenuQuery}
-                          onChange={(e) => setLinkMenuQuery(e.target.value)}
-                          onKeyDown={(e) => e.stopPropagation()}
-                          placeholder="Filter spaces…"
-                          aria-label="Filter spaces to link"
-                          className="guild-plain-input min-w-0 flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground/60"
-                        />
-                      </div>
-                      <div data-scrollable className="max-h-56 overflow-y-auto">
-                        {!spacesReady && liveSpaces.length === 0 ? (
-                          <div className="px-2 py-3 text-center text-sm text-muted-foreground">Loading…</div>
-                        ) : linkableSpaces.length === 0 ? (
-                          <div className="px-2 py-3 text-center text-sm text-muted-foreground">
-                            {linkMenuQuery.trim() ? "No matching spaces." : "All your spaces are already linked."}
-                          </div>
-                        ) : (
-                          linkableSpaces.map((sp) => (
-                            <DropdownMenuItem
-                              key={sp.id}
-                              onSelect={() => void handleLinkSpace(sp)}
-                              className="flex items-center gap-2"
-                            >
-                              <Icon
-                                icon={Layers01Icon}
-                                className="size-3.5 shrink-0 text-muted-foreground"
-                                aria-hidden="true"
-                              />
-                              <FadeText className="min-w-0 flex-1 text-sm text-foreground" fadeWidth={12}>
-                                {sp.name}
-                              </FadeText>
-                              <span className="shrink-0 text-sm text-muted-foreground">
-                                {sp.document_count} {sp.document_count === 1 ? "doc" : "docs"}
-                              </span>
-                            </DropdownMenuItem>
-                          ))
-                        )}
-                      </div>
+                    <DropdownMenuContent align="end" className="w-80 p-1.5">
+                      <LinkPickerList
+                        inMenu
+                        options={linkableRoots.map((root) => ({
+                          id: root.rootId,
+                          label: root.label,
+                          meta: root.machineName,
+                          kind: "folder" as const,
+                          searchText: `${root.label} ${root.machineName} ${root.folder}`,
+                        }))}
+                        query={linkFolderQuery}
+                        onQueryChange={setLinkFolderQuery}
+                        placeholder="Filter folders…"
+                        searchLabel="Filter folders to link"
+                        autoFocusSearch
+                        onPick={(rootId) => {
+                          const root = linkableRoots.find((r) => r.rootId === rootId);
+                          if (root) void handleLinkLocalFolder(root.rootId, root.label);
+                        }}
+                        emptyText="No approved local folders yet."
+                        noMatchText="No matching folders."
+                        noun="folders"
+                        newLabel="New folder"
+                        onNew={() => {
+                          setLinkFolderMenuOpen(false);
+                          setLinkFolderQuery("");
+                          setAddFolderMachineId(addableMachines[0]?.machine_id ?? "");
+                          setAddFolderOpen(true);
+                        }}
+                        newDisabled={addableMachines.length === 0}
+                        newHint={addableMachines.length === 0 ? "No connected device" : undefined}
+                      />
                     </DropdownMenuContent>
                   </DropdownMenu>
 
-                  <button
-                    type="button"
-                    onClick={() => setCreateSpaceOpen(true)}
-                    className="inline-flex items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
-                  >
-                    <Icon icon={Add01Icon} className="size-3" aria-hidden="true" />
-                    <span>New space</span>
-                  </button>
+                  {canEdit && (
+                    <DropdownMenu
+                      open={linkMenuOpen}
+                      onOpenChange={(open) => {
+                        setLinkMenuOpen(open);
+                        if (!open) setLinkMenuQuery("");
+                      }}
+                    >
+                      <DropdownMenuTrigger asChild>
+                        <button
+                          type="button"
+                          className="inline-flex items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
+                        >
+                          <Icon icon={Add01Icon} className="size-3" aria-hidden="true" />
+                          <span>Link space</span>
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-80 p-1.5">
+                        <LinkPickerList
+                          inMenu
+                          options={linkableSpaces.map((sp) => ({
+                            id: sp.id,
+                            label: sp.name,
+                            meta: `${sp.document_count} ${sp.document_count === 1 ? "doc" : "docs"}`,
+                            kind: "space" as const,
+                            searchText: `${sp.name} ${sp.description ?? ""}`,
+                          }))}
+                          query={linkMenuQuery}
+                          onQueryChange={setLinkMenuQuery}
+                          placeholder="Filter spaces…"
+                          searchLabel="Filter spaces to link"
+                          autoFocusSearch
+                          loading={!spacesReady && liveSpaces.length === 0}
+                          onPick={(spaceId) => {
+                            const space = linkableSpaces.find((s) => s.id === spaceId);
+                            if (space) void handleLinkSpace(space);
+                          }}
+                          emptyText="All your spaces are already linked."
+                          noMatchText="No matching spaces."
+                          noun="spaces"
+                          newLabel="New space"
+                          onNew={() => {
+                            setLinkMenuOpen(false);
+                            setLinkMenuQuery("");
+                            setCreateSpaceOpen(true);
+                          }}
+                          newDisabled={spacesReady && !canCreateSpace}
+                          newHint={spacesReady && !canCreateSpace ? "Not available" : undefined}
+                        />
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
                 </div>
               )}
             </div>
 
-            {linkedSpaces.length > 0 ? (
+            {linkedSpaces.length > 0 || localFolders.length > 0 ? (
               <div className="divide-y divide-foreground/[0.06] rounded-xl border border-foreground/[0.08] bg-card/35">
                 {linkedSpaces.map((sp) => {
                   const hasAccessGap = Boolean(sp.missing_org_wide || (sp.missing_members_count ?? 0) > 0);
@@ -1525,19 +1643,39 @@ export function ProjectWorkspaceView({
                     </div>
                   );
                 })}
+                {localFolders.map((folder) => (
+                  <div key={folder.root_id} className="group flex items-center gap-2.5 px-3.5 py-2.5">
+                    <Icon icon={Folder01Icon} className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    <div className="min-w-0 flex-1">
+                      <FadeText className="text-sm font-medium text-foreground" fadeWidth={14}>
+                        {folder.label}
+                      </FadeText>
+                      {folder.mine && (
+                        <FadeText className="text-sm text-muted-foreground" fadeWidth={14}>
+                          {folder.machine_name} · {folder.folder}
+                        </FadeText>
+                      )}
+                    </div>
+                    {folder.mine ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleUnlinkLocalFolder(folder)}
+                        title={`Unlink ${folder.label}`}
+                        aria-label={`Unlink ${folder.label}`}
+                        className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 opacity-100 transition-opacity hover:bg-foreground/[0.06] hover:text-foreground sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 pointer-coarse:size-8 pointer-coarse:opacity-100"
+                      >
+                        <Icon icon={Cancel01Icon} className="size-3.5" aria-hidden="true" />
+                      </button>
+                    ) : (
+                      <span className="shrink-0 text-sm text-muted-foreground">On {folder.owner_label}'s machine</span>
+                    )}
+                  </div>
+                ))}
               </div>
             ) : (
-              <div className="flex flex-col items-start justify-between gap-2 rounded-xl border border-foreground/[0.07] bg-card/25 px-4 py-3 text-sm text-muted-foreground sm:flex-row sm:items-center sm:gap-3">
-                <span>No spaces linked yet. Agents can still read any space you have access to.</span>
-                {canEdit && !isArchived && (
-                  <button
-                    type="button"
-                    onClick={() => setLinkMenuOpen(true)}
-                    className="shrink-0 text-sm font-medium text-foreground/85 transition-colors hover:text-foreground"
-                  >
-                    Link space
-                  </button>
-                )}
+              <div className="rounded-xl border border-foreground/[0.07] bg-card/25 px-4 py-3 text-sm text-muted-foreground">
+                No spaces or local folders linked yet. Link a Space for shared knowledge, or a local folder for files on
+                your device.
               </div>
             )}
           </section>
@@ -1693,6 +1831,57 @@ export function ProjectWorkspaceView({
         </DialogContent>
       </Dialog>
 
+      {/* Add local folder dialog */}
+      <Dialog
+        open={addFolderOpen}
+        onOpenChange={(open) => {
+          if (!open && !addingFolder) setAddFolderOpen(false);
+        }}
+      >
+        <DialogContent className="!flex max-h-[calc(100dvh-3rem)] max-w-[calc(100vw-2rem)] flex-col overflow-hidden sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              Add folder{selectedAddMachine && addableMachines.length === 1 ? ` on ${selectedAddMachine.name}` : ""}
+            </DialogTitle>
+            <DialogDescription>
+              Choose a folder that agents may use in your chats. It stays private to you and only your chats can work in
+              it.
+            </DialogDescription>
+          </DialogHeader>
+          {addableMachines.length > 1 && (
+            <div className="flex items-center gap-2 text-sm">
+              <span className="shrink-0 text-muted-foreground">Device</span>
+              <Select value={selectedAddMachine?.machine_id ?? ""} onValueChange={setAddFolderMachineId}>
+                <SelectTrigger className="h-8 min-w-0 flex-1 text-sm">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {addableMachines.map((machine) => (
+                    <SelectItem key={machine.machine_id} value={machine.machine_id} className="text-sm">
+                      {machine.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
+          {selectedAddMachine ? (
+            <div className="flex min-h-64 min-w-0 flex-1 flex-col">
+              <RemotePathSpecifier
+                key={selectedAddMachine.machine_id}
+                machineId={selectedAddMachine.machine_id}
+                os={selectedAddMachine.os}
+                onConfirm={(folder) => void handleAddAndLinkFolder(selectedAddMachine, folder)}
+              />
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              No connected device. Connect a device in Settings → Devices.
+            </p>
+          )}
+        </DialogContent>
+      </Dialog>
+
       {/* Instructions dialog */}
       <Dialog open={instructionsOpen} onOpenChange={setInstructionsOpen}>
         <DialogContent className="max-w-lg">
@@ -1778,7 +1967,8 @@ export function ProjectWorkspaceView({
           <DialogHeader>
             <DialogTitle>New space</DialogTitle>
             <DialogDescription>
-              Create a standalone Space and link it to “{project.name}”. It starts private to you until you share it.
+              A Space is searchable knowledge stored on Guild. Create one, link it to “{project.name}”, and share it
+              later with teammates.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
