@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import * as foldersApi from "../../lib/api/folders";
 import * as machinesApi from "../../lib/api/machines";
 import * as projectsApi from "../../lib/api/projects";
+import * as spacesApi from "../../lib/api/spaces";
 import type { Project } from "../../lib/api/projects";
 import type { SpaceSummary } from "../../lib/api/spaces";
 import { applyMachineList } from "../../lib/machines-store";
@@ -67,16 +68,18 @@ afterEach(() => {
 });
 
 describe("CreateProjectDialog", () => {
-  it("explains the difference between a Space and a local folder", () => {
+  it("shows a minimal Cloud or local folder choice before opening a picker", () => {
     applySpaceList([], false);
     applyMachineList([]);
 
     render(<CreateProjectDialog open onOpenChange={() => {}} />);
 
-    expect(screen.getByText(/Searchable knowledge stored on Guild/)).toBeDefined();
-    expect(screen.getByText(/A folder on your own device/)).toBeDefined();
-    expect(screen.getByText("On Guild")).toBeDefined();
-    expect(screen.getByText("On your device")).toBeDefined();
+    expect(screen.getByText(/Use a Space stored on Guild/)).toBeDefined();
+    expect(screen.getByText(/Use a folder on your device/)).toBeDefined();
+    expect(screen.getByRole("button", { name: /^Cloud/ })).toBeDefined();
+    expect(screen.getByRole("button", { name: /^Local folder/ })).toBeDefined();
+    expect(screen.queryByPlaceholderText("Filter spaces…")).toBeNull();
+    expect(screen.queryByPlaceholderText("Filter folders…")).toBeNull();
   });
 
   it("creates a project with a selected Space and an existing local folder", async () => {
@@ -91,9 +94,14 @@ describe("CreateProjectDialog", () => {
     render(<CreateProjectDialog open onOpenChange={() => {}} />);
 
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Both Project" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Cloud/ }));
     fireEvent.click(screen.getByRole("button", { name: /Discovery Space/ }));
-    fireEvent.click(screen.getByRole("checkbox", { name: "Local folder" }));
+    expect(screen.getByRole("button", { name: /Discovery Space/ })).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Local folder/ }));
     fireEvent.click(screen.getByRole("button", { name: /Alice Root/ }));
+    expect(screen.getByRole("button", { name: /Alice Root/ })).toBeDefined();
+
     fireEvent.click(screen.getByRole("button", { name: "Create project" }));
 
     await waitFor(() =>
@@ -105,7 +113,7 @@ describe("CreateProjectDialog", () => {
     );
   });
 
-  it("creates a folder-only project and adds a new local folder inline", async () => {
+  it("creates a folder-only project and adds a new local folder in the folder picker", async () => {
     const rootId = "018f0b7c-0000-7000-8000-000000000063";
     applySpaceList([], false);
     applyMachineList([makeMachine([])]);
@@ -129,7 +137,7 @@ describe("CreateProjectDialog", () => {
     render(<CreateProjectDialog open onOpenChange={() => {}} />);
 
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Folder Only" } });
-    fireEvent.click(screen.getByRole("checkbox", { name: "Local folder" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Local folder/ }));
     fireEvent.click(screen.getByRole("button", { name: /New folder/ }));
     await waitFor(() => expect(screen.getByText("work")).toBeDefined());
     fireEvent.click(screen.getByText("work"));
@@ -137,7 +145,7 @@ describe("CreateProjectDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: /Add folder/ }));
 
     await waitFor(() => expect(machinesApi.addMachineRoot).toHaveBeenCalledWith("machine-alice", "/home/alice/work/"));
-    await waitFor(() => expect(screen.getByRole("button", { name: /work/ })).toBeDefined());
+    await waitFor(() => expect(screen.getByRole("button", { name: /Local folder.*work/ })).toBeDefined());
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Create project" }));
     });
@@ -147,6 +155,42 @@ describe("CreateProjectDialog", () => {
         name: "Folder Only",
         space_ids: [],
         local_folder_root_ids: [rootId],
+      }),
+    );
+  });
+
+  it("creates a new Space from the Cloud picker and links it to the project", async () => {
+    const createdSpace = makeSpace("018f0b7c-0000-7000-8000-000000000064", "Cloud Project");
+    applySpaceList([], true);
+    applyMachineList([]);
+    const createSpaceSpy = vi.spyOn(spacesApi, "createSpace").mockResolvedValue(createdSpace);
+    const createProjectSpy = vi
+      .spyOn(projectsApi, "createProject")
+      .mockResolvedValue(makeCreatedProject("Cloud Project"));
+
+    render(<CreateProjectDialog open onOpenChange={() => {}} />);
+
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Cloud Project" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Cloud/ }));
+    fireEvent.click(screen.getByRole("button", { name: /New space/ }));
+    expect(screen.getByLabelText("New space name")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Use this space" }));
+    expect(screen.getByRole("button", { name: /Cloud Project/ })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+
+    await waitFor(() =>
+      expect(createSpaceSpy).toHaveBeenCalledWith({
+        name: "Cloud Project",
+        description: undefined,
+        visibility: "private",
+        agent_writable: true,
+      }),
+    );
+    await waitFor(() =>
+      expect(createProjectSpy).toHaveBeenCalledWith({
+        name: "Cloud Project",
+        space_ids: [createdSpace.id],
+        local_folder_root_ids: [],
       }),
     );
   });
