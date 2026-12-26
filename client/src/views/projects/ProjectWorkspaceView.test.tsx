@@ -1,12 +1,15 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import * as chatsApi from "../../lib/api/chats";
+import * as foldersApi from "../../lib/api/folders";
+import * as machinesApi from "../../lib/api/machines";
 import * as projectsApi from "../../lib/api/projects";
 import * as spacesApi from "../../lib/api/spaces";
 import type { ChatSummary } from "../../lib/api/chats";
 import type { Project } from "../../lib/api/projects";
 import type { SpaceSummary } from "../../lib/api/spaces";
+import { applyMachineList } from "../../lib/machines-store";
 import { applySpaceList } from "../spaces/spaces-store";
 import {
   applyArchivedChatList,
@@ -55,6 +58,7 @@ afterEach(() => {
   cleanup();
   resetChatStores();
   applySpaceList([]);
+  applyMachineList([]);
   vi.restoreAllMocks();
 });
 
@@ -152,6 +156,63 @@ describe("ProjectWorkspaceView", () => {
     expect(screen.getByText("Bob Notes")).toBeDefined();
     expect(screen.getByText("On Bob's machine")).toBeDefined();
     expect(screen.queryByText(/Bob Notes's/)).toBeNull();
+  });
+
+  it("adds a new local folder on a connected device and links it to the project", async () => {
+    const projectId = "018f0b7c-0000-7000-8000-000000000012";
+    const rootId = "018f0b7c-0000-7000-8000-000000000023";
+    const machine = {
+      machine_id: "machine-alice",
+      name: "WORKSTATION-A",
+      os: "linux",
+      first_connected_at: "2026-11-01T00:00:00Z",
+      last_connected_at: "2026-11-01T00:00:00Z",
+      last_seen_at: "2026-11-01T00:00:00Z",
+      connected: true,
+      roots: [],
+    };
+    projectsStore.set([makeProject(projectId, { name: "New Folder Project", linked_spaces: [] })]);
+    archivedProjectsStore.set([]);
+    applyChatList([]);
+    applyMachineList([machine]);
+
+    vi.spyOn(foldersApi, "remoteHome").mockResolvedValue("/home/alice");
+    vi.spyOn(foldersApi, "listRemoteDir").mockImplementation(async (_machineId, path) =>
+      path.replace(/\/+$/, "").endsWith("/work") ? [] : [{ name: "work", is_dir: true }],
+    );
+    const addRootSpy = vi.spyOn(machinesApi, "addMachineRoot").mockResolvedValue({
+      root: {
+        id: rootId,
+        label: "work",
+        folder: "/home/alice/work/",
+        created_at: "2026-11-01T00:00:00Z",
+      },
+      machine: { ...machine, roots: [] },
+    });
+    const linkFolderSpy = vi.spyOn(projectsApi, "linkProjectLocalFolder").mockResolvedValue({
+      root_id: rootId,
+      owner_user_id: "018f0b7c-0000-7000-8000-000000000031",
+      owner_label: "Alice",
+      label: "work",
+      mine: true,
+      folder: "/home/alice/work/",
+      machine_id: machine.machine_id,
+      machine_name: machine.name,
+      created_at: "2026-11-01T00:00:00Z",
+    });
+
+    render(<ProjectWorkspaceView projectId={projectId} onOpenChat={() => {}} onNewChat={() => {}} />);
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: /Link folder/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /New folder/ }));
+    await waitFor(() => expect(screen.getByText("work")).toBeDefined());
+    fireEvent.click(screen.getByText("work"));
+    await waitFor(() => expect(screen.getByText("Empty folder.")).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: /Add folder/i }));
+
+    await waitFor(() => expect(addRootSpy).toHaveBeenCalledWith("machine-alice", "/home/alice/work/"));
+    await waitFor(() => expect(linkFolderSpy).toHaveBeenCalledWith(projectId, rootId));
+    expect(await screen.findByText("WORKSTATION-A · /home/alice/work/")).toBeDefined();
   });
 
   it("allows loading older active chats in an archived project", async () => {

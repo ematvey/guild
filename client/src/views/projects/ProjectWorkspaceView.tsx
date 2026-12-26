@@ -13,6 +13,7 @@ import {
   Cancel01Icon,
   Delete02Icon,
   Folder01Icon,
+  FolderAddIcon,
   Layers01Icon,
   Link01Icon,
   Loading02Icon,
@@ -52,10 +53,12 @@ import {
 } from "@guild/ui/components/dropdown-menu";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { Input } from "@guild/ui/components/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import { Skeleton, SkeletonRows } from "@guild/ui/components/skeleton";
 import { Textarea } from "@guild/ui/components/textarea";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import type { ChatApprovalMode } from "../../lib/api/approvals";
+import { addMachineRoot, type MachineInfo } from "../../lib/api/machines";
 import {
   deleteProject,
   linkProjectLocalFolder,
@@ -100,6 +103,7 @@ import {
 } from "../thread/hooks/use-composer";
 import { isImeEnter } from "../thread/route";
 import { byRecentActivity, type PickedProject } from "./projects";
+import { RemotePathSpecifier } from "./RemotePathSpecifier";
 
 /** Airy full-width thread row for Project Home (`Your chats`), using compact
  *  relative timestamps and hover-revealed actions instead of sidebar chrome. */
@@ -375,6 +379,9 @@ export function ProjectWorkspaceView({
   const [linkMenuOpen, setLinkMenuOpen] = useState(false);
   const [linkMenuQuery, setLinkMenuQuery] = useState("");
   const [linkFolderMenuOpen, setLinkFolderMenuOpen] = useState(false);
+  const [addFolderOpen, setAddFolderOpen] = useState(false);
+  const [addFolderMachineId, setAddFolderMachineId] = useState("");
+  const [addingFolder, setAddingFolder] = useState(false);
   const { spaces: liveSpaces, ready: spacesReady } = useSpaces();
   const machines = useMachines();
   const [sharingSpaceId, setSharingSpaceId] = useState<string | null>(null);
@@ -657,6 +664,28 @@ export function ProjectWorkspaceView({
       toast.success(`Linked "${label}"`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not link folder");
+    }
+  };
+
+  const addableMachines = useMemo(() => (machines ?? []).filter((m) => m.connected), [machines]);
+  const selectedAddMachine: MachineInfo | null = useMemo(
+    () => addableMachines.find((m) => m.machine_id === addFolderMachineId) ?? addableMachines[0] ?? null,
+    [addableMachines, addFolderMachineId],
+  );
+
+  const handleAddAndLinkFolder = async (machine: MachineInfo, folder: string) => {
+    if (!project || addingFolder) return;
+    setAddingFolder(true);
+    try {
+      const { root } = await addMachineRoot(machine.machine_id, folder);
+      const linked = await linkProjectLocalFolder(project.id, root.id);
+      updateLocalFolders(project.id, (prev) => [...prev.filter((f) => f.root_id !== linked.root_id), linked]);
+      setAddFolderOpen(false);
+      toast.success(`Linked "${root.label}"`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not add folder");
+    } finally {
+      setAddingFolder(false);
     }
   };
 
@@ -1461,9 +1490,7 @@ export function ProjectWorkspaceView({
                     <DropdownMenuContent align="end" className="w-72 p-1.5">
                       <div data-scrollable className="max-h-56 overflow-y-auto">
                         {linkableRoots.length === 0 ? (
-                          <div className="px-2 py-3 text-center text-sm text-muted-foreground">
-                            No approved local folders. Approve one in Settings → Devices.
-                          </div>
+                          <div className="px-2 py-2 text-sm text-muted-foreground">No approved local folders yet.</div>
                         ) : (
                           linkableRoots.map((root) => (
                             <DropdownMenuItem
@@ -1484,6 +1511,26 @@ export function ProjectWorkspaceView({
                           ))
                         )}
                       </div>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        disabled={addableMachines.length === 0}
+                        onSelect={() => {
+                          setLinkFolderMenuOpen(false);
+                          setAddFolderMachineId(addableMachines[0]?.machine_id ?? "");
+                          setAddFolderOpen(true);
+                        }}
+                        className="flex items-center gap-2"
+                      >
+                        <Icon
+                          icon={FolderAddIcon}
+                          className="size-3.5 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                        <span className="min-w-0 flex-1 text-sm text-foreground">New folder…</span>
+                        {addableMachines.length === 0 && (
+                          <span className="shrink-0 text-sm text-muted-foreground">No connected device</span>
+                        )}
+                      </DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
                   {canEdit && (
@@ -1823,6 +1870,55 @@ export function ProjectWorkspaceView({
             </DialogDescription>
           </DialogHeader>
           <AccessPanel kind="project" id={project.id} disabled={!canManage} />
+        </DialogContent>
+      </Dialog>
+
+      {/* Add local folder dialog */}
+      <Dialog
+        open={addFolderOpen}
+        onOpenChange={(open) => {
+          if (!open && !addingFolder) setAddFolderOpen(false);
+        }}
+      >
+        <DialogContent className="!flex max-h-[calc(100dvh-3rem)] max-w-[calc(100vw-2rem)] flex-col overflow-hidden sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              Add folder{selectedAddMachine && addableMachines.length === 1 ? ` on ${selectedAddMachine.name}` : ""}
+            </DialogTitle>
+            <DialogDescription>
+              Choose a folder that agents may use in your chats. This project shows it beside its linked spaces.
+            </DialogDescription>
+          </DialogHeader>
+          {addableMachines.length > 1 && (
+            <div className="flex items-center gap-2 text-sm">
+              <span className="shrink-0 text-muted-foreground">Device</span>
+              <Select value={selectedAddMachine?.machine_id ?? ""} onValueChange={setAddFolderMachineId}>
+                <SelectTrigger className="h-8 min-w-0 flex-1 text-sm">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {addableMachines.map((machine) => (
+                    <SelectItem key={machine.machine_id} value={machine.machine_id} className="text-sm">
+                      {machine.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
+          {selectedAddMachine ? (
+            <div className="flex min-h-64 min-w-0 flex-1 flex-col">
+              <RemotePathSpecifier
+                machineId={selectedAddMachine.machine_id}
+                os={selectedAddMachine.os}
+                onConfirm={(folder) => void handleAddAndLinkFolder(selectedAddMachine, folder)}
+              />
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              No connected device. Connect a device in Settings → Devices.
+            </p>
+          )}
         </DialogContent>
       </Dialog>
 
