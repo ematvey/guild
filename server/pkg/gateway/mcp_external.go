@@ -947,7 +947,7 @@ func (r *MCPRouter) buildGeneratedGuildSkill(ctx context.Context, caller *Caller
 	var skillBody bytes.Buffer
 	skillBody.WriteString("---\n")
 	skillBody.WriteString("name: " + generatedGuildSkillName + "\n")
-	skillBody.WriteString("description: " + skillDescription + "\n")
+	skillBody.WriteString("description: " + strconv.Quote(skillDescription) + "\n")
 	skillBody.WriteString("---\n\n")
 	if orgName != "" {
 		skillBody.WriteString("# Guild MCP Gateway for " + orgName + "\n\n")

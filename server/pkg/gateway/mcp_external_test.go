@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"go.yaml.in/yaml/v3"
+
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/gateway"
@@ -598,12 +600,22 @@ func TestMCPExternalDiscoverSkillsResourcesAndGuildTools(t *testing.T) {
 	block, _ := contents[0].(map[string]any)
 	text, _ := block["text"].(string)
 	if !strings.HasPrefix(text, "---\nname: guild\n") ||
-		!strings.Contains(text, "description: Guild unified MCP gateway for Example Org") ||
 		!strings.Contains(text, "# Guild MCP Gateway for Example Org") ||
 		!strings.Contains(text, "Docs MCP") ||
 		strings.Contains(text, "Sales Hub") ||
 		!strings.Contains(text, "skill://registry/<slug>/<name>/SKILL.md") {
 		t.Fatalf("unexpected generated SKILL.md: %q", text)
+	}
+	frontmatter, _, found := strings.Cut(strings.TrimPrefix(text, "---\n"), "\n---\n")
+	if !found {
+		t.Fatalf("generated SKILL.md has no frontmatter delimiter: %q", text)
+	}
+	var parsedFrontmatter map[string]any
+	if err := yaml.Unmarshal([]byte(frontmatter), &parsedFrontmatter); err != nil {
+		t.Fatalf("generated SKILL.md frontmatter is not valid YAML: %v\n%s", err, frontmatter)
+	}
+	if parsedFrontmatter["description"] != "Guild unified MCP gateway for Example Org. Provides Guild workspace tools and connected integrations: Docs MCP, Legacy Guild." {
+		t.Fatalf("unexpected generated skill description: %q", parsedFrontmatter["description"])
 	}
 	// Confirm the digest in skills/list matches the served bytes.
 	var listedDigest string
