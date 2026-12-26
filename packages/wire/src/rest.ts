@@ -1160,9 +1160,9 @@ export interface UpdateProjectRequest {
   name?: string;
   description?: string;
   instructions?: string;
-  /** Legacy field, ignored. */
+  /** Legacy field; translated to an approved local folder link. */
   folder?: string;
-  /** Legacy field, ignored. */
+  /** Legacy field; translated to an approved local folder link. */
   machine_id?: string;
   /** `false` unarchives. */
   archived?: boolean;

@@ -217,6 +217,50 @@ func TestCreateProjectTranslatesLegacyFolderBinding(t *testing.T) {
 	}
 }
 
+func TestUpdateProjectTranslatesLegacyFolderUpdate(t *testing.T) {
+	pool, _, mux, _, orgID, aliceID, _, machineID := setupProjectFixture(t)
+	ctx := context.Background()
+	alice := projects.Caller{OrgID: orgID, UserID: aliceID}
+
+	rec := doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
+		"name":       "Legacy Moves",
+		"folder":     "/home/alice/first",
+		"machine_id": machineID,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create legacy project: %d %s", rec.Code, rec.Body.String())
+	}
+	var created projects.ProjectRow
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created: %v", err)
+	}
+	rec = doReq(mux, alice, http.MethodPut, "/api/v1/projects/"+created.ID, map[string]any{
+		"folder": "/home/alice/second",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update legacy folder: %d %s", rec.Code, rec.Body.String())
+	}
+	var updated projects.ProjectRow
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+		t.Fatalf("decode updated: %v", err)
+	}
+	if updated.LocalFolderCount != 1 || len(updated.LocalFolders) != 1 {
+		t.Fatalf("expected one linked folder after legacy update: %+v", updated)
+	}
+	if updated.LocalFolders[0].Folder != "/home/alice/second" || updated.LocalFolders[0].MachineID != machineID {
+		t.Fatalf("unexpected updated local folder: %+v", updated.LocalFolders[0])
+	}
+	var linkedOld int
+	if err := pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM project_machine_roots pmr
+		 JOIN machine_roots r ON r.id = pmr.root_id
+		 WHERE pmr.project_id = $1 AND r.folder = '/home/alice/first'`,
+		created.ID,
+	).Scan(&linkedOld); err != nil || linkedOld != 0 {
+		t.Fatalf("expected old folder link removed (count=%d err=%v)", linkedOld, err)
+	}
+}
+
 func TestProjectLocalFolderLinks(t *testing.T) {
 	pool, store, mux, _, orgID, aliceID, bobID, machineID := setupProjectFixture(t)
 	ctx := context.Background()
