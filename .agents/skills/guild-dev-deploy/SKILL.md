@@ -118,7 +118,9 @@ node scripts/release.mjs pin "<installation>" "client-v<version>" \
 ```
 
 Run the relevant smoke test. For a schema migration, verify the migration row
-exists and inspect the affected data.
+exists and inspect the affected data. When the change affects the UI, record
+the pull-request proof video from this deployed origin, as the `guild-sdlc`
+skill requires.
 
 Report the version, commit, Helm revision, health result, and checks that
 passed.
