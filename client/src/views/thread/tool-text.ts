@@ -82,6 +82,7 @@ const TOOL_LABELS: Record<string, string> = {
   machine_exec: "Execute",
   space_create: "Create space",
   project_link_space: "Link space",
+  project_link_local_folder: "Link local folder",
   // pre-rename wire names, kept so old thread history renders
   bash: "Execute",
   shell: "Execute",

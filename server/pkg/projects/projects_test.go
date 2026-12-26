@@ -377,18 +377,49 @@ func TestProjectLocalFolderLinks(t *testing.T) {
 		t.Fatalf("expected 403 when non-owner unlinks folder, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// Carol (read access) links her own second root: linking is private and needs only project read.
+	// Bob (read access) links his own root: linking is private and needs only project read.
+	bobMachineID := "machine-bob-1"
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO machines (machine_id, org_id, user_id, label, device_name) VALUES ($1, $2, $3, NULL, 'WORKSTATION-B')`,
+		bobMachineID, orgID, bobID,
+	); err != nil {
+		t.Fatalf("insert bob machine: %v", err)
+	}
 	bobRootID := crypto.UUIDv7()
 	if _, err := pool.Exec(ctx,
 		`INSERT INTO machine_roots (id, org_id, user_id, machine_id, label, folder)
-		 VALUES ($1, $2, $3, $4, 'Carol Notes', '/home/carol/notes')`,
-		bobRootID, orgID, carolID, machineID,
+		 VALUES ($1, $2, $3, $4, 'Bob Notes', '/home/bob/notes')`,
+		bobRootID, orgID, bobID, bobMachineID,
 	); err != nil {
-		t.Fatalf("insert carol root: %v", err)
+		t.Fatalf("insert bob root: %v", err)
 	}
-	rec = doReq(mux, carol, http.MethodPost, "/api/v1/projects/"+proj.ID+"/local-folders", map[string]any{"root_id": bobRootID})
+	rec = doReq(mux, bob, http.MethodPost, "/api/v1/projects/"+proj.ID+"/local-folders", map[string]any{"root_id": bobRootID})
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected reader Carol to link her own root, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected reader Bob to link his own root, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var bobLinked projects.LocalFolderLink
+	if err := json.Unmarshal(rec.Body.Bytes(), &bobLinked); err != nil {
+		t.Fatalf("decode bob linked: %v", err)
+	}
+	if bobLinked.MachineName != "WORKSTATION-B" {
+		t.Fatalf("expected machine_name fallback to device_name WORKSTATION-B, got %+v", bobLinked)
+	}
+
+	// Carol (edit collaborator, not owner/admin) cannot unlink Bob's folder.
+	rec = doReq(mux, carol, http.MethodDelete, "/api/v1/projects/"+proj.ID+"/local-folders/"+bobRootID, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when edit collaborator unlinks another Member's folder, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Alice (Project owner) can unlink Bob's folder without deleting Bob's root.
+	rec = doReq(mux, alice, http.MethodDelete, "/api/v1/projects/"+proj.ID+"/local-folders/"+bobRootID, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected project owner Alice to unlink collaborator folder, got %d: %s", rec.Code, rec.Body.String())
+	}
+	// Re-link Bob's root so we also verify root deletion cascades links.
+	rec = doReq(mux, bob, http.MethodPost, "/api/v1/projects/"+proj.ID+"/local-folders", map[string]any{"root_id": bobRootID})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("re-link bob root: %d %s", rec.Code, rec.Body.String())
 	}
 
 	// Alice unlinks her own folder; the root survives.

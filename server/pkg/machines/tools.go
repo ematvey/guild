@@ -175,12 +175,12 @@ func (h *ToolHandler) loadMemberMachinesWithRoots(ctx context.Context, orgID, us
 		return nil, nil
 	}
 	rows, err := h.pool.Query(ctx,
-		`SELECT m.machine_id, COALESCE(NULLIF(trim(m.label), ''), m.machine_id),
+		`SELECT m.machine_id, COALESCE(NULLIF(trim(m.label), ''), NULLIF(trim(m.device_name), ''), m.machine_id),
 		        r.id::text, r.label, r.folder, r.created_at
 		 FROM machine_roots r
 		 JOIN machines m ON m.machine_id = r.machine_id AND m.org_id = r.org_id AND m.user_id = r.user_id
 		 WHERE r.org_id = $1 AND r.user_id = $2
-		 ORDER BY lower(COALESCE(NULLIF(trim(m.label), ''), m.machine_id)) ASC, lower(r.label) ASC, r.created_at ASC`,
+		 ORDER BY lower(COALESCE(NULLIF(trim(m.label), ''), NULLIF(trim(m.device_name), ''), m.machine_id)) ASC, lower(r.label) ASC, r.created_at ASC`,
 		orgID, userID,
 	)
 	if err != nil {

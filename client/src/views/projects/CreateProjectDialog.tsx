@@ -546,6 +546,20 @@ export function CreateProjectDialog({
                 </div>
               )}
               <div className="flex justify-end gap-2 pt-1">
+                {selectedRoot && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={addingFolder || busy}
+                    onClick={() => {
+                      setSelectedRoot(null);
+                      closePicker();
+                    }}
+                  >
+                    Clear selection
+                  </Button>
+                )}
                 <Button type="button" variant="ghost" size="sm" onClick={closePicker} disabled={addingFolder || busy}>
                   Cancel
                 </Button>

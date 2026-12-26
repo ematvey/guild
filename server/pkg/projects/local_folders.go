@@ -3,6 +3,7 @@ package projects
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -35,7 +36,7 @@ func (s *Store) queryLocalFolders(ctx context.Context, projectIDs []string, user
 		`SELECT pmr.project_id::text, r.id::text, r.user_id::text,
 		        COALESCE(NULLIF(u.display_name, ''), u.email, '') AS owner_label,
 		        r.label, r.folder, r.machine_id,
-		        COALESCE(NULLIF(m.label, ''), r.machine_id) AS machine_name,
+		        COALESCE(NULLIF(btrim(m.label), ''), NULLIF(btrim(m.device_name), ''), r.machine_id) AS machine_name,
 		        (r.user_id = $2::uuid) AS mine,
 		        pmr.created_at
 		 FROM project_machine_roots pmr
@@ -96,6 +97,31 @@ func (s *Store) hydrateLocalFolders(ctx context.Context, projectIDs []string, us
 		}
 	}
 	return nil
+}
+
+// LookupOwnedLocalFolder resolves the display label and folder path of one
+// Member-owned approved machine root (strictly scoped to orgID and userID).
+func (s *Store) LookupOwnedLocalFolder(ctx context.Context, orgID, userID, rootID string) (label, folder string, found bool, err error) {
+	if !crypto.IsUUID(rootID) {
+		return "", "", false, nil
+	}
+	var rawLabel, rawFolder string
+	err = s.pool.QueryRow(ctx,
+		`SELECT label, folder FROM machine_roots
+		 WHERE id = $1::uuid AND org_id = $2 AND user_id = $3`,
+		rootID, orgID, userID,
+	).Scan(&rawLabel, &rawFolder)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, err
+	}
+	label = strings.TrimSpace(rawLabel)
+	if label == "" {
+		label = FolderBasename(rawFolder)
+	}
+	return label, rawFolder, true, nil
 }
 
 // ListLocalFolders returns the local folder links of an accessible Project.
@@ -193,7 +219,8 @@ func (s *Store) LinkLocalFolder(ctx context.Context, orgID, projectID, rootID, u
 	return nil, errNotFound("linked local folder not found")
 }
 
-// UnlinkLocalFolder detaches the caller's own local folder from a Project.
+// UnlinkLocalFolder detaches a local folder from a Project. A Member can unlink
+// their own folder; the Project owner or an Org admin can unlink any folder.
 func (s *Store) UnlinkLocalFolder(ctx context.Context, orgID, projectID, rootID, userID string, isAdmin bool) error {
 	if !crypto.IsUUID(projectID) || !crypto.IsUUID(rootID) {
 		return errBadRequest("invalid project_id or root_id")
@@ -229,8 +256,9 @@ func (s *Store) UnlinkLocalFolder(ctx context.Context, orgID, projectID, rootID,
 		if err != nil {
 			return err
 		}
-		if rootOwner != userID {
-			return errForbidden("only the folder owner can unlink this local folder")
+		canManage := projOwner == userID || isAdmin
+		if rootOwner != userID && !canManage {
+			return errForbidden("only the folder owner or a project manager can unlink this local folder")
 		}
 		if _, err := tx.Exec(ctx,
 			`DELETE FROM project_machine_roots WHERE project_id = $1::uuid AND root_id = $2::uuid`,

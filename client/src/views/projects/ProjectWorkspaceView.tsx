@@ -503,6 +503,7 @@ export function ProjectWorkspaceView({
     setLinkMenuQuery("");
     setLinkFolderMenuOpen(false);
     setLinkFolderQuery("");
+    setAddFolderOpen(false);
     setCreateSpaceOpen(false);
     setNewSpaceName("");
     setNewSpaceDesc("");
@@ -1656,7 +1657,10 @@ export function ProjectWorkspaceView({
                         </FadeText>
                       )}
                     </div>
-                    {folder.mine ? (
+                    {!folder.mine && (
+                      <span className="shrink-0 text-sm text-muted-foreground">On {folder.owner_label}'s machine</span>
+                    )}
+                    {(folder.mine || canManage) && (
                       <button
                         type="button"
                         onClick={() => void handleUnlinkLocalFolder(folder)}
@@ -1666,8 +1670,6 @@ export function ProjectWorkspaceView({
                       >
                         <Icon icon={Cancel01Icon} className="size-3.5" aria-hidden="true" />
                       </button>
-                    ) : (
-                      <span className="shrink-0 text-sm text-muted-foreground">On {folder.owner_label}'s machine</span>
                     )}
                   </div>
                 ))}
