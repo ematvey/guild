@@ -532,6 +532,31 @@ func (s *Store) Replace(ctx context.Context, orgID string, kind Kind, itemID str
 				return err
 			}
 		}
+		if kind == KindProject {
+			if _, err := tx.Exec(ctx,
+				`DELETE FROM project_machine_roots pmr
+				 USING machine_roots r, projects p
+				 WHERE pmr.project_id = $1::uuid
+				   AND pmr.root_id = r.id
+				   AND p.id = pmr.project_id
+				   AND NOT (
+				     r.user_id = p.user_id
+				     OR p.visibility = 'org'
+				     OR EXISTS (
+				       SELECT 1 FROM project_access g
+				       WHERE g.project_id = p.id AND (
+				         g.user_id = r.user_id
+				         OR (g.team_id IS NOT NULL AND EXISTS (
+				           SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = r.user_id
+				         ))
+				       )
+				     )
+				   )`,
+				itemID,
+			); err != nil {
+				return err
+			}
+		}
 		payload, _ := json.Marshal(map[string]string{"org_id": orgID})
 		return db.Notify(ctx, tx, meta.notifyChannel, string(payload))
 	})

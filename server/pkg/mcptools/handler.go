@@ -560,8 +560,11 @@ func (h *Handler) toolDefinitions(includeHistory, includeApps, includeSpaces boo
 	if h.deps.Routines != nil {
 		all = append(all, routineToolDefinitions()...)
 	}
-	if h.deps.Spaces != nil || h.deps.Projects != nil {
+	if h.deps.Spaces != nil {
 		all = append(all, spaceToolDefinitions()...)
+	}
+	if h.deps.Projects != nil {
+		all = append(all, projectLocalFolderToolDefinitions()...)
 	}
 	defs := make([]toolDefinition, 0, len(all))
 	for _, d := range all {

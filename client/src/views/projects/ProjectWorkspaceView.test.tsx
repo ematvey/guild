@@ -156,6 +156,36 @@ describe("ProjectWorkspaceView", () => {
     expect(screen.getByText("Bob Notes")).toBeDefined();
     expect(screen.getByText("On Bob's machine")).toBeDefined();
     expect(screen.queryByText(/Bob Notes's/)).toBeNull();
+    // Project owner (can_manage=true) can unlink collaborator folders too.
+    expect(screen.getByRole("button", { name: "Unlink Bob Notes" })).toBeDefined();
+  });
+
+  it("hides unlink on another member's folder for non-manager collaborators", () => {
+    const projectId = "018f0b7c-0000-7000-8000-000000000019";
+    projectsStore.set([
+      makeProject(projectId, {
+        access_level: "read",
+        can_manage: false,
+        local_folder_count: 1,
+        local_folders: [
+          {
+            root_id: "018f0b7c-0000-7000-8000-000000000029",
+            owner_user_id: "018f0b7c-0000-7000-8000-000000000031",
+            owner_label: "Alice",
+            label: "Alice Work",
+            mine: false,
+            created_at: "2026-11-01T00:00:00Z",
+          },
+        ],
+      }),
+    ]);
+    archivedProjectsStore.set([]);
+    applyChatList([]);
+
+    render(<ProjectWorkspaceView projectId={projectId} onOpenChat={() => {}} onNewChat={() => {}} />);
+
+    expect(screen.getByText("On Alice's machine")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Unlink Alice Work" })).toBeNull();
   });
 
   it("adds a new local folder on a connected device and links it to the project", async () => {

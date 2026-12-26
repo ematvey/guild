@@ -12,6 +12,7 @@ import (
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/mcptools"
+	"guild.dev/server/pkg/projects"
 	"guild.dev/server/pkg/testutil"
 )
 
@@ -77,8 +78,28 @@ func TestRestateToolRequiresApprovalPreservesAlwaysAsk(t *testing.T) {
 		t.Fatalf("publish app: %v", err)
 	}
 
-	h := mcptools.NewHandler(mcptools.Deps{Apps: appsSvc})
-	actor := &mcptools.ActorIdentity{OrgID: orgID, UserID: userID, ChatID: chatID, Role: "member"}
+	projStore := projects.NewStore(pool)
+	proj, err := projStore.Create(ctx, orgID, userID, "Field Notes")
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	rootID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO machines (machine_id, org_id, user_id, label) VALUES ('mach-1', $1, $2, 'WORKSTATION-A')`,
+		orgID, userID,
+	); err != nil {
+		t.Fatalf("insert machine: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO machine_roots (id, org_id, user_id, machine_id, label, folder)
+		 VALUES ($1, $2, $3, 'mach-1', 'Alice Repo', '/home/alice/repo')`,
+		rootID, orgID, userID,
+	); err != nil {
+		t.Fatalf("insert root: %v", err)
+	}
+
+	h := mcptools.NewHandler(mcptools.Deps{Apps: appsSvc, Projects: projStore})
+	actor := &mcptools.ActorIdentity{OrgID: orgID, UserID: userID, ChatID: chatID, Role: "member", ProjectID: proj.ID}
 
 	cases := []struct {
 		fn            string
@@ -105,13 +126,15 @@ func TestRestateToolRequiresApprovalPreservesAlwaysAsk(t *testing.T) {
 		}
 	}
 
-	// space_create and project_link_space are always-ask human approval gates.
+	// space_create, project_link_space, and project_link_local_folder are always-ask human approval gates.
 	for _, spaceTool := range []struct {
-		name string
-		args string
+		name     string
+		args     string
+		contains string
 	}{
-		{"space_create", `{"name":"Patent Filings"}`},
-		{"project_link_space", `{"space_id":"018f2c4e-0000-7000-8000-000000000001"}`},
+		{"space_create", `{"name":"Patent Filings"}`, "Patent Filings"},
+		{"project_link_space", `{"space_id":"018f2c4e-0000-7000-8000-000000000001"}`, "Field Notes"},
+		{"project_link_local_folder", `{"root_id":"` + rootID + `"}`, `Alice Repo`},
 	} {
 		required, alwaysAsk, err := h.RestateToolRequiresApproval(ctx, actor, agentloop.ToolCall{
 			Name:      spaceTool.name,
@@ -121,11 +144,27 @@ func TestRestateToolRequiresApprovalPreservesAlwaysAsk(t *testing.T) {
 			t.Fatalf("RestateToolRequiresApproval(%s) = (req=%v, alwaysAsk=%v, err=%v), want (true, true, nil)",
 				spaceTool.name, required, alwaysAsk, err)
 		}
-		if summary := h.RestateToolApprovalSummary(ctx, actor, agentloop.ToolCall{
+		summary := h.RestateToolApprovalSummary(ctx, actor, agentloop.ToolCall{
 			Name:      spaceTool.name,
 			Arguments: spaceTool.args,
-		}); summary == "" {
-			t.Fatalf("expected non-empty approval summary for %s", spaceTool.name)
+		})
+		if summary == "" || !strings.Contains(summary, spaceTool.contains) {
+			t.Fatalf("approval summary for %s = %q, want substring %q", spaceTool.name, summary, spaceTool.contains)
 		}
+	}
+
+	// When Projects is configured without Spaces, only project_link_local_folder is exposed (not space_* tools).
+	defs := h.RestateToolDefinitions(actor)
+	var sawLocalFolder, sawSpaceList bool
+	for _, d := range defs {
+		if d.Name == "project_link_local_folder" {
+			sawLocalFolder = true
+		}
+		if d.Name == "spaces_list" {
+			sawSpaceList = true
+		}
+	}
+	if !sawLocalFolder || sawSpaceList {
+		t.Fatalf("RestateToolDefinitions with Projects-only: sawLocalFolder=%v sawSpaceList=%v, want true/false", sawLocalFolder, sawSpaceList)
 	}
 }
