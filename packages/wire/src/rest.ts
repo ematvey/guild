@@ -952,9 +952,9 @@ export interface CreateProjectRequest {
   name?: string | null;
   description?: string | null;
   instructions?: string | null;
-  /** Legacy field, ignored. */
+  /** Legacy field; translated to an approved local folder link. */
   folder?: string;
-  /** Legacy field, ignored. */
+  /** Legacy field; translated to an approved local folder link. */
   machine_id?: string;
   /** Standalone Space IDs to link to the new project at creation time. */
   space_ids?: string[];

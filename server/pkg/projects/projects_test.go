@@ -177,6 +177,46 @@ func TestProjectsCRUDAndNotify(t *testing.T) {
 	}
 }
 
+func TestCreateProjectTranslatesLegacyFolderBinding(t *testing.T) {
+	pool, _, mux, _, orgID, aliceID, _, machineID := setupProjectFixture(t)
+	ctx := context.Background()
+	alice := projects.Caller{OrgID: orgID, UserID: aliceID}
+
+	rec := doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
+		"folder":     "/home/alice/legacy-work",
+		"machine_id": machineID,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create legacy project: %d %s", rec.Code, rec.Body.String())
+	}
+	var created projects.ProjectRow
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created: %v", err)
+	}
+	if created.Name != "legacy-work" || created.LocalFolderCount != 1 || len(created.LocalFolders) != 1 {
+		t.Fatalf("unexpected legacy-created project: %+v", created)
+	}
+	folder := created.LocalFolders[0]
+	if folder.Folder != "/home/alice/legacy-work" || folder.MachineID != machineID || !folder.Mine {
+		t.Fatalf("unexpected translated local folder: %+v", folder)
+	}
+	var rootCount int
+	if err := pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM machine_roots WHERE org_id = $1 AND user_id = $2 AND machine_id = $3 AND folder = '/home/alice/legacy-work'`,
+		orgID, aliceID, machineID,
+	).Scan(&rootCount); err != nil || rootCount != 1 {
+		t.Fatalf("expected one approved root (count=%d err=%v)", rootCount, err)
+	}
+
+	rec = doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
+		"folder":     "/home/alice/orphan",
+		"machine_id": "missing-machine",
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 unknown machine, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestProjectLocalFolderLinks(t *testing.T) {
 	pool, store, mux, _, orgID, aliceID, bobID, machineID := setupProjectFixture(t)
 	ctx := context.Background()
