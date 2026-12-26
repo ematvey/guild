@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -666,7 +667,30 @@ func (s *Store) Update(
 	if err != nil {
 		return nil, err
 	}
-	return s.GetVisible(ctx, orgID, spaceID, userID, isAdmin)
+	sp, err := s.GetVisible(ctx, orgID, spaceID, userID, isAdmin)
+	if err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+			// The caller's own authorized update revoked their visibility (for example, an admin
+			// transferring their unshared private Space to another Member or changing an ungranted
+			// org-wide Space to private). Return the updated summary cleanly.
+			r, scanErr := scanSpaceSummary(s.pool.QueryRow(ctx,
+				`SELECT `+spaceSummarySelect+`, `+canEditSQL+` AS can_edit `+
+					spaceSummaryFrom+`
+				 WHERE s.org_id = $1::uuid AND s.id = $4::uuid AND s.deleted_at IS NULL`,
+				orgID, isAdmin, userID, spaceID,
+			), userID, isAdmin)
+			if scanErr != nil {
+				if errors.Is(scanErr, pgx.ErrNoRows) {
+					return nil, errNotFound("no such space")
+				}
+				return nil, scanErr
+			}
+			return &r, nil
+		}
+		return nil, err
+	}
+	return sp, nil
 }
 
 // SoftDeleteSpace moves a standalone Space to Trash (owner or org admin on a shared Space) without removing DB rows or S3 objects.

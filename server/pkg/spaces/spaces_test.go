@@ -4435,4 +4435,39 @@ func TestSpaces_UnsharedPrivateHiddenFromAdmin(t *testing.T) {
 	if err := svc.DeleteSpace(ctx, adminViewer, grantSpace.ID, true); err != nil {
 		t.Fatalf("admin HardDelete(grantSpace): %v", err)
 	}
+
+	// 5. Authorized admin updates that revoke the admin's own visibility return 200 with the updated summary,
+	// and subsequent GetSummary returns 404.
+	// Case A: admin transfers their own unshared private Space to Alice.
+	adminPriv, err := svc.CreateSpace(ctx, adminViewer, "Admin Private Handover", "", spaces.VisibilityPrivate)
+	if err != nil {
+		t.Fatalf("admin CreateSpace(private): %v", err)
+	}
+	transferred, err := svc.UpdateSpace(ctx, adminViewer, adminPriv.ID, spaces.UpdateSpaceInput{
+		OwnerUserID: &alice.ID,
+	})
+	if err != nil {
+		t.Fatalf("admin ownership transfer of unshared private Space failed: %v", err)
+	}
+	if transferred.OwnerUserID != alice.ID || transferred.CanEdit || transferred.CanManage {
+		t.Fatalf("unexpected transferred summary: %+v", transferred)
+	}
+	if _, err := svc.GetSummary(ctx, adminViewer, adminPriv.ID); !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
+		t.Fatalf("admin GetSummary after ownership transfer = %v, want 404", err)
+	}
+
+	// Case B: non-owner admin changes Alice's ungranted org-wide Space to private.
+	privVis := spaces.VisibilityPrivate
+	madePrivate, err := svc.UpdateSpace(ctx, adminViewer, orgSpace.ID, spaces.UpdateSpaceInput{
+		Visibility: &privVis,
+	})
+	if err != nil {
+		t.Fatalf("admin making org-wide Space private failed: %v", err)
+	}
+	if madePrivate.Visibility != spaces.VisibilityPrivate || madePrivate.CanEdit || madePrivate.CanManage {
+		t.Fatalf("unexpected madePrivate summary: %+v", madePrivate)
+	}
+	if _, err := svc.GetSummary(ctx, adminViewer, orgSpace.ID); !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
+		t.Fatalf("admin GetSummary after making orgSpace private = %v, want 404", err)
+	}
 }

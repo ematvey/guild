@@ -251,11 +251,13 @@ export const ChatsPanel = memo(function ChatsPanel({
         );
   const orphanedProjectChats = orphanedProjectEntries.flatMap(([, chats]) => chats);
   const orphanedProjectChatIds = new Set(orphanedProjectChats.map((chat) => chat.id));
-  const orphanedProjectIdsWithMore = orphanedProjectEntries
-    .map(([id]) => id)
-    .filter((id) => Boolean(hasMoreProject?.(id)));
-  const hasMoreOrphanedProjects = orphanedProjectIdsWithMore.length > 0;
-  const loadingMoreOrphanedProjects = orphanedProjectEntries.some(([id]) => Boolean(loadingMoreProject?.(id)));
+  const recentProjectIds = [
+    ...(projects?.map((project) => project.id) ?? []),
+    ...orphanedProjectEntries.map(([id]) => id),
+  ];
+  const recentProjectIdsWithMore = recentProjectIds.filter((id) => Boolean(hasMoreProject?.(id)));
+  const hasMoreRecentProjects = recentProjectIdsWithMore.length > 0;
+  const loadingMoreRecentProjects = recentProjectIds.some((id) => Boolean(loadingMoreProject?.(id)));
   const allLiveChats = [
     ...grouping.visible,
     ...orphanedProjectChats,
@@ -532,23 +534,25 @@ export const ChatsPanel = memo(function ChatsPanel({
         >
           {loadingChats && <SkeletonRows rows={5} className="[&>div]:h-8 [&>div]:px-2" />}
           {!loadingChats && history.slice(0, recentLimit).map((chat) => renderChat(chat))}
-          {!loadingChats && (history.length > recentLimit || hasMoreRecent || hasMoreOrphanedProjects) && (
+          {!loadingChats && (history.length > recentLimit || hasMoreRecent || hasMoreRecentProjects) && (
             <button
               type="button"
-              disabled={loadingMoreRecent || loadingMoreOrphanedProjects}
+              disabled={loadingMoreRecent || loadingMoreRecentProjects}
               onClick={() => {
                 const nextLimit = recentLimit + RECENT_PAGE_STEP;
                 setLimits((current) => ({ ...current, recent: nextLimit }));
-                if (hasMoreRecent && history.length < nextLimit) {
-                  onLoadMoreRecent?.();
-                }
-                for (const pid of orphanedProjectIdsWithMore) {
-                  onLoadMoreProject?.(pid);
+                if (history.length < nextLimit) {
+                  if (hasMoreRecent) {
+                    onLoadMoreRecent?.();
+                  }
+                  for (const pid of recentProjectIdsWithMore) {
+                    onLoadMoreProject?.(pid);
+                  }
                 }
               }}
               className="ml-1.5 mt-1 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
             >
-              {loadingMoreRecent || loadingMoreOrphanedProjects ? "Loading…" : "Show more"}
+              {loadingMoreRecent || loadingMoreRecentProjects ? "Loading…" : "Show more"}
             </button>
           )}
           {!loadingChats && history.length === 0 && (
