@@ -78,6 +78,8 @@ func (h *Handler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		Name               *string  `json:"name"`
 		Description        *string  `json:"description"`
 		Instructions       *string  `json:"instructions"`
+		Folder             *string  `json:"folder"`
+		MachineID          *string  `json:"machine_id"`
 		SpaceIDs           []string `json:"space_ids"`
 		LocalFolderRootIDs []string `json:"local_folder_root_ids"`
 	}
@@ -89,6 +91,12 @@ func (h *Handler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		SpaceIDs:           body.SpaceIDs,
 		LocalFolderRootIDs: body.LocalFolderRootIDs,
 		IsAdmin:            c.IsAdmin,
+	}
+	if body.Folder != nil {
+		opts.Folder = *body.Folder
+	}
+	if body.MachineID != nil {
+		opts.MachineID = *body.MachineID
 	}
 	if body.Name != nil {
 		opts.Name = *body.Name

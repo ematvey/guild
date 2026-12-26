@@ -87,6 +87,8 @@ type CreateOptions struct {
 	Name               string
 	Description        string
 	Instructions       string
+	Folder             string
+	MachineID          string
 	SpaceIDs           []string
 	LocalFolderRootIDs []string
 	IsAdmin            bool
@@ -412,6 +414,24 @@ func (s *Store) hydrateProjectsAccess(ctx context.Context, userID string, isAdmi
 	return s.hydrateLocalFolders(ctx, ids, userID, list)
 }
 
+func notifyMachinesTx(ctx context.Context, exec db.Querier, orgID, userID, machineID, action string) error {
+	payload, _ := json.Marshal(map[string]string{
+		"org_id":     orgID,
+		"user_id":    userID,
+		"machine_id": machineID,
+		"action":     action,
+	})
+	if err := db.Notify(ctx, exec, NotifyChannelMachines, string(payload)); err != nil {
+		return err
+	}
+	wsPayload, _ := json.Marshal(map[string]any{
+		"org_id":  orgID,
+		"user_id": userID,
+		"parts":   []string{"machines"},
+	})
+	return db.Notify(ctx, exec, NotifyChannelWorkspace, string(wsPayload))
+}
+
 func notifyProjectsTx(ctx context.Context, tx pgx.Tx, orgID, userID, projectID, action string) error {
 	payload, _ := json.Marshal(map[string]string{
 		"org_id":     orgID,
@@ -444,12 +464,20 @@ func (s *Store) CreateWithOptions(ctx context.Context, orgID, userID string, opt
 	name := strings.TrimSpace(opts.Name)
 	description := strings.TrimSpace(opts.Description)
 	instructions := strings.TrimSpace(opts.Instructions)
+	legacyFolder := strings.TrimSpace(opts.Folder)
+	legacyMachineID := strings.TrimSpace(opts.MachineID)
 
 	if utf8.RuneCountInString(description) > maxProjectDescriptionRunes {
 		return nil, errBadRequest("description is too long")
 	}
 	if utf8.RuneCountInString(instructions) > maxProjectInstructionsRunes {
 		return nil, errBadRequest("instructions are too long")
+	}
+	if (legacyFolder == "") != (legacyMachineID == "") {
+		return nil, errBadRequest("folder and machine_id must both be provided")
+	}
+	if legacyFolder != "" && name == "" {
+		name = FolderBasename(legacyFolder)
 	}
 	if name == "" {
 		return nil, errBadRequest("name is required")
@@ -520,6 +548,36 @@ func (s *Store) CreateWithOptions(ctx context.Context, orgID, userID string, opt
 				 ON CONFLICT (project_id, space_id) DO NOTHING`,
 				id, sid, userID,
 			); err != nil {
+				return err
+			}
+		}
+		if legacyFolder != "" {
+			var machineExists bool
+			if err := tx.QueryRow(ctx,
+				`SELECT EXISTS (SELECT 1 FROM machines WHERE machine_id = $1 AND org_id = $2 AND user_id = $3)`,
+				legacyMachineID, orgID, userID,
+			).Scan(&machineExists); err != nil {
+				return err
+			}
+			if !machineExists {
+				return errBadRequest("unknown machine")
+			}
+			var rootID string
+			if err := tx.QueryRow(ctx,
+				`INSERT INTO machine_roots (org_id, user_id, machine_id, label, folder)
+				 VALUES ($1, $2, $3, $4, $5)
+				 ON CONFLICT (org_id, user_id, machine_id, folder)
+				 DO UPDATE SET label = COALESCE(NULLIF(machine_roots.label, ''), EXCLUDED.label)
+				 RETURNING id::text`,
+				orgID, userID, legacyMachineID, name, legacyFolder,
+			).Scan(&rootID); err != nil {
+				return err
+			}
+			if _, dup := seenRoots[rootID]; !dup {
+				seenRoots[rootID] = struct{}{}
+				rootIDs = append(rootIDs, rootID)
+			}
+			if err := notifyMachinesTx(ctx, tx, orgID, userID, legacyMachineID, "updated"); err != nil {
 				return err
 			}
 		}

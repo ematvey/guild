@@ -707,11 +707,11 @@
         "instructions": { "type": ["string", "null"] },
         "folder": {
           "type": "string",
-          "description": "Legacy field, ignored."
+          "description": "Legacy field; translated to an approved local folder link."
         },
         "machine_id": {
           "type": "string",
-          "description": "Legacy field, ignored."
+          "description": "Legacy field; translated to an approved local folder link."
         },
         "space_ids": {
           "type": "array",
