@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -213,12 +214,21 @@ func (s *Store) EnsureVectorIndex(ctx context.Context, dims int) error {
 	return nil
 }
 
+// standaloneSharedSQL reports whether standalone space alias "s" is shared
+// (either org-wide or granted to at least one Member or Team).
+// Unshared private Spaces stay strictly invisible to non-owners, including Org admins.
+const standaloneSharedSQL = `(
+	s.visibility = 'org'
+	OR EXISTS (SELECT 1 FROM space_access sa WHERE sa.space_id = s.id)
+)`
+
 // canEditSQL checks whether ($2::boolean isAdmin, $3::uuid userID) may edit space alias "s".
-// Standalone Spaces evaluate space_access; Project Spaces inherit edit access from their owning Project.
+// Standalone Spaces evaluate space_access; Org admins have edit access only on Spaces they own or that are shared.
+// Project Spaces inherit edit access from their owning Project.
 const canEditSQL = `(
 	s.owner_user_id = $3::uuid
 	OR (s.kind = 'standalone' AND (
-		$2::boolean
+		($2::boolean AND ` + standaloneSharedSQL + `)
 		OR EXISTS (
 			SELECT 1 FROM space_access g
 			WHERE g.space_id = s.id AND g.level = 'edit' AND (
@@ -247,11 +257,12 @@ const canEditSQL = `(
 )`
 
 // canViewSQL checks whether ($2::boolean isAdmin, $3::uuid userID) may view space alias "s".
-// Standalone Spaces evaluate space_access; Project Spaces inherit view access from their owning Project.
+// Standalone Spaces evaluate space_access; unshared private Spaces are strictly invisible to non-owners, including Org admins.
+// Project Spaces inherit view access from their owning Project.
 const canViewSQL = `(
 	s.owner_user_id = $3::uuid
 	OR (s.kind = 'standalone' AND (
-		$2::boolean
+		($2::boolean AND ` + standaloneSharedSQL + `)
 		OR s.visibility = 'org'
 		OR EXISTS (
 			SELECT 1 FROM space_access g
@@ -369,16 +380,18 @@ func scanSpaceSummary(row pgx.Row, userID string, isAdmin bool) (SpaceSummary, e
 		r.DeletedAt = &utc
 	}
 	r.Visibility = Visibility(vis)
+	isShared := r.Visibility == VisibilityOrg || teamCount > 0 || userCount > 0
+	isAdminOnSpace := r.Kind == KindStandalone && isAdmin && (r.OwnerUserID == userID || isShared)
 	r.CanEdit = canEdit
-	r.CanManage = r.OwnerUserID == userID || (r.Kind == KindStandalone && isAdmin)
-	r.CanPermanentlyDelete = isAdmin
+	r.CanManage = r.OwnerUserID == userID || isAdminOnSpace
+	r.CanPermanentlyDelete = isAdmin && (r.OwnerUserID == userID || (r.Kind == KindStandalone && isShared))
 	r.AccessSummary = formatAccessSummary(r.Visibility, teamCount, userCount)
 	switch {
 	case r.OwnerUserID == userID:
 		r.AccessLevel = "owner"
 		r.CanEdit = true
 		r.CanDelete = true
-	case r.Kind == KindStandalone && isAdmin:
+	case isAdminOnSpace:
 		r.AccessLevel = "admin"
 		r.CanEdit = true
 		r.CanDelete = true
@@ -460,7 +473,9 @@ func (s *Store) ListDeletedVisibleJSON(ctx context.Context, orgID, userID string
 	return json.RawMessage(raw), nil
 }
 
-// ListAllOrg returns every standalone Space in orgID for organization admin oversight.
+// ListAllOrg returns every standalone Space in orgID visible to adminUserID
+// (Spaces owned by adminUserID, plus all shared or org-wide Spaces).
+// Unshared private Spaces owned by other Members are strictly excluded.
 // Soft-deleted Spaces are excluded unless includeDeleted is true.
 func (s *Store) ListAllOrg(ctx context.Context, orgID, adminUserID string, includeDeleted ...bool) ([]SpaceSummary, error) {
 	incDel := len(includeDeleted) > 0 && includeDeleted[0]
@@ -472,8 +487,9 @@ func (s *Store) ListAllOrg(ctx context.Context, orgID, adminUserID string, inclu
 		`SELECT `+spaceSummarySelect+`, true AS can_edit `+
 			spaceSummaryFrom+`
 		 WHERE s.org_id = $1::uuid AND s.kind = 'standalone'`+deletedFilter+`
+		   AND (s.owner_user_id = $2::uuid OR `+standaloneSharedSQL+`)
 		 ORDER BY s.updated_at DESC, s.id`,
-		orgID,
+		orgID, adminUserID,
 	)
 	if err != nil {
 		return nil, err
@@ -651,23 +667,53 @@ func (s *Store) Update(
 	if err != nil {
 		return nil, err
 	}
-	return s.GetVisible(ctx, orgID, spaceID, userID, isAdmin)
+	sp, err := s.GetVisible(ctx, orgID, spaceID, userID, isAdmin)
+	if err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+			// The caller's own authorized update revoked their visibility (for example, an admin
+			// transferring their unshared private Space to another Member or changing an ungranted
+			// org-wide Space to private). Return the updated summary cleanly.
+			r, scanErr := scanSpaceSummary(s.pool.QueryRow(ctx,
+				`SELECT `+spaceSummarySelect+`, `+canEditSQL+` AS can_edit `+
+					spaceSummaryFrom+`
+				 WHERE s.org_id = $1::uuid AND s.id = $4::uuid AND s.deleted_at IS NULL`,
+				orgID, isAdmin, userID, spaceID,
+			), userID, isAdmin)
+			if scanErr != nil {
+				if errors.Is(scanErr, pgx.ErrNoRows) {
+					return nil, errNotFound("no such space")
+				}
+				return nil, scanErr
+			}
+			return &r, nil
+		}
+		return nil, err
+	}
+	return sp, nil
 }
 
-// SoftDeleteSpace moves a standalone Space to Trash (owner or org admin only) without removing DB rows or S3 objects.
+// SoftDeleteSpace moves a standalone Space to Trash (owner or org admin on a shared Space) without removing DB rows or S3 objects.
 func (s *Store) SoftDeleteSpace(ctx context.Context, orgID, spaceID, userID string, isAdmin bool) error {
 	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var ownerID, kind string
 		var deletedAt *time.Time
+		var isShared bool
 		err := tx.QueryRow(ctx,
-			`SELECT owner_user_id::text, kind, deleted_at FROM spaces WHERE org_id = $1::uuid AND id = $2::uuid FOR UPDATE`,
+			`SELECT s.owner_user_id::text, s.kind, s.deleted_at, `+standaloneSharedSQL+` AS is_shared
+			 FROM spaces s
+			 WHERE s.org_id = $1::uuid AND s.id = $2::uuid
+			 FOR UPDATE`,
 			orgID, spaceID,
-		).Scan(&ownerID, &kind, &deletedAt)
+		).Scan(&ownerID, &kind, &deletedAt, &isShared)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("no such space")
 		}
 		if err != nil {
 			return err
+		}
+		if ownerID != userID && kind == KindStandalone && !isShared {
+			return errNotFound("no such space")
 		}
 		if ownerID != userID && !(kind == KindStandalone && isAdmin) {
 			return errForbidden("only the space owner or an admin can delete this space")
@@ -694,20 +740,27 @@ func (s *Store) SoftDeleteSpace(ctx context.Context, orgID, spaceID, userID stri
 	})
 }
 
-// RestoreSpace restores a soft-deleted standalone Space from Trash (owner or org admin only).
+// RestoreSpace restores a soft-deleted standalone Space from Trash (owner or org admin on a shared Space).
 func (s *Store) RestoreSpace(ctx context.Context, orgID, spaceID, userID string, isAdmin bool) (*SpaceSummary, error) {
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var ownerID, kind string
 		var deletedAt *time.Time
+		var isShared bool
 		err := tx.QueryRow(ctx,
-			`SELECT owner_user_id::text, kind, deleted_at FROM spaces WHERE org_id = $1::uuid AND id = $2::uuid FOR UPDATE`,
+			`SELECT s.owner_user_id::text, s.kind, s.deleted_at, `+standaloneSharedSQL+` AS is_shared
+			 FROM spaces s
+			 WHERE s.org_id = $1::uuid AND s.id = $2::uuid
+			 FOR UPDATE`,
 			orgID, spaceID,
-		).Scan(&ownerID, &kind, &deletedAt)
+		).Scan(&ownerID, &kind, &deletedAt, &isShared)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("no such space")
 		}
 		if err != nil {
 			return err
+		}
+		if ownerID != userID && kind == KindStandalone && !isShared {
+			return errNotFound("no such space")
 		}
 		if ownerID != userID && !(kind == KindStandalone && isAdmin) {
 			return errForbidden("only the space owner or an admin can restore this space")
@@ -739,15 +792,19 @@ func (s *Store) RestoreSpace(ctx context.Context, orgID, spaceID, userID string,
 }
 
 // HardDeleteSpace permanently removes a standalone Space (active or trashed) and returns all S3 object keys to purge.
-// Callers must enforce Org admin authorization before invoking this method.
-func (s *Store) HardDeleteSpace(ctx context.Context, orgID, spaceID string) ([]string, error) {
+// Callers must enforce Org admin authorization before invoking this method; unshared private Spaces owned by another Member return 404.
+func (s *Store) HardDeleteSpace(ctx context.Context, orgID, spaceID, userID string) ([]string, error) {
 	var s3Keys []string
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		var kind string
+		var ownerID, kind string
+		var isShared bool
 		err := tx.QueryRow(ctx,
-			`SELECT kind FROM spaces WHERE org_id = $1::uuid AND id = $2::uuid FOR UPDATE`,
+			`SELECT s.owner_user_id::text, s.kind, `+standaloneSharedSQL+` AS is_shared
+			 FROM spaces s
+			 WHERE s.org_id = $1::uuid AND s.id = $2::uuid
+			 FOR UPDATE`,
 			orgID, spaceID,
-		).Scan(&kind)
+		).Scan(&ownerID, &kind, &isShared)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("no such space")
 		}
@@ -756,6 +813,9 @@ func (s *Store) HardDeleteSpace(ctx context.Context, orgID, spaceID string) ([]s
 		}
 		if kind == KindProject {
 			return errForbidden("project workspace spaces cannot be deleted directly; delete the project instead")
+		}
+		if ownerID != userID && !isShared {
+			return errNotFound("no such space")
 		}
 
 		keys, err := collectVersionS3Keys(ctx, tx,

@@ -65,7 +65,8 @@ describe("SidebarSurface", () => {
       />,
     );
 
-    fireEvent.contextMenu(screen.getByText("Open Thread"));
+    const projectsRegion = within(screen.getByRole("region", { name: "Projects" }));
+    fireEvent.contextMenu(projectsRegion.getByText("Open Thread"));
     fireEvent.click(screen.getByRole("menuitem", { name: "Move to project" }));
 
     const dialog = screen.getByRole("dialog");

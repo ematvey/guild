@@ -3041,7 +3041,13 @@ func TestSpaces_CanViewSpaceAndEventSnapshot(t *testing.T) {
 		t.Fatalf("CreateMarkdownDocument: %v", err)
 	}
 
+	sharedStandalone, err := svc.CreateSpace(ctx, aliceViewer, "Shared Standalone", "", spaces.VisibilityOrg)
+	if err != nil {
+		t.Fatalf("CreateSpace(shared): %v", err)
+	}
+
 	// CanViewSpace checks both standalone and project spaces properly.
+	// Unshared private standalone spaces are strictly invisible to non-owners, including Org admins.
 	for _, tc := range []struct {
 		name    string
 		userID  string
@@ -3050,7 +3056,8 @@ func TestSpaces_CanViewSpaceAndEventSnapshot(t *testing.T) {
 		want    bool
 	}{
 		{"standalone owner", alice.ID, false, standalone.ID, true},
-		{"standalone admin", adminUser.ID, true, standalone.ID, true},
+		{"standalone unshared private admin denied", adminUser.ID, true, standalone.ID, false},
+		{"standalone shared admin allowed", adminUser.ID, true, sharedStandalone.ID, true},
 		{"standalone outsider", bob.ID, false, standalone.ID, false},
 		{"project owner", alice.ID, false, projSpaceID, true},
 		{"project admin denied", adminUser.ID, true, projSpaceID, false},
@@ -4249,5 +4256,218 @@ func TestSpaces_ReadDocumentMarkdownHistoricalVersion(t *testing.T) {
 	var apiErr *spaces.APIError
 	if _, err := svc.ReadDocumentMarkdownVersion(ctx, orgID, alice.ID, false, docV1.ID, 99, nil, nil, 200000); !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
 		t.Fatalf("expected 404 APIError for version 99, got %v", err)
+	}
+}
+
+func TestSpaces_UnsharedPrivateHiddenFromAdmin(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID, alice, bob, adminUser := seedLibraryUsers(t, pool)
+	store := spaces.NewStore(pool)
+	objStore := s3.NewMemoryStore()
+	svc := spaces.NewService(store, objStore, spaces.NewConverter("", nil))
+
+	membersPolicy := spaces.CreationPolicyMembers
+	if _, err := store.UpsertOrgSettings(ctx, orgID, spaces.UpdateOrgSettingsInput{
+		CreationPolicy: &membersPolicy,
+	}); err != nil {
+		t.Fatalf("UpsertOrgSettings: %v", err)
+	}
+
+	aliceViewer := spaces.Viewer{OrgID: orgID, UserID: alice.ID, Email: alice.Email, Role: alice.Role}
+	adminViewer := spaces.Viewer{OrgID: orgID, UserID: adminUser.ID, Email: adminUser.Email, Role: adminUser.Role}
+
+	// Alice creates three standalone Spaces:
+	// 1. Unshared private Space
+	// 2. Private Space shared with Bob via space_access (not directly with admin)
+	// 3. Org-wide Space
+	privSpace, err := svc.CreateSpace(ctx, aliceViewer, "Alice Secret Notes", "Unshared", spaces.VisibilityPrivate)
+	if err != nil {
+		t.Fatalf("CreateSpace(private): %v", err)
+	}
+	grantSpace, err := svc.CreateSpace(ctx, aliceViewer, "Alice Shared With Bob", "Granted", spaces.VisibilityPrivate)
+	if err != nil {
+		t.Fatalf("CreateSpace(grant): %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO space_access (space_id, user_id, level) VALUES ($1::uuid, $2::uuid, 'read')`,
+		grantSpace.ID, bob.ID,
+	); err != nil {
+		t.Fatalf("grant bob read on grantSpace: %v", err)
+	}
+	orgSpace, err := svc.CreateSpace(ctx, aliceViewer, "Alice Org Space", "Org-wide", spaces.VisibilityOrg)
+	if err != nil {
+		t.Fatalf("CreateSpace(org): %v", err)
+	}
+
+	// Add searchable documents to each space.
+	if _, err := svc.CreateMarkdownDocument(ctx, aliceViewer, privSpace.ID, spaces.CreateMarkdownInput{
+		Title:   "Secret Doc",
+		Content: "unsharedprivatetoken999 secret content",
+	}); err != nil {
+		t.Fatalf("CreateMarkdownDocument(priv): %v", err)
+	}
+	if _, err := svc.CreateMarkdownDocument(ctx, aliceViewer, grantSpace.ID, spaces.CreateMarkdownInput{
+		Title:   "Grant Doc",
+		Content: "sharedgranttoken999 shared content",
+	}); err != nil {
+		t.Fatalf("CreateMarkdownDocument(grant): %v", err)
+	}
+	if _, err := svc.CreateMarkdownDocument(ctx, aliceViewer, orgSpace.ID, spaces.CreateMarkdownInput{
+		Title:   "Org Doc",
+		Content: "sharedorgtoken999 org content",
+	}); err != nil {
+		t.Fatalf("CreateMarkdownDocument(org): %v", err)
+	}
+
+	// 1. ListSpaces & ListAllOrg: admin sees grantSpace and orgSpace, NOT privSpace.
+	listed, err := svc.ListSpaces(ctx, adminViewer)
+	if err != nil {
+		t.Fatalf("admin ListSpaces: %v", err)
+	}
+	seenListed := map[string]bool{}
+	for _, sp := range listed {
+		seenListed[sp.ID] = true
+	}
+	if seenListed[privSpace.ID] {
+		t.Fatalf("admin ListSpaces must not include Alice's unshared private Space")
+	}
+	if !seenListed[grantSpace.ID] || !seenListed[orgSpace.ID] {
+		t.Fatalf("admin ListSpaces must include Alice's shared Spaces, got %+v", seenListed)
+	}
+
+	allOrg, err := svc.ListAllOrg(ctx, adminViewer)
+	if err != nil {
+		t.Fatalf("admin ListAllOrg: %v", err)
+	}
+	seenOrg := map[string]bool{}
+	for _, sp := range allOrg {
+		seenOrg[sp.ID] = true
+	}
+	if seenOrg[privSpace.ID] {
+		t.Fatalf("admin ListAllOrg must not include Alice's unshared private Space")
+	}
+	if !seenOrg[grantSpace.ID] || !seenOrg[orgSpace.ID] {
+		t.Fatalf("admin ListAllOrg must include Alice's shared Spaces, got %+v", seenOrg)
+	}
+
+	// 2. CanViewSpace & GetSummary: admin denied on privSpace (false / 404), allowed on shared Spaces.
+	if ok, err := svc.CanViewSpace(ctx, orgID, adminUser.ID, true, privSpace.ID); err != nil || ok {
+		t.Fatalf("admin CanViewSpace(privSpace) = (%v, %v), want (false, nil)", ok, err)
+	}
+	if ok, err := svc.CanViewSpace(ctx, orgID, adminUser.ID, true, grantSpace.ID); err != nil || !ok {
+		t.Fatalf("admin CanViewSpace(grantSpace) = (%v, %v), want (true, nil)", ok, err)
+	}
+	if ok, err := svc.CanViewSpace(ctx, orgID, adminUser.ID, true, orgSpace.ID); err != nil || !ok {
+		t.Fatalf("admin CanViewSpace(orgSpace) = (%v, %v), want (true, nil)", ok, err)
+	}
+	var apiErr *spaces.APIError
+	if _, err := svc.GetSummary(ctx, adminViewer, privSpace.ID); !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
+		t.Fatalf("admin GetSummary(privSpace) = %v, want 404", err)
+	}
+	if got, err := svc.GetSummary(ctx, adminViewer, grantSpace.ID); err != nil || !got.CanEdit || !got.CanManage || !got.CanDelete {
+		t.Fatalf("admin GetSummary(grantSpace) = (%+v, %v), want editable/manageable/deletable", got, err)
+	}
+
+	// 3. Search: admin search does not return privSpace hits, does return grantSpace & orgSpace hits.
+	privHits, err := svc.Search(ctx, adminViewer, spaces.SearchRequest{Query: "unsharedprivatetoken999"})
+	if err != nil {
+		t.Fatalf("admin Search(priv): %v", err)
+	}
+	if len(privHits.Hits) != 0 {
+		t.Fatalf("admin Search must not return hits from unshared private Space, got %+v", privHits.Hits)
+	}
+	grantHits, err := svc.Search(ctx, adminViewer, spaces.SearchRequest{Query: "sharedgranttoken999"})
+	if err != nil || len(grantHits.Hits) == 0 {
+		t.Fatalf("admin Search(grant) = (%+v, %v), want hit", grantHits, err)
+	}
+
+	// 4. UpdateSpace, SoftDeleteSpace, HardDeleteSpace: admin gets 404 on privSpace, succeeds on grantSpace.
+	renamed := "Admin Rename"
+	if _, err := svc.UpdateSpace(ctx, adminViewer, privSpace.ID, spaces.UpdateSpaceInput{Name: &renamed}); !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
+		t.Fatalf("admin UpdateSpace(privSpace) = %v, want 404", err)
+	}
+	if err := svc.DeleteSpace(ctx, adminViewer, privSpace.ID, false); !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
+		t.Fatalf("admin SoftDelete(privSpace) = %v, want 404", err)
+	}
+	if err := svc.DeleteSpace(ctx, adminViewer, privSpace.ID, true); !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
+		t.Fatalf("admin HardDelete(privSpace) = %v, want 404", err)
+	}
+
+	// Alice soft-deletes privSpace -> admin does NOT see it in Trash (ListDeletedVisibleJSON) and cannot Restore or HardDelete it.
+	if err := svc.DeleteSpace(ctx, aliceViewer, privSpace.ID, false); err != nil {
+		t.Fatalf("alice SoftDelete(privSpace): %v", err)
+	}
+	adminTrashRaw, err := svc.ListDeletedVisibleJSON(ctx, orgID, adminUser.ID, true)
+	if err != nil {
+		t.Fatalf("admin ListDeletedVisibleJSON: %v", err)
+	}
+	var adminTrash []spaces.SpaceSummary
+	if err := json.Unmarshal(adminTrashRaw, &adminTrash); err != nil {
+		t.Fatalf("unmarshal adminTrash: %v", err)
+	}
+	for _, sp := range adminTrash {
+		if sp.ID == privSpace.ID {
+			t.Fatalf("admin Trash must not include Alice's unshared private Space")
+		}
+	}
+	if _, err := svc.RestoreSpace(ctx, adminViewer, privSpace.ID); !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
+		t.Fatalf("admin RestoreSpace(privSpace) = %v, want 404", err)
+	}
+	if err := svc.DeleteSpace(ctx, adminViewer, privSpace.ID, true); !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
+		t.Fatalf("admin HardDelete(trashed privSpace) = %v, want 404", err)
+	}
+
+	// Admin CAN edit, soft-delete, restore, and permanently delete Alice's shared grantSpace.
+	if _, err := svc.UpdateSpace(ctx, adminViewer, grantSpace.ID, spaces.UpdateSpaceInput{Name: &renamed}); err != nil {
+		t.Fatalf("admin UpdateSpace(grantSpace): %v", err)
+	}
+	if err := svc.DeleteSpace(ctx, adminViewer, grantSpace.ID, false); err != nil {
+		t.Fatalf("admin SoftDelete(grantSpace): %v", err)
+	}
+	if _, err := svc.RestoreSpace(ctx, adminViewer, grantSpace.ID); err != nil {
+		t.Fatalf("admin RestoreSpace(grantSpace): %v", err)
+	}
+	if err := svc.DeleteSpace(ctx, adminViewer, grantSpace.ID, true); err != nil {
+		t.Fatalf("admin HardDelete(grantSpace): %v", err)
+	}
+
+	// 5. Authorized admin updates that revoke the admin's own visibility return 200 with the updated summary,
+	// and subsequent GetSummary returns 404.
+	// Case A: admin transfers their own unshared private Space to Alice.
+	adminPriv, err := svc.CreateSpace(ctx, adminViewer, "Admin Private Handover", "", spaces.VisibilityPrivate)
+	if err != nil {
+		t.Fatalf("admin CreateSpace(private): %v", err)
+	}
+	transferred, err := svc.UpdateSpace(ctx, adminViewer, adminPriv.ID, spaces.UpdateSpaceInput{
+		OwnerUserID: &alice.ID,
+	})
+	if err != nil {
+		t.Fatalf("admin ownership transfer of unshared private Space failed: %v", err)
+	}
+	if transferred.OwnerUserID != alice.ID || transferred.CanEdit || transferred.CanManage {
+		t.Fatalf("unexpected transferred summary: %+v", transferred)
+	}
+	if _, err := svc.GetSummary(ctx, adminViewer, adminPriv.ID); !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
+		t.Fatalf("admin GetSummary after ownership transfer = %v, want 404", err)
+	}
+
+	// Case B: non-owner admin changes Alice's ungranted org-wide Space to private.
+	privVis := spaces.VisibilityPrivate
+	madePrivate, err := svc.UpdateSpace(ctx, adminViewer, orgSpace.ID, spaces.UpdateSpaceInput{
+		Visibility: &privVis,
+	})
+	if err != nil {
+		t.Fatalf("admin making org-wide Space private failed: %v", err)
+	}
+	if madePrivate.Visibility != spaces.VisibilityPrivate || madePrivate.CanEdit || madePrivate.CanManage {
+		t.Fatalf("unexpected madePrivate summary: %+v", madePrivate)
+	}
+	if _, err := svc.GetSummary(ctx, adminViewer, orgSpace.ID); !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
+		t.Fatalf("admin GetSummary after making orgSpace private = %v, want 404", err)
 	}
 }

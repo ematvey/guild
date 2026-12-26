@@ -581,10 +581,10 @@ func TestSharedProjectsAccessInstructionsAndMachineIsolation(t *testing.T) {
 		t.Fatalf("expected strict ACL to hide private linked space from Bob, got %+v", bobLinked.Spaces)
 	}
 
-	// Bob (not space owner) cannot run 1-click share-with-project on Alice's space.
+	// Bob (not space owner) cannot run 1-click share-with-project on Alice's unshared private space (strictly invisible -> 404).
 	rec = doReq(mux, bob, http.MethodPost, "/api/v1/projects/"+created.ID+"/spaces/"+privSpaceID+"/share-with-project", nil)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 when non-owner tries share-with-project, got %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when non-owner tries share-with-project on unshared private space, got %d %s", rec.Code, rec.Body.String())
 	}
 
 	// Alice clicks 1-click Share with project -> Bob & Carol now see the linked Space and MissingMembersCount drops to 0.
@@ -834,11 +834,19 @@ func TestLinkedSpacesHydratedAndExcludesTrashed(t *testing.T) {
 	}
 }
 
-func TestAdminLinksAndViewsPrivateSpaceInProject(t *testing.T) {
+func TestAdminCannotLinkOrViewUnsharedPrivateSpaceInProject(t *testing.T) {
 	pool, store, _, _, orgID, aliceID, bobID, _ := setupProjectFixture(t)
 	ctx := context.Background()
 
-	// Alice owns a private standalone Space with no grant to Bob (who is org admin).
+	carolID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'carol@example.com', '', 'member')`,
+		carolID, orgID,
+	); err != nil {
+		t.Fatalf("insert carol: %v", err)
+	}
+
+	// Alice owns an unshared private standalone Space with no space_access grants.
 	privSpaceID := crypto.UUIDv7()
 	if _, err := pool.Exec(ctx,
 		`INSERT INTO spaces (id, org_id, owner_user_id, name, description, visibility, auto_search, agent_writable, kind)
@@ -848,27 +856,73 @@ func TestAdminLinksAndViewsPrivateSpaceInProject(t *testing.T) {
 		t.Fatalf("insert private space: %v", err)
 	}
 
-	// Bob (org admin) creates a project and links Alice's private space.
-	proj, err := store.CreateWithOptions(ctx, orgID, bobID, projects.CreateOptions{Name: "Admin Project", IsAdmin: true})
-	if err != nil {
-		t.Fatalf("create project: %v", err)
+	// Bob (org admin) cannot link Alice's unshared private space into his project (neither at create nor via LinkSpace).
+	if _, err := store.CreateWithOptions(ctx, orgID, bobID, projects.CreateOptions{
+		Name:     "Admin Project With Private Space",
+		SpaceIDs: []string{privSpaceID},
+		IsAdmin:  true,
+	}); err == nil {
+		t.Fatal("expected admin CreateWithOptions with Alice's unshared private space to fail")
 	}
-	linked, err := store.LinkSpace(ctx, orgID, proj.ID, privSpaceID, bobID, true)
+	adminProj, err := store.CreateWithOptions(ctx, orgID, bobID, projects.CreateOptions{Name: "Admin Project", IsAdmin: true})
 	if err != nil {
-		t.Fatalf("admin LinkSpace failed: %v", err)
+		t.Fatalf("create admin project: %v", err)
+	}
+	if _, err := store.LinkSpace(ctx, orgID, adminProj.ID, privSpaceID, bobID, true); err == nil {
+		t.Fatal("expected admin LinkSpace on Alice's unshared private space to fail")
+	}
+
+	// Alice links her unshared private space to a shared Project that Bob (admin) can access.
+	sharedProj, err := store.CreateWithOptions(ctx, orgID, aliceID, projects.CreateOptions{Name: "Shared Project"})
+	if err != nil {
+		t.Fatalf("create shared project: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO project_access (project_id, user_id, level) VALUES ($1::uuid, $2::uuid, 'edit')`,
+		sharedProj.ID, bobID,
+	); err != nil {
+		t.Fatalf("share project with bob: %v", err)
+	}
+	if _, err := store.LinkSpace(ctx, orgID, sharedProj.ID, privSpaceID, aliceID, false); err != nil {
+		t.Fatalf("alice LinkSpace failed: %v", err)
+	}
+
+	// Admin (Bob) must NOT see Alice's unshared private space in ListLinkedSpaces, GetForCaller, or ShareSpaceWithProject.
+	items, err := store.ListLinkedSpaces(ctx, orgID, sharedProj.ID, bobID, true)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("expected admin ListLinkedSpaces to hide unshared private space, got len=%d err=%v", len(items), err)
+	}
+	got, err := store.GetForCaller(ctx, orgID, sharedProj.ID, bobID, true)
+	if err != nil || got.LinkedSpaceCount != 0 || len(got.LinkedSpaces) != 0 {
+		t.Fatalf("expected admin GetForCaller to hide unshared private linked space, got count=%d items=%+v err=%v",
+			got.LinkedSpaceCount, got.LinkedSpaces, err)
+	}
+	if _, err := store.ShareSpaceWithProject(ctx, orgID, sharedProj.ID, privSpaceID, bobID, true); err == nil {
+		t.Fatal("expected admin ShareSpaceWithProject on Alice's unshared private space to fail")
+	}
+
+	// Once Alice shares the space with Carol (via space_access), it is shared:
+	// Org admin (Bob) can now view it, link it, and manage it.
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO space_access (space_id, user_id, level) VALUES ($1::uuid, $2::uuid, 'read')`,
+		privSpaceID, carolID,
+	); err != nil {
+		t.Fatalf("share space with carol: %v", err)
+	}
+	linked, err := store.LinkSpace(ctx, orgID, adminProj.ID, privSpaceID, bobID, true)
+	if err != nil {
+		t.Fatalf("admin LinkSpace on shared space failed: %v", err)
 	}
 	if linked.SpaceID != privSpaceID || linked.Name != "Alice Private Notes" {
 		t.Fatalf("unexpected linked space: %+v", linked)
 	}
-
-	// Admin sees the linked private space in ListLinkedSpaces, GetForCaller, and ListForCaller.
-	items, err := store.ListLinkedSpaces(ctx, orgID, proj.ID, bobID, true)
+	items, err = store.ListLinkedSpaces(ctx, orgID, adminProj.ID, bobID, true)
 	if err != nil || len(items) != 1 || items[0].SpaceID != privSpaceID {
-		t.Fatalf("expected admin ListLinkedSpaces to include private space, got len=%d err=%v", len(items), err)
+		t.Fatalf("expected admin ListLinkedSpaces to include shared space, got len=%d err=%v", len(items), err)
 	}
-	got, err := store.GetForCaller(ctx, orgID, proj.ID, bobID, true)
+	got, err = store.GetForCaller(ctx, orgID, adminProj.ID, bobID, true)
 	if err != nil || got.LinkedSpaceCount != 1 || len(got.LinkedSpaces) != 1 || got.LinkedSpaces[0].SpaceID != privSpaceID {
-		t.Fatalf("expected admin GetForCaller to hydrate private linked space, got count=%d items=%+v err=%v",
+		t.Fatalf("expected admin GetForCaller to hydrate shared linked space, got count=%d items=%+v err=%v",
 			got.LinkedSpaceCount, got.LinkedSpaces, err)
 	}
 }

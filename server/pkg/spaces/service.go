@@ -527,7 +527,7 @@ func (s *Service) DeleteSpace(ctx context.Context, viewer Viewer, spaceID string
 		if !viewer.IsAdmin() {
 			return errForbidden("only an organization admin can permanently delete a space")
 		}
-		keys, err := s.store.HardDeleteSpace(ctx, viewer.OrgID, spaceID)
+		keys, err := s.store.HardDeleteSpace(ctx, viewer.OrgID, spaceID, viewer.UserID)
 		if err != nil {
 			return err
 		}

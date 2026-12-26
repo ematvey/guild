@@ -248,8 +248,8 @@ func TestSpaceMCPTools_DefinitionsSearchReadAccessAndPrompt(t *testing.T) {
 	if err := json.Unmarshal([]byte(adminListRes.Content), &adminList); err != nil {
 		t.Fatalf("decode admin spaces_list: %v", err)
 	}
-	if len(adminList.Spaces) != 2 {
-		t.Fatalf("expected admin to see 2 spaces, got %d", len(adminList.Spaces))
+	if len(adminList.Spaces) != 1 || adminList.Spaces[0].ID != orgSpace.ID {
+		t.Fatalf("expected admin to see only org space %s (not another member's unshared private space), got %+v", orgSpace.ID, adminList.Spaces)
 	}
 
 	// 3. spaces_search returns structured hits with /spaces/<sid>/doc/<did> citations and enforces access control.
