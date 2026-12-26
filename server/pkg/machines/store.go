@@ -233,13 +233,35 @@ func notifyMachinesTx(ctx context.Context, exec db.Querier, orgID, userID, machi
 }
 
 // notifyProjectFoldersTx tells the Project list to refresh after a machine root
-// changes, because Project local folder links cascade with the root.
-func notifyProjectFoldersTx(ctx context.Context, exec db.Querier, orgID, userID string) error {
-	payload, _ := json.Marshal(map[string]string{
-		"org_id":  orgID,
-		"user_id": userID,
-	})
-	return db.Notify(ctx, exec, "guild_projects", string(payload))
+// changes, because Project local folder links cascade with the root. When a
+// linked Project is shared with more Members than its owner, the refresh must
+// reach every Member in the Organization, not only the root owner.
+func notifyProjectFoldersTx(ctx context.Context, exec db.Querier, orgID, userID, rootID string) error {
+	var linked int
+	var shared bool
+	err := exec.QueryRow(ctx,
+		`SELECT COUNT(*),
+		        COALESCE(BOOL_OR(
+		          p.visibility = 'org'
+		          OR EXISTS (SELECT 1 FROM project_access g WHERE g.project_id = p.id)
+		        ), false)
+		 FROM project_machine_roots pmr
+		 JOIN projects p ON p.id = pmr.project_id AND p.org_id = $2
+		 WHERE pmr.root_id = $1::uuid`,
+		rootID, orgID,
+	).Scan(&linked, &shared)
+	if err != nil {
+		return err
+	}
+	if linked == 0 {
+		return nil
+	}
+	payload := map[string]string{"org_id": orgID, "user_id": userID}
+	if shared {
+		payload["user_id"] = ""
+	}
+	raw, _ := json.Marshal(payload)
+	return db.Notify(ctx, exec, "guild_projects", string(raw))
 }
 
 // NotifyStatus emits a guild_machine_status PG NOTIFY when a Machine goes online or offline.
@@ -529,7 +551,7 @@ func (s *Store) AddRoot(ctx context.Context, orgID, userID, machineID, folder, l
 		if err := notifyMachinesTx(ctx, tx, orgID, userID, machineID, "updated"); err != nil {
 			return err
 		}
-		return notifyProjectFoldersTx(ctx, tx, orgID, userID)
+		return notifyProjectFoldersTx(ctx, tx, orgID, userID, out.ID)
 	})
 	if err != nil {
 		return nil, err
@@ -545,21 +567,30 @@ func (s *Store) RemoveRoot(ctx context.Context, orgID, userID, machineID, rootID
 		return errBadRequest("machine_id and root_id are required")
 	}
 	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx,
+		var rootExists bool
+		if err := tx.QueryRow(ctx,
+			`SELECT EXISTS (
+			   SELECT 1 FROM machine_roots
+			   WHERE id = $1::uuid AND org_id = $2 AND user_id = $3 AND machine_id = $4
+			 )`,
+			rootID, orgID, userID, machineID,
+		).Scan(&rootExists); err != nil {
+			return err
+		}
+		if !rootExists {
+			return errNotFound("no such folder")
+		}
+		if err := notifyProjectFoldersTx(ctx, tx, orgID, userID, rootID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
 			`DELETE FROM machine_roots
 			 WHERE id = $1::uuid AND org_id = $2 AND user_id = $3 AND machine_id = $4`,
 			rootID, orgID, userID, machineID,
-		)
-		if err != nil {
+		); err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return errNotFound("no such folder")
-		}
-		if err := notifyMachinesTx(ctx, tx, orgID, userID, machineID, "updated"); err != nil {
-			return err
-		}
-		return notifyProjectFoldersTx(ctx, tx, orgID, userID)
+		return notifyMachinesTx(ctx, tx, orgID, userID, machineID, "updated")
 	})
 }
 
@@ -624,6 +655,32 @@ func (s *Store) Deauthorize(ctx context.Context, orgID, userID, machineID string
 			return err
 		}
 
+		rows, err := tx.Query(ctx,
+			`SELECT id::text FROM machine_roots
+			 WHERE org_id = $1 AND user_id = $2 AND machine_id = $3`,
+			orgID, userID, machineID,
+		)
+		if err != nil {
+			return err
+		}
+		var rootIDs []string
+		for rows.Next() {
+			var rootID string
+			if err := rows.Scan(&rootID); err != nil {
+				rows.Close()
+				return err
+			}
+			rootIDs = append(rootIDs, rootID)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, rootID := range rootIDs {
+			if err := notifyProjectFoldersTx(ctx, tx, orgID, userID, rootID); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(ctx,
 			`UPDATE chats SET machine_id = NULL, machine_label = NULL WHERE machine_id = $1 AND org_id = $2`,
 			machineID, orgID,

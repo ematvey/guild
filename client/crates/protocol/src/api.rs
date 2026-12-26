@@ -100,6 +100,10 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked_spaces: Option<Vec<LinkedProjectSpace>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_folder_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_folders: Option<Vec<LocalProjectFolder>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_count: Option<u32>,
     pub created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -124,6 +128,22 @@ pub struct LinkedProjectSpace {
     pub missing_org_wide: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub can_share_space: Option<bool>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct LocalProjectFolder {
+    pub root_id: Uuid,
+    pub owner_user_id: Uuid,
+    pub owner_label: String,
+    pub label: String,
+    pub mine: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_name: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 

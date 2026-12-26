@@ -44,6 +44,9 @@ Use the project checks:
 - Run the broader check suite when the change touches shared behavior.
 - Check `git diff` for personal identifiers, installation details, and stale
   or historical wording in documents and comments.
+- For any change that affects the user interface, record a browser video that
+  shows the cursor moving and performing the changed actions, and attach it to
+  the pull request.
 - Do not commit credentials, hostnames, addresses, or deployment values of a
   particular installation.
 
