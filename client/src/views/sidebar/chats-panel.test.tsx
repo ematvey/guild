@@ -450,6 +450,158 @@ describe("ChatsPanel history pagination", () => {
     ).toBeDefined();
   });
 
+  it("loads missing project chats newer than the displayed cutoff before rendering the merged list", () => {
+    const onLoadMoreProject = vi.fn();
+    const proj = project("p-newer", "Newer project");
+    const projectChats = Array.from({ length: 5 }, (_, index) => ({
+      ...chat(`p-${index + 1}`, `Project chat ${index + 1}`, proj.id),
+      archived: false,
+      last_activity_at: `2026-01-10T0${5 - index}:00:00Z`,
+    }));
+    const looseChats = Array.from({ length: 30 }, (_, index) => ({
+      ...chat(`u-${index + 1}`, `Loose chat ${index + 1}`, null),
+      archived: false,
+      last_activity_at: `2026-01-01T00:${String(59 - index).padStart(2, "0")}:00Z`,
+    }));
+    render(
+      <ChatsPanel
+        grouping={sidebarGrouping([...projectChats, ...looseChats])}
+        projects={[proj]}
+        archivedProjects={[]}
+        loadingChats={false}
+        chatId={null}
+        onOpenChat={() => {}}
+        hasMoreProject={(id) => id === proj.id}
+        onLoadMoreProject={onLoadMoreProject}
+      />,
+    );
+    expect(onLoadMoreProject).toHaveBeenCalledTimes(1);
+    expect(onLoadMoreProject).toHaveBeenCalledWith(proj.id);
+  });
+
+  it("waits for a user retry after recent automatic pagination fails", () => {
+    const onLoadMoreRecent = vi.fn();
+    const proj = project("p-old", "Old project");
+    const projectChat = {
+      ...chat("p-older", "Older project chat", proj.id),
+      archived: false,
+      last_activity_at: "2026-01-01T00:00:00Z",
+    };
+    const looseChat = {
+      ...chat("u-newer", "Newer loose chat", null),
+      archived: false,
+      last_activity_at: "2026-01-10T00:00:00Z",
+    };
+    render(
+      <ChatsPanel
+        grouping={sidebarGrouping([projectChat, looseChat])}
+        projects={[proj]}
+        archivedProjects={[]}
+        loadingChats={false}
+        chatId={null}
+        onOpenChat={() => {}}
+        hasMoreRecent
+        recentPageFailed
+        onLoadMoreRecent={onLoadMoreRecent}
+      />,
+    );
+    expect(onLoadMoreRecent).not.toHaveBeenCalled();
+    const chatsRegion = within(screen.getByRole("region", { name: "Chats" }));
+    fireEvent.click(chatsRegion.getByRole("button", { name: "Show more" }));
+    expect(onLoadMoreRecent).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for a user retry after project automatic pagination fails", () => {
+    const onLoadMoreProject = vi.fn();
+    const proj = project("p-newer", "Newer project");
+    const projectChats = Array.from({ length: 5 }, (_, index) => ({
+      ...chat(`p-${index + 1}`, `Project chat ${index + 1}`, proj.id),
+      archived: false,
+      last_activity_at: `2026-01-10T0${5 - index}:00:00Z`,
+    }));
+    const looseChats = Array.from({ length: 30 }, (_, index) => ({
+      ...chat(`u-${index + 1}`, `Loose chat ${index + 1}`, null),
+      archived: false,
+      last_activity_at: `2026-01-01T00:${String(59 - index).padStart(2, "0")}:00Z`,
+    }));
+    render(
+      <ChatsPanel
+        grouping={sidebarGrouping([...projectChats, ...looseChats])}
+        projects={[proj]}
+        archivedProjects={[]}
+        loadingChats={false}
+        chatId={null}
+        onOpenChat={() => {}}
+        hasMoreProject={(id) => id === proj.id}
+        projectPageFailed={(id) => id === proj.id}
+        onLoadMoreProject={onLoadMoreProject}
+      />,
+    );
+    expect(onLoadMoreProject).not.toHaveBeenCalled();
+    const chatsRegion = within(screen.getByRole("region", { name: "Chats" }));
+    fireEvent.click(chatsRegion.getByRole("button", { name: "Show more" }));
+    expect(onLoadMoreProject).toHaveBeenCalledWith(proj.id);
+  });
+
+  it("bounds automatic pagination to the requested page when an old pinned chat is selected", () => {
+    const onLoadMoreRecent = vi.fn();
+    const newerChats = Array.from({ length: 30 }, (_, index) => ({
+      ...chat(`u-${index + 1}`, `Newer chat ${index + 1}`, null),
+      archived: false,
+      last_activity_at: `2026-01-02T00:${String(59 - index).padStart(2, "0")}:00Z`,
+    }));
+    const selected = {
+      ...chat("old-pinned", "Old pinned", null),
+      archived: false,
+      pinned_at: "2026-01-01T00:00:00Z",
+      last_activity_at: "2025-01-01T00:00:00Z",
+    };
+    render(
+      <ChatsPanel
+        grouping={sidebarGrouping([...newerChats, selected])}
+        projects={[]}
+        archivedProjects={[]}
+        loadingChats={false}
+        chatId={selected.id}
+        onOpenChat={() => {}}
+        hasMoreRecent
+        onLoadMoreRecent={onLoadMoreRecent}
+      />,
+    );
+    expect(onLoadMoreRecent).not.toHaveBeenCalled();
+  });
+
+  it("fetches more project rows on Show more even when loaded rows fill the next page", () => {
+    const onLoadMoreProject = vi.fn();
+    const proj = project("p-old", "Older project");
+    const projectChats = Array.from({ length: 5 }, (_, index) => ({
+      ...chat(`p-${index + 1}`, `Project chat ${index + 1}`, proj.id),
+      archived: false,
+      last_activity_at: `2025-12-10T0${5 - index}:00:00Z`,
+    }));
+    const looseChats = Array.from({ length: RECENT_PAGE_INITIAL + RECENT_PAGE_STEP + 10 }, (_, index) => ({
+      ...chat(`u-${index + 1}`, `Loose chat ${index + 1}`, null),
+      archived: false,
+      last_activity_at: `2026-01-01T00:${String(59 - (index % 60)).padStart(2, "0")}:00Z`,
+    }));
+    render(
+      <ChatsPanel
+        grouping={sidebarGrouping([...projectChats, ...looseChats])}
+        projects={[proj]}
+        archivedProjects={[]}
+        loadingChats={false}
+        chatId={null}
+        onOpenChat={() => {}}
+        hasMoreProject={(id) => id === proj.id}
+        onLoadMoreProject={onLoadMoreProject}
+      />,
+    );
+    onLoadMoreProject.mockClear();
+    const chatsRegion = within(screen.getByRole("region", { name: "Chats" }));
+    fireEvent.click(chatsRegion.getByRole("button", { name: "Show more" }));
+    expect(onLoadMoreProject).toHaveBeenCalledWith(proj.id);
+  });
+
   it("paginates active project threads from the merged Chats section when only an active project has more pages", () => {
     const onLoadMoreRecent = vi.fn();
     const onLoadMoreProject = vi.fn();

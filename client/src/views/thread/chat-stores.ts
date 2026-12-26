@@ -25,6 +25,8 @@ export interface ChatScopePagination {
   hasMore: boolean;
   cursor: ChatListCursor | null;
   loading: boolean;
+  /** True when the last page request failed; automatic pagination waits for a retry. */
+  failed?: boolean;
   /** True once the user has loaded at least one older page in this scope. */
   paged: boolean;
 }
@@ -44,7 +46,13 @@ export interface ChatPaginationState {
 const ARCHIVED_PAGE_INITIAL = 30;
 const ARCHIVED_PAGE_STEP = 50;
 
-const emptyScope = (): ChatScopePagination => ({ hasMore: false, cursor: null, loading: false, paged: false });
+const emptyScope = (): ChatScopePagination => ({
+  hasMore: false,
+  cursor: null,
+  loading: false,
+  failed: false,
+  paged: false,
+});
 const emptyPagination = (): ChatPaginationState => ({
   recent: emptyScope(),
   projects: {},
@@ -287,16 +295,28 @@ export function applyChatList(rows: ChatSummary[], meta?: ThreadListMeta): void 
   const nextRecent: ChatScopePagination = !hasMoreRecent
     ? emptyScope()
     : prevPagination.recent.paged
-      ? { ...prevPagination.recent, cursor: prevPagination.recent.cursor ?? headRecentCursor }
-      : { hasMore: true, cursor: headRecentCursor, loading: prevPagination.recent.loading, paged: false };
+      ? { ...prevPagination.recent, cursor: prevPagination.recent.cursor ?? headRecentCursor, failed: false }
+      : {
+          hasMore: true,
+          cursor: headRecentCursor,
+          loading: prevPagination.recent.loading,
+          failed: false,
+          paged: false,
+        };
 
   const nextProjects: Record<string, ChatScopePagination> = {};
   for (const pid of projectHasMoreSet) {
     const existing = prevPagination.projects[pid];
     const headCursor = headProjectCursors.get(pid) ?? null;
     nextProjects[pid] = existing?.paged
-      ? { ...existing, cursor: existing.cursor ?? headCursor }
-      : { hasMore: true, cursor: headCursor, loading: existing?.loading ?? false, paged: false };
+      ? { ...existing, cursor: existing.cursor ?? headCursor, failed: false }
+      : {
+          hasMore: true,
+          cursor: headCursor,
+          loading: existing?.loading ?? false,
+          failed: false,
+          paged: false,
+        };
   }
 
   chatPaginationStore.set({
@@ -513,7 +533,7 @@ export async function loadMoreRecentChats(): Promise<void> {
   const startSeq = mutationSeq;
   chatPaginationStore.update((prev) => ({
     ...prev,
-    recent: { ...prev.recent, loading: true },
+    recent: { ...prev.recent, loading: true, failed: false },
   }));
 
   try {
@@ -536,6 +556,7 @@ export async function loadMoreRecentChats(): Promise<void> {
         hasMore: page.hasMore,
         cursor: page.nextCursor ?? prev.recent.cursor,
         loading: false,
+        failed: false,
         paged: true,
       },
     }));
@@ -543,7 +564,7 @@ export async function loadMoreRecentChats(): Promise<void> {
     if (gen !== storeGeneration) return;
     chatPaginationStore.update((prev) => ({
       ...prev,
-      recent: { ...prev.recent, loading: false },
+      recent: { ...prev.recent, loading: false, failed: true },
     }));
     toast.error("Could not load more chats");
   }
@@ -569,7 +590,7 @@ export async function loadMoreProjectChats(projectId: string): Promise<void> {
     ...prev,
     projects: {
       ...prev.projects,
-      [projectId]: { ...(prev.projects[projectId] ?? scope), loading: true },
+      [projectId]: { ...(prev.projects[projectId] ?? scope), loading: true, failed: false },
     },
   }));
 
@@ -595,6 +616,7 @@ export async function loadMoreProjectChats(projectId: string): Promise<void> {
           hasMore: page.hasMore,
           cursor: page.nextCursor ?? prev.projects[projectId]?.cursor ?? cursor,
           loading: false,
+          failed: false,
           paged: true,
         },
       },
@@ -605,7 +627,7 @@ export async function loadMoreProjectChats(projectId: string): Promise<void> {
       ...prev,
       projects: {
         ...prev.projects,
-        [projectId]: { ...(prev.projects[projectId] ?? scope), loading: false },
+        [projectId]: { ...(prev.projects[projectId] ?? scope), loading: false, failed: true },
       },
     }));
     toast.error("Could not load more project chats");

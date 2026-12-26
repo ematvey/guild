@@ -303,7 +303,6 @@ function GuildMcpServerBlock() {
     try {
       await revokeGuildMcpClient(client.id);
       toast.success("Client revoked", { description: client.client_name });
-      info.reload();
     } catch (e) {
       toast.error("Could not revoke client", { description: e instanceof Error ? e.message : String(e) });
     } finally {
