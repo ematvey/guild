@@ -13,6 +13,19 @@ CREATE TABLE IF NOT EXISTS project_machine_roots (
 CREATE INDEX IF NOT EXISTS project_machine_roots_root_idx
     ON project_machine_roots (root_id);
 
+-- Backfill: ensure every legacy Project binding has an approved root, including
+-- archived Projects that migration 0185 intentionally skipped.
+INSERT INTO machine_roots (org_id, user_id, machine_id, label, folder)
+SELECT p.org_id, p.user_id, p.machine_id, COALESCE(NULLIF(trim(p.name), ''), p.folder), p.folder
+FROM projects p
+JOIN machines m
+  ON m.machine_id = p.machine_id
+ AND m.org_id = p.org_id
+ AND m.user_id = p.user_id
+WHERE p.machine_id <> ''
+  AND p.folder <> ''
+ON CONFLICT (org_id, user_id, machine_id, folder) DO NOTHING;
+
 -- Backfill: link each legacy Project folder binding to its approved root.
 INSERT INTO project_machine_roots (project_id, root_id)
 SELECT p.id, r.id

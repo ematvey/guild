@@ -229,6 +229,7 @@ export function FolderBrowser({
           {state.cwd}
         </FadeText>
         <Button
+          type="button"
           size="sm"
           className="shrink-0"
           disabled={!confirmable}

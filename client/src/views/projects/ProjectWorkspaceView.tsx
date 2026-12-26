@@ -1868,6 +1868,7 @@ export function ProjectWorkspaceView({
           {selectedAddMachine ? (
             <div className="flex min-h-64 min-w-0 flex-1 flex-col">
               <RemotePathSpecifier
+                key={selectedAddMachine.machine_id}
                 machineId={selectedAddMachine.machine_id}
                 os={selectedAddMachine.os}
                 onConfirm={(folder) => void handleAddAndLinkFolder(selectedAddMachine, folder)}

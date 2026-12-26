@@ -21,7 +21,7 @@ describe("MachineSection", () => {
     const machine: machinesApi.MachineInfo = {
       machine_id: "machine-alice",
       name: "My Workstation",
-      device_name: "FUNBOX",
+      device_name: "WORKSTATION-A",
       os: "windows",
       os_version: "11",
       app_version: "0.10.16",
@@ -37,7 +37,7 @@ describe("MachineSection", () => {
 
     render(<MachineSection />);
 
-    expect(screen.getByText(/Device name: FUNBOX/)).toBeDefined();
+    expect(screen.getByText(/Device name: WORKSTATION-A/)).toBeDefined();
     expect(screen.getByText(/windows 11/)).toBeDefined();
     expect(screen.getByText(/Guild 0.10.16/)).toBeDefined();
 

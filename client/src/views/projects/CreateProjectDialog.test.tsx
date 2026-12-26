@@ -181,6 +181,23 @@ describe("CreateProjectDialog", () => {
     );
   });
 
+  it("clears a pending new Space from the Cloud picker", () => {
+    applySpaceList([], true);
+    applyMachineList([]);
+
+    render(<CreateProjectDialog open onOpenChange={() => {}} />);
+
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Draft Project" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Cloud/ }));
+    fireEvent.click(screen.getByRole("button", { name: /New space/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Use this space" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Cloud/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear selection" }));
+
+    expect(screen.getByText("Choose a Space →")).toBeDefined();
+    expect((screen.getByRole("button", { name: "Create project" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("creates a new Space from the Cloud picker and links it to the project", async () => {
     const createdSpace = makeSpace("018f0b7c-0000-7000-8000-000000000064", "Cloud Project");
     applySpaceList([], true);

@@ -465,13 +465,14 @@ export function CreateProjectDialog({
                     newHint={spacesReady && !canCreateSpace ? "Not available" : undefined}
                   />
                   <div className="flex justify-end gap-2 pt-1">
-                    {selectedSpaceId && (
+                    {(selectedSpaceId || newSpaceDraft) && (
                       <Button
                         type="button"
                         variant="ghost"
                         size="sm"
                         onClick={() => {
                           setSelectedSpaceId(null);
+                          setNewSpaceDraft(null);
                           closePicker();
                         }}
                       >

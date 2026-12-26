@@ -271,6 +271,37 @@ func notifyProjectFoldersTx(ctx context.Context, exec db.Querier, orgID, userID,
 	return db.Notify(ctx, exec, "guild_projects", string(raw))
 }
 
+// notifyMachineProjectsTx refreshes Projects whose linked folders belong to the
+// changed Machine, because Project local_folders hydrate the machine name/id.
+func notifyMachineProjectsTx(ctx context.Context, exec db.Querier, orgID, userID, machineID string) error {
+	var linked int
+	var shared bool
+	err := exec.QueryRow(ctx,
+		`SELECT COUNT(*),
+		        COALESCE(BOOL_OR(
+		          p.visibility = 'org'
+		          OR EXISTS (SELECT 1 FROM project_access g WHERE g.project_id = p.id)
+		        ), false)
+		 FROM project_machine_roots pmr
+		 JOIN machine_roots r ON r.id = pmr.root_id
+		 JOIN projects p ON p.id = pmr.project_id AND p.org_id = $2
+		 WHERE r.machine_id = $1`,
+		machineID, orgID,
+	).Scan(&linked, &shared)
+	if err != nil {
+		return err
+	}
+	if linked == 0 {
+		return nil
+	}
+	payload := map[string]string{"org_id": orgID, "user_id": userID}
+	if shared {
+		payload["user_id"] = ""
+	}
+	raw, _ := json.Marshal(payload)
+	return db.Notify(ctx, exec, "guild_projects", string(raw))
+}
+
 // NotifyStatus emits a guild_machine_status PG NOTIFY when a Machine goes online or offline.
 func (s *Store) NotifyStatus(ctx context.Context, orgID, userID, machineID string, online bool) error {
 	payload, _ := json.Marshal(map[string]any{
@@ -347,7 +378,10 @@ func (s *Store) UpsertConnected(ctx context.Context, in UpsertInput) (*UpsertOut
 				return err
 			}
 			outcome.Row = *updated
-			return notifyMachinesTx(ctx, tx, in.OrgID, in.UserID, in.MachineID, "updated")
+			if err := notifyMachinesTx(ctx, tx, in.OrgID, in.UserID, in.MachineID, "updated"); err != nil {
+				return err
+			}
+			return notifyMachineProjectsTx(ctx, tx, in.OrgID, in.UserID, in.MachineID)
 		}
 
 		// New registration: adopt same-org same-user fingerprint if present.
@@ -386,7 +420,10 @@ func (s *Store) UpsertConnected(ctx context.Context, in UpsertInput) (*UpsertOut
 				}
 				outcome.Row = *adopted
 				outcome.AdoptedFrom = &oldID
-				return notifyMachinesTx(ctx, tx, in.OrgID, in.UserID, in.MachineID, "adopted")
+				if err := notifyMachinesTx(ctx, tx, in.OrgID, in.UserID, in.MachineID, "adopted"); err != nil {
+					return err
+				}
+				return notifyMachineProjectsTx(ctx, tx, in.OrgID, in.UserID, in.MachineID)
 			}
 		}
 
@@ -401,7 +438,10 @@ func (s *Store) UpsertConnected(ctx context.Context, in UpsertInput) (*UpsertOut
 			return err
 		}
 		outcome.Row = *inserted
-		return notifyMachinesTx(ctx, tx, in.OrgID, in.UserID, in.MachineID, "created")
+		if err := notifyMachinesTx(ctx, tx, in.OrgID, in.UserID, in.MachineID, "created"); err != nil {
+			return err
+		}
+		return notifyMachineProjectsTx(ctx, tx, in.OrgID, in.UserID, in.MachineID)
 	})
 	if err != nil {
 		return nil, err
@@ -641,7 +681,10 @@ func (s *Store) Update(ctx context.Context, orgID, userID, machineID string, pat
 			}
 		}
 		updated = m
-		return notifyMachinesTx(ctx, tx, orgID, userID, machineID, "updated")
+		if err := notifyMachinesTx(ctx, tx, orgID, userID, machineID, "updated"); err != nil {
+			return err
+		}
+		return notifyMachineProjectsTx(ctx, tx, orgID, userID, machineID)
 	})
 	if err != nil {
 		return nil, err
