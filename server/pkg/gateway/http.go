@@ -27,7 +27,8 @@ import (
 // ServerConfig configures the standalone guild-gateway HTTP handler.
 type ServerConfig struct {
 	InternalKey      string // shared secret authenticating guild-server & internal callers
-	PublicOrigin     string // public origin used for /oauth/mcp/callback
+	PublicOrigin     string // public origin used for /oauth/mcp/callback and MCP server metadata
+	Version          string // build version advertised in MCP serverInfo
 	OIDCIssuer       string
 	OIDCJWKSURL      string
 	OIDCRolesClaim   string
@@ -90,6 +91,7 @@ func NewServer(store *Store, cfg ServerConfig) *Server {
 	oauthMgr := NewOAuthManager(store, mcpClient, cfg.URLPolicy, cfg.StateSecret, cfg.PublicOrigin)
 	router := NewMCPRouter(store, oauthMgr, mcpClient, cfg.URLPolicy)
 	router.setGuildServer(cfg.GuildServerURL, cfg.GuildInternalKey)
+	router.setServerMetadata(cfg.Version, cfg.PublicOrigin)
 	llmProxy := NewLLMProxy(store)
 	var verifier *JWKSVerifier
 	if cfg.OIDCIssuer != "" || cfg.OIDCJWKSURL != "" {

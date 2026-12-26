@@ -59,6 +59,9 @@ type MCPRouter struct {
 	guildServerURL   string
 	guildInternalKey string
 	guildHTTPClient  *http.Client
+
+	version      string
+	publicOrigin string
 }
 
 func discoveredToolsEqual(a, b []DiscoveredTool) bool {
@@ -97,6 +100,7 @@ func NewMCPRouter(store *Store, oauth *OAuthManager, mcpClient *mcp.Client, poli
 		mcpClient:       mcpClient,
 		policy:          policy,
 		guildHTTPClient: &http.Client{Timeout: 20 * time.Second},
+		version:         "dev",
 	}
 }
 
@@ -985,13 +989,14 @@ func (r *MCPRouter) ServeMCP(w http.ResponseWriter, req *http.Request, caller *C
 		if onlySlug == "" && via == "mcp" {
 			capabilities["resources"] = map[string]any{}
 		}
+		serverInfo, instructions := r.mcpServerIdentity(req.Context(), caller, onlySlug, via)
 		result := map[string]any{
 			"protocolVersion": mcp.ProtocolVersion,
 			"capabilities":    capabilities,
-			"serverInfo":      map[string]string{"name": "guild-gateway", "version": "0.8.0"},
+			"serverInfo":      serverInfo,
 		}
-		if onlySlug == "" && via == "mcp" {
-			result["instructions"] = guildSkillInstructions
+		if instructions != "" {
+			result["instructions"] = instructions
 		}
 		writeRPCResult(w, rpcReq.ID, result)
 	case "notifications/initialized":
@@ -999,7 +1004,7 @@ func (r *MCPRouter) ServeMCP(w http.ResponseWriter, req *http.Request, caller *C
 	case "ping":
 		writeRPCResult(w, rpcReq.ID, map[string]any{})
 	case "server/discover":
-		r.handleServerDiscover(w, rpcReq.ID, caller, onlySlug, via)
+		r.handleServerDiscover(w, rpcReq.ID, ctx, caller, onlySlug, via)
 	case "resources/list":
 		r.handleResourcesList(w, rpcReq.ID, ctx, caller, onlySlug, via)
 	case "resources/read":
@@ -1136,6 +1141,28 @@ func (r *MCPRouter) advertisedToolsForCaller(
 	onlySlug string,
 	external bool,
 ) ([]advertisedToolEntry, error) {
+	return r.advertisedToolsForCallerMode(ctx, caller, onlySlug, external, true)
+}
+
+func (r *MCPRouter) advertisedToolsForCallerCached(
+	ctx context.Context,
+	caller *CallerIdentity,
+	onlySlug string,
+	external bool,
+) ([]advertisedToolEntry, error) {
+	return r.advertisedToolsForCallerMode(ctx, caller, onlySlug, external, false)
+}
+
+func (r *MCPRouter) advertisedToolsForCallerMode(
+	ctx context.Context,
+	caller *CallerIdentity,
+	onlySlug string,
+	external bool,
+	probe bool,
+) ([]advertisedToolEntry, error) {
+	if r == nil || r.store == nil || caller == nil {
+		return nil, nil
+	}
 	integrations, err := r.store.CachedIntegrations(ctx, caller.OrgID)
 	if err != nil {
 		return nil, err
@@ -1168,12 +1195,20 @@ func (r *MCPRouter) advertisedToolsForCaller(
 		// Strict per-connection isolation: serve tools ONLY from the single winning connection.
 		var connTools []DiscoveredTool
 		if win.UsePersonal {
-			mc = r.ensureMemberConnectionTools(ctx, it, caller, mc)
-			if mc != nil {
+			if probe {
+				mc = r.ensureMemberConnectionTools(ctx, it, caller, mc)
+				if mc != nil {
+					connTools = mc.DiscoveredTools
+				}
+			} else if mc != nil && mc.Status == "connected" {
 				connTools = mc.DiscoveredTools
 			}
 		} else if win.SharedConn != nil {
-			connTools, _ = r.ensureSharedConnectionTools(ctx, it, win.SharedConn, caller)
+			if probe {
+				connTools, _ = r.ensureSharedConnectionTools(ctx, it, win.SharedConn, caller)
+			} else {
+				connTools = win.SharedConn.DiscoveredTools
+			}
 		}
 
 		for _, dt := range connTools {
