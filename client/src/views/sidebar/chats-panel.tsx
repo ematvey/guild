@@ -251,21 +251,22 @@ export const ChatsPanel = memo(function ChatsPanel({
         );
   const orphanedProjectChats = orphanedProjectEntries.flatMap(([, chats]) => chats);
   const orphanedProjectChatIds = new Set(orphanedProjectChats.map((chat) => chat.id));
-  const orphanedProjectIdsWithMore = orphanedProjectEntries
-    .map(([id]) => id)
-    .filter((id) => Boolean(hasMoreProject?.(id)));
-  const hasMoreOrphanedProjects = orphanedProjectIdsWithMore.length > 0;
-  const loadingMoreOrphanedProjects = orphanedProjectEntries.some(([id]) => Boolean(loadingMoreProject?.(id)));
+  const recentProjectIds = [
+    ...(projects?.map((project) => project.id) ?? []),
+    ...orphanedProjectEntries.map(([id]) => id),
+  ];
+  const recentProjectIdsWithMore = recentProjectIds.filter((id) => Boolean(hasMoreProject?.(id)));
+  const hasMoreRecentProjects = recentProjectIdsWithMore.length > 0;
+  const loadingMoreRecentProjects = recentProjectIds.some((id) => Boolean(loadingMoreProject?.(id)));
   const allLiveChats = [
     ...grouping.visible,
     ...orphanedProjectChats,
     ...Object.entries(grouping.chatsByProject).flatMap(([id, chats]) => (activeProjectIds.has(id) ? chats : [])),
   ].sort(byRecentActivity);
-  // Ungrouped chats (and orphaned project chats) live under "Chats"; visible project threads live under "Projects".
-  const recent =
-    orphanedProjectChats.length > 0
-      ? [...grouping.visible, ...orphanedProjectChats].sort(byRecentActivity)
-      : grouping.visible;
+  // All live chats (ungrouped, active project, and orphaned project) appear in "Chats"
+  // sorted by recent activity; active project threads also remain grouped under "Projects",
+  // and pinned items also appear as shortcuts under "Pinned".
+  const recent = allLiveChats;
   const renderChat = (chat: ChatSummary, { restricted = false, showChatIcon = false, showActivity = false } = {}) => {
     const sharedInbox = chat.shared_agent_inbox === true;
     const hideProjectMeta = orphanedProjectChatIds.has(chat.id);
@@ -426,7 +427,6 @@ export const ChatsPanel = memo(function ChatsPanel({
   );
   const activeHistoryIndex = chatId === null ? -1 : history.findIndex((chat) => chat.id === chatId);
   const recentLimit = Math.max(limits.recent ?? RECENT_PAGE_INITIAL, activeHistoryIndex + 1);
-  const unpinnedProjects = (projects ?? []).filter((project) => !project.pinned_at);
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col text-sm">
       <div className="px-2">
@@ -496,14 +496,10 @@ export const ChatsPanel = memo(function ChatsPanel({
           }
         >
           {projects === null && <SkeletonRows rows={3} className="[&>div]:h-8 [&>div]:px-2" />}
-          {projects !== null && unpinnedProjects.length === 0 && (
-            <p className="px-2 py-1 text-sm text-muted-foreground">
-              {pins.some((p) => projects.some((pr) => pr.id === p.id))
-                ? "All projects are pinned."
-                : "No projects yet."}
-            </p>
+          {projects !== null && projects.length === 0 && (
+            <p className="px-2 py-1 text-sm text-muted-foreground">No projects yet.</p>
           )}
-          {unpinnedProjects.map((project) => renderProject(project))}
+          {(projects ?? []).map((project) => renderProject(project))}
         </ChatSection>
         <ChatSection
           label={historyFilter === "chats" ? "Chats" : historyFilter === "tasks" ? "Tasks" : "Chats"}
@@ -538,23 +534,25 @@ export const ChatsPanel = memo(function ChatsPanel({
         >
           {loadingChats && <SkeletonRows rows={5} className="[&>div]:h-8 [&>div]:px-2" />}
           {!loadingChats && history.slice(0, recentLimit).map((chat) => renderChat(chat))}
-          {!loadingChats && (history.length > recentLimit || hasMoreRecent || hasMoreOrphanedProjects) && (
+          {!loadingChats && (history.length > recentLimit || hasMoreRecent || hasMoreRecentProjects) && (
             <button
               type="button"
-              disabled={loadingMoreRecent || loadingMoreOrphanedProjects}
+              disabled={loadingMoreRecent || loadingMoreRecentProjects}
               onClick={() => {
                 const nextLimit = recentLimit + RECENT_PAGE_STEP;
                 setLimits((current) => ({ ...current, recent: nextLimit }));
-                if (hasMoreRecent && history.length < nextLimit) {
-                  onLoadMoreRecent?.();
-                }
-                for (const pid of orphanedProjectIdsWithMore) {
-                  onLoadMoreProject?.(pid);
+                if (history.length < nextLimit) {
+                  if (hasMoreRecent) {
+                    onLoadMoreRecent?.();
+                  }
+                  for (const pid of recentProjectIdsWithMore) {
+                    onLoadMoreProject?.(pid);
+                  }
                 }
               }}
               className="ml-1.5 mt-1 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
             >
-              {loadingMoreRecent || loadingMoreOrphanedProjects ? "Loading…" : "Show more"}
+              {loadingMoreRecent || loadingMoreRecentProjects ? "Loading…" : "Show more"}
             </button>
           )}
           {!loadingChats && history.length === 0 && (

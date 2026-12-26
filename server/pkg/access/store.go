@@ -178,11 +178,13 @@ func (s *Store) Level(ctx context.Context, orgID string, kind Kind, itemID, user
 		return "", errBadRequest("kind must be agent, app, space, or project")
 	}
 	var visibility, ownerID, spaceKind string
+	var spaceShared bool
 	var levels []string
 	var err error
 	if kind == KindSpace {
 		err = s.pool.QueryRow(ctx,
 			`SELECT a.visibility, a.owner_user_id::text, a.kind,
+			        (a.visibility = 'org' OR EXISTS (SELECT 1 FROM space_access sa WHERE sa.space_id = a.id)) AS is_shared,
 			        COALESCE((SELECT array_agg(g.level) FROM space_access g
 			          WHERE g.space_id = a.id AND (
 			            g.user_id = $3
@@ -192,7 +194,7 @@ func (s *Store) Level(ctx context.Context, orgID string, kind Kind, itemID, user
 			          )), '{}') AS levels
 			 FROM spaces a WHERE a.org_id = $1 AND a.id = $2 AND a.deleted_at IS NULL`,
 			orgID, itemID, userID,
-		).Scan(&visibility, &ownerID, &spaceKind, &levels)
+		).Scan(&visibility, &ownerID, &spaceKind, &spaceShared, &levels)
 	} else {
 		err = s.pool.QueryRow(ctx,
 			fmt.Sprintf(`SELECT a.visibility, a.%s::text,
@@ -243,6 +245,24 @@ func (s *Store) Level(ctx context.Context, orgID string, kind Kind, itemID, user
 		}
 		return "", nil
 	}
+	if kind == KindSpace {
+		if isAdmin && spaceShared {
+			return LevelEdit, nil
+		}
+		hasRead := false
+		for _, lv := range levels {
+			if lv == string(LevelEdit) {
+				return LevelEdit, nil
+			}
+			if lv == string(LevelRead) {
+				hasRead = true
+			}
+		}
+		if hasRead || visibility == "org" {
+			return LevelRead, nil
+		}
+		return "", nil
+	}
 	if isAdmin {
 		return LevelEdit, nil
 	}
@@ -271,10 +291,13 @@ func (s *Store) CanManage(ctx context.Context, orgID string, kind Kind, itemID, 
 	}
 	if kind == KindSpace {
 		var ownerID, spaceKind string
+		var isShared bool
 		err := s.pool.QueryRow(ctx,
-			`SELECT owner_user_id::text, kind FROM spaces WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL`,
+			`SELECT owner_user_id::text, kind,
+			        (visibility = 'org' OR EXISTS (SELECT 1 FROM space_access sa WHERE sa.space_id = spaces.id)) AS is_shared
+			 FROM spaces WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL`,
 			orgID, itemID,
-		).Scan(&ownerID, &spaceKind)
+		).Scan(&ownerID, &spaceKind, &isShared)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
 		}
@@ -284,7 +307,7 @@ func (s *Store) CanManage(ctx context.Context, orgID string, kind Kind, itemID, 
 		if spaceKind == "project" {
 			return false, errForbidden("project workspace spaces are private to their project and cannot be shared")
 		}
-		return isAdmin || ownerID == userID, nil
+		return ownerID == userID || (isAdmin && isShared), nil
 	}
 	if kind == KindProject {
 		var ownerID string
