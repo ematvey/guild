@@ -138,8 +138,10 @@ pub struct LocalProjectFolder {
     pub owner_label: String,
     pub label: String,
     pub mine: bool,
+    /// Legacy field; translated to an approved local folder link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// Legacy field; translated to an approved local folder link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
