@@ -111,7 +111,10 @@ only what the repo cannot tell you.
   data and revoke any test session when the recording is complete. Attach the
   recording to the pull request so it is visible inline, not only as a bare
   link. If native upload is unavailable, embed an animated preview and link the
-  full video.
+  full video. When a UI change makes an earlier recording obsolete, replace or
+  delete it. The pull request must show only recordings that match the current
+  deployed UI. Remove obsolete proof sections from the pull request and delete
+  obsolete proof releases or attachments.
 - **Sessions run this repo concurrently.** Check `git log` / `git status`
   for fresh commits before and after editing; pull/rebase rather than
   clobber.

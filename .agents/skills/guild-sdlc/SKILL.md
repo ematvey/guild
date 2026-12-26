@@ -52,6 +52,11 @@ Use the project checks:
   data and revoke test sessions after the recording. Attach the recording to
   the pull request so it is visible inline, not only as a bare link. If native
   upload is unavailable, embed an animated preview and link the full video.
+- Keep the proof recordings current. When a UI change makes an earlier
+  recording obsolete, replace or delete it. The pull request must show only
+  recordings that match the current deployed UI. Remove obsolete proof
+  sections from the pull request and delete obsolete proof releases or
+  attachments.
 - Do not commit credentials, hostnames, addresses, or deployment values of a
   particular installation.
 
