@@ -365,17 +365,17 @@ export function CreateProjectDialog({
           if (!next) closePicker();
         }}
       >
-        <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-lg">
+        <DialogContent className="min-w-0 max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-lg">
           {picker === "space" && (
             <>
-              <DialogHeader>
+              <DialogHeader className="min-w-0">
                 <DialogTitle>Choose a Space</DialogTitle>
                 <DialogDescription>
                   A Space is shared knowledge stored on Guild. You can share it with teammates later.
                 </DialogDescription>
               </DialogHeader>
               {spaceNewOpen ? (
-                <div className="space-y-3">
+                <div className="min-w-0 space-y-3">
                   <button
                     type="button"
                     disabled={busy}
@@ -489,7 +489,7 @@ export function CreateProjectDialog({
 
           {picker === "folder" && (
             <>
-              <DialogHeader>
+              <DialogHeader className="min-w-0">
                 <DialogTitle>Choose a local folder</DialogTitle>
                 <DialogDescription>
                   Choose a device, then pick a folder on that machine. Its path stays private to you, and only your
@@ -497,7 +497,7 @@ export function CreateProjectDialog({
                 </DialogDescription>
               </DialogHeader>
               {selectedAddMachine ? (
-                <div className="space-y-2">
+                <div className="min-w-0 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-medium text-foreground">{selectedAddMachine.name}</span>
                     <button
@@ -526,7 +526,7 @@ export function CreateProjectDialog({
                   No connected device. Connect a device in Settings → Devices.
                 </p>
               ) : (
-                <div className="space-y-2">
+                <div className="min-w-0 space-y-2">
                   <div className="text-sm font-medium text-muted-foreground">Choose a device</div>
                   <div data-scrollable className="max-h-56 space-y-1 overflow-y-auto">
                     {addableMachines.map((machine) => (

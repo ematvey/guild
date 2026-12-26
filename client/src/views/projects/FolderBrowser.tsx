@@ -152,10 +152,10 @@ export function FolderBrowser({
           }
         }}
         placeholder={homeLinux ? "~" : "/"}
-        className="w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm"
+        className="w-full min-w-0 rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm"
         title="Type a path (~ = home), Enter to jump in"
       />
-      <div className="flex items-center gap-0.5 overflow-x-auto text-sm">
+      <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto text-sm">
         {crumbs.map((c, i) => (
           <span key={c.path} className="flex shrink-0 items-center">
             {i > 0 && <Icon icon={ArrowRight01Icon} className="size-3 text-muted-foreground/50" />}
@@ -181,7 +181,7 @@ export function FolderBrowser({
           </button>
         )}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-none rounded-md border border-border">
+      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-none rounded-md border border-border">
         {state.entries === null && !state.error && <SkeletonRows />}
         {state.error && (
           <div className="p-3 text-muted-foreground">
@@ -203,7 +203,7 @@ export function FolderBrowser({
                 dispatch({ type: "highlight", index: i });
                 if (entry.is_dir) dispatch({ type: "descend" });
               }}
-              className={`flex w-full items-center gap-2 rounded px-2 py-1 text-left text-sm outline-none ${
+              className={`flex w-full min-w-0 items-center gap-2 rounded px-2 py-1 text-left text-sm outline-none ${
                 i === state.highlight ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-accent"
               } ${entry.is_dir ? "" : "opacity-50"}`}
             >
@@ -221,7 +221,7 @@ export function FolderBrowser({
           ))}
         </div>
       </div>
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex min-w-0 items-center justify-between gap-2">
         <FadeText
           className="min-w-0 flex-1 font-mono text-sm text-muted-foreground"
           title={canonical(state.cwd ?? "/")}
@@ -230,6 +230,7 @@ export function FolderBrowser({
         </FadeText>
         <Button
           size="sm"
+          className="shrink-0"
           disabled={!confirmable}
           onClick={() => state.cwd && onConfirm(canonical(state.cwd))}
           title={confirmable ? "Add this folder" : "Navigate to a folder first"}
