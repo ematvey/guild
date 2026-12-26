@@ -103,6 +103,7 @@ func main() {
 	srvHandler := gateway.NewServer(store, gateway.ServerConfig{
 		InternalKey:      internalKey,
 		PublicOrigin:     envOr("GUILD_GATEWAY_PUBLIC_ORIGIN", os.Getenv("GUILD_API_URL")),
+		Version:          Version,
 		OIDCIssuer:       envOr("GUILD_OIDC_ISSUER", ""),
 		OIDCJWKSURL:      envOr("GUILD_OIDC_JWKS_URL", ""),
 		OIDCRolesClaim:   envOr("GUILD_OIDC_ROLES_CLAIM", "realm_access.roles"),
