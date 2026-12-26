@@ -739,6 +739,7 @@ func loadExecPolicy(cfg *config.Config, logger *slog.Logger) *machines.ExecPolic
 type wireMachineInfo struct {
 	MachineID        string                 `json:"machine_id"`
 	Name             string                 `json:"name"`
+	DeviceName       *string                `json:"device_name,omitempty"`
 	OS               *string                `json:"os,omitempty"`
 	OSVersion        *string                `json:"os_version,omitempty"`
 	AppVersion       *string                `json:"app_version,omitempty"`
@@ -1297,6 +1298,8 @@ func buildSnapshotProviders(
 				name := ""
 				if r.Label != nil && strings.TrimSpace(*r.Label) != "" {
 					name = strings.TrimSpace(*r.Label)
+				} else if r.DeviceName != nil && strings.TrimSpace(*r.DeviceName) != "" {
+					name = strings.TrimSpace(*r.DeviceName)
 				} else if liveHub != nil {
 					name = strings.TrimSpace(liveHub.MachineLabel(r.MachineID))
 				}
@@ -1306,6 +1309,7 @@ func buildSnapshotProviders(
 				infos = append(infos, wireMachineInfo{
 					MachineID:        r.MachineID,
 					Name:             name,
+					DeviceName:       nonEmptyOptPtr(r.DeviceName),
 					OS:               nonEmptyOptPtr(r.OS),
 					OSVersion:        nonEmptyOptPtr(r.OSVersion),
 					AppVersion:       nonEmptyOptPtr(r.AppVersion),
