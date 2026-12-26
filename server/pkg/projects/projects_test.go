@@ -218,7 +218,7 @@ func TestCreateProjectTranslatesLegacyFolderBinding(t *testing.T) {
 }
 
 func TestUpdateProjectTranslatesLegacyFolderUpdate(t *testing.T) {
-	pool, _, mux, _, orgID, aliceID, _, machineID := setupProjectFixture(t)
+	pool, _, mux, _, orgID, aliceID, bobID, machineID := setupProjectFixture(t)
 	ctx := context.Background()
 	alice := projects.Caller{OrgID: orgID, UserID: aliceID}
 
@@ -234,6 +234,20 @@ func TestUpdateProjectTranslatesLegacyFolderUpdate(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
 		t.Fatalf("decode created: %v", err)
 	}
+	bobRootID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO machine_roots (id, org_id, user_id, machine_id, label, folder)
+		 VALUES ($1, $2, $3, $4, 'Bob Folder', '/home/bob/work')`,
+		bobRootID, orgID, bobID, machineID,
+	); err != nil {
+		t.Fatalf("insert bob root: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO project_machine_roots (project_id, root_id) VALUES ($1, $2)`,
+		created.ID, bobRootID,
+	); err != nil {
+		t.Fatalf("link bob root: %v", err)
+	}
 	rec = doReq(mux, alice, http.MethodPut, "/api/v1/projects/"+created.ID, map[string]any{
 		"folder": "/home/alice/second",
 	})
@@ -244,11 +258,23 @@ func TestUpdateProjectTranslatesLegacyFolderUpdate(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
 		t.Fatalf("decode updated: %v", err)
 	}
-	if updated.LocalFolderCount != 1 || len(updated.LocalFolders) != 1 {
-		t.Fatalf("expected one linked folder after legacy update: %+v", updated)
+	if updated.LocalFolderCount != 2 || len(updated.LocalFolders) != 2 {
+		t.Fatalf("expected owner replacement plus collaborator link: %+v", updated)
 	}
-	if updated.LocalFolders[0].Folder != "/home/alice/second" || updated.LocalFolders[0].MachineID != machineID {
-		t.Fatalf("unexpected updated local folder: %+v", updated.LocalFolders[0])
+	var linkedNew, linkedBob int
+	if err := pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM project_machine_roots pmr
+		 JOIN machine_roots r ON r.id = pmr.root_id
+		 WHERE pmr.project_id = $1 AND r.folder = '/home/alice/second' AND r.machine_id = $2`,
+		created.ID, machineID,
+	).Scan(&linkedNew); err != nil || linkedNew != 1 {
+		t.Fatalf("expected new owner folder link (count=%d err=%v)", linkedNew, err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM project_machine_roots WHERE project_id = $1 AND root_id = $2`,
+		created.ID, bobRootID,
+	).Scan(&linkedBob); err != nil || linkedBob != 1 {
+		t.Fatalf("expected collaborator link preserved (count=%d err=%v)", linkedBob, err)
 	}
 	var linkedOld int
 	if err := pool.QueryRow(ctx,
@@ -257,7 +283,7 @@ func TestUpdateProjectTranslatesLegacyFolderUpdate(t *testing.T) {
 		 WHERE pmr.project_id = $1 AND r.folder = '/home/alice/first'`,
 		created.ID,
 	).Scan(&linkedOld); err != nil || linkedOld != 0 {
-		t.Fatalf("expected old folder link removed (count=%d err=%v)", linkedOld, err)
+		t.Fatalf("expected old owner folder link removed (count=%d err=%v)", linkedOld, err)
 	}
 }
 
