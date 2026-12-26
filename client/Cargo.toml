@@ -17,7 +17,7 @@ members = [
 
 [workspace.package]
 edition = "2021"
-version = "0.10.15"
+version = "0.10.16"
 license = "Apache-2.0"
 
 [workspace.dependencies]
