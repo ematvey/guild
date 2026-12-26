@@ -82,7 +82,7 @@ A Thread binds to any non-archived Project its Member owns or has `read` or `edi
 
 ## Machines and Projects
 
-A Machine belongs to the Member who paired it. Only that Member's client can hold its socket slot. A second instance is displaced, never merged. Removing a Machine revokes the session it paired with and closes its socket. Approved local root folders (`machine_roots`) are configured per Machine by its owner in Settings → Devices; any Turn owned by that Member can dynamically discover online Machines and approved folders without requiring a Project binding, and a local tool call on an offline Machine fails as `machine offline`. Other Members never see or access another Member's Machines. A Project local folder link shows only the folder label and its owner's label to other Members, never the path, Machine, or live state.
+A Machine belongs to the Member who paired it. Only that Member's client can hold its socket slot. A second instance is displaced, never merged. Its owner renames its display label without changing the device name reported at connect. Removing a Machine revokes the session it paired with and closes its socket. Approved local root folders (`machine_roots`) are configured per Machine by its owner in Settings → Devices; any Turn owned by that Member can dynamically discover online Machines and approved folders without requiring a Project binding, and a local tool call on an offline Machine fails as `machine offline`. Other Members never see or access another Member's Machines. A Project local folder link shows only the folder label and its owner's label to other Members, never the path, Machine, or live state.
 
 ## Who a Run acts for
 

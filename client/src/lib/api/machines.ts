@@ -14,6 +14,7 @@ export interface MachineRoot {
 export interface MachineInfo {
   machine_id: string;
   name: string;
+  device_name?: string;
   os?: string;
   os_version?: string;
   app_version?: string;
@@ -25,6 +26,11 @@ export interface MachineInfo {
   connected: boolean;
   /** Member-approved local folders accessible on this Machine. */
   roots?: MachineRoot[];
+}
+
+/** Renames a paired Machine's display label. The reported device name stays intact. */
+export async function renameMachine(machineId: string, label: string): Promise<MachineInfo> {
+  return request<MachineInfo>("PATCH", `/api/v1/machines/${encodeURIComponent(machineId)}`, { label });
 }
 
 /** Forgets a machine: drops its registry row, revokes the session it paired

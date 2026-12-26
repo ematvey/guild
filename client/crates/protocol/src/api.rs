@@ -347,8 +347,11 @@ pub struct MachineRoot {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct MachineInfo {
     pub machine_id: String,
-    /// Hostname label; falls back to machine_id when unset.
+    /// Display label; falls back to the device name, then machine_id.
     pub name: String,
+    /// Hostname reported at connect.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub os: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -2014,7 +2014,11 @@
         "machine_id": { "type": "string" },
         "name": {
           "type": "string",
-          "description": "Hostname label; falls back to machine_id."
+          "description": "Display label; falls back to the device name, then machine_id."
+        },
+        "device_name": {
+          "type": "string",
+          "description": "Hostname reported at connect. Omitted when unset."
         },
         "os": { "type": "string", "description": "Omitted when unset." },
         "os_version": { "type": "string", "description": "Omitted when unset." },

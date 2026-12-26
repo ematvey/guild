@@ -60,6 +60,7 @@ type MachineRow struct {
 	OrgID               string        `json:"org_id"`
 	UserID              string        `json:"user_id"`
 	Label               *string       `json:"label"`
+	DeviceName          *string       `json:"device_name"`
 	HardwareFingerprint *string       `json:"hardware_fingerprint"`
 	OS                  *string       `json:"os"`
 	OSVersion           *string       `json:"os_version"`
@@ -77,6 +78,7 @@ type MachineRow struct {
 type MachineInfo struct {
 	MachineID        string        `json:"machine_id"`
 	Name             string        `json:"name"`
+	DeviceName       string        `json:"device_name,omitempty"`
 	OS               string        `json:"os,omitempty"`
 	OSVersion        string        `json:"os_version,omitempty"`
 	AppVersion       string        `json:"app_version,omitempty"`
@@ -93,6 +95,8 @@ func (r MachineRow) ToInfo() MachineInfo {
 	name := r.MachineID
 	if r.Label != nil && strings.TrimSpace(*r.Label) != "" {
 		name = *r.Label
+	} else if r.DeviceName != nil && strings.TrimSpace(*r.DeviceName) != "" {
+		name = *r.DeviceName
 	}
 	info := MachineInfo{
 		MachineID:        r.MachineID,
@@ -101,6 +105,9 @@ func (r MachineRow) ToInfo() MachineInfo {
 		LastConnectedAt:  r.LastConnectedAt,
 		LastSeenAt:       r.LastSeenAt,
 		Connected:        r.Online,
+	}
+	if r.DeviceName != nil && *r.DeviceName != "" {
+		info.DeviceName = *r.DeviceName
 	}
 	if r.OS != nil && *r.OS != "" {
 		info.OS = *r.OS
@@ -176,7 +183,7 @@ func NewStore(pool *pgxpool.Pool) *Store {
 }
 
 const machineSelectColumns = `
-	machine_id, org_id::text, user_id::text, label, hardware_fingerprint,
+	machine_id, org_id::text, user_id::text, label, device_name, hardware_fingerprint,
 	os, os_version, app_version, last_ip,
 	first_connected_at, last_connected_at, last_seen_at, re_paired_at
 `
@@ -186,7 +193,7 @@ func scanMachine(row pgx.Row) (*MachineRow, error) {
 	var firstConn, lastConn, lastSeen time.Time
 	var rePaired *time.Time
 	err := row.Scan(
-		&m.MachineID, &m.OrgID, &m.UserID, &m.Label, &m.HardwareFingerprint,
+		&m.MachineID, &m.OrgID, &m.UserID, &m.Label, &m.DeviceName, &m.HardwareFingerprint,
 		&m.OS, &m.OSVersion, &m.AppVersion, &m.LastIP,
 		&firstConn, &lastConn, &lastSeen, &rePaired,
 	)
@@ -323,7 +330,8 @@ func (s *Store) UpsertConnected(ctx context.Context, in UpsertInput) (*UpsertOut
 			}
 			updated, err := scanMachine(tx.QueryRow(ctx,
 				fmt.Sprintf(`UPDATE machines SET
-				   label = COALESCE($2, label),
+				   device_name = COALESCE($2, device_name),
+				   label = COALESCE(NULLIF(label, ''), $2),
 				   hardware_fingerprint = COALESCE($3, hardware_fingerprint),
 				   os = COALESCE($4, os),
 				   os_version = COALESCE($5, os_version),
@@ -358,7 +366,8 @@ func (s *Store) UpsertConnected(ctx context.Context, in UpsertInput) (*UpsertOut
 				adopted, err := scanMachine(tx.QueryRow(ctx,
 					fmt.Sprintf(`UPDATE machines SET
 					   machine_id = $2,
-					   label = COALESCE($3, label),
+					   device_name = COALESCE($3, device_name),
+					   label = COALESCE(NULLIF(label, ''), $3),
 					   os = COALESCE($4, os),
 					   os_version = COALESCE($5, os_version),
 					   app_version = COALESCE($6, app_version),
@@ -383,8 +392,8 @@ func (s *Store) UpsertConnected(ctx context.Context, in UpsertInput) (*UpsertOut
 
 		inserted, err := scanMachine(tx.QueryRow(ctx,
 			fmt.Sprintf(`INSERT INTO machines
-			   (machine_id, org_id, user_id, label, hardware_fingerprint, os, os_version, app_version, last_ip, session_hash)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			   (machine_id, org_id, user_id, label, device_name, hardware_fingerprint, os, os_version, app_version, last_ip, session_hash)
+			 VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, $9, $10)
 			 RETURNING %s`, machineSelectColumns),
 			in.MachineID, in.OrgID, in.UserID, label, fp, osName, osVer, appVer, ip, sessHash,
 		))
@@ -597,6 +606,10 @@ func (s *Store) RemoveRoot(ctx context.Context, orgID, userID, machineID, rootID
 // Update modifies editable metadata on an owned Machine and notifies listeners.
 func (s *Store) Update(ctx context.Context, orgID, userID, machineID string, patch UpdatePatch) (*MachineRow, error) {
 	label := nonEmptyPtr(patch.Label)
+	if label != nil {
+		trimmed := truncateUTF8(*label, 120)
+		label = &trimmed
+	}
 	osName := nonEmptyPtr(patch.OS)
 	osVer := nonEmptyPtr(patch.OSVersion)
 	appVer := nonEmptyPtr(patch.AppVersion)

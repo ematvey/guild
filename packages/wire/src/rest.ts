@@ -1179,8 +1179,10 @@ export interface MachineRoot {
 /** One machine-registry row joined with the hub's live socket state. */
 export interface MachineInfo {
   machine_id: string;
-  /** Hostname label; falls back to machine_id. */
+  /** Display label; falls back to the device name, then machine_id. */
   name: string;
+  /** Hostname reported at connect. */
+  device_name?: string;
   os?: string;
   os_version?: string;
   app_version?: string;
