@@ -55,6 +55,10 @@ export const SidebarSurface = memo(function SidebarSurface({
     (pid: string) => Boolean(pagination.projects[pid]?.loading),
     [pagination.projects],
   );
+  const failedMoreProject = useCallback(
+    (pid: string) => Boolean(pagination.projects[pid]?.failed),
+    [pagination.projects],
+  );
   const handleLoadMoreRecent = useCallback(() => {
     void loadMoreRecentChats();
   }, []);
@@ -161,9 +165,11 @@ export const SidebarSurface = memo(function SidebarSurface({
       onMoveChatToProject={moveChatRow}
       hasMoreRecent={pagination.recent.hasMore}
       loadingMoreRecent={pagination.recent.loading}
+      recentPageFailed={Boolean(pagination.recent.failed)}
       onLoadMoreRecent={handleLoadMoreRecent}
       hasMoreProject={hasMoreProject}
       loadingMoreProject={loadingMoreProject}
+      projectPageFailed={failedMoreProject}
       onLoadMoreProject={handleLoadMoreProject}
       hasMoreArchived={pagination.archived.hasMore}
       loadingMoreArchived={pagination.archived.loading}

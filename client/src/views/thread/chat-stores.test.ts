@@ -311,6 +311,38 @@ describe("chat stores", () => {
     }
   });
 
+  it("marks failed pagination requests and clears the flag on a user retry", async () => {
+    const spy = vi.spyOn(chatsApi, "listChatsPage");
+    try {
+      applyChatList(
+        [row("u-head", "2026-11-05T00:00:00Z"), row("p-head", "2026-11-05T00:00:00Z", { project_id: "proj-1" })],
+        {
+          hasMore: true,
+          projectHasMore: ["proj-1"],
+        },
+      );
+      spy.mockRejectedValueOnce(new Error("offline"));
+      await loadMoreRecentChats();
+      expect(chatPaginationStore.get().recent.failed).toBe(true);
+      expect(chatPaginationStore.get().recent.loading).toBe(false);
+
+      spy.mockRejectedValueOnce(new Error("offline"));
+      await loadMoreProjectChats("proj-1");
+      expect(chatPaginationStore.get().projects["proj-1"]?.failed).toBe(true);
+      expect(chatPaginationStore.get().projects["proj-1"]?.loading).toBe(false);
+
+      spy.mockResolvedValueOnce({
+        chats: [row("u-0", "2026-11-03T00:00:00Z")],
+        hasMore: false,
+        nextCursor: null,
+      });
+      await loadMoreRecentChats();
+      expect(chatPaginationStore.get().recent.failed).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("preserves authoritative socket deletes and updates received while an HTTP page fetch is in flight", async () => {
     let resolveRecent!: (value: chatsApi.ChatListPage) => void;
     let resolveProject!: (value: chatsApi.ChatListPage) => void;

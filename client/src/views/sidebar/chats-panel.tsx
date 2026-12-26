@@ -136,9 +136,11 @@ export const ChatsPanel = memo(function ChatsPanel({
   onMoveChatToProject,
   hasMoreRecent = false,
   loadingMoreRecent = false,
+  recentPageFailed = false,
   onLoadMoreRecent,
   hasMoreProject,
   loadingMoreProject,
+  projectPageFailed,
   onLoadMoreProject,
   hasMoreArchived = false,
   loadingMoreArchived = false,
@@ -174,9 +176,13 @@ export const ChatsPanel = memo(function ChatsPanel({
   onMoveChatToProject?: (id: string, projectId: string | null) => Promise<void> | void;
   hasMoreRecent?: boolean;
   loadingMoreRecent?: boolean;
+  /** The last automatic or manual recent page request failed; wait for a retry. */
+  recentPageFailed?: boolean;
   onLoadMoreRecent?: () => void;
   hasMoreProject?: (projectId: string) => boolean;
   loadingMoreProject?: (projectId: string) => boolean;
+  /** The last page request for a project failed; wait for a retry. */
+  projectPageFailed?: (projectId: string) => boolean;
   onLoadMoreProject?: (projectId: string) => void;
   hasMoreArchived?: boolean;
   loadingMoreArchived?: boolean;
@@ -372,9 +378,7 @@ export const ChatsPanel = memo(function ChatsPanel({
                 onClick={() => {
                   const nextLimit = limit + PROJECT_PAGE_STEP;
                   setLimits((current) => ({ ...current, [project.id]: nextLimit }));
-                  if (hasMoreProject?.(project.id) && history.length < nextLimit) {
-                    onLoadMoreProject?.(project.id);
-                  }
+                  if (hasMoreProject?.(project.id)) onLoadMoreProject?.(project.id);
                 }}
                 className="ml-1 mt-0.5 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
               >
@@ -427,14 +431,18 @@ export const ChatsPanel = memo(function ChatsPanel({
     (chat) => !historyFilter || (chat.type === "routine" || Boolean(chat.routine)) === (historyFilter === "tasks"),
   );
   const activeHistoryIndex = chatId === null ? -1 : history.findIndex((chat) => chat.id === chatId);
-  const recentLimit = Math.max(limits.recent ?? RECENT_PAGE_INITIAL, activeHistoryIndex + 1);
+  const requestedRecentLimit = limits.recent ?? RECENT_PAGE_INITIAL;
+  const recentLimit = Math.max(requestedRecentLimit, activeHistoryIndex + 1);
   const displayedChats = history.slice(0, recentLimit);
-  const chronologicalCutoff = displayedChats[displayedChats.length - 1];
+  // The cutoff follows the explicit page size, not a selected deep chat that
+  // expanded the rendered slice. One page of automatic loading stays bounded.
+  const chronologicalCutoff = history[Math.min(requestedRecentLimit, history.length) - 1];
 
   // Before merging scopes, extend every truncated scope whose oldest loaded row
-  // is newer than the displayed cutoff. Its missing rows can still belong in
+  // is newer than the visible cutoff. Its missing rows can still belong in
   // the visible chronological head. Pinned and generating rows are always sent
-  // by the server, so they do not mark the pagination frontier.
+  // by the server, so they do not mark the pagination frontier. A failed page
+  // waits for a user retry instead of retrying on every loading-state render.
   useEffect(() => {
     if (loadingChats || !sections.recent || !chronologicalCutoff) return;
     const cutoffMs = chatActivityMs(chronologicalCutoff);
@@ -446,11 +454,17 @@ export const ChatsPanel = memo(function ChatsPanel({
       }
       return !oldest || chatActivityMs(oldest) > cutoffMs;
     };
-    if (hasMoreRecent && !loadingMoreRecent && onLoadMoreRecent && scopeNeedsRows(grouping.visible)) {
+    if (
+      hasMoreRecent &&
+      !loadingMoreRecent &&
+      !recentPageFailed &&
+      onLoadMoreRecent &&
+      scopeNeedsRows(grouping.visible)
+    ) {
       onLoadMoreRecent();
     }
     for (const pid of recentProjectIdsWithMore) {
-      if (loadingMoreProject?.(pid) || !onLoadMoreProject) continue;
+      if (loadingMoreProject?.(pid) || projectPageFailed?.(pid) || !onLoadMoreProject) continue;
       if (scopeNeedsRows(grouping.chatsByProject[pid] ?? [])) onLoadMoreProject(pid);
     }
   }, [
@@ -459,9 +473,11 @@ export const ChatsPanel = memo(function ChatsPanel({
     chronologicalCutoff,
     hasMoreRecent,
     loadingMoreRecent,
+    recentPageFailed,
     onLoadMoreRecent,
     recentProjectIdsWithMore,
     loadingMoreProject,
+    projectPageFailed,
     onLoadMoreProject,
     grouping,
   ]);
