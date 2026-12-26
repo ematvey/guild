@@ -823,7 +823,15 @@ func (s *Store) Update(ctx context.Context, orgID, projectID, userID string, pat
 			).Scan(&rootID); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `DELETE FROM project_machine_roots WHERE project_id = $1`, projectID); err != nil {
+			if _, err := tx.Exec(ctx,
+				`DELETE FROM project_machine_roots pmr
+				 USING machine_roots r
+				 WHERE pmr.project_id = $1
+				   AND pmr.root_id = r.id
+				   AND r.org_id = $2
+				   AND r.user_id = $3`,
+				projectID, orgID, ownerID,
+			); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx,
