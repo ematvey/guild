@@ -62,7 +62,7 @@ function createNonce(storage: LoginStorage): string {
 function returnToParam(): string {
   if (typeof window === "undefined") return "";
   const pathname = window.location.pathname;
-  if (!/^\/(?:org|settings|control)(?:\/|$)/.test(pathname)) return "";
+  if (!/^\/(?:org|settings|control|oauth\/authorize)(?:\/|$)/.test(pathname)) return "";
   return `&return_to=${encodeURIComponent(pathname + window.location.search)}`;
 }
 

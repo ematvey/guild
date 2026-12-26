@@ -160,10 +160,27 @@ Configure the Gateway Secret named by `gateway.secretName` (default
 (`GUILD_GATEWAY_DATABASE_URL` or `GUILD_DATABASE_URL`). The Guild server reads
 only `GUILD_GATEWAY_INTERNAL_KEY` from that Secret.
 
-Set `gateway.replicas`, `gateway.oidcIssuer`, `gateway.oidcJwksUrl`,
-`gateway.allowPrivateMcp`, `gateway.allowedHosts`, and `gateway.extraEgress`
-as needed. The chart sets the Gateway OIDC, Actor JWT, MCP, and public origin
-environment variables from these values and from `publicOrigin`.
+The Gateway uses `GUILD_SERVER_INTERNAL_URL` and `GUILD_INTERNAL_KEY` to reach
+the Guild server internal MCP routes for `/mcp` Guild tools and Skills. The
+chart sets `GUILD_SERVER_INTERNAL_URL` to the in-cluster Guild Service and
+mounts optional `GUILD_INTERNAL_KEY` from `secretName`. When
+`GUILD_INTERNAL_KEY` is unset, the Gateway uses `GUILD_GATEWAY_INTERNAL_KEY`.
+Set `GUILD_INTERNAL_KEY` in `secretName` when the server and worker use a key
+separate from the Gateway key.
+
+| Value | Default | Purpose |
+| --- | --- | --- |
+| `gateway.enabled` | `false` | Deploy the Guild Gateway Service, Deployment, and egress NetworkPolicy |
+| `gateway.image` | empty | Guild Gateway container image reference |
+| `gateway.replicas` | `1` | Guild Gateway replica count |
+| `gateway.secretName` | `guild-gateway` | Secret holding Gateway database, master key, and internal keys |
+| `gateway.serverInternalUrl` | `http://guild.<namespace>.svc.cluster.local:8080` | Guild server internal base URL for `/mcp` Guild tools and Skills |
+| `gateway.oidcIssuer`, `gateway.oidcJwksUrl` | empty | OIDC issuer and JWKS URL for external MCP caller authentication |
+| `gateway.allowPrivateMcp`, `gateway.allowedHosts` | `true`, empty | Upstream MCP URL policy |
+| `gateway.extraEgress` | `[]` | Additional Gateway egress NetworkPolicy rules |
+
+The chart sets the Gateway OIDC, Actor JWT, MCP, and public origin environment
+variables from these values and from `publicOrigin`.
 
 ## Apply and verify
 

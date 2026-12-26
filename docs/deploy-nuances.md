@@ -79,7 +79,20 @@ organization MCP endpoints during Integration configuration.
 The worker signs direct calls to `/v1/*` and `/mcp` with
 `GUILD_GATEWAY_INTERNAL_KEY` and authenticates internal HTTP calls to
 `GUILD_SERVER_INTERNAL_URL` with `GUILD_INTERNAL_KEY` (defaulting to the
-Gateway internal key). Live streaming frames (`guild.live.*`), on-demand stream
+Gateway internal key).
+
+Guild Server proxies public `/mcp` traffic to Guild Gateway. For plain `/mcp`,
+Guild Gateway calls the Guild server internal MCP routes (`POST
+/internal/mcp/guild-tools`, `GET /internal/mcp/skills`, and `GET
+/internal/mcp/skills/file`) with `GUILD_SERVER_INTERNAL_URL` and the
+`X-Guild-Internal-Key` from `GUILD_INTERNAL_KEY` (defaulting to
+`GUILD_GATEWAY_INTERNAL_KEY`). The Helm chart sets `GUILD_SERVER_INTERNAL_URL`
+to the in-cluster Guild Service unless `gateway.serverInternalUrl` overrides it,
+mounts optional `GUILD_INTERNAL_KEY` from `secretName`, and permits Gateway
+egress to the `guild` pod on port `8080`. `/mcp/{slug}` remains
+integration-only and does not call these internal routes.
+
+Live streaming frames (`guild.live.*`), on-demand stream
 snapshots (`guild.live.<chat_id>.snapshot`), turn cancellation signals
 (`guild.stop.*`), database change notifications (`guild.notify.*`),
 paired-Machine presence and RPC (`guild.machine.*`), and atomic WebSocket ticket

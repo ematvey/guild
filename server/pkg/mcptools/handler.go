@@ -33,6 +33,7 @@ type ActorIdentity struct {
 	Role                string
 	Email               string
 	Label               string
+	External            bool
 	DisableHistoryTools bool
 	DisableAppTools     bool
 	DisableSpaceTools   bool
@@ -198,6 +199,62 @@ type toolDefinition struct {
 	InputSchema map[string]any `json:"inputSchema"`
 }
 
+// externalToolNames is the fixed set of read-only Guild tools exposed to external MCP callers.
+var externalToolNames = map[string]struct{}{
+	"thread_history":       {},
+	"thread_search":        {},
+	"recent_threads":       {},
+	"spaces_list":          {},
+	"spaces_search":        {},
+	"space_list_documents": {},
+	"space_read_document":  {},
+	"app_list":             {},
+	"app_get":              {},
+	"app_call_function":    {},
+	"skill_search":         {},
+	"skill_read":           {},
+	"list_routines":        {},
+}
+
+// isExternalTool reports whether name is in the read-only external MCP tool set.
+func isExternalTool(name string) bool {
+	_, ok := externalToolNames[name]
+	return ok
+}
+
+// ServeExternal handles one JSON-RPC tools/list or tools/call request for an external caller.
+// External callers have no active Thread: ChatID is cleared and tools are limited to read-only Guild tools.
+func (h *Handler) ServeExternal(w http.ResponseWriter, r *http.Request, actor *ActorIdentity) {
+	if r.Method != http.MethodPost {
+		writeHTTPJSON(w, http.StatusMethodNotAllowed, map[string]any{
+			"error": map[string]string{"code": "method_not_allowed", "message": "POST required"},
+		})
+		return
+	}
+	if actor == nil || actor.OrgID == "" || actor.UserID == "" {
+		writeHTTPJSON(w, http.StatusUnauthorized, map[string]any{
+			"error": map[string]string{"code": "unauthorized", "message": "invalid actor credentials"},
+		})
+		return
+	}
+	external := *actor
+	external.External = true
+	external.ChatID = ""
+	external.ProjectID = ""
+	external.SpaceRefs = nil
+	actor = &external
+
+	req, ok := decodeRPCRequest(w, r)
+	if !ok {
+		return
+	}
+	if req.Method != "tools/list" && req.Method != "tools/call" {
+		writeRPCError(w, req.ID, -32601, fmt.Sprintf("method not found: %s", req.Method))
+		return
+	}
+	h.handleRPC(w, r, actor, req)
+}
+
 // ServeHTTP handles MCP JSON-RPC 2.0 requests for built-in Guild Actor tools.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -219,26 +276,38 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-
-	var req struct {
-		JSONRPC string          `json:"jsonrpc"`
-		ID      json.RawMessage `json:"id,omitempty"`
-		Method  string          `json:"method"`
-		Params  json.RawMessage `json:"params,omitempty"`
+	req, ok := decodeRPCRequest(w, r)
+	if !ok {
+		return
 	}
+	h.handleRPC(w, r, actor, req)
+}
+
+type rpcRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+func decodeRPCRequest(w http.ResponseWriter, r *http.Request) (rpcRequest, bool) {
 	if r.Body == nil {
 		writeRPCError(w, nil, -32700, "empty request body")
-		return
+		return rpcRequest{}, false
 	}
+	var req rpcRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
 		writeRPCError(w, nil, -32700, "parse error")
-		return
+		return rpcRequest{}, false
 	}
 	if req.JSONRPC != "" && req.JSONRPC != "2.0" {
 		writeRPCError(w, req.ID, -32600, "jsonrpc must be 2.0")
-		return
+		return rpcRequest{}, false
 	}
+	return req, true
+}
 
+func (h *Handler) handleRPC(w http.ResponseWriter, r *http.Request, actor *ActorIdentity, req rpcRequest) {
 	includeHistory := parseBoolQueryDefault(r.URL.Query().Get("history"), true) && !actor.DisableHistoryTools
 	includeApps := parseBoolQueryDefault(r.URL.Query().Get("apps"), true) && !actor.DisableAppTools
 	includeSpaces := parseBoolQueryDefault(r.URL.Query().Get("spaces"), true) && !actor.DisableSpaceTools
@@ -258,7 +327,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		writeRPCResult(w, req.ID, map[string]any{})
 	case "tools/list":
-		writeRPCResult(w, req.ID, map[string]any{"tools": h.toolDefinitions(includeHistory, includeApps, includeSpaces, actor.ToolAllowlist, actor.ToolDenylist)})
+		writeRPCResult(w, req.ID, map[string]any{"tools": h.toolDefinitions(includeHistory, includeApps, includeSpaces, actor)})
 	case "tools/call":
 		var params struct {
 			Name      string         `json:"name"`
@@ -272,6 +341,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if params.Name == "" {
 			writeRPCError(w, req.ID, -32602, "missing tool name")
+			return
+		}
+		if actor.External && !isExternalTool(params.Name) {
+			writeRPCError(w, req.ID, -32602, fmt.Sprintf("tool %q is not available to external callers", params.Name))
 			return
 		}
 		if (!includeHistory && isHistoryTool(params.Name)) ||
@@ -319,7 +392,7 @@ func isAppTool(name string) bool {
 	return strings.HasPrefix(name, "app_")
 }
 
-func (h *Handler) toolDefinitions(includeHistory, includeApps, includeSpaces bool, allowlist, denylist []string) []toolDefinition {
+func (h *Handler) toolDefinitions(includeHistory, includeApps, includeSpaces bool, actor *ActorIdentity) []toolDefinition {
 	all := []toolDefinition{
 		{
 			Name:        "thread_history",
@@ -501,7 +574,10 @@ func (h *Handler) toolDefinitions(includeHistory, includeApps, includeSpaces boo
 		if !includeSpaces && isSpaceTool(d.Name) {
 			continue
 		}
-		if !mcp.ToolPermitted(allowlist, denylist, "guild-tools", d.Name) {
+		if actor.External && !isExternalTool(d.Name) {
+			continue
+		}
+		if !mcp.ToolPermitted(actor.ToolAllowlist, actor.ToolDenylist, "guild-tools", d.Name) {
 			continue
 		}
 		defs = append(defs, d)
@@ -510,6 +586,9 @@ func (h *Handler) toolDefinitions(includeHistory, includeApps, includeSpaces boo
 }
 
 func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name string, args map[string]any) (map[string]any, *rpcError) {
+	if actor.External && !isExternalTool(name) {
+		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("tool %q is not available to external callers", name)}
+	}
 	switch name {
 	case "thread_history":
 		return h.callThreadHistory(ctx, actor, args), nil

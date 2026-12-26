@@ -50,6 +50,7 @@ type SnapshotProviders struct {
 	CanViewSpace         func(ctx context.Context, orgID, userID, spaceID string) (bool, error)
 	SpaceEventSnapshot   func(ctx context.Context, orgID, userID, spaceID, documentID, kind string) (SpaceEventSnapshotPayload, error)
 	MemberConnections    func(ctx context.Context, orgID, userID string) (int, json.RawMessage, error)
+	MCPServerClients     func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	WorkProfiles         func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	AdminProfiles        func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Harnesses            func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
@@ -1161,6 +1162,22 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 				})
 			}
 		}
+	case "guild_mcp_server_clients":
+		var msg struct {
+			OrgID  string `json:"org_id"`
+			UserID string `json:"user_id"`
+		}
+		if json.Unmarshal([]byte(payload), &msg) == nil && msg.OrgID != "" && msg.UserID != "" && f.providers.MCPServerClients != nil {
+			raw, err := f.providers.MCPServerClients(ctx, msg.OrgID, msg.UserID)
+			if err != nil {
+				f.logger.Warn("push mcp server clients failed", "org_id", msg.OrgID, "user_id", sanitizeLogField(msg.UserID), "err", err)
+			} else {
+				if len(raw) == 0 {
+					raw = json.RawMessage("[]")
+				}
+				f.sendToUser(msg.UserID, ServerFrame{Type: "mcp_server_clients", MCPClients: raw})
+			}
+		}
 	case "guild_execution_profiles":
 		orgID := parseOrgNotifyPayload(payload)
 		if orgID != "" && f.providers.WorkProfiles != nil {
@@ -1880,6 +1897,19 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 				RequiredMissingCount: &m,
 				Connections:          conns,
 			})
+			return nil
+		})
+	}
+	if f.providers.MCPServerClients != nil && sinkAllows(sink, "mcp_server_clients") {
+		run("mcp_server_clients", func(pctx context.Context) error {
+			raw, err := f.providers.MCPServerClients(pctx, orgID, userID)
+			if err != nil {
+				return err
+			}
+			if len(raw) == 0 {
+				raw = json.RawMessage("[]")
+			}
+			sink.Send(ServerFrame{Type: "mcp_server_clients", MCPClients: raw})
 			return nil
 		})
 	}

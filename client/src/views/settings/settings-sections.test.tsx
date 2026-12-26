@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // An admin section opened by a member's address renders the default section
 // instead, so none of the admin section's requests leave the client.
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../lib/session", () => ({
@@ -19,17 +19,25 @@ import { WorkAppearanceProvider } from "../../theme";
 import { SETTINGS_SECTIONS } from "./settings-catalog";
 import { SettingsSectionPane } from "./settings-sections";
 import { clearSettingsCaches } from "./use-cached-api";
+import { applyGuildMcpServerClients, resetGuildMcpServerClients } from "./mcp-server-store";
 
 let fetchMock: ReturnType<typeof vi.fn>;
+let copied: string[];
 
 beforeEach(() => {
   fetchMock = vi.fn(() => new Promise<Response>(() => {}));
   vi.stubGlobal("fetch", fetchMock);
+  copied = [];
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: vi.fn(async (text: string) => void copied.push(text)) },
+  });
 });
 
 afterEach(() => {
   cleanup();
   clearSettingsCaches();
+  resetGuildMcpServerClients();
   vi.unstubAllGlobals();
 });
 
@@ -104,6 +112,181 @@ describe("SettingsSectionPane", () => {
     );
     expect(screen.getByRole("button", { name: "Finish connecting" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+  });
+
+  it("shows the Guild MCP endpoint and copies the generic client config", async () => {
+    const endpoint = "https://guild.example.test/mcp";
+    fetchMock.mockImplementation((input: string, init?: RequestInit) => {
+      if (input === "/api/v1/mcp/server" && (init?.method ?? "GET") === "GET") {
+        return Promise.resolve(
+          Response.json({
+            endpoint_url: endpoint,
+            oauth_issuer: "https://guild.example.test",
+            scope: "guild",
+            clients: [],
+          }),
+        );
+      }
+      if (input === "/api/v1/mcp/servers") return Promise.resolve(Response.json({ servers: [] }));
+      return new Promise<Response>(() => {});
+    });
+    render(<SettingsSectionPane sectionId="mcp" onDetailChange={() => {}} email="m@example.com" role="member" />);
+    expect(await screen.findByText(endpoint)).toBeTruthy();
+    expect(screen.getByText("Generic MCP client config")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Copy generic client config" }));
+    await waitFor(() => expect(copied).toHaveLength(1));
+    expect(copied[0]).toBe('{"mcpServers":{"guild":{"type":"http","url":"https://guild.example.test/mcp"}}}');
+    fireEvent.click(screen.getByRole("button", { name: "Copy endpoint URL" }));
+    await waitFor(() => expect(copied).toHaveLength(2));
+    expect(copied[1]).toBe(endpoint);
+  });
+
+  it("shows the empty connected-clients state without a badge", async () => {
+    fetchMock.mockImplementation((input: string) => {
+      if (input === "/api/v1/mcp/server") {
+        return Promise.resolve(
+          Response.json({
+            endpoint_url: "https://guild.example.test/mcp",
+            oauth_issuer: "https://guild.example.test",
+            scope: "guild",
+            clients: [],
+          }),
+        );
+      }
+      if (input === "/api/v1/mcp/servers") return Promise.resolve(Response.json({ servers: [] }));
+      return new Promise<Response>(() => {});
+    });
+    render(<SettingsSectionPane sectionId="mcp" onDetailChange={() => {}} email="m@example.com" role="member" />);
+    const empty = await screen.findByText("No external clients are connected.");
+    expect(empty.classList.contains("text-muted-foreground")).toBe(true);
+  });
+
+  it("revokes a connected Guild MCP client and applies the pushed list without refetching", async () => {
+    const clientId = "00000000-0000-4000-8000-000000000002";
+    let clients = [
+      {
+        id: clientId,
+        client_name: "IDE client",
+        created_at: "2026-01-02T03:04:05Z",
+        last_used_at: "2026-01-03T04:05:06Z",
+      },
+    ];
+    const deleteCalls: string[] = [];
+    let serverGets = 0;
+    fetchMock.mockImplementation((input: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      if (input === "/api/v1/mcp/server" && method === "GET") {
+        serverGets += 1;
+        return Promise.resolve(
+          Response.json({
+            endpoint_url: "https://guild.example.test/mcp",
+            oauth_issuer: "https://guild.example.test",
+            scope: "guild",
+            clients,
+          }),
+        );
+      }
+      if (input === `/api/v1/mcp/server/clients/${clientId}` && method === "DELETE") {
+        deleteCalls.push(input);
+        clients = [];
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      if (input === "/api/v1/mcp/servers") return Promise.resolve(Response.json({ servers: [] }));
+      return new Promise<Response>(() => {});
+    });
+    render(<SettingsSectionPane sectionId="mcp" onDetailChange={() => {}} email="m@example.com" role="member" />);
+    expect(await screen.findByText("IDE client")).toBeTruthy();
+    expect(screen.getByText("Last used 2026-01-03")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
+    await waitFor(() => expect(deleteCalls).toEqual([`/api/v1/mcp/server/clients/${clientId}`]));
+    expect(serverGets).toBe(1);
+    act(() => {
+      applyGuildMcpServerClients([]);
+    });
+    expect(await screen.findByText("No external clients are connected.")).toBeTruthy();
+    expect(serverGets).toBe(1);
+  });
+
+  it("updates connected Guild MCP clients from the pushed frame", async () => {
+    fetchMock.mockImplementation((input: string) => {
+      if (input === "/api/v1/mcp/server") {
+        return Promise.resolve(
+          Response.json({
+            endpoint_url: "https://guild.example.test/mcp",
+            oauth_issuer: "https://guild.example.test",
+            scope: "guild",
+            clients: [
+              {
+                id: "00000000-0000-4000-8000-000000000002",
+                client_name: "Old client",
+                created_at: "2026-01-02T03:04:05Z",
+                last_used_at: "2026-01-03T04:05:06Z",
+              },
+            ],
+          }),
+        );
+      }
+      if (input === "/api/v1/mcp/servers") return Promise.resolve(Response.json({ servers: [] }));
+      return new Promise<Response>(() => {});
+    });
+    render(<SettingsSectionPane sectionId="mcp" onDetailChange={() => {}} email="m@example.com" role="member" />);
+    expect(await screen.findByText("Old client")).toBeTruthy();
+    act(() => {
+      applyGuildMcpServerClients([
+        {
+          id: "00000000-0000-4000-8000-000000000003",
+          client_name: "New client",
+          created_at: "2026-01-04T03:04:05Z",
+          last_used_at: "2026-01-05T04:05:06Z",
+        },
+      ]);
+    });
+    expect(screen.getByText("New client")).toBeTruthy();
+    expect(screen.queryByText("Old client")).toBeNull();
+  });
+
+  it("keeps a pushed connected-client list when the initial GET resolves later", async () => {
+    let resolveServer: ((response: Response) => void) | null = null;
+    fetchMock.mockImplementation((input: string) => {
+      if (input === "/api/v1/mcp/server") {
+        return new Promise<Response>((resolve) => {
+          resolveServer = resolve;
+        });
+      }
+      if (input === "/api/v1/mcp/servers") return Promise.resolve(Response.json({ servers: [] }));
+      return new Promise<Response>(() => {});
+    });
+    render(<SettingsSectionPane sectionId="mcp" onDetailChange={() => {}} email="m@example.com" role="member" />);
+    await waitFor(() => expect(resolveServer).not.toBeNull());
+    act(() => {
+      applyGuildMcpServerClients([
+        {
+          id: "00000000-0000-4000-8000-000000000003",
+          client_name: "New client",
+          created_at: "2026-01-04T03:04:05Z",
+          last_used_at: "2026-01-05T04:05:06Z",
+        },
+      ]);
+    });
+    act(() => {
+      resolveServer!(
+        Response.json({
+          endpoint_url: "https://guild.example.test/mcp",
+          oauth_issuer: "https://guild.example.test",
+          scope: "guild",
+          clients: [
+            {
+              id: "00000000-0000-4000-8000-000000000002",
+              client_name: "Old client",
+              created_at: "2026-01-02T03:04:05Z",
+              last_used_at: "2026-01-03T04:05:06Z",
+            },
+          ],
+        }),
+      );
+    });
+    expect(await screen.findByText("New client")).toBeTruthy();
+    expect(screen.queryByText("Old client")).toBeNull();
   });
 
   it("marks every workspace section admin-only", () => {

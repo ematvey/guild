@@ -14,7 +14,7 @@ import (
 
 func (h *Handler) RestateToolDefinitions(actor *ActorIdentity) []agentloop.ToolDef {
 	var tools []agentloop.ToolDef
-	for _, def := range h.toolDefinitions(!actor.DisableHistoryTools, !actor.DisableAppTools, !actor.DisableSpaceTools, actor.ToolAllowlist, actor.ToolDenylist) {
+	for _, def := range h.toolDefinitions(!actor.DisableHistoryTools, !actor.DisableAppTools, !actor.DisableSpaceTools, actor) {
 		schema, _ := json.Marshal(def.InputSchema)
 		tools = append(tools, agentloop.ToolDef{Name: def.Name, Description: def.Description, InputSchema: schema})
 	}

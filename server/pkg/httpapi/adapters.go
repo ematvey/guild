@@ -1075,6 +1075,16 @@ func buildSnapshotProviders(
 			}
 			return sum.RequiredMissingCount, raw, nil
 		},
+		MCPServerClients: func(ctx context.Context, orgID, userID string) (json.RawMessage, error) {
+			if pool == nil || orgID == "" || userID == "" {
+				return json.RawMessage("[]"), nil
+			}
+			clients, err := listGuildMCPServerClients(ctx, pool, orgID, userID)
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(clients)
+		},
 		WorkProfiles: func(ctx context.Context, orgID, userID string) (json.RawMessage, error) {
 			if runtimeStore == nil || authStore == nil {
 				return json.RawMessage("[]"), nil

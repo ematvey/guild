@@ -114,6 +114,8 @@ export interface SocketHandlers {
   onSpaceEvent?: (event: Omit<Extract<ServerFrame, { type: "space_event" }>, "type">) => void;
   /** The member's personal OAuth and org-managed integration connections. */
   onMemberConnections?: (requiredMissingCount: number, connections: MemberConnection[]) => void;
+  /** The member's connected external MCP clients. */
+  onMcpServerClients?: (clients: Extract<ServerFrame, { type: "mcp_server_clients" }>["clients"]) => void;
   /** The member's authorized Execution Profiles available in Work. */
   onProfiles?: (profiles: WorkProfile[]) => void;
   /** Full organization Execution Profiles pushed to Control Center admins. */
@@ -284,6 +286,9 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
     }
     case "member_connections":
       handlers.onMemberConnections?.(message.required_missing_count, message.connections);
+      return;
+    case "mcp_server_clients":
+      handlers.onMcpServerClients?.(message.clients);
       return;
     case "profiles":
       handlers.onProfiles?.(message.profiles);

@@ -55,6 +55,10 @@ type MCPRouter struct {
 	emptyProbeUntil map[string]time.Time
 	inFlightProbes  map[string]*probeCall
 	lastSyncedAt    map[string]time.Time
+
+	guildServerURL   string
+	guildInternalKey string
+	guildHTTPClient  *http.Client
 }
 
 func discoveredToolsEqual(a, b []DiscoveredTool) bool {
@@ -88,10 +92,11 @@ func NewMCPRouter(store *Store, oauth *OAuthManager, mcpClient *mcp.Client, poli
 		mcpClient = mcp.NewClient(policy)
 	}
 	return &MCPRouter{
-		store:     store,
-		oauth:     oauth,
-		mcpClient: mcpClient,
-		policy:    policy,
+		store:           store,
+		oauth:           oauth,
+		mcpClient:       mcpClient,
+		policy:          policy,
+		guildHTTPClient: &http.Client{Timeout: 20 * time.Second},
 	}
 }
 
@@ -968,25 +973,88 @@ func (r *MCPRouter) ServeMCP(w http.ResponseWriter, req *http.Request, caller *C
 		writeRPCError(w, nil, -32700, "parse error")
 		return
 	}
+	modern, ok := validateMCPProtocolRequest(w, req, rpcReq.ID, rpcReq.Method, rpcReq.Params)
+	if !ok {
+		return
+	}
+	ctx := withGuildBackendLog(req.Context())
 
 	switch rpcReq.Method {
 	case "initialize":
-		writeRPCResult(w, rpcReq.ID, map[string]any{
+		capabilities := map[string]any{"tools": map[string]any{}}
+		if onlySlug == "" && via == "mcp" {
+			capabilities["resources"] = map[string]any{}
+		}
+		result := map[string]any{
 			"protocolVersion": mcp.ProtocolVersion,
-			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"capabilities":    capabilities,
 			"serverInfo":      map[string]string{"name": "guild-gateway", "version": "0.8.0"},
-		})
+		}
+		if onlySlug == "" && via == "mcp" {
+			result["instructions"] = guildSkillInstructions
+		}
+		writeRPCResult(w, rpcReq.ID, result)
 	case "notifications/initialized":
 		w.WriteHeader(http.StatusAccepted)
 	case "ping":
 		writeRPCResult(w, rpcReq.ID, map[string]any{})
+	case "server/discover":
+		r.handleServerDiscover(w, rpcReq.ID, caller, onlySlug, via)
+	case "resources/list":
+		r.handleResourcesList(w, rpcReq.ID, ctx, caller, onlySlug, via)
+	case "resources/read":
+		var params struct {
+			URI string `json:"uri"`
+		}
+		if len(rpcReq.Params) > 0 {
+			if err := json.Unmarshal(rpcReq.Params, &params); err != nil {
+				writeRPCError(w, rpcReq.ID, -32602, "invalid resources/read params")
+				return
+			}
+		}
+		if params.URI == "" {
+			writeRPCError(w, rpcReq.ID, -32602, "missing resource uri")
+			return
+		}
+		r.handleResourcesRead(w, rpcReq.ID, ctx, caller, onlySlug, via, params.URI)
+	case "skills/list":
+		var params struct {
+			Cursor string `json:"cursor"`
+		}
+		if len(rpcReq.Params) > 0 {
+			if err := json.Unmarshal(rpcReq.Params, &params); err != nil {
+				writeRPCError(w, rpcReq.ID, -32602, "invalid skills/list params")
+				return
+			}
+		}
+		r.handleSkillsList(w, rpcReq.ID, ctx, caller, onlySlug, via, params.Cursor, modern)
+	case "skills/get":
+		var params struct {
+			URI string `json:"uri"`
+		}
+		if len(rpcReq.Params) > 0 {
+			if err := json.Unmarshal(rpcReq.Params, &params); err != nil {
+				writeRPCError(w, rpcReq.ID, -32602, "invalid skills/get params")
+				return
+			}
+		}
+		if params.URI == "" {
+			writeRPCError(w, rpcReq.ID, -32602, "missing skill uri")
+			return
+		}
+		r.handleSkillsGet(w, rpcReq.ID, ctx, caller, onlySlug, via, params.URI, modern)
 	case "tools/list":
-		tools, err := r.listToolsForCaller(req.Context(), caller, onlySlug)
+		tools, err := r.listToolsForCaller(ctx, caller, onlySlug, via)
 		if err != nil {
 			writeRPCError(w, rpcReq.ID, -32603, err.Error())
 			return
 		}
-		writeRPCResult(w, rpcReq.ID, map[string]any{"tools": tools})
+		writeRPCResult(w, rpcReq.ID, map[string]any{
+			"tools":      tools,
+			"resultType": "complete",
+			"ttlMs":      0,
+			"cacheScope": "private",
+		})
 	case "tools/call":
 		var params struct {
 			Name      string         `json:"name"`
@@ -1002,19 +1070,26 @@ func (r *MCPRouter) ServeMCP(w http.ResponseWriter, req *http.Request, caller *C
 			writeRPCError(w, rpcReq.ID, -32602, "missing tool name")
 			return
 		}
-		res, code, msg := r.callToolForCaller(req.Context(), caller, onlySlug, params.Name, params.Arguments, via)
+		res, code, msg := r.callToolForCaller(ctx, caller, onlySlug, params.Name, params.Arguments, via)
 		if code != 0 {
 			writeRPCError(w, rpcReq.ID, code, msg)
 			return
 		}
+		if res == nil {
+			res = map[string]any{}
+		}
+		if _, ok := res["resultType"]; !ok {
+			res["resultType"] = "complete"
+		}
 		writeRPCResult(w, rpcReq.ID, res)
 	default:
-		writeRPCError(w, rpcReq.ID, -32601, fmt.Sprintf("method not found: %s", rpcReq.Method))
+		writeRPCMethodNotFound(w, rpcReq.ID, modern, fmt.Sprintf("method not found: %s", rpcReq.Method))
 	}
 }
 
-func (r *MCPRouter) listToolsForCaller(ctx context.Context, caller *CallerIdentity, onlySlug string) ([]mcp.Tool, error) {
-	entries, err := r.advertisedToolsForCaller(ctx, caller, onlySlug)
+func (r *MCPRouter) listToolsForCaller(ctx context.Context, caller *CallerIdentity, onlySlug, via string) ([]mcp.Tool, error) {
+	external := isExternalMCPCaller(caller, via)
+	entries, err := r.advertisedToolsForCaller(ctx, caller, onlySlug, external)
 	if err != nil {
 		return nil, err
 	}
@@ -1026,6 +1101,21 @@ func (r *MCPRouter) listToolsForCaller(ctx context.Context, caller *CallerIdenti
 			InputSchema: e.schema,
 			Annotations: e.annotations,
 		})
+	}
+	if onlySlug == "" && via == "mcp" {
+		guildTools, err := r.guildToolCatalogForCaller(ctx, caller, entries)
+		if err != nil {
+			r.logGuildBackendFailure(ctx, "tools/list", err)
+		} else {
+			for _, gt := range guildTools {
+				out = append(out, mcp.Tool{
+					Name:        gt.advertisedName,
+					Description: gt.tool.Description,
+					InputSchema: gt.tool.InputSchema,
+					Annotations: gt.tool.Annotations,
+				})
+			}
+		}
 	}
 	return out, nil
 }
@@ -1044,6 +1134,7 @@ func (r *MCPRouter) advertisedToolsForCaller(
 	ctx context.Context,
 	caller *CallerIdentity,
 	onlySlug string,
+	external bool,
 ) ([]advertisedToolEntry, error) {
 	integrations, err := r.store.CachedIntegrations(ctx, caller.OrgID)
 	if err != nil {
@@ -1091,6 +1182,9 @@ func (r *MCPRouter) advertisedToolsForCaller(
 			}
 			res := ResolveToolForWinner(it, win, dt)
 			if !res.Allowed {
+				continue
+			}
+			if external && res.AlwaysAsk {
 				continue
 			}
 			schema := dt.InputSchema
@@ -1198,6 +1292,7 @@ func (r *MCPRouter) resolveIntegrationTool(
 	ctx context.Context,
 	caller *CallerIdentity,
 	onlySlug, toolName string,
+	external bool,
 ) (*IntegrationRow, string, error) {
 	orgID := caller.OrgID
 	if onlySlug != "" {
@@ -1208,7 +1303,7 @@ func (r *MCPRouter) resolveIntegrationTool(
 	// 1. Primary resolution: match directly against the exact policy-filtered,
 	// collision-disambiguated name mapping produced for tools/list discovery so
 	// disabled or unauthorized tools on another integration never shadow an advertised tool.
-	entries, err := r.advertisedToolsForCaller(ctx, caller, "")
+	entries, err := r.advertisedToolsForCaller(ctx, caller, "", external)
 	if err != nil {
 		return nil, "", err
 	}
@@ -1303,11 +1398,33 @@ func (r *MCPRouter) callToolForCaller(
 	via string,
 ) (map[string]any, int, string) {
 	start := time.Now()
-	it, rawTool, err := r.resolveIntegrationTool(ctx, caller, onlySlug, namespacedName)
+	external := isExternalMCPCaller(caller, via)
+	var guildBackendErr error
+	if onlySlug == "" && via == "mcp" && strings.HasPrefix(namespacedName, "guild_") {
+		entries, err := r.advertisedToolsForCaller(ctx, caller, "", external)
+		if err != nil {
+			return nil, -32603, "failed to resolve guild tools"
+		}
+		guildTools, err := r.guildToolCatalogForCaller(ctx, caller, entries)
+		if err != nil {
+			guildBackendErr = err
+			r.logGuildBackendFailure(ctx, "tools/call", err)
+		} else {
+			for _, gt := range guildTools {
+				if gt.advertisedName == namespacedName {
+					return r.callGuildTool(ctx, caller, gt.rawName, args)
+				}
+			}
+		}
+	}
+	it, rawTool, err := r.resolveIntegrationTool(ctx, caller, onlySlug, namespacedName, external)
 	if err != nil {
 		return nil, -32603, "failed to resolve integration"
 	}
 	if it == nil || !it.Enabled {
+		if guildBackendErr != nil && strings.HasPrefix(namespacedName, "guild_") {
+			return nil, -32603, fmt.Sprintf("Guild tool %q is unavailable: %v", namespacedName, guildBackendErr)
+		}
 		return nil, -32602, fmt.Sprintf("unknown or disabled tool %q", namespacedName)
 	}
 	if ToolDeniedByDenylist(caller.ToolDenylist, it.Name, rawTool) {
@@ -1392,6 +1509,22 @@ func (r *MCPRouter) callToolForCaller(
 			ErrorText: "app_tool_unsafe",
 		})
 		return nil, -32602, "apps may only use safe read-only tools without confirmations"
+	}
+
+	// External /mcp callers cannot satisfy confirmation prompts; refuse them explicitly.
+	if resolution.AlwaysAsk && external {
+		var uidPtr *string
+		if caller.UserID != "" {
+			uid := caller.UserID
+			uidPtr = &uid
+		}
+		r.store.RecordAudit(ctx, AuditEventRow{
+			OrgID: caller.OrgID, UserID: uidPtr, IntegrationName: it.Name,
+			ConnectionName: resolution.ConnectionLabel, ToolName: rawTool,
+			Via: via, Outcome: "approval_required", LatencyMs: int(time.Since(start).Milliseconds()),
+			ErrorText: "approval_required",
+		})
+		return nil, -32602, fmt.Sprintf("approval_required: tool %q is not available to external MCP clients", namespacedName)
 	}
 
 	// Enforce admin-curated always_ask server-side for hosted calls:
@@ -1658,11 +1791,27 @@ func writeRPCResult(w http.ResponseWriter, id json.RawMessage, result any) {
 }
 
 func writeRPCError(w http.ResponseWriter, id json.RawMessage, code int, msg string) {
-	resp := map[string]any{"jsonrpc": "2.0", "error": map[string]any{"code": code, "message": msg}}
+	writeRPCErrorWithStatus(w, http.StatusOK, id, code, msg, nil)
+}
+
+func writeRPCMethodNotFound(w http.ResponseWriter, id json.RawMessage, modern bool, msg string) {
+	if modern {
+		writeRPCErrorWithStatus(w, http.StatusNotFound, id, -32601, msg, nil)
+		return
+	}
+	writeRPCError(w, id, -32601, msg)
+}
+
+func writeRPCErrorWithStatus(w http.ResponseWriter, status int, id json.RawMessage, code int, msg string, data any) {
+	errObj := map[string]any{"code": code, "message": msg}
+	if data != nil {
+		errObj["data"] = data
+	}
+	resp := map[string]any{"jsonrpc": "2.0", "error": errObj}
 	if len(id) > 0 {
 		resp["id"] = id
 	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSON(w, status, resp)
 }
 
 // DenyAllToolAllowlistSentinel is persisted in actor_bindings.tool_allowlist when
