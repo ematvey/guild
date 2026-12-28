@@ -46,6 +46,23 @@ export interface ChannelMessagesPage {
   last_seq: number;
 }
 
+export interface ChannelMember {
+  id: string;
+  label: string;
+  email: string;
+  avatar_url: string | null;
+  access_level: "owner" | "edit" | "read";
+}
+
+/** Lists effective members of a channel. */
+export async function listChannelMembers(id: string): Promise<ChannelMember[]> {
+  const res = await request<{ members?: ChannelMember[] }>(
+    "GET",
+    `/api/v1/channels/${encodeURIComponent(id)}/members`,
+  );
+  return res?.members ?? [];
+}
+
 /** Lists channels visible to the signed-in member. */
 export async function listChannels(): Promise<ChannelSummary[]> {
   const res = await request<{ channels?: ChannelSummary[] }>("GET", "/api/v1/channels");

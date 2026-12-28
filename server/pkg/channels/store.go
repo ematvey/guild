@@ -98,6 +98,15 @@ type ChannelMessage struct {
 	CreatedAt       time.Time           `json:"created_at"`
 }
 
+// ChannelMember is the wire representation of an org member who has access to a Channel.
+type ChannelMember struct {
+	ID          string  `json:"id"`
+	Label       string  `json:"label"`
+	Email       string  `json:"email"`
+	AvatarURL   *string `json:"avatar_url"`
+	AccessLevel string  `json:"access_level"` // "owner" | "edit" | "read"
+}
+
 // UpdatePatch holds optional fields for updating a Channel.
 type UpdatePatch struct {
 	Name     *string `json:"name,omitempty"`
@@ -1195,6 +1204,133 @@ func (s *Store) CanAccess(ctx context.Context, orgID, userID string, isAdmin boo
 		orgID, userID, isAdmin, channelID,
 	).Scan(&allowed)
 	return allowed, err
+}
+
+// ListMembers returns every active org user who has access to channelID, ordered by owner first
+// and then LOWER(label) ASC.
+func (s *Store) ListMembers(ctx context.Context, orgID, userID string, isAdmin bool, channelID string) ([]ChannelMember, error) {
+	ok, err := s.CanAccess(ctx, orgID, userID, isAdmin, channelID)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errNotFound("no such channel")
+	}
+
+	var ownerID, visibility string
+	var isShared bool
+	err = s.pool.QueryRow(ctx,
+		`SELECT c.owner_user_id::text, c.visibility, `+channelSharedSQL+` AS is_shared
+		 FROM channels c
+		 WHERE c.org_id = $1 AND c.id = $2 AND c.deleted_at IS NULL`,
+		orgID, channelID,
+	).Scan(&ownerID, &visibility, &isShared)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errNotFound("no such channel")
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	var rows pgx.Rows
+	switch {
+	case visibility == "org":
+		rows, err = s.pool.Query(ctx,
+			`SELECT
+				u.id::text,
+				COALESCE(NULLIF(u.display_name, ''), u.email, '') AS label,
+				u.email,
+				u.avatar_url,
+				CASE
+					WHEN u.id = $3::uuid THEN 'owner'
+					WHEN u.role = 'admin' THEN 'edit'
+					WHEN EXISTS (
+						SELECT 1 FROM channel_access g
+						WHERE g.channel_id = $2 AND g.level = 'edit' AND (
+							g.user_id = u.id
+							OR (g.team_id IS NOT NULL AND EXISTS (
+								SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = u.id
+							))
+						)
+					) THEN 'edit'
+					ELSE 'read'
+				END AS access_level
+			 FROM users u
+			 WHERE u.org_id = $1 AND u.active = true
+			 ORDER BY (CASE WHEN u.id = $3::uuid THEN 0 ELSE 1 END) ASC,
+			          LOWER(COALESCE(NULLIF(u.display_name, ''), u.email, '')) ASC,
+			          u.id ASC`,
+			orgID, channelID, ownerID,
+		)
+	case !isShared:
+		rows, err = s.pool.Query(ctx,
+			`SELECT
+				u.id::text,
+				COALESCE(NULLIF(u.display_name, ''), u.email, '') AS label,
+				u.email,
+				u.avatar_url,
+				'owner' AS access_level
+			 FROM users u
+			 WHERE u.org_id = $1 AND u.id = $2::uuid AND u.active = true`,
+			orgID, ownerID,
+		)
+	default:
+		rows, err = s.pool.Query(ctx,
+			`SELECT
+				u.id::text,
+				COALESCE(NULLIF(u.display_name, ''), u.email, '') AS label,
+				u.email,
+				u.avatar_url,
+				CASE
+					WHEN u.id = $3::uuid THEN 'owner'
+					WHEN u.role = 'admin' THEN 'edit'
+					WHEN EXISTS (
+						SELECT 1 FROM channel_access g
+						WHERE g.channel_id = $2 AND g.level = 'edit' AND (
+							g.user_id = u.id
+							OR (g.team_id IS NOT NULL AND EXISTS (
+								SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = u.id
+							))
+						)
+					) THEN 'edit'
+					ELSE 'read'
+				END AS access_level
+			 FROM users u
+			 WHERE u.org_id = $1
+			   AND u.active = true
+			   AND (
+			     u.id = $3::uuid
+			     OR u.role = 'admin'
+			     OR EXISTS (
+			       SELECT 1 FROM channel_access g
+			       WHERE g.channel_id = $2 AND (
+			         g.user_id = u.id
+			         OR (g.team_id IS NOT NULL AND EXISTS (
+			           SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = u.id
+			         ))
+			       )
+			     )
+			   )
+			 ORDER BY (CASE WHEN u.id = $3::uuid THEN 0 ELSE 1 END) ASC,
+			          LOWER(COALESCE(NULLIF(u.display_name, ''), u.email, '')) ASC,
+			          u.id ASC`,
+			orgID, channelID, ownerID,
+		)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]ChannelMember, 0)
+	for rows.Next() {
+		var m ChannelMember
+		if err := rows.Scan(&m.ID, &m.Label, &m.Email, &m.AvatarURL, &m.AccessLevel); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
 }
 
 // AuthorizedUserIDs returns the distinct user IDs in orgID who can view channelID (for hub fan-out).

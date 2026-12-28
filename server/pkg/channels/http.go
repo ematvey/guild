@@ -62,6 +62,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/channels/{id}", h.requireUser(http.HandlerFunc(h.handleGet)))
 	mux.Handle("PATCH /api/v1/channels/{id}", h.requireUser(http.HandlerFunc(h.handleUpdate)))
 	mux.Handle("DELETE /api/v1/channels/{id}", h.requireUser(http.HandlerFunc(h.handleDelete)))
+	mux.Handle("GET /api/v1/channels/{id}/members", h.requireUser(http.HandlerFunc(h.handleListMembers)))
 	mux.Handle("GET /api/v1/channels/{id}/messages", h.requireUser(http.HandlerFunc(h.handleListMessages)))
 	mux.Handle("POST /api/v1/channels/{id}/messages", h.requireUser(http.HandlerFunc(h.handlePostMessage)))
 	mux.Handle("POST /api/v1/channels/{id}/attachments", h.requireUser(http.HandlerFunc(h.handleUploadAttachment)))
@@ -170,6 +171,25 @@ func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (h *Handler) handleListMembers(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	id := r.PathValue("id")
+	if !crypto.IsUUID(id) {
+		writeError(w, errBadRequest("invalid channel id"))
+		return
+	}
+	members, err := h.store.ListMembers(r.Context(), c.OrgID, c.UserID, c.IsAdmin, id)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"members": members})
 }
 
 func (h *Handler) handleListMessages(w http.ResponseWriter, r *http.Request) {

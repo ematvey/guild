@@ -557,3 +557,118 @@ func TestChannelAttachmentsStoreAndHTTP(t *testing.T) {
 		t.Fatalf("pdf Content-Disposition = %q, want attachment", got)
 	}
 }
+
+func TestChannelListMembersStoreAndHTTP(t *testing.T) {
+	store, _, orgID, aliceID, bobID, carolID, adminID, teamID := setupChannelsFixture(t)
+	ctx := context.Background()
+
+	// 1. Private channel owned by Bob (so owner-first ordering is distinct from alphabetical).
+	priv, err := store.Create(ctx, orgID, bobID, "bob-private", "Private notes", nil)
+	if err != nil {
+		t.Fatalf("Create private channel: %v", err)
+	}
+	privMembers, err := store.ListMembers(ctx, orgID, bobID, false, priv.ID)
+	if err != nil {
+		t.Fatalf("ListMembers(priv): %v", err)
+	}
+	if len(privMembers) != 1 || privMembers[0].ID != bobID || privMembers[0].AccessLevel != "owner" || privMembers[0].Label != "Bob" || privMembers[0].Email != "bob@example.com" {
+		t.Fatalf("unexpected private members: %+v", privMembers)
+	}
+	// Unauthorized callers (Alice and org Admin) get not found on private channel.
+	if _, err := store.ListMembers(ctx, orgID, aliceID, false, priv.ID); err == nil {
+		t.Fatalf("expected unauthorized ListMembers(priv) for Alice to fail")
+	}
+	if _, err := store.ListMembers(ctx, orgID, adminID, true, priv.ID); err == nil {
+		t.Fatalf("expected unauthorized ListMembers(priv) for Admin to fail")
+	}
+
+	// 2. Shared channel owned by Bob with team Engineering (Carol) = edit.
+	// Expected members: Bob (owner), Admin (edit), Carol (edit) — ordered owner first, then LOWER(label) ASC.
+	// Alice is NOT a member and should get 404.
+	teamCh, err := store.Create(ctx, orgID, bobID, "eng-team", "Team channel", []access.Input{
+		{SubjectKind: access.SubjectTeam, SubjectID: &teamID, Level: access.LevelEdit},
+	})
+	if err != nil {
+		t.Fatalf("Create team channel: %v", err)
+	}
+	teamMembers, err := store.ListMembers(ctx, orgID, carolID, false, teamCh.ID)
+	if err != nil {
+		t.Fatalf("ListMembers(teamCh): %v", err)
+	}
+	if len(teamMembers) != 3 {
+		t.Fatalf("ListMembers(teamCh) len = %d, want 3: %+v", len(teamMembers), teamMembers)
+	}
+	if teamMembers[0].ID != bobID || teamMembers[0].AccessLevel != "owner" {
+		t.Fatalf("teamMembers[0] = %+v, want Bob (owner)", teamMembers[0])
+	}
+	if teamMembers[1].ID != adminID || teamMembers[1].AccessLevel != "edit" {
+		t.Fatalf("teamMembers[1] = %+v, want Admin (edit)", teamMembers[1])
+	}
+	if teamMembers[2].ID != carolID || teamMembers[2].AccessLevel != "edit" {
+		t.Fatalf("teamMembers[2] = %+v, want Carol (edit)", teamMembers[2])
+	}
+
+	// 3. Org-wide channel owned by Carol with explicit edit grant to team Engineering (already Carol) and Alice=edit.
+	// Expected order: Carol (owner), Admin (edit), Alice (edit, with avatar), Bob (read).
+	orgCh, err := store.Create(ctx, orgID, carolID, "company-all", "Everyone", []access.Input{
+		{SubjectKind: access.SubjectOrg, Level: access.LevelRead},
+		{SubjectKind: access.SubjectUser, SubjectID: &aliceID, Level: access.LevelEdit},
+	})
+	if err != nil {
+		t.Fatalf("Create org channel: %v", err)
+	}
+	orgMembers, err := store.ListMembers(ctx, orgID, bobID, false, orgCh.ID)
+	if err != nil {
+		t.Fatalf("ListMembers(orgCh): %v", err)
+	}
+	if len(orgMembers) != 4 {
+		t.Fatalf("ListMembers(orgCh) len = %d, want 4: %+v", len(orgMembers), orgMembers)
+	}
+	if orgMembers[0].ID != carolID || orgMembers[0].AccessLevel != "owner" {
+		t.Fatalf("orgMembers[0] = %+v, want Carol (owner)", orgMembers[0])
+	}
+	if orgMembers[1].ID != adminID || orgMembers[1].AccessLevel != "edit" {
+		t.Fatalf("orgMembers[1] = %+v, want Admin (edit)", orgMembers[1])
+	}
+	if orgMembers[2].ID != aliceID || orgMembers[2].AccessLevel != "edit" || orgMembers[2].AvatarURL == nil || *orgMembers[2].AvatarURL != "https://cdn.example.com/alice.png" {
+		t.Fatalf("orgMembers[2] = %+v, want Alice (edit, avatar)", orgMembers[2])
+	}
+	if orgMembers[3].ID != bobID || orgMembers[3].AccessLevel != "read" {
+		t.Fatalf("orgMembers[3] = %+v, want Bob (read)", orgMembers[3])
+	}
+
+	// 4. HTTP endpoint GET /api/v1/channels/{id}/members.
+	var caller channels.Caller
+	h := channels.NewHandler(
+		store,
+		func(next http.Handler) http.Handler { return next },
+		func(context.Context) (channels.Caller, bool) { return caller, true },
+	)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	// Unauthorized caller (Alice on teamCh) receives 404.
+	caller = channels.Caller{OrgID: orgID, UserID: aliceID, IsAdmin: false}
+	unauthRec := httptest.NewRecorder()
+	mux.ServeHTTP(unauthRec, httptest.NewRequest(http.MethodGet, "/api/v1/channels/"+teamCh.ID+"/members", nil))
+	if unauthRec.Code != http.StatusNotFound {
+		t.Fatalf("GET unauthorized members status = %d, want 404; body = %s", unauthRec.Code, unauthRec.Body.String())
+	}
+
+	// Authorized caller (Bob on orgCh) receives 200 with {"members": [...]}.
+	caller = channels.Caller{OrgID: orgID, UserID: bobID, IsAdmin: false}
+	okRec := httptest.NewRecorder()
+	mux.ServeHTTP(okRec, httptest.NewRequest(http.MethodGet, "/api/v1/channels/"+orgCh.ID+"/members", nil))
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("GET org members status = %d, want 200; body = %s", okRec.Code, okRec.Body.String())
+	}
+	var resp struct {
+		Members []channels.ChannelMember `json:"members"`
+	}
+	if err := json.Unmarshal(okRec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode members response: %v", err)
+	}
+	if len(resp.Members) != 4 || resp.Members[0].ID != carolID || resp.Members[3].ID != bobID {
+		t.Fatalf("unexpected HTTP members response: %+v", resp.Members)
+	}
+}

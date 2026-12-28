@@ -4,7 +4,6 @@
 // and minimal neutral composer with `@` mention autocomplete.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import Markdown from "react-markdown";
 import {
   Add01Icon,
   ArrowDown01Icon,
@@ -16,7 +15,6 @@ import {
   LockIcon,
   Message01Icon,
   PencilEdit01Icon,
-  Robot01Icon,
   UserMultiple02Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
@@ -50,7 +48,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@guild/ui/components/dropdown-menu";
-import type { AccessPerson } from "@guild/wire/rest";
 import { toast } from "sonner";
 import {
   deleteChannel,
@@ -63,11 +60,8 @@ import {
   type ChannelSummary,
 } from "../../lib/api/channels";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
-import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, chatUrlTransform, mdComponents } from "../markdown";
 import { AccessPanel } from "../access/AccessPanel";
-import { listAccessPeople } from "../access/access-api";
 import { isImeEnter } from "../thread/route";
-import { useWorkProfiles } from "../thread/work-profiles-store";
 import {
   addOptimisticChannelMessage,
   applyChannelState,
@@ -86,17 +80,14 @@ import {
   ChannelComposerAttachments,
   useChannelComposerAttachments,
 } from "./ChannelAttachments";
+import { ChannelMembersPopover } from "./ChannelMembersPopover";
+import {
+  ChannelMentionPopover,
+  ChannelMessageBody,
+  useChannelMentions,
+} from "./ChannelMentions";
 
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
-
-interface MentionOption {
-  id: string;
-  kind: "person" | "profile";
-  label: string;
-  handle: string;
-  secondary?: string;
-  avatarUrl?: string | null;
-}
 
 function visibilityLabel(visibility: ChannelSummary["visibility"]): string {
   if (visibility === "org") return "Org-wide";
@@ -139,15 +130,6 @@ function isSameAuthorBurst(prev: ChannelMessage, curr: ChannelMessage): boolean 
   return currMs - prevMs >= 0 && currMs - prevMs <= GROUP_WINDOW_MS;
 }
 
-/** Finds an active `@query` mention token ending at `cursor` in `text`. */
-function findMentionTrigger(text: string, cursor: number): { start: number; query: string } | null {
-  const before = text.slice(0, cursor);
-  const match = /(^|\s)@([^\s@]*)$/.exec(before);
-  if (!match) return null;
-  const atIndex = cursor - match[2]!.length - 1;
-  return { start: atIndex, query: match[2]! };
-}
-
 export interface ChannelViewViewer {
   id?: string | null;
   email: string;
@@ -175,7 +157,6 @@ export function ChannelView({
 }) {
   const channels = useChannelList();
   const { messages, hasMore, loaded } = useChannelMessages(channelId);
-  const { profiles } = useWorkProfiles();
   const channel = useMemo(
     () => (channelId ? (channels?.find((c) => c.id === channelId) ?? null) : null),
     [channels, channelId],
@@ -190,15 +171,13 @@ export function ChannelView({
   const [cursorPos, setCursorPos] = useState(0);
   const [sending, setSending] = useState(false);
   const [accessOpen, setAccessOpen] = useState(false);
+  const [membersRefreshKey, setMembersRefreshKey] = useState(0);
   const [editOpen, setEditOpen] = useState(false);
   const [editName, setEditName] = useState("");
   const [editTopic, setEditTopic] = useState("");
   const [editBusy, setEditBusy] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
-  const [people, setPeople] = useState<AccessPerson[]>([]);
-  const [mentionIndex, setMentionIndex] = useState(0);
-  const [mentionDismissedAt, setMentionDismissedAt] = useState<number | null>(null);
 
   const scrollerRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -206,21 +185,15 @@ export function ChannelView({
   const lastMarkedSeqRef = useRef<Record<string, number>>({});
   const stableKeysRef = useRef<Map<string, string>>(new Map());
   const attachments = useChannelComposerAttachments(channelId);
-
-  // Load org people once for `@` mention autocomplete.
-  useEffect(() => {
-    let cancelled = false;
-    void listAccessPeople()
-      .then((list) => {
-        if (!cancelled) setPeople(list);
-      })
-      .catch(() => {
-        // Non-fatal: mention autocomplete still shows profiles.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const mentions = useChannelMentions({
+    channelId,
+    draft,
+    cursorPos,
+    setDraft,
+    setCursorPos,
+    textareaRef: composerRef,
+    maxHeight: 180,
+  });
 
   // Seed initial channel state over HTTP once if the socket sync has not
   // populated this channel yet. Live updates arrive over WebSocket frames.
@@ -250,7 +223,6 @@ export function ChannelView({
     setAccessOpen(false);
     setEditOpen(false);
     setDeleteOpen(false);
-    setMentionDismissedAt(null);
   }, [channelId]);
 
   // Keep scrolled to the newest message while pinned near the bottom.
@@ -276,77 +248,6 @@ export function ChannelView({
       }
     });
   }, [channelId, messages, channel?.last_seq]);
-
-  const mentionTrigger = useMemo(() => {
-    const trigger = findMentionTrigger(draft, cursorPos);
-    if (!trigger) return null;
-    if (mentionDismissedAt !== null && mentionDismissedAt === trigger.start) return null;
-    return trigger;
-  }, [draft, cursorPos, mentionDismissedAt]);
-
-  const mentionOptions = useMemo<MentionOption[]>(() => {
-    if (!mentionTrigger) return [];
-    const q = mentionTrigger.query.toLowerCase();
-    const out: MentionOption[] = [];
-    for (const p of profiles) {
-      const handle = p.slug || p.label;
-      if (q === "" || p.label.toLowerCase().includes(q) || handle.toLowerCase().includes(q)) {
-        out.push({
-          id: `profile:${p.id}`,
-          kind: "profile",
-          label: p.label,
-          handle,
-          secondary: "Profile",
-        });
-      }
-    }
-    for (const person of people) {
-      const email = person.email ?? "";
-      const display = person.label.trim() || email || person.id;
-      const handle = person.label.trim() || email.split("@")[0] || person.id;
-      if (
-        q === "" ||
-        display.toLowerCase().includes(q) ||
-        email.toLowerCase().includes(q)
-      ) {
-        out.push({
-          id: `person:${person.id}`,
-          kind: "person",
-          label: display,
-          handle,
-          secondary: email && email !== display ? email : undefined,
-          avatarUrl: person.avatar_url ?? null,
-        });
-      }
-    }
-    return out.slice(0, 8);
-  }, [mentionTrigger, profiles, people]);
-
-  useEffect(() => {
-    setMentionIndex(0);
-  }, [mentionTrigger?.query, mentionOptions.length]);
-
-  const insertMention = useCallback(
-    (option: MentionOption) => {
-      if (!mentionTrigger) return;
-      const inserted = `@${option.handle} `;
-      const nextDraft =
-        draft.slice(0, mentionTrigger.start) + inserted + draft.slice(cursorPos);
-      const nextCursor = mentionTrigger.start + inserted.length;
-      setDraft(nextDraft);
-      setCursorPos(nextCursor);
-      setMentionDismissedAt(null);
-      requestAnimationFrame(() => {
-        const el = composerRef.current;
-        if (!el) return;
-        el.focus();
-        el.setSelectionRange(nextCursor, nextCursor);
-        el.style.height = "auto";
-        el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
-      });
-    },
-    [mentionTrigger, draft, cursorPos],
-  );
 
   const handleScroll = useCallback(() => {
     const el = scrollerRef.current;
@@ -408,7 +309,7 @@ export function ChannelView({
     };
     setDraft("");
     setCursorPos(0);
-    setMentionDismissedAt(null);
+    mentions.resetDismissed();
     requestAnimationFrame(() => {
       if (composerRef.current) composerRef.current.style.height = "auto";
     });
@@ -434,32 +335,10 @@ export function ChannelView({
     } finally {
       setSending(false);
     }
-  }, [channelId, sending, draft, viewer, attachments]);
+  }, [channelId, sending, draft, viewer, attachments, mentions]);
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (mentionTrigger && mentionOptions.length > 0) {
-      if (event.key === "ArrowDown") {
-        event.preventDefault();
-        setMentionIndex((i) => (i + 1) % mentionOptions.length);
-        return;
-      }
-      if (event.key === "ArrowUp") {
-        event.preventDefault();
-        setMentionIndex((i) => (i - 1 + mentionOptions.length) % mentionOptions.length);
-        return;
-      }
-      if ((event.key === "Enter" || event.key === "Tab") && !isImeEnter(event)) {
-        event.preventDefault();
-        const chosen = mentionOptions[mentionIndex] ?? mentionOptions[0];
-        if (chosen) insertMention(chosen);
-        return;
-      }
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setMentionDismissedAt(mentionTrigger.start);
-        return;
-      }
-    }
+    if (mentions.handleKeyDown(event)) return;
     if (event.key === "Enter" && !event.shiftKey && !isImeEnter(event)) {
       event.preventDefault();
       void handleSend();
@@ -568,7 +447,7 @@ export function ChannelView({
         {/* 44px shared toolbar row */}
         <header
           {...titleBarDragDeep}
-          className={`flex shrink-0 items-center gap-1.5 px-4 ${TOP_ROW} ${drawerOpen ? "" : CAPTION_BUTTONS_INSET}`}
+          className={`flex shrink-0 items-center justify-between gap-2 px-4 ${TOP_ROW} ${drawerOpen ? "" : CAPTION_BUTTONS_INSET}`}
         >
           <div className="flex min-w-0 items-center gap-1.5">
             <button
@@ -640,6 +519,14 @@ export function ChannelView({
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
+          <ChannelMembersPopover
+            channelId={channelId}
+            memberCount={channel?.member_count ?? 0}
+            canManage={canEdit}
+            refreshKey={membersRefreshKey}
+            onSelectMention={mentions.insertMentionHandle}
+            onManageAccess={() => setAccessOpen(true)}
+          />
         </header>
 
         {/* Scrollable message stream */}
@@ -734,17 +621,7 @@ export function ChannelView({
                             </time>
                           </div>
                         )}
-                        {msg.body.trim() !== "" && (
-                          <div className={`${MD_CLASS} ${MD_TABLE_CLASS} leading-[1.7] text-foreground`}>
-                            <Markdown
-                              remarkPlugins={CHAT_MD_PLUGINS}
-                              components={mdComponents}
-                              urlTransform={chatUrlTransform}
-                            >
-                              {msg.body}
-                            </Markdown>
-                          </div>
-                        )}
+                        <ChannelMessageBody body={msg.body} />
                         <ChannelAttachments attachments={msg.attachments} />
                         {replyCount > 0 && onOpenThread && (
                           <button
@@ -796,52 +673,13 @@ export function ChannelView({
         {/* Minimal neutral composer with @ mention popover */}
         <div className="shrink-0 px-4 pb-4 pt-2">
           <div className="relative mx-auto w-full max-w-3xl">
-            {mentionTrigger && mentionOptions.length > 0 && (
-              <div
-                role="listbox"
-                aria-label="Mention a teammate or profile"
-                className="absolute bottom-full left-0 z-20 mb-2 w-72 overflow-hidden rounded-xl border border-border bg-popover py-1 text-popover-foreground shadow-md"
-              >
-                {mentionOptions.map((option, idx) => (
-                  <button
-                    key={option.id}
-                    type="button"
-                    role="option"
-                    aria-selected={idx === mentionIndex}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      insertMention(option);
-                    }}
-                    onMouseEnter={() => setMentionIndex(idx)}
-                    className={`flex w-full items-center gap-2.5 px-2.5 py-1.5 text-left text-sm transition-colors ${
-                      idx === mentionIndex ? "bg-accent text-accent-foreground" : "hover:bg-accent/60"
-                    }`}
-                  >
-                    {option.kind === "profile" ? (
-                      <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
-                        <Icon icon={Robot01Icon} className="size-3.5" aria-hidden="true" />
-                      </span>
-                    ) : (
-                      <Avatar
-                        src={option.avatarUrl}
-                        name={option.label}
-                        className="size-6 shrink-0 rounded-md text-2xs"
-                      />
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <FadeText as="div" className="font-medium text-foreground">
-                        {option.label}
-                      </FadeText>
-                      {option.secondary && (
-                        <FadeText as="div" className="text-xs text-muted-foreground">
-                          {option.secondary}
-                        </FadeText>
-                      )}
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )}
+            <ChannelMentionPopover
+              open={mentions.isOpen}
+              options={mentions.options}
+              activeIndex={mentions.activeIndex}
+              onHoverIndex={mentions.setActiveIndex}
+              onSelect={mentions.selectOption}
+            />
 
             <div
               {...attachments.dragHandlers}
@@ -869,7 +707,7 @@ export function ChannelView({
                 onChange={(e) => {
                   setDraft(e.target.value);
                   setCursorPos(e.target.selectionStart ?? e.target.value.length);
-                  setMentionDismissedAt(null);
+                  mentions.resetDismissed();
                   autoResizeComposer();
                 }}
                 onSelect={(e) => {
@@ -901,15 +739,7 @@ export function ChannelView({
                         <Icon icon={Attachment01Icon} className="size-4" aria-hidden="true" />
                         Attach files
                       </DropdownMenuItem>
-                      <DropdownMenuItem
-                        onSelect={() => {
-                          const next = draft === "" || draft.endsWith(" ") ? `${draft}@` : `${draft} @`;
-                          setDraft(next);
-                          setCursorPos(next.length);
-                          setMentionDismissedAt(null);
-                          requestAnimationFrame(() => composerRef.current?.focus());
-                        }}
-                      >
+                      <DropdownMenuItem onSelect={() => mentions.triggerMention()}>
                         <Icon icon={AtIcon} className="size-4" aria-hidden="true" />
                         Mention teammate or agent
                       </DropdownMenuItem>
@@ -949,7 +779,13 @@ export function ChannelView({
       )}
 
       {/* Access & members dialog */}
-      <Dialog open={accessOpen} onOpenChange={setAccessOpen}>
+      <Dialog
+        open={accessOpen}
+        onOpenChange={(open) => {
+          setAccessOpen(open);
+          if (!open) setMembersRefreshKey((k) => k + 1);
+        }}
+      >
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>Access &amp; members</DialogTitle>

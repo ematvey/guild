@@ -2,16 +2,27 @@
 // pinned root message, live reply stream, and minimal neutral reply composer.
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
-import Markdown from "react-markdown";
-import { Add01Icon, ArrowLeft02Icon, ArrowUp02Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
+import {
+  Add01Icon,
+  ArrowLeft02Icon,
+  ArrowUp02Icon,
+  AtIcon,
+  Attachment01Icon,
+  Cancel01Icon,
+} from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Avatar } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
 import { Spinner } from "@guild/ui/components/spinner";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@guild/ui/components/dropdown-menu";
 import { toast } from "sonner";
 import { listChannelMessages, postChannelMessage, type ChannelMessage } from "../../lib/api/channels";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
-import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, chatUrlTransform, mdComponents } from "../markdown";
 import { isImeEnter } from "../thread/route";
 import {
   addOptimisticThreadReply,
@@ -26,6 +37,11 @@ import {
   ChannelComposerAttachments,
   useChannelComposerAttachments,
 } from "./ChannelAttachments";
+import {
+  ChannelMentionPopover,
+  ChannelMessageBody,
+  useChannelMentions,
+} from "./ChannelMentions";
 
 function formatMessageTime(iso: string): string {
   const date = new Date(iso);
@@ -61,6 +77,7 @@ export function ChannelThreadDrawer({
   const { replies, hasMore, loaded } = useChannelThreadReplies(rootMessageId);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [draft, setDraft] = useState("");
+  const [cursorPos, setCursorPos] = useState(0);
   const [sending, setSending] = useState(false);
 
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -68,6 +85,15 @@ export function ChannelThreadDrawer({
   const pinnedToBottomRef = useRef(true);
   const stableKeysRef = useRef<Map<string, string>>(new Map());
   const attachments = useChannelComposerAttachments(channelId, `${channelId}:${rootMessageId}`);
+  const mentions = useChannelMentions({
+    channelId,
+    draft,
+    cursorPos,
+    setDraft,
+    setCursorPos,
+    textareaRef: composerRef,
+    maxHeight: 140,
+  });
   const [drawerWidth, setDrawerWidth] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem("guild.channel.threadDrawerWidth"));
@@ -99,6 +125,7 @@ export function ChannelThreadDrawer({
   useEffect(() => {
     pinnedToBottomRef.current = true;
     setDraft("");
+    setCursorPos(0);
   }, [rootMessageId]);
 
   // Seed initial replies over HTTP once if not yet loaded in the store.
@@ -188,6 +215,8 @@ export function ChannelThreadDrawer({
       created_at: new Date().toISOString(),
     };
     setDraft("");
+    setCursorPos(0);
+    mentions.resetDismissed();
     requestAnimationFrame(() => {
       if (composerRef.current) composerRef.current.style.height = "auto";
     });
@@ -213,9 +242,10 @@ export function ChannelThreadDrawer({
     } finally {
       setSending(false);
     }
-  }, [channelId, rootMessageId, sending, draft, viewer, attachments]);
+  }, [channelId, rootMessageId, sending, draft, viewer, attachments, mentions]);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mentions.handleKeyDown(event)) return;
     if (event.key === "Enter" && !event.shiftKey && !isImeEnter(event)) {
       event.preventDefault();
       void handleSend();
@@ -295,17 +325,7 @@ export function ChannelThreadDrawer({
                     {formatMessageTime(rootMessage.created_at)}
                   </time>
                 </div>
-                {rootMessage.body.trim() !== "" && (
-                  <div className={`${MD_CLASS} ${MD_TABLE_CLASS} mt-0.5 leading-[1.7] text-foreground`}>
-                    <Markdown
-                      remarkPlugins={CHAT_MD_PLUGINS}
-                      components={mdComponents}
-                      urlTransform={chatUrlTransform}
-                    >
-                      {rootMessage.body}
-                    </Markdown>
-                  </div>
-                )}
+                <ChannelMessageBody body={rootMessage.body} className="mt-0.5" />
                 <ChannelAttachments attachments={rootMessage.attachments} />
               </div>
             </div>
@@ -371,17 +391,7 @@ export function ChannelThreadDrawer({
                         {formatMessageTime(reply.created_at)}
                       </time>
                     </div>
-                    {reply.body.trim() !== "" && (
-                      <div className={`${MD_CLASS} ${MD_TABLE_CLASS} mt-0.5 leading-[1.7] text-foreground`}>
-                        <Markdown
-                          remarkPlugins={CHAT_MD_PLUGINS}
-                          components={mdComponents}
-                          urlTransform={chatUrlTransform}
-                        >
-                          {reply.body}
-                        </Markdown>
-                      </div>
-                    )}
+                    <ChannelMessageBody body={reply.body} className="mt-0.5" />
                     <ChannelAttachments attachments={reply.attachments} />
                   </div>
               </article>
@@ -392,66 +402,93 @@ export function ChannelThreadDrawer({
 
       {/* Guild-native thread composer */}
       <div className="shrink-0 px-3 pb-3 pt-2">
-        <div
-          {...attachments.dragHandlers}
-          className={`rounded-2xl bg-[var(--chat-composer-background,var(--secondary))] p-2 transition-colors ${
-            attachments.isDragging ? "border border-dashed border-foreground/40 bg-accent/40" : ""
-          }`}
-        >
-          <input
-            ref={attachments.fileInputRef}
-            type="file"
-            multiple
-            onChange={attachments.handleFileInputChange}
-            className="hidden"
-            aria-hidden="true"
-            tabIndex={-1}
+        <div className="relative">
+          <ChannelMentionPopover
+            open={mentions.isOpen}
+            options={mentions.options}
+            activeIndex={mentions.activeIndex}
+            onHoverIndex={mentions.setActiveIndex}
+            onSelect={mentions.selectOption}
           />
-          <ChannelComposerAttachments
-            items={attachments.staged}
-            onRemove={attachments.removeAttachment}
-          />
-          <textarea
-            ref={composerRef}
-            rows={1}
-            value={draft}
-            onChange={(e) => {
-              setDraft(e.target.value);
-              autoResizeComposer();
-            }}
-            onPaste={attachments.handlePaste}
-            onKeyDown={handleKeyDown}
-            placeholder="Reply in thread…"
-            aria-label="Reply in thread"
-            className="min-h-8 max-h-36 w-full resize-none border-0 bg-transparent px-2.5 pb-1 pt-1.5 font-sans text-base leading-6 text-foreground placeholder:text-muted-foreground shadow-none outline-none"
-          />
-          <div className="flex items-center justify-between px-1 pt-1">
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              aria-label="Attach files"
-              title="Attach files"
-              onClick={attachments.openFilePicker}
-              className="size-8 shrink-0 rounded-full text-foreground/80 hover:bg-foreground/10 hover:text-foreground pointer-coarse:size-10"
-            >
-              <Icon icon={Add01Icon} className="size-4" aria-hidden="true" />
-            </Button>
-            <Button
-              type="button"
-              size="icon"
-              disabled={
-                (draft.trim() === "" && attachments.uploadedAttachments.length === 0) ||
-                attachments.hasUploading ||
-                sending
-              }
-              aria-label="Send reply"
-              title="Send reply"
-              onClick={() => void handleSend()}
-              className="size-8 shrink-0 rounded-full bg-foreground text-background hover:bg-foreground/90 disabled:opacity-35 pointer-coarse:size-10"
-            >
-              <Icon icon={ArrowUp02Icon} className="size-4" aria-hidden="true" />
-            </Button>
+          <div
+            {...attachments.dragHandlers}
+            className={`rounded-2xl bg-[var(--chat-composer-background,var(--secondary))] p-2 transition-colors ${
+              attachments.isDragging ? "border border-dashed border-foreground/40 bg-accent/40" : ""
+            }`}
+          >
+            <input
+              ref={attachments.fileInputRef}
+              type="file"
+              multiple
+              onChange={attachments.handleFileInputChange}
+              className="hidden"
+              aria-hidden="true"
+              tabIndex={-1}
+            />
+            <ChannelComposerAttachments
+              items={attachments.staged}
+              onRemove={attachments.removeAttachment}
+            />
+            <textarea
+              ref={composerRef}
+              rows={1}
+              value={draft}
+              onChange={(e) => {
+                setDraft(e.target.value);
+                setCursorPos(e.target.selectionStart ?? e.target.value.length);
+                mentions.resetDismissed();
+                autoResizeComposer();
+              }}
+              onSelect={(e) => {
+                setCursorPos(e.currentTarget.selectionStart ?? draft.length);
+              }}
+              onPaste={attachments.handlePaste}
+              onKeyDown={handleKeyDown}
+              placeholder="Reply in thread…"
+              aria-label="Reply in thread"
+              className="min-h-8 max-h-36 w-full resize-none border-0 bg-transparent px-2.5 pb-1 pt-1.5 font-sans text-base leading-6 text-foreground placeholder:text-muted-foreground shadow-none outline-none"
+            />
+            <div className="flex items-center justify-between px-1 pt-1">
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    aria-label="Add attachment or mention"
+                    title="Add attachment or mention"
+                    className="size-8 shrink-0 rounded-full text-foreground/80 hover:bg-foreground/10 hover:text-foreground pointer-coarse:size-10"
+                  >
+                    <Icon icon={Add01Icon} className="size-4" aria-hidden="true" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" side="top" className="w-56">
+                  <DropdownMenuItem onSelect={() => attachments.openFilePicker()}>
+                    <Icon icon={Attachment01Icon} className="size-4" aria-hidden="true" />
+                    Attach files
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => mentions.triggerMention()}>
+                    <Icon icon={AtIcon} className="size-4" aria-hidden="true" />
+                    Mention teammate or agent
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <Button
+                type="button"
+                size="icon"
+                disabled={
+                  (draft.trim() === "" && attachments.uploadedAttachments.length === 0) ||
+                  attachments.hasUploading ||
+                  sending
+                }
+                aria-label="Send reply"
+                title="Send reply"
+                onClick={() => void handleSend()}
+                className="size-8 shrink-0 rounded-full bg-foreground text-background hover:bg-foreground/90 disabled:opacity-35 pointer-coarse:size-10"
+              >
+                <Icon icon={ArrowUp02Icon} className="size-4" aria-hidden="true" />
+              </Button>
+            </div>
           </div>
         </div>
       </div>
