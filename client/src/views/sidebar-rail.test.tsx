@@ -29,7 +29,7 @@ describe("SidebarMenu", () => {
     expect(html).toContain("h-11");
     expect(html).toContain("md:[--ui-scale:1]");
     expect(html).toContain("md:[--spacing:0.25rem]");
-    expect(html).toContain("md:[--text-sm:14px]");
+    expect(html).toContain("md:[--text-sm:13px]");
     expect(html).not.toMatch(/(?<![:\w])\[--ui-scale:1\]/);
   });
 

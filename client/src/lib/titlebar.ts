@@ -36,8 +36,8 @@ export const TRAFFIC_LIGHTS_INSET = OVERLAY_TITLE_BAR ? "pl-[84px]!" : "";
  *  headers inherit the mobile font and icon scale. */
 export const TITLE_BAR_FIXED =
   OVERLAY_TITLE_BAR || CUSTOM_TITLE_BAR
-    ? "[--ui-scale:1] [--spacing:0.25rem] [--text-sm:14px] [--text-sm--line-height:20px] [--text-base:15px] [--text-base--line-height:22.5px] [--text-lg:17px] [--text-lg--line-height:25.5px] [--radius:0.625rem] [--radius-xl:0.75rem] [--radius-2xl:1rem] [--radius-3xl:1.5rem]"
-    : "md:[--ui-scale:1] md:[--spacing:0.25rem] md:[--text-sm:14px] md:[--text-sm--line-height:20px] md:[--text-base:15px] md:[--text-base--line-height:22.5px] md:[--text-lg:17px] md:[--text-lg--line-height:25.5px] md:[--radius:0.625rem] md:[--radius-xl:0.75rem] md:[--radius-2xl:1rem] md:[--radius-3xl:1.5rem]";
+    ? "[--ui-scale:1] [--spacing:0.25rem] [--text-sm:13px] [--text-sm--line-height:19px] [--text-base:14px] [--text-base--line-height:21px] [--text-lg:16px] [--text-lg--line-height:24px] [--radius:0.625rem] [--radius-xl:0.75rem] [--radius-2xl:1rem] [--radius-3xl:1.5rem]"
+    : "md:[--ui-scale:1] md:[--spacing:0.25rem] md:[--text-sm:13px] md:[--text-sm--line-height:19px] md:[--text-base:14px] md:[--text-base--line-height:21px] md:[--text-lg:16px] md:[--text-lg--line-height:24px] md:[--radius:0.625rem] md:[--radius-xl:0.75rem] md:[--radius-2xl:1rem] md:[--radius-3xl:1.5rem]";
 
 /** The first row of every column — the rail's logo, a list header, the thread
  *  header. One height, so the three columns and the caption buttons share a

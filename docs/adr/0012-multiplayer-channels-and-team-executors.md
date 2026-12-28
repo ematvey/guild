@@ -29,14 +29,25 @@ Team's non-personal Executor from their private 1:1 Thread, while a Member's
 personal Machine, personal OAuth credentials, and private Spaces never cross
 into a shared Channel.
 
-## 2. Channels and multiplayer Threads
+## 2. Two primitives: Channels and unified Threads
 
-### Channels (`channels`)
+To avoid overlapping concepts (separate AI chats, DMs, channels, and reply
+threads), Guild keeps only **two** conversation primitives:
 
-A **Channel** is a shared multi-member message stream (`kind: channel | dm`)
-governed by Guild's existing Access list (`org`, `team`, `user` with `read` or
-`edit` / post). There is no separate public/private class: the Access list is
-the whole rule.
+1. **Thread (`chats`):** One focused conversation with 1 to *N* human
+   participants and agents.
+   - **Solo Thread** (one Member + agent): today's private chat.
+   - **DM / Group Thread** (two or more Members, with or without `@agent`): the
+     same Thread primitive with multiple human participants—no separate DM
+     model.
+   - **Channel Reply Thread** (`channel_id` + `root_message_id`): the same
+     Thread primitive branched off a Channel message, inheriting that Channel's
+     participants, team credentials, and team executor.
+2. **Channel (`channels`):** A persistent, never-ending room owned by a Team or
+   Access list (`org`, `team`, `user` with `read` or `edit`/post) for ongoing
+   updates, human discussion, Routine deliveries, and branching work into
+   Threads. There is no separate public/private class: the Access list is the
+   whole rule.
 
 - **Optional Project link:** A Channel may link to a Project, bringing that
   Project's standing instructions and linked Spaces (subject to Channel ACLs)
@@ -48,29 +59,20 @@ the whole rule.
 - **Per-member read state:** `channel_read_markers(channel_id, member_id, last_read_seq)`
   and `channel_mentions` track unread state and `@mention` notifications per
   Member.
-
-### Reply Threads as isolated `ChatSession`s
-
-A Channel's main feed is an append-only message log (`channel_messages`) for
-human discussion, Routine deliveries, and top-level updates. Replying to a
-message or `@mention`ing a Profile binds that reply chain
-(`channel_id` + `root_message_id`) 1:1 to a Guild Thread backed by its own
-Restate `ChatSession` and `TurnWorkflow`.
-
-- Multiple `@agent` discussions run in parallel inside one Channel without
-  blocking each other or bloating a single context window.
-- Each reply Thread retains Guild's FIFO queue, mid-turn Steer, Stop,
+- **Isolated `ChatSession`s:** Each reply Thread binds 1:1 to its own Restate
+  `ChatSession` and `TurnWorkflow`, so multiple `@agent` discussions run in
+  parallel inside one Channel while retaining FIFO queue, mid-turn Steer, Stop,
   compaction, and durable recovery.
-- **Speaker attribution:** Messages passed to the model are explicitly
-  speaker-attributed (`[Alice]: ...`, `[Bob]: ...`, `[Profile]: ...`) rather
-  than anonymous user-role text.
-- **Multiplayer steering and approvals:** Any authorized Channel participant
-  can steer an active reply Thread, answer an `ask_user` question, or settle a
-  pending tool approval. The first decision wins and is recorded in PostgreSQL
-  with the deciding Member's identity.
-- **Crossing between single-player and multiplayer:** A private Thread can be
-  promoted into a Channel when teammates need to join, and a Channel reply
-  Thread can open full-screen as a standard Thread view.
+- **Speaker attribution & multiplayer steering:** Messages passed to the model
+  are explicitly speaker-attributed (`[Alice]: ...`, `[Bob]: ...`,
+  `[Profile]: ...`). Any authorized participant can steer an active Thread,
+  answer an `ask_user` question, or settle a pending tool approval (first
+  decision wins, recorded in PostgreSQL with actor attribution).
+- **Promoting solo Threads:** Adding a teammate to a solo Thread—or promoting
+  it into a Channel—reuses the same Thread object. The owner explicitly
+  confirms history visibility for the newly added participants, and from that
+  point forward the Thread drops personal OAuth and personal Machine access in
+  favor of the shared boundary.
 
 ## 3. Access and credentials (least-privilege floor)
 
@@ -188,25 +190,30 @@ All Channel and Team Executor views follow [Guild UI principles](../work-ui.md)
 trailing fade instead of ellipsis, no focus outlines on inputs, 44 px shared
 toolbar row, and URL-driven navigation):
 
-- **Routes:** `/channels/<id>`, `/channels/<id>/t/<msg_id>` (right-hand reply
-  Thread drawer, full-pane on narrow viewports), and `/dm/<id>`.
-- **Sidebar:** Collapsible **Channels** and **Direct messages** sections inside
-  the single vertical scroller alongside **Projects** and **Chats and tasks**.
-  Unread channels use bold names and plain muted mention counts; Member
-  presence uses subtle online dots.
+- **Routes:** `/channels/<id>` and `/channels/<id>/t/<msg_id>` (right-hand
+  reply Thread drawer, full-pane on narrow viewports); solo and DM/group
+  Threads share the existing `/chat/<id>` route.
+- **Sidebar:** Two conversation groups inside the single vertical scroller:
+  **Channels** (persistent team rooms) and **Chats** (a unified recency list of
+  solo agent Threads and human DMs/group Threads, filterable via `All`,
+  `People`, and `Agents` in the section filter arrow). Unread items use bold
+  names and plain muted mention counts; Member presence uses subtle online dots.
+- **Strict UI minimalism:** Operational plumbing labels (credential boundaries,
+  runner pool names, worktree paths, multiplayer participant footers) never
+  appear in composers, headers, or message chrome. They live strictly inside
+  the header chevron menu and Control Center.
 - **Three connected surfaces:**
   1. **Channel stream:** Grouped human/agent messages with plain muted role
-     metadata (`Analyst · Agent`, never `BOT` pills), inline collapsible tool
-     cards, `openui` blocks, and reply summaries (`4 replies · Last reply 2m ago`).
-  2. **Attention / Blocked inbox:** Surfaces only active Threads and Channels
-     requiring human approval or input so parallel agent runs do not turn chat
-     into a log firehose.
+     metadata (`Routine · 09:00`, never `BOT` pills), inline collapsible tool
+     cards, `openui` blocks, and reply summaries (`3 replies · Blocked · 1m`).
+  2. **Attention inbox:** Surfaces only active Threads and Channels requiring
+     human approval, clarifying answers, or mention responses so parallel agent
+     runs stay quiet.
   3. **Side-by-side artifacts:** Linked Space Markdown documents and Guild Apps
      open alongside the conversation as living deliverables.
-- **Header & executor display:** Top bar uses `Channels / #name` with a single
-  down-chevron menu (topic, Access list, linked Project/Spaces, bound runner
-  pool, notifications, archive/delete). Active reply Threads show their pinned
-  Team Executor in the existing Machine indicator slot.
+- **Header:** Top bar uses `Channels / #name` with a single down-chevron menu
+  holding topic, Access list, linked Project/Spaces, bound runner pool,
+  notifications, and archive/delete.
 - **Global Search (`Cmd+K`):** Extends federated `GET /api/v1/search` with a
   `Channels` tab that jumps directly to `/channels/<id>?seq=<n>`.
 - **Control Center:** Adds management for Shared Machines / Runner pools,
