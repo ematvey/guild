@@ -147,6 +147,7 @@ type Deps struct {
 	Routines     RoutineService
 	Spaces       *spaces.Service
 	Projects     *projects.Store
+	ChannelTasks ChannelTasksStore
 }
 
 // Handler serves MCP JSON-RPC 2.0 on POST /api/v1/internal/guild-tools.
@@ -180,6 +181,12 @@ func (h *Handler) WithSpaces(svc *spaces.Service) *Handler {
 // WithProjects attaches a Projects Store to the Handler (for linked Spaces and project_link_space) and returns h.
 func (h *Handler) WithProjects(store *projects.Store) *Handler {
 	h.deps.Projects = store
+	return h
+}
+
+// WithChannelTasks attaches a ChannelTasksStore to the Handler and returns h.
+func (h *Handler) WithChannelTasks(store ChannelTasksStore) *Handler {
+	h.deps.ChannelTasks = store
 	return h
 }
 
@@ -566,6 +573,9 @@ func (h *Handler) toolDefinitions(includeHistory, includeApps, includeSpaces boo
 	if h.deps.Projects != nil {
 		all = append(all, projectLocalFolderToolDefinitions()...)
 	}
+	if h.deps.ChannelTasks != nil {
+		all = append(all, channelTaskToolDefinitions()...)
+	}
 	defs := make([]toolDefinition, 0, len(all))
 	for _, d := range all {
 		if !includeHistory && isHistoryTool(d.Name) {
@@ -643,6 +653,14 @@ func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name s
 		return h.callProjectLinkSpace(ctx, actor, args), nil
 	case "project_link_local_folder":
 		return h.callProjectLinkLocalFolder(ctx, actor, args), nil
+	case "channel_tasks_list":
+		return h.callChannelTasksList(ctx, actor, args), nil
+	case "channel_task_create":
+		return h.callChannelTaskCreate(ctx, actor, args), nil
+	case "channel_task_claim":
+		return h.callChannelTaskClaim(ctx, actor, args), nil
+	case "channel_task_update":
+		return h.callChannelTaskUpdate(ctx, actor, args), nil
 	default:
 		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("unknown tool: %s", name)}
 	}

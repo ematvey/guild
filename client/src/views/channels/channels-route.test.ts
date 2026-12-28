@@ -24,6 +24,15 @@ import {
 } from "../thread/route";
 import { routePath } from "../thread/hooks/use-thread-route";
 import { isOrgSection } from "../settings/section-nav";
+import {
+  applyChannelTasks,
+  channelTasksStore,
+  removeChannelTask,
+  resetChannelTasksStore,
+  upsertChannelTask,
+} from "./channel-tasks-store";
+import { routeMessage } from "../../lib/socket-client";
+import type { ChannelTask } from "../../lib/api/channel-tasks";
 import type { ChannelMessage, ChannelSummary } from "../../lib/api/channels";
 
 function makeChannel(overrides: Partial<ChannelSummary> = {}): ChannelSummary {
@@ -60,22 +69,82 @@ function makeMessage(overrides: Partial<ChannelMessage> = {}): ChannelMessage {
   };
 }
 
+function makeTask(overrides: Partial<ChannelTask> = {}): ChannelTask {
+  return {
+    id: "task-1",
+    channel_id: "ch-1",
+    title: "Draft release notes",
+    description: "Summarize shipped features",
+    status: "queued",
+    assignee_type: null,
+    assignee_id: null,
+    assignee_label: "",
+    claimed_by_type: null,
+    claimed_by_id: null,
+    claimed_by_label: "",
+    claim_version: 0,
+    parent_task_id: null,
+    blocked_by_task_id: null,
+    source_message_id: null,
+    chat_id: null,
+    position: 0,
+    created_by_user_id: "u-1",
+    created_by_label: "Alice",
+    created_at: "2026-01-01T10:00:00Z",
+    updated_at: "2026-01-01T10:00:00Z",
+    ...overrides,
+  };
+}
+
 describe("channels route", () => {
-  it("parses and formats /channels, /channels/<id>, and /channels/<id>/t/<msg_id>", () => {
+  it("parses and formats /channels, /channels/<id>, /channels/<id>/t/<msg_id>, and /channels/<id>/board[/<task_id>]", () => {
     expect(parseChannelsRoute([])).toEqual(CHANNELS_HOME);
     expect(channelsRoutePath(CHANNELS_HOME)).toBe("/channels");
 
-    expect(parseChannelsRoute(["ch-123"])).toEqual({ channelId: "ch-123", threadRootId: null });
+    expect(parseChannelsRoute(["ch-123"])).toEqual({
+      channelId: "ch-123",
+      view: "messages",
+      threadRootId: null,
+      taskId: null,
+    });
     expect(channelsRoutePath({ channelId: "ch-123" })).toBe("/channels/ch-123");
-    expect(channelsRoutePath({ channelId: "ch-123", threadRootId: null })).toBe("/channels/ch-123");
+    expect(channelsRoutePath({ channelId: "ch-123", view: "messages", threadRootId: null })).toBe(
+      "/channels/ch-123",
+    );
 
     expect(parseChannelsRoute(["ch-123", "t", "msg-9"])).toEqual({
       channelId: "ch-123",
+      view: "messages",
       threadRootId: "msg-9",
+      taskId: null,
     });
     expect(channelsRoutePath({ channelId: "ch-123", threadRootId: "msg-9" })).toBe("/channels/ch-123/t/msg-9");
 
+    expect(parseChannelsRoute(["ch-123", "board"])).toEqual({
+      channelId: "ch-123",
+      view: "board",
+      threadRootId: null,
+      taskId: null,
+    });
+    expect(channelsRoutePath({ channelId: "ch-123", view: "board" })).toBe("/channels/ch-123/board");
+    expect(channelsRoutePath({ channelId: "ch-123", view: "board", taskId: null })).toBe(
+      "/channels/ch-123/board",
+    );
+
+    expect(parseChannelsRoute(["ch-123", "board", "task-7"])).toEqual({
+      channelId: "ch-123",
+      view: "board",
+      threadRootId: null,
+      taskId: "task-7",
+    });
+    expect(channelsRoutePath({ channelId: "ch-123", view: "board", taskId: "task-7" })).toBe(
+      "/channels/ch-123/board/task-7",
+    );
+
     expect(channelsRoutePath({ channelId: "a/b", threadRootId: "m/1" })).toBe("/channels/a%2Fb/t/m%2F1");
+    expect(channelsRoutePath({ channelId: "a/b", view: "board", taskId: "t/1" })).toBe(
+      "/channels/a%2Fb/board/t%2F1",
+    );
   });
 
   it("integrates with parseChatRoute, applyRoutePatch, chatRoutePath, and routePath", () => {
@@ -85,17 +154,35 @@ describe("channels route", () => {
     expect(routePath(home)).toBe("/channels");
 
     const open = parseChatRoute("/channels/ch-42");
-    expect(open.channels).toEqual({ channelId: "ch-42", threadRootId: null });
+    expect(open.channels).toEqual({ channelId: "ch-42", view: "messages", threadRootId: null, taskId: null });
     expect(routePath(open)).toBe("/channels/ch-42");
     expect(
       chatRoutePath(null, null, null, null, "chats", null, null, false, null, open.usage, null, null, open.channels),
     ).toBe("/channels/ch-42");
 
     const thread = parseChatRoute("/channels/ch-42/t/msg-7");
-    expect(thread.channels).toEqual({ channelId: "ch-42", threadRootId: "msg-7" });
+    expect(thread.channels).toEqual({ channelId: "ch-42", view: "messages", threadRootId: "msg-7", taskId: null });
     expect(routePath(thread)).toBe("/channels/ch-42/t/msg-7");
     expect(canonicalSurfacePath(thread, "/channels/ch-42/t/msg-7")).toBeNull();
     expect(canonicalSurfacePath(thread, "/channels/ch-42/t/msg-7/extra")).toBe("/channels/ch-42/t/msg-7");
+
+    const board = parseChatRoute("/channels/ch-42/board");
+    expect(board.channels).toEqual({ channelId: "ch-42", view: "board", threadRootId: null, taskId: null });
+    expect(routePath(board)).toBe("/channels/ch-42/board");
+    expect(canonicalSurfacePath(board, "/channels/ch-42/board")).toBeNull();
+
+    const boardTask = parseChatRoute("/channels/ch-42/board/task-99");
+    expect(boardTask.channels).toEqual({
+      channelId: "ch-42",
+      view: "board",
+      threadRootId: null,
+      taskId: "task-99",
+    });
+    expect(routePath(boardTask)).toBe("/channels/ch-42/board/task-99");
+    expect(canonicalSurfacePath(boardTask, "/channels/ch-42/board/task-99")).toBeNull();
+    expect(canonicalSurfacePath(boardTask, "/channels/ch-42/board/task-99/extra")).toBe(
+      "/channels/ch-42/board/task-99",
+    );
 
     // Trailing segments normalize to canonical `/channels/<id>`.
     expect(canonicalSurfacePath(open, "/channels/ch-42/extra")).toBe("/channels/ch-42");
@@ -262,5 +349,61 @@ describe("channels store", () => {
     expect(channelsStore.get().loadedRepliesByRoot["m-1"]).toBe(true);
     expect(channelsStore.get().hasMoreRepliesByRoot["m-1"]).toBe(false);
     expect(channelsStore.get().repliesByRoot["m-1"]?.map((m) => m.id)).toEqual(["r-1", "r-2"]);
+  });
+});
+
+describe("channel tasks store", () => {
+  beforeEach(() => {
+    resetChannelTasksStore();
+  });
+
+  it("applies channel_tasks snapshots sorted by position, upserts, removes, and resets", () => {
+    const t2 = makeTask({ id: "task-2", position: 2, title: "Second" });
+    const t1 = makeTask({ id: "task-1", position: 1, title: "First" });
+
+    applyChannelTasks("ch-1", [t2, t1]);
+    expect(channelTasksStore.get().loadedByChannel["ch-1"]).toBe(true);
+    expect(channelTasksStore.get().tasksByChannel["ch-1"]?.map((t) => t.id)).toEqual(["task-1", "task-2"]);
+
+    // Upsert updates existing task in place and inserts new tasks.
+    upsertChannelTask(makeTask({ id: "task-1", position: 1, title: "First updated", status: "in_progress" }));
+    upsertChannelTask(makeTask({ id: "task-3", position: 0, title: "Urgent", status: "blocked" }));
+    expect(channelTasksStore.get().tasksByChannel["ch-1"]?.map((t) => t.id)).toEqual([
+      "task-3",
+      "task-1",
+      "task-2",
+    ]);
+    expect(channelTasksStore.get().tasksByChannel["ch-1"]?.[1]?.status).toBe("in_progress");
+
+    // Remove deletes one task without touching others.
+    removeChannelTask("ch-1", "task-2");
+    expect(channelTasksStore.get().tasksByChannel["ch-1"]?.map((t) => t.id)).toEqual(["task-3", "task-1"]);
+
+    // Reset clears all channels.
+    resetChannelTasksStore();
+    expect(channelTasksStore.get().tasksByChannel).toEqual({});
+    expect(channelTasksStore.get().loadedByChannel).toEqual({});
+  });
+
+  it("routes channel_tasks WebSocket frames through routeMessage", () => {
+    const received: Array<{ channel_id: string; tasks: ChannelTask[] }> = [];
+    const task = makeTask({ id: "task-ws-1", status: "needs_review" });
+
+    routeMessage(
+      { type: "channel_tasks", channel_id: "ch-1", tasks: [task] },
+      {
+        onThreadList: () => {},
+        onChatStatus: () => {},
+        onFrame: () => {},
+        onSync: () => {},
+        onChannelTasks: (payload) => {
+          received.push(payload);
+          applyChannelTasks(payload.channel_id, payload.tasks);
+        },
+      },
+    );
+
+    expect(received).toEqual([{ channel_id: "ch-1", tasks: [task] }]);
+    expect(channelTasksStore.get().tasksByChannel["ch-1"]).toEqual([task]);
   });
 });

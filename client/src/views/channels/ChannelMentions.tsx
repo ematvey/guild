@@ -1076,3 +1076,115 @@ export function ChannelMessageBody({
     </div>
   );
 }
+
+export interface ComposerHighlightSegment {
+  key: string;
+  text: string;
+  highlighted: boolean;
+}
+
+const COMPOSER_TOKEN_RE =
+  /\[[^\]\n]+\]\((\/(?:project|projects|spaces|channels|thread|apps)\/[^\s)]+)\)|(^|[\s(])(@[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*|#[a-zA-Z0-9][a-zA-Z0-9_-]*)/gu;
+
+/** Splits composer draft text into plain and highlighted entity segments (`@mentions`, `#channels`, internal links). */
+export function buildChannelComposerSegments(
+  draft: string,
+  profiles: WorkProfile[],
+  members: ChannelMember[],
+  channels: ChannelSummary[] | null,
+): ComposerHighlightSegment[] | null {
+  if (!draft) return null;
+  const segments: ComposerHighlightSegment[] = [];
+  let cursor = 0;
+  let hasHighlight = false;
+  COMPOSER_TOKEN_RE.lastIndex = 0;
+
+  let match: RegExpExecArray | null;
+  while ((match = COMPOSER_TOKEN_RE.exec(draft)) !== null) {
+    const full = match[0];
+    const linkPath = match[1];
+    const leading = match[2] ?? "";
+    const token = match[3];
+
+    if (linkPath) {
+      const start = match.index;
+      if (start > cursor) {
+        segments.push({ key: `p-${cursor}`, text: draft.slice(cursor, start), highlighted: false });
+      }
+      segments.push({ key: `h-${start}`, text: full, highlighted: true });
+      hasHighlight = true;
+      cursor = start + full.length;
+      continue;
+    }
+
+    if (!token) continue;
+    const tokenStart = match.index + leading.length;
+    const isRecognized = token.startsWith("@")
+      ? Boolean(findMatchingProfile(profiles, token.slice(1)) || findMatchingMember(members, token.slice(1)))
+      : Boolean(findMatchingChannel(channels, token.slice(1)));
+
+    if (!isRecognized) continue;
+
+    if (tokenStart > cursor) {
+      segments.push({ key: `p-${cursor}`, text: draft.slice(cursor, tokenStart), highlighted: false });
+    }
+    segments.push({ key: `h-${tokenStart}`, text: token, highlighted: true });
+    hasHighlight = true;
+    cursor = tokenStart + token.length;
+  }
+
+  if (!hasHighlight) return null;
+  if (cursor < draft.length) {
+    segments.push({ key: `p-${cursor}`, text: draft.slice(cursor), highlighted: false });
+  }
+  return segments;
+}
+
+/**
+ * Transparent overlay backdrop rendered directly behind a channel composer `<textarea>`
+ * to highlight recognized `@mentions`, `#channels`, and internal Guild links as you type.
+ * Must share exact padding, font, and line-height classes with the `<textarea>`.
+ */
+export function ChannelComposerBackdrop({
+  draft,
+  members,
+  backdropRef,
+  className,
+}: {
+  draft: string;
+  members: ChannelMember[];
+  backdropRef: RefObject<HTMLDivElement | null>;
+  className: string;
+}) {
+  const { profiles } = useWorkProfiles();
+  const channels = useChannelList();
+
+  const segments = useMemo(
+    () => buildChannelComposerSegments(draft, profiles, members, channels),
+    [draft, profiles, members, channels],
+  );
+
+  if (!segments) return null;
+
+  return (
+    <div
+      ref={backdropRef}
+      aria-hidden="true"
+      className={`pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap [overflow-wrap:break-word] text-transparent ${className}`}
+    >
+      {segments.map((seg) =>
+        seg.highlighted ? (
+          <mark
+            key={seg.key}
+            className="rounded bg-blue-500/15 text-transparent ring-1 ring-inset ring-blue-500/25 dark:bg-blue-400/20 dark:ring-blue-400/30"
+          >
+            {seg.text}
+          </mark>
+        ) : (
+          <span key={seg.key}>{seg.text}</span>
+        ),
+      )}
+      {draft.endsWith("\n") ? "\u200b" : null}
+    </div>
+  );
+}

@@ -53,6 +53,7 @@ type SnapshotProviders struct {
 	Channels             func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	ChannelState         func(ctx context.Context, orgID, userID, channelID string) (channel json.RawMessage, messages json.RawMessage, hasMore bool, err error)
 	ChannelMessages      func(ctx context.Context, orgID, userID, channelID string, afterSeq int64) (json.RawMessage, error)
+	ChannelTasks         func(ctx context.Context, orgID, userID, channelID string) (json.RawMessage, error)
 	MemberConnections    func(ctx context.Context, orgID, userID string) (int, json.RawMessage, error)
 	MCPServerClients     func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	WorkProfiles         func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
@@ -179,6 +180,11 @@ func (f *FeedForwarder) SetChannelMessageProvider(fn func(ctx context.Context, o
 	f.providers.ChannelMessages = fn
 }
 
+// SetChannelTasksProvider configures the provider for channel_tasks snapshots on sync and live notify.
+func (f *FeedForwarder) SetChannelTasksProvider(fn func(ctx context.Context, orgID, userID, channelID string) (json.RawMessage, error)) {
+	f.providers.ChannelTasks = fn
+}
+
 func (f *FeedForwarder) syncChannelToMember(ctx context.Context, member *LiveMember, channelID string) error {
 	member.Sink.StartSync()
 	member.Sink.SetChannelView(channelID)
@@ -200,6 +206,18 @@ func (f *FeedForwarder) syncChannelToMember(ctx context.Context, member *LiveMem
 		Messages: msgs,
 		HasMore:  BoolPtr(hasMore),
 	})
+	if f.providers.ChannelTasks != nil && sinkAllows(member.Sink, "channel_tasks") {
+		if raw, err := f.providers.ChannelTasks(ctx, member.OrgID, member.UserID, channelID); err == nil {
+			if len(raw) == 0 || string(raw) == "null" {
+				raw = json.RawMessage("[]")
+			}
+			member.Sink.SendSync(ServerFrame{
+				Type:      "channel_tasks",
+				ChannelID: channelID,
+				Tasks:     raw,
+			})
+		}
+	}
 	return nil
 }
 
@@ -1281,6 +1299,28 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 						}
 						f.sendToUser(uid, ServerFrame{Type: "channel_list", Channels: raw})
 					}
+				}
+			}
+		}
+	case "guild_channel_tasks":
+		var msg struct {
+			OrgID     string `json:"org_id"`
+			ChannelID string `json:"channel_id"`
+		}
+		if json.Unmarshal([]byte(payload), &msg) == nil && msg.OrgID != "" && msg.ChannelID != "" && f.providers.ChannelTasks != nil {
+			for _, m := range f.hub.MembersOfOrg(msg.OrgID) {
+				if m == nil || m.Sink == nil || !m.Sink.MatchesChannel(msg.ChannelID) || !sinkAllows(m.Sink, "channel_tasks") {
+					continue
+				}
+				if raw, err := f.providers.ChannelTasks(ctx, m.OrgID, m.UserID, msg.ChannelID); err == nil {
+					if len(raw) == 0 || string(raw) == "null" {
+						raw = json.RawMessage("[]")
+					}
+					m.Sink.Send(ServerFrame{
+						Type:      "channel_tasks",
+						ChannelID: msg.ChannelID,
+						Tasks:     raw,
+					})
 				}
 			}
 		}
@@ -2413,6 +2453,18 @@ func (f *FeedForwarder) handleReconnect() {
 					Messages: msgs,
 					HasMore:  BoolPtr(hasMore),
 				})
+				if f.providers.ChannelTasks != nil && sinkAllows(m.Sink, "channel_tasks") {
+					if raw, err := f.providers.ChannelTasks(ctx, m.OrgID, m.UserID, chID); err == nil {
+						if len(raw) == 0 || string(raw) == "null" {
+							raw = json.RawMessage("[]")
+						}
+						m.Sink.Send(ServerFrame{
+							Type:      "channel_tasks",
+							ChannelID: chID,
+							Tasks:     raw,
+						})
+					}
+				}
 			}
 		}
 

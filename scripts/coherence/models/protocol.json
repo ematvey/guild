@@ -13,7 +13,8 @@
         "AssistantOption",
         "ChannelSummary",
         "ChannelAttachment",
-        "ChannelMessage"
+        "ChannelMessage",
+        "ChannelTask"
       ],
       "aliases": [
         "ws_message",

@@ -1299,6 +1299,34 @@ export interface ChannelMessage {
   created_at: string;
 }
 
+/** Workflow status of one task on a Channel's shared task board. */
+export type ChannelTaskStatus = "queued" | "in_progress" | "blocked" | "needs_review" | "done";
+
+/** One task on a Channel's shared task board. */
+export interface ChannelTask {
+  id: string;
+  channel_id: string;
+  title: string;
+  description: string;
+  status: ChannelTaskStatus;
+  assignee_type: "member" | "profile" | null;
+  assignee_id: string | null;
+  assignee_label: string;
+  claimed_by_type: "member" | "profile" | null;
+  claimed_by_id: string | null;
+  claimed_by_label: string;
+  claim_version: number;
+  parent_task_id: string | null;
+  blocked_by_task_id: string | null;
+  source_message_id: string | null;
+  chat_id: string | null;
+  position: number;
+  created_by_user_id: string | null;
+  created_by_label: string;
+  created_at: string;
+  updated_at: string;
+}
+
 /** One hierarchical folder inside a Space. */
 export interface SpaceFolder {
   id: string;

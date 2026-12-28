@@ -55,6 +55,7 @@ type Handler struct {
 	requireUser     func(http.Handler) http.Handler
 	caller          CallerLookup
 	agentTrigger    AgentTrigger
+	taskRunner      TaskRunner
 	mentionNotifier MentionNotifier
 }
 
@@ -79,6 +80,12 @@ func (h *Handler) WithAgentTrigger(fn AgentTrigger) *Handler {
 	return h
 }
 
+// WithTaskRunner registers a callback invoked asynchronously when a Channel task run is triggered.
+func (h *Handler) WithTaskRunner(fn TaskRunner) *Handler {
+	h.taskRunner = fn
+	return h
+}
+
 // WithMentionNotifier registers a callback invoked when channel members are @mentioned.
 func (h *Handler) WithMentionNotifier(fn MentionNotifier) *Handler {
 	h.mentionNotifier = fn
@@ -99,6 +106,12 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/channels/{id}/attachments", h.requireUser(http.HandlerFunc(h.handleUploadAttachment)))
 	mux.Handle("GET /api/v1/channels/{id}/attachments/{attachment_id}", h.requireUser(http.HandlerFunc(h.handleDownloadAttachment)))
 	mux.Handle("POST /api/v1/channels/{id}/read", h.requireUser(http.HandlerFunc(h.handleMarkRead)))
+	mux.Handle("GET /api/v1/channels/{id}/tasks", h.requireUser(http.HandlerFunc(h.handleListTasks)))
+	mux.Handle("POST /api/v1/channels/{id}/tasks", h.requireUser(http.HandlerFunc(h.handleCreateTask)))
+	mux.Handle("PATCH /api/v1/channels/{id}/tasks/{task_id}", h.requireUser(http.HandlerFunc(h.handleUpdateTask)))
+	mux.Handle("DELETE /api/v1/channels/{id}/tasks/{task_id}", h.requireUser(http.HandlerFunc(h.handleDeleteTask)))
+	mux.Handle("POST /api/v1/channels/{id}/tasks/{task_id}/claim", h.requireUser(http.HandlerFunc(h.handleClaimTask)))
+	mux.Handle("POST /api/v1/channels/{id}/tasks/{task_id}/run", h.requireUser(http.HandlerFunc(h.handleRunTask)))
 }
 
 func (h *Handler) handleListMentions(w http.ResponseWriter, r *http.Request) {

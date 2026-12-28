@@ -32,6 +32,7 @@ import { traceEvent } from "./telemetry";
 import type { StreamEvent, ThreadEventRow, ThreadState } from "./thread-events";
 import type { ChatSubagentNode, ChatSummary } from "./api/chats";
 import type { ChannelMessage, ChannelSummary } from "./api/channels";
+import type { ChannelTask } from "./api/channel-tasks";
 import type { Project } from "./api/projects";
 import type { MachineInfo } from "./api/machines";
 import type { WorkspaceIdentity } from "./workspace-store";
@@ -119,6 +120,8 @@ export interface SocketHandlers {
   onChannelState?: (payload: { channel: ChannelSummary; messages: ChannelMessage[]; has_more: boolean }) => void;
   /** Live messages pushed to an open channel. */
   onChannelMessages?: (payload: { channel_id: string; messages: ChannelMessage[] }) => void;
+  /** Live task board snapshot pushed for a channel. */
+  onChannelTasks?: (payload: { channel_id: string; tasks: ChannelTask[] }) => void;
   /** The member's personal OAuth and org-managed integration connections. */
   onMemberConnections?: (requiredMissingCount: number, connections: MemberConnection[]) => void;
   /** The member's connected external MCP clients. */
@@ -305,6 +308,12 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
       handlers.onChannelMessages?.({
         channel_id: message.channel_id,
         messages: message.messages,
+      });
+      return;
+    case "channel_tasks":
+      handlers.onChannelTasks?.({
+        channel_id: message.channel_id,
+        tasks: message.tasks,
       });
       return;
     case "member_connections":

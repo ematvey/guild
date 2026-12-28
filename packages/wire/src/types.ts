@@ -17,6 +17,8 @@ import type {
   ChannelAttachment,
   ChannelSummary,
   ChannelMessage,
+  ChannelTask,
+  ChannelTaskStatus,
   AgentRoutine,
   AgentRun,
   ConversationSnapshot,
@@ -53,6 +55,8 @@ export type {
   ChannelAttachment,
   ChannelMessage,
   ChannelSummary,
+  ChannelTask,
+  ChannelTaskStatus,
   Chat,
   EventRow,
   Json,
@@ -280,6 +284,8 @@ export type ServerFrame =
   | { type: "channel_state"; channel: ChannelSummary; messages: ChannelMessage[]; has_more: boolean }
   /** Incremental durable messages appended to a Channel the socket is currently viewing. */
   | { type: "channel_messages"; channel_id: Uuid; messages: ChannelMessage[] }
+  /** Authoritative snapshot of all tasks on a Channel's shared task board. */
+  | { type: "channel_tasks"; channel_id: Uuid; tasks: ChannelTask[] }
   /** The member's personal OAuth and org-managed integration connections. */
   | {
       type: "member_connections";

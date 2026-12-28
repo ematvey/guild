@@ -56,6 +56,7 @@ import { applyOrgEvent, applySkillCatalog } from "../../skills/skills-store";
 import { applyAppList } from "../../apps/apps-store";
 import { applySpaceEvent, applySpaceList } from "../../spaces/spaces-store";
 import { applyChannelList, applyChannelMessages, applyChannelState } from "../../channels/channels-store";
+import { applyChannelTasks } from "../../channels/channel-tasks-store";
 import { applyMemberConnections } from "../../connections/connections-store";
 import { applyGuildMcpServerClients } from "../../settings/mcp-server-store";
 import { applyWorkProfiles } from "../work-profiles-store";
@@ -324,6 +325,7 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       onChannelList: applyChannelList,
       onChannelState: applyChannelState,
       onChannelMessages: applyChannelMessages,
+      onChannelTasks: ({ channel_id, tasks }) => applyChannelTasks(channel_id, tasks),
       onMemberConnections: applyMemberConnections,
       onMcpServerClients: applyGuildMcpServerClients,
       onProfiles: applyWorkProfiles,

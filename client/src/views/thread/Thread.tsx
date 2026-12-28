@@ -23,6 +23,7 @@ import { CHANNELS_HOME } from "../channels/channels-route";
 import { ChannelView } from "../channels/ChannelView";
 import { CreateChannelDialog } from "../channels/CreateChannelDialog";
 import { resetChannelsStore } from "../channels/channels-store";
+import { resetChannelTasksStore } from "../channels/channel-tasks-store";
 import { AttentionPage } from "../attention/AttentionPage";
 import { ProjectWorkspaceView } from "../projects/ProjectWorkspaceView";
 import { ProjectsDirectoryView } from "../projects/ProjectsDirectoryView";
@@ -108,6 +109,7 @@ function ThreadView(props: ThreadProps) {
     return () => {
       resetChatStores();
       resetChannelsStore();
+      resetChannelTasksStore();
     };
   }, []);
   const { route, pushRoute } = useThreadRoute({ role });
@@ -525,20 +527,73 @@ function ThreadView(props: ThreadProps) {
     <RoutePage title="Channels" onOpenDrawer={openDrawerFromContent}>
       <ChannelView
         channelId={route.channels.channelId}
+        view={route.channels.view ?? "messages"}
         threadRootId={route.channels.threadRootId ?? null}
+        taskId={route.channels.taskId ?? null}
         viewer={{ ...viewer, avatarUrl }}
         onNavigateChannelsHome={openChannelsHome}
         onOpenCreateChannel={openCreateChannel}
+        onChangeView={(nextView) => {
+          if (route.channels?.channelId) {
+            pushRoute({
+              channels: {
+                channelId: route.channels.channelId,
+                view: nextView,
+                threadRootId: null,
+                taskId: null,
+              },
+            });
+          }
+        }}
         onOpenThread={(rootId) => {
           if (route.channels?.channelId) {
-            pushRoute({ channels: { channelId: route.channels.channelId, threadRootId: rootId } });
+            pushRoute({
+              channels: {
+                channelId: route.channels.channelId,
+                view: "messages",
+                threadRootId: rootId,
+                taskId: null,
+              },
+            });
           }
         }}
         onCloseThread={() => {
           if (route.channels?.channelId) {
-            pushRoute({ channels: { channelId: route.channels.channelId, threadRootId: null } });
+            pushRoute({
+              channels: {
+                channelId: route.channels.channelId,
+                view: "messages",
+                threadRootId: null,
+                taskId: null,
+              },
+            });
           }
         }}
+        onOpenTask={(nextTaskId) => {
+          if (route.channels?.channelId) {
+            pushRoute({
+              channels: {
+                channelId: route.channels.channelId,
+                view: "board",
+                threadRootId: null,
+                taskId: nextTaskId,
+              },
+            });
+          }
+        }}
+        onCloseTask={() => {
+          if (route.channels?.channelId) {
+            pushRoute({
+              channels: {
+                channelId: route.channels.channelId,
+                view: "board",
+                threadRootId: null,
+                taskId: null,
+              },
+            });
+          }
+        }}
+        onOpenChat={openChat}
       />
     </RoutePage>
   ) : paneLayout.mainPane === "spaces" && route.spaces !== undefined && route.spaces !== null ? (

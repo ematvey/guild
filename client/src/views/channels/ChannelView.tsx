@@ -1,7 +1,9 @@
-// Channel surface (`/channels`, `/channels/<id>`, `/channels/<id>/t/<msg_id>`):
-// 44px shared toolbar row with single down-chevron channel menu, split-pane
-// reply thread drawer, grouped Markdown message stream, inline reply summaries,
-// and minimal neutral composer with `@` mention autocomplete.
+// Channel surface (`/channels`, `/channels/<id>`, `/channels/<id>/t/<msg_id>`,
+// `/channels/<id>/board`, `/channels/<id>/board/<task_id>`):
+// 44px shared toolbar row with single down-chevron channel menu, Messages/Board
+// view tabs, split-pane reply thread & task detail drawers, grouped Markdown
+// message stream, inline reply summaries, and minimal neutral composer with `@`
+// mention autocomplete.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import {
@@ -16,6 +18,7 @@ import {
   Message01Icon,
   PencilEdit01Icon,
   Robot01Icon,
+  TaskAdd01Icon,
   UserMultiple02Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
@@ -60,9 +63,11 @@ import {
   type ChannelMessage,
   type ChannelSummary,
 } from "../../lib/api/channels";
+import { createChannelTask, listChannelTasks } from "../../lib/api/channel-tasks";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { AccessPanel } from "../access/AccessPanel";
 import { isImeEnter } from "../thread/route";
+import type { ChannelSurfaceView } from "./channels-route";
 import {
   addOptimisticChannelMessage,
   applyChannelState,
@@ -75,6 +80,9 @@ import {
   useChannelList,
   useChannelMessages,
 } from "./channels-store";
+import { applyChannelTasks, upsertChannelTask, useChannelTasks } from "./channel-tasks-store";
+import { ChannelBoardView } from "./ChannelBoardView";
+import { ChannelTaskDrawer } from "./ChannelTaskDrawer";
 import { ChannelThreadDrawer } from "./ChannelThreadDrawer";
 import {
   ChannelAttachments,
@@ -84,6 +92,7 @@ import {
 import { ChannelMembersPopover } from "./ChannelMembersPopover";
 import {
   ChannelAuthorTrigger,
+  ChannelComposerBackdrop,
   ChannelMentionPopover,
   ChannelMessageBody,
   navigateInternalPath,
@@ -147,23 +156,36 @@ export interface ChannelViewViewer {
 
 export function ChannelView({
   channelId,
+  view = "messages",
   threadRootId = null,
+  taskId = null,
   viewer,
   onNavigateChannelsHome,
   onOpenCreateChannel,
+  onChangeView,
   onOpenThread,
   onCloseThread,
+  onOpenTask,
+  onCloseTask,
+  onOpenChat,
 }: {
   channelId: string | null;
+  view?: ChannelSurfaceView;
   threadRootId?: string | null;
+  taskId?: string | null;
   viewer: ChannelViewViewer;
   onNavigateChannelsHome: () => void;
   onOpenCreateChannel: () => void;
+  onChangeView?: (view: ChannelSurfaceView) => void;
   onOpenThread?: (rootMessageId: string) => void;
   onCloseThread?: () => void;
+  onOpenTask?: (taskId: string) => void;
+  onCloseTask?: () => void;
+  onOpenChat?: (chatId: string) => void;
 }) {
   const channels = useChannelList();
   const { messages, hasMore, loaded } = useChannelMessages(channelId);
+  const { tasks, loaded: tasksLoaded } = useChannelTasks(channelId);
   const channel = useMemo(
     () => (channelId ? (channels?.find((c) => c.id === channelId) ?? null) : null),
     [channels, channelId],
@@ -171,6 +193,10 @@ export function ChannelView({
   const activeRootMessage = useMemo(
     () => (threadRootId ? (messages.find((m) => m.id === threadRootId) ?? null) : null),
     [messages, threadRootId],
+  );
+  const activeTaskCount = useMemo(
+    () => tasks.filter((t) => t.status !== "done").length,
+    [tasks],
   );
 
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -188,6 +214,7 @@ export function ChannelView({
 
   const scrollerRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const backdropRef = useRef<HTMLDivElement>(null);
   const pinnedToBottomRef = useRef(true);
   const lastMarkedSeqRef = useRef<Record<string, number>>({});
   const stableKeysRef = useRef<Map<string, string>>(new Map());
@@ -223,6 +250,23 @@ export function ChannelView({
       cancelled = true;
     };
   }, [channelId, loaded]);
+
+  // Seed channel tasks once over HTTP if the socket sync has not populated them yet.
+  useEffect(() => {
+    if (!channelId || tasksLoaded) return;
+    let cancelled = false;
+    void listChannelTasks(channelId)
+      .then((list) => {
+        if (cancelled) return;
+        applyChannelTasks(channelId, list);
+      })
+      .catch(() => {
+        /* live socket frames will populate tasks when available */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [channelId, tasksLoaded]);
 
   // Reset overlays and scroll pin when switching channels.
   useEffect(() => {
@@ -379,6 +423,31 @@ export function ChannelView({
     }
   };
 
+  const handlePromoteMessageToTask = useCallback(
+    async (msg: ChannelMessage) => {
+      if (!channelId) return;
+      const firstLine =
+        msg.body
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .find((line) => line.length > 0) ?? "";
+      const title = (firstLine || "Task from message").slice(0, 120);
+      try {
+        const created = await createChannelTask(channelId, {
+          title,
+          description: msg.body,
+          status: "queued",
+          source_message_id: msg.id,
+        });
+        upsertChannelTask(created);
+        onOpenTask?.(created.id);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Could not create task.");
+      }
+    },
+    [channelId, onOpenTask],
+  );
+
   const handleDeleteChannel = async () => {
     if (!channel || deleteBusy) return;
     setDeleteBusy(true);
@@ -445,11 +514,13 @@ export function ChannelView({
   const isPrivate = channel?.visibility === "private";
   const memberCountText =
     channel !== null ? `${channel.member_count} ${channel.member_count === 1 ? "member" : "members"}` : null;
-  const drawerOpen = threadRootId !== null && threadRootId !== "";
+  const threadDrawerOpen = view === "messages" && threadRootId !== null && threadRootId !== "";
+  const taskDrawerOpen = view === "board" && taskId !== null && taskId !== "";
+  const drawerOpen = threadDrawerOpen || taskDrawerOpen;
 
   return (
     <div className="guild-chat-surface flex min-h-0 flex-1 overflow-hidden bg-background text-foreground">
-      {/* Main channel stream pane (hidden on < md when thread drawer is open) */}
+      {/* Main channel pane (hidden on < md when a right-hand drawer is open) */}
       <div className={`min-h-0 min-w-0 flex-1 flex-col ${drawerOpen ? "hidden md:flex" : "flex"}`}>
         {/* 44px shared toolbar row */}
         <header
@@ -525,6 +596,39 @@ export function ChannelView({
                 )}
               </DropdownMenuContent>
             </DropdownMenu>
+
+            {/* Messages / Board view tabs */}
+            <nav aria-label="Channel views" className="ml-2 flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                aria-current={view === "messages" ? "page" : undefined}
+                onClick={() => onChangeView?.("messages")}
+                className={`relative px-2 py-1 text-sm transition-colors ${
+                  view === "messages"
+                    ? "font-medium text-foreground after:absolute after:inset-x-2 after:-bottom-[7px] after:h-[2px] after:bg-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                Messages
+              </button>
+              <button
+                type="button"
+                aria-current={view === "board" ? "page" : undefined}
+                onClick={() => onChangeView?.("board")}
+                className={`relative inline-flex items-baseline gap-1 px-2 py-1 text-sm transition-colors ${
+                  view === "board"
+                    ? "font-medium text-foreground after:absolute after:inset-x-2 after:-bottom-[7px] after:h-[2px] after:bg-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <span>Board</span>
+                {activeTaskCount > 0 && (
+                  <span className="text-xs tabular-nums text-muted-foreground">
+                    {activeTaskCount}
+                  </span>
+                )}
+              </button>
+            </nav>
           </div>
           <ChannelMembersPopover
             channelId={channelId}
@@ -536,6 +640,16 @@ export function ChannelView({
           />
         </header>
 
+        {view === "board" ? (
+          <ChannelBoardView
+            channelId={channelId}
+            tasks={tasks}
+            loaded={tasksLoaded}
+            selectedTaskId={taskId}
+            onSelectTask={(nextTaskId) => onOpenTask?.(nextTaskId)}
+          />
+        ) : (
+          <>
         {/* Scrollable message stream */}
         <div
           ref={scrollerRef}
@@ -682,19 +796,34 @@ export function ChannelView({
                       </div>
 
                       {/* Subtle hover action bar */}
-                      {!pending && onOpenThread && (
+                      {!pending && (onOpenThread || onOpenTask) && (
                         <div className="pointer-events-none absolute -top-2.5 right-2 flex items-center gap-0.5 rounded-md border border-border/70 bg-background p-0.5 opacity-0 shadow-xs transition-opacity group-hover/msg:pointer-events-auto group-hover/msg:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            aria-label="Reply in thread"
-                            title="Reply in thread"
-                            onClick={() => onOpenThread(msg.id)}
-                            className="size-7 text-muted-foreground hover:text-foreground"
-                          >
-                            <Icon icon={Message01Icon} className="size-3.5" aria-hidden="true" />
-                          </Button>
+                          {onOpenThread && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              aria-label="Reply in thread"
+                              title="Reply in thread"
+                              onClick={() => onOpenThread(msg.id)}
+                              className="size-7 text-muted-foreground hover:text-foreground"
+                            >
+                              <Icon icon={Message01Icon} className="size-3.5" aria-hidden="true" />
+                            </Button>
+                          )}
+                          {onOpenTask && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              aria-label="Create task"
+                              title="Create task"
+                              onClick={() => void handlePromoteMessageToTask(msg)}
+                              className="size-7 text-muted-foreground hover:text-foreground"
+                            >
+                              <Icon icon={TaskAdd01Icon} className="size-3.5" aria-hidden="true" />
+                            </Button>
+                          )}
                         </div>
                       )}
                     </article>
@@ -735,25 +864,37 @@ export function ChannelView({
                 items={attachments.staged}
                 onRemove={attachments.removeAttachment}
               />
-              <textarea
-                ref={composerRef}
-                rows={1}
-                value={draft}
-                onChange={(e) => {
-                  setDraft(e.target.value);
-                  setCursorPos(e.target.selectionStart ?? e.target.value.length);
-                  mentions.resetDismissed();
-                  autoResizeComposer();
-                }}
-                onSelect={(e) => {
-                  setCursorPos(e.currentTarget.selectionStart ?? draft.length);
-                }}
-                onPaste={attachments.handlePaste}
-                onKeyDown={handleComposerKeyDown}
-                placeholder={`Message #${channelName}`}
-                aria-label={`Message #${channelName}`}
-                className="min-h-9 max-h-40 w-full resize-none border-0 bg-transparent px-3 pb-1 pt-2 font-sans text-base leading-6 text-foreground placeholder:text-muted-foreground shadow-none outline-none"
-              />
+              <div className="relative">
+                <ChannelComposerBackdrop
+                  draft={draft}
+                  members={mentions.people}
+                  backdropRef={backdropRef}
+                  className="px-3 pb-1 pt-2 font-sans text-base leading-6"
+                />
+                <textarea
+                  ref={composerRef}
+                  rows={1}
+                  value={draft}
+                  onChange={(e) => {
+                    setDraft(e.target.value);
+                    setCursorPos(e.target.selectionStart ?? e.target.value.length);
+                    mentions.resetDismissed();
+                    autoResizeComposer();
+                    if (backdropRef.current) backdropRef.current.scrollTop = e.currentTarget.scrollTop;
+                  }}
+                  onScroll={(e) => {
+                    if (backdropRef.current) backdropRef.current.scrollTop = e.currentTarget.scrollTop;
+                  }}
+                  onSelect={(e) => {
+                    setCursorPos(e.currentTarget.selectionStart ?? draft.length);
+                  }}
+                  onPaste={attachments.handlePaste}
+                  onKeyDown={handleComposerKeyDown}
+                  placeholder={`Message #${channelName}`}
+                  aria-label={`Message #${channelName}`}
+                  className="relative z-10 min-h-9 max-h-40 w-full resize-none border-0 bg-transparent px-3 pb-1 pt-2 font-sans text-base leading-6 text-foreground placeholder:text-muted-foreground shadow-none outline-none"
+                />
+              </div>
               <div className="flex flex-nowrap items-center justify-between gap-x-2 px-1 pb-0.5 pt-2">
                 <div className="flex items-center gap-0.5">
                   <DropdownMenu>
@@ -804,16 +945,30 @@ export function ChannelView({
             </div>
           </div>
         </div>
+          </>
+        )}
       </div>
 
       {/* Right-hand reply thread drawer */}
-      {drawerOpen && (
+      {threadDrawerOpen && (
         <ChannelThreadDrawer
           channelId={channelId}
           rootMessageId={threadRootId}
           rootMessage={activeRootMessage}
           viewer={viewer}
           onClose={() => onCloseThread?.()}
+        />
+      )}
+
+      {/* Right-hand task detail drawer */}
+      {taskDrawerOpen && (
+        <ChannelTaskDrawer
+          channelId={channelId}
+          taskId={taskId}
+          tasks={tasks}
+          onClose={() => onCloseTask?.()}
+          onOpenChat={onOpenChat}
+          onOpenSourceMessage={(messageId) => onOpenThread?.(messageId)}
         />
       )}
 

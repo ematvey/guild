@@ -1221,5 +1221,34 @@
         "created_at": "2026-01-02T12:31:00Z"
       }
     ]
+  },
+  {
+    "type": "channel_tasks",
+    "channel_id": "018f0b7c-0000-7000-8000-000000000201",
+    "tasks": [
+      {
+        "id": "018f0b7c-0000-7000-8000-000000000221",
+        "channel_id": "018f0b7c-0000-7000-8000-000000000201",
+        "title": "Draft release notes",
+        "description": "Summarize the latest milestone changes for the team.",
+        "status": "in_progress",
+        "assignee_type": "member",
+        "assignee_id": "018f0b7c-0000-7000-8000-000000000002",
+        "assignee_label": "Alice",
+        "claimed_by_type": "member",
+        "claimed_by_id": "018f0b7c-0000-7000-8000-000000000002",
+        "claimed_by_label": "Alice",
+        "claim_version": 1,
+        "parent_task_id": null,
+        "blocked_by_task_id": null,
+        "source_message_id": "018f0b7c-0000-7000-8000-000000000211",
+        "chat_id": null,
+        "position": 1000.0,
+        "created_by_user_id": "018f0b7c-0000-7000-8000-000000000002",
+        "created_by_label": "Alice",
+        "created_at": "2026-01-02T12:32:00Z",
+        "updated_at": "2026-01-02T12:33:00Z"
+      }
+    ]
   }
 ]

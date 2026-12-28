@@ -140,6 +140,32 @@ pub struct ChannelMessage {
     pub created_at: String,
 }
 
+/// One task on a Channel's shared task board.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ChannelTask {
+    pub id: Uuid,
+    pub channel_id: Uuid,
+    pub title: String,
+    pub description: String,
+    pub status: String,
+    pub assignee_type: Option<String>,
+    pub assignee_id: Option<Uuid>,
+    pub assignee_label: String,
+    pub claimed_by_type: Option<String>,
+    pub claimed_by_id: Option<Uuid>,
+    pub claimed_by_label: String,
+    pub claim_version: i64,
+    pub parent_task_id: Option<Uuid>,
+    pub blocked_by_task_id: Option<Uuid>,
+    pub source_message_id: Option<Uuid>,
+    pub chat_id: Option<Uuid>,
+    pub position: f64,
+    pub created_by_user_id: Option<Uuid>,
+    pub created_by_label: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 /// Server → client. ThreadState is the only rendered-content source: both
 /// sync and live updates replace the whole view at an ordered watermark.
 /// LiveFrame is a separate, non-replayable stream for command consumers.
@@ -450,6 +476,13 @@ pub enum WsServerMsg {
     ChannelMessages {
         channel_id: Uuid,
         messages: Vec<ChannelMessage>,
+    },
+    /// Authoritative snapshot of all tasks on a Channel's shared task board.
+    /// Sent inside the channel's sync bracket and whenever a task changes.
+    /// Daemons tag-peek and ignore it.
+    ChannelTasks {
+        channel_id: String,
+        tasks: Vec<ChannelTask>,
     },
     /// The member's personal OAuth and org-managed integration connections
     /// together with the required-missing onboarding counter. Daemons tag-peek

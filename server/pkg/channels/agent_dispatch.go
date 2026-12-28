@@ -71,6 +71,98 @@ func (d *AgentDispatcher) Trigger() AgentTrigger {
 	}
 }
 
+// TaskRunner returns a TaskRunner callback suitable for Handler.WithTaskRunner.
+func (d *AgentDispatcher) TaskRunner() TaskRunner {
+	return func(ctx context.Context, ev TaskRunEvent) {
+		d.HandleTaskRun(ctx, ev)
+	}
+}
+
+// HandleTaskRun executes a claimed Channel task using the assigned Work Profile,
+// posts the summary to the channel, and transitions the task from in_progress to
+// needs_review (or blocked on failure) if the agent did not already update it.
+func (d *AgentDispatcher) HandleTaskRun(ctx context.Context, ev TaskRunEvent) {
+	if d == nil || d.store == nil || d.runner == nil {
+		return
+	}
+
+	runTimeout := d.timeout
+	if runTimeout <= 0 {
+		runTimeout = DefaultAgentRunTimeout
+	}
+	runCtx, cancel := context.WithTimeout(ctx, runTimeout)
+	defer cancel()
+
+	chName, chTopic, _ := d.store.GetChannelMeta(runCtx, ev.OrgID, ev.ChannelID)
+	profileName := strings.TrimSpace(ev.Profile.Label)
+	if profileName == "" {
+		profileName = ev.Profile.Slug
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "You have been assigned a task on channel #%s.\n", chName)
+	if topic := strings.TrimSpace(chTopic); topic != "" {
+		fmt.Fprintf(&b, "Channel topic: %s\n", topic)
+	}
+	fmt.Fprintf(&b, "\nTask ID: %s\nChannel ID: %s\nTitle: %s\n", ev.Task.ID, ev.ChannelID, ev.Task.Title)
+	if desc := strings.TrimSpace(ev.Task.Description); desc != "" {
+		fmt.Fprintf(&b, "Description:\n%s\n", desc)
+	}
+	fmt.Fprintf(&b, "\nComplete this task as %s and provide a concise summary of your work.", profileName)
+
+	metadata := map[string]string{
+		"source":     "channel_task",
+		"internal":   "true",
+		"channel_id": ev.ChannelID,
+		"task_id":    ev.Task.ID,
+	}
+
+	res, err := d.runner.RunProfile(runCtx, ev.OrgID, ev.CallerUserID, ev.Profile.Slug, b.String(), metadata)
+
+	failed := false
+	var replyBody string
+	if err != nil {
+		failed = true
+		d.logger.Warn("channel task run failed", "channel_id", ev.ChannelID, "task_id", ev.Task.ID, "profile", ev.Profile.Slug, "err", err)
+		replyBody = fmt.Sprintf("Task \"%s\" could not be completed: %s", ev.Task.Title, conciseErr(err.Error()))
+	} else if res.Status == "failed" || res.Status == "cancelled" {
+		failed = true
+		msg := strings.TrimSpace(res.ErrorMessage)
+		if msg == "" {
+			msg = "the run " + res.Status
+		}
+		replyBody = fmt.Sprintf("Task \"%s\" could not be completed: %s", ev.Task.Title, conciseErr(msg))
+	} else {
+		replyBody = strings.TrimSpace(res.FinalText)
+		if replyBody == "" {
+			replyBody = fmt.Sprintf("Completed task \"%s\".", ev.Task.Title)
+		}
+	}
+
+	postCtx, postCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer postCancel()
+
+	parentMsgID := ""
+	if ev.Task.SourceMessageID != nil {
+		parentMsgID = *ev.Task.SourceMessageID
+	}
+	if _, postErr := d.store.PostAgentMessage(postCtx, ev.OrgID, ev.ChannelID, parentMsgID, ev.Profile.ID, profileName, replyBody); postErr != nil {
+		d.logger.Warn("channel task post reply failed", "channel_id", ev.ChannelID, "task_id", ev.Task.ID, "profile", ev.Profile.Slug, "err", postErr)
+	}
+
+	if current, getErr := d.store.GetTask(postCtx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin, ev.ChannelID, ev.Task.ID); getErr == nil && current != nil && current.Status == "in_progress" {
+		nextStatus := "needs_review"
+		if failed {
+			nextStatus = "blocked"
+		}
+		if _, updErr := d.store.UpdateTask(postCtx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin, ev.ChannelID, ev.Task.ID, UpdateTaskPatch{
+			Status: &nextStatus,
+		}); updErr != nil {
+			d.logger.Warn("channel task status update failed", "channel_id", ev.ChannelID, "task_id", ev.Task.ID, "err", updErr)
+		}
+	}
+}
+
 // HandleMessage checks ev.Message.Body for @Profile mentions and runs each matched Profile.
 func (d *AgentDispatcher) HandleMessage(ctx context.Context, ev AgentTriggerEvent) {
 	if d == nil || d.store == nil || d.listProfiles == nil || d.runner == nil {
@@ -143,6 +235,7 @@ func (d *AgentDispatcher) runOne(
 	prompt := FormatTranscript(chName, chTopic, contextMsgs, profileName)
 	metadata := map[string]string{
 		"source":          "channel_mention",
+		"internal":        "true",
 		"channel_id":      ev.ChannelID,
 		"message_id":      ev.Message.ID,
 		"root_message_id": rootMessageID,

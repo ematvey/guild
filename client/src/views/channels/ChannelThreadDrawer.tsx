@@ -41,6 +41,7 @@ import {
 } from "./ChannelAttachments";
 import {
   ChannelAuthorTrigger,
+  ChannelComposerBackdrop,
   ChannelMentionPopover,
   ChannelMessageBody,
   navigateInternalPath,
@@ -86,6 +87,7 @@ export function ChannelThreadDrawer({
 
   const scrollerRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const backdropRef = useRef<HTMLDivElement>(null);
   const pinnedToBottomRef = useRef(true);
   const stableKeysRef = useRef<Map<string, string>>(new Map());
   const attachments = useChannelComposerAttachments(channelId, `${channelId}:${rootMessageId}`);
@@ -491,25 +493,37 @@ export function ChannelThreadDrawer({
               items={attachments.staged}
               onRemove={attachments.removeAttachment}
             />
-            <textarea
-              ref={composerRef}
-              rows={1}
-              value={draft}
-              onChange={(e) => {
-                setDraft(e.target.value);
-                setCursorPos(e.target.selectionStart ?? e.target.value.length);
-                mentions.resetDismissed();
-                autoResizeComposer();
-              }}
-              onSelect={(e) => {
-                setCursorPos(e.currentTarget.selectionStart ?? draft.length);
-              }}
-              onPaste={attachments.handlePaste}
-              onKeyDown={handleKeyDown}
-              placeholder="Reply in thread…"
-              aria-label="Reply in thread"
-              className="min-h-8 max-h-36 w-full resize-none border-0 bg-transparent px-2.5 pb-1 pt-1.5 font-sans text-base leading-6 text-foreground placeholder:text-muted-foreground shadow-none outline-none"
-            />
+            <div className="relative">
+              <ChannelComposerBackdrop
+                draft={draft}
+                members={mentions.people}
+                backdropRef={backdropRef}
+                className="px-2.5 pb-1 pt-1.5 font-sans text-base leading-6"
+              />
+              <textarea
+                ref={composerRef}
+                rows={1}
+                value={draft}
+                onChange={(e) => {
+                  setDraft(e.target.value);
+                  setCursorPos(e.target.selectionStart ?? e.target.value.length);
+                  mentions.resetDismissed();
+                  autoResizeComposer();
+                  if (backdropRef.current) backdropRef.current.scrollTop = e.currentTarget.scrollTop;
+                }}
+                onScroll={(e) => {
+                  if (backdropRef.current) backdropRef.current.scrollTop = e.currentTarget.scrollTop;
+                }}
+                onSelect={(e) => {
+                  setCursorPos(e.currentTarget.selectionStart ?? draft.length);
+                }}
+                onPaste={attachments.handlePaste}
+                onKeyDown={handleKeyDown}
+                placeholder="Reply in thread…"
+                aria-label="Reply in thread"
+                className="relative z-10 min-h-8 max-h-36 w-full resize-none border-0 bg-transparent px-2.5 pb-1 pt-1.5 font-sans text-base leading-6 text-foreground placeholder:text-muted-foreground shadow-none outline-none"
+              />
+            </div>
             <div className="flex items-center justify-between px-1 pt-1">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>

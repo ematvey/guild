@@ -695,6 +695,7 @@ func NewApp(
 		}
 		dispatcher := channels.NewAgentDispatcher(channelsStore, profileLister, channelRunner, logger)
 		channelsHandler.WithAgentTrigger(dispatcher.Trigger())
+		channelsHandler.WithTaskRunner(dispatcher.TaskRunner())
 	}
 
 	// 13. Threads HTTP handler wired to Restate and the Substrate Actor authenticator.
@@ -787,6 +788,7 @@ func NewApp(
 		orchestrator = adapter
 	}
 	mcpToolsHandler.WithRoutines(&orchestratedRoutineService{store: routinesStore, orchestrator: orchestrator})
+	mcpToolsHandler.WithChannelTasks(channelsStore)
 	routinesHandler := routines.NewHandler(
 		routinesStore,
 		orchestrator,
@@ -913,6 +915,14 @@ func NewApp(
 			return nil, err
 		}
 		return json.Marshal(msgs)
+	}
+	providers.ChannelTasks = func(ctx context.Context, orgID, userID, channelID string) (json.RawMessage, error) {
+		isAdmin := channelAdminLookup(ctx, userID)
+		tasks, err := channelsStore.ListTasks(ctx, orgID, userID, isAdmin, channelID)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(tasks)
 	}
 	providers.CanViewSpace = func(ctx context.Context, orgID, userID, spaceID string) (bool, error) {
 		if spacesSvc == nil {

@@ -56,6 +56,7 @@
     "ChannelList": { "$ref": "#/$defs/ChannelList" },
     "ChannelState": { "$ref": "#/$defs/ChannelState" },
     "ChannelMessages": { "$ref": "#/$defs/ChannelMessages" },
+    "ChannelTasks": { "$ref": "#/$defs/ChannelTasks" },
     "MemberConnections": { "$ref": "#/$defs/MemberConnections" },
     "McpServerClients": { "$ref": "#/$defs/McpServerClients" },
     "Profiles": { "$ref": "#/$defs/Profiles" },
@@ -96,7 +97,7 @@
     "WorkServerFrame": {
       "allOf": [
         {"$ref": "#/$defs/ServerFrame"},
-        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "skill_catalog", "app_list", "space_list", "space_event", "channel_list", "channel_state", "channel_messages", "member_connections", "mcp_server_clients", "profiles", "org_event", "thread_list", "chat_status", "thread_events", "sync_begin", "thread_state", "sync_done", "live_frame", "subagent_tree", "machine_status", "archived_thread_list", "project_list", "machine_list", "chat_tree", "chat_row", "chat_deleted", "context_usage"]}}}
+        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "skill_catalog", "app_list", "space_list", "space_event", "channel_list", "channel_state", "channel_messages", "channel_tasks", "member_connections", "mcp_server_clients", "profiles", "org_event", "thread_list", "chat_status", "thread_events", "sync_begin", "thread_state", "sync_done", "live_frame", "subagent_tree", "machine_status", "archived_thread_list", "project_list", "machine_list", "chat_tree", "chat_row", "chat_deleted", "context_usage"]}}}
       ]
     },
     "ControlServerFrame": {
@@ -159,6 +160,7 @@
         { "$ref": "#/$defs/ChannelList" },
         { "$ref": "#/$defs/ChannelState" },
         { "$ref": "#/$defs/ChannelMessages" },
+        { "$ref": "#/$defs/ChannelTasks" },
         { "$ref": "#/$defs/MemberConnections" },
         { "$ref": "#/$defs/McpServerClients" },
         { "$ref": "#/$defs/Profiles" },
@@ -787,6 +789,20 @@
         "messages": {
           "type": "array",
           "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/ChannelMessage" }
+        }
+      }
+    },
+    "ChannelTasks": {
+      "description": "Authoritative snapshot of all tasks on a Channel's shared task board. Sent inside the channel's sync bracket and whenever any task in the channel changes.",
+      "type": "object",
+      "required": ["type", "channel_id", "tasks"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "channel_tasks" },
+        "channel_id": { "$ref": "#/$defs/Uuid" },
+        "tasks": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/ChannelTask" }
         }
       }
     },
