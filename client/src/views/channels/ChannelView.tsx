@@ -85,6 +85,7 @@ import { ChannelMembersPopover } from "./ChannelMembersPopover";
 import {
   ChannelMentionPopover,
   ChannelMessageBody,
+  navigateInternalPath,
   useChannelMentions,
 } from "./ChannelMentions";
 
@@ -642,7 +643,12 @@ export function ChannelView({
                             )}
                           </div>
                         )}
-                        <ChannelMessageBody body={msg.body} />
+                        <ChannelMessageBody
+                          body={msg.body}
+                          members={mentions.people}
+                          onNavigatePath={navigateInternalPath}
+                          onMention={mentions.insertMentionHandle}
+                        />
                         <ChannelAttachments attachments={msg.attachments} />
                         {replyCount > 0 && onOpenThread && (
                           <button
@@ -755,14 +761,18 @@ export function ChannelView({
                         <Icon icon={Add01Icon} className="size-4" aria-hidden="true" />
                       </Button>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" side="top" className="w-56">
+                    <DropdownMenuContent align="start" side="top" className="w-64">
                       <DropdownMenuItem onSelect={() => attachments.openFilePicker()}>
                         <Icon icon={Attachment01Icon} className="size-4" aria-hidden="true" />
                         Attach files
                       </DropdownMenuItem>
                       <DropdownMenuItem onSelect={() => mentions.triggerMention()}>
                         <Icon icon={AtIcon} className="size-4" aria-hidden="true" />
-                        Mention teammate or agent
+                        Mention person, agent, project, or space
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => mentions.triggerChannelReference()}>
+                        <Icon icon={HashtagIcon} className="size-4" aria-hidden="true" />
+                        Reference channel
                       </DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>

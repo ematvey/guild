@@ -9,6 +9,7 @@ import {
   AtIcon,
   Attachment01Icon,
   Cancel01Icon,
+  HashtagIcon,
   Robot01Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
@@ -41,6 +42,7 @@ import {
 import {
   ChannelMentionPopover,
   ChannelMessageBody,
+  navigateInternalPath,
   useChannelMentions,
 } from "./ChannelMentions";
 
@@ -342,7 +344,13 @@ export function ChannelThreadDrawer({
                     </time>
                   )}
                 </div>
-                <ChannelMessageBody body={rootMessage.body} className="mt-0.5" />
+                <ChannelMessageBody
+                  body={rootMessage.body}
+                  className="mt-0.5"
+                  members={mentions.people}
+                  onNavigatePath={navigateInternalPath}
+                  onMention={mentions.insertMentionHandle}
+                />
                 <ChannelAttachments attachments={rootMessage.attachments} />
               </div>
             </div>
@@ -424,7 +432,13 @@ export function ChannelThreadDrawer({
                         </time>
                       )}
                     </div>
-                    <ChannelMessageBody body={reply.body} className="mt-0.5" />
+                    <ChannelMessageBody
+                      body={reply.body}
+                      className="mt-0.5"
+                      members={mentions.people}
+                      onNavigatePath={navigateInternalPath}
+                      onMention={mentions.insertMentionHandle}
+                    />
                     <ChannelAttachments attachments={reply.attachments} />
                   </div>
               </article>
@@ -495,14 +509,18 @@ export function ChannelThreadDrawer({
                     <Icon icon={Add01Icon} className="size-4" aria-hidden="true" />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" side="top" className="w-56">
+                <DropdownMenuContent align="start" side="top" className="w-64">
                   <DropdownMenuItem onSelect={() => attachments.openFilePicker()}>
                     <Icon icon={Attachment01Icon} className="size-4" aria-hidden="true" />
                     Attach files
                   </DropdownMenuItem>
                   <DropdownMenuItem onSelect={() => mentions.triggerMention()}>
                     <Icon icon={AtIcon} className="size-4" aria-hidden="true" />
-                    Mention teammate or agent
+                    Mention person, agent, project, or space
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => mentions.triggerChannelReference()}>
+                    <Icon icon={HashtagIcon} className="size-4" aria-hidden="true" />
+                    Reference channel
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>

@@ -1,46 +1,74 @@
-// Unified `@` mention autocomplete (Agents + People) and Markdown message body
-// renderer with plain semantic-blue `@` mention highlighting for channels.
+// Unified `@` and `#` entity autocomplete (Agents, People, Projects, Spaces,
+// Channels) and Markdown message body renderer with interactive entity cards
+// and in-app SPA links for channels.
 
 import {
   useCallback,
   useEffect,
   useMemo,
   useState,
+  type ComponentPropsWithoutRef,
   type KeyboardEvent,
   type RefObject,
 } from "react";
-import Markdown from "react-markdown";
-import { Robot01Icon } from "@hugeicons/core-free-icons";
+import Markdown, { type Components } from "react-markdown";
+import {
+  DashboardSquare01Icon,
+  File01Icon,
+  Folder01Icon,
+  HashtagIcon,
+  Layers01Icon,
+  LockIcon,
+  Robot01Icon,
+} from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Avatar } from "@guild/ui/components/avatar";
+import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
-import { listChannelMembers, type ChannelMember } from "../../lib/api/channels";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@guild/ui/components/dropdown-menu";
+import type { WorkProfile } from "@guild/wire/rest";
+import { listChannelMembers, type ChannelMember, type ChannelSummary } from "../../lib/api/channels";
 import { listAccessPeople } from "../access/access-api";
 import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, chatUrlTransform, mdComponents } from "../markdown";
-import { isImeEnter } from "../thread/route";
+import { useSpaces } from "../spaces/spaces-store";
+import { projectsStore } from "../thread/chat-stores";
+import { isImeEnter, writeAddress } from "../thread/route";
 import { useWorkProfiles } from "../thread/work-profiles-store";
+import { useChannelList } from "./channels-store";
+
+export type ChannelMentionKind = "agent" | "person" | "project" | "space" | "channel";
 
 export interface ChannelMentionOption {
   id: string;
-  kind: "agent" | "person";
+  kind: ChannelMentionKind;
   label: string;
-  handle: string;
+  /** Exact text inserted when selected (including trailing space). */
+  insertText: string;
+  handle?: string;
   secondary?: string;
   avatarUrl?: string | null;
+  isPrivate?: boolean;
 }
 
 export interface MentionTrigger {
+  kind: "@" | "#";
   start: number;
   query: string;
 }
 
-/** Finds an active `@query` mention token ending at `cursor` in `text`. */
+/** Finds an active `@query` or `#query` trigger token ending at `cursor` in `text`. */
 export function findMentionTrigger(text: string, cursor: number): MentionTrigger | null {
   const before = text.slice(0, cursor);
-  const match = /(^|\s)@([^\s@]*)$/.exec(before);
+  const match = /(^|\s)([@#])([^\s@#]*)$/.exec(before);
   if (!match) return null;
-  const atIndex = cursor - match[2]!.length - 1;
-  return { start: atIndex, query: match[2]! };
+  const kind = match[2] as "@" | "#";
+  const query = match[3] ?? "";
+  const start = cursor - query.length - 1;
+  return { kind, start, query };
 }
 
 /** Formats a channel member's insertable `@` handle. */
@@ -49,6 +77,19 @@ export function memberMentionHandle(member: Pick<ChannelMember, "id" | "label" |
   if (label) return label;
   const local = member.email.split("@")[0]?.trim();
   return local || member.id;
+}
+
+/** Escapes brackets in a Markdown link label so `[label](url)` stays valid. */
+function escapeMarkdownLabel(label: string): string {
+  return label.replace(/[\[\]]/g, "\\$&");
+}
+
+/** Performs an in-app SPA navigation by updating history and notifying the route hook. */
+export function navigateInternalPath(path: string): void {
+  writeAddress(path);
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  }
 }
 
 /** Loads channel members with fallback to org access people when needed. */
@@ -123,11 +164,13 @@ export interface UseChannelMentionsArgs {
 export interface UseChannelMentionsResult {
   isOpen: boolean;
   options: ChannelMentionOption[];
+  people: ChannelMember[];
   activeIndex: number;
   setActiveIndex: (index: number) => void;
   selectOption: (option: ChannelMentionOption) => void;
   insertMentionHandle: (handle: string) => void;
   triggerMention: () => void;
+  triggerChannelReference: () => void;
   handleKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean;
   resetDismissed: () => void;
 }
@@ -143,6 +186,9 @@ export function useChannelMentions({
 }: UseChannelMentionsArgs): UseChannelMentionsResult {
   const { profiles } = useWorkProfiles();
   const people = useChannelMentionPeople(channelId);
+  const projects = projectsStore.use();
+  const { spaces } = useSpaces();
+  const channels = useChannelList();
   const [activeIndex, setActiveIndex] = useState(0);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
 
@@ -160,6 +206,30 @@ export function useChannelMentions({
   const options = useMemo<ChannelMentionOption[]>(() => {
     if (!trigger) return [];
     const q = trigger.query.toLowerCase();
+
+    if (trigger.kind === "#") {
+      const channelOpts: ChannelMentionOption[] = [];
+      for (const ch of channels ?? []) {
+        if (ch.archived) continue;
+        if (
+          q === "" ||
+          ch.name.toLowerCase().includes(q) ||
+          ch.topic.toLowerCase().includes(q)
+        ) {
+          const memberLabel = `${ch.member_count} ${ch.member_count === 1 ? "member" : "members"}`;
+          channelOpts.push({
+            id: `channel:${ch.id}`,
+            kind: "channel",
+            label: ch.name,
+            insertText: `#${ch.name} `,
+            secondary: ch.topic.trim() || memberLabel,
+            isPrivate: ch.visibility === "private",
+          });
+        }
+      }
+      return channelOpts.slice(0, 10);
+    }
+
     const agents: ChannelMentionOption[] = [];
     for (const p of profiles) {
       const handle = p.slug || p.label;
@@ -174,10 +244,12 @@ export function useChannelMentions({
           kind: "agent",
           label: p.label,
           handle,
+          insertText: `@${handle} `,
           secondary: p.description.trim() || `@${handle}`,
         });
       }
     }
+
     const members: ChannelMentionOption[] = [];
     for (const person of people) {
       const email = person.email ?? "";
@@ -194,6 +266,7 @@ export function useChannelMentions({
           kind: "person",
           label: display,
           handle,
+          insertText: `@${handle} `,
           secondary:
             person.access_level === "owner"
               ? "Owner"
@@ -204,15 +277,64 @@ export function useChannelMentions({
         });
       }
     }
-    if (q === "") {
-      return [...agents.slice(0, 5), ...members.slice(0, 6)];
+
+    const projectOpts: ChannelMentionOption[] = [];
+    for (const proj of projects ?? []) {
+      const desc = proj.description?.trim() ?? "";
+      if (
+        q === "" ||
+        proj.name.toLowerCase().includes(q) ||
+        desc.toLowerCase().includes(q)
+      ) {
+        projectOpts.push({
+          id: `project:${proj.id}`,
+          kind: "project",
+          label: proj.name,
+          insertText: `[${escapeMarkdownLabel(proj.name)}](/project/${encodeURIComponent(proj.id)}) `,
+          secondary: desc || undefined,
+        });
+      }
     }
-    return [...agents, ...members].slice(0, 8);
-  }, [trigger, profiles, people]);
+
+    const spaceOpts: ChannelMentionOption[] = [];
+    for (const space of spaces) {
+      const desc = space.description?.trim() ?? "";
+      if (
+        q === "" ||
+        space.name.toLowerCase().includes(q) ||
+        desc.toLowerCase().includes(q)
+      ) {
+        spaceOpts.push({
+          id: `space:${space.id}`,
+          kind: "space",
+          label: space.name,
+          insertText: `[${escapeMarkdownLabel(space.name)}](/spaces/${encodeURIComponent(space.id)}) `,
+          secondary:
+            desc ||
+            `${space.document_count} ${space.document_count === 1 ? "document" : "documents"}`,
+        });
+      }
+    }
+
+    if (q === "") {
+      return [
+        ...agents.slice(0, 4),
+        ...members.slice(0, 4),
+        ...projectOpts.slice(0, 3),
+        ...spaceOpts.slice(0, 3),
+      ];
+    }
+    return [
+      ...agents.slice(0, 4),
+      ...members.slice(0, 4),
+      ...projectOpts.slice(0, 4),
+      ...spaceOpts.slice(0, 4),
+    ].slice(0, 12);
+  }, [trigger, profiles, people, projects, spaces, channels]);
 
   useEffect(() => {
     setActiveIndex(0);
-  }, [trigger?.query, options.length]);
+  }, [trigger?.kind, trigger?.query, options.length]);
 
   const focusAndResize = useCallback(
     (nextCursor: number) => {
@@ -231,7 +353,7 @@ export function useChannelMentions({
   const selectOption = useCallback(
     (option: ChannelMentionOption) => {
       if (!trigger) return;
-      const inserted = `@${option.handle} `;
+      const inserted = option.insertText;
       const nextDraft = draft.slice(0, trigger.start) + inserted + draft.slice(cursorPos);
       const nextCursor = trigger.start + inserted.length;
       setDraft(nextDraft);
@@ -262,20 +384,26 @@ export function useChannelMentions({
     [draft, setDraft, setCursorPos, textareaRef, focusAndResize],
   );
 
-  const triggerMention = useCallback(() => {
-    const el = textareaRef.current;
-    const pos = el ? (el.selectionStart ?? draft.length) : draft.length;
-    const before = draft.slice(0, pos);
-    const after = draft.slice(pos);
-    const needsSpaceBefore = before.length > 0 && !/\s$/.test(before);
-    const inserted = `${needsSpaceBefore ? " " : ""}@`;
-    const nextDraft = before + inserted + after;
-    const nextCursor = before.length + inserted.length;
-    setDraft(nextDraft);
-    setCursorPos(nextCursor);
-    setDismissedAt(null);
-    focusAndResize(nextCursor);
-  }, [draft, setDraft, setCursorPos, textareaRef, focusAndResize]);
+  const insertTriggerChar = useCallback(
+    (char: "@" | "#") => {
+      const el = textareaRef.current;
+      const pos = el ? (el.selectionStart ?? draft.length) : draft.length;
+      const before = draft.slice(0, pos);
+      const after = draft.slice(pos);
+      const needsSpaceBefore = before.length > 0 && !/\s$/.test(before);
+      const inserted = `${needsSpaceBefore ? " " : ""}${char}`;
+      const nextDraft = before + inserted + after;
+      const nextCursor = before.length + inserted.length;
+      setDraft(nextDraft);
+      setCursorPos(nextCursor);
+      setDismissedAt(null);
+      focusAndResize(nextCursor);
+    },
+    [draft, setDraft, setCursorPos, textareaRef, focusAndResize],
+  );
+
+  const triggerMention = useCallback(() => insertTriggerChar("@"), [insertTriggerChar]);
+  const triggerChannelReference = useCallback(() => insertTriggerChar("#"), [insertTriggerChar]);
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>): boolean => {
@@ -313,14 +441,51 @@ export function useChannelMentions({
   return {
     isOpen: trigger !== null && options.length > 0,
     options,
+    people,
     activeIndex,
     setActiveIndex,
     selectOption,
     insertMentionHandle,
     triggerMention,
+    triggerChannelReference,
     handleKeyDown,
     resetDismissed,
   };
+}
+
+const SECTION_LABELS: Record<ChannelMentionKind, string> = {
+  agent: "Agents",
+  person: "People",
+  project: "Projects",
+  space: "Spaces",
+  channel: "Channels",
+};
+
+function OptionLeadingIcon({ option }: { option: ChannelMentionOption }) {
+  if (option.kind === "person") {
+    return (
+      <Avatar
+        src={option.avatarUrl}
+        name={option.label}
+        className="size-6 shrink-0 text-2xs"
+      />
+    );
+  }
+  const icon =
+    option.kind === "agent"
+      ? Robot01Icon
+      : option.kind === "project"
+        ? Folder01Icon
+        : option.kind === "space"
+          ? Layers01Icon
+          : option.isPrivate
+            ? LockIcon
+            : HashtagIcon;
+  return (
+    <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+      <Icon icon={icon} className="size-3.5" aria-hidden="true" />
+    </span>
+  );
 }
 
 export function ChannelMentionPopover({
@@ -338,73 +503,58 @@ export function ChannelMentionPopover({
 }) {
   if (!open || options.length === 0) return null;
 
-  const firstAgentIdx = options.findIndex((o) => o.kind === "agent");
-  const firstPersonIdx = options.findIndex((o) => o.kind === "person");
-
   return (
     <div
       role="listbox"
-      aria-label="Mention an agent or person"
+      aria-label="Mention an agent, person, project, space, or channel"
       className="absolute bottom-full left-0 z-20 mb-2 max-h-72 w-72 overflow-y-auto rounded-xl border border-border bg-popover py-1 text-popover-foreground shadow-md"
     >
-      {options.map((option, idx) => (
-        <div key={option.id}>
-          {idx === firstAgentIdx && (
-            <div className="px-2.5 pb-0.5 pt-1 text-2xs font-medium text-muted-foreground">
-              Agents
-            </div>
-          )}
-          {idx === firstPersonIdx && (
-            <div
-              className={`px-2.5 pb-0.5 text-2xs font-medium text-muted-foreground ${
-                firstAgentIdx !== -1 ? "mt-1 border-t border-border/60 pt-1.5" : "pt-1"
+      {options.map((option, idx) => {
+        const showHeader = idx === 0 || options[idx - 1]?.kind !== option.kind;
+        return (
+          <div key={option.id}>
+            {showHeader && (
+              <div
+                className={`px-2.5 pb-0.5 text-2xs font-medium text-muted-foreground ${
+                  idx > 0 ? "mt-1 border-t border-border/60 pt-1.5" : "pt-1"
+                }`}
+              >
+                {SECTION_LABELS[option.kind]}
+              </div>
+            )}
+            <button
+              type="button"
+              role="option"
+              aria-selected={idx === activeIndex}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                onSelect(option);
+              }}
+              onMouseEnter={() => onHoverIndex(idx)}
+              className={`flex w-full items-center gap-2.5 px-2.5 py-1.5 text-left text-sm transition-colors ${
+                idx === activeIndex ? "bg-accent text-accent-foreground" : "hover:bg-accent/60"
               }`}
             >
-              People
-            </div>
-          )}
-          <button
-            type="button"
-            role="option"
-            aria-selected={idx === activeIndex}
-            onMouseDown={(e) => {
-              e.preventDefault();
-              onSelect(option);
-            }}
-            onMouseEnter={() => onHoverIndex(idx)}
-            className={`flex w-full items-center gap-2.5 px-2.5 py-1.5 text-left text-sm transition-colors ${
-              idx === activeIndex ? "bg-accent text-accent-foreground" : "hover:bg-accent/60"
-            }`}
-          >
-            {option.kind === "agent" ? (
-              <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
-                <Icon icon={Robot01Icon} className="size-3.5" aria-hidden="true" />
-              </span>
-            ) : (
-              <Avatar
-                src={option.avatarUrl}
-                name={option.label}
-                className="size-6 shrink-0 text-2xs"
-              />
-            )}
-            <div className="min-w-0 flex-1">
-              <FadeText as="div" className="font-medium text-foreground">
-                {option.label}
-              </FadeText>
-              {option.secondary && (
-                <FadeText as="div" className="text-xs text-muted-foreground">
-                  {option.secondary}
+              <OptionLeadingIcon option={option} />
+              <div className="min-w-0 flex-1">
+                <FadeText as="div" className="font-medium text-foreground">
+                  {option.label}
                 </FadeText>
-              )}
-            </div>
-          </button>
-        </div>
-      ))}
+                {option.secondary && (
+                  <FadeText as="div" className="text-xs text-muted-foreground">
+                    {option.secondary}
+                  </FadeText>
+                )}
+              </div>
+            </button>
+          </div>
+        );
+      })}
     </div>
   );
 }
 
-// --- Markdown body with plain semantic-blue `@` mention highlighting ---
+// --- Markdown body with interactive `@` mentions, `#` channel refs, and internal links ---
 
 interface MdastNode {
   type: string;
@@ -417,35 +567,37 @@ interface MdastNode {
 }
 
 const SKIP_MENTION_PARENTS = new Set(["code", "inlineCode", "link", "linkReference", "html"]);
-// Matches `@mention` only at start of string or after whitespace, never inside
-// email addresses (`user@example.com`) and without swallowing trailing punctuation.
-const MENTION_TOKEN_RE = /(^|\s)(@[\p{L}\p{N}](?:[\p{L}\p{N}_-]*|\.(?=[\p{L}\p{N}_-]))*)/gu;
+// Matches `@mention` or `#channel` only at start of string or after whitespace,
+// never inside email addresses (`user@example.com`) and without swallowing trailing punctuation.
+const ENTITY_TOKEN_RE = /(^|\s)([@#][\p{L}\p{N}](?:[\p{L}\p{N}_-]*|\.(?=[\p{L}\p{N}_-]))*)/gu;
 
-function splitTextMentions(value: string): MdastNode[] | null {
-  MENTION_TOKEN_RE.lastIndex = 0;
+function splitTextEntities(value: string): MdastNode[] | null {
+  ENTITY_TOKEN_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   let lastIndex = 0;
   let nodes: MdastNode[] | null = null;
 
-  while ((match = MENTION_TOKEN_RE.exec(value)) !== null) {
+  while ((match = ENTITY_TOKEN_RE.exec(value)) !== null) {
     const leading = match[1] ?? "";
-    const mention = match[2] ?? "";
-    const mentionStart = match.index + leading.length;
+    const token = match[2] ?? "";
+    const tokenStart = match.index + leading.length;
+    const isMention = token.startsWith("@");
+    const identifier = token.slice(1);
     if (!nodes) nodes = [];
-    if (mentionStart > lastIndex) {
-      nodes.push({ type: "text", value: value.slice(lastIndex, mentionStart) });
+    if (tokenStart > lastIndex) {
+      nodes.push({ type: "text", value: value.slice(lastIndex, tokenStart) });
     }
     nodes.push({
-      type: "channelMention",
+      type: isMention ? "channelMention" : "channelReference",
       data: {
         hName: "span",
-        hProperties: {
-          className: ["font-medium", "text-blue-600", "dark:text-blue-400"],
-        },
+        hProperties: isMention
+          ? { "data-channel-mention": identifier }
+          : { "data-channel-ref": identifier },
       },
-      children: [{ type: "text", value: mention }],
+      children: [{ type: "text", value: token }],
     });
-    lastIndex = mentionStart + mention.length;
+    lastIndex = tokenStart + token.length;
   }
 
   if (!nodes) return null;
@@ -455,20 +607,24 @@ function splitTextMentions(value: string): MdastNode[] | null {
   return nodes;
 }
 
-function walkMentions(node: MdastNode): void {
+function walkEntities(node: MdastNode): void {
   if (!node.children || SKIP_MENTION_PARENTS.has(node.type)) return;
   const nextChildren: MdastNode[] = [];
   let changed = false;
   for (const child of node.children) {
-    if (child.type === "text" && typeof child.value === "string" && child.value.includes("@")) {
-      const split = splitTextMentions(child.value);
+    if (
+      child.type === "text" &&
+      typeof child.value === "string" &&
+      (child.value.includes("@") || child.value.includes("#"))
+    ) {
+      const split = splitTextEntities(child.value);
       if (split) {
         nextChildren.push(...split);
         changed = true;
         continue;
       }
     }
-    walkMentions(child);
+    walkEntities(child);
     nextChildren.push(child);
   }
   if (changed) {
@@ -476,28 +632,375 @@ function walkMentions(node: MdastNode): void {
   }
 }
 
-function remarkChannelMentions() {
+function remarkChannelEntities() {
   return (tree: MdastNode) => {
-    walkMentions(tree);
+    walkEntities(tree);
   };
 }
 
-const CHANNEL_MD_PLUGINS = [...CHAT_MD_PLUGINS, remarkChannelMentions];
+const CHANNEL_MD_PLUGINS = [...CHAT_MD_PLUGINS, remarkChannelEntities];
 
-/** Renders channel message Markdown with plain semantic-blue `@` mention highlights. */
+export type InternalGuildLinkKind = "project" | "space" | "space_doc" | "channel" | "app";
+
+export interface InternalGuildLink {
+  path: string;
+  kind: InternalGuildLinkKind;
+}
+
+const SPACE_DOC_RE = /^\/spaces\/[^/]+\/doc\/[^/]+\/?$/i;
+const PROJECT_DOC_RE = /^\/project\/[^/]+\/workspace\/doc\/[^/]+\/?$/i;
+const SPACE_RE = /^\/spaces\/[^/]+(?:\/.*)?$/i;
+const PROJECT_RE = /^\/project\/[^/]+(?:\/.*)?$/i;
+const CHANNEL_RE = /^\/channels\/[^/]+(?:\/.*)?$/i;
+const APP_RE = /^\/apps\/[^/]+(?:\/.*)?$/i;
+
+/** Parses an internal Guild pathname or same-origin URL for SPA navigation. */
+export function parseInternalGuildLink(href: string | undefined): InternalGuildLink | null {
+  if (!href) return null;
+  let url: URL;
+  if (href.startsWith("/") && !href.startsWith("//")) {
+    try {
+      url = new URL(href, "https://guild.invalid");
+    } catch {
+      return null;
+    }
+  } else if (/^https?:\/\//i.test(href)) {
+    try {
+      url = new URL(href);
+    } catch {
+      return null;
+    }
+    if (typeof window !== "undefined" && window.location?.origin && url.origin !== window.location.origin) {
+      return null;
+    }
+  } else {
+    return null;
+  }
+
+  const pathname = url.pathname;
+  const path = `${pathname}${url.search}${url.hash}`;
+  if (SPACE_DOC_RE.test(pathname) || PROJECT_DOC_RE.test(pathname)) {
+    return { path, kind: "space_doc" };
+  }
+  if (SPACE_RE.test(pathname)) {
+    return { path, kind: "space" };
+  }
+  if (PROJECT_RE.test(pathname)) {
+    return { path, kind: "project" };
+  }
+  if (CHANNEL_RE.test(pathname)) {
+    return { path, kind: "channel" };
+  }
+  if (APP_RE.test(pathname)) {
+    return { path, kind: "app" };
+  }
+  return null;
+}
+
+const INTERNAL_LINK_ICONS = {
+  project: Folder01Icon,
+  space: Layers01Icon,
+  space_doc: File01Icon,
+  channel: HashtagIcon,
+  app: DashboardSquare01Icon,
+} as const;
+
+function AgentMentionCard({
+  profile,
+  rawText,
+  onMention,
+}: {
+  profile: WorkProfile;
+  rawText: string;
+  onMention?: (handle: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const slug = profile.slug || profile.label;
+  const description = profile.description.trim();
+
+  return (
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          data-entity-kind="agent"
+          data-entity-slug={slug}
+          className="inline cursor-pointer font-medium text-blue-600 hover:underline focus:outline-none dark:text-blue-400"
+        >
+          {rawText}
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-72 p-3">
+        <div className="flex items-start gap-2.5">
+          <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-blue-500/10 text-blue-600 dark:bg-blue-400/15 dark:text-blue-400">
+            <Icon icon={Robot01Icon} className="size-4" aria-hidden="true" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <FadeText as="div" className="text-sm font-semibold text-foreground">
+              {profile.label}
+            </FadeText>
+            <FadeText as="div" className="text-xs text-muted-foreground">
+              @{slug}
+            </FadeText>
+          </div>
+        </div>
+        {description && (
+          <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{description}</p>
+        )}
+        {onMention && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              onMention(slug);
+              setOpen(false);
+            }}
+            className="mt-2.5 w-full"
+          >
+            Mention @{slug}
+          </Button>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function PersonMentionCard({
+  member,
+  rawText,
+  onMention,
+}: {
+  member: ChannelMember;
+  rawText: string;
+  onMention?: (handle: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const display = member.label.trim() || member.email || member.id;
+  const handle = memberMentionHandle(member);
+  const roleLabel = member.access_level === "owner" ? "Owner" : "Member";
+
+  return (
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          data-entity-kind="person"
+          data-entity-id={member.id}
+          className="inline cursor-pointer font-medium text-blue-600 hover:underline focus:outline-none dark:text-blue-400"
+        >
+          {rawText}
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-72 p-3">
+        <div className="flex items-start gap-2.5">
+          <Avatar
+            src={member.avatar_url}
+            name={display}
+            email={member.email}
+            className="size-9 shrink-0 text-xs"
+          />
+          <div className="min-w-0 flex-1">
+            <FadeText as="div" className="text-sm font-semibold text-foreground">
+              {display}
+            </FadeText>
+            {member.email && member.email !== display && (
+              <FadeText as="div" className="text-xs text-muted-foreground">
+                {member.email}
+              </FadeText>
+            )}
+            <div className="mt-0.5 text-xs text-muted-foreground">{roleLabel}</div>
+          </div>
+        </div>
+        {onMention && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              onMention(handle);
+              setOpen(false);
+            }}
+            className="mt-2.5 w-full"
+          >
+            Mention
+          </Button>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function findMatchingProfile(profiles: WorkProfile[], handle: string): WorkProfile | undefined {
+  const lower = handle.toLowerCase();
+  return profiles.find(
+    (p) => p.slug.toLowerCase() === lower || p.label.toLowerCase() === lower,
+  );
+}
+
+function findMatchingMember(members: ChannelMember[], handle: string): ChannelMember | undefined {
+  const lower = handle.toLowerCase();
+  return members.find((m) => {
+    const email = m.email.trim().toLowerCase();
+    const local = email.split("@")[0] ?? "";
+    return (
+      memberMentionHandle(m).toLowerCase() === lower ||
+      m.label.trim().toLowerCase() === lower ||
+      (email !== "" && email === lower) ||
+      (local !== "" && local === lower)
+    );
+  });
+}
+
+function findMatchingChannel(channels: ChannelSummary[] | null, name: string): ChannelSummary | undefined {
+  if (!channels) return undefined;
+  const lower = name.toLowerCase();
+  return channels.find((c) => !c.archived && c.name.toLowerCase() === lower);
+}
+
+export interface ChannelMessageBodyProps {
+  body: string;
+  className?: string;
+  members?: ChannelMember[];
+  onNavigatePath?: (path: string) => void;
+  onMention?: (handle: string) => void;
+}
+
+/** Renders channel message Markdown with interactive `@` mentions, `#` channel links, and SPA internal links. */
 export function ChannelMessageBody({
   body,
   className = "",
-}: {
-  body: string;
-  className?: string;
-}) {
+  members = [],
+  onNavigatePath,
+  onMention,
+}: ChannelMessageBodyProps) {
+  const { profiles } = useWorkProfiles();
+  const channels = useChannelList();
+  const navigate = onNavigatePath ?? navigateInternalPath;
+
+  const components = useMemo<Components>(() => {
+    const DefaultAnchor = mdComponents.a;
+    return {
+      ...mdComponents,
+      a: ({ node, href, children, ...rest }: ComponentPropsWithoutRef<"a"> & { node?: unknown }) => {
+        const internal = parseInternalGuildLink(href);
+        if (internal !== null) {
+          const icon = INTERNAL_LINK_ICONS[internal.kind];
+          return (
+            <a
+              {...rest}
+              href={internal.path}
+              data-channel-entity-link="true"
+              data-internal-entity={internal.kind}
+              onClick={(e) => {
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                  e.preventDefault();
+                  navigate(internal.path);
+                }
+              }}
+              className="inline-flex items-center gap-1 align-baseline font-medium text-blue-600 no-underline hover:underline dark:text-blue-400"
+            >
+              <Icon icon={icon} className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>{children}</span>
+            </a>
+          );
+        }
+        if (DefaultAnchor && typeof DefaultAnchor !== "string") {
+          const FallbackAnchor = DefaultAnchor;
+          return (
+            <FallbackAnchor node={node as never} href={href} {...rest}>
+              {children}
+            </FallbackAnchor>
+          );
+        }
+        return (
+          <a href={href} {...rest}>
+            {children}
+          </a>
+        );
+      },
+      span: ({
+        node: _node,
+        children,
+        ...rest
+      }: ComponentPropsWithoutRef<"span"> & {
+        node?: unknown;
+        "data-channel-mention"?: string;
+        "data-channel-ref"?: string;
+      }) => {
+        const mentionHandle = rest["data-channel-mention"];
+        if (typeof mentionHandle === "string" && mentionHandle !== "") {
+          const rawText = `@${mentionHandle}`;
+          const profile = findMatchingProfile(profiles, mentionHandle);
+          if (profile) {
+            return (
+              <AgentMentionCard
+                profile={profile}
+                rawText={rawText}
+                onMention={onMention}
+              />
+            );
+          }
+          const member = findMatchingMember(members, mentionHandle);
+          if (member) {
+            return (
+              <PersonMentionCard
+                member={member}
+                rawText={rawText}
+                onMention={onMention}
+              />
+            );
+          }
+          return (
+            <span className="font-medium text-blue-600 dark:text-blue-400">
+              {rawText}
+            </span>
+          );
+        }
+
+        const channelRefName = rest["data-channel-ref"];
+        if (typeof channelRefName === "string" && channelRefName !== "") {
+          const rawText = `#${channelRefName}`;
+          const channel = findMatchingChannel(channels, channelRefName);
+          if (!channel) {
+            return <>{rawText}</>;
+          }
+          const path = `/channels/${encodeURIComponent(channel.id)}`;
+          const memberLabel = `${channel.member_count} ${channel.member_count === 1 ? "member" : "members"}`;
+          const title = channel.topic.trim() ? `${channel.topic.trim()} · ${memberLabel}` : memberLabel;
+          return (
+            <a
+              href={path}
+              title={title}
+              data-channel-entity-link="true"
+              data-entity-kind="channel"
+              data-channel-id={channel.id}
+              onClick={(e) => {
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                  e.preventDefault();
+                  navigate(path);
+                }
+              }}
+              className="font-medium text-blue-600 no-underline hover:underline dark:text-blue-400"
+            >
+              {rawText}
+            </a>
+          );
+        }
+
+        return <span {...rest}>{children}</span>;
+      },
+    };
+  }, [profiles, members, channels, navigate, onMention]);
+
   if (body.trim() === "") return null;
   return (
-    <div className={`${MD_CLASS} ${MD_TABLE_CLASS} leading-[1.7] text-foreground ${className}`}>
+    <div
+      className={`${MD_CLASS} ${MD_TABLE_CLASS} [&_a[data-channel-entity-link]]:no-underline [&_a[data-channel-entity-link]:hover]:underline leading-[1.7] text-foreground ${className}`}
+    >
       <Markdown
         remarkPlugins={CHANNEL_MD_PLUGINS}
-        components={mdComponents}
+        components={components}
         urlTransform={chatUrlTransform}
       >
         {body}
