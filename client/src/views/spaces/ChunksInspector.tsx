@@ -11,7 +11,6 @@ import {
   Cancel01Icon,
   File01Icon,
   Layers01Icon,
-  Loading02Icon,
   Search01Icon,
   SparklesIcon,
 } from "@hugeicons/core-free-icons";
@@ -19,6 +18,7 @@ import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { Input } from "@guild/ui/components/input";
+import { Spinner } from "@guild/ui/components/spinner";
 import { listSpaceDocumentChunks, type SpaceChunk } from "../../lib/api/spaces";
 
 const PAGE_LIMIT = 30;
@@ -279,7 +279,7 @@ export function ChunksInspector({
         {/* Body */}
         {loading ? (
           <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
-            <Icon icon={Loading02Icon} className="size-4 animate-spin" />
+            <Spinner className="size-4" />
             Loading chunks…
           </div>
         ) : error ? (
@@ -300,7 +300,7 @@ export function ChunksInspector({
         ) : chunks.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border p-10 text-center">
             {isIndexing ? (
-              <Icon icon={Loading02Icon} className="size-5 animate-spin text-amber-600 dark:text-amber-400" />
+              <Spinner className="size-5 text-amber-600 dark:text-amber-400" />
             ) : (
               <Icon icon={Layers01Icon} className="size-5 text-muted-foreground" />
             )}
@@ -341,7 +341,7 @@ export function ChunksInspector({
               className="gap-1.5 text-sm"
               onClick={() => void loadPage(chunks.length, true)}
             >
-              {loadingMore && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
+              {loadingMore && <Spinner className="size-3.5" />}
               Load more chunks ({chunks.length} of {total})
             </Button>
           </div>

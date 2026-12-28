@@ -14,7 +14,6 @@ import {
   Delete02Icon,
   Folder01Icon,
   Layers01Icon,
-  Loading02Icon,
   Navigation03Icon,
   Search01Icon,
   SquareIcon,
@@ -36,6 +35,7 @@ import {
 } from "@guild/ui/components/dropdown-menu";
 import { Textarea } from "@guild/ui/components/textarea";
 import { Skeleton } from "@guild/ui/components/skeleton";
+import { Spinner } from "@guild/ui/components/spinner";
 import { ContextRing } from "../../components/context-ring";
 import type { PickedProject } from "../projects/projects";
 import type { ChatApprovalMode } from "../../lib/api/approvals";
@@ -951,7 +951,7 @@ export function ThreadComposer({
                   onClick={() => void handleSteer()}
                 >
                   {steering ? (
-                    <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
+                    <Spinner className="size-3.5" />
                   ) : (
                     <Icon icon={Navigation03Icon} className="size-3.5" aria-hidden="true" />
                   )}
@@ -999,7 +999,7 @@ export function ThreadComposer({
                     className={`size-3.5 fill-current ${mode === "stopping" ? "animate-pulse" : ""}`}
                   />
                 ) : mode === "pending" ? (
-                  <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
+                  <Spinner className="size-3.5" />
                 ) : (
                   <Icon icon={ArrowUp02Icon} />
                 )}

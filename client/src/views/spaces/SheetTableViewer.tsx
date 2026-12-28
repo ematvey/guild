@@ -2,18 +2,12 @@
 // spreadsheets parsed from extracted Markdown (`<!-- sheet: Name -->` or `## SheetName`).
 
 import { useEffect, useMemo, useState } from "react";
-import {
-  Download01Icon,
-  FileCodeIcon,
-  Loading02Icon,
-  TableIcon,
-  Upload01Icon,
-  Xls01Icon,
-} from "@hugeicons/core-free-icons";
+import { Download01Icon, FileCodeIcon, TableIcon, Upload01Icon, Xls01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { SkeletonRows, SkeletonText } from "@guild/ui/components/skeleton";
+import { Spinner } from "@guild/ui/components/spinner";
 import { formatBytes } from "../../lib/format";
 import { parseDelimitedTable } from "./file-helpers";
 import { ProgressiveMarkdown } from "./ProgressiveMarkdown";
@@ -292,11 +286,7 @@ export function SheetTableViewer({
               disabled={replacing}
               onClick={onReplace}
             >
-              {replacing ? (
-                <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
-              ) : (
-                <Icon icon={Upload01Icon} className="size-3.5" />
-              )}
+              {replacing ? <Spinner className="size-3.5" /> : <Icon icon={Upload01Icon} className="size-3.5" />}
               Replace
             </Button>
           )}

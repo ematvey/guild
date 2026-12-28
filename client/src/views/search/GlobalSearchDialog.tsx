@@ -21,7 +21,6 @@ import {
   FolderAddIcon,
   LaptopPhoneSyncIcon,
   Layers01Icon,
-  Loading02Icon,
   PackageIcon,
   PencilEdit02Icon,
   Plug01Icon,
@@ -32,6 +31,7 @@ import { Icon, type IconData } from "@guild/ui/components/icon";
 import { Dialog, DialogContent, DialogTitle } from "@guild/ui/components/dialog";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
+import { Spinner } from "@guild/ui/components/spinner";
 import { modKey } from "../../components/hotkey-hint";
 import type { ChatSummary } from "../../lib/api/chats";
 import { searchGlobal, type GlobalSearchHit, type GlobalSearchKind } from "../../lib/api/search";
@@ -900,13 +900,7 @@ export function GlobalSearchPalette({
           onKeyDown={handleInputKeyDown}
           className="min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground outline-none focus:outline-none focus-visible:outline-none"
         />
-        {searching && (
-          <Icon
-            icon={Loading02Icon}
-            aria-label="Searching"
-            className="size-4 shrink-0 animate-spin text-muted-foreground"
-          />
-        )}
+        {searching && <Spinner aria-label="Searching" className="size-4 shrink-0 text-muted-foreground" />}
         {query !== "" ? (
           <button
             type="button"
@@ -1024,7 +1018,7 @@ export function GlobalSearchPalette({
               className="flex items-center justify-center gap-2 px-4 py-10 text-sm text-muted-foreground"
               role="status"
             >
-              <Icon icon={Loading02Icon} aria-hidden="true" className="size-4 animate-spin" />
+              <Spinner aria-hidden="true" className="size-4" />
               <span>Searching…</span>
             </div>
           )}

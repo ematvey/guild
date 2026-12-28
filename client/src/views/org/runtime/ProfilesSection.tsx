@@ -7,7 +7,6 @@ import {
   CpuIcon,
   Delete02Icon,
   GitBranchIcon,
-  Loading02Icon,
   PencilEdit01Icon,
   Robot01Icon,
 } from "@hugeicons/core-free-icons";
@@ -25,6 +24,7 @@ import { useAdminLLMConfig } from "../integrations/llm-config-store";
 import { useAdminProfiles } from "./profiles-store";
 import { createProfile, deleteProfile, updateProfile, type ProfileRow, type UpsertProfileInput } from "./runtime-api";
 import { FadeText } from "@guild/ui/components/fade-text";
+import { Spinner } from "@guild/ui/components/spinner";
 
 const CUSTOM_MODEL_ROUTE = "__custom__";
 const MAX_SYSTEM_PROMPT_CHARS = 32_768;
@@ -723,7 +723,7 @@ function ProfileEditor({
             Cancel
           </Button>
           <Button type="submit" size="sm" disabled={saving || !draft.slug.trim()}>
-            {saving && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
+            {saving && <Spinner className="size-3.5" />}
             {existing ? "Save profile" : "Create profile"}
           </Button>
         </div>

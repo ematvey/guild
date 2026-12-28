@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertCircleIcon, Loading02Icon } from "@hugeicons/core-free-icons";
+import { AlertCircleIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@guild/ui/components/card";
@@ -13,6 +13,7 @@ import {
 } from "../lib/oidc-login";
 import { request } from "../lib/api/request";
 import { FadeText } from "@guild/ui/components/fade-text";
+import { Spinner } from "@guild/ui/components/spinner";
 
 /// Web-mode login (served by the Guild server): OIDC / SAML SSO only.
 
@@ -240,7 +241,7 @@ export function WebLogin({
     return (
       <div className="flex min-h-screen items-center justify-center bg-background p-4 text-foreground">
         <div role="status" className="flex items-center gap-2.5 text-sm text-muted-foreground">
-          <Icon icon={Loading02Icon} className="size-4 animate-spin" aria-hidden="true" />
+          <Spinner className="size-4" aria-hidden="true" />
           <span>Redirecting to sign in…</span>
         </div>
       </div>

@@ -4,7 +4,6 @@ import {
   ArrowRight01Icon,
   GitBranchIcon,
   LinkSquare02Icon,
-  Loading02Icon,
   SentIcon,
   SquareIcon,
 } from "@hugeicons/core-free-icons";
@@ -13,6 +12,7 @@ import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
 import { Input } from "@guild/ui/components/input";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
+import { Spinner } from "@guild/ui/components/spinner";
 import type { ChatSubagentNode } from "../../../lib/api/chats";
 import { cancelSubagent, isActiveSubagentStatus, steerSubagent } from "../../../lib/api/runtime";
 import { CHAT_COLUMN_CLASS } from "../blocks";
@@ -295,7 +295,7 @@ export function SubagentsPanel({
                             onClick={() => void handleCancel(sub)}
                           >
                             {cancellingId === sub.id ? (
-                              <Icon icon={Loading02Icon} className="size-3 animate-spin" />
+                              <Spinner className="size-3" />
                             ) : (
                               <Icon icon={SquareIcon} className="size-2.5 fill-current" />
                             )}
@@ -342,7 +342,7 @@ export function SubagentsPanel({
                         className="h-7 px-2.5 text-sm"
                       >
                         {steeringId === sub.id ? (
-                          <Icon icon={Loading02Icon} className="size-3 animate-spin" />
+                          <Spinner className="size-3" />
                         ) : (
                           <Icon icon={SentIcon} className="size-3" />
                         )}
