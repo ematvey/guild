@@ -702,6 +702,13 @@ pub mod commands {
         }
         if attention {
             if let Some(win) = app.get_webview_window("main") {
+                // A window hidden in the tray has no taskbar or Dock entry to
+                // pulse. Restore it minimized so the OS attention request has
+                // a visible target.
+                if !win.is_visible().unwrap_or(true) {
+                    let _ = win.show();
+                    let _ = win.minimize();
+                }
                 let _ = win.request_user_attention(Some(tauri::UserAttentionType::Critical));
             }
             if let Some(tray) = app.tray_by_id(TRAY_ID) {

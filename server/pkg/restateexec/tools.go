@@ -822,16 +822,20 @@ func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settin
 		payload["subagent_run_id"], payload["child_chat_id"] = in.SubagentID, in.ChatID
 	}
 	payload["call_id"] = callID
-	if err := w.deps.events(ctx, chat, "persist-approval-request", Event{ID: id, Type: "approval_request", RunID: in.MessageID,
-		ApprovalSubagentID: subagentID, Payload: payload}); err != nil {
-		return false, "", err
-	}
 	decision.CallID = callID
+	// A Member decides only when the mode waits for one and no judge or mode
+	// already settled the call. Every other call records its request and
+	// decision together in one transaction, so no pending card or blocked
+	// state is ever visible for a settled approval.
+	askedMember := !decision.Approved && waitForMember
+	requestEvent := Event{ID: id, Type: "approval_request", RunID: in.MessageID,
+		ApprovalSubagentID: subagentID, Payload: payload}
 	var waitErr error
 	expired := false
-	askedMember := false
-	if !decision.Approved && waitForMember {
-		askedMember = true
+	if askedMember {
+		if err := w.deps.events(ctx, chat, "persist-approval-request", requestEvent); err != nil {
+			return false, "", err
+		}
 		future := restate.Promise[ApprovalDecision](ctx, "approval:"+callID)
 		decision, waitErr = waitInteraction(ctx, future, future.Result, stop, w.cfg.InteractionTimeout)
 		if waitErr != nil {
@@ -843,8 +847,13 @@ func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settin
 	if expired {
 		decisionPayload["expired"] = true
 	}
-	if err := w.deps.events(ctx, chat, "persist-approval-decision", Event{ID: threads.KagentEventID("approval-decision:" + chat + ":" + callID), Type: "approval_decision", RequestEventID: id,
-		ApprovalSubagentID: subagentID, Payload: decisionPayload}); err != nil {
+	decisionEvent := Event{ID: threads.KagentEventID("approval-decision:" + chat + ":" + callID), Type: "approval_decision", RequestEventID: id,
+		ApprovalSubagentID: subagentID, Payload: decisionPayload}
+	if askedMember {
+		if err := w.deps.events(ctx, chat, "persist-approval-decision", decisionEvent); err != nil {
+			return false, "", err
+		}
+	} else if err := w.deps.events(ctx, chat, "persist-settled-approval", requestEvent, decisionEvent); err != nil {
 		return false, "", err
 	}
 	if result != nil {
