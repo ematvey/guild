@@ -78,6 +78,7 @@ type LLMStepRequest struct {
 	TurnID          string
 	Step            int
 	Model           string
+	Modalities      []string
 	Protocol        LLMProtocol
 	Messages        []ModelMessage
 	Tools           []ToolDef

@@ -171,7 +171,8 @@ when a Profile disables Guild history tools. Thread attachments and uploaded
 artifacts live in S3-compatible storage under Thread authorization. The worker
 copies Thread attachments into the sandbox workspace with `stage_attachment`
 and exports generated workspace files as downloadable
-Thread attachments with `upload_file`. Oversized tool results keep a head and
+Thread attachments with `upload_file`; `upload_file` returns a text status
+and does not add the exported file to the model request. Oversized tool results keep a head and
 a tail and save the full output to `.guild/tool-outputs/<id>.txt` in the
 persistent sandbox `/data` workspace. The truncation notice names that file
 and tells the model to inspect it with `exec` and shell tools such as `grep`,
