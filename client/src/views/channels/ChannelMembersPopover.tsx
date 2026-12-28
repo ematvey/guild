@@ -69,18 +69,19 @@ export function ChannelMembersPopover({
           type="button"
           aria-label="Channel people and agents"
           title="People & agents"
-          className="flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+          className="flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted-foreground outline-none transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-0"
         >
           {previewMembers.length > 0 ? (
-            <span className="flex items-center -space-x-1.5" aria-hidden="true">
+            <span className="flex items-center gap-1" aria-hidden="true">
               {previewMembers.map((member) => (
-                <Avatar
-                  key={member.id}
-                  src={member.avatar_url}
-                  name={member.label}
-                  email={member.email}
-                  className="size-5 text-3xs ring-2 ring-background"
-                />
+                <span key={member.id} className="inline-flex rounded-full bg-background">
+                  <Avatar
+                    src={member.avatar_url}
+                    name={member.label}
+                    email={member.email}
+                    className="size-5 text-3xs"
+                  />
+                </span>
               ))}
             </span>
           ) : (
