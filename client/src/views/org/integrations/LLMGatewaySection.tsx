@@ -51,7 +51,7 @@ import {
 } from "./gateway-api";
 import { getAdminLLMConfig, useAdminLLMConfig } from "./llm-config-store";
 
-const KNOWN_MODALITIES = ["image", "audio", "video", "embedding", "rerank"] as const;
+const KNOWN_MODALITIES = ["image", "audio", "video", "pdf", "embedding", "rerank"] as const;
 
 function SwitchControl({
   checked,
