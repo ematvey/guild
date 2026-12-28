@@ -1,37 +1,11 @@
 // Channels REST API client: org-wide and shared multiplayer text channels.
 
+import type { ChannelMessage, ChannelSummary } from "@guild/wire/rest";
 import { request } from "./request";
 
-export type ChannelVisibility = "private" | "shared" | "org";
-export type ChannelAccessLevel = "owner" | "edit" | "read";
-
-export interface ChannelSummary {
-  id: string;
-  name: string;
-  topic: string;
-  owner_user_id: string;
-  owner_label: string;
-  visibility: ChannelVisibility;
-  access_level: ChannelAccessLevel;
-  archived: boolean;
-  last_seq: number;
-  last_message_at: string | null;
-  unread_count: number;
-  member_count: number;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface ChannelMessage {
-  id: string;
-  channel_id: string;
-  seq: number;
-  author_user_id: string | null;
-  author_label: string;
-  author_avatar_url: string | null;
-  body: string;
-  created_at: string;
-}
+export type { ChannelMessage, ChannelSummary };
+export type ChannelVisibility = ChannelSummary["visibility"];
+export type ChannelAccessLevel = ChannelSummary["access_level"];
 
 export interface ChannelAccessInput {
   subject_kind: "org" | "team" | "user";
@@ -65,20 +39,17 @@ export async function listChannels(): Promise<ChannelSummary[]> {
 
 /** Creates a new channel; throws ApiError on validation/conflict failure. */
 export async function createChannel(req: CreateChannelRequest): Promise<ChannelSummary> {
-  const res = await request<{ channel: ChannelSummary }>("POST", "/api/v1/channels", req);
-  return res.channel;
+  return request<ChannelSummary>("POST", "/api/v1/channels", req);
 }
 
 /** Fetches one channel's summary metadata. */
 export async function getChannel(id: string): Promise<ChannelSummary> {
-  const res = await request<{ channel: ChannelSummary }>("GET", `/api/v1/channels/${encodeURIComponent(id)}`);
-  return res.channel;
+  return request<ChannelSummary>("GET", `/api/v1/channels/${encodeURIComponent(id)}`);
 }
 
 /** Updates a channel's name, topic, or archived state. */
 export async function updateChannel(id: string, patch: UpdateChannelRequest): Promise<ChannelSummary> {
-  const res = await request<{ channel: ChannelSummary }>("PATCH", `/api/v1/channels/${encodeURIComponent(id)}`, patch);
-  return res.channel;
+  return request<ChannelSummary>("PATCH", `/api/v1/channels/${encodeURIComponent(id)}`, patch);
 }
 
 /** Deletes a channel (owner or admin). */
@@ -108,12 +79,11 @@ export async function listChannelMessages(
 
 /** Posts a new message to a channel. */
 export async function postChannelMessage(id: string, body: string, clientMsgId?: string): Promise<ChannelMessage> {
-  const res = await request<{ message: ChannelMessage }>(
+  return request<ChannelMessage>(
     "POST",
     `/api/v1/channels/${encodeURIComponent(id)}/messages`,
     clientMsgId ? { body, client_msg_id: clientMsgId } : { body },
   );
-  return res.message;
 }
 
 /** Advances the member's read cursor for a channel. */
