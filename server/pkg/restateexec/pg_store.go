@@ -207,19 +207,20 @@ func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings,
 		}
 	}
 	var routeProvider string
+	var modalities []string
 	var contextWindow int
 	var maxOutputTokens *int
 	var pricePerMTokInUSD, pricePerMTokOutUSD float64
 	if strings.TrimSpace(model) != "" {
-		err = s.Pool.QueryRow(ctx, `SELECT provider, COALESCE(context_window,0)::int, max_output_tokens,
+		err = s.Pool.QueryRow(ctx, `SELECT provider, COALESCE(modalities,'{}'), COALESCE(context_window,0)::int, max_output_tokens,
 			COALESCE(price_per_mtok_in_usd,0)::double precision, COALESCE(price_per_mtok_out_usd,0)::double precision
 			FROM model_routes WHERE org_id=$1::uuid AND enabled=true AND (model=$2 OR alias=$2) LIMIT 1`,
-			in.OrgID, strings.TrimSpace(model)).Scan(&routeProvider, &contextWindow, &maxOutputTokens, &pricePerMTokInUSD, &pricePerMTokOutUSD)
+			in.OrgID, strings.TrimSpace(model)).Scan(&routeProvider, &modalities, &contextWindow, &maxOutputTokens, &pricePerMTokInUSD, &pricePerMTokOutUSD)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return TurnSettings{}, err
 		}
 	}
-	out := TurnSettings{Model: model, Protocol: agentloop.OpenAIChat, SystemPrompt: profile.SystemPrompt, EgressProfile: profile.EgressProfile,
+	out := TurnSettings{Model: model, Modalities: modalities, Protocol: agentloop.OpenAIChat, SystemPrompt: profile.SystemPrompt, EgressProfile: profile.EgressProfile,
 		Principal: resolvedPrincipal, ProfileID: profile.ID, ProfileSlug: profile.Slug, SubagentRole: subagentRole,
 		PricePerMTokInUSD: pricePerMTokInUSD, PricePerMTokOutUSD: pricePerMTokOutUSD,
 		Policy: profileToolPolicy(profile.MCPPolicy, in)}

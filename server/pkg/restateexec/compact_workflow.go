@@ -32,6 +32,7 @@ func (d Deps) compact(ctx restate.WorkflowContext, in TurnInput, settings TurnSe
 			TurnID:          in.MessageID,
 			Step:            step,
 			Model:           settings.Model,
+			Modalities:      settings.Modalities,
 			Protocol:        settings.Protocol,
 			Tools:           tools,
 			MaxOutputTokens: settings.MaxOutputTokens,

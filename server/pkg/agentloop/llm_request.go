@@ -27,7 +27,7 @@ func (c *LLMClient) buildRequest(ctx context.Context, req LLMStepRequest) ([]byt
 		if req.Protocol == AnthropicMessages && (m.Role == "system" || m.Role == "developer") {
 			continue
 		}
-		blocks, err := c.contentBlocks(ctx, req.Protocol, m, &remaining)
+		blocks, err := c.contentBlocks(ctx, req.Protocol, m, req.Modalities, &remaining)
 		if err != nil {
 			return nil, err
 		}
@@ -223,7 +223,7 @@ func wireMessages(protocol LLMProtocol, m ModelMessage, blocks []wireObject) ([]
 	}
 }
 
-func (c *LLMClient) contentBlocks(ctx context.Context, protocol LLMProtocol, m ModelMessage, remaining *int) ([]wireObject, error) {
+func (c *LLMClient) contentBlocks(ctx context.Context, protocol LLMProtocol, m ModelMessage, modalities []string, remaining *int) ([]wireObject, error) {
 	blocks := []wireObject{}
 	appendText := func(text string) {
 		if text == "" {
@@ -258,12 +258,14 @@ func (c *LLMClient) contentBlocks(ctx context.Context, protocol LLMProtocol, m M
 			ct = media
 		}
 		unknownType := ct == "" && ref.Modality == ""
-		binary := strings.HasPrefix(ct, "image/") || ct == "application/pdf" || ref.Modality == "image" || ref.Modality == "pdf"
+		kind := attachmentKind(ct, ref.Modality)
+		unsupported := kind != "" && !modalitySupports(modalities, kind)
+		binary := kind != "" && !unsupported
 		isText := ref.Modality == "text" || strings.HasPrefix(ct, "text/") || strings.Contains(ct, "json") || strings.Contains(ct, "xml")
 		excerpt := ref.TextExcerpt
 		fitsEstimate := !binary || (*remaining > 0 && ref.SizeBytes <= int64(*remaining/4)*3)
 		omitted := !fitsEstimate
-		if fitsEstimate && (binary || (isText && excerpt == "") || (unknownType && excerpt == "" && c.Hydrate != nil)) {
+		if !unsupported && fitsEstimate && (binary || (isText && excerpt == "") || (unknownType && excerpt == "" && c.Hydrate != nil)) {
 			if c.Hydrate == nil {
 				if binary && excerpt == "" {
 					return nil, &PermanentError{fmt.Errorf("attachment %q requires a hydrator", ref.ID)}
@@ -288,7 +290,10 @@ func (c *LLMClient) contentBlocks(ctx context.Context, protocol LLMProtocol, m M
 						ct = "application/pdf"
 					}
 					isText = isText || strings.HasPrefix(ct, "text/") || strings.Contains(ct, "json") || strings.Contains(ct, "xml")
-					if strings.HasPrefix(ct, "image/") || ct == "application/pdf" {
+					kind = attachmentKind(ct, ref.Modality)
+					if kind != "" && !modalitySupports(modalities, kind) {
+						unsupported = true
+					} else if kind != "" {
 						size := base64.StdEncoding.EncodedLen(len(data))
 						if size <= *remaining {
 							*remaining -= size
@@ -313,6 +318,8 @@ func (c *LLMClient) contentBlocks(ctx context.Context, protocol LLMProtocol, m M
 		if excerpt != "" {
 			bounded, _ := truncateUTF8Bytes(excerpt, maxTextAttachmentBytes)
 			appendText(fmt.Sprintf("[Attachment: %s%s]\n%s", label, idNote, bounded))
+		} else if unsupported {
+			appendText(fmt.Sprintf("[Attachment: %s%s (%s, %d bytes) omitted: this model does not accept %s input]", label, idNote, ct, ref.SizeBytes, kind))
 		} else if omitted {
 			appendText(fmt.Sprintf("[Attachment: %s%s omitted from the model request to fit its media budget]", label, idNote))
 		} else {
@@ -320,6 +327,42 @@ func (c *LLMClient) contentBlocks(ctx context.Context, protocol LLMProtocol, m M
 		}
 	}
 	return blocks, nil
+}
+
+func attachmentKind(ct, modality string) string {
+	switch {
+	case strings.HasPrefix(ct, "image/"):
+		return "image"
+	case ct == "application/pdf":
+		return "pdf"
+	case modality == "image":
+		return "image"
+	case modality == "pdf":
+		return "pdf"
+	default:
+		return ""
+	}
+}
+
+func modalitySupports(modalities []string, kind string) bool {
+	var aliases []string
+	switch kind {
+	case "image":
+		aliases = []string{"image", "vision"}
+	case "pdf":
+		aliases = []string{"pdf", "document"}
+	default:
+		return false
+	}
+	for _, modality := range modalities {
+		m := strings.ToLower(strings.TrimSpace(modality))
+		for _, alias := range aliases {
+			if m == alias {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func binaryBlock(protocol LLMProtocol, name, ct string, data []byte) wireObject {

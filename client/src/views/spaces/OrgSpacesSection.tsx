@@ -12,7 +12,6 @@ import {
   FloppyDiskIcon,
   Layers01Icon,
   LinkSquare02Icon,
-  Loading02Icon,
   RefreshIcon,
   Robot01Icon,
   RotateCcwIcon,
@@ -36,6 +35,7 @@ import { FadeText } from "@guild/ui/components/fade-text";
 import { Input } from "@guild/ui/components/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import { SkeletonForm, SkeletonRows } from "@guild/ui/components/skeleton";
+import { Spinner } from "@guild/ui/components/spinner";
 import { PageHeader } from "../../components/page-header";
 import {
   deleteSpace,
@@ -410,7 +410,7 @@ export function OrgSpacesSection({
               onClick={() => void handleReindexAll()}
             >
               {reindexing || settings?.reindex_status === "running" ? (
-                <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
+                <Spinner className="size-3.5" />
               ) : (
                 <Icon icon={RefreshIcon} className="size-3.5" />
               )}
@@ -731,7 +731,7 @@ export function OrgSpacesSection({
                     <span className="flex items-center gap-1.5 font-medium text-foreground">
                       {settings.reindex_status === "running" ? (
                         <>
-                          <Icon icon={Loading02Icon} className="size-3.5 animate-spin text-amber-500" />
+                          <Spinner className="size-3.5 text-amber-500" />
                           Re-indexing organization spaces…
                         </>
                       ) : (
@@ -759,11 +759,7 @@ export function OrgSpacesSection({
 
               <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
                 <Button type="submit" size="sm" disabled={saving} className="text-sm">
-                  {saving ? (
-                    <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
-                  ) : (
-                    <Icon icon={FloppyDiskIcon} className="size-3.5" />
-                  )}
+                  {saving ? <Spinner className="size-3.5" /> : <Icon icon={FloppyDiskIcon} className="size-3.5" />}
                   Save Settings
                 </Button>
               </div>
@@ -915,7 +911,7 @@ export function OrgSpacesSection({
                                   onClick={() => void handleRestoreSpace(space)}
                                 >
                                   {restoringThis ? (
-                                    <Icon icon={Loading02Icon} className="size-3 animate-spin" />
+                                    <Spinner className="size-3" />
                                   ) : (
                                     <Icon icon={RotateCcwIcon} className="size-3" />
                                   )}
@@ -1017,7 +1013,7 @@ export function OrgSpacesSection({
               }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              {deleting && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
+              {deleting && <Spinner className="size-3.5" />}
               Move to trash
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -1046,7 +1042,7 @@ export function OrgSpacesSection({
               }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              {permanentDeleting && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
+              {permanentDeleting && <Spinner className="size-3.5" />}
               Delete permanently
             </AlertDialogAction>
           </AlertDialogFooter>

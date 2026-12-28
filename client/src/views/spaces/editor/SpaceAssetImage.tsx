@@ -12,10 +12,10 @@ import {
   Delete02Icon,
   Download01Icon,
   ImageNotFound01Icon,
-  Loading02Icon,
   RefreshIcon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
+import { Spinner } from "@guild/ui/components/spinner";
 import { useEffect, useRef, useState } from "react";
 import { useWorkspaceIdentity } from "../../../lib/workspace-store";
 import { ContentImage } from "../../genui/image";
@@ -263,7 +263,7 @@ function SpaceImageNodeView({ node, selected, editor, updateAttributes, deleteNo
                 className="inline-flex size-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
               >
                 {replacing ? (
-                  <Icon icon={Loading02Icon} className="size-3.5 animate-spin" aria-hidden="true" />
+                  <Spinner className="size-3.5" aria-hidden="true" />
                 ) : (
                   <Icon icon={RefreshIcon} className="size-3.5" aria-hidden="true" />
                 )}

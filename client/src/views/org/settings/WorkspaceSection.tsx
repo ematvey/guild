@@ -9,7 +9,6 @@ import {
   ArrowUpRight01Icon,
   Building03Icon,
   Delete02Icon,
-  Loading02Icon,
   Robot01Icon,
   ShieldCheckIcon,
 } from "@hugeicons/core-free-icons";
@@ -35,6 +34,7 @@ import { apiUrl } from "../../../lib/session";
 import { useAdminProfiles } from "../runtime/profiles-store";
 import type { ProfileRow } from "../runtime/runtime-api";
 import { FadeText } from "@guild/ui/components/fade-text";
+import { Spinner } from "@guild/ui/components/spinner";
 
 const LOGO_ACCEPT = "image/png,image/jpeg,image/webp,image/gif,image/svg+xml";
 const LOGO_MAX_BYTES = 2 * 1024 * 1024;
@@ -331,11 +331,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
                   disabled={uploadingLogo}
                   onClick={() => logoInputRef.current?.click()}
                 >
-                  {uploadingLogo ? (
-                    <Icon icon={Loading02Icon} className="animate-spin" />
-                  ) : (
-                    <Icon icon={Album02Icon} className="size-4" />
-                  )}
+                  {uploadingLogo ? <Spinner className="" /> : <Icon icon={Album02Icon} className="size-4" />}
                   {logoUrl ? "Replace logo" : "Upload logo"}
                 </Button>
                 {logoUrl && (
@@ -347,11 +343,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
                     className="text-destructive hover:text-destructive"
                     onClick={() => void handleDeleteLogo()}
                   >
-                    {removingLogo ? (
-                      <Icon icon={Loading02Icon} className="animate-spin" />
-                    ) : (
-                      <Icon icon={Delete02Icon} className="size-4" />
-                    )}
+                    {removingLogo ? <Spinner className="" /> : <Icon icon={Delete02Icon} className="size-4" />}
                     Remove logo
                   </Button>
                 )}
@@ -367,7 +359,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
 
           <div className="flex justify-end">
             <Button type="submit" size="sm" disabled={savingBrand || !brandDirty || !workspaceName.trim()}>
-              {savingBrand && <Icon icon={Loading02Icon} className="animate-spin" />}
+              {savingBrand && <Spinner className="" />}
               Save identity
             </Button>
           </div>
@@ -445,7 +437,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
 
           <div className="flex justify-end">
             <Button type="submit" size="sm" disabled={savingPolicy || !policyDirty}>
-              {savingPolicy && <Icon icon={Loading02Icon} className="animate-spin" />}
+              {savingPolicy && <Spinner className="" />}
               Save policy
             </Button>
           </div>
@@ -501,7 +493,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
               </Button>
             )}
             <Button type="submit" size="sm" disabled={savingApproval || !approvalDirty}>
-              {savingApproval && <Icon icon={Loading02Icon} className="animate-spin" />}
+              {savingApproval && <Spinner className="" />}
               Save policy
             </Button>
           </div>

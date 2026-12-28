@@ -15,7 +15,6 @@ import {
   Folder01Icon,
   Layers01Icon,
   Link01Icon,
-  Loading02Icon,
   MoreHorizontalIcon,
   PencilEdit01Icon,
   PinIcon,
@@ -56,6 +55,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton, SkeletonRows } from "@guild/ui/components/skeleton";
 import { Textarea } from "@guild/ui/components/textarea";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
+import { Spinner } from "@guild/ui/components/spinner";
 import type { ChatApprovalMode } from "../../lib/api/approvals";
 import { addMachineRoot, type MachineInfo } from "../../lib/api/machines";
 import {
@@ -203,11 +203,7 @@ function ProjectChatRow({
             className="size-2 shrink-0 rounded-full bg-red-500"
           />
         ) : status.generating || status.working ? (
-          <Icon
-            icon={Loading02Icon}
-            className="size-3.5 shrink-0 animate-spin text-muted-foreground"
-            aria-label="Working"
-          />
+          <Spinner className="size-3.5 shrink-0 text-muted-foreground" aria-label="Working" />
         ) : status.unread ? (
           <span
             role="img"

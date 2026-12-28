@@ -24,7 +24,6 @@ import {
   FolderAddIcon,
   FolderLibraryIcon,
   Layers01Icon,
-  Loading02Icon,
   MoreHorizontalIcon,
   PencilEdit01Icon,
   Robot01Icon,
@@ -69,6 +68,7 @@ import { EmptyState } from "@guild/ui/components/empty-state";
 import { Input } from "@guild/ui/components/input";
 import { NavigationProgress, Skeleton, SkeletonRows } from "@guild/ui/components/skeleton";
 import { Textarea } from "@guild/ui/components/textarea";
+import { Spinner } from "@guild/ui/components/spinner";
 import { PageHeader } from "../../components/page-header";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import {
@@ -407,7 +407,7 @@ function SpaceFormDialog({
               Cancel
             </Button>
             <Button type="submit" size="sm" disabled={saving || !name.trim()}>
-              {saving && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
+              {saving && <Spinner className="size-3.5" />}
               {isEditing ? "Save changes" : "Create space"}
             </Button>
           </DialogFooter>
@@ -488,7 +488,7 @@ function FolderDialog({
               Cancel
             </Button>
             <Button type="submit" size="sm" disabled={saving || !name.trim()}>
-              {saving && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
+              {saving && <Spinner className="size-3.5" />}
               {submitLabel}
             </Button>
           </DialogFooter>
@@ -979,7 +979,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                 className="h-11 rounded-xl border-border bg-card pl-10 pr-20 text-sm shadow-2xs"
               />
               <div className="absolute right-2.5 top-1/2 flex -translate-y-1/2 items-center gap-1.5">
-                {searching && <Icon icon={Loading02Icon} className="size-4 animate-spin text-muted-foreground" />}
+                {searching && <Spinner className="size-4 text-muted-foreground" />}
                 {queryInput ? (
                   <button
                     type="button"
@@ -1011,7 +1011,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
             {queryInput.trim().length >= 2 &&
               (searching && !searchResult ? (
                 <div className="flex items-center gap-2 rounded-xl border border-border bg-card/60 px-4 py-6 text-sm text-muted-foreground">
-                  <Icon icon={Loading02Icon} className="size-4 animate-spin" />
+                  <Spinner className="size-4" />
                   <span>Searching across spaces…</span>
                 </div>
               ) : searchResult ? (
@@ -1320,7 +1320,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                                     className="h-7 gap-1 px-2.5 text-sm"
                                   >
                                     {restoringThis ? (
-                                      <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
+                                      <Spinner className="size-3.5" />
                                     ) : (
                                       <Icon icon={RotateCcwIcon} className="size-3.5" />
                                     )}
@@ -1457,7 +1457,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
               onClick={() => void handleDeleteIndexSpace()}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              {deletingSpaceBusy && <Icon icon={Loading02Icon} className="size-4 animate-spin" />}
+              {deletingSpaceBusy && <Spinner className="size-4" />}
               Move to trash
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -1482,7 +1482,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
               }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              {permanentDeleteBusy && <Icon icon={Loading02Icon} className="size-4 animate-spin" />}
+              {permanentDeleteBusy && <Spinner className="size-4" />}
               Delete permanently
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -2442,11 +2442,7 @@ export function SpaceWorkspace({
                 onClick={() => void handleRestoreSpace()}
                 className="h-7 gap-1.5 px-2.5 text-sm"
               >
-                {restoringSpace ? (
-                  <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
-                ) : (
-                  <Icon icon={RotateCcwIcon} className="size-3.5" />
-                )}
+                {restoringSpace ? <Spinner className="size-3.5" /> : <Icon icon={RotateCcwIcon} className="size-3.5" />}
                 Restore space
               </Button>
             )}
@@ -2824,7 +2820,7 @@ export function SpaceWorkspace({
                           onClick={() => void handleCreateInstantPage(folderId ?? null)}
                         >
                           {creatingPage ? (
-                            <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
+                            <Spinner className="size-3.5" />
                           ) : (
                             <Icon icon={FileAddIcon} className="size-3.5" />
                           )}
@@ -3237,7 +3233,7 @@ export function SpaceWorkspace({
                     }}
                     className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                   >
-                    {deletingSpace && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
+                    {deletingSpace && <Spinner className="size-3.5" />}
                     Move to trash
                   </AlertDialogAction>
                 </AlertDialogFooter>
@@ -3262,7 +3258,7 @@ export function SpaceWorkspace({
                     }}
                     className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                   >
-                    {permanentDeletingSpace && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
+                    {permanentDeletingSpace && <Spinner className="size-3.5" />}
                     Delete permanently
                   </AlertDialogAction>
                 </AlertDialogFooter>
@@ -3293,7 +3289,7 @@ export function SpaceWorkspace({
                 }}
                 className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
               >
-                {permanentDeletingDoc && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
+                {permanentDeletingDoc && <Spinner className="size-3.5" />}
                 Delete permanently
               </AlertDialogAction>
             </AlertDialogFooter>

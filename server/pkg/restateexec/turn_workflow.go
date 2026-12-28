@@ -687,6 +687,7 @@ func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, sett
 		TurnID:          in.MessageID,
 		Step:            step,
 		Model:           settings.Model,
+		Modalities:      settings.Modalities,
 		Protocol:        settings.Protocol,
 		Messages:        messages,
 		Tools:           tools,

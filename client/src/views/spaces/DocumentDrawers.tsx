@@ -12,7 +12,6 @@ import {
   InformationCircleIcon,
   Layers01Icon,
   Link01Icon,
-  Loading02Icon,
   RefreshIcon,
   RotateCcwIcon,
   Tick02Icon,
@@ -22,6 +21,7 @@ import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@guild/ui/components/sheet";
+import { Spinner } from "@guild/ui/components/spinner";
 import type { DocumentDetail, SpaceChunk, SpaceDocumentVersion } from "../../lib/api/spaces";
 import { count, formatBytes } from "../../lib/format";
 import { relativeTime } from "../../lib/relative-time";
@@ -139,7 +139,7 @@ export function VersionHistoryDrawer({
                             onClick={() => onRestoreVersion(ver)}
                           >
                             {restoringId === ver.id ? (
-                              <Icon icon={Loading02Icon} className="size-3 animate-spin" />
+                              <Spinner className="size-3" />
                             ) : (
                               <Icon icon={RotateCcwIcon} className="size-3" />
                             )}
@@ -390,7 +390,7 @@ export function RagDetailsDrawer({
                     className="h-7 gap-1.5 px-2.5 text-sm"
                   >
                     {retrying || isIndexingStatus(doc.status) ? (
-                      <Icon icon={Loading02Icon} className="size-3 animate-spin" />
+                      <Spinner className="size-3" />
                     ) : (
                       <Icon icon={RefreshIcon} className="size-3" />
                     )}

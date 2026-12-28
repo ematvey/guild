@@ -4,7 +4,7 @@
 // management.
 
 import { useEffect, useState } from "react";
-import { Delete02Icon, Globe02Icon, Loading02Icon, UserIcon, UserMultiple02Icon } from "@hugeicons/core-free-icons";
+import { Delete02Icon, Globe02Icon, UserIcon, UserMultiple02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Avatar, UserIdentity } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
@@ -18,6 +18,7 @@ import {
 import type { AccessEntry, AccessLevel, AccessPerson, AccessTeam } from "@guild/wire/rest";
 import { getAccess, listAccessPeople, listAccessTeams, putAccess, type AccessKind } from "./access-api";
 import { FadeText } from "@guild/ui/components/fade-text";
+import { Spinner } from "@guild/ui/components/spinner";
 
 const KIND_NOUN: Record<AccessKind, string> = { agent: "agent", app: "app", project: "project" };
 
@@ -268,7 +269,7 @@ export function AccessPanel({ kind, id, disabled = false }: { kind: AccessKind; 
               </DropdownMenuContent>
             </DropdownMenu>
           )}
-          {busy && <Icon icon={Loading02Icon} className="size-4 animate-spin text-muted-foreground" />}
+          {busy && <Spinner className="size-4 text-muted-foreground" />}
         </div>
       )}
       {error !== null && (

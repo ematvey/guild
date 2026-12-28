@@ -26,7 +26,6 @@ import {
   HistoryIcon,
   Layers01Icon,
   Link01Icon,
-  Loading02Icon,
   PencilEdit01Icon,
   RefreshIcon,
   RotateCcwIcon,
@@ -68,6 +67,7 @@ import {
 } from "@guild/ui/components/dropdown-menu";
 import { Input } from "@guild/ui/components/input";
 import { NavigationProgress, Skeleton } from "@guild/ui/components/skeleton";
+import { Spinner } from "@guild/ui/components/spinner";
 import {
   deleteSpaceDocument,
   discardSpaceDocumentDraft,
@@ -307,7 +307,7 @@ function NamedCheckpointDialog({
               Cancel
             </Button>
             <Button type="submit" size="sm" disabled={saving}>
-              {saving && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
+              {saving && <Spinner className="size-3.5" />}
               Save checkpoint
             </Button>
           </DialogFooter>
@@ -2297,12 +2297,12 @@ export function DocumentViewer({
                 </>
               ) : saveState === "publishing" ? (
                 <span className="inline-flex items-center gap-1 px-1.5 text-sm text-muted-foreground">
-                  <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
+                  <Spinner className="size-3.5" />
                   <span className="hidden sm:inline">Publishing…</span>
                 </span>
               ) : saveState === "saving_draft" ? (
                 <span className="inline-flex items-center gap-1 px-1.5 text-sm text-muted-foreground">
-                  <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
+                  <Spinner className="size-3.5" />
                   <span className="hidden sm:inline">Saving draft…</span>
                 </span>
               ) : saveState === "dirty" ? (
@@ -2396,7 +2396,7 @@ export function DocumentViewer({
               {isEditMode ? (
                 <>
                   {saveState === "publishing" ? (
-                    <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
+                    <Spinner className="size-3.5" />
                   ) : (
                     <Icon icon={Tick02Icon} className="size-3.5" />
                   )}
@@ -2441,11 +2441,7 @@ export function DocumentViewer({
                   onClick={() => void handleRestoreDoc()}
                   className="h-7 gap-1.5 px-2.5 text-sm"
                 >
-                  {restoringDoc ? (
-                    <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
-                  ) : (
-                    <Icon icon={RotateCcwIcon} className="size-3.5" />
-                  )}
+                  {restoringDoc ? <Spinner className="size-3.5" /> : <Icon icon={RotateCcwIcon} className="size-3.5" />}
                   Restore
                 </Button>
               )}
@@ -2581,7 +2577,7 @@ export function DocumentViewer({
                   onClick={() => void handleRestoreVersion(activeVersion)}
                 >
                   {restoringId === activeVersion.id ? (
-                    <Icon icon={Loading02Icon} className="size-3 animate-spin" />
+                    <Spinner className="size-3" />
                   ) : (
                     <Icon icon={RotateCcwIcon} className="size-3" />
                   )}
@@ -3104,7 +3100,7 @@ export function DocumentViewer({
               }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              {deleting && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
+              {deleting && <Spinner className="size-3.5" />}
               Delete permanently
             </AlertDialogAction>
           </AlertDialogFooter>

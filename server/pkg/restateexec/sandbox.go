@@ -225,7 +225,7 @@ func (m *SubstrateSandboxManager) uploadFile(ctx context.Context, client sandbox
 		"attachment_id": ref.ID, "filename": ref.Filename, "content_type": ref.ContentType,
 		"size_bytes": ref.SizeBytes, "download_url": "/api/v1/attachments/" + ref.ID,
 	})
-	return agentloop.ToolResult{Content: string(raw), Attachments: []agentloop.AttachmentRef{ref}}, err
+	return agentloop.ToolResult{Content: string(raw)}, err
 }
 
 func sandboxRPC[T proto.Message](call agentloop.ToolCall, request T, rpc func(T) (proto.Message, error)) (agentloop.ToolResult, error) {

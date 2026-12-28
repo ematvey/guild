@@ -8,7 +8,6 @@ import {
   Delete02Icon,
   Globe02Icon,
   InformationCircleIcon,
-  Loading02Icon,
   Robot01Icon,
   Search01Icon,
   UserAdd01Icon,
@@ -28,6 +27,7 @@ import {
 } from "@guild/ui/components/dialog";
 import { Input } from "@guild/ui/components/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
+import { Spinner } from "@guild/ui/components/spinner";
 import type { AccessEntry, AccessLevel, AccessPerson, AccessTeam } from "@guild/wire/rest";
 import {
   getSpaceAccess,
@@ -291,7 +291,7 @@ export function SpaceShareDialog({
 
         {loading ? (
           <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
-            <Icon icon={Loading02Icon} className="size-4 animate-spin" />
+            <Spinner className="size-4" />
             Loading sharing settings…
           </div>
         ) : (
@@ -537,7 +537,7 @@ export function SpaceShareDialog({
           </Button>
           {effectiveCanManage && (
             <Button type="button" size="sm" disabled={loading || saving || !isDirty} onClick={() => void handleSave()}>
-              {saving && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
+              {saving && <Spinner className="size-3.5" />}
               Save changes
             </Button>
           )}

@@ -9,7 +9,6 @@ import {
   FileDownloadIcon,
   FileEmpty02Icon,
   Globe02Icon,
-  Loading02Icon,
   Search01Icon,
   ViewIcon,
   Wrench01Icon,
@@ -38,6 +37,7 @@ import {
 } from "./tool-text";
 import { useMachines } from "../../lib/machines-store";
 import { FadeText } from "@guild/ui/components/fade-text";
+import { Spinner } from "@guild/ui/components/spinner";
 
 /// Status indicator on tool frames and page cards.
 export function StatusPill({ status }: { status: "running" | "done" | "error" }) {
@@ -135,11 +135,7 @@ function ArtifactDownloadCard({ card }: { card: ArtifactCard }) {
         disabled={state === "busy"}
         onClick={() => void download()}
       >
-        {state === "busy" ? (
-          <Icon icon={Loading02Icon} className="size-3 animate-spin" />
-        ) : (
-          <Icon icon={Download01Icon} className="size-3" />
-        )}
+        {state === "busy" ? <Spinner className="size-3" /> : <Icon icon={Download01Icon} className="size-3" />}
         {state === "failed" ? "Retry" : "Download"}
       </button>
     </div>
