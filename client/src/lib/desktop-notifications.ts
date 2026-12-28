@@ -45,7 +45,7 @@ export const NOTIFICATION_CLICK_EVENT = "desktop-notification-click";
 export const DESKTOP_NOTIFY_COALESCE_MS = 10_000;
 
 export const DEFAULT_DESKTOP_NOTIFICATION_PREFS: DesktopNotificationPrefs = {
-  osNotification: true,
+  osNotification: false,
   sound: true,
   taskbarPulse: true,
 };

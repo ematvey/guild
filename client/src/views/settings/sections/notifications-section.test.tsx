@@ -73,7 +73,7 @@ describe("NotificationsSection (desktop)", () => {
     const soundSwitch = screen.getByRole("switch", { name: "Sound" });
     const pulseSwitch = screen.getByRole("switch", { name: "Taskbar / Dock pulse" });
 
-    expect(osSwitch.getAttribute("aria-checked")).toBe("true");
+    expect(osSwitch.getAttribute("aria-checked")).toBe("false");
     expect(soundSwitch.getAttribute("aria-checked")).toBe("true");
     expect(pulseSwitch.getAttribute("aria-checked")).toBe("true");
 
@@ -88,7 +88,7 @@ describe("NotificationsSection (desktop)", () => {
         body: "This is a test notification.",
         chatId: null,
         scope: null,
-        osNotification: true,
+        osNotification: false,
         attention: true,
         osSound: false,
       });
@@ -97,7 +97,6 @@ describe("NotificationsSection (desktop)", () => {
 
   it("disables the test button when every channel is turned off", () => {
     render(<NotificationsSection />);
-    fireEvent.click(screen.getByRole("switch", { name: "OS notifications" }));
     fireEvent.click(screen.getByRole("switch", { name: "Sound" }));
     fireEvent.click(screen.getByRole("switch", { name: "Taskbar / Dock pulse" }));
 

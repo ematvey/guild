@@ -189,7 +189,7 @@ describe("dispatchDesktopNotification", () => {
       body: "This is a test notification.",
       chatId: null,
       scope: null,
-      osNotification: true,
+      osNotification: false,
       attention: true,
       osSound: false,
     });
@@ -256,9 +256,10 @@ describe("desktop notification preferences", () => {
     reloadDesktopNotificationPrefs();
   });
 
-  it("defaults all three channels on and persists partial updates", () => {
+  it("defaults OS notifications off with sound and taskbar pulse on, and persists partial updates", () => {
     expect(getDesktopNotificationPrefs()).toEqual(DEFAULT_DESKTOP_NOTIFICATION_PREFS);
-    setDesktopNotificationPrefs({ sound: false });
+    expect(getDesktopNotificationPrefs()).toEqual({ osNotification: false, sound: true, taskbarPulse: true });
+    setDesktopNotificationPrefs({ sound: false, osNotification: true });
     expect(getDesktopNotificationPrefs()).toEqual({ osNotification: true, sound: false, taskbarPulse: true });
     reloadDesktopNotificationPrefs();
     expect(getDesktopNotificationPrefs()).toEqual({ osNotification: true, sound: false, taskbarPulse: true });
