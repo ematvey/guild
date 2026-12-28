@@ -83,6 +83,7 @@ import {
 } from "./ChannelAttachments";
 import { ChannelMembersPopover } from "./ChannelMembersPopover";
 import {
+  ChannelAuthorTrigger,
   ChannelMentionPopover,
   ChannelMessageBody,
   navigateInternalPath,
@@ -627,7 +628,14 @@ export function ChannelView({
                       <div className="min-w-0 flex-1">
                         {!grouped && (
                           <div className="flex items-baseline gap-2">
-                            <span className="text-sm font-semibold text-foreground">{msg.author_label}</span>
+                            <ChannelAuthorTrigger
+                              authorLabel={msg.author_label}
+                              authorUserId={msg.author_user_id}
+                              authorProfileId={msg.author_profile_id}
+                              authorAvatarUrl={msg.author_avatar_url}
+                              members={mentions.people}
+                              onMention={mentions.insertMentionHandle}
+                            />
                             {msg.author_profile_id ? (
                               <span className="text-xs text-muted-foreground">
                                 Agent ·{" "}

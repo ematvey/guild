@@ -51,6 +51,11 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 			return nil, nil, err
 		}
 		chat = row.ID
+		if metadata["source"] == "channel" || metadata["internal"] == "true" {
+			if _, err := a.Store.Pool.Exec(ctx, `UPDATE chats SET internal = TRUE WHERE id = $1`, chat); err != nil {
+				return nil, nil, err
+			}
+		}
 	}
 	command, err := a.Ingress.Submit(ctx, chat, SubmitRequest{
 		MessageID: crypto.UUIDv7(), OrgID: org, UserID: user, ChatID: chat, Kind: "headless_run",

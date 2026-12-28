@@ -40,6 +40,7 @@ import {
   useChannelComposerAttachments,
 } from "./ChannelAttachments";
 import {
+  ChannelAuthorTrigger,
   ChannelMentionPopover,
   ChannelMessageBody,
   navigateInternalPath,
@@ -332,7 +333,14 @@ export function ChannelThreadDrawer({
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex items-baseline gap-2">
-                  <span className="text-sm font-semibold text-foreground">{rootMessage.author_label}</span>
+                  <ChannelAuthorTrigger
+                    authorLabel={rootMessage.author_label}
+                    authorUserId={rootMessage.author_user_id}
+                    authorProfileId={rootMessage.author_profile_id}
+                    authorAvatarUrl={rootMessage.author_avatar_url}
+                    members={mentions.people}
+                    onMention={mentions.insertMentionHandle}
+                  />
                   {rootMessage.author_profile_id ? (
                     <span className="text-xs text-muted-foreground">
                       Agent ·{" "}
@@ -420,7 +428,14 @@ export function ChannelThreadDrawer({
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-baseline gap-2">
-                      <span className="text-sm font-semibold text-foreground">{reply.author_label}</span>
+                      <ChannelAuthorTrigger
+                        authorLabel={reply.author_label}
+                        authorUserId={reply.author_user_id}
+                        authorProfileId={reply.author_profile_id}
+                        authorAvatarUrl={reply.author_avatar_url}
+                        members={mentions.people}
+                        onMention={mentions.insertMentionHandle}
+                      />
                       {reply.author_profile_id ? (
                         <span className="text-xs text-muted-foreground">
                           Agent ·{" "}

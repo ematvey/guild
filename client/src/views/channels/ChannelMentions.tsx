@@ -709,10 +709,12 @@ function AgentMentionCard({
   profile,
   rawText,
   onMention,
+  triggerClassName,
 }: {
-  profile: WorkProfile;
+  profile: Pick<WorkProfile, "id" | "slug" | "label" | "description">;
   rawText: string;
   onMention?: (handle: string) => void;
+  triggerClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
   const slug = profile.slug || profile.label;
@@ -725,7 +727,10 @@ function AgentMentionCard({
           type="button"
           data-entity-kind="agent"
           data-entity-slug={slug}
-          className="inline cursor-pointer font-medium text-blue-600 hover:underline focus:outline-none dark:text-blue-400"
+          className={
+            triggerClassName ??
+            "inline cursor-pointer font-medium text-blue-600 hover:underline focus:outline-none dark:text-blue-400"
+          }
         >
           {rawText}
         </button>
@@ -770,10 +775,12 @@ function PersonMentionCard({
   member,
   rawText,
   onMention,
+  triggerClassName,
 }: {
   member: ChannelMember;
   rawText: string;
   onMention?: (handle: string) => void;
+  triggerClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
   const display = member.label.trim() || member.email || member.id;
@@ -787,7 +794,10 @@ function PersonMentionCard({
           type="button"
           data-entity-kind="person"
           data-entity-id={member.id}
-          className="inline cursor-pointer font-medium text-blue-600 hover:underline focus:outline-none dark:text-blue-400"
+          className={
+            triggerClassName ??
+            "inline cursor-pointer font-medium text-blue-600 hover:underline focus:outline-none dark:text-blue-400"
+          }
         >
           {rawText}
         </button>
@@ -856,6 +866,64 @@ function findMatchingChannel(channels: ChannelSummary[] | null, name: string): C
   if (!channels) return undefined;
   const lower = name.toLowerCase();
   return channels.find((c) => !c.archived && c.name.toLowerCase() === lower);
+}
+
+/** Interactive author name on a channel message or reply — opens the Agent Card or Person Card on click. */
+export function ChannelAuthorTrigger({
+  authorLabel,
+  authorUserId,
+  authorProfileId,
+  authorAvatarUrl,
+  members = [],
+  onMention,
+}: {
+  authorLabel: string;
+  authorUserId: string | null;
+  authorProfileId?: string | null;
+  authorAvatarUrl?: string | null;
+  members?: ChannelMember[];
+  onMention?: (handle: string) => void;
+}) {
+  const { profiles } = useWorkProfiles();
+
+  if (authorProfileId) {
+    const profile =
+      profiles.find((p) => p.id === authorProfileId) ??
+      findMatchingProfile(profiles, authorLabel) ?? {
+        id: authorProfileId,
+        slug: authorLabel.toLowerCase().replace(/\s+/g, "-"),
+        label: authorLabel,
+        description: "",
+        is_default: false,
+      };
+    return (
+      <AgentMentionCard
+        profile={profile}
+        rawText={authorLabel}
+        onMention={onMention}
+        triggerClassName="inline cursor-pointer text-sm font-semibold text-foreground hover:underline focus:outline-none"
+      />
+    );
+  }
+
+  const member =
+    (authorUserId ? members.find((m) => m.id === authorUserId) : undefined) ??
+    findMatchingMember(members, authorLabel) ?? {
+      id: authorUserId ?? authorLabel,
+      label: authorLabel,
+      email: "",
+      avatar_url: authorAvatarUrl ?? null,
+      access_level: "read" as const,
+    };
+
+  return (
+    <PersonMentionCard
+      member={member}
+      rawText={authorLabel}
+      onMention={onMention}
+      triggerClassName="inline cursor-pointer text-sm font-semibold text-foreground hover:underline focus:outline-none"
+    />
+  );
 }
 
 export interface ChannelMessageBodyProps {
