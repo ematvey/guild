@@ -12,6 +12,7 @@
         "WsServerMsg",
         "AssistantOption",
         "ChannelSummary",
+        "ChannelAttachment",
         "ChannelMessage"
       ],
       "aliases": [

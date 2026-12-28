@@ -1,12 +1,21 @@
 // Channels REST API client: org-wide and shared multiplayer text channels.
 
 import type { ChannelMessage as WireChannelMessage, ChannelSummary } from "@guild/wire/rest";
-import { request } from "./request";
+import { request, requestResponse } from "./request";
+
+export interface ChannelAttachment {
+  id: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  url: string;
+}
 
 export type ChannelMessage = WireChannelMessage & {
   parent_message_id?: string | null;
   reply_count?: number;
   last_reply_at?: string | null;
+  attachments?: ChannelAttachment[];
 };
 
 export type { ChannelSummary };
@@ -86,16 +95,43 @@ export async function listChannelMessages(
   };
 }
 
+/** Uploads a file attachment for a channel message or thread reply. */
+export async function uploadChannelAttachment(channelId: string, file: File): Promise<ChannelAttachment> {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  const res = await requestResponse("POST", `/api/v1/channels/${encodeURIComponent(channelId)}/attachments`, {
+    body: form,
+  });
+  return (await res.json()) as ChannelAttachment;
+}
+
+/** Fetches an authenticated channel attachment path as an object URL. */
+export async function fetchChannelAttachmentBlobUrl(path: string): Promise<string | null> {
+  try {
+    const res = await requestResponse("GET", path);
+    return URL.createObjectURL(await res.blob());
+  } catch {
+    return null;
+  }
+}
+
 /** Posts a new message (or thread reply when `parentMessageId` is set) to a channel. */
 export async function postChannelMessage(
   id: string,
   body: string,
   clientMsgId?: string,
   parentMessageId?: string,
+  attachmentIds?: string[],
 ): Promise<ChannelMessage> {
-  const payload: { body: string; client_msg_id?: string; parent_message_id?: string } = { body };
+  const payload: {
+    body: string;
+    client_msg_id?: string;
+    parent_message_id?: string;
+    attachment_ids?: string[];
+  } = { body };
   if (clientMsgId) payload.client_msg_id = clientMsgId;
   if (parentMessageId) payload.parent_message_id = parentMessageId;
+  if (attachmentIds && attachmentIds.length > 0) payload.attachment_ids = attachmentIds;
   return request<ChannelMessage>(
     "POST",
     `/api/v1/channels/${encodeURIComponent(id)}/messages`,

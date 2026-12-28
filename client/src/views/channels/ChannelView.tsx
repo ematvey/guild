@@ -9,6 +9,8 @@ import {
   Add01Icon,
   ArrowDown01Icon,
   ArrowUp02Icon,
+  AtIcon,
+  Attachment01Icon,
   Delete02Icon,
   HashtagIcon,
   LockIcon,
@@ -79,6 +81,11 @@ import {
   useChannelMessages,
 } from "./channels-store";
 import { ChannelThreadDrawer } from "./ChannelThreadDrawer";
+import {
+  ChannelAttachments,
+  ChannelComposerAttachments,
+  useChannelComposerAttachments,
+} from "./ChannelAttachments";
 
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
 
@@ -198,6 +205,7 @@ export function ChannelView({
   const pinnedToBottomRef = useRef(true);
   const lastMarkedSeqRef = useRef<Record<string, number>>({});
   const stableKeysRef = useRef<Map<string, string>>(new Map());
+  const attachments = useChannelComposerAttachments(channelId);
 
   // Load org people once for `@` mention autocomplete.
   useEffect(() => {
@@ -377,9 +385,12 @@ export function ChannelView({
   }, []);
 
   const handleSend = useCallback(async () => {
-    if (!channelId || sending) return;
+    if (!channelId || sending || attachments.hasUploading) return;
     const body = draft.trim();
-    if (body === "") return;
+    const uploaded = attachments.uploadedAttachments;
+    if (body === "" && uploaded.length === 0) return;
+    const taken = attachments.takeForSend();
+    const attachmentIds = uploaded.map((a) => a.id);
     const clientMsgId =
       typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
         ? crypto.randomUUID()
@@ -392,6 +403,7 @@ export function ChannelView({
       author_label: viewer.displayName?.trim() || viewer.email,
       author_avatar_url: viewer.avatarUrl ?? null,
       body,
+      ...(uploaded.length > 0 ? { attachments: uploaded } : {}),
       created_at: new Date().toISOString(),
     };
     setDraft("");
@@ -404,17 +416,25 @@ export function ChannelView({
     addOptimisticChannelMessage(channelId, optimistic);
     setSending(true);
     try {
-      const confirmed = await postChannelMessage(channelId, body, clientMsgId);
+      const confirmed = await postChannelMessage(
+        channelId,
+        body,
+        clientMsgId,
+        undefined,
+        attachmentIds.length > 0 ? attachmentIds : undefined,
+      );
       stableKeysRef.current.set(confirmed.id, clientMsgId);
       settleOptimisticChannelMessage(channelId, clientMsgId, confirmed);
+      attachments.releaseTaken(taken);
     } catch (err) {
       removeOptimisticChannelMessage(channelId, clientMsgId);
       setDraft(body);
+      attachments.restoreFailedSend(taken);
       toast.error(err instanceof Error ? err.message : "Could not send message.");
     } finally {
       setSending(false);
     }
-  }, [channelId, sending, draft, viewer]);
+  }, [channelId, sending, draft, viewer, attachments]);
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (mentionTrigger && mentionOptions.length > 0) {
@@ -714,15 +734,18 @@ export function ChannelView({
                             </time>
                           </div>
                         )}
-                        <div className={`${MD_CLASS} ${MD_TABLE_CLASS} leading-[1.7] text-foreground`}>
-                          <Markdown
-                            remarkPlugins={CHAT_MD_PLUGINS}
-                            components={mdComponents}
-                            urlTransform={chatUrlTransform}
-                          >
-                            {msg.body}
-                          </Markdown>
-                        </div>
+                        {msg.body.trim() !== "" && (
+                          <div className={`${MD_CLASS} ${MD_TABLE_CLASS} leading-[1.7] text-foreground`}>
+                            <Markdown
+                              remarkPlugins={CHAT_MD_PLUGINS}
+                              components={mdComponents}
+                              urlTransform={chatUrlTransform}
+                            >
+                              {msg.body}
+                            </Markdown>
+                          </div>
+                        )}
+                        <ChannelAttachments attachments={msg.attachments} />
                         {replyCount > 0 && onOpenThread && (
                           <button
                             type="button"
@@ -820,7 +843,25 @@ export function ChannelView({
               </div>
             )}
 
-            <div className="rounded-3xl bg-[var(--chat-composer-background,var(--secondary))] p-2">
+            <div
+              {...attachments.dragHandlers}
+              className={`rounded-3xl bg-[var(--chat-composer-background,var(--secondary))] p-2 transition-colors ${
+                attachments.isDragging ? "border border-dashed border-foreground/40 bg-accent/40" : ""
+              }`}
+            >
+              <input
+                ref={attachments.fileInputRef}
+                type="file"
+                multiple
+                onChange={attachments.handleFileInputChange}
+                className="hidden"
+                aria-hidden="true"
+                tabIndex={-1}
+              />
+              <ChannelComposerAttachments
+                items={attachments.staged}
+                onRemove={attachments.removeAttachment}
+              />
               <textarea
                 ref={composerRef}
                 rows={1}
@@ -834,6 +875,7 @@ export function ChannelView({
                 onSelect={(e) => {
                   setCursorPos(e.currentTarget.selectionStart ?? draft.length);
                 }}
+                onPaste={attachments.handlePaste}
                 onKeyDown={handleComposerKeyDown}
                 placeholder={`Message #${channelName}`}
                 aria-label={`Message #${channelName}`}
@@ -841,28 +883,47 @@ export function ChannelView({
               />
               <div className="flex flex-nowrap items-center justify-between gap-x-2 px-1 pb-0.5 pt-2">
                 <div className="flex items-center gap-0.5">
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    onClick={() => {
-                      const next = draft === "" || draft.endsWith(" ") ? `${draft}@` : `${draft} @`;
-                      setDraft(next);
-                      setCursorPos(next.length);
-                      setMentionDismissedAt(null);
-                      composerRef.current?.focus();
-                    }}
-                    aria-label="Mention teammate or agent"
-                    title="Mention teammate or agent"
-                    className="size-8 shrink-0 rounded-full text-foreground/80 hover:bg-foreground/10 hover:text-foreground pointer-coarse:size-10"
-                  >
-                    <Icon icon={Add01Icon} className="size-4" aria-hidden="true" />
-                  </Button>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        aria-label="Add attachment or mention"
+                        title="Add attachment or mention"
+                        className="size-8 shrink-0 rounded-full text-foreground/80 hover:bg-foreground/10 hover:text-foreground pointer-coarse:size-10"
+                      >
+                        <Icon icon={Add01Icon} className="size-4" aria-hidden="true" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start" side="top" className="w-56">
+                      <DropdownMenuItem onSelect={() => attachments.openFilePicker()}>
+                        <Icon icon={Attachment01Icon} className="size-4" aria-hidden="true" />
+                        Attach files
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onSelect={() => {
+                          const next = draft === "" || draft.endsWith(" ") ? `${draft}@` : `${draft} @`;
+                          setDraft(next);
+                          setCursorPos(next.length);
+                          setMentionDismissedAt(null);
+                          requestAnimationFrame(() => composerRef.current?.focus());
+                        }}
+                      >
+                        <Icon icon={AtIcon} className="size-4" aria-hidden="true" />
+                        Mention teammate or agent
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                 </div>
                 <Button
                   type="button"
                   size="icon"
-                  disabled={!draft.trim() || sending}
+                  disabled={
+                    (draft.trim() === "" && attachments.uploadedAttachments.length === 0) ||
+                    attachments.hasUploading ||
+                    sending
+                  }
                   aria-label="Send message"
                   title="Send message"
                   onClick={() => void handleSend()}

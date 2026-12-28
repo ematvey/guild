@@ -1273,6 +1273,15 @@ export interface ChannelSummary {
   updated_at: string;
 }
 
+/** One S3-backed file attachment uploaded to a Channel. */
+export interface ChannelAttachment {
+  id: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  url: string;
+}
+
 /** One durable message posted in a Channel. */
 export interface ChannelMessage {
   id: string;
@@ -1285,6 +1294,7 @@ export interface ChannelMessage {
   parent_message_id?: string | null;
   reply_count?: number;
   last_reply_at?: string | null;
+  attachments?: ChannelAttachment[];
   created_at: string;
 }
 

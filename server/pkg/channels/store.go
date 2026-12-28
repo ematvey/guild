@@ -26,6 +26,8 @@ const (
 	maxMessageBodyRunes    = 32000
 	defaultMessagePageSize = 50
 	maxMessagePageSize     = 200
+	// MaxAttachmentBytes is the maximum size for a Channel file attachment (64 MiB).
+	MaxAttachmentBytes = 64 * 1024 * 1024
 )
 
 // APIError is a structured HTTP error returned by channels store and handlers.
@@ -67,19 +69,33 @@ type ChannelSummary struct {
 	UpdatedAt     time.Time  `json:"updated_at"`
 }
 
+// ChannelAttachment is the wire representation of an S3-backed file attachment in a Channel.
+type ChannelAttachment struct {
+	ID          string `json:"id"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type"`
+	SizeBytes   int64  `json:"size_bytes"`
+	URL         string `json:"url"`
+}
+
+func channelAttachmentURL(channelID, attachmentID string) string {
+	return "/api/v1/channels/" + channelID + "/attachments/" + attachmentID
+}
+
 // ChannelMessage is the wire representation of a single ordered message in a Channel.
 type ChannelMessage struct {
-	ID              string     `json:"id"`
-	ChannelID       string     `json:"channel_id"`
-	Seq             int64      `json:"seq"`
-	AuthorUserID    *string    `json:"author_user_id"`
-	AuthorLabel     string     `json:"author_label"`
-	AuthorAvatarURL *string    `json:"author_avatar_url"`
-	Body            string     `json:"body"`
-	ParentMessageID *string    `json:"parent_message_id,omitempty"`
-	ReplyCount      int        `json:"reply_count,omitempty"`
-	LastReplyAt     *time.Time `json:"last_reply_at,omitempty"`
-	CreatedAt       time.Time  `json:"created_at"`
+	ID              string              `json:"id"`
+	ChannelID       string              `json:"channel_id"`
+	Seq             int64               `json:"seq"`
+	AuthorUserID    *string             `json:"author_user_id"`
+	AuthorLabel     string              `json:"author_label"`
+	AuthorAvatarURL *string             `json:"author_avatar_url"`
+	Body            string              `json:"body"`
+	ParentMessageID *string             `json:"parent_message_id,omitempty"`
+	ReplyCount      int                 `json:"reply_count,omitempty"`
+	LastReplyAt     *time.Time          `json:"last_reply_at,omitempty"`
+	Attachments     []ChannelAttachment `json:"attachments,omitempty"`
+	CreatedAt       time.Time           `json:"created_at"`
 }
 
 // UpdatePatch holds optional fields for updating a Channel.
@@ -602,6 +618,9 @@ func (s *Store) ListMessages(ctx context.Context, orgID, userID string, isAdmin 
 	for i, j := 0, len(msgs)-1; i < j; i, j = i+1, j-1 {
 		msgs[i], msgs[j] = msgs[j], msgs[i]
 	}
+	if err := s.hydrateAttachments(ctx, channelID, msgs); err != nil {
+		return nil, false, 0, err
+	}
 	return msgs, hasMore, lastSeq, nil
 }
 
@@ -644,6 +663,9 @@ func (s *Store) ListMessagesAfter(ctx context.Context, orgID, userID string, isA
 		msgs = append(msgs, m)
 	}
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.hydrateAttachments(ctx, channelID, msgs); err != nil {
 		return nil, err
 	}
 	return msgs, nil
@@ -735,16 +757,181 @@ func (s *Store) ListThreadReplies(ctx context.Context, orgID, userID string, isA
 	for i, j := 0, len(msgs)-1; i < j; i, j = i+1, j-1 {
 		msgs[i], msgs[j] = msgs[j], msgs[i]
 	}
+	if err := s.hydrateAttachments(ctx, channelID, msgs); err != nil {
+		return nil, false, 0, err
+	}
 	return msgs, hasMore, lastSeq, nil
 }
 
+func (s *Store) hydrateAttachments(ctx context.Context, channelID string, msgs []ChannelMessage) error {
+	if len(msgs) == 0 {
+		return nil
+	}
+	msgIDs := make([]string, len(msgs))
+	for i, m := range msgs {
+		msgIDs[i] = m.ID
+	}
+	rows, err := s.pool.Query(ctx,
+		`SELECT message_id::text, id::text, filename, content_type, size_bytes
+		 FROM channel_attachments
+		 WHERE channel_id = $1 AND message_id = ANY($2::uuid[])
+		 ORDER BY created_at ASC, id ASC`,
+		channelID, msgIDs,
+	)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	byMsg := make(map[string][]ChannelAttachment)
+	for rows.Next() {
+		var msgID string
+		var att ChannelAttachment
+		if err := rows.Scan(&msgID, &att.ID, &att.Filename, &att.ContentType, &att.SizeBytes); err != nil {
+			return err
+		}
+		att.URL = channelAttachmentURL(channelID, att.ID)
+		byMsg[msgID] = append(byMsg[msgID], att)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range msgs {
+		if atts := byMsg[msgs[i].ID]; len(atts) > 0 {
+			msgs[i].Attachments = atts
+		}
+	}
+	return nil
+}
+
+// CheckPostPermission verifies that (userID, isAdmin) can access and post/upload in channelID.
+func (s *Store) CheckPostPermission(ctx context.Context, orgID, userID string, isAdmin bool, channelID string) error {
+	var ownerID, visibility string
+	var archived, isShared, hasEditGrant bool
+	err := s.pool.QueryRow(ctx,
+		`SELECT c.owner_user_id::text,
+		        c.visibility,
+		        c.archived,
+		        `+channelSharedSQL+` AS is_shared,
+		        EXISTS (
+		          SELECT 1 FROM channel_access g
+		          WHERE g.channel_id = c.id AND g.level = 'edit' AND (
+		            g.user_id = $2
+		            OR (g.team_id IS NOT NULL AND EXISTS (
+		              SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $2
+		            ))
+		          )
+		        ) AS has_edit
+		 FROM channels c
+		 WHERE c.org_id = $1 AND c.id = $4 AND c.deleted_at IS NULL AND `+channelVisibleToCallerSQL,
+		orgID, userID, isAdmin, channelID,
+	).Scan(&ownerID, &visibility, &archived, &isShared, &hasEditGrant)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errNotFound("no such channel")
+	}
+	if err != nil {
+		return err
+	}
+	if archived {
+		return errBadRequest("channel is archived")
+	}
+	canPost := ownerID == userID || (isAdmin && isShared) || hasEditGrant || visibility == "org"
+	if !canPost {
+		return errForbidden("you do not have permission to post in this channel")
+	}
+	return nil
+}
+
+// CreateAttachment persists an S3-backed file attachment row for a Channel after verifying
+// that the caller can access and post in the channel.
+func (s *Store) CreateAttachment(
+	ctx context.Context,
+	orgID, userID string,
+	isAdmin bool,
+	channelID, filename, contentType string,
+	sizeBytes int64,
+	storageKey string,
+) (*ChannelAttachment, error) {
+	if err := s.CheckPostPermission(ctx, orgID, userID, isAdmin, channelID); err != nil {
+		return nil, err
+	}
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	id := crypto.UUIDv7()
+	var att ChannelAttachment
+	err := s.pool.QueryRow(ctx,
+		`INSERT INTO channel_attachments
+		   (id, org_id, channel_id, uploader_user_id, filename, content_type, size_bytes, storage_key)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		 RETURNING id::text, filename, content_type, size_bytes`,
+		id, orgID, channelID, userID, filename, contentType, sizeBytes, storageKey,
+	).Scan(&att.ID, &att.Filename, &att.ContentType, &att.SizeBytes)
+	if err != nil {
+		return nil, err
+	}
+	att.URL = channelAttachmentURL(channelID, att.ID)
+	return &att, nil
+}
+
+// GetAttachment returns attachment metadata and its S3 storage key after verifying
+// that the caller can access the channel.
+func (s *Store) GetAttachment(
+	ctx context.Context,
+	orgID, userID string,
+	isAdmin bool,
+	channelID, attachmentID string,
+) (*ChannelAttachment, string, error) {
+	ok, err := s.CanAccess(ctx, orgID, userID, isAdmin, channelID)
+	if err != nil {
+		return nil, "", err
+	}
+	if !ok {
+		return nil, "", errNotFound("no such channel")
+	}
+	var att ChannelAttachment
+	var storageKey string
+	err = s.pool.QueryRow(ctx,
+		`SELECT id::text, filename, content_type, size_bytes, storage_key
+		 FROM channel_attachments
+		 WHERE id = $1 AND org_id = $2 AND channel_id = $3`,
+		attachmentID, orgID, channelID,
+	).Scan(&att.ID, &att.Filename, &att.ContentType, &att.SizeBytes, &storageKey)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, "", errNotFound("no such attachment")
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	att.URL = channelAttachmentURL(channelID, att.ID)
+	return &att, storageKey, nil
+}
+
 // PostMessage appends a message (or thread reply when parentMessageID is non-empty) to a Channel
-// (idempotent on clientMsgID), allocates the next sequence number under a row lock, advances the
-// author's read marker, and publishes notifications.
-func (s *Store) PostMessage(ctx context.Context, orgID, userID string, isAdmin bool, channelID, body, clientMsgID, parentMessageID string) (*ChannelMessage, bool, error) {
+// (idempotent on clientMsgID), binds any matching unattached attachmentIDs, allocates the next
+// sequence number under a row lock, advances the author's read marker, and publishes notifications.
+func (s *Store) PostMessage(ctx context.Context, orgID, userID string, isAdmin bool, channelID, body, clientMsgID, parentMessageID string, attachmentIDs []string) (*ChannelMessage, bool, error) {
 	body = strings.TrimSpace(body)
-	if body == "" {
-		return nil, false, errBadRequest("message body is required")
+	var cleanAttachmentIDs []string
+	if len(attachmentIDs) > 0 {
+		seen := make(map[string]struct{}, len(attachmentIDs))
+		for _, raw := range attachmentIDs {
+			aid := strings.TrimSpace(raw)
+			if aid == "" {
+				continue
+			}
+			if !crypto.IsUUID(aid) {
+				return nil, false, errBadRequest("invalid attachment_id")
+			}
+			if _, dup := seen[aid]; dup {
+				continue
+			}
+			seen[aid] = struct{}{}
+			cleanAttachmentIDs = append(cleanAttachmentIDs, aid)
+		}
+	}
+	if body == "" && len(cleanAttachmentIDs) == 0 {
+		return nil, false, errBadRequest("message body or attachments required")
 	}
 	if utf8.RuneCountInString(body) > maxMessageBodyRunes {
 		return nil, false, errBadRequest("message body is too long")
@@ -829,6 +1016,30 @@ func (s *Store) PostMessage(ctx context.Context, orgID, userID string, isAdmin b
 				channelID, *clientMsgPtr,
 			))
 			if err == nil {
+				attRows, err := tx.Query(ctx,
+					`SELECT id::text, filename, content_type, size_bytes
+					 FROM channel_attachments
+					 WHERE channel_id = $1 AND message_id = $2
+					 ORDER BY created_at ASC, id ASC`,
+					channelID, existing.ID,
+				)
+				if err != nil {
+					return err
+				}
+				for attRows.Next() {
+					var att ChannelAttachment
+					if err := attRows.Scan(&att.ID, &att.Filename, &att.ContentType, &att.SizeBytes); err != nil {
+						attRows.Close()
+						return err
+					}
+					att.URL = channelAttachmentURL(channelID, att.ID)
+					existing.Attachments = append(existing.Attachments, att)
+				}
+				if err := attRows.Err(); err != nil {
+					attRows.Close()
+					return err
+				}
+				attRows.Close()
 				result = existing
 				created = false
 				return nil
@@ -868,6 +1079,44 @@ func (s *Store) PostMessage(ctx context.Context, orgID, userID string, isAdmin b
 		))
 		if err != nil {
 			return err
+		}
+
+		if len(cleanAttachmentIDs) > 0 {
+			attRows, err := tx.Query(ctx,
+				`WITH updated AS (
+					UPDATE channel_attachments
+					SET message_id = $1
+					WHERE org_id = $2
+					  AND channel_id = $3
+					  AND message_id IS NULL
+					  AND id = ANY($4::uuid[])
+					RETURNING id::text, filename, content_type, size_bytes, created_at
+				)
+				SELECT id, filename, content_type, size_bytes
+				FROM updated
+				ORDER BY created_at ASC, id ASC`,
+				msg.ID, orgID, channelID, cleanAttachmentIDs,
+			)
+			if err != nil {
+				return err
+			}
+			for attRows.Next() {
+				var att ChannelAttachment
+				if err := attRows.Scan(&att.ID, &att.Filename, &att.ContentType, &att.SizeBytes); err != nil {
+					attRows.Close()
+					return err
+				}
+				att.URL = channelAttachmentURL(channelID, att.ID)
+				msg.Attachments = append(msg.Attachments, att)
+			}
+			if err := attRows.Err(); err != nil {
+				attRows.Close()
+				return err
+			}
+			attRows.Close()
+			if body == "" && len(msg.Attachments) == 0 {
+				return errBadRequest("no valid attachments found")
+			}
 		}
 
 		if _, err := tx.Exec(ctx,

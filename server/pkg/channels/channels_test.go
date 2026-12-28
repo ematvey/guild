@@ -4,14 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
+	"strings"
 	"testing"
 
 	"guild.dev/server/pkg/access"
 	"guild.dev/server/pkg/channels"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/s3"
 	"guild.dev/server/pkg/testutil"
 )
 
@@ -185,27 +189,27 @@ func TestChannelMessagesIdempotencyPaginationAndReadMarkers(t *testing.T) {
 	}
 
 	// Read-only member Bob cannot post.
-	if _, _, err := store.PostMessage(ctx, orgID, bobID, false, ch.ID, "hello?", "", ""); err == nil {
+	if _, _, err := store.PostMessage(ctx, orgID, bobID, false, ch.ID, "hello?", "", "", nil); err == nil {
 		t.Fatalf("expected read-only member Bob to be forbidden from posting")
 	}
 
 	// Owner Alice posts message 1 with idempotency key.
-	m1, created, err := store.PostMessage(ctx, orgID, aliceID, false, ch.ID, "First message", "client-1", "")
+	m1, created, err := store.PostMessage(ctx, orgID, aliceID, false, ch.ID, "First message", "client-1", "", nil)
 	if err != nil || !created || m1.Seq != 1 || m1.AuthorLabel != "Alice" {
 		t.Fatalf("PostMessage 1 = (%+v, created=%v, err=%v)", m1, created, err)
 	}
 	// Replay with same client_msg_id returns existing message with created=false.
-	m1Replay, created, err := store.PostMessage(ctx, orgID, aliceID, false, ch.ID, "First message", "client-1", "")
+	m1Replay, created, err := store.PostMessage(ctx, orgID, aliceID, false, ch.ID, "First message", "client-1", "", nil)
 	if err != nil || created || m1Replay.ID != m1.ID || m1Replay.Seq != 1 {
 		t.Fatalf("PostMessage 1 replay = (%+v, created=%v, err=%v)", m1Replay, created, err)
 	}
 
 	// Carol (edit via team) posts messages 2 and 3.
-	m2, created, err := store.PostMessage(ctx, orgID, carolID, false, ch.ID, "Second message", "client-2", "")
+	m2, created, err := store.PostMessage(ctx, orgID, carolID, false, ch.ID, "Second message", "client-2", "", nil)
 	if err != nil || !created || m2.Seq != 2 {
 		t.Fatalf("PostMessage 2 = (%+v, created=%v, err=%v)", m2, created, err)
 	}
-	m3, created, err := store.PostMessage(ctx, orgID, carolID, false, ch.ID, "Third message", "", "")
+	m3, created, err := store.PostMessage(ctx, orgID, carolID, false, ch.ID, "Third message", "", "", nil)
 	if err != nil || !created || m3.Seq != 3 {
 		t.Fatalf("PostMessage 3 = (%+v, created=%v, err=%v)", m3, created, err)
 	}
@@ -368,23 +372,23 @@ func TestChannelReplyThreads(t *testing.T) {
 	}
 
 	// Post top-level message.
-	parent, created, err := store.PostMessage(ctx, orgID, aliceID, false, ch.ID, "Top-level message", "", "")
+	parent, created, err := store.PostMessage(ctx, orgID, aliceID, false, ch.ID, "Top-level message", "", "", nil)
 	if err != nil || !created || parent.ParentMessageID != nil {
 		t.Fatalf("PostMessage parent = (%+v, created=%v, err=%v)", parent, created, err)
 	}
 
 	// Post 2 thread replies with parent_message_id.
-	r1, created, err := store.PostMessage(ctx, orgID, bobID, false, ch.ID, "First reply", "reply-1", parent.ID)
+	r1, created, err := store.PostMessage(ctx, orgID, bobID, false, ch.ID, "First reply", "reply-1", parent.ID, nil)
 	if err != nil || !created || r1.ParentMessageID == nil || *r1.ParentMessageID != parent.ID {
 		t.Fatalf("PostMessage reply 1 = (%+v, created=%v, err=%v)", r1, created, err)
 	}
-	r2, created, err := store.PostMessage(ctx, orgID, aliceID, false, ch.ID, "Second reply", "reply-2", parent.ID)
+	r2, created, err := store.PostMessage(ctx, orgID, aliceID, false, ch.ID, "Second reply", "reply-2", parent.ID, nil)
 	if err != nil || !created || r2.ParentMessageID == nil || *r2.ParentMessageID != parent.ID {
 		t.Fatalf("PostMessage reply 2 = (%+v, created=%v, err=%v)", r2, created, err)
 	}
 
 	// Nested sub-threads are rejected.
-	if _, _, err := store.PostMessage(ctx, orgID, aliceID, false, ch.ID, "Nested reply", "", r1.ID); err == nil {
+	if _, _, err := store.PostMessage(ctx, orgID, aliceID, false, ch.ID, "Nested reply", "", r1.ID, nil); err == nil {
 		t.Fatalf("expected nested reply to fail")
 	}
 
@@ -438,5 +442,118 @@ func TestChannelReplyThreads(t *testing.T) {
 	}
 	if len(resp.Messages) != 3 || resp.Messages[2].Body != "Third reply via HTTP" {
 		t.Fatalf("unexpected HTTP thread replies: %+v", resp.Messages)
+	}
+}
+
+func TestChannelAttachmentsStoreAndHTTP(t *testing.T) {
+	store, _, orgID, aliceID, bobID, _, _, _ := setupChannelsFixture(t)
+	ctx := context.Background()
+	objects := s3.NewMemoryStore()
+
+	ch, err := store.Create(ctx, orgID, aliceID, "files", "Shared files", []access.Input{
+		{SubjectKind: access.SubjectUser, SubjectID: &bobID, Level: access.LevelRead},
+	})
+	if err != nil {
+		t.Fatalf("Create channel: %v", err)
+	}
+
+	// Read-only member Bob cannot upload attachments.
+	if _, err := store.CreateAttachment(ctx, orgID, bobID, false, ch.ID, "secret.txt", "text/plain", 5, "k0"); err == nil {
+		t.Fatalf("expected read-only member Bob to be forbidden from creating attachment")
+	}
+
+	// Owner Alice uploads two attachments via HTTP multipart form.
+	var caller channels.Caller
+	h := channels.NewHandler(
+		store,
+		func(next http.Handler) http.Handler { return next },
+		func(context.Context) (channels.Caller, bool) { return caller, true },
+	).WithObjects(objects)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	uploadFile := func(filename, contentType string, payload []byte) channels.ChannelAttachment {
+		t.Helper()
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		hdr := make(textproto.MIMEHeader)
+		hdr.Set("Content-Disposition", `form-data; name="file"; filename="`+filename+`"`)
+		hdr.Set("Content-Type", contentType)
+		part, err := mw.CreatePart(hdr)
+		if err != nil {
+			t.Fatalf("CreatePart: %v", err)
+		}
+		if _, err := part.Write(payload); err != nil {
+			t.Fatalf("Write part: %v", err)
+		}
+		if err := mw.Close(); err != nil {
+			t.Fatalf("Close multipart: %v", err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/channels/"+ch.ID+"/attachments", &buf)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("POST attachment status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		var att channels.ChannelAttachment
+		if err := json.Unmarshal(rec.Body.Bytes(), &att); err != nil {
+			t.Fatalf("decode attachment: %v", err)
+		}
+		if att.URL != "/api/v1/channels/"+ch.ID+"/attachments/"+att.ID {
+			t.Fatalf("unexpected attachment url: %q", att.URL)
+		}
+		return att
+	}
+
+	caller = channels.Caller{OrgID: orgID, UserID: aliceID, IsAdmin: false}
+	pngBytes := []byte("\x89PNG\r\n\x1a\nfake-png-data")
+	pdfBytes := []byte("%PDF-1.4 fake pdf")
+	imgAtt := uploadFile("diagram.png", "image/png", pngBytes)
+	docAtt := uploadFile("spec.pdf", "application/pdf", pdfBytes)
+
+	// Post a message with empty body and both attachments.
+	msg, created, err := store.PostMessage(ctx, orgID, aliceID, false, ch.ID, "", "att-msg-1", "", []string{imgAtt.ID, docAtt.ID})
+	if err != nil || !created {
+		t.Fatalf("PostMessage with attachments = (%+v, created=%v, err=%v)", msg, created, err)
+	}
+	if len(msg.Attachments) != 2 || msg.Attachments[0].ID != imgAtt.ID || msg.Attachments[1].ID != docAtt.ID {
+		t.Fatalf("unexpected bound attachments on PostMessage: %+v", msg.Attachments)
+	}
+
+	// Hydrated in ListMessages and ListMessagesAfter (without N+1).
+	listed, _, _, err := store.ListMessages(ctx, orgID, bobID, false, ch.ID, 0, 10)
+	if err != nil || len(listed) != 1 || len(listed[0].Attachments) != 2 {
+		t.Fatalf("ListMessages hydrated attachments = (%+v, err=%v)", listed, err)
+	}
+	after, err := store.ListMessagesAfter(ctx, orgID, bobID, false, ch.ID, 0, 10)
+	if err != nil || len(after) != 1 || len(after[0].Attachments) != 2 {
+		t.Fatalf("ListMessagesAfter hydrated attachments = (%+v, err=%v)", after, err)
+	}
+
+	// Bob (read access) can download both attachments with proper Content-Disposition & security headers.
+	caller = channels.Caller{OrgID: orgID, UserID: bobID, IsAdmin: false}
+	imgRec := httptest.NewRecorder()
+	mux.ServeHTTP(imgRec, httptest.NewRequest(http.MethodGet, imgAtt.URL, nil))
+	if imgRec.Code != http.StatusOK || !bytes.Equal(imgRec.Body.Bytes(), pngBytes) {
+		t.Fatalf("GET image attachment = (%d, %q)", imgRec.Code, imgRec.Body.String())
+	}
+	if got := imgRec.Header().Get("Content-Disposition"); !strings.HasPrefix(got, "inline;") {
+		t.Fatalf("image Content-Disposition = %q, want inline", got)
+	}
+	if got := imgRec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
+	}
+	if got := imgRec.Header().Get("Cache-Control"); got != "private, max-age=3600" {
+		t.Fatalf("Cache-Control = %q, want private, max-age=3600", got)
+	}
+
+	docRec := httptest.NewRecorder()
+	mux.ServeHTTP(docRec, httptest.NewRequest(http.MethodGet, docAtt.URL, nil))
+	if docRec.Code != http.StatusOK || !bytes.Equal(docRec.Body.Bytes(), pdfBytes) {
+		t.Fatalf("GET pdf attachment = (%d, %q)", docRec.Code, docRec.Body.String())
+	}
+	if got := docRec.Header().Get("Content-Disposition"); !strings.HasPrefix(got, "attachment;") {
+		t.Fatalf("pdf Content-Disposition = %q, want attachment", got)
 	}
 }

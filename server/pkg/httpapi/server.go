@@ -345,7 +345,7 @@ func NewApp(
 				IsAdmin: u.Role == "admin",
 			}, true
 		},
-	)
+	).WithObjects(objects)
 
 	// 6. Machines (registry, exec policy, exact-call ApprovalStore, Dispatcher wired to LiveHub).
 	machinesStore := machines.NewStore(pool)

@@ -79,6 +79,7 @@
     "App": { "$ref": "#/$defs/App" },
     "SpaceSummary": { "$ref": "#/$defs/SpaceSummary" },
     "ChannelSummary": { "$ref": "#/$defs/ChannelSummary" },
+    "ChannelAttachment": { "$ref": "#/$defs/ChannelAttachment" },
     "ChannelMessage": { "$ref": "#/$defs/ChannelMessage" },
     "SpaceFolder": { "$ref": "#/$defs/SpaceFolder" },
     "SpaceDocument": { "$ref": "#/$defs/SpaceDocument" },
@@ -2193,6 +2194,19 @@
         "updated_at": { "$ref": "#/$defs/DateTime" }
       }
     },
+    "ChannelAttachment": {
+      "description": "One S3-backed file attachment uploaded to a Channel.",
+      "type": "object",
+      "required": ["id", "filename", "content_type", "size_bytes", "url"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "filename": { "type": "string" },
+        "content_type": { "type": "string" },
+        "size_bytes": { "type": "integer", "minimum": 0 },
+        "url": { "type": "string" }
+      }
+    },
     "ChannelMessage": {
       "description": "One durable message posted in a Channel.",
       "type": "object",
@@ -2218,6 +2232,10 @@
         "parent_message_id": { "type": ["string", "null"], "format": "uuid" },
         "reply_count": { "type": "integer", "minimum": 0 },
         "last_reply_at": { "type": ["string", "null"], "format": "date-time" },
+        "attachments": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ChannelAttachment" }
+        },
         "created_at": { "$ref": "#/$defs/DateTime" }
       }
     },

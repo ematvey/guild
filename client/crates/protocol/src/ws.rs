@@ -107,6 +107,16 @@ pub struct ChannelSummary {
     pub updated_at: String,
 }
 
+/// One S3-backed file attachment uploaded to a Channel.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ChannelAttachment {
+    pub id: Uuid,
+    pub filename: String,
+    pub content_type: String,
+    pub size_bytes: i64,
+    pub url: String,
+}
+
 /// One durable message posted in a Channel.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ChannelMessage {
@@ -123,6 +133,8 @@ pub struct ChannelMessage {
     pub reply_count: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_reply_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<ChannelAttachment>>,
     pub created_at: String,
 }
 

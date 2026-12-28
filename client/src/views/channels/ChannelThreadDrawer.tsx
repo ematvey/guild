@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import Markdown from "react-markdown";
-import { ArrowLeft02Icon, ArrowUp02Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
+import { Add01Icon, ArrowLeft02Icon, ArrowUp02Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Avatar } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
@@ -21,6 +21,11 @@ import {
   useChannelThreadReplies,
 } from "./channels-store";
 import type { ChannelViewViewer } from "./ChannelView";
+import {
+  ChannelAttachments,
+  ChannelComposerAttachments,
+  useChannelComposerAttachments,
+} from "./ChannelAttachments";
 
 function formatMessageTime(iso: string): string {
   const date = new Date(iso);
@@ -62,6 +67,7 @@ export function ChannelThreadDrawer({
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const pinnedToBottomRef = useRef(true);
   const stableKeysRef = useRef<Map<string, string>>(new Map());
+  const attachments = useChannelComposerAttachments(channelId, `${channelId}:${rootMessageId}`);
   const [drawerWidth, setDrawerWidth] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem("guild.channel.threadDrawerWidth"));
@@ -159,9 +165,12 @@ export function ChannelThreadDrawer({
   }, []);
 
   const handleSend = useCallback(async () => {
-    if (sending) return;
+    if (sending || attachments.hasUploading) return;
     const body = draft.trim();
-    if (body === "") return;
+    const uploaded = attachments.uploadedAttachments;
+    if (body === "" && uploaded.length === 0) return;
+    const taken = attachments.takeForSend();
+    const attachmentIds = uploaded.map((a) => a.id);
     const clientMsgId =
       typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
         ? crypto.randomUUID()
@@ -175,6 +184,7 @@ export function ChannelThreadDrawer({
       author_label: viewer.displayName?.trim() || viewer.email,
       author_avatar_url: viewer.avatarUrl ?? null,
       body,
+      ...(uploaded.length > 0 ? { attachments: uploaded } : {}),
       created_at: new Date().toISOString(),
     };
     setDraft("");
@@ -185,17 +195,25 @@ export function ChannelThreadDrawer({
     addOptimisticThreadReply(rootMessageId, optimistic);
     setSending(true);
     try {
-      const confirmed = await postChannelMessage(channelId, body, clientMsgId, rootMessageId);
+      const confirmed = await postChannelMessage(
+        channelId,
+        body,
+        clientMsgId,
+        rootMessageId,
+        attachmentIds.length > 0 ? attachmentIds : undefined,
+      );
       stableKeysRef.current.set(confirmed.id, clientMsgId);
       settleOptimisticThreadReply(channelId, rootMessageId, clientMsgId, confirmed);
+      attachments.releaseTaken(taken);
     } catch (err) {
       removeOptimisticThreadReply(rootMessageId, clientMsgId);
       setDraft(body);
+      attachments.restoreFailedSend(taken);
       toast.error(err instanceof Error ? err.message : "Could not send reply.");
     } finally {
       setSending(false);
     }
-  }, [channelId, rootMessageId, sending, draft, viewer]);
+  }, [channelId, rootMessageId, sending, draft, viewer, attachments]);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey && !isImeEnter(event)) {
@@ -223,7 +241,7 @@ export function ChannelThreadDrawer({
       {/* 44px thread drawer header */}
       <header
         {...titleBarDragDeep}
-        className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
+        className={`flex shrink-0 items-center justify-between gap-2 px-3 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
       >
         <div className="flex min-w-0 items-center gap-1.5">
           <Button
@@ -261,7 +279,7 @@ export function ChannelThreadDrawer({
       >
         {/* Pinned root message */}
         {rootMessage ? (
-          <div className="border-b border-border/60 pb-4">
+          <div className="pb-1">
             <div className="flex gap-2.5">
               <div className="pt-0.5">
                 <Avatar
@@ -277,27 +295,30 @@ export function ChannelThreadDrawer({
                     {formatMessageTime(rootMessage.created_at)}
                   </time>
                 </div>
-                <div className={`${MD_CLASS} ${MD_TABLE_CLASS} mt-0.5 leading-[1.7] text-foreground`}>
-                  <Markdown
-                    remarkPlugins={CHAT_MD_PLUGINS}
-                    components={mdComponents}
-                    urlTransform={chatUrlTransform}
-                  >
-                    {rootMessage.body}
-                  </Markdown>
-                </div>
+                {rootMessage.body.trim() !== "" && (
+                  <div className={`${MD_CLASS} ${MD_TABLE_CLASS} mt-0.5 leading-[1.7] text-foreground`}>
+                    <Markdown
+                      remarkPlugins={CHAT_MD_PLUGINS}
+                      components={mdComponents}
+                      urlTransform={chatUrlTransform}
+                    >
+                      {rootMessage.body}
+                    </Markdown>
+                  </div>
+                )}
+                <ChannelAttachments attachments={rootMessage.attachments} />
               </div>
             </div>
           </div>
         ) : (
-          <div className="border-b border-border/60 pb-3 text-sm text-muted-foreground">
+          <div className="pb-1 text-sm text-muted-foreground">
             Loading original message…
           </div>
         )}
 
         {/* Reply count separator */}
         <div className="flex items-center gap-3 py-3">
-          <span className="text-xs font-medium text-muted-foreground">
+          <span className="text-xs text-muted-foreground">
             {replyCount === 0 ? "No replies yet" : replyCount === 1 ? "1 reply" : `${replyCount} replies`}
           </span>
           <div className="h-px flex-1 bg-border/60" aria-hidden="true" />
@@ -350,15 +371,18 @@ export function ChannelThreadDrawer({
                         {formatMessageTime(reply.created_at)}
                       </time>
                     </div>
-                    <div className={`${MD_CLASS} ${MD_TABLE_CLASS} mt-0.5 leading-[1.7] text-foreground`}>
-                      <Markdown
-                        remarkPlugins={CHAT_MD_PLUGINS}
-                        components={mdComponents}
-                        urlTransform={chatUrlTransform}
-                      >
-                        {reply.body}
-                      </Markdown>
-                    </div>
+                    {reply.body.trim() !== "" && (
+                      <div className={`${MD_CLASS} ${MD_TABLE_CLASS} mt-0.5 leading-[1.7] text-foreground`}>
+                        <Markdown
+                          remarkPlugins={CHAT_MD_PLUGINS}
+                          components={mdComponents}
+                          urlTransform={chatUrlTransform}
+                        >
+                          {reply.body}
+                        </Markdown>
+                      </div>
+                    )}
+                    <ChannelAttachments attachments={reply.attachments} />
                   </div>
               </article>
             ))}
@@ -368,7 +392,25 @@ export function ChannelThreadDrawer({
 
       {/* Guild-native thread composer */}
       <div className="shrink-0 px-3 pb-3 pt-2">
-        <div className="rounded-2xl bg-[var(--chat-composer-background,var(--secondary))] p-2">
+        <div
+          {...attachments.dragHandlers}
+          className={`rounded-2xl bg-[var(--chat-composer-background,var(--secondary))] p-2 transition-colors ${
+            attachments.isDragging ? "border border-dashed border-foreground/40 bg-accent/40" : ""
+          }`}
+        >
+          <input
+            ref={attachments.fileInputRef}
+            type="file"
+            multiple
+            onChange={attachments.handleFileInputChange}
+            className="hidden"
+            aria-hidden="true"
+            tabIndex={-1}
+          />
+          <ChannelComposerAttachments
+            items={attachments.staged}
+            onRemove={attachments.removeAttachment}
+          />
           <textarea
             ref={composerRef}
             rows={1}
@@ -377,16 +419,32 @@ export function ChannelThreadDrawer({
               setDraft(e.target.value);
               autoResizeComposer();
             }}
+            onPaste={attachments.handlePaste}
             onKeyDown={handleKeyDown}
             placeholder="Reply in thread…"
             aria-label="Reply in thread"
             className="min-h-8 max-h-36 w-full resize-none border-0 bg-transparent px-2.5 pb-1 pt-1.5 font-sans text-base leading-6 text-foreground placeholder:text-muted-foreground shadow-none outline-none"
           />
-          <div className="flex items-center justify-end px-1 pt-1">
+          <div className="flex items-center justify-between px-1 pt-1">
             <Button
               type="button"
               size="icon"
-              disabled={!draft.trim() || sending}
+              variant="ghost"
+              aria-label="Attach files"
+              title="Attach files"
+              onClick={attachments.openFilePicker}
+              className="size-8 shrink-0 rounded-full text-foreground/80 hover:bg-foreground/10 hover:text-foreground pointer-coarse:size-10"
+            >
+              <Icon icon={Add01Icon} className="size-4" aria-hidden="true" />
+            </Button>
+            <Button
+              type="button"
+              size="icon"
+              disabled={
+                (draft.trim() === "" && attachments.uploadedAttachments.length === 0) ||
+                attachments.hasUploading ||
+                sending
+              }
               aria-label="Send reply"
               title="Send reply"
               onClick={() => void handleSend()}

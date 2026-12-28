@@ -14,6 +14,7 @@ import type {
   SpaceDocumentVersion,
   SpaceFolder,
   SpaceSummary,
+  ChannelAttachment,
   ChannelSummary,
   ChannelMessage,
   AgentRoutine,
@@ -49,6 +50,7 @@ import type {
 } from "./rest.js";
 
 export type {
+  ChannelAttachment,
   ChannelMessage,
   ChannelSummary,
   Chat,

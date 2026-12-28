@@ -4,14 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"path/filepath"
+	"regexp"
 	"strconv"
+	"strings"
+	"unicode"
 
 	"guild.dev/server/pkg/access"
 	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/s3"
 )
+
+var reMIME = regexp.MustCompile(`^[a-zA-Z0-9!#$&^_.+-]+/[a-zA-Z0-9!#$&^_.+-]+$`)
 
 // Caller identifies the authenticated Member making a channels request.
 type Caller struct {
@@ -26,6 +35,7 @@ type CallerLookup func(ctx context.Context) (Caller, bool)
 // Handler exposes /api/v1/channels HTTP endpoints.
 type Handler struct {
 	store       *Store
+	objects     s3.Store
 	requireUser func(http.Handler) http.Handler
 	caller      CallerLookup
 }
@@ -39,7 +49,13 @@ func NewHandler(store *Store, requireUser func(http.Handler) http.Handler, calle
 	}
 }
 
-// RegisterRoutes attaches all Channel CRUD, messaging, and read-marker endpoints.
+// WithObjects attaches an S3-compatible object store for channel file attachments.
+func (h *Handler) WithObjects(objects s3.Store) *Handler {
+	h.objects = objects
+	return h
+}
+
+// RegisterRoutes attaches all Channel CRUD, messaging, attachment, and read-marker endpoints.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/channels", h.requireUser(http.HandlerFunc(h.handleList)))
 	mux.Handle("POST /api/v1/channels", h.requireUser(http.HandlerFunc(h.handleCreate)))
@@ -48,6 +64,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("DELETE /api/v1/channels/{id}", h.requireUser(http.HandlerFunc(h.handleDelete)))
 	mux.Handle("GET /api/v1/channels/{id}/messages", h.requireUser(http.HandlerFunc(h.handleListMessages)))
 	mux.Handle("POST /api/v1/channels/{id}/messages", h.requireUser(http.HandlerFunc(h.handlePostMessage)))
+	mux.Handle("POST /api/v1/channels/{id}/attachments", h.requireUser(http.HandlerFunc(h.handleUploadAttachment)))
+	mux.Handle("GET /api/v1/channels/{id}/attachments/{attachment_id}", h.requireUser(http.HandlerFunc(h.handleDownloadAttachment)))
 	mux.Handle("POST /api/v1/channels/{id}/read", h.requireUser(http.HandlerFunc(h.handleMarkRead)))
 }
 
@@ -226,15 +244,16 @@ func (h *Handler) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Body            string `json:"body"`
-		ClientMsgID     string `json:"client_msg_id"`
-		ParentMessageID string `json:"parent_message_id"`
+		Body            string   `json:"body"`
+		ClientMsgID     string   `json:"client_msg_id"`
+		ParentMessageID string   `json:"parent_message_id"`
+		AttachmentIDs   []string `json:"attachment_ids"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, err)
 		return
 	}
-	msg, created, err := h.store.PostMessage(r.Context(), c.OrgID, c.UserID, c.IsAdmin, id, body.Body, body.ClientMsgID, body.ParentMessageID)
+	msg, created, err := h.store.PostMessage(r.Context(), c.OrgID, c.UserID, c.IsAdmin, id, body.Body, body.ClientMsgID, body.ParentMessageID, body.AttachmentIDs)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -244,6 +263,192 @@ func (h *Handler) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusCreated
 	}
 	writeJSON(w, status, msg)
+}
+
+func (h *Handler) handleUploadAttachment(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	id := r.PathValue("id")
+	if !crypto.IsUUID(id) {
+		writeError(w, errBadRequest("invalid channel id"))
+		return
+	}
+	if h.objects == nil {
+		writeError(w, errInternal("object store is not configured"))
+		return
+	}
+	if err := h.store.CheckPostPermission(r.Context(), c.OrgID, c.UserID, c.IsAdmin, id); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, MaxAttachmentBytes+(1<<20))
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			writeError(w, errBadRequest("attachment exceeds 64 MiB limit"))
+			return
+		}
+		writeError(w, errBadRequest("invalid multipart form"))
+		return
+	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
+
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, errBadRequest("file field is required"))
+		return
+	}
+	defer file.Close()
+
+	filename, ok := safeFilename(filepath.Base(header.Filename))
+	if !ok {
+		writeError(w, errBadRequest("bad filename"))
+		return
+	}
+	contentType, err := safeContentType(header.Header.Get("Content-Type"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(file, MaxAttachmentBytes+1))
+	if err != nil {
+		writeError(w, errBadRequest("failed to read attachment body"))
+		return
+	}
+	if len(data) > MaxAttachmentBytes {
+		writeError(w, errBadRequest("attachment exceeds 64 MiB limit"))
+		return
+	}
+
+	objectID := crypto.UUIDv7()
+	storageKey := channelAttachmentObjectKey(c.OrgID, id, objectID, filename)
+	if err := h.objects.Put(r.Context(), storageKey, data, contentType); err != nil {
+		writeError(w, errInternal("object store write failed"))
+		return
+	}
+
+	att, err := h.store.CreateAttachment(r.Context(), c.OrgID, c.UserID, c.IsAdmin, id, filename, contentType, int64(len(data)), storageKey)
+	if err != nil {
+		_ = h.objects.Delete(r.Context(), storageKey)
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, att)
+}
+
+func (h *Handler) handleDownloadAttachment(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	channelID := r.PathValue("id")
+	attachmentID := r.PathValue("attachment_id")
+	if !crypto.IsUUID(channelID) || !crypto.IsUUID(attachmentID) {
+		writeError(w, errBadRequest("invalid id"))
+		return
+	}
+	if h.objects == nil {
+		writeError(w, errInternal("object store is not configured"))
+		return
+	}
+	att, storageKey, err := h.store.GetAttachment(r.Context(), c.OrgID, c.UserID, c.IsAdmin, channelID, attachmentID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	rc, _, _, err := h.objects.GetStream(r.Context(), storageKey)
+	if err != nil {
+		if errors.Is(err, s3.ErrNotFound) {
+			writeError(w, errNotFound("attachment not found"))
+			return
+		}
+		writeError(w, errInternal("object store read failed"))
+		return
+	}
+	defer rc.Close()
+
+	ct, err := safeContentType(att.ContentType)
+	if err != nil {
+		ct = "application/octet-stream"
+	}
+	mode := "attachment"
+	if isSafeInlineImage(ct) {
+		mode = "inline"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Disposition", contentDisposition(att.Filename, mode))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, rc)
+}
+
+func safeFilename(name string) (string, bool) {
+	var b strings.Builder
+	for _, r := range name {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '.' || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	cleaned := b.String()
+	if cleaned == "" || len(cleaned) > 128 || strings.HasPrefix(cleaned, ".") {
+		return "", false
+	}
+	return cleaned, true
+}
+
+func safeContentType(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "application/octet-stream", nil
+	}
+	if idx := strings.IndexByte(v, ';'); idx >= 0 {
+		v = strings.TrimSpace(v[:idx])
+	}
+	if len(v) > 128 || !reMIME.MatchString(v) {
+		return "", errBadRequest("bad content type")
+	}
+	return strings.ToLower(v), nil
+}
+
+func isSafeInlineImage(ct string) bool {
+	switch ct {
+	case "image/png", "image/jpeg", "image/webp", "image/gif":
+		return true
+	default:
+		return false
+	}
+}
+
+func contentDisposition(filename, mode string) string {
+	if mode != "inline" {
+		mode = "attachment"
+	}
+	var ascii strings.Builder
+	for _, r := range filename {
+		if r >= 0x20 && r <= 0x7e && r != '"' && r != '\\' {
+			ascii.WriteRune(r)
+		} else {
+			ascii.WriteByte('_')
+		}
+	}
+	return fmt.Sprintf(`%s; filename="%s"; filename*=UTF-8''%s`, mode, ascii.String(), url.PathEscape(filename))
+}
+
+func channelAttachmentObjectKey(orgID, channelID, objectID, filename string) string {
+	return fmt.Sprintf("channel_attachments/%s/%s/%s/%s", orgID, channelID, objectID, filename)
 }
 
 func (h *Handler) handleMarkRead(w http.ResponseWriter, r *http.Request) {
