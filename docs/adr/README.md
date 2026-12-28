@@ -15,5 +15,6 @@ This index covers the Guild hosted architecture and the accepted target for shar
 | [0009](0009-actor-authenticated-thread-files.md) | Direct gateway file links and Guild-owned publication | Superseded by the v0.9 architecture. Historical record. |
 | [0010](0010-distributed-execution-telemetry.md) | Producer-owned OTLP spans and one correlated Run trace | Superseded by the v0.9 architecture. Historical record. |
 | [0011](0011-private-operations-and-cutover.md) | Tailnet administration, recoverable deployment configuration, and explicit cutover gates | Superseded by the v0.9 architecture. Historical record. |
+| [0012](0012-multiplayer-channels-and-team-executors.md) | Multiplayer channels, team-scoped channel credentials, and non-personal team executors | Proposed. |
 
 The [domain model](../domain/) describes current product contracts. The [deployment guide](../deploy-nuances.md) describes installation duties. The [platform evaluation](../agent-platform-evaluation.md) records the options and sizing estimates used before these decisions.
