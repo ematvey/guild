@@ -112,6 +112,14 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("DELETE /api/v1/channels/{id}/tasks/{task_id}", h.requireUser(http.HandlerFunc(h.handleDeleteTask)))
 	mux.Handle("POST /api/v1/channels/{id}/tasks/{task_id}/claim", h.requireUser(http.HandlerFunc(h.handleClaimTask)))
 	mux.Handle("POST /api/v1/channels/{id}/tasks/{task_id}/run", h.requireUser(http.HandlerFunc(h.handleRunTask)))
+
+	mux.Handle("GET /api/v1/tasks", h.requireUser(http.HandlerFunc(h.handleListAllTasks)))
+	mux.Handle("POST /api/v1/tasks", h.requireUser(http.HandlerFunc(h.handleCreateTopLevelTask)))
+	mux.Handle("GET /api/v1/tasks/{task_id}", h.requireUser(http.HandlerFunc(h.handleGetTaskByID)))
+	mux.Handle("PATCH /api/v1/tasks/{task_id}", h.requireUser(http.HandlerFunc(h.handleUpdateTaskByID)))
+	mux.Handle("DELETE /api/v1/tasks/{task_id}", h.requireUser(http.HandlerFunc(h.handleDeleteTaskByID)))
+	mux.Handle("POST /api/v1/tasks/{task_id}/claim", h.requireUser(http.HandlerFunc(h.handleClaimTaskByID)))
+	mux.Handle("POST /api/v1/tasks/{task_id}/run", h.requireUser(http.HandlerFunc(h.handleRunTaskByID)))
 }
 
 func (h *Handler) handleListMentions(w http.ResponseWriter, r *http.Request) {

@@ -15,6 +15,7 @@ import {
   PlugSocketIcon,
   Search01Icon,
   Settings01Icon,
+  Task01Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon, type IconData } from "@guild/ui/components/icon";
 import {
@@ -128,17 +129,19 @@ export function WorkNavigation({
   onSearch,
   onAttention,
   attentionCount = 0,
+  onTasks,
   onConnections,
   requiredConnectionsCount = 0,
   onTabChange,
   onOpenRoutines,
   showNewChatShortcut = true,
 }: {
-  active: RailTab | "routines" | "projects" | "connections" | "attention";
+  active: RailTab | "routines" | "projects" | "connections" | "attention" | "tasks";
   onNewChat: () => void;
   onSearch: () => void;
   onAttention?: () => void;
   attentionCount?: number;
+  onTasks?: () => void;
   onProjects?: () => void;
   onConnections?: () => void;
   requiredConnectionsCount?: number;
@@ -174,6 +177,12 @@ export function WorkNavigation({
       open: onAttention,
       badge: attentionCount > 0 ? attentionCount : undefined,
       badgeLabel: `${attentionCount} items needing attention`,
+    },
+    {
+      id: "tasks",
+      label: "Tasks",
+      icon: Task01Icon,
+      open: onTasks,
     },
     { id: "spaces", label: "Spaces", icon: Layers01Icon, open: () => onTabChange("spaces") },
     { id: "apps", label: "Apps", icon: DashboardSquare01Icon, open: () => onTabChange("apps") },

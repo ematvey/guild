@@ -243,6 +243,9 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 			m["messages"] = json.RawMessage("[]")
 		}
 	case "channel_tasks":
+		if f.ChannelID == "" {
+			m["channel_id"] = json.RawMessage("null")
+		}
 		if _, ok := m["tasks"]; !ok {
 			m["tasks"] = json.RawMessage("[]")
 		}

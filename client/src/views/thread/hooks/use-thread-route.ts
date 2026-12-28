@@ -35,7 +35,11 @@ export function routePath(resolved: ChatRoute): string {
         : "/projects"
     : resolved.attentionPage
       ? "/attention"
-      : resolved.connectionsPage
+      : resolved.tasksPage
+        ? resolved.tasksTaskId
+          ? `/tasks/${encodeURIComponent(resolved.tasksTaskId)}`
+          : "/tasks"
+        : resolved.connectionsPage
       ? resolved.connectionDetail?.kind === "custom"
         ? `/connections/custom/${encodeURIComponent(resolved.connectionDetail.id)}`
         : resolved.connectionDetail?.kind === "integration"
@@ -59,6 +63,8 @@ export function routePath(resolved: ChatRoute): string {
           resolved.apps ?? null,
           resolved.spaces ?? null,
           resolved.channels ?? null,
+          resolved.projectView,
+          resolved.projectTaskId ?? null,
         );
   const [pathname, existingQuery] = path.split("?");
   const query = new URLSearchParams(existingQuery);

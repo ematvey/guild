@@ -49,18 +49,26 @@ import {
   DropdownMenuTrigger,
 } from "@guild/ui/components/dropdown-menu";
 import { toast } from "sonner";
-import type { ChannelMember } from "../../lib/api/channels";
 import {
-  createChannelTask,
-  deleteChannelTask,
-  runChannelTask,
-  updateChannelTask,
+  createTask,
+  deleteTask,
+  runTask,
+  updateTask,
   type ChannelTask,
   type ChannelTaskStatus,
 } from "../../lib/api/channel-tasks";
+import { projectsStore } from "../thread/chat-stores";
 import { isImeEnter } from "../thread/route";
 import { useWorkProfiles } from "../thread/work-profiles-store";
+import { useChannelList } from "./channels-store";
 import { removeChannelTask, upsertChannelTask } from "./channel-tasks-store";
+
+export interface TaskAssigneePerson {
+  id: string;
+  label: string;
+  email?: string;
+  avatar_url?: string | null;
+}
 
 export interface TaskStatusMeta {
   status: ChannelTaskStatus;
@@ -128,7 +136,7 @@ export function TaskStatusIcon({
 }
 
 type LayoutMode = "list" | "board";
-type QuickFilter = "all" | "active" | "agents" | "unassigned";
+type QuickFilter = "all" | "active" | "needs_review" | "agents" | "unassigned";
 
 const LAYOUT_STORAGE_KEY = "guild.channel.tasksLayout";
 
@@ -153,21 +161,55 @@ function isEditableElement(target: EventTarget | null): boolean {
 }
 
 export function ChannelBoardView({
-  channelId,
+  channelId = null,
+  projectId = null,
   tasks,
   loaded,
   members = [],
   selectedTaskId = null,
   onSelectTask,
 }: {
-  channelId: string;
+  channelId?: string | null;
+  projectId?: string | null;
   tasks: ChannelTask[];
   loaded: boolean;
-  members?: ChannelMember[];
+  members?: TaskAssigneePerson[];
   selectedTaskId?: string | null;
   onSelectTask: (taskId: string) => void;
 }) {
   const { profiles } = useWorkProfiles();
+  const channels = useChannelList();
+  const projects = projectsStore.use();
+  const isGlobalMode = !channelId && !projectId;
+
+  const channelNamesById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const ch of channels ?? []) map.set(ch.id, ch.name);
+    return map;
+  }, [channels]);
+
+  const projectNamesById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const proj of projects ?? []) map.set(proj.id, proj.name);
+    return map;
+  }, [projects]);
+
+  const getContextLabel = useCallback(
+    (task: ChannelTask): string | null => {
+      if (!isGlobalMode) return null;
+      const parts: string[] = [];
+      if (task.channel_id) {
+        const chName = channelNamesById.get(task.channel_id);
+        if (chName) parts.push(`#${chName}`);
+      }
+      if (task.project_id) {
+        const projName = projectNamesById.get(task.project_id);
+        if (projName) parts.push(projName);
+      }
+      return parts.length > 0 ? parts.join(" · ") : null;
+    },
+    [isGlobalMode, channelNamesById, projectNamesById],
+  );
 
   const [layout, setLayout] = useState<LayoutMode>(() => {
     try {
@@ -230,15 +272,17 @@ export function ChannelBoardView({
     const q = searchQuery.trim().toLowerCase();
     return tasks.filter((task) => {
       if (filter === "active" && task.status === "done") return false;
+      if (filter === "needs_review" && task.status !== "needs_review") return false;
       if (filter === "agents" && task.assignee_type !== "profile") return false;
       if (filter === "unassigned" && task.assignee_id !== null) return false;
       if (q) {
-        const hay = `${task.title} ${task.description} ${task.assignee_label}`.toLowerCase();
+        const ctx = getContextLabel(task) ?? "";
+        const hay = `${task.title} ${task.description} ${task.assignee_label} ${ctx}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [tasks, filter, searchQuery]);
+  }, [tasks, filter, searchQuery, getContextLabel]);
 
   const tasksByStatus = useMemo(() => {
     const grouped: Record<ChannelTaskStatus, ChannelTask[]> = {
@@ -270,9 +314,11 @@ export function ChannelBoardView({
     if (!trimmed || creating) return;
     setCreating(true);
     try {
-      const created = await createChannelTask(channelId, {
+      const created = await createTask({
         title: trimmed,
         status,
+        ...(channelId ? { channel_id: channelId } : {}),
+        ...(projectId ? { project_id: projectId } : {}),
       });
       upsertChannelTask(created);
       setQuickTitle("");
@@ -300,14 +346,14 @@ export function ChannelBoardView({
       const previous = task;
       upsertChannelTask({ ...task, status: nextStatus });
       try {
-        const updated = await updateChannelTask(channelId, task.id, { status: nextStatus });
+        const updated = await updateTask(task.id, { status: nextStatus });
         upsertChannelTask(updated);
       } catch (err) {
         upsertChannelTask(previous);
         toast.error(err instanceof Error ? err.message : "Could not move task.");
       }
     },
-    [channelId],
+    [],
   );
 
   const handleAssign = useCallback(
@@ -321,39 +367,39 @@ export function ChannelBoardView({
       const previous = task;
       upsertChannelTask({ ...task, assignee_type, assignee_id, assignee_label });
       try {
-        const updated = await updateChannelTask(channelId, task.id, { assignee_type, assignee_id });
+        const updated = await updateTask(task.id, { assignee_type, assignee_id });
         upsertChannelTask(updated);
       } catch (err) {
         upsertChannelTask(previous);
         toast.error(err instanceof Error ? err.message : "Could not update assignee.");
       }
     },
-    [channelId],
+    [],
   );
 
   const handleRunAgent = useCallback(
     async (task: ChannelTask) => {
       try {
-        const updated = await runChannelTask(channelId, task.id);
+        const updated = await runTask(task.id);
         upsertChannelTask(updated);
         toast.success(`Started ${task.assignee_label || "agent"} run.`);
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "Could not start agent run.");
       }
     },
-    [channelId],
+    [],
   );
 
   const handleDeleteTask = useCallback(
     async (task: ChannelTask) => {
       try {
-        await deleteChannelTask(channelId, task.id);
-        removeChannelTask(channelId, task.id);
+        await deleteTask(task.id);
+        removeChannelTask(task.id);
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "Could not delete task.");
       }
     },
-    [channelId],
+    [],
   );
 
   const handleCardDragStart = (event: DragEvent<HTMLDivElement>, taskId: string) => {
@@ -500,14 +546,14 @@ export function ChannelBoardView({
                 People
               </DropdownMenuLabel>
               {members.map((m) => {
-                const label = m.label || m.email;
+                const label = m.label || m.email || m.id;
                 const selected = task.assignee_type === "member" && task.assignee_id === m.id;
                 return (
                   <DropdownMenuItem
                     key={m.id}
                     onSelect={() => void handleAssign(task, "member", m.id, label)}
                   >
-                    <Avatar src={m.avatar_url} name={label} className="size-4 shrink-0 rounded-full text-3xs" />
+                    <Avatar src={m.avatar_url ?? undefined} name={label} className="size-4 shrink-0 rounded-full text-3xs" />
                     <FadeText className="min-w-0 flex-1">{label}</FadeText>
                     {selected && (
                       <Icon icon={Tick02Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
@@ -622,6 +668,7 @@ export function ChannelBoardView({
               [
                 { id: "all", label: "All" },
                 { id: "active", label: "Active" },
+                { id: "needs_review", label: "Needs review" },
                 { id: "agents", label: "Agents" },
                 { id: "unassigned", label: "Unassigned" },
               ] as const
@@ -702,7 +749,9 @@ export function ChannelBoardView({
           </div>
           <h2 className="mt-4 text-sm font-medium text-foreground">No tasks yet</h2>
           <p className="mt-1 max-w-xs text-xs text-muted-foreground">
-            Queue work for teammates and agents, or promote any channel message into a task.
+            {channelId
+              ? "Queue work for teammates and agents, or promote any channel message into a task."
+              : "Queue work for teammates and agents across projects and channels."}
           </p>
           <form
             onSubmit={(e) => void handleQuickAddSubmit("queued", e)}
@@ -836,6 +885,7 @@ export function ChannelBoardView({
                       const hasBlocked = Boolean(task.blocked_by_task_id);
                       const hasThread = Boolean(task.chat_id);
                       const relTime = formatCompactRelative(task.updated_at);
+                      const contextLabel = getContextLabel(task);
 
                       return (
                         <div
@@ -873,6 +923,11 @@ export function ChannelBoardView({
                           </div>
 
                           <div className="flex shrink-0 items-center gap-2.5 text-xs text-muted-foreground">
+                            {contextLabel && (
+                              <FadeText className="hidden min-w-0 max-w-[20ch] text-xs text-muted-foreground/75 md:block">
+                                {contextLabel}
+                              </FadeText>
+                            )}
                             {hasBlocked && (
                               <span
                                 title="Blocked by another task"
@@ -1007,6 +1062,7 @@ export function ChannelBoardView({
                       const hasBlocked = Boolean(task.blocked_by_task_id);
                       const hasThread = Boolean(task.chat_id);
                       const relTime = formatCompactRelative(task.updated_at);
+                      const contextLabel = getContextLabel(task);
 
                       return (
                         <div
@@ -1048,6 +1104,12 @@ export function ChannelBoardView({
                             <p className="mt-1 line-clamp-1 text-xs text-muted-foreground/75">
                               {task.description.trim().replace(/\s+/g, " ")}
                             </p>
+                          )}
+
+                          {contextLabel && (
+                            <FadeText className="mt-1.5 text-xs text-muted-foreground/75">
+                              {contextLabel}
+                            </FadeText>
                           )}
 
                           <div className="mt-2.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">

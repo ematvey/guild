@@ -120,8 +120,8 @@ export interface SocketHandlers {
   onChannelState?: (payload: { channel: ChannelSummary; messages: ChannelMessage[]; has_more: boolean }) => void;
   /** Live messages pushed to an open channel. */
   onChannelMessages?: (payload: { channel_id: string; messages: ChannelMessage[] }) => void;
-  /** Live task board snapshot pushed for a channel. */
-  onChannelTasks?: (payload: { channel_id: string; tasks: ChannelTask[] }) => void;
+  /** Live task board snapshot pushed for a channel (or all visible tasks when channel_id is null). */
+  onChannelTasks?: (payload: { channel_id: string | null; tasks: ChannelTask[] }) => void;
   /** The member's personal OAuth and org-managed integration connections. */
   onMemberConnections?: (requiredMissingCount: number, connections: MemberConnection[]) => void;
   /** The member's connected external MCP clients. */
@@ -312,7 +312,7 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
       return;
     case "channel_tasks":
       handlers.onChannelTasks?.({
-        channel_id: message.channel_id,
+        channel_id: message.channel_id ?? null,
         tasks: message.tasks,
       });
       return;

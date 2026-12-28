@@ -1306,15 +1306,32 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 		var msg struct {
 			OrgID     string `json:"org_id"`
 			ChannelID string `json:"channel_id"`
+			ProjectID string `json:"project_id"`
+			TaskID    string `json:"task_id"`
 		}
-		if json.Unmarshal([]byte(payload), &msg) == nil && msg.OrgID != "" && msg.ChannelID != "" && f.providers.ChannelTasks != nil {
-			for _, m := range f.hub.MembersOfOrg(msg.OrgID) {
-				if m == nil || m.Sink == nil || !m.Sink.MatchesChannel(msg.ChannelID) || !sinkAllows(m.Sink, "channel_tasks") {
-					continue
-				}
-				if raw, err := f.providers.ChannelTasks(ctx, m.OrgID, m.UserID, msg.ChannelID); err == nil {
-					if len(raw) == 0 || string(raw) == "null" {
-						raw = json.RawMessage("[]")
+		if json.Unmarshal([]byte(payload), &msg) == nil && msg.OrgID != "" && f.providers.ChannelTasks != nil {
+			members := f.hub.MembersOfOrg(msg.OrgID)
+			if msg.ChannelID != "" {
+				chTasksByUser := make(map[string]json.RawMessage)
+				for _, m := range members {
+					if m == nil || m.Sink == nil || !m.Sink.MatchesChannel(msg.ChannelID) || !sinkAllows(m.Sink, "channel_tasks") {
+						continue
+					}
+					raw, cached := chTasksByUser[m.UserID]
+					if !cached {
+						var err error
+						raw, err = f.providers.ChannelTasks(ctx, m.OrgID, m.UserID, msg.ChannelID)
+						if err != nil {
+							chTasksByUser[m.UserID] = nil
+							continue
+						}
+						if len(raw) == 0 || string(raw) == "null" {
+							raw = json.RawMessage("[]")
+						}
+						chTasksByUser[m.UserID] = raw
+					}
+					if raw == nil {
+						continue
 					}
 					m.Sink.Send(ServerFrame{
 						Type:      "channel_tasks",
@@ -1322,6 +1339,32 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 						Tasks:     raw,
 					})
 				}
+			}
+			allTasksByUser := make(map[string]json.RawMessage)
+			for _, m := range members {
+				if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "channel_tasks") {
+					continue
+				}
+				raw, cached := allTasksByUser[m.UserID]
+				if !cached {
+					var err error
+					raw, err = f.providers.ChannelTasks(ctx, m.OrgID, m.UserID, "")
+					if err != nil {
+						allTasksByUser[m.UserID] = nil
+						continue
+					}
+					if len(raw) == 0 || string(raw) == "null" {
+						raw = json.RawMessage("[]")
+					}
+					allTasksByUser[m.UserID] = raw
+				}
+				if raw == nil {
+					continue
+				}
+				m.Sink.Send(ServerFrame{
+					Type:  "channel_tasks",
+					Tasks: raw,
+				})
 			}
 		}
 	case "guild_member_connections":

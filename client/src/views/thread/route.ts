@@ -92,6 +92,10 @@ export interface ChatRoute {
   chatId: string | null;
   /** Project context (deep-linked /project/<id>). */
   projectId: string | null;
+  /** Active view on a Project surface (`/project/<id>` vs `/project/<id>/tasks`). */
+  projectView?: "overview" | "tasks";
+  /** Open task detail drawer on a Project's tasks view (`/project/<id>/tasks/<task_id>`). */
+  projectTaskId?: string | null;
   overlay: ChatOverlay;
   projectsPage?: boolean;
   /** Active tab on the Projects directory (`/projects`, `/projects/shared`, `/projects/archived`). */
@@ -99,6 +103,9 @@ export interface ChatRoute {
   connectionsPage?: boolean;
   connectionDetail?: ConnectionDetailRef | null;
   attentionPage?: boolean;
+  /** Global Tasks surface (`/tasks` and `/tasks/<task_id>`). */
+  tasksPage?: boolean;
+  tasksTaskId?: string | null;
   searchOpen?: boolean;
   historyFilter?: "chats" | "tasks";
   /** The skills page route, or null when the URL is not a skills one. */
@@ -184,7 +191,8 @@ export function isPersonalSettingsRoute(route: ChatRoute): boolean {
     (route.channels ?? null) === null &&
     !route.projectsPage &&
     !route.connectionsPage &&
-    !route.attentionPage
+    !route.attentionPage &&
+    !route.tasksPage
   );
 }
 
@@ -345,6 +353,23 @@ const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
     return {
       chatId: null,
       projectId,
+      tab,
+      overlay: null,
+      skills: null,
+      agents: null,
+      settingsSection: null,
+      settingsDetail: null,
+      usage,
+      newChat: false,
+    };
+  }
+  if (projectId !== null && parts[0] === "tasks") {
+    const projectTaskId = parts[1] ?? null;
+    return {
+      chatId: null,
+      projectId,
+      projectView: "tasks",
+      ...(projectTaskId ? { projectTaskId } : {}),
       tab,
       overlay: null,
       skills: null,
@@ -572,13 +597,37 @@ function parseAttentionRoute(pathname: string): boolean {
   return pathname.replace(/\/+$/, "") === "/attention";
 }
 
+function parseTasksRoute(
+  pathname: string,
+): { matched: false } | { matched: true; taskId: string | null; invalid?: true } {
+  if (/^\/tasks\/?$/.test(pathname)) {
+    return { matched: true, taskId: null };
+  }
+  if (!pathname.startsWith("/tasks/")) {
+    return { matched: false };
+  }
+  const rest = pathname.slice("/tasks/".length).replace(/\/+$/, "");
+  const parts = rest.split("/").filter(Boolean);
+  if (parts.length === 1) {
+    const taskId = decodeSegment(parts[0]!);
+    if (!taskId) return { matched: true, taskId: null, invalid: true };
+    return { matched: true, taskId };
+  }
+  return { matched: true, taskId: null, invalid: true };
+}
+
 export const parseChatRoute = (pathname: string, search = ""): ChatRoute => {
   const projRoute = parseProjectsRoute(pathname);
   const projectsPage = projRoute.matched;
   const connRoute = parseConnectionsRoute(pathname);
   const connectionsPage = connRoute.matched;
   const attentionPage = parseAttentionRoute(pathname);
-  const route = parseBaseChatRoute(projectsPage || connectionsPage || attentionPage ? "/chats" : pathname, search);
+  const tasksRoute = parseTasksRoute(pathname);
+  const tasksPage = tasksRoute.matched;
+  const route = parseBaseChatRoute(
+    projectsPage || connectionsPage || attentionPage || tasksPage ? "/chats" : pathname,
+    search,
+  );
   const query = new URLSearchParams(search);
   const filter = query.get("history");
   const rawSeq = parsePreviewInt(query.get("seq"));
@@ -590,6 +639,9 @@ export const parseChatRoute = (pathname: string, search = ""): ChatRoute => {
     ...(connRoute.matched && connRoute.detail ? { connectionDetail: connRoute.detail } : {}),
     ...(connRoute.matched && connRoute.invalid ? { invalid: true as const } : {}),
     ...(attentionPage ? { attentionPage: true } : {}),
+    ...(tasksPage ? { tasksPage: true } : {}),
+    ...(tasksRoute.matched && tasksRoute.taskId ? { tasksTaskId: tasksRoute.taskId } : {}),
+    ...(tasksRoute.matched && tasksRoute.invalid ? { invalid: true as const } : {}),
     ...(query.get("search") === "1" ? { searchOpen: true } : {}),
     ...(filter === "chats" || filter === "tasks" ? { historyFilter: filter } : {}),
     ...(messageSeq !== undefined ? { messageSeq } : {}),
@@ -675,10 +727,14 @@ export interface RoutePatch {
   connectionsPage?: boolean;
   connectionDetail?: ConnectionDetailRef | null;
   attentionPage?: boolean;
+  tasksPage?: boolean;
+  tasksTaskId?: string | null;
   searchOpen?: boolean;
   historyFilter?: ChatRoute["historyFilter"] | null;
   chatId?: string | null;
   projectId?: string | null;
+  projectView?: "overview" | "tasks" | null;
+  projectTaskId?: string | null;
   overlay?: ChatOverlay;
   skills?: SkillsRoute | null;
   agents?: AgentsRoute | null;
@@ -718,11 +774,18 @@ export const CHAT_ROOT = {
 export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute => {
   const opensSpaces = next.spaces !== undefined && next.spaces !== null;
   const opensChannels = next.channels !== undefined && next.channels !== null;
+  const opensTasks =
+    next.tasksPage === true || (next.tasksTaskId !== undefined && next.tasksTaskId !== null);
   const chatId =
-    "chatId" in next ? (next.chatId as string | null) : opensSpaces || opensChannels ? null : route.chatId;
+    "chatId" in next ? (next.chatId as string | null) : opensSpaces || opensChannels || opensTasks ? null : route.chatId;
   const projectId =
-    "projectId" in next ? (next.projectId as string | null) : opensSpaces || opensChannels ? null : route.projectId;
-  const ov = "overlay" in next ? (next.overlay as ChatOverlay) : opensSpaces || opensChannels ? null : route.overlay;
+    "projectId" in next
+      ? (next.projectId as string | null)
+      : opensSpaces || opensChannels || opensTasks
+        ? null
+        : route.projectId;
+  const ov =
+    "overlay" in next ? (next.overlay as ChatOverlay) : opensSpaces || opensChannels || opensTasks ? null : route.overlay;
   // The skills page is replaced by anything that names a chat or opens a
   // dialog overlay — those are chat-context surfaces. An overlay close
   // (overlay: null) keeps it: the dialog was rendered over the skills page.
@@ -737,7 +800,8 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
           (next.overlay !== undefined && next.overlay !== null) ||
           opensApps ||
           opensSpaces ||
-          opensChannels
+          opensChannels ||
+          opensTasks
         ? null
         : route.skills;
   // The agents surface is chat-independent too: naming an agents route
@@ -749,7 +813,8 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
           (next.overlay !== undefined && next.overlay !== null) ||
           opensApps ||
           opensSpaces ||
-          opensChannels
+          opensChannels ||
+          opensTasks
         ? null
         : route.agents;
   // The Apps page is chat-independent like the others.
@@ -761,6 +826,7 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
           opensOther ||
           opensSpaces ||
           opensChannels ||
+          opensTasks ||
           "tab" in next
         ? null
         : (route.apps ?? null);
@@ -776,7 +842,8 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
           "tab" in next ||
           next.projectsPage === true ||
           next.connectionsPage === true ||
-          next.attentionPage === true
+          next.attentionPage === true ||
+          opensTasks
         ? null
         : (route.spaces ?? null);
   // The Channels surface is chat-independent like Spaces and Apps.
@@ -791,7 +858,8 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
           "tab" in next ||
           next.projectsPage === true ||
           next.connectionsPage === true ||
-          next.attentionPage === true
+          next.attentionPage === true ||
+          opensTasks
         ? null
         : (route.channels ?? null);
   // A surface owns the whole address, so the tab is the chat root's — the
@@ -854,7 +922,8 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
           onSurface ||
           ov !== null ||
           next.connectionsPage === true ||
-          next.attentionPage === true
+          next.attentionPage === true ||
+          opensTasks
         ));
   const projectsTab: ProjectsDirectoryTab | undefined = !projectsPage
     ? undefined
@@ -875,7 +944,8 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
         onSurface ||
         ov !== null ||
         next.projectsPage === true ||
-        next.attentionPage === true
+        next.attentionPage === true ||
+        opensTasks
       ));
   const connectionDetail = !connectionsPage
     ? null
@@ -892,12 +962,76 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
         onSurface ||
         ov !== null ||
         next.projectsPage === true ||
-        next.connectionsPage === true
+        next.connectionsPage === true ||
+        opensTasks
       ));
+  const tasksPage =
+    next.tasksPage ??
+    (opensTasks
+      ? true
+      : route.tasksPage &&
+        !(
+          "chatId" in next ||
+          ("projectId" in next && next.projectId !== null) ||
+          "tab" in next ||
+          opensOther ||
+          onSurface ||
+          ov !== null ||
+          next.projectsPage === true ||
+          next.connectionsPage === true ||
+          next.attentionPage === true
+        ));
+  const tasksTaskId = !tasksPage
+    ? null
+    : "tasksTaskId" in next
+      ? (next.tasksTaskId ?? null)
+      : next.tasksPage === true && !route.tasksPage
+        ? null
+        : (route.tasksTaskId ?? null);
+  const onProjectHome =
+    projectId !== null &&
+    chatId === null &&
+    !newChat &&
+    !onSurface &&
+    ov === null &&
+    tab !== "settings" &&
+    !projectsPage &&
+    !connectionsPage &&
+    !attentionPage &&
+    !tasksPage;
+  const switchedProject = "projectId" in next && next.projectId !== route.projectId;
+  const projectView: "tasks" | undefined = !onProjectHome
+    ? undefined
+    : "projectView" in next
+      ? next.projectView === "tasks"
+        ? "tasks"
+        : undefined
+      : "projectTaskId" in next && next.projectTaskId !== null && next.projectTaskId !== undefined
+        ? "tasks"
+        : switchedProject
+          ? undefined
+          : route.projectView === "tasks"
+            ? "tasks"
+            : undefined;
+  const projectTaskId =
+    projectView !== "tasks"
+      ? null
+      : "projectTaskId" in next
+        ? (next.projectTaskId ?? null)
+        : switchedProject
+          ? null
+          : (route.projectTaskId ?? null);
   const searchOpen = next.searchOpen ?? (route.searchOpen && Object.keys(next).every((key) => key === "historyFilter"));
   const historyFilter = "historyFilter" in next ? next.historyFilter : route.historyFilter;
   const messageSeq =
-    chatId === null || ov !== null || onSurface || tab === "settings" || projectsPage || connectionsPage || attentionPage
+    chatId === null ||
+    ov !== null ||
+    onSurface ||
+    tab === "settings" ||
+    projectsPage ||
+    connectionsPage ||
+    attentionPage ||
+    tasksPage
       ? null
       : "messageSeq" in next
         ? typeof next.messageSeq === "number" && Number.isSafeInteger(next.messageSeq) && next.messageSeq >= 1
@@ -909,11 +1043,15 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
   return {
     chatId,
     projectId,
+    ...(projectView ? { projectView } : {}),
+    ...(projectTaskId ? { projectTaskId } : {}),
     ...(projectsPage ? { projectsPage: true } : {}),
     ...(projectsTab ? { projectsTab } : {}),
     ...(connectionsPage ? { connectionsPage: true } : {}),
     ...(connectionDetail ? { connectionDetail } : {}),
     ...(attentionPage ? { attentionPage: true } : {}),
+    ...(tasksPage ? { tasksPage: true } : {}),
+    ...(tasksTaskId ? { tasksTaskId } : {}),
     ...(searchOpen ? { searchOpen: true } : {}),
     ...(historyFilter ? { historyFilter } : {}),
     ...(messageSeq !== null ? { messageSeq } : {}),
@@ -988,6 +1126,8 @@ export const chatRoutePath = (
   apps: AppsRoute | null = null,
   spaces: SpacesRoute | null = null,
   channels: ChannelsRoute | null = null,
+  projectView?: "overview" | "tasks",
+  projectTaskId: string | null = null,
 ): string => {
   // The agents surface is chat-independent: its route owns the whole URL.
   if (agents !== null) return agentsRoutePath(agents);
@@ -1000,6 +1140,11 @@ export const chatRoutePath = (
   if (overlay === null && chatId === null && newChat && tab !== "settings") {
     if (projectId) return `/project/${encodeURIComponent(projectId)}/new`;
     return "/chats/new";
+  }
+  if (overlay === null && chatId === null && !newChat && projectId && projectView === "tasks" && tab !== "settings") {
+    return projectTaskId
+      ? `/project/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(projectTaskId)}`
+      : `/project/${encodeURIComponent(projectId)}/tasks`;
   }
   const base = projectId
     ? `/project/${encodeURIComponent(projectId)}${chatId ? `/thread/${encodeURIComponent(chatId)}` : ""}`

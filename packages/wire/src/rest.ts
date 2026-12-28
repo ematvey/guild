@@ -1302,10 +1302,11 @@ export interface ChannelMessage {
 /** Workflow status of one task on a Channel's shared task board. */
 export type ChannelTaskStatus = "queued" | "in_progress" | "blocked" | "needs_review" | "done";
 
-/** One task on a Channel's shared task board. */
+/** One task on a Channel's or org's shared task board. */
 export interface ChannelTask {
   id: string;
-  channel_id: string;
+  channel_id: string | null;
+  project_id: string | null;
   title: string;
   description: string;
   status: ChannelTaskStatus;

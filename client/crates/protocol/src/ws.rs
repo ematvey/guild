@@ -140,11 +140,12 @@ pub struct ChannelMessage {
     pub created_at: String,
 }
 
-/// One task on a Channel's shared task board.
+/// One task on a Channel's or org's shared task board.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ChannelTask {
     pub id: Uuid,
-    pub channel_id: Uuid,
+    pub channel_id: Option<String>,
+    pub project_id: Option<String>,
     pub title: String,
     pub description: String,
     pub status: String,
@@ -477,11 +478,11 @@ pub enum WsServerMsg {
         channel_id: Uuid,
         messages: Vec<ChannelMessage>,
     },
-    /// Authoritative snapshot of all tasks on a Channel's shared task board.
-    /// Sent inside the channel's sync bracket and whenever a task changes.
-    /// Daemons tag-peek and ignore it.
+    /// Authoritative snapshot of tasks on a Channel's shared task board, or all
+    /// org-wide visible tasks when channel_id is None. Sent inside the channel's
+    /// sync bracket and whenever a task changes. Daemons tag-peek and ignore it.
     ChannelTasks {
-        channel_id: String,
+        channel_id: Option<String>,
         tasks: Vec<ChannelTask>,
     },
     /// The member's personal OAuth and org-managed integration connections

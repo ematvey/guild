@@ -25,6 +25,7 @@ import { CreateChannelDialog } from "../channels/CreateChannelDialog";
 import { resetChannelsStore } from "../channels/channels-store";
 import { resetChannelTasksStore } from "../channels/channel-tasks-store";
 import { AttentionPage } from "../attention/AttentionPage";
+import { TasksPage } from "../tasks/TasksPage";
 import { ProjectWorkspaceView } from "../projects/ProjectWorkspaceView";
 import { ProjectsDirectoryView } from "../projects/ProjectsDirectoryView";
 import { ConnectionsPage } from "../connections/ConnectionsPage";
@@ -148,6 +149,7 @@ function ThreadView(props: ThreadProps) {
       !projectsDestination &&
       !route.connectionsPage &&
       !route.attentionPage &&
+      !route.tasksPage &&
       route.overlay === null
     ) {
       lastChat.current = { chatId: route.chatId, projectId: route.projectId };
@@ -157,6 +159,7 @@ function ThreadView(props: ThreadProps) {
     projectsDestination,
     route.connectionsPage,
     route.attentionPage,
+    route.tasksPage,
     route.chatId,
     route.projectId,
     route.overlay,
@@ -272,6 +275,10 @@ function ThreadView(props: ThreadProps) {
   const openAttention = useCallback(() => {
     if (isMobile) setOpen(false);
     pushRoute({ ...CHAT_ROOT, tab: "chats", agents: null, attentionPage: true });
+  }, [isMobile, pushRoute]);
+  const openTasks = useCallback(() => {
+    if (isMobile) setOpen(false);
+    pushRoute({ ...CHAT_ROOT, tab: "chats", agents: null, tasksPage: true, tasksTaskId: null });
   }, [isMobile, pushRoute]);
   const openSpaceDoc = useCallback(
     (spaceId: string, docId: string, chunk?: number | null, page?: number | null) => {
@@ -472,6 +479,15 @@ function ThreadView(props: ThreadProps) {
     <RoutePage title="Attention" onOpenDrawer={openDrawerFromContent}>
       <AttentionPage onOpenChat={openChat} onOpenChannel={openChannel} />
     </RoutePage>
+  ) : route.tasksPage ? (
+    <RoutePage title="Tasks" onOpenDrawer={openDrawerFromContent}>
+      <TasksPage
+        taskId={route.tasksTaskId ?? null}
+        onOpenTask={(nextTaskId) => pushRoute({ tasksPage: true, tasksTaskId: nextTaskId })}
+        onCloseTask={() => pushRoute({ tasksPage: true, tasksTaskId: null })}
+        onOpenChat={openChat}
+      />
+    </RoutePage>
   ) : route.connectionsPage ? (
     <RoutePage title="Connections" onOpenDrawer={openDrawerFromContent}>
       <ConnectionsPage
@@ -485,6 +501,29 @@ function ThreadView(props: ThreadProps) {
         projectId={route.projectId}
         email={email}
         chatId={route.chatId}
+        view={route.projectView ?? "overview"}
+        taskId={route.projectTaskId ?? null}
+        onChangeView={(nextView) =>
+          pushRoute({
+            projectId: route.projectId,
+            projectView: nextView,
+            projectTaskId: null,
+          })
+        }
+        onOpenTask={(nextTaskId) =>
+          pushRoute({
+            projectId: route.projectId,
+            projectView: "tasks",
+            projectTaskId: nextTaskId,
+          })
+        }
+        onCloseTask={() =>
+          pushRoute({
+            projectId: route.projectId,
+            projectView: "tasks",
+            projectTaskId: null,
+          })
+        }
         onNavigateSpace={(next, opts) => pushRoute({ spaces: next }, opts)}
         onOpenChat={openChat}
         onNewChat={newChatInProject}
@@ -679,6 +718,7 @@ function ThreadView(props: ThreadProps) {
           onBackToApp={backToApp}
           onOpenConnections={openConnections}
           onOpenAttention={openAttention}
+          onOpenTasks={openTasks}
           email={email}
           displayName={displayName}
           avatarUrl={avatarUrl}
@@ -723,6 +763,7 @@ function ThreadView(props: ThreadProps) {
         suppress={
           route.connectionsPage === true ||
           route.attentionPage === true ||
+          route.tasksPage === true ||
           route.overlay !== null ||
           !onboarded ||
           createProjectOpen ||

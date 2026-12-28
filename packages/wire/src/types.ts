@@ -284,8 +284,8 @@ export type ServerFrame =
   | { type: "channel_state"; channel: ChannelSummary; messages: ChannelMessage[]; has_more: boolean }
   /** Incremental durable messages appended to a Channel the socket is currently viewing. */
   | { type: "channel_messages"; channel_id: Uuid; messages: ChannelMessage[] }
-  /** Authoritative snapshot of all tasks on a Channel's shared task board. */
-  | { type: "channel_tasks"; channel_id: Uuid; tasks: ChannelTask[] }
+  /** Authoritative snapshot of tasks on a Channel's shared task board, or all org-wide visible tasks when channel_id is null. */
+  | { type: "channel_tasks"; channel_id: string | null; tasks: ChannelTask[] }
   /** The member's personal OAuth and org-managed integration connections. */
   | {
       type: "member_connections";

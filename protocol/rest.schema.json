@@ -2242,11 +2242,12 @@
       }
     },
     "ChannelTask": {
-      "description": "One task on a Channel's shared task board.",
+      "description": "One task on a Channel's or org's shared task board.",
       "type": "object",
       "required": [
         "id",
         "channel_id",
+        "project_id",
         "title",
         "description",
         "status",
@@ -2270,7 +2271,8 @@
       "additionalProperties": false,
       "properties": {
         "id": { "$ref": "#/$defs/Uuid" },
-        "channel_id": { "$ref": "#/$defs/Uuid" },
+        "channel_id": { "type": ["string", "null"] },
+        "project_id": { "type": ["string", "null"] },
         "title": { "type": "string" },
         "description": { "type": "string" },
         "status": { "enum": ["queued", "in_progress", "blocked", "needs_review", "done"] },

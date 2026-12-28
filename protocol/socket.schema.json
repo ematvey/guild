@@ -793,13 +793,13 @@
       }
     },
     "ChannelTasks": {
-      "description": "Authoritative snapshot of all tasks on a Channel's shared task board. Sent inside the channel's sync bracket and whenever any task in the channel changes.",
+      "description": "Authoritative snapshot of tasks on a Channel's shared task board, or all org-wide visible tasks when channel_id is null. Sent inside the channel's sync bracket and whenever tasks change.",
       "type": "object",
       "required": ["type", "channel_id", "tasks"],
       "additionalProperties": false,
       "properties": {
         "type": { "const": "channel_tasks" },
-        "channel_id": { "$ref": "#/$defs/Uuid" },
+        "channel_id": { "type": ["string", "null"] },
         "tasks": {
           "type": "array",
           "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/ChannelTask" }

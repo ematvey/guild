@@ -1,4 +1,5 @@
-// Channel Tasks REST API client: per-channel Kanban task boards and agent runs.
+// Tasks REST API client: first-class tasks across global `/tasks`, projects,
+// and channels, plus legacy channel-scoped helpers.
 
 import type { ChannelTask, ChannelTaskStatus } from "@guild/wire/rest";
 import { request } from "./request";
@@ -9,6 +10,8 @@ export interface CreateChannelTaskRequest {
   title: string;
   description?: string;
   status?: ChannelTaskStatus;
+  channel_id?: string | null;
+  project_id?: string | null;
   assignee_type?: "member" | "profile" | null;
   assignee_id?: string | null;
   parent_task_id?: string | null;
@@ -21,11 +24,73 @@ export interface UpdateChannelTaskRequest {
   title?: string;
   description?: string;
   status?: ChannelTaskStatus;
+  channel_id?: string | null;
+  project_id?: string | null;
   assignee_type?: "member" | "profile" | null;
   assignee_id?: string | null;
   parent_task_id?: string | null;
   blocked_by_task_id?: string | null;
   position?: number;
+}
+
+export interface ListTasksParams {
+  channelId?: string;
+  projectId?: string;
+  status?: ChannelTaskStatus;
+  mine?: boolean;
+  needsReview?: boolean;
+}
+
+/** Lists tasks visible to the caller, optionally filtered by channel, project, or status. */
+export async function listAllTasks(params?: ListTasksParams): Promise<ChannelTask[]> {
+  const qs = new URLSearchParams();
+  if (params?.channelId) qs.set("channel_id", params.channelId);
+  if (params?.projectId) qs.set("project_id", params.projectId);
+  if (params?.status) qs.set("status", params.status);
+  if (params?.mine) qs.set("mine", "true");
+  if (params?.needsReview) qs.set("needs_review", "true");
+  const suffix = qs.size > 0 ? `?${qs.toString()}` : "";
+  const res = await request<{ tasks?: ChannelTask[] }>("GET", `/api/v1/tasks${suffix}`);
+  return res?.tasks ?? [];
+}
+
+/** Creates a new first-class task (standalone, project-linked, or channel-linked). */
+export async function createTask(input: CreateChannelTaskRequest): Promise<ChannelTask> {
+  return request<ChannelTask>("POST", "/api/v1/tasks", input);
+}
+
+/** Updates fields on an existing task. */
+export async function updateTask(
+  taskId: string,
+  patch: UpdateChannelTaskRequest,
+): Promise<ChannelTask> {
+  return request<ChannelTask>("PATCH", `/api/v1/tasks/${encodeURIComponent(taskId)}`, patch);
+}
+
+/** Deletes a task. */
+export async function deleteTask(taskId: string): Promise<void> {
+  await request<{ ok: boolean }>("DELETE", `/api/v1/tasks/${encodeURIComponent(taskId)}`);
+}
+
+/** Atomically claims a queued task (throws 409 ApiError if already claimed). */
+export async function claimTask(
+  taskId: string,
+  expectedClaimVersion?: number,
+): Promise<ChannelTask> {
+  const body =
+    expectedClaimVersion !== undefined
+      ? { expected_claim_version: expectedClaimVersion }
+      : undefined;
+  return request<ChannelTask>(
+    "POST",
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/claim`,
+    body,
+  );
+}
+
+/** Triggers a run for a task assigned to an Execution Profile. */
+export async function runTask(taskId: string): Promise<ChannelTask> {
+  return request<ChannelTask>("POST", `/api/v1/tasks/${encodeURIComponent(taskId)}/run`);
 }
 
 /** Lists all tasks for a channel. */

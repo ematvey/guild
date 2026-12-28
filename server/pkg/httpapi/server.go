@@ -918,6 +918,13 @@ func NewApp(
 	}
 	providers.ChannelTasks = func(ctx context.Context, orgID, userID, channelID string) (json.RawMessage, error) {
 		isAdmin := channelAdminLookup(ctx, userID)
+		if channelID == "" {
+			tasks, err := channelsStore.ListVisibleTasks(ctx, orgID, userID, isAdmin, channels.ListTasksFilter{})
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(tasks)
+		}
 		tasks, err := channelsStore.ListTasks(ctx, orgID, userID, isAdmin, channelID)
 		if err != nil {
 			return nil, err
@@ -1866,6 +1873,7 @@ func (r *channelHeadlessRunner) RunProfile(ctx context.Context, orgID, callerUse
 						}
 					}
 					return channels.HeadlessRunResult{
+						ChatID:       cmd.ChatID,
 						Status:       status,
 						FinalText:    finalText,
 						ErrorMessage: errMsg,
@@ -1886,6 +1894,7 @@ pollFallback:
 		switch view.Status {
 		case "completed", "succeeded", "failed", "cancelled":
 			return channels.HeadlessRunResult{
+				ChatID:       cmd.ChatID,
 				Status:       view.Status,
 				FinalText:    view.FinalText,
 				ErrorMessage: view.ErrorMessage,

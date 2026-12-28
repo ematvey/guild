@@ -70,6 +70,7 @@ import {
   type LocalProjectFolder,
 } from "../../lib/api/projects";
 import { createSpace, type SpaceSummary } from "../../lib/api/spaces";
+import { listAllTasks } from "../../lib/api/channel-tasks";
 import { readDraft, removeDraft, scopedDraftStorage, writeDraft } from "../../lib/drafts";
 import { useMachines } from "../../lib/machines-store";
 import type { DraftAttachment } from "../../lib/outgoing-command";
@@ -77,6 +78,10 @@ import { relativeTime } from "../../lib/relative-time";
 import { apiUrl, shareableUrl } from "../../lib/session";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { AccessPanel } from "../access/AccessPanel";
+import { listAccessPeople } from "../access/access-api";
+import { ChannelBoardView, type TaskAssigneePerson } from "../channels/ChannelBoardView";
+import { ChannelTaskDrawer } from "../channels/ChannelTaskDrawer";
+import { applyProjectTasks, useProjectTasks } from "../channels/channel-tasks-store";
 import type { SpacesRoute } from "../spaces/spaces-route";
 import { useSpaces } from "../spaces/spaces-store";
 import { APPROVAL_MODES } from "../thread/approval";
@@ -292,6 +297,11 @@ export interface ProjectWorkspaceViewProps {
   /** Authenticated member email used to scope persisted Project Home drafts. */
   email?: string;
   chatId?: string | null;
+  view?: "overview" | "tasks";
+  taskId?: string | null;
+  onChangeView?: (view: "overview" | "tasks") => void;
+  onOpenTask?: (taskId: string) => void;
+  onCloseTask?: () => void;
   onNavigateSpace?: (next: SpacesRoute, opts?: { replace?: boolean }) => void;
   onOpenChat: (chatId: string) => void;
   onNewChat: (project: PickedProject) => void;
@@ -310,6 +320,11 @@ export function ProjectWorkspaceView({
   projectId,
   email = "",
   chatId = null,
+  view = "overview",
+  taskId = null,
+  onChangeView,
+  onOpenTask,
+  onCloseTask,
   onNavigateSpace,
   onOpenChat,
   onNewChat,
@@ -319,6 +334,43 @@ export function ProjectWorkspaceView({
 }: ProjectWorkspaceViewProps) {
   const projects = projectsStore.use();
   const archivedProjects = archivedProjectsStore.use();
+  const { tasks: projectTasks, loaded: projectTasksLoaded } = useProjectTasks(projectId);
+  const [taskPeople, setTaskPeople] = useState<TaskAssigneePerson[]>([]);
+
+  useEffect(() => {
+    if (projectTasksLoaded) return;
+    let cancelled = false;
+    void listAllTasks({ projectId })
+      .then((list) => {
+        if (!cancelled) applyProjectTasks(projectId, list);
+      })
+      .catch(() => {
+        /* live socket frames will populate tasks when available */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, projectTasksLoaded]);
+
+  useEffect(() => {
+    if (view !== "tasks") return;
+    let cancelled = false;
+    void listAccessPeople()
+      .then((list) => {
+        if (!cancelled) setTaskPeople(list);
+      })
+      .catch(() => {
+        /* ignore people fetch failure */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [view]);
+
+  const activeProjectTaskCount = useMemo(
+    () => projectTasks.filter((t) => t.status !== "done").length,
+    [projectTasks],
+  );
   const { chats, grouping, archivedRows } = useSidebarRows();
   const pagination = chatPaginationStore.use();
   const projectPagination = pagination.projects[projectId];
@@ -979,8 +1031,11 @@ export function ProjectWorkspaceView({
   const approvalFullLabel =
     approval.approvalMode === "default" ? approval.accountDefault : APPROVAL_MODES[approval.approvalMode].label;
 
+  const taskDrawerOpen = view === "tasks" && taskId !== null && taskId !== "";
+
   return (
-    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+    <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background">
+      <div className={`min-h-0 min-w-0 flex-1 flex-col ${taskDrawerOpen ? "hidden md:flex" : "flex"}`}>
       {/* Unified borderless liquid-glass top bar on Project Home */}
       <div
         {...titleBarDragDeep}
@@ -988,27 +1043,62 @@ export function ProjectWorkspaceView({
           event.preventDefault();
           setHeaderContextPoint({ x: event.clientX, y: event.clientY });
         }}
-        className={`guild-liquid-glass-header flex ${TOP_ROW} shrink-0 items-center justify-between gap-2 px-3 sm:gap-3 sm:px-4 ${CAPTION_BUTTONS_INSET}`}
+        className={`guild-liquid-glass-header flex ${TOP_ROW} shrink-0 items-center justify-between gap-2 px-3 sm:gap-3 sm:px-4 ${taskDrawerOpen ? "" : CAPTION_BUTTONS_INSET}`}
       >
-        <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
-          {onBackToProjects && (
-            <>
-              <button
-                type="button"
-                onClick={onBackToProjects}
-                className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
-              >
-                Projects
-              </button>
-              <span aria-hidden="true" className="shrink-0 text-muted-foreground/50">
-                /
-              </span>
-            </>
-          )}
-          <FadeText as="span" className="min-w-0 max-w-64 flex-1 font-semibold text-foreground" fadeWidth={16}>
-            {project.name}
-          </FadeText>
-        </nav>
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
+          <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-sm">
+            {onBackToProjects && (
+              <>
+                <button
+                  type="button"
+                  onClick={onBackToProjects}
+                  className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  Projects
+                </button>
+                <span aria-hidden="true" className="shrink-0 text-muted-foreground/50">
+                  /
+                </span>
+              </>
+            )}
+            <FadeText as="span" className="min-w-0 max-w-64 font-semibold text-foreground" fadeWidth={16}>
+              {project.name}
+            </FadeText>
+          </nav>
+
+          {/* Overview / Tasks view tabs */}
+          <nav aria-label="Project views" className="ml-2 flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              aria-current={view === "overview" ? "page" : undefined}
+              onClick={() => onChangeView?.("overview")}
+              className={`relative px-2 py-1 text-sm transition-colors ${
+                view === "overview"
+                  ? "font-medium text-foreground after:absolute after:inset-x-2 after:-bottom-[7px] after:h-[2px] after:bg-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              Overview
+            </button>
+            <button
+              type="button"
+              aria-current={view === "tasks" ? "page" : undefined}
+              onClick={() => onChangeView?.("tasks")}
+              className={`relative inline-flex items-baseline gap-1 px-2 py-1 text-sm transition-colors ${
+                view === "tasks"
+                  ? "font-medium text-foreground after:absolute after:inset-x-2 after:-bottom-[7px] after:h-[2px] after:bg-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <span>Tasks</span>
+              {activeProjectTaskCount > 0 && (
+                <span className="text-xs tabular-nums text-muted-foreground">
+                  {activeProjectTaskCount}
+                </span>
+              )}
+            </button>
+          </nav>
+        </div>
 
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
           {!isArchived && (
@@ -1030,7 +1120,17 @@ export function ProjectWorkspaceView({
         </PointerContextMenu>
       </div>
 
-      {/* Main full-width content surface */}
+      {view === "tasks" ? (
+        <ChannelBoardView
+          projectId={projectId}
+          tasks={projectTasks}
+          loaded={projectTasksLoaded}
+          members={taskPeople}
+          selectedTaskId={taskId}
+          onSelectTask={(nextTaskId) => onOpenTask?.(nextTaskId)}
+        />
+      ) : (
+      /* Main full-width content surface */
       <div ref={scrollRef} data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
         <div className="work-page-content pb-12 pt-20 sm:pb-16 sm:pt-24">
           {/* Project title, description & quiet metadata */}
@@ -1815,6 +1915,18 @@ export function ProjectWorkspaceView({
           </section>
         </div>
       </div>
+      )}
+      </div>
+
+      {/* Right-hand task detail drawer */}
+      {taskDrawerOpen && (
+        <ChannelTaskDrawer
+          taskId={taskId}
+          tasks={projectTasks}
+          onClose={() => onCloseTask?.()}
+          onOpenChat={onOpenChat}
+        />
+      )}
 
       {/* Share project dialog */}
       <Dialog open={shareOpen} onOpenChange={setShareOpen}>

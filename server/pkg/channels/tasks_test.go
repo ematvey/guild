@@ -337,3 +337,289 @@ func TestChannelTasksHTTPEndpointsAndRun(t *testing.T) {
 		t.Fatalf("DELETE /tasks status=%d body=%s", rr.Code, rr.Body.String())
 	}
 }
+
+func TestFirstClassTasksScopesAccessAndTopLevelHTTP(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	bobID := crypto.UUIDv7()
+	carolID := crypto.UUIDv7()
+	adminID := crypto.UUIDv7()
+	harnessID := crypto.UUIDv7()
+	profileID := crypto.UUIDv7()
+	projectID := crypto.UUIDv7()
+	chatID := crypto.UUIDv7()
+
+	mustExec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q, args...); err != nil {
+			t.Fatalf("exec %q: %v", q, err)
+		}
+	}
+
+	mustExec(`INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID)
+	mustExec(`INSERT INTO users (id, org_id, email, password_hash, role, display_name)
+		VALUES ($1, $5, 'alice@example.com', 'hash', 'member', 'Alice'),
+		       ($2, $5, 'bob@example.com', 'hash', 'member', 'Bob'),
+		       ($3, $5, 'carol@example.com', 'hash', 'member', 'Carol'),
+		       ($4, $5, 'admin@example.com', 'hash', 'admin', 'Admin')`,
+		aliceID, bobID, carolID, adminID, orgID)
+	mustExec(`INSERT INTO harnesses (id, org_id, slug, label, image_ref)
+		VALUES ($1, $2, 'codex', 'Codex', 'guild.example.com/codex:latest')`, harnessID, orgID)
+	mustExec(`INSERT INTO profiles (id, org_id, slug, label, harness_id)
+		VALUES ($1, $2, 'research-agent', 'Research Agent', $3)`, profileID, orgID, harnessID)
+	mustExec(`INSERT INTO projects (id, org_id, user_id, name, visibility)
+		VALUES ($1, $2, $3, 'Q4 Launch', 'private')`, projectID, orgID, aliceID)
+	mustExec(`INSERT INTO project_access (project_id, user_id, level)
+		VALUES ($1, $2, 'read'), ($1, $3, 'edit')`, projectID, bobID, carolID)
+	mustExec(`INSERT INTO chats (id, org_id, user_id, title)
+		VALUES ($1, $2, $3, 'Task Run Chat')`, chatID, orgID, aliceID)
+
+	store := channels.NewStore(pool)
+	ch, err := store.Create(ctx, orgID, aliceID, "eng", "Engineering", []access.Input{
+		{SubjectKind: access.SubjectUser, SubjectID: &bobID, Level: access.LevelRead},
+		{SubjectKind: access.SubjectUser, SubjectID: &carolID, Level: access.LevelEdit},
+	})
+	if err != nil {
+		t.Fatalf("Create channel: %v", err)
+	}
+
+	// 1. Standalone task created by Alice, unassigned -> Alice and Admin can see/edit, Bob & Carol cannot.
+	standalone, err := store.CreateTask(ctx, orgID, aliceID, false, "", channels.CreateTaskInput{
+		Title:       "Draft personal checklist",
+		Description: "Private standalone task",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask standalone: %v", err)
+	}
+	if standalone.ChannelID != nil || standalone.ProjectID != nil {
+		t.Fatalf("expected nil channel_id and project_id, got %+v", standalone)
+	}
+	if _, err := store.GetTaskByID(ctx, orgID, bobID, false, standalone.ID); err == nil {
+		t.Fatalf("expected bob GetTaskByID on alice's standalone task to fail")
+	}
+	if _, err := store.GetTaskByID(ctx, orgID, adminID, true, standalone.ID); err != nil {
+		t.Fatalf("expected admin GetTaskByID on standalone task to succeed: %v", err)
+	}
+
+	// Standalone task assigned to Bob -> Bob can read and update it, Carol cannot.
+	memberType := "member"
+	assignedStandalone, err := store.CreateTask(ctx, orgID, aliceID, false, "", channels.CreateTaskInput{
+		Title:        "Review spec",
+		AssigneeType: &memberType,
+		AssigneeID:   &bobID,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask assigned standalone: %v", err)
+	}
+	if _, err := store.GetTaskByID(ctx, orgID, bobID, false, assignedStandalone.ID); err != nil {
+		t.Fatalf("expected assignee bob to read standalone task: %v", err)
+	}
+	if _, err := store.ClaimTaskByID(ctx, orgID, bobID, false, assignedStandalone.ID, channels.ClaimTaskInput{}); err != nil {
+		t.Fatalf("expected assignee bob to claim standalone task: %v", err)
+	}
+	if _, err := store.GetTaskByID(ctx, orgID, carolID, false, assignedStandalone.ID); err == nil {
+		t.Fatalf("expected unrelated carol not to see standalone task")
+	}
+
+	// 2. Project-linked task: Bob (read-only on project) cannot create/edit; Carol (edit) and Alice (owner) can.
+	if _, err := store.CreateTask(ctx, orgID, bobID, false, "", channels.CreateTaskInput{
+		ProjectID: &projectID,
+		Title:     "Denied project task",
+	}); err == nil {
+		t.Fatalf("expected read-only bob CreateTask on project to fail")
+	}
+	projTask, err := store.CreateTask(ctx, orgID, carolID, false, "", channels.CreateTaskInput{
+		ProjectID: &projectID,
+		Title:     "Prepare launch checklist",
+	})
+	if err != nil {
+		t.Fatalf("carol CreateTask on project: %v", err)
+	}
+	if projTask.ChannelID != nil || projTask.ProjectID == nil || *projTask.ProjectID != projectID {
+		t.Fatalf("unexpected project task: %+v", projTask)
+	}
+	if _, err := store.GetTaskByID(ctx, orgID, bobID, false, projTask.ID); err != nil {
+		t.Fatalf("expected read-only bob to read project task: %v", err)
+	}
+	if _, err := store.ClaimTaskByID(ctx, orgID, bobID, false, projTask.ID, channels.ClaimTaskInput{}); err == nil {
+		t.Fatalf("expected read-only bob ClaimTaskByID on project task to fail")
+	}
+
+	// 3. Moving standalone task into a project Bob only has read access to is rejected.
+	if _, err := store.UpdateTaskByID(ctx, orgID, bobID, false, assignedStandalone.ID, channels.UpdateTaskPatch{
+		SetProjectID: true,
+		ProjectID:    &projectID,
+	}); err == nil {
+		t.Fatalf("expected moving task into read-only project to fail")
+	}
+
+	// 4. Channel + Project linked task.
+	bothTask, err := store.CreateTask(ctx, orgID, aliceID, false, "", channels.CreateTaskInput{
+		ChannelID: &ch.ID,
+		ProjectID: &projectID,
+		Title:     "Sync channel and project",
+		Status:    "needs_review",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask channel+project: %v", err)
+	}
+	if bothTask.ChannelID == nil || *bothTask.ChannelID != ch.ID || bothTask.ProjectID == nil || *bothTask.ProjectID != projectID {
+		t.Fatalf("unexpected bothTask: %+v", bothTask)
+	}
+
+	// 5. Top-level HTTP endpoints (/api/v1/tasks*).
+	runner := &fakeHeadlessRunner{
+		result: channels.HeadlessRunResult{
+			Status:    "completed",
+			FinalText: "Standalone task complete.",
+			ChatID:    chatID,
+		},
+		invoked: make(chan struct{}, 2),
+	}
+	dispatcher := channels.NewAgentDispatcher(store, nil, runner, nil)
+	runDone := make(chan struct{}, 1)
+	handler := channels.NewHandler(
+		store,
+		func(next http.Handler) http.Handler { return next },
+		func(ctx context.Context) (channels.Caller, bool) {
+			return channels.Caller{OrgID: orgID, UserID: aliceID, IsAdmin: false}, true
+		},
+	).WithTaskRunner(func(ctx context.Context, ev channels.TaskRunEvent) {
+		dispatcher.HandleTaskRun(ctx, ev)
+		runDone <- struct{}{}
+	})
+
+	mux := http.NewServeMux()
+	handler.RegisterRoutes(mux)
+
+	doJSON := func(method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		var buf bytes.Buffer
+		if body != nil {
+			if err := json.NewEncoder(&buf).Encode(body); err != nil {
+				t.Fatalf("encode body: %v", err)
+			}
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, req)
+		return rr
+	}
+
+	// POST /api/v1/tasks (standalone with profile assignee) -> 201
+	rr := doJSON(http.MethodPost, "/api/v1/tasks", map[string]any{
+		"title":         "Run headless audit",
+		"description":   "Audit org metrics",
+		"assignee_type": "profile",
+		"assignee_id":   profileID,
+	})
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/tasks status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var topCreated channels.ChannelTask
+	if err := json.Unmarshal(rr.Body.Bytes(), &topCreated); err != nil {
+		t.Fatalf("decode topCreated: %v", err)
+	}
+	if topCreated.ChannelID != nil || topCreated.ProjectID != nil {
+		t.Fatalf("expected standalone task, got %+v", topCreated)
+	}
+
+	// GET /api/v1/tasks/{task_id} -> 200
+	rr = doJSON(http.MethodGet, "/api/v1/tasks/"+topCreated.ID, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/tasks/{id} status=%d body=%s", rr.Code, rr.Body.String())
+	}
+
+	// GET /api/v1/tasks?project_id=... -> returns projTask + bothTask (2)
+	rr = doJSON(http.MethodGet, "/api/v1/tasks?project_id="+projectID, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/tasks?project_id status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var projList struct {
+		Tasks []channels.ChannelTask `json:"tasks"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &projList); err != nil || len(projList.Tasks) != 2 {
+		t.Fatalf("expected 2 project tasks, got (%d, %v)", len(projList.Tasks), err)
+	}
+
+	// GET /api/v1/tasks?needs_review=1 -> returns bothTask (1)
+	rr = doJSON(http.MethodGet, "/api/v1/tasks?needs_review=1", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/tasks?needs_review=1 status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var reviewList struct {
+		Tasks []channels.ChannelTask `json:"tasks"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &reviewList); err != nil || len(reviewList.Tasks) != 1 || reviewList.Tasks[0].ID != bothTask.ID {
+		t.Fatalf("expected 1 needs_review task (%s), got (%+v, %v)", bothTask.ID, reviewList.Tasks, err)
+	}
+
+	// POST /api/v1/tasks/{task_id}/run -> 202, runs headless without channel, attaches chat_id, moves to needs_review
+	rr = doJSON(http.MethodPost, "/api/v1/tasks/"+topCreated.ID+"/run", nil)
+	if rr.Code != http.StatusAccepted {
+		t.Fatalf("POST /api/v1/tasks/{id}/run status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	select {
+	case <-runDone:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for HandleTaskRun")
+	}
+	afterRun, err := store.GetTaskByID(ctx, orgID, aliceID, false, topCreated.ID)
+	if err != nil {
+		t.Fatalf("GetTaskByID after run: %v", err)
+	}
+	if afterRun.Status != "needs_review" {
+		t.Fatalf("expected status=needs_review after run, got %q", afterRun.Status)
+	}
+	if afterRun.ChatID == nil || *afterRun.ChatID != chatID {
+		t.Fatalf("expected chat_id=%s attached after run, got %v", chatID, afterRun.ChatID)
+	}
+
+	// POST /api/v1/tasks/{task_id}/claim on already needs_review task -> 409
+	rr = doJSON(http.MethodPost, "/api/v1/tasks/"+topCreated.ID+"/claim", nil)
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("POST /api/v1/tasks/{id}/claim conflict status=%d, want 409", rr.Code)
+	}
+
+	// PATCH /api/v1/tasks/{task_id} -> link to project_id, then unlink with null
+	rr = doJSON(http.MethodPatch, "/api/v1/tasks/"+topCreated.ID, map[string]any{
+		"project_id": projectID,
+		"status":     "done",
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("PATCH /api/v1/tasks/{id} status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var linked channels.ChannelTask
+	if err := json.Unmarshal(rr.Body.Bytes(), &linked); err != nil {
+		t.Fatalf("decode linked: %v", err)
+	}
+	if linked.ProjectID == nil || *linked.ProjectID != projectID || linked.Status != "done" {
+		t.Fatalf("unexpected linked task: %+v", linked)
+	}
+	rr = doJSON(http.MethodPatch, "/api/v1/tasks/"+topCreated.ID, map[string]any{
+		"project_id": nil,
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("PATCH /api/v1/tasks/{id} unlink status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var unlinked channels.ChannelTask
+	if err := json.Unmarshal(rr.Body.Bytes(), &unlinked); err != nil {
+		t.Fatalf("decode unlinked: %v", err)
+	}
+	if unlinked.ProjectID != nil {
+		t.Fatalf("expected project_id cleared to nil, got %v", *unlinked.ProjectID)
+	}
+
+	// DELETE /api/v1/tasks/{task_id} -> 204 No Content
+	rr = doJSON(http.MethodDelete, "/api/v1/tasks/"+topCreated.ID, nil)
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("DELETE /api/v1/tasks/{id} status=%d body=%s, want 204", rr.Code, rr.Body.String())
+	}
+}

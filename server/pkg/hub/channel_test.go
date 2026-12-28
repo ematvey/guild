@@ -208,7 +208,9 @@ func TestFeedForwarder_ChannelTasksSyncAndLiveNotify(t *testing.T) {
 	aliceID := crypto.UUIDv7()
 	bobID := crypto.UUIDv7()
 	channelID := crypto.UUIDv7()
+	projectID := crypto.UUIDv7()
 	taskID := crypto.UUIDv7()
+	standaloneTaskID := crypto.UUIDv7()
 
 	liveHub := hub.NewLiveHub()
 	t.Cleanup(liveHub.Close)
@@ -225,6 +227,19 @@ func TestFeedForwarder_ChannelTasksSyncAndLiveNotify(t *testing.T) {
 	aliceMember.SetUser(aliceUser)
 	liveHub.RegisterMember(aliceMember)
 	defer liveHub.UnregisterMember(aliceID, "conn-tasks-alice")
+
+	// Second work socket for Alice (not viewing channelID) to verify per-user deduplication.
+	aliceSink2 := hub.NewSocketSink("work", nil)
+	aliceMember2 := &hub.LiveMember{
+		ConnID:  "conn-tasks-alice-2",
+		UserID:  aliceID,
+		OrgID:   orgID,
+		Sink:    aliceSink2,
+		Surface: "work",
+	}
+	aliceMember2.SetUser(aliceUser)
+	liveHub.RegisterMember(aliceMember2)
+	defer liveHub.UnregisterMember(aliceID, "conn-tasks-alice-2")
 
 	bobSink := hub.NewSocketSink("work", nil)
 	bobMember := &hub.LiveMember{
@@ -251,7 +266,10 @@ func TestFeedForwarder_ChannelTasksSyncAndLiveNotify(t *testing.T) {
 	liveHub.RegisterMember(controlMember)
 	defer liveHub.UnregisterMember(aliceID, "conn-tasks-control")
 
-	tasksPayload := json.RawMessage(`[{"id":"` + taskID + `","channel_id":"` + channelID + `","title":"Triage backlog","status":"queued"}]`)
+	tasksPayload := json.RawMessage(`[{"id":"` + taskID + `","channel_id":"` + channelID + `","project_id":null,"title":"Triage backlog","status":"queued"}]`)
+	globalTasksPayload := json.RawMessage(`[{"id":"` + taskID + `","channel_id":"` + channelID + `","project_id":null,"title":"Triage backlog","status":"in_progress"},{"id":"` + standaloneTaskID + `","channel_id":null,"project_id":"` + projectID + `","title":"Audit release","status":"queued"}]`)
+
+	globalQueryCount := make(map[string]int)
 
 	feed := hub.NewFeedForwarder(liveHub, nil, nh, hub.SnapshotProviders{}, nil)
 	feed.SetChannelStateProvider(func(_ context.Context, _, _, cid string) (json.RawMessage, json.RawMessage, bool, error) {
@@ -263,7 +281,11 @@ func TestFeedForwarder_ChannelTasksSyncAndLiveNotify(t *testing.T) {
 			false,
 			nil
 	})
-	feed.SetChannelTasksProvider(func(_ context.Context, _, _, cid string) (json.RawMessage, error) {
+	feed.SetChannelTasksProvider(func(_ context.Context, _, uid, cid string) (json.RawMessage, error) {
+		if cid == "" {
+			globalQueryCount[uid]++
+			return globalTasksPayload, nil
+		}
 		if cid != channelID {
 			return json.RawMessage(`[]`), nil
 		}
@@ -305,9 +327,11 @@ func TestFeedForwarder_ChannelTasksSyncAndLiveNotify(t *testing.T) {
 			beginIdx, stateIdx, tasksIdx, doneIdx)
 	}
 
-	// 2. Live guild_channel_tasks notify pushes channel_tasks ONLY to work sockets viewing channelID.
-	tasksPayload = json.RawMessage(`[{"id":"` + taskID + `","channel_id":"` + channelID + `","title":"Triage backlog","status":"in_progress"}]`)
-	if err := db.Notify(ctx, nil, "guild_channel_tasks", `{"org_id":"`+orgID+`","channel_id":"`+channelID+`"}`); err != nil {
+	// 2. Live guild_channel_tasks notify with channel_id pushes channel-scoped channel_tasks
+	// to work sockets viewing channelID AND global (channel_id: null) channel_tasks to all
+	// connected work sockets in the org, querying once per user.
+	tasksPayload = json.RawMessage(`[{"id":"` + taskID + `","channel_id":"` + channelID + `","project_id":null,"title":"Triage backlog","status":"in_progress"}]`)
+	if err := db.Notify(ctx, nil, "guild_channel_tasks", `{"org_id":"`+orgID+`","channel_id":"`+channelID+`","project_id":"","task_id":"`+taskID+`"}`); err != nil {
 		t.Fatalf("db.Notify(guild_channel_tasks): %v", err)
 	}
 	if err := nh.Barrier(ctx); err != nil {
@@ -315,27 +339,122 @@ func TestFeedForwarder_ChannelTasksSyncAndLiveNotify(t *testing.T) {
 	}
 
 	aliceItems, _, _, _, _, _ := aliceSink.Drain()
-	var aliceSawTasks bool
+	var aliceSawChannelTasks, aliceSawGlobalTasks bool
 	for _, it := range aliceItems {
-		if it.Frame.Type == "channel_tasks" && it.Frame.ChannelID == channelID && string(it.Frame.Tasks) == string(tasksPayload) {
-			aliceSawTasks = true
+		if it.Frame.Type != "channel_tasks" {
+			continue
+		}
+		if it.Frame.ChannelID == channelID && string(it.Frame.Tasks) == string(tasksPayload) {
+			aliceSawChannelTasks = true
+		}
+		if it.Frame.ChannelID == "" && string(it.Frame.Tasks) == string(globalTasksPayload) {
+			rawJSON, err := json.Marshal(it.Frame)
+			if err != nil {
+				t.Fatalf("marshal global channel_tasks: %v", err)
+			}
+			var decoded map[string]json.RawMessage
+			if err := json.Unmarshal(rawJSON, &decoded); err != nil {
+				t.Fatalf("unmarshal global channel_tasks: %v", err)
+			}
+			if string(decoded["channel_id"]) != "null" {
+				t.Fatalf("expected global channel_tasks channel_id=null, got %s", string(decoded["channel_id"]))
+			}
+			aliceSawGlobalTasks = true
 		}
 	}
-	if !aliceSawTasks {
-		t.Fatalf("expected alice to receive updated channel_tasks on guild_channel_tasks notify")
+	if !aliceSawChannelTasks || !aliceSawGlobalTasks {
+		t.Fatalf("expected alice to receive both channel-scoped and global channel_tasks; got channel=%v global=%v",
+			aliceSawChannelTasks, aliceSawGlobalTasks)
+	}
+
+	alice2Items, _, _, _, _, _ := aliceSink2.Drain()
+	var alice2SawGlobalTasks bool
+	for _, it := range alice2Items {
+		if it.Frame.Type == "channel_tasks" {
+			if it.Frame.ChannelID != "" {
+				t.Fatalf("alice2 is not viewing channelID and must not receive channel-scoped channel_tasks")
+			}
+			if string(it.Frame.Tasks) == string(globalTasksPayload) {
+				alice2SawGlobalTasks = true
+			}
+		}
+	}
+	if !alice2SawGlobalTasks {
+		t.Fatalf("expected alice2 to receive global channel_tasks")
+	}
+	if globalQueryCount[aliceID] != 1 {
+		t.Fatalf("expected global ChannelTasks query to be deduplicated once per user for alice, got %d", globalQueryCount[aliceID])
 	}
 
 	bobItems, _, _, _, _, _ := bobSink.Drain()
+	var bobSawGlobalTasks bool
 	for _, it := range bobItems {
 		if it.Frame.Type == "channel_tasks" {
-			t.Fatalf("bob is not viewing channelID and must not receive channel_tasks")
+			if it.Frame.ChannelID != "" {
+				t.Fatalf("bob is not viewing channelID and must not receive channel-scoped channel_tasks")
+			}
+			if string(it.Frame.Tasks) == string(globalTasksPayload) {
+				bobSawGlobalTasks = true
+			}
 		}
+	}
+	if !bobSawGlobalTasks {
+		t.Fatalf("expected bob to receive global channel_tasks on guild_channel_tasks notify")
 	}
 
 	ctrlItems, _, _, _, _, _ := controlSink.Drain()
 	for _, it := range ctrlItems {
 		if it.Frame.Type == "channel_tasks" {
 			t.Fatalf("control socket must not receive channel_tasks")
+		}
+	}
+
+	// 3. Live guild_channel_tasks notify for a project/standalone task (channel_id: null)
+	// pushes ONLY global (channel_id: null) channel_tasks to all connected work sockets.
+	globalQueryCount[aliceID] = 0
+	globalQueryCount[bobID] = 0
+	if err := db.Notify(ctx, nil, "guild_channel_tasks", `{"org_id":"`+orgID+`","channel_id":null,"project_id":"`+projectID+`","task_id":"`+standaloneTaskID+`"}`); err != nil {
+		t.Fatalf("db.Notify(guild_channel_tasks standalone): %v", err)
+	}
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("Barrier(guild_channel_tasks standalone): %v", err)
+	}
+
+	aliceItems, _, _, _, _, _ = aliceSink.Drain()
+	aliceSawChannelTasks, aliceSawGlobalTasks = false, false
+	for _, it := range aliceItems {
+		if it.Frame.Type != "channel_tasks" {
+			continue
+		}
+		if it.Frame.ChannelID != "" {
+			aliceSawChannelTasks = true
+		} else if string(it.Frame.Tasks) == string(globalTasksPayload) {
+			aliceSawGlobalTasks = true
+		}
+	}
+	if aliceSawChannelTasks || !aliceSawGlobalTasks {
+		t.Fatalf("expected alice to receive only global channel_tasks for standalone task; got channel=%v global=%v",
+			aliceSawChannelTasks, aliceSawGlobalTasks)
+	}
+	if globalQueryCount[aliceID] != 1 || globalQueryCount[bobID] != 1 {
+		t.Fatalf("expected 1 global query per user, got alice=%d bob=%d", globalQueryCount[aliceID], globalQueryCount[bobID])
+	}
+
+	bobItems, _, _, _, _, _ = bobSink.Drain()
+	bobSawGlobalTasks = false
+	for _, it := range bobItems {
+		if it.Frame.Type == "channel_tasks" && it.Frame.ChannelID == "" && string(it.Frame.Tasks) == string(globalTasksPayload) {
+			bobSawGlobalTasks = true
+		}
+	}
+	if !bobSawGlobalTasks {
+		t.Fatalf("expected bob to receive global channel_tasks for standalone task")
+	}
+
+	ctrlItems, _, _, _, _, _ = controlSink.Drain()
+	for _, it := range ctrlItems {
+		if it.Frame.Type == "channel_tasks" {
+			t.Fatalf("control socket must not receive global channel_tasks")
 		}
 	}
 }

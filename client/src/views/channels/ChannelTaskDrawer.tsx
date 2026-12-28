@@ -17,7 +17,10 @@ import {
   Cancel01Icon,
   CheckmarkCircle02Icon,
   Delete02Icon,
+  Folder01Icon,
+  HashtagIcon,
   LinkSquare01Icon,
+  LockIcon,
   Message01Icon,
   MoreHorizontalIcon,
   PlayIcon,
@@ -48,23 +51,27 @@ import {
   AlertDialogTitle,
 } from "@guild/ui/components/alert-dialog";
 import { toast } from "sonner";
-import { listChannelMembers, type ChannelMember } from "../../lib/api/channels";
+import { listChannelMembers } from "../../lib/api/channels";
 import {
-  claimChannelTask,
-  deleteChannelTask,
-  runChannelTask,
-  updateChannelTask,
+  claimTask,
+  deleteTask,
+  runTask,
+  updateTask,
   type ChannelTask,
   type ChannelTaskStatus,
 } from "../../lib/api/channel-tasks";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
+import { listAccessPeople } from "../access/access-api";
+import { projectsStore } from "../thread/chat-stores";
 import { isImeEnter } from "../thread/route";
 import { useWorkProfiles } from "../thread/work-profiles-store";
 import {
   CHANNEL_TASK_COLUMNS,
   TaskStatusIcon,
   getTaskStatusMeta,
+  type TaskAssigneePerson,
 } from "./ChannelBoardView";
+import { useChannelList } from "./channels-store";
 import { removeChannelTask, upsertChannelTask } from "./channel-tasks-store";
 
 const DRAWER_WIDTH_KEY = "guild.channel.taskDrawerWidth";
@@ -80,14 +87,14 @@ function formatShortDate(iso: string): string {
 }
 
 export function ChannelTaskDrawer({
-  channelId,
+  channelId = null,
   taskId,
   tasks,
   onClose,
   onOpenChat,
   onOpenSourceMessage,
 }: {
-  channelId: string;
+  channelId?: string | null;
   taskId: string;
   tasks: ChannelTask[];
   onClose: () => void;
@@ -101,8 +108,19 @@ export function ChannelTaskDrawer({
     [tasks, task?.blocked_by_task_id],
   );
   const { profiles } = useWorkProfiles();
+  const projects = projectsStore.use() ?? [];
+  const channels = useChannelList() ?? [];
 
-  const [members, setMembers] = useState<ChannelMember[]>([]);
+  const selectedProject = useMemo(
+    () => (task?.project_id ? projects.find((p) => p.id === task.project_id) ?? null : null),
+    [projects, task?.project_id],
+  );
+  const selectedChannel = useMemo(
+    () => (task?.channel_id ? channels.find((c) => c.id === task.channel_id) ?? null : null),
+    [channels, task?.channel_id],
+  );
+
+  const [members, setMembers] = useState<TaskAssigneePerson[]>([]);
   const [title, setTitle] = useState(task?.title ?? "");
   const [description, setDescription] = useState(task?.description ?? "");
   const [savingText, setSavingText] = useState(false);
@@ -178,9 +196,14 @@ export function ChannelTaskDrawer({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose, deleteOpen]);
 
+  const effectiveChannelId = task?.channel_id ?? channelId ?? null;
+
   useEffect(() => {
     let cancelled = false;
-    void listChannelMembers(channelId)
+    const loadPeople = effectiveChannelId
+      ? listChannelMembers(effectiveChannelId).catch(() => listAccessPeople())
+      : listAccessPeople();
+    void loadPeople
       .then((list) => {
         if (!cancelled) setMembers(list);
       })
@@ -190,7 +213,7 @@ export function ChannelTaskDrawer({
     return () => {
       cancelled = true;
     };
-  }, [channelId]);
+  }, [effectiveChannelId]);
 
   const textDirty =
     task !== null && (title.trim() !== task.title || description !== task.description);
@@ -205,7 +228,7 @@ export function ChannelTaskDrawer({
     if (nextTitle === task.title && description === task.description) return;
     setSavingText(true);
     try {
-      const updated = await updateChannelTask(channelId, task.id, {
+      const updated = await updateTask(task.id, {
         title: nextTitle,
         description,
       });
@@ -215,7 +238,7 @@ export function ChannelTaskDrawer({
     } finally {
       setSavingText(false);
     }
-  }, [channelId, task, title, description, savingText]);
+  }, [task, title, description, savingText]);
 
   const handleTitleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Enter" && !isImeEnter(event)) {
@@ -237,7 +260,7 @@ export function ChannelTaskDrawer({
     const prev = task;
     upsertChannelTask({ ...task, status: nextStatus });
     try {
-      const updated = await updateChannelTask(channelId, task.id, { status: nextStatus });
+      const updated = await updateTask(task.id, { status: nextStatus });
       upsertChannelTask(updated);
     } catch (err) {
       upsertChannelTask(prev);
@@ -255,11 +278,37 @@ export function ChannelTaskDrawer({
     const prev = task;
     upsertChannelTask({ ...task, assignee_type, assignee_id, assignee_label });
     try {
-      const updated = await updateChannelTask(channelId, task.id, { assignee_type, assignee_id });
+      const updated = await updateTask(task.id, { assignee_type, assignee_id });
       upsertChannelTask(updated);
     } catch (err) {
       upsertChannelTask(prev);
       toast.error(err instanceof Error ? err.message : "Could not update assignee.");
+    }
+  };
+
+  const handleProjectChange = async (project_id: string | null) => {
+    if (!task || (task.project_id ?? null) === project_id) return;
+    const prev = task;
+    upsertChannelTask({ ...task, project_id });
+    try {
+      const updated = await updateTask(task.id, { project_id });
+      upsertChannelTask(updated);
+    } catch (err) {
+      upsertChannelTask(prev);
+      toast.error(err instanceof Error ? err.message : "Could not update project.");
+    }
+  };
+
+  const handleChannelChange = async (nextChannelId: string | null) => {
+    if (!task || (task.channel_id ?? null) === nextChannelId) return;
+    const prev = task;
+    upsertChannelTask({ ...task, channel_id: nextChannelId });
+    try {
+      const updated = await updateTask(task.id, { channel_id: nextChannelId });
+      upsertChannelTask(updated);
+    } catch (err) {
+      upsertChannelTask(prev);
+      toast.error(err instanceof Error ? err.message : "Could not update channel.");
     }
   };
 
@@ -268,7 +317,7 @@ export function ChannelTaskDrawer({
     const prev = task;
     upsertChannelTask({ ...task, blocked_by_task_id });
     try {
-      const updated = await updateChannelTask(channelId, task.id, { blocked_by_task_id });
+      const updated = await updateTask(task.id, { blocked_by_task_id });
       upsertChannelTask(updated);
     } catch (err) {
       upsertChannelTask(prev);
@@ -280,7 +329,7 @@ export function ChannelTaskDrawer({
     if (!task || claiming) return;
     setClaiming(true);
     try {
-      const updated = await claimChannelTask(channelId, task.id);
+      const updated = await claimTask(task.id, task.claim_version);
       upsertChannelTask(updated);
       toast.success("Task claimed.");
     } catch (err) {
@@ -294,7 +343,7 @@ export function ChannelTaskDrawer({
     if (!task || running) return;
     setRunning(true);
     try {
-      const updated = await runChannelTask(channelId, task.id);
+      const updated = await runTask(task.id);
       upsertChannelTask(updated);
       toast.success("Agent run started.");
     } catch (err) {
@@ -308,8 +357,8 @@ export function ChannelTaskDrawer({
     if (!task || deleting) return;
     setDeleting(true);
     try {
-      await deleteChannelTask(channelId, task.id);
-      removeChannelTask(channelId, task.id);
+      await deleteTask(task.id);
+      removeChannelTask(task.id);
       setDeleteOpen(false);
       onClose();
     } catch (err) {
@@ -633,7 +682,7 @@ export function ChannelTaskDrawer({
                             People
                           </DropdownMenuLabel>
                           {members.map((m) => {
-                            const label = m.label || m.email;
+                            const label = m.label || m.email || m.id;
                             const selected =
                               task.assignee_type === "member" && task.assignee_id === m.id;
                             return (
@@ -642,7 +691,7 @@ export function ChannelTaskDrawer({
                                 onSelect={() => void handleAssigneeChange("member", m.id, label)}
                               >
                                 <Avatar
-                                  src={m.avatar_url}
+                                  src={m.avatar_url ?? undefined}
                                   name={label}
                                   className="size-4 shrink-0 rounded-full text-3xs"
                                 />
@@ -659,6 +708,128 @@ export function ChannelTaskDrawer({
                           })}
                         </>
                       )}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+
+                {/* Project */}
+                <span className="text-xs text-muted-foreground">Project</span>
+                <div className="min-w-0">
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        className="inline-flex h-7 max-w-full items-center gap-2 rounded-md px-2 -ml-2 text-sm transition-colors hover:bg-accent/50"
+                      >
+                        {selectedProject ? (
+                          <>
+                            <Icon
+                              icon={Folder01Icon}
+                              className="size-3.5 shrink-0 text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                            <FadeText className="min-w-0 text-foreground">
+                              {selectedProject.name}
+                            </FadeText>
+                          </>
+                        ) : (
+                          <span className="text-muted-foreground">None</span>
+                        )}
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start" className="max-h-64 w-60 overflow-y-auto">
+                      <DropdownMenuItem onSelect={() => void handleProjectChange(null)}>
+                        <span className="flex-1 text-muted-foreground">None</span>
+                        {!task.project_id && (
+                          <Icon
+                            icon={Tick02Icon}
+                            className="size-3.5 text-muted-foreground"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </DropdownMenuItem>
+                      {projects.length > 0 && <DropdownMenuSeparator />}
+                      {projects.map((proj) => (
+                        <DropdownMenuItem
+                          key={proj.id}
+                          onSelect={() => void handleProjectChange(proj.id)}
+                        >
+                          <Icon
+                            icon={Folder01Icon}
+                            className="size-3.5 shrink-0 text-muted-foreground"
+                            aria-hidden="true"
+                          />
+                          <FadeText className="min-w-0 flex-1">{proj.name}</FadeText>
+                          {task.project_id === proj.id && (
+                            <Icon
+                              icon={Tick02Icon}
+                              className="size-3.5 text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+
+                {/* Channel */}
+                <span className="text-xs text-muted-foreground">Channel</span>
+                <div className="min-w-0">
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        className="inline-flex h-7 max-w-full items-center gap-2 rounded-md px-2 -ml-2 text-sm transition-colors hover:bg-accent/50"
+                      >
+                        {selectedChannel ? (
+                          <>
+                            <Icon
+                              icon={selectedChannel.visibility === "private" ? LockIcon : HashtagIcon}
+                              className="size-3.5 shrink-0 text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                            <FadeText className="min-w-0 text-foreground">
+                              {selectedChannel.name}
+                            </FadeText>
+                          </>
+                        ) : (
+                          <span className="text-muted-foreground">None</span>
+                        )}
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start" className="max-h-64 w-60 overflow-y-auto">
+                      <DropdownMenuItem onSelect={() => void handleChannelChange(null)}>
+                        <span className="flex-1 text-muted-foreground">None</span>
+                        {!task.channel_id && (
+                          <Icon
+                            icon={Tick02Icon}
+                            className="size-3.5 text-muted-foreground"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </DropdownMenuItem>
+                      {channels.length > 0 && <DropdownMenuSeparator />}
+                      {channels.map((ch) => (
+                        <DropdownMenuItem
+                          key={ch.id}
+                          onSelect={() => void handleChannelChange(ch.id)}
+                        >
+                          <Icon
+                            icon={ch.visibility === "private" ? LockIcon : HashtagIcon}
+                            className="size-3.5 shrink-0 text-muted-foreground"
+                            aria-hidden="true"
+                          />
+                          <FadeText className="min-w-0 flex-1">{ch.name}</FadeText>
+                          {task.channel_id === ch.id && (
+                            <Icon
+                              icon={Tick02Icon}
+                              className="size-3.5 text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </DropdownMenuItem>
+                      ))}
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </div>
@@ -787,7 +958,7 @@ export function ChannelTaskDrawer({
           <AlertDialogHeader>
             <AlertDialogTitle>Delete task?</AlertDialogTitle>
             <AlertDialogDescription>
-              This permanently removes "{task?.title}" from the channel tasks.
+              This permanently deletes "{task?.title}".
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

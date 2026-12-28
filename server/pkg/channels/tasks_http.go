@@ -11,7 +11,7 @@ import (
 	"guild.dev/server/pkg/crypto"
 )
 
-// TaskRunEvent describes a Channel task triggered to run with an org Work Profile.
+// TaskRunEvent describes a task triggered to run with an org Work Profile.
 type TaskRunEvent struct {
 	OrgID         string
 	ChannelID     string
@@ -21,8 +21,235 @@ type TaskRunEvent struct {
 	Task          ChannelTask
 }
 
-// TaskRunner is invoked asynchronously to execute a claimed Channel task using a Work Profile.
+// TaskRunner is invoked asynchronously to execute a claimed task using a Work Profile.
 type TaskRunner func(ctx context.Context, ev TaskRunEvent)
+
+func parseQueryBool(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
+func (h *Handler) handleListAllTasks(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	q := r.URL.Query()
+	filter := ListTasksFilter{
+		ChannelID:   strings.TrimSpace(q.Get("channel_id")),
+		ProjectID:   strings.TrimSpace(q.Get("project_id")),
+		Status:      strings.TrimSpace(q.Get("status")),
+		AssigneeID:  strings.TrimSpace(q.Get("assignee_id")),
+		Mine:        parseQueryBool(q.Get("mine")),
+		NeedsReview: parseQueryBool(q.Get("needs_review")),
+	}
+	tasks, err := h.store.ListVisibleTasks(r.Context(), c.OrgID, c.UserID, c.IsAdmin, filter)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
+}
+
+func (h *Handler) handleCreateTopLevelTask(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	var in CreateTaskInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, err)
+		return
+	}
+	task, err := h.store.CreateTask(r.Context(), c.OrgID, c.UserID, c.IsAdmin, "", in)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, task)
+}
+
+func (h *Handler) handleGetTaskByID(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	taskID := r.PathValue("task_id")
+	if !crypto.IsUUID(taskID) {
+		writeError(w, errBadRequest("invalid task id"))
+		return
+	}
+	task, err := h.store.GetTaskByID(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, task)
+}
+
+func (h *Handler) handleUpdateTaskByID(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	taskID := r.PathValue("task_id")
+	if !crypto.IsUUID(taskID) {
+		writeError(w, errBadRequest("invalid task id"))
+		return
+	}
+	var patch UpdateTaskPatch
+	if err := decodeJSON(r, &patch); err != nil {
+		writeError(w, err)
+		return
+	}
+	task, err := h.store.UpdateTaskByID(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID, patch)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, task)
+}
+
+func (h *Handler) handleDeleteTaskByID(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	taskID := r.PathValue("task_id")
+	if !crypto.IsUUID(taskID) {
+		writeError(w, errBadRequest("invalid task id"))
+		return
+	}
+	if err := h.store.DeleteTaskByID(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) handleClaimTaskByID(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	taskID := r.PathValue("task_id")
+	if !crypto.IsUUID(taskID) {
+		writeError(w, errBadRequest("invalid task id"))
+		return
+	}
+	var in ClaimTaskInput
+	if err := decodeOptionalJSON(r, &in); err != nil {
+		writeError(w, err)
+		return
+	}
+	task, err := h.store.ClaimTaskByID(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID, in)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, task)
+}
+
+func (h *Handler) handleRunTaskByID(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	taskID := r.PathValue("task_id")
+	if !crypto.IsUUID(taskID) {
+		writeError(w, errBadRequest("invalid task id"))
+		return
+	}
+	if h.taskRunner == nil {
+		writeError(w, &APIError{
+			Status:  http.StatusServiceUnavailable,
+			Code:    "unavailable",
+			Message: "task runner is not configured",
+		})
+		return
+	}
+	var body struct {
+		ProfileSlug          string `json:"profile_slug"`
+		ExpectedClaimVersion *int64 `json:"expected_claim_version"`
+	}
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	task, err := h.store.GetTaskByID(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := h.store.CheckTaskWritePermission(r.Context(), c.OrgID, c.UserID, c.IsAdmin, task); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var prof *ProfileCandidate
+	if slug := strings.TrimSpace(body.ProfileSlug); slug != "" {
+		prof, err = h.store.LookupProfile(r.Context(), c.OrgID, "", slug)
+	} else if task.AssigneeType != nil && *task.AssigneeType == "profile" && task.AssigneeID != nil && *task.AssigneeID != "" {
+		prof, err = h.store.LookupProfile(r.Context(), c.OrgID, *task.AssigneeID, "")
+	} else {
+		writeError(w, errBadRequest("task has no assigned profile and no profile_slug was provided"))
+		return
+	}
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	switch task.Status {
+	case "queued":
+		claimed, err := h.store.ClaimTaskByID(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID, ClaimTaskInput{
+			ClaimedByType:        "profile",
+			ClaimedByID:          prof.ID,
+			ExpectedClaimVersion: body.ExpectedClaimVersion,
+		})
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		task = claimed
+	case "in_progress":
+		if body.ExpectedClaimVersion != nil && task.ClaimVersion != *body.ExpectedClaimVersion {
+			writeError(w, errConflict("claim_version_mismatch", "task was modified concurrently"))
+			return
+		}
+	default:
+		writeError(w, errConflict("task_not_runnable", "task must be queued or in_progress to run"))
+		return
+	}
+
+	ev := TaskRunEvent{
+		OrgID:         c.OrgID,
+		ChannelID:     derefStr(task.ChannelID),
+		CallerUserID:  c.UserID,
+		CallerIsAdmin: c.IsAdmin,
+		Profile:       *prof,
+		Task:          *task,
+	}
+	go func() {
+		runCtx, cancel := context.WithTimeout(context.Background(), DefaultAgentRunTimeout)
+		defer cancel()
+		h.taskRunner(runCtx, ev)
+	}()
+
+	writeJSON(w, http.StatusAccepted, task)
+}
 
 func (h *Handler) handleListTasks(w http.ResponseWriter, r *http.Request) {
 	c, ok := h.caller(r.Context())

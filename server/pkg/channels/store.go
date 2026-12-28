@@ -129,12 +129,16 @@ type UpdatePatch struct {
 
 // Store manages multiplayer Channels, messages, and per-member read markers in PostgreSQL.
 type Store struct {
-	pool *pgxpool.Pool
+	pool   *pgxpool.Pool
+	access *access.Store
 }
 
 // NewStore creates a channels Store.
 func NewStore(pool *pgxpool.Pool) *Store {
-	return &Store{pool: pool}
+	return &Store{
+		pool:   pool,
+		access: access.NewStore(pool),
+	}
 }
 
 const channelSharedSQL = `(c.visibility = 'org' OR EXISTS (SELECT 1 FROM channel_access ca WHERE ca.channel_id = c.id))`

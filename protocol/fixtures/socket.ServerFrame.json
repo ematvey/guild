@@ -1229,6 +1229,7 @@
       {
         "id": "018f0b7c-0000-7000-8000-000000000221",
         "channel_id": "018f0b7c-0000-7000-8000-000000000201",
+        "project_id": null,
         "title": "Draft release notes",
         "description": "Summarize the latest milestone changes for the team.",
         "status": "in_progress",
@@ -1248,6 +1249,36 @@
         "created_by_label": "Alice",
         "created_at": "2026-01-02T12:32:00Z",
         "updated_at": "2026-01-02T12:33:00Z"
+      }
+    ]
+  },
+  {
+    "type": "channel_tasks",
+    "channel_id": null,
+    "tasks": [
+      {
+        "id": "018f0b7c-0000-7000-8000-000000000222",
+        "channel_id": null,
+        "project_id": "018f0b7c-0000-7000-8000-000000000001",
+        "title": "Audit deployment checklist",
+        "description": "Verify rollback steps before the next milestone.",
+        "status": "queued",
+        "assignee_type": null,
+        "assignee_id": null,
+        "assignee_label": "",
+        "claimed_by_type": null,
+        "claimed_by_id": null,
+        "claimed_by_label": "",
+        "claim_version": 0,
+        "parent_task_id": null,
+        "blocked_by_task_id": null,
+        "source_message_id": null,
+        "chat_id": null,
+        "position": 2000.0,
+        "created_by_user_id": "018f0b7c-0000-7000-8000-000000000002",
+        "created_by_label": "Alice",
+        "created_at": "2026-01-02T12:34:00Z",
+        "updated_at": "2026-01-02T12:34:00Z"
       }
     ]
   }

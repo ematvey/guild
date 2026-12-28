@@ -11,6 +11,7 @@ import {
   type PickedSpaceMention,
 } from "./hooks/use-composer";
 import { applyRoutePatch, canonicalRoute, chatRoutePath, isOrgRoute, parseChatRoute, previewQuery } from "./route";
+import { routePath } from "./hooks/use-thread-route";
 
 describe("preview pane in the address", () => {
   const id = "018f2c4e-0000-7000-8000-000000000001";
@@ -227,5 +228,56 @@ describe("detectSpaceMention & inline mention extraction", () => {
     expect(extractSpaceRefsFromPrompt("Check @Research", items, [])).toEqual([
       { kind: "space", id: "space-research", label: "Research" },
     ]);
+  });
+});
+
+describe("first-class tasks routing", () => {
+  it("parses and serializes /tasks and /tasks/<task_id>", () => {
+    const root = parseChatRoute("/tasks");
+    expect(root.tasksPage).toBe(true);
+    expect(root.tasksTaskId).toBeUndefined();
+    expect(routePath(root)).toBe("/tasks");
+
+    const detail = parseChatRoute("/tasks/task-42");
+    expect(detail.tasksPage).toBe(true);
+    expect(detail.tasksTaskId).toBe("task-42");
+    expect(routePath(detail)).toBe("/tasks/task-42");
+
+    const closed = applyRoutePatch(detail, { tasksPage: true, tasksTaskId: null });
+    expect(closed.tasksPage).toBe(true);
+    expect(closed.tasksTaskId).toBeUndefined();
+    expect(routePath(closed)).toBe("/tasks");
+
+    const toChat = applyRoutePatch(detail, { chatId: "c1" });
+    expect(toChat.tasksPage).toBeUndefined();
+    expect(toChat.tasksTaskId).toBeUndefined();
+    expect(toChat.chatId).toBe("c1");
+  });
+
+  it("parses and serializes /project/<id>/tasks and /project/<id>/tasks/<task_id>", () => {
+    const projTasks = parseChatRoute("/project/proj-1/tasks");
+    expect(projTasks.projectId).toBe("proj-1");
+    expect(projTasks.projectView).toBe("tasks");
+    expect(projTasks.projectTaskId).toBeUndefined();
+    expect(routePath(projTasks)).toBe("/project/proj-1/tasks");
+
+    const projTaskDetail = parseChatRoute("/project/proj-1/tasks/task-9");
+    expect(projTaskDetail.projectId).toBe("proj-1");
+    expect(projTaskDetail.projectView).toBe("tasks");
+    expect(projTaskDetail.projectTaskId).toBe("task-9");
+    expect(routePath(projTaskDetail)).toBe("/project/proj-1/tasks/task-9");
+
+    // Switching back to Overview drops projectView and projectTaskId.
+    const overview = applyRoutePatch(projTaskDetail, { projectId: "proj-1", projectView: "overview", projectTaskId: null });
+    expect(overview.projectId).toBe("proj-1");
+    expect(overview.projectView).toBeUndefined();
+    expect(overview.projectTaskId).toBeUndefined();
+    expect(routePath(overview)).toBe("/project/proj-1");
+
+    // Switching to another project resets projectView and projectTaskId.
+    const otherProj = applyRoutePatch(projTaskDetail, { projectId: "proj-2" });
+    expect(otherProj.projectId).toBe("proj-2");
+    expect(otherProj.projectView).toBeUndefined();
+    expect(otherProj.projectTaskId).toBeUndefined();
   });
 });

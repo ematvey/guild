@@ -8,6 +8,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"guild.dev/server/pkg/crypto"
 )
 
 const (
@@ -33,6 +35,7 @@ type HeadlessRunResult struct {
 	Status       string
 	FinalText    string
 	ErrorMessage string
+	ChatID       string
 }
 
 // HeadlessRunner executes a real hosted Profile turn and waits for its terminal result.
@@ -78,9 +81,10 @@ func (d *AgentDispatcher) TaskRunner() TaskRunner {
 	}
 }
 
-// HandleTaskRun executes a claimed Channel task using the assigned Work Profile,
-// posts the summary to the channel, and transitions the task from in_progress to
-// needs_review (or blocked on failure) if the agent did not already update it.
+// HandleTaskRun executes a claimed task using the assigned Work Profile,
+// posts the summary to the linked channel when present, attaches the run's chat_id,
+// and transitions the task from in_progress to needs_review (or blocked on failure)
+// if the agent did not already update it.
 func (d *AgentDispatcher) HandleTaskRun(ctx context.Context, ev TaskRunEvent) {
 	if d == nil || d.store == nil || d.runner == nil {
 		return
@@ -93,28 +97,51 @@ func (d *AgentDispatcher) HandleTaskRun(ctx context.Context, ev TaskRunEvent) {
 	runCtx, cancel := context.WithTimeout(ctx, runTimeout)
 	defer cancel()
 
-	chName, chTopic, _ := d.store.GetChannelMeta(runCtx, ev.OrgID, ev.ChannelID)
+	channelID := strings.TrimSpace(ev.ChannelID)
+	if channelID == "" && ev.Task.ChannelID != nil {
+		channelID = strings.TrimSpace(*ev.Task.ChannelID)
+	}
+	projectID := ""
+	if ev.Task.ProjectID != nil {
+		projectID = strings.TrimSpace(*ev.Task.ProjectID)
+	}
+
 	profileName := strings.TrimSpace(ev.Profile.Label)
 	if profileName == "" {
 		profileName = ev.Profile.Slug
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "You have been assigned a task on channel #%s.\n", chName)
-	if topic := strings.TrimSpace(chTopic); topic != "" {
-		fmt.Fprintf(&b, "Channel topic: %s\n", topic)
+	if channelID != "" {
+		chName, chTopic, _ := d.store.GetChannelMeta(runCtx, ev.OrgID, channelID)
+		fmt.Fprintf(&b, "You have been assigned a task on channel #%s.\n", chName)
+		if topic := strings.TrimSpace(chTopic); topic != "" {
+			fmt.Fprintf(&b, "Channel topic: %s\n", topic)
+		}
+		fmt.Fprintf(&b, "\nTask ID: %s\nChannel ID: %s\n", ev.Task.ID, channelID)
+	} else {
+		b.WriteString("You have been assigned a task.\n\n")
+		fmt.Fprintf(&b, "Task ID: %s\n", ev.Task.ID)
 	}
-	fmt.Fprintf(&b, "\nTask ID: %s\nChannel ID: %s\nTitle: %s\n", ev.Task.ID, ev.ChannelID, ev.Task.Title)
+	if projectID != "" {
+		fmt.Fprintf(&b, "Project ID: %s\n", projectID)
+	}
+	fmt.Fprintf(&b, "Title: %s\n", ev.Task.Title)
 	if desc := strings.TrimSpace(ev.Task.Description); desc != "" {
 		fmt.Fprintf(&b, "Description:\n%s\n", desc)
 	}
 	fmt.Fprintf(&b, "\nComplete this task as %s and provide a concise summary of your work.", profileName)
 
 	metadata := map[string]string{
-		"source":     "channel_task",
-		"internal":   "true",
-		"channel_id": ev.ChannelID,
-		"task_id":    ev.Task.ID,
+		"source":   "channel_task",
+		"internal": "true",
+		"task_id":  ev.Task.ID,
+	}
+	if channelID != "" {
+		metadata["channel_id"] = channelID
+	}
+	if projectID != "" {
+		metadata["project_id"] = projectID
 	}
 
 	res, err := d.runner.RunProfile(runCtx, ev.OrgID, ev.CallerUserID, ev.Profile.Slug, b.String(), metadata)
@@ -123,7 +150,7 @@ func (d *AgentDispatcher) HandleTaskRun(ctx context.Context, ev TaskRunEvent) {
 	var replyBody string
 	if err != nil {
 		failed = true
-		d.logger.Warn("channel task run failed", "channel_id", ev.ChannelID, "task_id", ev.Task.ID, "profile", ev.Profile.Slug, "err", err)
+		d.logger.Warn("task run failed", "channel_id", channelID, "task_id", ev.Task.ID, "profile", ev.Profile.Slug, "err", err)
 		replyBody = fmt.Sprintf("Task \"%s\" could not be completed: %s", ev.Task.Title, conciseErr(err.Error()))
 	} else if res.Status == "failed" || res.Status == "cancelled" {
 		failed = true
@@ -142,23 +169,35 @@ func (d *AgentDispatcher) HandleTaskRun(ctx context.Context, ev TaskRunEvent) {
 	postCtx, postCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer postCancel()
 
-	parentMsgID := ""
-	if ev.Task.SourceMessageID != nil {
-		parentMsgID = *ev.Task.SourceMessageID
-	}
-	if _, postErr := d.store.PostAgentMessage(postCtx, ev.OrgID, ev.ChannelID, parentMsgID, ev.Profile.ID, profileName, replyBody); postErr != nil {
-		d.logger.Warn("channel task post reply failed", "channel_id", ev.ChannelID, "task_id", ev.Task.ID, "profile", ev.Profile.Slug, "err", postErr)
+	if channelID != "" {
+		parentMsgID := ""
+		if ev.Task.SourceMessageID != nil {
+			parentMsgID = *ev.Task.SourceMessageID
+		}
+		if _, postErr := d.store.PostAgentMessage(postCtx, ev.OrgID, channelID, parentMsgID, ev.Profile.ID, profileName, replyBody); postErr != nil {
+			d.logger.Warn("channel task post reply failed", "channel_id", channelID, "task_id", ev.Task.ID, "profile", ev.Profile.Slug, "err", postErr)
+		}
 	}
 
-	if current, getErr := d.store.GetTask(postCtx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin, ev.ChannelID, ev.Task.ID); getErr == nil && current != nil && current.Status == "in_progress" {
-		nextStatus := "needs_review"
-		if failed {
-			nextStatus = "blocked"
+	if current, getErr := d.store.GetTaskByID(postCtx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin, ev.Task.ID); getErr == nil && current != nil {
+		var patch UpdateTaskPatch
+		shouldUpdate := false
+		if cid := strings.TrimSpace(res.ChatID); cid != "" && crypto.IsUUID(cid) && (current.ChatID == nil || *current.ChatID != cid) {
+			patch.ChatID = &cid
+			shouldUpdate = true
 		}
-		if _, updErr := d.store.UpdateTask(postCtx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin, ev.ChannelID, ev.Task.ID, UpdateTaskPatch{
-			Status: &nextStatus,
-		}); updErr != nil {
-			d.logger.Warn("channel task status update failed", "channel_id", ev.ChannelID, "task_id", ev.Task.ID, "err", updErr)
+		if current.Status == "in_progress" {
+			nextStatus := "needs_review"
+			if failed {
+				nextStatus = "blocked"
+			}
+			patch.Status = &nextStatus
+			shouldUpdate = true
+		}
+		if shouldUpdate {
+			if _, updErr := d.store.UpdateTaskByID(postCtx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin, ev.Task.ID, patch); updErr != nil {
+				d.logger.Warn("task status update failed", "channel_id", channelID, "task_id", ev.Task.ID, "err", updErr)
+			}
 		}
 	}
 }

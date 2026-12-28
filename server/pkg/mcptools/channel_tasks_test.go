@@ -148,4 +148,84 @@ func TestChannelTaskTools(t *testing.T) {
 	if len(listed) != 1 {
 		t.Fatalf("expected 1 task in list, got %d", len(listed))
 	}
+
+	// 6. Standalone & project-linked tasks without channel_id
+	projectID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO projects (id, org_id, user_id, name, visibility) VALUES ($1, $2, $3, 'Ops Project', 'private')`,
+		projectID, orgID, aliceID,
+	); err != nil {
+		t.Fatalf("insert project: %v", err)
+	}
+
+	projCreateResp := callRPC("tools/call", map[string]any{
+		"name": "channel_task_create",
+		"arguments": map[string]any{
+			"project_id": projectID,
+			"title":      "Audit project docs",
+		},
+	})
+	projCreateRes := projCreateResp["result"].(map[string]any)
+	if projCreateRes["isError"].(bool) {
+		t.Fatalf("channel_task_create (project) error: %+v", projCreateRes)
+	}
+	projTask := projCreateRes["structuredContent"].(map[string]any)
+	projTaskID := projTask["id"].(string)
+	if projTask["project_id"].(string) != projectID {
+		t.Fatalf("expected project_id=%s, got %+v", projectID, projTask)
+	}
+
+	// Claim without channel_id
+	projClaimResp := callRPC("tools/call", map[string]any{
+		"name": "channel_task_claim",
+		"arguments": map[string]any{
+			"task_id": projTaskID,
+		},
+	})
+	if projClaimResp["result"].(map[string]any)["isError"].(bool) {
+		t.Fatalf("channel_task_claim (no channel_id) error: %+v", projClaimResp)
+	}
+
+	// Update without channel_id
+	projUpdateResp := callRPC("tools/call", map[string]any{
+		"name": "channel_task_update",
+		"arguments": map[string]any{
+			"task_id": projTaskID,
+			"status":  "needs_review",
+		},
+	})
+	if projUpdateResp["result"].(map[string]any)["isError"].(bool) {
+		t.Fatalf("channel_task_update (no channel_id) error: %+v", projUpdateResp)
+	}
+
+	// List all visible tasks (no channel_id) -> 2 tasks
+	allResp := callRPC("tools/call", map[string]any{
+		"name":      "channel_tasks_list",
+		"arguments": map[string]any{},
+	})
+	allRes := allResp["result"].(map[string]any)
+	if allRes["isError"].(bool) {
+		t.Fatalf("channel_tasks_list (all) error: %+v", allRes)
+	}
+	allTasks := allRes["structuredContent"].(map[string]any)["tasks"].([]any)
+	if len(allTasks) != 2 {
+		t.Fatalf("expected 2 total visible tasks, got %d", len(allTasks))
+	}
+
+	// List filtered by project_id + needs_review -> 1 task
+	projListResp := callRPC("tools/call", map[string]any{
+		"name": "channel_tasks_list",
+		"arguments": map[string]any{
+			"project_id":   projectID,
+			"needs_review": true,
+		},
+	})
+	projListRes := projListResp["result"].(map[string]any)
+	if projListRes["isError"].(bool) {
+		t.Fatalf("channel_tasks_list (project) error: %+v", projListRes)
+	}
+	projTasks := projListRes["structuredContent"].(map[string]any)["tasks"].([]any)
+	if len(projTasks) != 1 {
+		t.Fatalf("expected 1 project needs_review task, got %d", len(projTasks))
+	}
 }

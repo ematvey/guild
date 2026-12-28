@@ -49,6 +49,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
   onBackToApp,
   onOpenConnections,
   onOpenAttention,
+  onOpenTasks,
   email,
   displayName,
   avatarUrl,
@@ -85,6 +86,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
   onBackToApp: () => void;
   onOpenConnections: () => void;
   onOpenAttention: () => void;
+  onOpenTasks: () => void;
   email: string;
   displayName?: string | null;
   avatarUrl?: string | null;
@@ -145,7 +147,9 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       active={
         route.attentionPage
           ? "attention"
-          : route.connectionsPage
+          : route.tasksPage
+            ? "tasks"
+            : route.connectionsPage
             ? "connections"
             : projectsDestination
               ? "projects"
@@ -164,6 +168,10 @@ export const ThreadSidebar = memo(function ThreadSidebar({
         onOpenAttention();
       }}
       attentionCount={blockedCount}
+      onTasks={() => {
+        closeMobile();
+        onOpenTasks();
+      }}
       onProjects={openProjects}
       onConnections={onOpenConnections}
       requiredConnectionsCount={requiredMissingCount}

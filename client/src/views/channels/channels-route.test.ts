@@ -26,6 +26,8 @@ import { routePath } from "../thread/hooks/use-thread-route";
 import { isOrgSection } from "../settings/section-nav";
 import {
   applyChannelTasks,
+  applyGlobalTasks,
+  applyProjectTasks,
   channelTasksStore,
   removeChannelTask,
   resetChannelTasksStore,
@@ -73,6 +75,7 @@ function makeTask(overrides: Partial<ChannelTask> = {}): ChannelTask {
   return {
     id: "task-1",
     channel_id: "ch-1",
+    project_id: null,
     title: "Draft release notes",
     description: "Summarize shipped features",
     status: "queued",
@@ -357,36 +360,62 @@ describe("channel tasks store", () => {
     resetChannelTasksStore();
   });
 
-  it("applies channel_tasks snapshots sorted by position, upserts, removes, and resets", () => {
+  it("applies channel, project, and global snapshots in normalized byId store, upserts, removes, and resets", () => {
     const t2 = makeTask({ id: "task-2", position: 2, title: "Second" });
     const t1 = makeTask({ id: "task-1", position: 1, title: "First" });
+    const p1 = makeTask({ id: "task-p1", channel_id: null, project_id: "proj-1", position: 0, title: "Proj task" });
 
     applyChannelTasks("ch-1", [t2, t1]);
-    expect(channelTasksStore.get().loadedByChannel["ch-1"]).toBe(true);
-    expect(channelTasksStore.get().tasksByChannel["ch-1"]?.map((t) => t.id)).toEqual(["task-1", "task-2"]);
+    expect(channelTasksStore.get().loadedChannels["ch-1"]).toBe(true);
+    expect(Object.keys(channelTasksStore.get().byId).sort()).toEqual(["task-1", "task-2"]);
+
+    // Project tasks preserve channel tasks, and channel snapshots preserve standalone & project tasks.
+    const s1 = makeTask({ id: "task-s1", channel_id: null, project_id: null, position: 0, title: "Standalone" });
+    upsertChannelTask(s1);
+    applyProjectTasks("proj-1", [p1]);
+    expect(channelTasksStore.get().loadedProjects["proj-1"]).toBe(true);
+    expect(channelTasksStore.get().byId["task-p1"]?.project_id).toBe("proj-1");
+    expect(channelTasksStore.get().byId["task-1"]).toBeDefined();
+    expect(channelTasksStore.get().byId["task-s1"]).toBeDefined();
+
+    // Channel-scoped snapshot replaces only ch-1 tasks and preserves standalone & project tasks.
+    applyChannelTasks("ch-1", [t1]);
+    expect(channelTasksStore.get().byId["task-1"]).toBeDefined();
+    expect(channelTasksStore.get().byId["task-2"]).toBeUndefined();
+    expect(channelTasksStore.get().byId["task-p1"]).toBeDefined();
+    expect(channelTasksStore.get().byId["task-s1"]).toBeDefined();
+
+    // Upserting a task for an unvisited project does not prematurely mark that project as loaded.
+    upsertChannelTask(makeTask({ id: "task-p2", channel_id: null, project_id: "proj-2", title: "Other proj" }));
+    expect(channelTasksStore.get().loadedProjects["proj-2"]).toBeUndefined();
 
     // Upsert updates existing task in place and inserts new tasks.
     upsertChannelTask(makeTask({ id: "task-1", position: 1, title: "First updated", status: "in_progress" }));
     upsertChannelTask(makeTask({ id: "task-3", position: 0, title: "Urgent", status: "blocked" }));
-    expect(channelTasksStore.get().tasksByChannel["ch-1"]?.map((t) => t.id)).toEqual([
-      "task-3",
-      "task-1",
-      "task-2",
-    ]);
-    expect(channelTasksStore.get().tasksByChannel["ch-1"]?.[1]?.status).toBe("in_progress");
+    expect(channelTasksStore.get().byId["task-1"]?.status).toBe("in_progress");
+    expect(channelTasksStore.get().byId["task-3"]?.status).toBe("blocked");
 
-    // Remove deletes one task without touching others.
-    removeChannelTask("ch-1", "task-2");
-    expect(channelTasksStore.get().tasksByChannel["ch-1"]?.map((t) => t.id)).toEqual(["task-3", "task-1"]);
+    // Remove supports both 2-arg (channelId, taskId) and 1-arg (taskId).
+    removeChannelTask("ch-1", "task-3");
+    expect(channelTasksStore.get().byId["task-3"]).toBeUndefined();
+    removeChannelTask("task-p1");
+    expect(channelTasksStore.get().byId["task-p1"]).toBeUndefined();
 
-    // Reset clears all channels.
+    // Global snapshot replaces all visible tasks and marks globalLoaded.
+    applyGlobalTasks([t1, p1]);
+    expect(channelTasksStore.get().globalLoaded).toBe(true);
+    expect(Object.keys(channelTasksStore.get().byId).sort()).toEqual(["task-1", "task-p1"]);
+
+    // Reset clears all state.
     resetChannelTasksStore();
-    expect(channelTasksStore.get().tasksByChannel).toEqual({});
-    expect(channelTasksStore.get().loadedByChannel).toEqual({});
+    expect(channelTasksStore.get().byId).toEqual({});
+    expect(channelTasksStore.get().globalLoaded).toBe(false);
+    expect(channelTasksStore.get().loadedChannels).toEqual({});
+    expect(channelTasksStore.get().loadedProjects).toEqual({});
   });
 
   it("routes channel_tasks WebSocket frames through routeMessage", () => {
-    const received: Array<{ channel_id: string; tasks: ChannelTask[] }> = [];
+    const received: Array<{ channel_id: string | null; tasks: ChannelTask[] }> = [];
     const task = makeTask({ id: "task-ws-1", status: "needs_review" });
 
     routeMessage(
@@ -398,12 +427,13 @@ describe("channel tasks store", () => {
         onSync: () => {},
         onChannelTasks: (payload) => {
           received.push(payload);
-          applyChannelTasks(payload.channel_id, payload.tasks);
+          if (payload.channel_id == null) applyGlobalTasks(payload.tasks);
+          else applyChannelTasks(payload.channel_id, payload.tasks);
         },
       },
     );
 
     expect(received).toEqual([{ channel_id: "ch-1", tasks: [task] }]);
-    expect(channelTasksStore.get().tasksByChannel["ch-1"]).toEqual([task]);
+    expect(channelTasksStore.get().byId["task-ws-1"]).toEqual(task);
   });
 });
