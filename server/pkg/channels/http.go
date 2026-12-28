@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"guild.dev/server/pkg/access"
@@ -32,12 +33,29 @@ type Caller struct {
 // CallerLookup resolves the authenticated caller from a request context.
 type CallerLookup func(ctx context.Context) (Caller, bool)
 
+// AgentTriggerEvent describes a newly posted human message that may mention an org Work Profile.
+type AgentTriggerEvent struct {
+	OrgID         string
+	ChannelID     string
+	CallerUserID  string
+	CallerIsAdmin bool
+	Message       ChannelMessage
+}
+
+// AgentTrigger is invoked asynchronously after a new human message is persisted.
+type AgentTrigger func(ctx context.Context, ev AgentTriggerEvent)
+
+// MentionNotifier delivers out-of-band notifications (e.g. Web Push) when users are @mentioned.
+type MentionNotifier func(ctx context.Context, mentionedUserIDs []string, channelID, channelName string, msg ChannelMessage)
+
 // Handler exposes /api/v1/channels HTTP endpoints.
 type Handler struct {
-	store       *Store
-	objects     s3.Store
-	requireUser func(http.Handler) http.Handler
-	caller      CallerLookup
+	store           *Store
+	objects         s3.Store
+	requireUser     func(http.Handler) http.Handler
+	caller          CallerLookup
+	agentTrigger    AgentTrigger
+	mentionNotifier MentionNotifier
 }
 
 // NewHandler creates a channels Handler.
@@ -55,10 +73,23 @@ func (h *Handler) WithObjects(objects s3.Store) *Handler {
 	return h
 }
 
-// RegisterRoutes attaches all Channel CRUD, messaging, attachment, and read-marker endpoints.
+// WithAgentTrigger registers a callback invoked asynchronously when new messages are posted.
+func (h *Handler) WithAgentTrigger(fn AgentTrigger) *Handler {
+	h.agentTrigger = fn
+	return h
+}
+
+// WithMentionNotifier registers a callback invoked when channel members are @mentioned.
+func (h *Handler) WithMentionNotifier(fn MentionNotifier) *Handler {
+	h.mentionNotifier = fn
+	return h
+}
+
+// RegisterRoutes attaches all Channel CRUD, messaging, attachment, mention, and read-marker endpoints.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/channels", h.requireUser(http.HandlerFunc(h.handleList)))
 	mux.Handle("POST /api/v1/channels", h.requireUser(http.HandlerFunc(h.handleCreate)))
+	mux.Handle("GET /api/v1/channels/mentions", h.requireUser(http.HandlerFunc(h.handleListMentions)))
 	mux.Handle("GET /api/v1/channels/{id}", h.requireUser(http.HandlerFunc(h.handleGet)))
 	mux.Handle("PATCH /api/v1/channels/{id}", h.requireUser(http.HandlerFunc(h.handleUpdate)))
 	mux.Handle("DELETE /api/v1/channels/{id}", h.requireUser(http.HandlerFunc(h.handleDelete)))
@@ -68,6 +99,20 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/channels/{id}/attachments", h.requireUser(http.HandlerFunc(h.handleUploadAttachment)))
 	mux.Handle("GET /api/v1/channels/{id}/attachments/{attachment_id}", h.requireUser(http.HandlerFunc(h.handleDownloadAttachment)))
 	mux.Handle("POST /api/v1/channels/{id}/read", h.requireUser(http.HandlerFunc(h.handleMarkRead)))
+}
+
+func (h *Handler) handleListMentions(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	mentions, err := h.store.ListUnreadMentions(r.Context(), c.OrgID, c.UserID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"mentions": mentions})
 }
 
 func (h *Handler) handleList(w http.ResponseWriter, r *http.Request) {
@@ -277,6 +322,34 @@ func (h *Handler) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, err)
 		return
+	}
+	if created && msg != nil {
+		mentionedIDs, mentionErr := h.store.RecordMentions(r.Context(), c.OrgID, id, msg.ID, c.UserID, msg.Body)
+		if mentionErr != nil {
+			slog.Warn("channel record mentions failed", "channel_id", id, "message_id", msg.ID, "err", mentionErr)
+		} else if len(mentionedIDs) > 0 && h.mentionNotifier != nil {
+			chName, _, _ := h.store.GetChannelMeta(r.Context(), c.OrgID, id)
+			posted := *msg
+			go func() {
+				notifyCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				h.mentionNotifier(notifyCtx, mentionedIDs, id, chName, posted)
+			}()
+		}
+		if h.agentTrigger != nil && strings.Contains(msg.Body, "@") {
+			ev := AgentTriggerEvent{
+				OrgID:         c.OrgID,
+				ChannelID:     id,
+				CallerUserID:  c.UserID,
+				CallerIsAdmin: c.IsAdmin,
+				Message:       *msg,
+			}
+			go func() {
+				triggerCtx, cancel := context.WithTimeout(context.Background(), DefaultAgentRunTimeout)
+				defer cancel()
+				h.agentTrigger(triggerCtx, ev)
+			}()
+		}
 	}
 	status := http.StatusOK
 	if created {

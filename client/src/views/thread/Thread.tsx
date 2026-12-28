@@ -334,9 +334,14 @@ function ThreadView(props: ThreadProps) {
   const openCreateProject = useCallback(() => setCreateProjectOpen(true), []);
   const openCreateChannel = useCallback(() => setCreateChannelOpen(true), []);
   const openChannel = useCallback(
-    (channelId: string) => {
+    (channelId: string, threadRootId?: string | null) => {
       setOpen(false);
-      pushRoute({ channels: { channelId } });
+      pushRoute({
+        channels: {
+          channelId,
+          ...(threadRootId ? { threadRootId } : {}),
+        },
+      });
     },
     [pushRoute],
   );

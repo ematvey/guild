@@ -12,6 +12,7 @@ export interface ChannelAttachment {
 }
 
 export type ChannelMessage = WireChannelMessage & {
+  author_profile_id?: string | null;
   parent_message_id?: string | null;
   reply_count?: number;
   last_reply_at?: string | null;
@@ -154,6 +155,23 @@ export async function postChannelMessage(
     `/api/v1/channels/${encodeURIComponent(id)}/messages`,
     payload,
   );
+}
+
+export interface ChannelMentionItem {
+  id: string;
+  channel_id: string;
+  channel_name: string;
+  message_id: string;
+  parent_message_id?: string | null;
+  author_label: string;
+  excerpt: string;
+  created_at: string;
+}
+
+/** Lists unread `@mentions` for the signed-in member across channels. */
+export async function listChannelMentions(): Promise<ChannelMentionItem[]> {
+  const res = await request<{ mentions?: ChannelMentionItem[] }>("GET", "/api/v1/channels/mentions");
+  return res?.mentions ?? [];
 }
 
 /** Advances the member's read cursor for a channel. */

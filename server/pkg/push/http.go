@@ -167,7 +167,7 @@ func (h *Handler) handleTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.notifier == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "delivered": 0})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "delivered": 0, "sent": 0})
 		return
 	}
 	delivered, err := h.notifier.Test(r.Context(), user.ID)
@@ -175,7 +175,7 @@ func (h *Handler) handleTest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "internal", "failed to send test notification")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "delivered": delivered})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "delivered": delivered, "sent": delivered})
 }
 
 func (h *Handler) validEndpoint(endpoint string) bool {

@@ -968,3 +968,204 @@ func TestMachineDisconnectScopedToConnection(t *testing.T) {
 		}
 	})
 }
+
+func TestTeamExecutorsCRUDAndEnrollmentTokens(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	adminID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO users (id, org_id, email, password_hash, role, active) VALUES ($1, $2, 'alice@example.com', '', 'admin', true)`, adminID, orgID); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+
+	store := machines.NewStore(pool)
+	transport := &fakeMachineTransport{
+		online: map[string]bool{"exec-1": true},
+	}
+	disp := machines.NewDispatcher(transport, 5*time.Second)
+	transport.disp = disp
+
+	requireUser := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := context.WithValue(r.Context(), callerCtxKey{}, machines.Caller{
+				OrgID:   orgID,
+				UserID:  adminID,
+				IsAdmin: true,
+			})
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+	callerLookup := func(ctx context.Context) (machines.Caller, bool) {
+		c, ok := ctx.Value(callerCtxKey{}).(machines.Caller)
+		return c, ok
+	}
+
+	handler := machines.NewHandler(store, transport, disp, nil, requireUser, callerLookup)
+	mux := http.NewServeMux()
+	handler.RegisterRoutes(mux)
+	handler.RegisterAdminRoutes(mux, requireUser)
+
+	doReq := func(method, target string, body any) *httptest.ResponseRecorder {
+		var rBody *bytes.Reader
+		if body != nil {
+			raw, _ := json.Marshal(body)
+			rBody = bytes.NewReader(raw)
+		} else {
+			rBody = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, target, rBody)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. CreateTeamEnrollmentToken via HTTP
+	rec := doReq(http.MethodPost, "/api/v1/org/executors/enrollment-tokens", map[string]any{
+		"pool":           "eng-linux",
+		"allowed_teams":  []string{"eng", "platform", "eng"},
+		"allow_channels": true,
+		"ttl_minutes":    30,
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST enrollment-tokens status = %d, want 201; body=%s", rec.Code, rec.Body.String())
+	}
+	var tokResp machines.TeamEnrollmentToken
+	if err := json.Unmarshal(rec.Body.Bytes(), &tokResp); err != nil {
+		t.Fatalf("decode enrollment token: %v", err)
+	}
+	if tokResp.Token == "" || tokResp.ExpiresAt == "" {
+		t.Fatalf("expected non-empty token and expires_at, got %+v", tokResp)
+	}
+
+	var dbOwnerKind, dbPool string
+	var dbTeams []string
+	var dbAllowChannels bool
+	if err := pool.QueryRow(ctx,
+		`SELECT owner_kind, pool, allowed_teams, allow_channels FROM pairing_tokens WHERE secret_hash = $1`,
+		crypto.SHA256HexString(tokResp.Token),
+	).Scan(&dbOwnerKind, &dbPool, &dbTeams, &dbAllowChannels); err != nil {
+		t.Fatalf("query pairing_tokens: %v", err)
+	}
+	if dbOwnerKind != "org" || dbPool != "eng-linux" || !dbAllowChannels || len(dbTeams) != 2 {
+		t.Fatalf("unexpected pairing_tokens row: owner_kind=%q pool=%q teams=%v allow_channels=%v",
+			dbOwnerKind, dbPool, dbTeams, dbAllowChannels)
+	}
+
+	// Seed one personal member machine and one org Team Executor with a worktree root.
+	memberLabel := "Personal Laptop"
+	if _, err := store.UpsertConnected(ctx, machines.UpsertInput{
+		OrgID:     orgID,
+		UserID:    adminID,
+		MachineID: "member-1",
+		Label:     &memberLabel,
+	}); err != nil {
+		t.Fatalf("seed member machine: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO machines
+		   (machine_id, org_id, user_id, owner_kind, label, device_name, os, pool, allowed_teams, allow_channels, max_concurrent_runs, exec_policy_name)
+		 VALUES ($1, $2, NULL, 'org', 'Build Box A', 'build-box-a', 'linux', 'eng-linux', $3, true, 6, 'strict')`,
+		"exec-1", orgID, []string{"eng"},
+	); err != nil {
+		t.Fatalf("seed team executor: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO machine_roots (org_id, user_id, machine_id, label, folder, isolation_mode)
+		 VALUES ($1, NULL, $2, 'repos', '/srv/repos', 'worktree')`,
+		orgID, "exec-1",
+	); err != nil {
+		t.Fatalf("seed executor root: %v", err)
+	}
+
+	// 2. ListTeamExecutors via HTTP — only org executor returned, with roots and online state.
+	rec = doReq(http.MethodGet, "/api/v1/org/executors", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/org/executors status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	var listResp struct {
+		Executors []machines.TeamExecutor `json:"executors"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode list executors: %v", err)
+	}
+	if len(listResp.Executors) != 1 {
+		t.Fatalf("expected 1 team executor, got %d (%+v)", len(listResp.Executors), listResp.Executors)
+	}
+	ex := listResp.Executors[0]
+	if ex.MachineID != "exec-1" || !ex.Online || ex.Pool != "eng-linux" || !ex.AllowChannels || ex.MaxConcurrentRuns != 6 || ex.ExecPolicyName != "strict" {
+		t.Fatalf("unexpected executor: %+v", ex)
+	}
+	if len(ex.Roots) != 1 || ex.Roots[0].Folder != "/srv/repos" || ex.Roots[0].IsolationMode != "worktree" {
+		t.Fatalf("unexpected executor roots: %+v", ex.Roots)
+	}
+
+	// 3. UpdateTeamExecutor via HTTP
+	rec = doReq(http.MethodPatch, "/api/v1/org/executors/exec-1", map[string]any{
+		"label":               "GPU Runner 1",
+		"pool":                "ml-gpu",
+		"allowed_teams":       []string{"ml", "research"},
+		"allow_channels":      false,
+		"max_concurrent_runs": 8,
+		"exec_policy_name":    "default",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH /api/v1/org/executors/exec-1 status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	var updated machines.TeamExecutor
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+		t.Fatalf("decode updated executor: %v", err)
+	}
+	if updated.Label == nil || *updated.Label != "GPU Runner 1" || updated.Pool != "ml-gpu" || updated.AllowChannels || updated.MaxConcurrentRuns != 8 || updated.ExecPolicyName != "default" || len(updated.AllowedTeams) != 2 {
+		t.Fatalf("unexpected updated executor: %+v", updated)
+	}
+
+	// Updating a personal member machine through the org executor route must return 404.
+	rec = doReq(http.MethodPatch, "/api/v1/org/executors/member-1", map[string]any{"pool": "hijack"})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("PATCH member machine via org executors status = %d, want 404", rec.Code)
+	}
+
+	// 4. DeleteTeamExecutor via HTTP
+	rec = doReq(http.MethodDelete, "/api/v1/org/executors/exec-1", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/v1/org/executors/exec-1 status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Confirm displaced on hub and deleted from DB (including cascaded roots).
+	transport.mu.Lock()
+	displaced := append([]string(nil), transport.displaced...)
+	transport.mu.Unlock()
+	if len(displaced) != 1 || displaced[0] != "exec-1" {
+		t.Fatalf("expected exec-1 to be displaced, got %v", displaced)
+	}
+	remaining, err := store.ListTeamExecutors(ctx, orgID)
+	if err != nil {
+		t.Fatalf("ListTeamExecutors after delete: %v", err)
+	}
+	if len(remaining) != 0 {
+		t.Fatalf("expected 0 team executors after delete, got %d", len(remaining))
+	}
+	var rootCount int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM machine_roots WHERE machine_id = 'exec-1'`).Scan(&rootCount); err != nil {
+		t.Fatalf("count roots: %v", err)
+	}
+	if rootCount != 0 {
+		t.Fatalf("expected cascaded delete of machine_roots, got %d remaining", rootCount)
+	}
+
+	// Deleting again returns 404.
+	rec = doReq(http.MethodDelete, "/api/v1/org/executors/exec-1", nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("second DELETE status = %d, want 404", rec.Code)
+	}
+}

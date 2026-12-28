@@ -9,6 +9,7 @@ import {
   AtIcon,
   Attachment01Icon,
   Cancel01Icon,
+  Robot01Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Avatar } from "@guild/ui/components/avatar";
@@ -312,18 +313,34 @@ export function ChannelThreadDrawer({
           <div className="pb-1">
             <div className="flex gap-2.5">
               <div className="pt-0.5">
-                <Avatar
-                  src={rootMessage.author_avatar_url}
-                  name={rootMessage.author_label}
-                  className="size-7 rounded-md text-xs"
-                />
+                {rootMessage.author_profile_id ? (
+                  <span
+                    aria-hidden="true"
+                    className="flex size-7 shrink-0 items-center justify-center rounded-md bg-blue-500/10 text-blue-600 dark:bg-blue-400/15 dark:text-blue-400"
+                  >
+                    <Icon icon={Robot01Icon} className="size-4" aria-hidden="true" />
+                  </span>
+                ) : (
+                  <Avatar
+                    src={rootMessage.author_avatar_url}
+                    name={rootMessage.author_label}
+                    className="size-7 rounded-md text-xs"
+                  />
+                )}
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex items-baseline gap-2">
                   <span className="text-sm font-semibold text-foreground">{rootMessage.author_label}</span>
-                  <time dateTime={rootMessage.created_at} className="text-xs text-muted-foreground">
-                    {formatMessageTime(rootMessage.created_at)}
-                  </time>
+                  {rootMessage.author_profile_id ? (
+                    <span className="text-xs text-muted-foreground">
+                      Agent ·{" "}
+                      <time dateTime={rootMessage.created_at}>{formatMessageTime(rootMessage.created_at)}</time>
+                    </span>
+                  ) : (
+                    <time dateTime={rootMessage.created_at} className="text-xs text-muted-foreground">
+                      {formatMessageTime(rootMessage.created_at)}
+                    </time>
+                  )}
                 </div>
                 <ChannelMessageBody body={rootMessage.body} className="mt-0.5" />
                 <ChannelAttachments attachments={rootMessage.attachments} />
@@ -378,18 +395,34 @@ export function ChannelThreadDrawer({
                 className="flex gap-2.5 rounded-md px-1 py-0.5"
               >
                   <div className="pt-0.5">
-                    <Avatar
-                      src={reply.author_avatar_url}
-                      name={reply.author_label}
-                      className="size-7 rounded-md text-xs"
-                    />
+                    {reply.author_profile_id ? (
+                      <span
+                        aria-hidden="true"
+                        className="flex size-7 shrink-0 items-center justify-center rounded-md bg-blue-500/10 text-blue-600 dark:bg-blue-400/15 dark:text-blue-400"
+                      >
+                        <Icon icon={Robot01Icon} className="size-4" aria-hidden="true" />
+                      </span>
+                    ) : (
+                      <Avatar
+                        src={reply.author_avatar_url}
+                        name={reply.author_label}
+                        className="size-7 rounded-md text-xs"
+                      />
+                    )}
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-baseline gap-2">
                       <span className="text-sm font-semibold text-foreground">{reply.author_label}</span>
-                      <time dateTime={reply.created_at} className="text-xs text-muted-foreground">
-                        {formatMessageTime(reply.created_at)}
-                      </time>
+                      {reply.author_profile_id ? (
+                        <span className="text-xs text-muted-foreground">
+                          Agent ·{" "}
+                          <time dateTime={reply.created_at}>{formatMessageTime(reply.created_at)}</time>
+                        </span>
+                      ) : (
+                        <time dateTime={reply.created_at} className="text-xs text-muted-foreground">
+                          {formatMessageTime(reply.created_at)}
+                        </time>
+                      )}
                     </div>
                     <ChannelMessageBody body={reply.body} className="mt-0.5" />
                     <ChannelAttachments attachments={reply.attachments} />

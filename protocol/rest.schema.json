@@ -2226,6 +2226,7 @@
         "channel_id": { "$ref": "#/$defs/Uuid" },
         "seq": { "type": "integer", "minimum": 0 },
         "author_user_id": { "type": ["string", "null"], "format": "uuid" },
+        "author_profile_id": { "type": ["string", "null"], "format": "uuid" },
         "author_label": { "type": "string" },
         "author_avatar_url": { "type": ["string", "null"] },
         "body": { "type": "string" },

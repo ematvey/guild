@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 )
@@ -242,6 +243,33 @@ func (n *Notifier) Test(ctx context.Context, userID string) (int, error) {
 		}
 	}
 	return delivered, nil
+}
+
+// NotifyMention sends a Web Push notification to userID when they are @mentioned in a Channel.
+func (n *Notifier) NotifyMention(ctx context.Context, userID, channelID, channelName, authorLabel, excerpt string) {
+	if n == nil || userID == "" {
+		return
+	}
+	title := fmt.Sprintf("%s mentioned you in #%s", authorLabel, channelName)
+	if strings.TrimSpace(authorLabel) == "" {
+		title = fmt.Sprintf("You were mentioned in #%s", channelName)
+	}
+	body := strings.TrimSpace(excerpt)
+	if body == "" {
+		body = "Open channel to view message."
+	}
+	if len(body) > 200 {
+		body = body[:200]
+	}
+	payload := Payload{
+		Title: title,
+		Body:  body,
+		URL:   "/channels/" + channelID,
+		Tag:   "channel-mention-" + channelID,
+	}
+	if err := n.notify(ctx, userID, "channel:"+channelID, payload, PushTopic("channel:"+channelID)); err != nil {
+		n.logger.Warn("push channel mention notify failed", "channel_id", channelID, "user_id", userID, "err", err)
+	}
 }
 
 func (n *Notifier) notify(ctx context.Context, userID, chatID string, payload Payload, topic string) error {

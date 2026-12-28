@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"log/slog"
 
@@ -656,6 +657,46 @@ func NewApp(
 	}
 	rtHandler := runtime.NewHandler(execution, rtStore, threadsStore).WithSkipGetRunRoute()
 
+	// Wire channel @mention Web Push notifications and asynchronous @Profile agent dispatch.
+	channelsHandler.WithMentionNotifier(func(ctx context.Context, mentionedUserIDs []string, channelID, channelName string, msg channels.ChannelMessage) {
+		for _, uid := range mentionedUserIDs {
+			pushNotifier.NotifyMention(ctx, uid, channelID, channelName, msg.AuthorLabel, msg.Body)
+		}
+	})
+	if execution != nil {
+		profileLister := func(ctx context.Context, orgID, callerUserID string, callerIsAdmin bool) ([]channels.ProfileCandidate, error) {
+			rows, err := rtStore.ListProfiles(ctx, orgID, true)
+			if err != nil {
+				return nil, err
+			}
+			var callerTeams []string
+			if !callerIsAdmin {
+				if resolved, err := rtStore.ResolvePrincipal(ctx, orgID, callerUserID); err == nil && resolved != nil {
+					callerTeams = resolved.Teams
+				}
+			}
+			out := make([]channels.ProfileCandidate, 0, len(rows))
+			for _, p := range rows {
+				if !channelCallerAllowedForProfile(callerIsAdmin, callerTeams, p.AllowedTeams) {
+					continue
+				}
+				out = append(out, channels.ProfileCandidate{
+					ID:    p.ID,
+					Slug:  p.Slug,
+					Label: p.Label,
+				})
+			}
+			return out, nil
+		}
+		channelRunner := &channelHeadlessRunner{
+			execution: execution,
+			authStore: authStore,
+			rtStore:   rtStore,
+		}
+		dispatcher := channels.NewAgentDispatcher(channelsStore, profileLister, channelRunner, logger)
+		channelsHandler.WithAgentTrigger(dispatcher.Trigger())
+	}
+
 	// 13. Threads HTTP handler wired to Restate and the Substrate Actor authenticator.
 	threadsHandler := threads.NewHandler(threadsStore, objects, cfg, turnRuntime, actorAuth)
 
@@ -970,6 +1011,7 @@ func NewApp(
 	projectsHandler.RegisterRoutes(apiMux)
 	channelsHandler.RegisterRoutes(apiMux)
 	machinesHandler.RegisterRoutes(apiMux)
+	machinesHandler.RegisterAdminRoutes(apiMux, authHandler.RequireAdmin)
 	threadsHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
 	hubHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
 	appsHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
@@ -1730,4 +1772,119 @@ func serveSpacePreviewLink(
 		return
 	}
 	requireUser(http.HandlerFunc(serve)).ServeHTTP(w, r)
+}
+
+func channelCallerAllowedForProfile(isAdmin bool, userTeams, allowedTeams []string) bool {
+	if isAdmin || len(allowedTeams) == 0 {
+		return true
+	}
+	for _, req := range allowedTeams {
+		reqClean := strings.TrimSpace(req)
+		if reqClean == "" {
+			continue
+		}
+		for _, ut := range userTeams {
+			if strings.EqualFold(strings.TrimSpace(ut), reqClean) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type channelHeadlessRunner struct {
+	execution runtime.ExecutionController
+	authStore *auth.Store
+	rtStore   *runtime.Store
+}
+
+func (r *channelHeadlessRunner) RunProfile(ctx context.Context, orgID, callerUserID, profileSlug, prompt string, metadata map[string]string) (channels.HeadlessRunResult, error) {
+	u, err := r.authStore.GetUser(ctx, callerUserID)
+	if err != nil || u == nil {
+		return channels.HeadlessRunResult{}, fmt.Errorf("failed to resolve caller user")
+	}
+	var teams []string
+	if resolved, err := r.rtStore.ResolvePrincipal(ctx, orgID, callerUserID); err == nil && resolved != nil {
+		teams = resolved.Teams
+	}
+	isBot := u.Role == "bot" || u.IdentityType == "workload" || u.IdentityType == "client_credentials"
+	principalKind := "human"
+	if isBot {
+		principalKind = "workload"
+	}
+	canonicalID := fmt.Sprintf("%s|%s|%s", principalKind, u.OrgID, u.ID)
+	if u.OIDCIssuer != nil && *u.OIDCIssuer != "" && u.OIDCSubject != nil && *u.OIDCSubject != "" {
+		canonicalID = fmt.Sprintf("%s|%s|%s", principalKind, *u.OIDCIssuer, *u.OIDCSubject)
+	}
+	principal := &runtime.PrincipalInfo{
+		IsBot:         isBot,
+		Teams:         teams,
+		CanonicalID:   canonicalID,
+		OrgID:         u.OrgID,
+		UserID:        u.ID,
+		PrincipalKind: principalKind,
+		Email:         u.Email,
+		Role:          u.Role,
+		OIDCRoles:     append([]string(nil), u.OIDCRoles...),
+	}
+
+	cmd, _, err := r.execution.CreateRun(ctx, orgID, callerUserID, "", profileSlug, prompt, nil, true, metadata, principal)
+	if err != nil {
+		return channels.HeadlessRunResult{}, err
+	}
+
+	sub := r.execution.StreamRunEvents(ctx, orgID, cmd.ID, "", 0, false)
+	if sub.Found && sub.Events != nil {
+		defer sub.Close()
+		for {
+			select {
+			case <-ctx.Done():
+				return channels.HeadlessRunResult{}, ctx.Err()
+			case ev, ok := <-sub.Events:
+				if !ok {
+					goto pollFallback
+				}
+				if ev.Event == "completed" {
+					status, _ := ev.Data["status"].(string)
+					finalText, _ := ev.Data["final_text"].(string)
+					errMsg, _ := ev.Data["error_message"].(string)
+					if finalText == "" && errMsg == "" {
+						if view, _, gerr := r.execution.GetRun(ctx, orgID, cmd.ID); gerr == nil && view != nil {
+							status = view.Status
+							finalText = view.FinalText
+							errMsg = view.ErrorMessage
+						}
+					}
+					return channels.HeadlessRunResult{
+						Status:       status,
+						FinalText:    finalText,
+						ErrorMessage: errMsg,
+					}, nil
+				}
+			}
+		}
+	}
+
+pollFallback:
+	ticker := time.NewTicker(1 * time.Second)
+	defer ticker.Stop()
+	for {
+		view, _, err := r.execution.GetRun(ctx, orgID, cmd.ID)
+		if err != nil {
+			return channels.HeadlessRunResult{}, err
+		}
+		switch view.Status {
+		case "completed", "succeeded", "failed", "cancelled":
+			return channels.HeadlessRunResult{
+				Status:       view.Status,
+				FinalText:    view.FinalText,
+				ErrorMessage: view.ErrorMessage,
+			}, nil
+		}
+		select {
+		case <-ctx.Done():
+			return channels.HeadlessRunResult{}, ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }

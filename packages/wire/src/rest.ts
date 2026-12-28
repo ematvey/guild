@@ -1288,6 +1288,7 @@ export interface ChannelMessage {
   channel_id: string;
   seq: number;
   author_user_id: string | null;
+  author_profile_id?: string | null;
   author_label: string;
   author_avatar_url: string | null;
   body: string;

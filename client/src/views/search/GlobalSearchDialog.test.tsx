@@ -7,6 +7,7 @@ import type { GlobalSearchResponse } from "../../lib/api/search";
 import type { ChatSummary } from "../../lib/api/chats";
 import type { Project } from "../../lib/api/projects";
 import { archivedChatsStore, archivedProjectsStore, chatsStore, projectsStore } from "../thread/chat-stores";
+import { applyChannelList, resetChannelsStore } from "../channels/channels-store";
 
 const makeChat = (id: string, title: string, overrides: Partial<ChatSummary> = {}): ChatSummary =>
   ({
@@ -51,6 +52,7 @@ describe("GlobalSearchPalette", () => {
     archivedChatsStore.set([]);
     projectsStore.set([]);
     archivedProjectsStore.set([]);
+    resetChannelsStore();
   });
 
   afterEach(() => {
@@ -429,5 +431,58 @@ describe("GlobalSearchPalette", () => {
     listbox.scrollTop = 64;
     fireEvent.click(within(tablist).getByRole("tab", { name: "Chats" }));
     expect(listbox.scrollTop).toBe(0);
+  });
+
+  it("matches loaded channels by name and topic and navigates directly to /channels/<id>", () => {
+    applyChannelList([
+      {
+        id: "ch-eng",
+        name: "engineering",
+        topic: "Release coordination and architecture",
+        visibility: "org",
+        access_level: "edit",
+        owner_user_id: "u-alice",
+        owner_label: "Alice",
+        member_count: 12,
+        last_seq: 42,
+        last_message_at: "2026-04-01T10:00:00Z",
+        unread_count: 2,
+        archived: false,
+        created_at: "2026-03-01T00:00:00Z",
+        updated_at: "2026-04-01T10:00:00Z",
+      },
+      {
+        id: "ch-sec",
+        name: "security",
+        topic: "Private incident response",
+        visibility: "private",
+        access_level: "owner",
+        owner_user_id: "u-bob",
+        owner_label: "Bob",
+        member_count: 4,
+        last_seq: 9,
+        last_message_at: "2026-04-01T09:00:00Z",
+        unread_count: 0,
+        archived: false,
+        created_at: "2026-03-01T00:00:00Z",
+        updated_at: "2026-04-01T09:00:00Z",
+      },
+    ]);
+
+    const { props } = renderPalette();
+    const input = screen.getByRole("combobox", { name: "Search Guild" });
+
+    fireEvent.change(input, { target: { value: "incident" } });
+    const listbox = screen.getByRole("listbox", { name: "Search results" });
+    expect(within(listbox).getByText("security")).toBeDefined();
+    expect(within(listbox).queryByText("engineering")).toBeNull();
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(props.onNavigate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        searchOpen: false,
+        channels: { channelId: "ch-sec" },
+      }),
+    );
   });
 });

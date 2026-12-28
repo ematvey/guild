@@ -196,7 +196,7 @@ export async function disablePush(): Promise<{ ok: true } | { ok: false; error: 
   }
 }
 
-export function sendTestPush(): Promise<{ ok: boolean; delivered: number }> {
+export function sendTestPush(): Promise<{ ok: boolean; sent?: number; delivered?: number }> {
   return postPushTest();
 }
 

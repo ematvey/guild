@@ -88,6 +88,7 @@ type ChannelMessage struct {
 	ChannelID       string              `json:"channel_id"`
 	Seq             int64               `json:"seq"`
 	AuthorUserID    *string             `json:"author_user_id"`
+	AuthorProfileID *string             `json:"author_profile_id,omitempty"`
 	AuthorLabel     string              `json:"author_label"`
 	AuthorAvatarURL *string             `json:"author_avatar_url"`
 	Body            string              `json:"body"`
@@ -96,6 +97,18 @@ type ChannelMessage struct {
 	LastReplyAt     *time.Time          `json:"last_reply_at,omitempty"`
 	Attachments     []ChannelAttachment `json:"attachments,omitempty"`
 	CreatedAt       time.Time           `json:"created_at"`
+}
+
+// ChannelMention is an unread @mention notification for a member in a Channel.
+type ChannelMention struct {
+	ID              string    `json:"id"`
+	ChannelID       string    `json:"channel_id"`
+	ChannelName     string    `json:"channel_name"`
+	MessageID       string    `json:"message_id"`
+	ParentMessageID *string   `json:"parent_message_id,omitempty"`
+	AuthorLabel     string    `json:"author_label"`
+	Excerpt         string    `json:"excerpt"`
+	CreatedAt       time.Time `json:"created_at"`
 }
 
 // ChannelMember is the wire representation of an org member who has access to a Channel.
@@ -226,6 +239,7 @@ func scanChannelMessage(row pgx.Row) (ChannelMessage, error) {
 		&msg.ChannelID,
 		&msg.Seq,
 		&msg.AuthorUserID,
+		&msg.AuthorProfileID,
 		&msg.AuthorLabel,
 		&msg.AuthorAvatarURL,
 		&msg.Body,
@@ -242,6 +256,7 @@ func scanChannelMessageWithReplies(row pgx.Row) (ChannelMessage, error) {
 		&msg.ChannelID,
 		&msg.Seq,
 		&msg.AuthorUserID,
+		&msg.AuthorProfileID,
 		&msg.AuthorLabel,
 		&msg.AuthorAvatarURL,
 		&msg.Body,
@@ -571,7 +586,7 @@ func (s *Store) ListMessages(ctx context.Context, orgID, userID string, isAdmin 
 	}
 
 	const selectWithReplies = `
-		SELECT m.id::text, m.channel_id::text, m.seq, m.author_user_id::text,
+		SELECT m.id::text, m.channel_id::text, m.seq, m.author_user_id::text, m.author_profile_id::text,
 		       m.author_label, m.author_avatar_url, m.body, m.parent_message_id::text,
 		       COALESCE(r.reply_count, 0) AS reply_count,
 		       r.last_reply_at,
@@ -650,7 +665,7 @@ func (s *Store) ListMessagesAfter(ctx context.Context, orgID, userID string, isA
 		limit = maxMessagePageSize
 	}
 	rows, err := s.pool.Query(ctx,
-		`SELECT m.id::text, m.channel_id::text, m.seq, m.author_user_id::text, m.author_label, m.author_avatar_url,
+		`SELECT m.id::text, m.channel_id::text, m.seq, m.author_user_id::text, m.author_profile_id::text, m.author_label, m.author_avatar_url,
 		        m.body, m.parent_message_id::text, m.created_at
 		 FROM channel_messages m
 		 WHERE m.channel_id = $1 AND m.seq > $2
@@ -723,7 +738,7 @@ func (s *Store) ListThreadReplies(ctx context.Context, orgID, userID string, isA
 	var rows pgx.Rows
 	if beforeSeq > 0 {
 		rows, err = s.pool.Query(ctx,
-			`SELECT id::text, channel_id::text, seq, author_user_id::text, author_label, author_avatar_url, body, parent_message_id::text, created_at
+			`SELECT id::text, channel_id::text, seq, author_user_id::text, author_profile_id::text, author_label, author_avatar_url, body, parent_message_id::text, created_at
 			 FROM channel_messages
 			 WHERE channel_id = $1 AND parent_message_id = $2 AND seq < $3
 			 ORDER BY seq DESC
@@ -732,7 +747,7 @@ func (s *Store) ListThreadReplies(ctx context.Context, orgID, userID string, isA
 		)
 	} else {
 		rows, err = s.pool.Query(ctx,
-			`SELECT id::text, channel_id::text, seq, author_user_id::text, author_label, author_avatar_url, body, parent_message_id::text, created_at
+			`SELECT id::text, channel_id::text, seq, author_user_id::text, author_profile_id::text, author_label, author_avatar_url, body, parent_message_id::text, created_at
 			 FROM channel_messages
 			 WHERE channel_id = $1 AND parent_message_id = $2
 			 ORDER BY seq DESC
@@ -1019,7 +1034,7 @@ func (s *Store) PostMessage(ctx context.Context, orgID, userID string, isAdmin b
 
 		if clientMsgPtr != nil {
 			existing, err := scanChannelMessage(tx.QueryRow(ctx,
-				`SELECT id::text, channel_id::text, seq, author_user_id::text, author_label, author_avatar_url, body, parent_message_id::text, created_at
+				`SELECT id::text, channel_id::text, seq, author_user_id::text, author_profile_id::text, author_label, author_avatar_url, body, parent_message_id::text, created_at
 				 FROM channel_messages
 				 WHERE channel_id = $1 AND client_msg_id = $2`,
 				channelID, *clientMsgPtr,
@@ -1083,7 +1098,7 @@ func (s *Store) PostMessage(ctx context.Context, orgID, userID string, isAdmin b
 		msg, err := scanChannelMessage(tx.QueryRow(ctx,
 			`INSERT INTO channel_messages (id, channel_id, seq, author_user_id, author_label, author_avatar_url, body, client_msg_id, parent_message_id)
 			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-			 RETURNING id::text, channel_id::text, seq, author_user_id::text, author_label, author_avatar_url, body, parent_message_id::text, created_at`,
+			 RETURNING id::text, channel_id::text, seq, author_user_id::text, author_profile_id::text, author_label, author_avatar_url, body, parent_message_id::text, created_at`,
 			msgID, channelID, nextSeq, userID, authorLabel, authorAvatarURL, body, clientMsgPtr, parentMsgPtr,
 		))
 		if err != nil {
@@ -1181,6 +1196,14 @@ func (s *Store) MarkRead(ctx context.Context, orgID, userID string, isAdmin bool
 			 DO UPDATE SET last_read_seq = GREATEST(channel_read_markers.last_read_seq, EXCLUDED.last_read_seq),
 			               updated_at = now()`,
 			channelID, userID, seq,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE channel_mentions
+			 SET read_at = now()
+			 WHERE org_id = $1 AND mentioned_user_id = $2 AND channel_id = $3 AND read_at IS NULL`,
+			orgID, userID, channelID,
 		); err != nil {
 			return err
 		}
@@ -1396,4 +1419,403 @@ func (s *Store) AuthorizedUserIDs(ctx context.Context, orgID, channelID string) 
 		out = append(out, uid)
 	}
 	return out, rows.Err()
+}
+
+// PostAgentMessage appends a message authored by an org Work Profile (author_user_id = NULL,
+// author_profile_id = profileID) into a Channel or thread, allocates the next sequence number,
+// and emits guild_channel_messages so live subscribers receive it immediately.
+func (s *Store) PostAgentMessage(ctx context.Context, orgID, channelID, parentMessageID, profileID, profileName, body string) (*ChannelMessage, error) {
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return nil, errBadRequest("message body is required")
+	}
+	if utf8.RuneCountInString(body) > maxMessageBodyRunes {
+		runes := []rune(body)
+		body = string(runes[:maxMessageBodyRunes])
+	}
+	profileName = strings.TrimSpace(profileName)
+	if profileName == "" {
+		profileName = "Agent"
+	}
+	var profileIDPtr *string
+	if pid := strings.TrimSpace(profileID); pid != "" {
+		if !crypto.IsUUID(pid) {
+			return nil, errBadRequest("invalid profile_id")
+		}
+		profileIDPtr = &pid
+	}
+
+	parentMessageID = strings.TrimSpace(parentMessageID)
+	var parentMsgPtr *string
+	if parentMessageID != "" {
+		if !crypto.IsUUID(parentMessageID) {
+			return nil, errBadRequest("invalid parent_message_id")
+		}
+		parentMsgPtr = &parentMessageID
+	}
+
+	var result ChannelMessage
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var exists bool
+		if err := tx.QueryRow(ctx,
+			`SELECT true FROM channels WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE`,
+			orgID, channelID,
+		).Scan(&exists); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errNotFound("no such channel")
+			}
+			return err
+		}
+
+		if parentMsgPtr != nil {
+			var parentOfParent *string
+			err := tx.QueryRow(ctx,
+				`SELECT parent_message_id::text FROM channel_messages WHERE id = $1 AND channel_id = $2`,
+				*parentMsgPtr, channelID,
+			).Scan(&parentOfParent)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errNotFound("no such parent message")
+			}
+			if err != nil {
+				return err
+			}
+			if parentOfParent != nil {
+				// Reply to the thread's root message rather than nesting a reply under a reply.
+				root := *parentOfParent
+				parentMsgPtr = &root
+			}
+		}
+
+		var nextSeq int64
+		if err := tx.QueryRow(ctx,
+			`SELECT COALESCE(MAX(seq), 0) + 1 FROM channel_messages WHERE channel_id = $1`,
+			channelID,
+		).Scan(&nextSeq); err != nil {
+			return err
+		}
+
+		msgID := crypto.UUIDv7()
+		msg, err := scanChannelMessage(tx.QueryRow(ctx,
+			`INSERT INTO channel_messages (id, channel_id, seq, author_user_id, author_profile_id, author_label, author_avatar_url, body, parent_message_id)
+			 VALUES ($1, $2, $3, NULL, $4, $5, NULL, $6, $7)
+			 RETURNING id::text, channel_id::text, seq, author_user_id::text, author_profile_id::text, author_label, author_avatar_url, body, parent_message_id::text, created_at`,
+			msgID, channelID, nextSeq, profileIDPtr, profileName, body, parentMsgPtr,
+		))
+		if err != nil {
+			return err
+		}
+
+		if _, err := tx.Exec(ctx,
+			`UPDATE channels SET updated_at = now() WHERE id = $1`,
+			channelID,
+		); err != nil {
+			return err
+		}
+
+		if err := notifyChannelMessagesTx(ctx, tx, orgID, channelID, nextSeq); err != nil {
+			return err
+		}
+
+		result = msg
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// RecordMentions parses @Name tokens in body, matches active channel members excluding authorUserID,
+// inserts rows into channel_mentions, and returns the mentioned user IDs.
+func (s *Store) RecordMentions(ctx context.Context, orgID, channelID, messageID, authorUserID, body string) ([]string, error) {
+	if !strings.Contains(body, "@") {
+		return nil, nil
+	}
+	members, err := s.listActiveChannelMembers(ctx, orgID, channelID)
+	if err != nil {
+		return nil, err
+	}
+	if len(members) == 0 {
+		return nil, nil
+	}
+
+	mentioned := make([]string, 0)
+	seen := make(map[string]struct{})
+	for _, m := range members {
+		if m.ID == authorUserID {
+			continue
+		}
+		if _, dup := seen[m.ID]; dup {
+			continue
+		}
+		if memberMatchesMention(body, m) {
+			seen[m.ID] = struct{}{}
+			mentioned = append(mentioned, m.ID)
+		}
+	}
+	if len(mentioned) == 0 {
+		return nil, nil
+	}
+
+	inserted := make([]string, 0, len(mentioned))
+	for _, uid := range mentioned {
+		tag, err := s.pool.Exec(ctx,
+			`INSERT INTO channel_mentions (org_id, channel_id, message_id, mentioned_user_id)
+			 VALUES ($1, $2, $3, $4)
+			 ON CONFLICT (message_id, mentioned_user_id) DO NOTHING`,
+			orgID, channelID, messageID, uid,
+		)
+		if err != nil {
+			return nil, err
+		}
+		if tag.RowsAffected() > 0 {
+			inserted = append(inserted, uid)
+		}
+	}
+	return inserted, nil
+}
+
+func memberMatchesMention(body string, m ChannelMember) bool {
+	if bodyMentionsToken(body, m.Label) {
+		return true
+	}
+	if at := strings.IndexByte(m.Email, '@'); at > 0 {
+		if bodyMentionsToken(body, m.Email[:at]) {
+			return true
+		}
+	}
+	// Also match first whitespace-separated token of label (e.g. "@Alice" for "Alice Smith").
+	if parts := strings.Fields(m.Label); len(parts) > 1 && len(parts[0]) >= 2 {
+		if bodyMentionsToken(body, parts[0]) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) listActiveChannelMembers(ctx context.Context, orgID, channelID string) ([]ChannelMember, error) {
+	var ownerID, visibility string
+	var isShared bool
+	err := s.pool.QueryRow(ctx,
+		`SELECT c.owner_user_id::text, c.visibility, `+channelSharedSQL+` AS is_shared
+		 FROM channels c
+		 WHERE c.org_id = $1 AND c.id = $2 AND c.deleted_at IS NULL`,
+		orgID, channelID,
+	).Scan(&ownerID, &visibility, &isShared)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	var rows pgx.Rows
+	switch {
+	case visibility == "org":
+		rows, err = s.pool.Query(ctx,
+			`SELECT u.id::text, COALESCE(NULLIF(u.display_name, ''), u.email, ''), u.email, u.avatar_url
+			 FROM users u
+			 WHERE u.org_id = $1 AND u.active = true`,
+			orgID,
+		)
+	case !isShared:
+		rows, err = s.pool.Query(ctx,
+			`SELECT u.id::text, COALESCE(NULLIF(u.display_name, ''), u.email, ''), u.email, u.avatar_url
+			 FROM users u
+			 WHERE u.org_id = $1 AND u.id = $2::uuid AND u.active = true`,
+			orgID, ownerID,
+		)
+	default:
+		rows, err = s.pool.Query(ctx,
+			`SELECT u.id::text, COALESCE(NULLIF(u.display_name, ''), u.email, ''), u.email, u.avatar_url
+			 FROM users u
+			 WHERE u.org_id = $1
+			   AND u.active = true
+			   AND (
+			     u.id = $3::uuid
+			     OR u.role = 'admin'
+			     OR EXISTS (
+			       SELECT 1 FROM channel_access g
+			       WHERE g.channel_id = $2 AND (
+			         g.user_id = u.id
+			         OR (g.team_id IS NOT NULL AND EXISTS (
+			           SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = u.id
+			         ))
+			       )
+			     )
+			   )`,
+			orgID, channelID, ownerID,
+		)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]ChannelMember, 0)
+	for rows.Next() {
+		var m ChannelMember
+		if err := rows.Scan(&m.ID, &m.Label, &m.Email, &m.AvatarURL); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// ListUnreadMentions returns unread channel @mentions for userID in orgID, newest first.
+func (s *Store) ListUnreadMentions(ctx context.Context, orgID, userID string) ([]ChannelMention, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT cm.id::text,
+		        cm.channel_id::text,
+		        c.name,
+		        cm.message_id::text,
+		        m.parent_message_id::text,
+		        m.author_label,
+		        LEFT(m.body, 200) AS excerpt,
+		        cm.created_at
+		 FROM channel_mentions cm
+		 JOIN channels c ON c.id = cm.channel_id AND c.deleted_at IS NULL
+		 JOIN channel_messages m ON m.id = cm.message_id
+		 WHERE cm.org_id = $1
+		   AND cm.mentioned_user_id = $2
+		   AND cm.read_at IS NULL
+		 ORDER BY cm.created_at DESC
+		 LIMIT 100`,
+		orgID, userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]ChannelMention, 0)
+	for rows.Next() {
+		var item ChannelMention
+		if err := rows.Scan(
+			&item.ID,
+			&item.ChannelID,
+			&item.ChannelName,
+			&item.MessageID,
+			&item.ParentMessageID,
+			&item.AuthorLabel,
+			&item.Excerpt,
+			&item.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// MarkChannelMentionsRead marks all unread @mentions for userID in channelID as read.
+func (s *Store) MarkChannelMentionsRead(ctx context.Context, orgID, userID, channelID string) error {
+	_, err := s.pool.Exec(ctx,
+		`UPDATE channel_mentions
+		 SET read_at = now()
+		 WHERE org_id = $1 AND mentioned_user_id = $2 AND channel_id = $3 AND read_at IS NULL`,
+		orgID, userID, channelID,
+	)
+	return err
+}
+
+// GetChannelMeta returns a channel's name and topic for internal dispatch and notification formatting.
+func (s *Store) GetChannelMeta(ctx context.Context, orgID, channelID string) (string, string, error) {
+	var name, topic string
+	err := s.pool.QueryRow(ctx,
+		`SELECT name, topic FROM channels WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL`,
+		orgID, channelID,
+	).Scan(&name, &topic)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", errNotFound("no such channel")
+	}
+	return name, topic, err
+}
+
+// GetMessageByID loads a single channel message by ID.
+func (s *Store) GetMessageByID(ctx context.Context, channelID, messageID string) (*ChannelMessage, error) {
+	msg, err := scanChannelMessage(s.pool.QueryRow(ctx,
+		`SELECT id::text, channel_id::text, seq, author_user_id::text, author_profile_id::text, author_label, author_avatar_url, body, parent_message_id::text, created_at
+		 FROM channel_messages
+		 WHERE channel_id = $1 AND id = $2`,
+		channelID, messageID,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errNotFound("no such message")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &msg, nil
+}
+
+// ListRecentTopLevelMessages returns up to limit recent top-level messages in chronological order.
+func (s *Store) ListRecentTopLevelMessages(ctx context.Context, channelID string, limit int) ([]ChannelMessage, error) {
+	if limit <= 0 {
+		limit = 15
+	}
+	rows, err := s.pool.Query(ctx,
+		`SELECT id::text, channel_id::text, seq, author_user_id::text, author_profile_id::text, author_label, author_avatar_url, body, parent_message_id::text, created_at
+		 FROM channel_messages
+		 WHERE channel_id = $1 AND parent_message_id IS NULL
+		 ORDER BY seq DESC
+		 LIMIT $2`,
+		channelID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	msgs := make([]ChannelMessage, 0, limit)
+	for rows.Next() {
+		m, err := scanChannelMessage(rows)
+		if err != nil {
+			return nil, err
+		}
+		msgs = append(msgs, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i, j := 0, len(msgs)-1; i < j; i, j = i+1, j-1 {
+		msgs[i], msgs[j] = msgs[j], msgs[i]
+	}
+	return msgs, nil
+}
+
+// ListAllThreadReplies returns up to limit replies in a thread in chronological order.
+func (s *Store) ListAllThreadReplies(ctx context.Context, channelID, parentMessageID string, limit int) ([]ChannelMessage, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.pool.Query(ctx,
+		`SELECT id::text, channel_id::text, seq, author_user_id::text, author_profile_id::text, author_label, author_avatar_url, body, parent_message_id::text, created_at
+		 FROM channel_messages
+		 WHERE channel_id = $1 AND parent_message_id = $2
+		 ORDER BY seq DESC
+		 LIMIT $3`,
+		channelID, parentMessageID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	msgs := make([]ChannelMessage, 0, limit)
+	for rows.Next() {
+		m, err := scanChannelMessage(rows)
+		if err != nil {
+			return nil, err
+		}
+		msgs = append(msgs, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i, j := 0, len(msgs)-1; i < j; i, j = i+1, j-1 {
+		msgs[i], msgs[j] = msgs[j], msgs[i]
+	}
+	return msgs, nil
 }

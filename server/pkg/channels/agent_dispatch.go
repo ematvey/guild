@@ -1,0 +1,268 @@
+package channels
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+const (
+	// DefaultAgentRunTimeout bounds asynchronous @Profile execution in channels.
+	DefaultAgentRunTimeout = 3 * time.Minute
+
+	defaultChannelContextLimit = 15
+	defaultThreadContextLimit  = 50
+)
+
+// ProfileCandidate represents an active Work Profile eligible for @mention dispatch.
+type ProfileCandidate struct {
+	ID    string
+	Slug  string
+	Label string
+}
+
+// ProfileLister returns active Work Profiles in orgID that the caller is authorized to invoke.
+type ProfileLister func(ctx context.Context, orgID, callerUserID string, callerIsAdmin bool) ([]ProfileCandidate, error)
+
+// HeadlessRunResult is the terminal outcome of a hosted Profile turn.
+type HeadlessRunResult struct {
+	Status       string
+	FinalText    string
+	ErrorMessage string
+}
+
+// HeadlessRunner executes a real hosted Profile turn and waits for its terminal result.
+type HeadlessRunner interface {
+	RunProfile(ctx context.Context, orgID, callerUserID, profileSlug, prompt string, metadata map[string]string) (HeadlessRunResult, error)
+}
+
+// AgentDispatcher resolves @Profile mentions in channel messages, builds speaker-attributed
+// channel/thread context, executes hosted Profile runs, and posts replies back in-thread.
+type AgentDispatcher struct {
+	store        *Store
+	listProfiles ProfileLister
+	runner       HeadlessRunner
+	logger       *slog.Logger
+	timeout      time.Duration
+}
+
+// NewAgentDispatcher creates an AgentDispatcher for channel @Profile mentions.
+func NewAgentDispatcher(store *Store, listProfiles ProfileLister, runner HeadlessRunner, logger *slog.Logger) *AgentDispatcher {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &AgentDispatcher{
+		store:        store,
+		listProfiles: listProfiles,
+		runner:       runner,
+		logger:       logger,
+		timeout:      DefaultAgentRunTimeout,
+	}
+}
+
+// Trigger returns an AgentTrigger callback suitable for Handler.WithAgentTrigger.
+func (d *AgentDispatcher) Trigger() AgentTrigger {
+	return func(ctx context.Context, ev AgentTriggerEvent) {
+		d.HandleMessage(ctx, ev)
+	}
+}
+
+// HandleMessage checks ev.Message.Body for @Profile mentions and runs each matched Profile.
+func (d *AgentDispatcher) HandleMessage(ctx context.Context, ev AgentTriggerEvent) {
+	if d == nil || d.store == nil || d.listProfiles == nil || d.runner == nil {
+		return
+	}
+	if !strings.Contains(ev.Message.Body, "@") {
+		return
+	}
+
+	profiles, err := d.listProfiles(ctx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin)
+	if err != nil {
+		d.logger.Warn("channel agent dispatch: list profiles failed", "channel_id", ev.ChannelID, "err", err)
+		return
+	}
+	matched := MatchMentionedProfiles(ev.Message.Body, profiles)
+	if len(matched) == 0 {
+		return
+	}
+
+	chName, chTopic, err := d.store.GetChannelMeta(ctx, ev.OrgID, ev.ChannelID)
+	if err != nil {
+		d.logger.Warn("channel agent dispatch: get channel meta failed", "channel_id", ev.ChannelID, "err", err)
+		return
+	}
+
+	rootMessageID := ev.Message.ID
+	var contextMsgs []ChannelMessage
+	if ev.Message.ParentMessageID != nil && *ev.Message.ParentMessageID != "" {
+		rootMessageID = *ev.Message.ParentMessageID
+		if rootMsg, err := d.store.GetMessageByID(ctx, ev.ChannelID, rootMessageID); err == nil && rootMsg != nil {
+			contextMsgs = append(contextMsgs, *rootMsg)
+		}
+		replies, err := d.store.ListAllThreadReplies(ctx, ev.ChannelID, rootMessageID, defaultThreadContextLimit)
+		if err == nil {
+			contextMsgs = append(contextMsgs, replies...)
+		}
+	} else {
+		recent, err := d.store.ListRecentTopLevelMessages(ctx, ev.ChannelID, defaultChannelContextLimit)
+		if err == nil {
+			contextMsgs = append(contextMsgs, recent...)
+		}
+	}
+	if len(contextMsgs) == 0 {
+		contextMsgs = []ChannelMessage{ev.Message}
+	}
+
+	for _, prof := range matched {
+		d.runOne(ctx, ev, prof, chName, chTopic, rootMessageID, contextMsgs)
+	}
+}
+
+func (d *AgentDispatcher) runOne(
+	ctx context.Context,
+	ev AgentTriggerEvent,
+	prof ProfileCandidate,
+	chName, chTopic, rootMessageID string,
+	contextMsgs []ChannelMessage,
+) {
+	runTimeout := d.timeout
+	if runTimeout <= 0 {
+		runTimeout = DefaultAgentRunTimeout
+	}
+	runCtx, cancel := context.WithTimeout(ctx, runTimeout)
+	defer cancel()
+
+	profileName := strings.TrimSpace(prof.Label)
+	if profileName == "" {
+		profileName = prof.Slug
+	}
+	prompt := FormatTranscript(chName, chTopic, contextMsgs, profileName)
+	metadata := map[string]string{
+		"source":          "channel_mention",
+		"channel_id":      ev.ChannelID,
+		"message_id":      ev.Message.ID,
+		"root_message_id": rootMessageID,
+	}
+
+	res, err := d.runner.RunProfile(runCtx, ev.OrgID, ev.CallerUserID, prof.Slug, prompt, metadata)
+
+	var replyBody string
+	if err != nil {
+		d.logger.Warn("channel agent run failed", "channel_id", ev.ChannelID, "profile", prof.Slug, "err", err)
+		replyBody = fmt.Sprintf("I couldn't complete this request: %s", conciseErr(err.Error()))
+	} else if res.Status == "failed" || res.Status == "cancelled" {
+		msg := strings.TrimSpace(res.ErrorMessage)
+		if msg == "" {
+			msg = "the run " + res.Status
+		}
+		replyBody = fmt.Sprintf("I couldn't complete this request: %s", conciseErr(msg))
+	} else {
+		replyBody = strings.TrimSpace(res.FinalText)
+		if replyBody == "" {
+			replyBody = "Done."
+		}
+	}
+
+	postCtx, postCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer postCancel()
+	if _, postErr := d.store.PostAgentMessage(postCtx, ev.OrgID, ev.ChannelID, rootMessageID, prof.ID, profileName, replyBody); postErr != nil {
+		d.logger.Warn("channel agent post reply failed", "channel_id", ev.ChannelID, "profile", prof.Slug, "err", postErr)
+	}
+}
+
+// MatchMentionedProfiles returns every unique ProfileCandidate mentioned by @Label or @Slug in body.
+func MatchMentionedProfiles(body string, profiles []ProfileCandidate) []ProfileCandidate {
+	if !strings.Contains(body, "@") || len(profiles) == 0 {
+		return nil
+	}
+	var out []ProfileCandidate
+	seen := make(map[string]struct{})
+	for _, p := range profiles {
+		if _, dup := seen[p.ID]; dup {
+			continue
+		}
+		if bodyMentionsToken(body, p.Label) || bodyMentionsToken(body, p.Slug) {
+			seen[p.ID] = struct{}{}
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// FormatTranscript builds a speaker-attributed channel/thread prompt for an @mentioned Profile.
+func FormatTranscript(channelName, channelTopic string, messages []ChannelMessage, profileName string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "You were mentioned in channel #%s.\n", channelName)
+	if topic := strings.TrimSpace(channelTopic); topic != "" {
+		fmt.Fprintf(&b, "Channel topic: %s\n", topic)
+	}
+	b.WriteString("\nConversation context:\n")
+	for _, m := range messages {
+		speaker := strings.TrimSpace(m.AuthorLabel)
+		if speaker == "" {
+			speaker = "Member"
+		}
+		fmt.Fprintf(&b, "[%s]: %s\n", speaker, strings.TrimSpace(m.Body))
+	}
+	fmt.Fprintf(&b, "\nRespond concisely and helpfully as %s to the latest message.", profileName)
+	return b.String()
+}
+
+// bodyMentionsToken checks whether body contains @target at valid word boundaries
+// (case-insensitive) without false-matching email addresses or longer identifier prefixes.
+func bodyMentionsToken(body, target string) bool {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return false
+	}
+	lowerBody := strings.ToLower(body)
+	needle := "@" + strings.ToLower(target)
+	allowDashAfter := strings.ContainsRune(target, '-')
+
+	offset := 0
+	for offset < len(lowerBody) {
+		idx := strings.Index(lowerBody[offset:], needle)
+		if idx < 0 {
+			return false
+		}
+		absIdx := offset + idx
+		endIdx := absIdx + len(needle)
+
+		beforeOK := true
+		if absIdx > 0 {
+			r, _ := utf8.DecodeLastRuneInString(lowerBody[:absIdx])
+			if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '.' || r == '-' {
+				beforeOK = false
+			}
+		}
+
+		afterOK := true
+		if endIdx < len(lowerBody) {
+			r, _ := utf8.DecodeRuneInString(lowerBody[endIdx:])
+			if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' {
+				afterOK = false
+			}
+			if !allowDashAfter && r == '-' {
+				afterOK = false
+			}
+		}
+
+		if beforeOK && afterOK {
+			return true
+		}
+		offset = absIdx + 1
+	}
+	return false
+}
+
+func conciseErr(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) > 240 {
+		s = s[:240] + "..."
+	}
+	return s
+}

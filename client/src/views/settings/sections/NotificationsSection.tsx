@@ -28,6 +28,7 @@ import {
   notificationPermission,
   pushBlocker,
   pushErrorMessage,
+  sendTestPush,
   type PushBlocker,
 } from "../../../lib/push";
 import { getPushSubscriptions, type PushSubscriptionInfo } from "../../../lib/api/settings";
@@ -183,6 +184,7 @@ export function NotificationsSection() {
   const [permission, setPermission] = useState(notificationPermission());
   const [blocker] = useState<PushBlocker | null>(() => pushBlocker());
   const [busy, setBusy] = useState(false);
+  const [testing, setTesting] = useState(false);
   const [rows, setRows] = useState<PushSubscriptionInfo[] | null>(null);
 
   const refresh = useCallback(() => {
@@ -212,6 +214,41 @@ export function NotificationsSection() {
     }
   };
 
+  const sendTest = async () => {
+    setTesting(true);
+    try {
+      const res = await sendTestPush();
+      const pushedCount = res.sent ?? res.delivered ?? 0;
+      if (pushedCount > 0) {
+        toast.success(
+          pushedCount === 1
+            ? "Test Web Push sent to 1 registered device."
+            : `Test Web Push sent to ${pushedCount} registered devices.`,
+        );
+        return;
+      }
+
+      const perm = notificationPermission();
+      setPermission(perm);
+      if (perm === "granted" && typeof Notification !== "undefined") {
+        new Notification("Guild", {
+          body: "Test notification — browser alerts are working.",
+        });
+        toast.success("Local browser notification sent (no Web Push subscription registered).");
+      } else if (perm === "denied") {
+        toast.error("Notifications are blocked by the browser. Allow them in site settings to test alerts.");
+      } else if (perm === "default") {
+        toast.info("Enable browser notifications first to receive test alerts.");
+      } else {
+        toast.info("No registered push devices and browser notifications are not supported here.");
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not send test notification.");
+    } finally {
+      setTesting(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -237,16 +274,26 @@ export function NotificationsSection() {
                         ? "Blocked by the browser. Allow notifications for this site in its settings."
                         : "Off. Nothing is sent to this device."}
               </span>
-              {blocker === null && (
+              <div className="flex shrink-0 items-center gap-2">
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={busy || device === "checking" || permission === "denied"}
-                  onClick={() => void toggle()}
+                  disabled={busy || testing}
+                  onClick={() => void sendTest()}
                 >
-                  {device === "on" ? "Turn off" : "Turn on"}
+                  {testing ? "Sending…" : "Send test notification"}
                 </Button>
-              )}
+                {blocker === null && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={busy || device === "checking" || permission === "denied"}
+                    onClick={() => void toggle()}
+                  >
+                    {device === "on" ? "Turn off" : "Turn on"}
+                  </Button>
+                )}
+              </div>
             </div>
           )}
         </section>

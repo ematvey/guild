@@ -400,4 +400,28 @@ describe("SettingsSectionPane", () => {
     );
     expect(document.documentElement.dataset.workPalette).toBe("Slate");
   });
+
+  it("sends a test notification via POST /api/v1/push/test from Notifications settings", async () => {
+    fetchMock.mockImplementation((input: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      if (input === "/api/v1/push/subscriptions" && method === "GET") {
+        return Promise.resolve(Response.json({ subscriptions: [] }));
+      }
+      if (input === "/api/v1/push/test" && method === "POST") {
+        return Promise.resolve(Response.json({ ok: true, sent: 1 }));
+      }
+      return new Promise<Response>(() => {});
+    });
+
+    pane("notifications", "member");
+    const button = await screen.findByRole("button", { name: "Send test notification" });
+    fireEvent.click(button);
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/push/test",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+  });
 });

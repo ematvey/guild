@@ -15,6 +15,7 @@ import {
   LockIcon,
   Message01Icon,
   PencilEdit01Icon,
+  Robot01Icon,
   UserMultiple02Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
@@ -121,8 +122,12 @@ function formatShortTime(iso: string): string {
 
 function isSameAuthorBurst(prev: ChannelMessage, curr: ChannelMessage): boolean {
   if ((prev.reply_count ?? 0) > 0) return false;
-  const prevAuthor = prev.author_user_id ?? `label:${prev.author_label}`;
-  const currAuthor = curr.author_user_id ?? `label:${curr.author_label}`;
+  const prevAuthor = prev.author_profile_id
+    ? `profile:${prev.author_profile_id}`
+    : (prev.author_user_id ?? `label:${prev.author_label}`);
+  const currAuthor = curr.author_profile_id
+    ? `profile:${curr.author_profile_id}`
+    : (curr.author_user_id ?? `label:${curr.author_label}`);
   if (prevAuthor !== currAuthor) return false;
   const prevMs = Date.parse(prev.created_at);
   const currMs = Date.parse(curr.created_at);
@@ -602,23 +607,39 @@ export function ChannelView({
                         </div>
                       ) : (
                         <div className="pt-0.5">
-                          <Avatar
-                            src={msg.author_avatar_url}
-                            name={msg.author_label}
-                            className="size-7 rounded-md text-xs"
-                          />
+                          {msg.author_profile_id ? (
+                            <span
+                              aria-hidden="true"
+                              className="flex size-7 shrink-0 items-center justify-center rounded-md bg-blue-500/10 text-blue-600 dark:bg-blue-400/15 dark:text-blue-400"
+                            >
+                              <Icon icon={Robot01Icon} className="size-4" aria-hidden="true" />
+                            </span>
+                          ) : (
+                            <Avatar
+                              src={msg.author_avatar_url}
+                              name={msg.author_label}
+                              className="size-7 rounded-md text-xs"
+                            />
+                          )}
                         </div>
                       )}
                       <div className="min-w-0 flex-1">
                         {!grouped && (
                           <div className="flex items-baseline gap-2">
                             <span className="text-sm font-semibold text-foreground">{msg.author_label}</span>
-                            <time
-                              dateTime={msg.created_at}
-                              className="text-xs text-muted-foreground"
-                            >
-                              {formatMessageTime(msg.created_at)}
-                            </time>
+                            {msg.author_profile_id ? (
+                              <span className="text-xs text-muted-foreground">
+                                Agent ·{" "}
+                                <time dateTime={msg.created_at}>{formatMessageTime(msg.created_at)}</time>
+                              </span>
+                            ) : (
+                              <time
+                                dateTime={msg.created_at}
+                                className="text-xs text-muted-foreground"
+                              >
+                                {formatMessageTime(msg.created_at)}
+                              </time>
+                            )}
                           </div>
                         )}
                         <ChannelMessageBody body={msg.body} />

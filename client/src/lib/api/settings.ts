@@ -122,8 +122,8 @@ export function postPushUnsubscribe(endpoint: string): Promise<{ ok: boolean; re
   return request<{ ok: boolean; removed: boolean }>("POST", "/api/v1/push/unsubscribe", { endpoint });
 }
 
-export function postPushTest(): Promise<{ ok: boolean; delivered: number }> {
-  return request<{ ok: boolean; delivered: number }>("POST", "/api/v1/push/test", {});
+export function postPushTest(): Promise<{ ok: boolean; sent?: number; delivered?: number }> {
+  return request<{ ok: boolean; sent?: number; delivered?: number }>("POST", "/api/v1/push/test", {});
 }
 
 export async function uploadOrgLogo(file: File): Promise<{ logo_url: string }> {

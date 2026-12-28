@@ -19,8 +19,10 @@ import {
   File01Icon,
   Folder01Icon,
   FolderAddIcon,
+  HashtagIcon,
   LaptopPhoneSyncIcon,
   Layers01Icon,
+  LockIcon,
   PackageIcon,
   PencilEdit02Icon,
   Plug01Icon,
@@ -33,10 +35,12 @@ import { FadeText } from "@guild/ui/components/fade-text";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { Spinner } from "@guild/ui/components/spinner";
 import { modKey } from "../../components/hotkey-hint";
+import type { ChannelSummary } from "../../lib/api/channels";
 import type { ChatSummary } from "../../lib/api/chats";
 import { searchGlobal, type GlobalSearchHit, type GlobalSearchKind } from "../../lib/api/search";
 import { relativeTime } from "../../lib/relative-time";
 import { HAS_SHELL } from "../../lib/session";
+import { useChannelList } from "../channels/channels-store";
 import { byRecentActivity } from "../projects/projects";
 import { projectsStore, useSidebarRows } from "../thread/chat-stores";
 import { CHAT_ROOT, isImeEnter, type ConnectionDetailRef, type RoutePatch } from "../thread/route";
@@ -49,6 +53,7 @@ const QUICK_ACTIONS_ALL_LIMIT = 4;
 export type SearchFilterTab =
   | "all"
   | "chats"
+  | "channels"
   | "spaces"
   | "projects"
   | "apps"
@@ -66,6 +71,7 @@ interface FilterTabSpec {
 const FILTER_TABS: readonly FilterTabSpec[] = [
   { id: "all", label: "All" },
   { id: "chats", label: "Chats", kinds: ["chat"] },
+  { id: "channels", label: "Channels" },
   { id: "spaces", label: "Spaces", kinds: ["space", "space_doc"] },
   { id: "projects", label: "Projects", kinds: ["project"] },
   { id: "apps", label: "Apps", kinds: ["app"] },
@@ -129,6 +135,13 @@ function matchesQuickAction(action: QuickActionDef, normalizedQuery: string): bo
   const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
   if (tokens.length === 0) return true;
   const haystack = `${action.title} ${action.keywords}`.toLocaleLowerCase();
+  return tokens.every((tok) => haystack.includes(tok));
+}
+
+function matchesChannel(channel: ChannelSummary, normalizedQuery: string): boolean {
+  const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return true;
+  const haystack = `#${channel.name} ${channel.name} ${channel.topic}`.toLocaleLowerCase();
   return tokens.every((tok) => haystack.includes(tok));
 }
 
@@ -226,6 +239,7 @@ export function GlobalSearchPalette({
 }: GlobalSearchDialogProps) {
   const { chats, grouping, archivedRows } = useSidebarRows();
   const projects = projectsStore.use();
+  const channels = useChannelList();
   const loadingChats = chats === null;
 
   const [query, setQuery] = useState("");
@@ -514,6 +528,16 @@ export function GlobalSearchPalette({
     [closeAnd, onNavigate, onOpenChat, onOpenProject, openRoutine],
   );
 
+  const activeChannels = useMemo(
+    () => (channels ?? []).filter((ch) => !ch.archived),
+    [channels],
+  );
+
+  const matchedChannels = useMemo(
+    () => (normalizedQuery === "" ? activeChannels : activeChannels.filter((ch) => matchesChannel(ch, normalizedQuery))),
+    [activeChannels, normalizedQuery],
+  );
+
   const sections = useMemo<PaletteSection[]>(() => {
     const out: PaletteSection[] = [];
     const pushSection = (id: string, label: string, items: PaletteItem[]) => {
@@ -529,6 +553,19 @@ export function GlobalSearchPalette({
       actionLabel: "Run action",
       shortcut: a.shortcut,
       onSelect: a.onSelect,
+    });
+
+    const channelToItem = (ch: ChannelSummary): PaletteItem => ({
+      key: `channel:${ch.id}`,
+      section: "channels",
+      icon: ch.visibility === "private" ? LockIcon : HashtagIcon,
+      title: ch.name,
+      subtitle: ch.topic.trim() || undefined,
+      preview: ch.topic.trim() || undefined,
+      previewKindLabel: ch.visibility === "private" ? "Private channel" : "Channel",
+      actionLabel: "Open channel",
+      ts: ch.last_message_at ?? undefined,
+      onSelect: () => onNavigate({ ...CHAT_ROOT, searchOpen: false, channels: { channelId: ch.id } }),
     });
 
     const chatToItem = (chat: ChatSummary): PaletteItem => {
@@ -561,6 +598,7 @@ export function GlobalSearchPalette({
             .map(actionToItem),
         );
         pushSection("chats", "Recent chats", recentChats.slice(0, RECENT_CHATS_ALL_LIMIT).map(chatToItem));
+        pushSection("channels", "Channels", activeChannels.slice(0, 6).map(channelToItem));
         return out;
       }
       if (tab === "actions") {
@@ -569,6 +607,10 @@ export function GlobalSearchPalette({
       }
       if (tab === "chats") {
         pushSection("chats", "Recent chats", recentChats.slice(0, RECENT_CHATS_TAB_LIMIT).map(chatToItem));
+        return out;
+      }
+      if (tab === "channels") {
+        pushSection("channels", "Channels", activeChannels.map(channelToItem));
         return out;
       }
       if (tab === "projects") {
@@ -611,6 +653,17 @@ export function GlobalSearchPalette({
         .slice(0, tab === "all" ? 3 : quickActions.length)
         .map(actionToItem);
       pushSection("actions", "Quick actions", matchedActions);
+    }
+
+    // 1b. Channels (instant local match from channelsStore).
+    if (includeTab("channels")) {
+      pushSection(
+        "channels",
+        "Channels",
+        matchedChannels
+          .slice(0, tab === "all" ? 5 : matchedChannels.length)
+          .map(channelToItem),
+      );
     }
 
     // 2. Chats & messages (authoritative backend results reconciled against live socket renames/deletes).
@@ -785,6 +838,8 @@ export function GlobalSearchPalette({
     tab,
     quickActions,
     recentChats,
+    activeChannels,
+    matchedChannels,
     projects,
     serverHits,
     liveChatsById,
@@ -792,6 +847,7 @@ export function GlobalSearchPalette({
     archivedLoaded,
     chatId,
     closeAnd,
+    onNavigate,
     onOpenChat,
     onOpenProject,
     openHit,
@@ -873,7 +929,11 @@ export function GlobalSearchPalette({
   };
 
   const tabBadgeCount = (spec: FilterTabSpec): number | null => {
-    if (normalizedQuery === "" || !spec.kinds) return null;
+    if (normalizedQuery === "") return null;
+    if (spec.id === "channels") {
+      return matchedChannels.length > 0 ? matchedChannels.length : null;
+    }
+    if (!spec.kinds) return null;
     const sum = spec.kinds.reduce((acc, kind) => acc + (serverCounts[kind] ?? 0), 0);
     return sum > 0 ? sum : null;
   };

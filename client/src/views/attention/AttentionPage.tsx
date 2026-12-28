@@ -1,11 +1,12 @@
 // Attention inbox (`/attention`): surfaces blocked threads awaiting human
 // approval/answers, unread channels, and actively running threads.
 
-import { useMemo } from "react";
-import { CheckmarkCircle02Icon, HashtagIcon, LockIcon, Message01Icon } from "@hugeicons/core-free-icons";
+import { useEffect, useMemo, useState } from "react";
+import { AtIcon, CheckmarkCircle02Icon, HashtagIcon, LockIcon, Message01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
+import { listChannelMentions, type ChannelMentionItem } from "../../lib/api/channels";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { chatsStore, chatStatusStore } from "../thread/chat-stores";
 import { useChannelList } from "../channels/channels-store";
@@ -30,11 +31,26 @@ export function AttentionPage({
   onOpenChannel,
 }: {
   onOpenChat: (chatId: string) => void;
-  onOpenChannel: (channelId: string) => void;
+  onOpenChannel: (channelId: string, threadRootId?: string | null) => void;
 }) {
   const chats = chatsStore.use();
   const status = chatStatusStore.use();
   const channels = useChannelList();
+  const [mentions, setMentions] = useState<ChannelMentionItem[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void listChannelMentions()
+      .then((items) => {
+        if (!cancelled) setMentions(items);
+      })
+      .catch(() => {
+        if (!cancelled) setMentions([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const blockedThreads = useMemo(
     () =>
@@ -56,7 +72,7 @@ export function AttentionPage({
     [chats, status],
   );
 
-  const needsDecisionCount = blockedThreads.length + unreadChannels.length;
+  const needsDecisionCount = blockedThreads.length + mentions.length + unreadChannels.length;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background text-foreground">
@@ -124,6 +140,50 @@ export function AttentionPage({
                       variant="ghost"
                       size="sm"
                       onClick={() => onOpenChat(chat.id)}
+                      className="shrink-0"
+                    >
+                      Open
+                    </Button>
+                  </div>
+                ))}
+
+                {mentions.map((mention) => (
+                  <div
+                    key={mention.id}
+                    className="flex items-center gap-3 px-4 py-3 transition-colors hover:bg-muted/30"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="size-1.5 shrink-0 rounded-full bg-blue-500"
+                    />
+                    <Icon
+                      icon={AtIcon}
+                      className="size-4 shrink-0 text-blue-600 dark:text-blue-400"
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <FadeText as="div" className="text-sm font-medium text-foreground">
+                        #{mention.channel_name} · @mention from {mention.author_label}
+                      </FadeText>
+                      <div className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+                        {mention.excerpt.trim() !== "" && (
+                          <FadeText className="min-w-0 flex-1 text-muted-foreground">
+                            {mention.excerpt}
+                          </FadeText>
+                        )}
+                        {mention.created_at && (
+                          <span className="shrink-0">
+                            {mention.excerpt.trim() !== "" ? "· " : ""}
+                            {formatShortActivity(mention.created_at)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => onOpenChannel(mention.channel_id, mention.parent_message_id ?? null)}
                       className="shrink-0"
                     >
                       Open

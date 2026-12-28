@@ -74,6 +74,14 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/machines/{id}/fs", h.requireUser(http.HandlerFunc(h.handleFS)))
 }
 
+// RegisterAdminRoutes attaches admin-only /api/v1/org/executors routes for Team Executors.
+func (h *Handler) RegisterAdminRoutes(mux *http.ServeMux, requireAdmin func(http.Handler) http.Handler) {
+	mux.Handle("GET /api/v1/org/executors", requireAdmin(http.HandlerFunc(h.handleListTeamExecutors)))
+	mux.Handle("POST /api/v1/org/executors/enrollment-tokens", requireAdmin(http.HandlerFunc(h.handleCreateTeamEnrollmentToken)))
+	mux.Handle("PATCH /api/v1/org/executors/{id}", requireAdmin(http.HandlerFunc(h.handleUpdateTeamExecutor)))
+	mux.Handle("DELETE /api/v1/org/executors/{id}", requireAdmin(http.HandlerFunc(h.handleDeleteTeamExecutor)))
+}
+
 func (h *Handler) handleList(w http.ResponseWriter, r *http.Request) {
 	c, ok := h.caller(r.Context())
 	if !ok {
@@ -342,6 +350,125 @@ func (h *Handler) handleFS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": val})
+}
+
+func (h *Handler) handleListTeamExecutors(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	rows, err := h.store.ListTeamExecutors(r.Context(), c.OrgID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	for i := range rows {
+		if h.hub != nil {
+			rows[i].Online = h.hub.IsMachineOnline(rows[i].MachineID)
+		}
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		if rows[i].Online != rows[j].Online {
+			return rows[i].Online
+		}
+		return rows[i].LastSeenAt > rows[j].LastSeenAt
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"executors": rows})
+}
+
+func (h *Handler) handleCreateTeamEnrollmentToken(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	var body struct {
+		Pool          string   `json:"pool"`
+		AllowedTeams  []string `json:"allowed_teams"`
+		AllowChannels bool     `json:"allow_channels"`
+		TTLMinutes    int      `json:"ttl_minutes"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, err)
+		return
+	}
+	tok, err := h.store.CreateTeamEnrollmentToken(
+		r.Context(),
+		c.OrgID,
+		c.UserID,
+		body.Pool,
+		body.AllowedTeams,
+		body.AllowChannels,
+		body.TTLMinutes,
+	)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, tok)
+}
+
+func (h *Handler) handleUpdateTeamExecutor(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	machineID := strings.TrimSpace(r.PathValue("id"))
+	if machineID == "" {
+		writeError(w, errBadRequest("invalid executor id"))
+		return
+	}
+	var body struct {
+		Label             *string   `json:"label"`
+		Pool              *string   `json:"pool"`
+		AllowedTeams      *[]string `json:"allowed_teams"`
+		AllowChannels     *bool     `json:"allow_channels"`
+		MaxConcurrentRuns *int      `json:"max_concurrent_runs"`
+		ExecPolicyName    *string   `json:"exec_policy_name"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, err)
+		return
+	}
+	updated, err := h.store.UpdateTeamExecutor(r.Context(), c.OrgID, machineID, TeamExecutorPatch{
+		Label:             body.Label,
+		Pool:              body.Pool,
+		AllowedTeams:      body.AllowedTeams,
+		AllowChannels:     body.AllowChannels,
+		MaxConcurrentRuns: body.MaxConcurrentRuns,
+		ExecPolicyName:    body.ExecPolicyName,
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if h.hub != nil {
+		updated.Online = h.hub.IsMachineOnline(updated.MachineID)
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (h *Handler) handleDeleteTeamExecutor(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	machineID := strings.TrimSpace(r.PathValue("id"))
+	if machineID == "" {
+		writeError(w, errBadRequest("invalid executor id"))
+		return
+	}
+	if err := h.store.DeleteTeamExecutor(r.Context(), c.OrgID, machineID); err != nil {
+		writeError(w, err)
+		return
+	}
+	if h.hub != nil {
+		h.hub.DisplaceMachine(machineID)
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func decodeJSON(r *http.Request, out any) error {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 )
 
@@ -45,13 +46,14 @@ func errInternal(msg string) *APIError {
 	return &APIError{http.StatusInternalServerError, "internal", msg}
 }
 
-// MachineRoot is one Member-approved local root folder exposed by a paired Machine.
+// MachineRoot is one approved local root folder exposed by a paired Machine or Team Executor.
 type MachineRoot struct {
-	ID        string `json:"id"`
-	MachineID string `json:"-"`
-	Label     string `json:"label"`
-	Folder    string `json:"folder"`
-	CreatedAt string `json:"created_at"`
+	ID            string `json:"id"`
+	MachineID     string `json:"-"`
+	Label         string `json:"label"`
+	Folder        string `json:"folder"`
+	IsolationMode string `json:"isolation_mode,omitempty"`
+	CreatedAt     string `json:"created_at"`
 }
 
 // MachineRow represents one durable paired-Machine registry record.
@@ -183,7 +185,7 @@ func NewStore(pool *pgxpool.Pool) *Store {
 }
 
 const machineSelectColumns = `
-	machine_id, org_id::text, user_id::text, label, device_name, hardware_fingerprint,
+	machine_id, org_id::text, COALESCE(user_id::text, ''), label, device_name, hardware_fingerprint,
 	os, os_version, app_version, last_ip,
 	first_connected_at, last_connected_at, last_seen_at, re_paired_at
 `
@@ -319,7 +321,7 @@ func (s *Store) NotifyStatus(ctx context.Context, orgID, userID, machineID strin
 // OwnerOf returns the (userID, orgID) owning machineID, or ok=false when unregistered.
 func (s *Store) OwnerOf(ctx context.Context, machineID string) (userID, orgID string, ok bool, err error) {
 	err = s.pool.QueryRow(ctx,
-		`SELECT user_id::text, org_id::text FROM machines WHERE machine_id = $1`,
+		`SELECT COALESCE(user_id::text, ''), org_id::text FROM machines WHERE machine_id = $1`,
 		machineID,
 	).Scan(&userID, &orgID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -758,4 +760,340 @@ func (s *Store) Bindable(ctx context.Context, machineID, userID, orgID string) (
 		machineID, userID, orgID,
 	).Scan(&ok)
 	return ok, err
+}
+
+// TeamExecutor represents an org-owned headless runner (owner_kind = 'org').
+type TeamExecutor struct {
+	MachineID         string        `json:"machine_id"`
+	OrgID             string        `json:"org_id"`
+	OwnerKind         string        `json:"owner_kind"`
+	Label             *string       `json:"label"`
+	DeviceName        *string       `json:"device_name"`
+	OS                *string       `json:"os"`
+	OSVersion         *string       `json:"os_version"`
+	AppVersion        *string       `json:"app_version"`
+	LastIP            *string       `json:"last_ip"`
+	Pool              string        `json:"pool"`
+	AllowedTeams      []string      `json:"allowed_teams"`
+	AllowChannels     bool          `json:"allow_channels"`
+	MaxConcurrentRuns int           `json:"max_concurrent_runs"`
+	ExecPolicyName    string        `json:"exec_policy_name"`
+	FirstConnectedAt  string        `json:"first_connected_at"`
+	LastConnectedAt   string        `json:"last_connected_at"`
+	LastSeenAt        string        `json:"last_seen_at"`
+	Online            bool          `json:"online"`
+	Roots             []MachineRoot `json:"roots"`
+}
+
+// TeamExecutorPatch holds editable configuration fields for PATCH /api/v1/org/executors/{id}.
+type TeamExecutorPatch struct {
+	Label             *string
+	Pool              *string
+	AllowedTeams      *[]string
+	AllowChannels     *bool
+	MaxConcurrentRuns *int
+	ExecPolicyName    *string
+}
+
+// TeamEnrollmentToken is the one-time enrollment secret returned when creating an org runner token.
+type TeamEnrollmentToken struct {
+	Token     string `json:"token"`
+	ExpiresAt string `json:"expires_at"`
+}
+
+const teamExecutorSelectColumns = `
+	machine_id, org_id::text, owner_kind, label, device_name,
+	os, os_version, app_version, last_ip,
+	pool, allowed_teams, allow_channels, max_concurrent_runs, exec_policy_name,
+	first_connected_at, last_connected_at, last_seen_at
+`
+
+func scanTeamExecutor(row pgx.Row) (*TeamExecutor, error) {
+	var e TeamExecutor
+	var firstConn, lastConn, lastSeen time.Time
+	err := row.Scan(
+		&e.MachineID, &e.OrgID, &e.OwnerKind, &e.Label, &e.DeviceName,
+		&e.OS, &e.OSVersion, &e.AppVersion, &e.LastIP,
+		&e.Pool, &e.AllowedTeams, &e.AllowChannels, &e.MaxConcurrentRuns, &e.ExecPolicyName,
+		&firstConn, &lastConn, &lastSeen,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if e.AllowedTeams == nil {
+		e.AllowedTeams = []string{}
+	}
+	e.Roots = []MachineRoot{}
+	e.FirstConnectedAt = firstConn.UTC().Format(time.RFC3339Nano)
+	e.LastConnectedAt = lastConn.UTC().Format(time.RFC3339Nano)
+	e.LastSeenAt = lastSeen.UTC().Format(time.RFC3339Nano)
+	return &e, nil
+}
+
+func sanitizeTeamList(teams []string) []string {
+	out := make([]string, 0, len(teams))
+	seen := make(map[string]struct{}, len(teams))
+	for _, t := range teams {
+		trimmed := truncateUTF8(strings.TrimSpace(t), 120)
+		if trimmed == "" {
+			continue
+		}
+		if _, dup := seen[trimmed]; dup {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+func (s *Store) hydrateTeamExecutorRoots(ctx context.Context, orgID string, executors []TeamExecutor) error {
+	if len(executors) == 0 {
+		return nil
+	}
+	ids := make([]string, len(executors))
+	for i := range executors {
+		ids[i] = executors[i].MachineID
+	}
+	rows, err := s.pool.Query(ctx,
+		`SELECT id::text, machine_id, label, folder, isolation_mode, created_at
+		 FROM machine_roots
+		 WHERE org_id = $1 AND machine_id = ANY($2)
+		 ORDER BY lower(label) ASC, created_at ASC`,
+		orgID, ids,
+	)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	byMachine := make(map[string][]MachineRoot, len(executors))
+	for rows.Next() {
+		var r MachineRoot
+		var created time.Time
+		if err := rows.Scan(&r.ID, &r.MachineID, &r.Label, &r.Folder, &r.IsolationMode, &created); err != nil {
+			return err
+		}
+		r.CreatedAt = created.UTC().Format(time.RFC3339Nano)
+		byMachine[r.MachineID] = append(byMachine[r.MachineID], r)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range executors {
+		if roots := byMachine[executors[i].MachineID]; len(roots) > 0 {
+			executors[i].Roots = roots
+		}
+	}
+	return nil
+}
+
+// ListTeamExecutors returns all org-owned Team Executors (owner_kind = 'org') in orgID
+// along with their configured machine_roots.
+func (s *Store) ListTeamExecutors(ctx context.Context, orgID string) ([]TeamExecutor, error) {
+	rows, err := s.pool.Query(ctx,
+		fmt.Sprintf(`SELECT %s FROM machines
+		 WHERE org_id = $1 AND owner_kind = 'org'
+		 ORDER BY last_connected_at DESC`, teamExecutorSelectColumns),
+		orgID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]TeamExecutor, 0)
+	for rows.Next() {
+		e, err := scanTeamExecutor(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.hydrateTeamExecutorRoots(ctx, orgID, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// CreateTeamEnrollmentToken issues a one-time pairing token with owner_kind = 'org'
+// for enrolling a headless Team Executor into orgID.
+func (s *Store) CreateTeamEnrollmentToken(
+	ctx context.Context,
+	orgID, creatorUserID, pool string,
+	allowedTeams []string,
+	allowChannels bool,
+	ttlMinutes int,
+) (*TeamEnrollmentToken, error) {
+	if ttlMinutes <= 0 {
+		ttlMinutes = 60
+	}
+	if ttlMinutes > 10080 {
+		ttlMinutes = 10080
+	}
+	cleanPool := truncateUTF8(strings.TrimSpace(pool), 120)
+	cleanTeams := sanitizeTeamList(allowedTeams)
+
+	secret, err := crypto.RandomToken()
+	if err != nil {
+		return nil, err
+	}
+	id := crypto.UUIDv7()
+	expiresAt := time.Now().UTC().Add(time.Duration(ttlMinutes) * time.Minute)
+	var expAt time.Time
+	err = s.pool.QueryRow(ctx,
+		`INSERT INTO pairing_tokens
+		   (id, org_id, user_id, secret_hash, expires_at, auth_generation, owner_kind, pool, allowed_teams, allow_channels)
+		 SELECT $1, $2, $3, $4, $5, u.auth_generation, 'org', $6, $7, $8
+		 FROM users u
+		 WHERE u.id = $3 AND u.org_id = $2 AND u.active = true
+		 RETURNING expires_at`,
+		id, orgID, creatorUserID, crypto.SHA256HexString(secret), expiresAt,
+		cleanPool, cleanTeams, allowChannels,
+	).Scan(&expAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errUnauthorized("invalid or inactive creator")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &TeamEnrollmentToken{
+		Token:     secret,
+		ExpiresAt: expAt.UTC().Format(time.RFC3339Nano),
+	}, nil
+}
+
+// UpdateTeamExecutor updates configuration fields on an org-owned Team Executor.
+func (s *Store) UpdateTeamExecutor(ctx context.Context, orgID, machineID string, patch TeamExecutorPatch) (*TeamExecutor, error) {
+	machineID = strings.TrimSpace(machineID)
+	if machineID == "" {
+		return nil, errBadRequest("invalid executor id")
+	}
+
+	var setLabel bool
+	var labelVal *string
+	if patch.Label != nil {
+		setLabel = true
+		trimmed := truncateUTF8(strings.TrimSpace(*patch.Label), 120)
+		if trimmed != "" {
+			labelVal = &trimmed
+		}
+	}
+
+	var setPool bool
+	var poolVal string
+	if patch.Pool != nil {
+		setPool = true
+		poolVal = truncateUTF8(strings.TrimSpace(*patch.Pool), 120)
+	}
+
+	var setTeams bool
+	var teamsVal []string
+	if patch.AllowedTeams != nil {
+		setTeams = true
+		teamsVal = sanitizeTeamList(*patch.AllowedTeams)
+	} else {
+		teamsVal = []string{}
+	}
+
+	var setAllowChannels bool
+	var allowChannelsVal bool
+	if patch.AllowChannels != nil {
+		setAllowChannels = true
+		allowChannelsVal = *patch.AllowChannels
+	}
+
+	var setMaxRuns bool
+	var maxRunsVal int
+	if patch.MaxConcurrentRuns != nil {
+		if *patch.MaxConcurrentRuns < 1 || *patch.MaxConcurrentRuns > 128 {
+			return nil, errBadRequest("max_concurrent_runs must be between 1 and 128")
+		}
+		setMaxRuns = true
+		maxRunsVal = *patch.MaxConcurrentRuns
+	}
+
+	var setPolicy bool
+	var policyVal string
+	if patch.ExecPolicyName != nil {
+		trimmed := truncateUTF8(strings.TrimSpace(*patch.ExecPolicyName), 120)
+		if trimmed == "" {
+			return nil, errBadRequest("exec_policy_name cannot be empty")
+		}
+		setPolicy = true
+		policyVal = trimmed
+	}
+
+	updated, err := scanTeamExecutor(s.pool.QueryRow(ctx,
+		fmt.Sprintf(`UPDATE machines SET
+		   label               = CASE WHEN $3 THEN $4 ELSE label END,
+		   pool                = CASE WHEN $5 THEN $6 ELSE pool END,
+		   allowed_teams       = CASE WHEN $7 THEN $8 ELSE allowed_teams END,
+		   allow_channels      = CASE WHEN $9 THEN $10 ELSE allow_channels END,
+		   max_concurrent_runs = CASE WHEN $11 THEN $12 ELSE max_concurrent_runs END,
+		   exec_policy_name    = CASE WHEN $13 THEN $14 ELSE exec_policy_name END
+		 WHERE machine_id = $1 AND org_id = $2 AND owner_kind = 'org'
+		 RETURNING %s`, teamExecutorSelectColumns),
+		machineID, orgID,
+		setLabel, labelVal,
+		setPool, poolVal,
+		setTeams, teamsVal,
+		setAllowChannels, allowChannelsVal,
+		setMaxRuns, maxRunsVal,
+		setPolicy, policyVal,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errNotFound("no such team executor")
+	}
+	if err != nil {
+		return nil, err
+	}
+	list := []TeamExecutor{*updated}
+	if err := s.hydrateTeamExecutorRoots(ctx, orgID, list); err != nil {
+		return nil, err
+	}
+	return &list[0], nil
+}
+
+// DeleteTeamExecutor removes an org-owned Team Executor and cascades its machine_roots.
+func (s *Store) DeleteTeamExecutor(ctx context.Context, orgID, machineID string) error {
+	machineID = strings.TrimSpace(machineID)
+	if machineID == "" {
+		return errBadRequest("invalid executor id")
+	}
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var existing string
+		err := tx.QueryRow(ctx,
+			`SELECT machine_id FROM machines
+			 WHERE machine_id = $1 AND org_id = $2 AND owner_kind = 'org'
+			 FOR UPDATE`,
+			machineID, orgID,
+		).Scan(&existing)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound("no such team executor")
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE chats SET machine_id = NULL, machine_label = NULL WHERE machine_id = $1 AND org_id = $2`,
+			machineID, orgID,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`DELETE FROM machines WHERE machine_id = $1 AND org_id = $2 AND owner_kind = 'org'`,
+			machineID, orgID,
+		); err != nil {
+			return err
+		}
+		statusPayload, _ := json.Marshal(map[string]any{
+			"org_id":     orgID,
+			"user_id":    "",
+			"machine_id": machineID,
+			"online":     false,
+		})
+		return db.Notify(ctx, tx, NotifyChannelMachineStatus, string(statusPayload))
+	})
 }

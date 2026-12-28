@@ -124,6 +124,8 @@ pub struct ChannelMessage {
     pub channel_id: Uuid,
     pub seq: i64,
     pub author_user_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_profile_id: Option<Uuid>,
     pub author_label: String,
     pub author_avatar_url: Option<String>,
     pub body: String,
