@@ -9,7 +9,6 @@ import {
   Delete02Icon,
   Folder01Icon,
   FolderOpenIcon,
-  Loading02Icon,
   Message01Icon,
   MoreVerticalIcon,
   PencilEdit01Icon,
@@ -18,6 +17,7 @@ import {
   RotateCcwIcon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
+import { Spinner } from "@guild/ui/components/spinner";
 import {
   type ContextMenuPoint,
   DropdownMenu,
@@ -191,13 +191,7 @@ function RowStatus({ status }: { status: RowState }) {
         />
       );
     case "working":
-      return (
-        <Icon
-          icon={Loading02Icon}
-          className="size-4 shrink-0 animate-spin text-muted-foreground"
-          aria-label={status.generating ? "Generating" : "Working"}
-        />
-      );
+      return <Spinner className="size-4" aria-label={status.generating ? "Generating" : "Working"} />;
     case "unread":
       return (
         <span

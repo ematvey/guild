@@ -41,12 +41,18 @@ import (
 	"guild.dev/server/pkg/threads"
 )
 
+type eventBatch struct {
+	chat   string
+	events []Event
+}
+
 type testStore struct {
-	mu       sync.Mutex
-	history  map[string][]agentloop.ThreadEvent
-	reads    map[string]int
-	commands map[string]threads.TurnCommand
-	results  map[string]TurnResult
+	mu           sync.Mutex
+	history      map[string][]agentloop.ThreadEvent
+	eventBatches []eventBatch
+	reads        map[string]int
+	commands     map[string]threads.TurnCommand
+	results      map[string]TurnResult
 }
 
 func newTestStore() *testStore {
@@ -111,6 +117,7 @@ func (s *testStore) SetStopping(context.Context, string, string) error { return 
 func (s *testStore) Events(_ context.Context, chat string, events []Event) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.eventBatches = append(s.eventBatches, eventBatch{chat: chat, events: slices.Clone(events)})
 	for _, event := range events {
 		raw, err := json.Marshal(event.Payload)
 		if err != nil {
@@ -1575,9 +1582,9 @@ func TestRestateHardeningBehaviors(t *testing.T) {
 	}
 
 	env := restatetest.StartWithOptions(t, NewRestateServer(Deps{
-		Store:              store,
-		Routines:           routineStore,
-		LLM:                agentloop.NewLLMClient(gateway.URL),
+		Store:      store,
+		Routines:   routineStore,
+		LLM:        agentloop.NewLLMClient(gateway.URL),
 		GuildTools: alwaysAskGuildTools{req: ToolApprovalRequirement{Required: true, AlwaysAsk: true}},
 		Machine:    machineBridge,
 		Live:       live,
@@ -1930,8 +1937,8 @@ func TestUnifiedTracingPropagationAndSubagentTree(t *testing.T) {
 
 	spy := &spyTraceTelemetry{}
 	env := restatetest.StartWithOptions(t, NewRestateServer(Deps{
-		Store:              store,
-		Subagents:          testChildren{},
+		Store:      store,
+		Subagents:  testChildren{},
 		GuildTools: alwaysAskGuildTools{req: ToolApprovalRequirement{Required: true, AlwaysAsk: false}},
 		LLM:        agentloop.NewLLMClient(gateway.URL),
 		MCP:        agentloop.NewMCPBridge(gateway.URL, nil, 0),
@@ -1967,6 +1974,18 @@ func TestUnifiedTracingPropagationAndSubagentTree(t *testing.T) {
 	require.Equal(t, "all finished", rootRes.Text)
 	require.Equal(t, 1, rootRes.ApprovalsOK)
 	require.Equal(t, 0, rootRes.ApprovalsDenied)
+
+	// The judge-approved call records its request and decision in one batch, so
+	// no pending approval card or blocked state is ever visible for it.
+	store.testStore.mu.Lock()
+	settledTogether := false
+	for _, batch := range store.eventBatches {
+		if len(batch.events) == 2 && batch.events[0].Type == "approval_request" && batch.events[1].Type == "approval_decision" {
+			settledTogether = true
+		}
+	}
+	store.testStore.mu.Unlock()
+	require.True(t, settledTogether, "judge-approved approval request and decision must be persisted in one batch")
 
 	// Wait for post-turn hooks on both child and root turns.
 	require.Eventually(t, func() bool {
