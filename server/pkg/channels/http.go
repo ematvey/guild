@@ -3,7 +3,9 @@ package channels
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 
@@ -184,7 +186,23 @@ func (h *Handler) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		limit = v
 	}
 
-	msgs, hasMore, lastSeq, err := h.store.ListMessages(r.Context(), c.OrgID, c.UserID, c.IsAdmin, id, beforeSeq, limit)
+	parentMessageID := r.URL.Query().Get("parent_message_id")
+	if parentMessageID != "" && !crypto.IsUUID(parentMessageID) {
+		writeError(w, errBadRequest("invalid parent_message_id"))
+		return
+	}
+
+	var (
+		msgs    []ChannelMessage
+		hasMore bool
+		lastSeq int64
+		err     error
+	)
+	if parentMessageID != "" {
+		msgs, hasMore, lastSeq, err = h.store.ListThreadReplies(r.Context(), c.OrgID, c.UserID, c.IsAdmin, id, parentMessageID, beforeSeq, limit)
+	} else {
+		msgs, hasMore, lastSeq, err = h.store.ListMessages(r.Context(), c.OrgID, c.UserID, c.IsAdmin, id, beforeSeq, limit)
+	}
 	if err != nil {
 		writeError(w, err)
 		return
@@ -208,14 +226,15 @@ func (h *Handler) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Body        string `json:"body"`
-		ClientMsgID string `json:"client_msg_id"`
+		Body            string `json:"body"`
+		ClientMsgID     string `json:"client_msg_id"`
+		ParentMessageID string `json:"parent_message_id"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, err)
 		return
 	}
-	msg, created, err := h.store.PostMessage(r.Context(), c.OrgID, c.UserID, c.IsAdmin, id, body.Body, body.ClientMsgID)
+	msg, created, err := h.store.PostMessage(r.Context(), c.OrgID, c.UserID, c.IsAdmin, id, body.Body, body.ClientMsgID, body.ParentMessageID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -270,9 +289,8 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, err error) {
 	var apiErr *APIError
-	if e, ok := err.(*APIError); ok {
-		apiErr = e
-	} else {
+	if !errors.As(err, &apiErr) {
+		slog.Error("channels api internal error", "err", err)
 		apiErr = errInternal("internal server error")
 	}
 	writeJSON(w, apiErr.Status, map[string]any{

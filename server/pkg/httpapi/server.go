@@ -867,17 +867,11 @@ func NewApp(
 	}
 	providers.ChannelMessages = func(ctx context.Context, orgID, userID, channelID string, afterSeq int64) (json.RawMessage, error) {
 		isAdmin := channelAdminLookup(ctx, userID)
-		msgs, _, _, err := channelsStore.ListMessages(ctx, orgID, userID, isAdmin, channelID, 0, 50)
+		msgs, err := channelsStore.ListMessagesAfter(ctx, orgID, userID, isAdmin, channelID, afterSeq, 50)
 		if err != nil {
 			return nil, err
 		}
-		filtered := make([]channels.ChannelMessage, 0, len(msgs))
-		for _, m := range msgs {
-			if m.Seq > afterSeq {
-				filtered = append(filtered, m)
-			}
-		}
-		return json.Marshal(filtered)
+		return json.Marshal(msgs)
 	}
 	providers.CanViewSpace = func(ctx context.Context, orgID, userID, spaceID string) (bool, error) {
 		if spacesSvc == nil {

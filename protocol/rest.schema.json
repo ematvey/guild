@@ -2215,6 +2215,9 @@
         "author_label": { "type": "string" },
         "author_avatar_url": { "type": ["string", "null"] },
         "body": { "type": "string" },
+        "parent_message_id": { "type": ["string", "null"], "format": "uuid" },
+        "reply_count": { "type": "integer", "minimum": 0 },
+        "last_reply_at": { "type": ["string", "null"], "format": "date-time" },
         "created_at": { "$ref": "#/$defs/DateTime" }
       }
     },

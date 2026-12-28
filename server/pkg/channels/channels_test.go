@@ -185,27 +185,27 @@ func TestChannelMessagesIdempotencyPaginationAndReadMarkers(t *testing.T) {
 	}
 
 	// Read-only member Bob cannot post.
-	if _, _, err := store.PostMessage(ctx, orgID, bobID, false, ch.ID, "hello?", ""); err == nil {
+	if _, _, err := store.PostMessage(ctx, orgID, bobID, false, ch.ID, "hello?", "", ""); err == nil {
 		t.Fatalf("expected read-only member Bob to be forbidden from posting")
 	}
 
 	// Owner Alice posts message 1 with idempotency key.
-	m1, created, err := store.PostMessage(ctx, orgID, aliceID, false, ch.ID, "First message", "client-1")
+	m1, created, err := store.PostMessage(ctx, orgID, aliceID, false, ch.ID, "First message", "client-1", "")
 	if err != nil || !created || m1.Seq != 1 || m1.AuthorLabel != "Alice" {
 		t.Fatalf("PostMessage 1 = (%+v, created=%v, err=%v)", m1, created, err)
 	}
 	// Replay with same client_msg_id returns existing message with created=false.
-	m1Replay, created, err := store.PostMessage(ctx, orgID, aliceID, false, ch.ID, "First message", "client-1")
+	m1Replay, created, err := store.PostMessage(ctx, orgID, aliceID, false, ch.ID, "First message", "client-1", "")
 	if err != nil || created || m1Replay.ID != m1.ID || m1Replay.Seq != 1 {
 		t.Fatalf("PostMessage 1 replay = (%+v, created=%v, err=%v)", m1Replay, created, err)
 	}
 
 	// Carol (edit via team) posts messages 2 and 3.
-	m2, created, err := store.PostMessage(ctx, orgID, carolID, false, ch.ID, "Second message", "client-2")
+	m2, created, err := store.PostMessage(ctx, orgID, carolID, false, ch.ID, "Second message", "client-2", "")
 	if err != nil || !created || m2.Seq != 2 {
 		t.Fatalf("PostMessage 2 = (%+v, created=%v, err=%v)", m2, created, err)
 	}
-	m3, created, err := store.PostMessage(ctx, orgID, carolID, false, ch.ID, "Third message", "")
+	m3, created, err := store.PostMessage(ctx, orgID, carolID, false, ch.ID, "Third message", "", "")
 	if err != nil || !created || m3.Seq != 3 {
 		t.Fatalf("PostMessage 3 = (%+v, created=%v, err=%v)", m3, created, err)
 	}
@@ -353,5 +353,90 @@ func TestChannelHTTPHandler(t *testing.T) {
 	mux.ServeHTTP(delRec, httptest.NewRequest(http.MethodDelete, "/api/v1/channels/"+created.ID, nil))
 	if delRec.Code != http.StatusOK {
 		t.Fatalf("DELETE channel status = %d, body = %s", delRec.Code, delRec.Body.String())
+	}
+}
+
+func TestChannelReplyThreads(t *testing.T) {
+	store, _, orgID, aliceID, bobID, _, _, _ := setupChannelsFixture(t)
+	ctx := context.Background()
+
+	ch, err := store.Create(ctx, orgID, aliceID, "threads", "Thread test", []access.Input{
+		{SubjectKind: access.SubjectOrg, Level: access.LevelRead},
+	})
+	if err != nil {
+		t.Fatalf("Create channel: %v", err)
+	}
+
+	// Post top-level message.
+	parent, created, err := store.PostMessage(ctx, orgID, aliceID, false, ch.ID, "Top-level message", "", "")
+	if err != nil || !created || parent.ParentMessageID != nil {
+		t.Fatalf("PostMessage parent = (%+v, created=%v, err=%v)", parent, created, err)
+	}
+
+	// Post 2 thread replies with parent_message_id.
+	r1, created, err := store.PostMessage(ctx, orgID, bobID, false, ch.ID, "First reply", "reply-1", parent.ID)
+	if err != nil || !created || r1.ParentMessageID == nil || *r1.ParentMessageID != parent.ID {
+		t.Fatalf("PostMessage reply 1 = (%+v, created=%v, err=%v)", r1, created, err)
+	}
+	r2, created, err := store.PostMessage(ctx, orgID, aliceID, false, ch.ID, "Second reply", "reply-2", parent.ID)
+	if err != nil || !created || r2.ParentMessageID == nil || *r2.ParentMessageID != parent.ID {
+		t.Fatalf("PostMessage reply 2 = (%+v, created=%v, err=%v)", r2, created, err)
+	}
+
+	// Nested sub-threads are rejected.
+	if _, _, err := store.PostMessage(ctx, orgID, aliceID, false, ch.ID, "Nested reply", "", r1.ID); err == nil {
+		t.Fatalf("expected nested reply to fail")
+	}
+
+	// ListMessages returns only top-level messages with reply_count == 2 and last_reply_at != nil.
+	topMsgs, hasMore, lastSeq, err := store.ListMessages(ctx, orgID, aliceID, false, ch.ID, 0, 50)
+	if err != nil || hasMore || lastSeq != 3 || len(topMsgs) != 1 {
+		t.Fatalf("ListMessages = (len=%d, hasMore=%v, lastSeq=%d, err=%v)", len(topMsgs), hasMore, lastSeq, err)
+	}
+	if topMsgs[0].ID != parent.ID || topMsgs[0].ReplyCount != 2 || topMsgs[0].LastReplyAt == nil {
+		t.Fatalf("unexpected top-level message reply stats: %+v", topMsgs[0])
+	}
+
+	// ListThreadReplies returns the 2 replies in chronological order.
+	replies, hasMore, threadLastSeq, err := store.ListThreadReplies(ctx, orgID, bobID, false, ch.ID, parent.ID, 0, 50)
+	if err != nil || hasMore || threadLastSeq != 3 || len(replies) != 2 {
+		t.Fatalf("ListThreadReplies = (len=%d, hasMore=%v, lastSeq=%d, err=%v)", len(replies), hasMore, threadLastSeq, err)
+	}
+	if replies[0].ID != r1.ID || replies[1].ID != r2.ID {
+		t.Fatalf("unexpected reply order: [%s, %s]", replies[0].ID, replies[1].ID)
+	}
+
+	// Verify HTTP handler supports POST with parent_message_id and GET ?parent_message_id=...
+	caller := channels.Caller{OrgID: orgID, UserID: bobID, IsAdmin: false}
+	h := channels.NewHandler(
+		store,
+		func(next http.Handler) http.Handler { return next },
+		func(context.Context) (channels.Caller, bool) { return caller, true },
+	)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	postRec := httptest.NewRecorder()
+	mux.ServeHTTP(postRec, httptest.NewRequest(http.MethodPost, "/api/v1/channels/"+ch.ID+"/messages",
+		bytes.NewBufferString(`{"body":"Third reply via HTTP","parent_message_id":"`+parent.ID+`"}`)))
+	if postRec.Code != http.StatusCreated {
+		t.Fatalf("POST reply status = %d, body = %s", postRec.Code, postRec.Body.String())
+	}
+
+	getRec := httptest.NewRecorder()
+	mux.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/api/v1/channels/"+ch.ID+"/messages?parent_message_id="+parent.ID, nil))
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET replies status = %d, body = %s", getRec.Code, getRec.Body.String())
+	}
+	var resp struct {
+		Messages []channels.ChannelMessage `json:"messages"`
+		HasMore  bool                      `json:"has_more"`
+		LastSeq  int64                     `json:"last_seq"`
+	}
+	if err := json.Unmarshal(getRec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode replies: %v", err)
+	}
+	if len(resp.Messages) != 3 || resp.Messages[2].Body != "Third reply via HTTP" {
+		t.Fatalf("unexpected HTTP thread replies: %+v", resp.Messages)
 	}
 }

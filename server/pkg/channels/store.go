@@ -69,14 +69,17 @@ type ChannelSummary struct {
 
 // ChannelMessage is the wire representation of a single ordered message in a Channel.
 type ChannelMessage struct {
-	ID              string    `json:"id"`
-	ChannelID       string    `json:"channel_id"`
-	Seq             int64     `json:"seq"`
-	AuthorUserID    *string   `json:"author_user_id"`
-	AuthorLabel     string    `json:"author_label"`
-	AuthorAvatarURL *string   `json:"author_avatar_url"`
-	Body            string    `json:"body"`
-	CreatedAt       time.Time `json:"created_at"`
+	ID              string     `json:"id"`
+	ChannelID       string     `json:"channel_id"`
+	Seq             int64      `json:"seq"`
+	AuthorUserID    *string    `json:"author_user_id"`
+	AuthorLabel     string     `json:"author_label"`
+	AuthorAvatarURL *string    `json:"author_avatar_url"`
+	Body            string     `json:"body"`
+	ParentMessageID *string    `json:"parent_message_id,omitempty"`
+	ReplyCount      int        `json:"reply_count,omitempty"`
+	LastReplyAt     *time.Time `json:"last_reply_at,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
 }
 
 // UpdatePatch holds optional fields for updating a Channel.
@@ -201,6 +204,25 @@ func scanChannelMessage(row pgx.Row) (ChannelMessage, error) {
 		&msg.AuthorLabel,
 		&msg.AuthorAvatarURL,
 		&msg.Body,
+		&msg.ParentMessageID,
+		&msg.CreatedAt,
+	)
+	return msg, err
+}
+
+func scanChannelMessageWithReplies(row pgx.Row) (ChannelMessage, error) {
+	var msg ChannelMessage
+	err := row.Scan(
+		&msg.ID,
+		&msg.ChannelID,
+		&msg.Seq,
+		&msg.AuthorUserID,
+		&msg.AuthorLabel,
+		&msg.AuthorAvatarURL,
+		&msg.Body,
+		&msg.ParentMessageID,
+		&msg.ReplyCount,
+		&msg.LastReplyAt,
 		&msg.CreatedAt,
 	)
 	return msg, err
@@ -497,7 +519,8 @@ func (s *Store) Delete(ctx context.Context, orgID, userID string, isAdmin bool, 
 	})
 }
 
-// ListMessages returns a page of messages in chronological order (seq ASC), along with hasMore and lastSeq.
+// ListMessages returns a page of top-level messages (parent_message_id IS NULL) in chronological
+// order (seq ASC), including computed reply_count and last_reply_at, along with hasMore and lastSeq.
 func (s *Store) ListMessages(ctx context.Context, orgID, userID string, isAdmin bool, channelID string, beforeSeq int64, limit int) ([]ChannelMessage, bool, int64, error) {
 	ok, err := s.CanAccess(ctx, orgID, userID, isAdmin, channelID)
 	if err != nil {
@@ -522,24 +545,168 @@ func (s *Store) ListMessages(ctx context.Context, orgID, userID string, isAdmin 
 		return nil, false, 0, err
 	}
 
+	const selectWithReplies = `
+		SELECT m.id::text, m.channel_id::text, m.seq, m.author_user_id::text,
+		       m.author_label, m.author_avatar_url, m.body, m.parent_message_id::text,
+		       COALESCE(r.reply_count, 0) AS reply_count,
+		       r.last_reply_at,
+		       m.created_at
+		FROM channel_messages m
+		LEFT JOIN LATERAL (
+			SELECT COUNT(*)::int AS reply_count, MAX(rm.created_at) AS last_reply_at
+			FROM channel_messages rm
+			WHERE rm.channel_id = m.channel_id AND rm.parent_message_id = m.id
+		) r ON true`
+
 	var rows pgx.Rows
 	if beforeSeq > 0 {
 		rows, err = s.pool.Query(ctx,
-			`SELECT id::text, channel_id::text, seq, author_user_id::text, author_label, author_avatar_url, body, created_at
-			 FROM channel_messages
-			 WHERE channel_id = $1 AND seq < $2
-			 ORDER BY seq DESC
+			selectWithReplies+`
+			 WHERE m.channel_id = $1 AND m.parent_message_id IS NULL AND m.seq < $2
+			 ORDER BY m.seq DESC
 			 LIMIT $3`,
 			channelID, beforeSeq, limit+1,
 		)
 	} else {
 		rows, err = s.pool.Query(ctx,
-			`SELECT id::text, channel_id::text, seq, author_user_id::text, author_label, author_avatar_url, body, created_at
-			 FROM channel_messages
-			 WHERE channel_id = $1
-			 ORDER BY seq DESC
+			selectWithReplies+`
+			 WHERE m.channel_id = $1 AND m.parent_message_id IS NULL
+			 ORDER BY m.seq DESC
 			 LIMIT $2`,
 			channelID, limit+1,
+		)
+	}
+	if err != nil {
+		return nil, false, 0, err
+	}
+	defer rows.Close()
+
+	msgs := make([]ChannelMessage, 0, limit+1)
+	for rows.Next() {
+		m, err := scanChannelMessageWithReplies(rows)
+		if err != nil {
+			return nil, false, 0, err
+		}
+		msgs = append(msgs, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, 0, err
+	}
+
+	hasMore := false
+	if len(msgs) > limit {
+		hasMore = true
+		msgs = msgs[:limit]
+	}
+	// Reverse to chronological (seq ASC) order.
+	for i, j := 0, len(msgs)-1; i < j; i, j = i+1, j-1 {
+		msgs[i], msgs[j] = msgs[j], msgs[i]
+	}
+	return msgs, hasMore, lastSeq, nil
+}
+
+// ListMessagesAfter returns all messages (both top-level and thread replies) in
+// a channel with seq > afterSeq in ascending sequence order, for live WebSocket push.
+func (s *Store) ListMessagesAfter(ctx context.Context, orgID, userID string, isAdmin bool, channelID string, afterSeq int64, limit int) ([]ChannelMessage, error) {
+	ok, err := s.CanAccess(ctx, orgID, userID, isAdmin, channelID)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errNotFound("no such channel")
+	}
+	if limit <= 0 {
+		limit = defaultMessagePageSize
+	}
+	if limit > maxMessagePageSize {
+		limit = maxMessagePageSize
+	}
+	rows, err := s.pool.Query(ctx,
+		`SELECT m.id::text, m.channel_id::text, m.seq, m.author_user_id::text, m.author_label, m.author_avatar_url,
+		        m.body, m.parent_message_id::text, m.created_at
+		 FROM channel_messages m
+		 WHERE m.channel_id = $1 AND m.seq > $2
+		 ORDER BY m.seq ASC
+		 LIMIT $3`,
+		channelID, afterSeq, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	msgs := make([]ChannelMessage, 0, limit)
+	for rows.Next() {
+		m, err := scanChannelMessage(rows)
+		if err != nil {
+			return nil, err
+		}
+		msgs = append(msgs, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return msgs, nil
+}
+
+// ListThreadReplies returns a page of replies for a top-level message in chronological order (seq ASC),
+// along with hasMore and the thread's lastSeq.
+func (s *Store) ListThreadReplies(ctx context.Context, orgID, userID string, isAdmin bool, channelID, parentMessageID string, beforeSeq int64, limit int) ([]ChannelMessage, bool, int64, error) {
+	ok, err := s.CanAccess(ctx, orgID, userID, isAdmin, channelID)
+	if err != nil {
+		return nil, false, 0, err
+	}
+	if !ok {
+		return nil, false, 0, errNotFound("no such channel")
+	}
+
+	var parentExists bool
+	if err := s.pool.QueryRow(ctx,
+		`SELECT EXISTS (
+			SELECT 1 FROM channel_messages
+			WHERE id = $1 AND channel_id = $2 AND parent_message_id IS NULL
+		)`,
+		parentMessageID, channelID,
+	).Scan(&parentExists); err != nil {
+		return nil, false, 0, err
+	}
+	if !parentExists {
+		return nil, false, 0, errNotFound("no such parent message")
+	}
+
+	if limit <= 0 {
+		limit = defaultMessagePageSize
+	}
+	if limit > maxMessagePageSize {
+		limit = maxMessagePageSize
+	}
+
+	var lastSeq int64
+	if err := s.pool.QueryRow(ctx,
+		`SELECT COALESCE(MAX(seq), 0) FROM channel_messages WHERE channel_id = $1 AND parent_message_id = $2`,
+		channelID, parentMessageID,
+	).Scan(&lastSeq); err != nil {
+		return nil, false, 0, err
+	}
+
+	var rows pgx.Rows
+	if beforeSeq > 0 {
+		rows, err = s.pool.Query(ctx,
+			`SELECT id::text, channel_id::text, seq, author_user_id::text, author_label, author_avatar_url, body, parent_message_id::text, created_at
+			 FROM channel_messages
+			 WHERE channel_id = $1 AND parent_message_id = $2 AND seq < $3
+			 ORDER BY seq DESC
+			 LIMIT $4`,
+			channelID, parentMessageID, beforeSeq, limit+1,
+		)
+	} else {
+		rows, err = s.pool.Query(ctx,
+			`SELECT id::text, channel_id::text, seq, author_user_id::text, author_label, author_avatar_url, body, parent_message_id::text, created_at
+			 FROM channel_messages
+			 WHERE channel_id = $1 AND parent_message_id = $2
+			 ORDER BY seq DESC
+			 LIMIT $3`,
+			channelID, parentMessageID, limit+1,
 		)
 	}
 	if err != nil {
@@ -571,9 +738,10 @@ func (s *Store) ListMessages(ctx context.Context, orgID, userID string, isAdmin 
 	return msgs, hasMore, lastSeq, nil
 }
 
-// PostMessage appends a message to a Channel (idempotent on clientMsgID), allocates the next
-// sequence number under a row lock, advances the author's read marker, and publishes notifications.
-func (s *Store) PostMessage(ctx context.Context, orgID, userID string, isAdmin bool, channelID, body, clientMsgID string) (*ChannelMessage, bool, error) {
+// PostMessage appends a message (or thread reply when parentMessageID is non-empty) to a Channel
+// (idempotent on clientMsgID), allocates the next sequence number under a row lock, advances the
+// author's read marker, and publishes notifications.
+func (s *Store) PostMessage(ctx context.Context, orgID, userID string, isAdmin bool, channelID, body, clientMsgID, parentMessageID string) (*ChannelMessage, bool, error) {
 	body = strings.TrimSpace(body)
 	if body == "" {
 		return nil, false, errBadRequest("message body is required")
@@ -586,6 +754,15 @@ func (s *Store) PostMessage(ctx context.Context, orgID, userID string, isAdmin b
 	var clientMsgPtr *string
 	if clientMsgID != "" {
 		clientMsgPtr = &clientMsgID
+	}
+
+	parentMessageID = strings.TrimSpace(parentMessageID)
+	var parentMsgPtr *string
+	if parentMessageID != "" {
+		if !crypto.IsUUID(parentMessageID) {
+			return nil, false, errBadRequest("invalid parent_message_id")
+		}
+		parentMsgPtr = &parentMessageID
 	}
 
 	var result ChannelMessage
@@ -627,9 +804,26 @@ func (s *Store) PostMessage(ctx context.Context, orgID, userID string, isAdmin b
 			return errForbidden("you do not have permission to post in this channel")
 		}
 
+		if parentMsgPtr != nil {
+			var parentOfParent *string
+			err := tx.QueryRow(ctx,
+				`SELECT parent_message_id::text FROM channel_messages WHERE id = $1 AND channel_id = $2`,
+				*parentMsgPtr, channelID,
+			).Scan(&parentOfParent)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errNotFound("no such parent message")
+			}
+			if err != nil {
+				return err
+			}
+			if parentOfParent != nil {
+				return errBadRequest("cannot reply to a thread reply")
+			}
+		}
+
 		if clientMsgPtr != nil {
 			existing, err := scanChannelMessage(tx.QueryRow(ctx,
-				`SELECT id::text, channel_id::text, seq, author_user_id::text, author_label, author_avatar_url, body, created_at
+				`SELECT id::text, channel_id::text, seq, author_user_id::text, author_label, author_avatar_url, body, parent_message_id::text, created_at
 				 FROM channel_messages
 				 WHERE channel_id = $1 AND client_msg_id = $2`,
 				channelID, *clientMsgPtr,
@@ -667,10 +861,10 @@ func (s *Store) PostMessage(ctx context.Context, orgID, userID string, isAdmin b
 
 		msgID := crypto.UUIDv7()
 		msg, err := scanChannelMessage(tx.QueryRow(ctx,
-			`INSERT INTO channel_messages (id, channel_id, seq, author_user_id, author_label, author_avatar_url, body, client_msg_id)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-			 RETURNING id::text, channel_id::text, seq, author_user_id::text, author_label, author_avatar_url, body, created_at`,
-			msgID, channelID, nextSeq, userID, authorLabel, authorAvatarURL, body, clientMsgPtr,
+			`INSERT INTO channel_messages (id, channel_id, seq, author_user_id, author_label, author_avatar_url, body, client_msg_id, parent_message_id)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			 RETURNING id::text, channel_id::text, seq, author_user_id::text, author_label, author_avatar_url, body, parent_message_id::text, created_at`,
+			msgID, channelID, nextSeq, userID, authorLabel, authorAvatarURL, body, clientMsgPtr, parentMsgPtr,
 		))
 		if err != nil {
 			return err

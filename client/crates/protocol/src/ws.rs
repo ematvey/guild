@@ -117,6 +117,12 @@ pub struct ChannelMessage {
     pub author_label: String,
     pub author_avatar_url: Option<String>,
     pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_message_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_count: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_reply_at: Option<String>,
     pub created_at: String,
 }
 

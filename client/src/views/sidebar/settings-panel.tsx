@@ -7,6 +7,7 @@ import {
   PackageIcon,
   Plug01Icon,
   Robot01Icon,
+  ServerStack01Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
@@ -28,6 +29,12 @@ const ORG_SPACES = { ...SPACES_HOME, management: true } as const;
 const ORG_SECTIONS = [
   ...SETTINGS_SECTIONS.filter(({ group }) => group === "workspace"),
   { id: "profiles" as const, label: "Profiles", icon: <Icon icon={Robot01Icon} className="size-4" />, admin: true },
+  {
+    id: "executors" as const,
+    label: "Team Executors",
+    icon: <Icon icon={ServerStack01Icon} className="size-4" />,
+    admin: true,
+  },
   {
     id: "integrations" as const,
     label: "Integrations",
@@ -128,7 +135,7 @@ export function OrgSettingsPanel({
   const groups = [
     {
       label: "Runtime",
-      items: settingsItems(["profiles"]),
+      items: settingsItems(["profiles", "executors"]),
     },
     {
       label: "Configuration",

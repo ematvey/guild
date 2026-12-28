@@ -4,6 +4,7 @@ import { LEGACY_PROFILE_SECTIONS } from "../settings/section-nav";
 import { IntegrationsSection } from "./integrations/IntegrationsSection";
 import { LLMGatewaySection } from "./integrations/LLMGatewaySection";
 import { ProfilesSection } from "./runtime/ProfilesSection";
+import { TeamExecutorsSection } from "./sections/TeamExecutorsSection";
 import IdentitySection from "./settings/IdentitySection";
 import TeamsSection from "./settings/TeamsSection";
 import UsageSection from "./settings/UsageSection";
@@ -84,6 +85,8 @@ function SettingsBody({
     case "managed-assistant":
     case "harnesses":
       return <ProfilesSection detail={section === "profiles" ? detail : null} onDetailChange={onDetailChange} />;
+    case "executors":
+      return <TeamExecutorsSection />;
     case "users":
       return <UsersSection detail={detail} onDetailChange={onDetailChange} />;
     case "teams":

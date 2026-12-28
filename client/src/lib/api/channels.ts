@@ -1,9 +1,15 @@
 // Channels REST API client: org-wide and shared multiplayer text channels.
 
-import type { ChannelMessage, ChannelSummary } from "@guild/wire/rest";
+import type { ChannelMessage as WireChannelMessage, ChannelSummary } from "@guild/wire/rest";
 import { request } from "./request";
 
-export type { ChannelMessage, ChannelSummary };
+export type ChannelMessage = WireChannelMessage & {
+  parent_message_id?: string | null;
+  reply_count?: number;
+  last_reply_at?: string | null;
+};
+
+export type { ChannelSummary };
 export type ChannelVisibility = ChannelSummary["visibility"];
 export type ChannelAccessLevel = ChannelSummary["access_level"];
 
@@ -57,14 +63,17 @@ export async function deleteChannel(id: string): Promise<void> {
   await request<void>("DELETE", `/api/v1/channels/${encodeURIComponent(id)}`);
 }
 
-/** Loads a page of channel messages (newest first or before `beforeSeq`). */
+/** Loads a page of channel messages (newest first, before `beforeSeq`, or replies to `parentMessageId`). */
 export async function listChannelMessages(
   id: string,
-  opts?: { beforeSeq?: number; limit?: number },
+  opts?: { beforeSeq?: number; limit?: number; parentMessageId?: string },
 ): Promise<ChannelMessagesPage> {
   const params = new URLSearchParams();
   if (opts?.beforeSeq !== undefined) params.set("before_seq", String(opts.beforeSeq));
   if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+  if (opts?.parentMessageId !== undefined && opts.parentMessageId !== "") {
+    params.set("parent_message_id", opts.parentMessageId);
+  }
   const qs = params.toString();
   const res = await request<ChannelMessagesPage>(
     "GET",
@@ -77,12 +86,20 @@ export async function listChannelMessages(
   };
 }
 
-/** Posts a new message to a channel. */
-export async function postChannelMessage(id: string, body: string, clientMsgId?: string): Promise<ChannelMessage> {
+/** Posts a new message (or thread reply when `parentMessageId` is set) to a channel. */
+export async function postChannelMessage(
+  id: string,
+  body: string,
+  clientMsgId?: string,
+  parentMessageId?: string,
+): Promise<ChannelMessage> {
+  const payload: { body: string; client_msg_id?: string; parent_message_id?: string } = { body };
+  if (clientMsgId) payload.client_msg_id = clientMsgId;
+  if (parentMessageId) payload.parent_message_id = parentMessageId;
   return request<ChannelMessage>(
     "POST",
     `/api/v1/channels/${encodeURIComponent(id)}/messages`,
-    clientMsgId ? { body, client_msg_id: clientMsgId } : { body },
+    payload,
   );
 }
 

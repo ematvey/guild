@@ -23,6 +23,7 @@ import { CHANNELS_HOME } from "../channels/channels-route";
 import { ChannelView } from "../channels/ChannelView";
 import { CreateChannelDialog } from "../channels/CreateChannelDialog";
 import { resetChannelsStore } from "../channels/channels-store";
+import { AttentionPage } from "../attention/AttentionPage";
 import { ProjectWorkspaceView } from "../projects/ProjectWorkspaceView";
 import { ProjectsDirectoryView } from "../projects/ProjectsDirectoryView";
 import { ConnectionsPage } from "../connections/ConnectionsPage";
@@ -140,10 +141,24 @@ function ThreadView(props: ThreadProps) {
         : route.tab;
   const lastChat = useRef<{ chatId: string | null; projectId: string | null }>({ chatId: null, projectId: null });
   useEffect(() => {
-    if (paneLayout.mainPane === "chat" && !projectsDestination && !route.connectionsPage && route.overlay === null) {
+    if (
+      paneLayout.mainPane === "chat" &&
+      !projectsDestination &&
+      !route.connectionsPage &&
+      !route.attentionPage &&
+      route.overlay === null
+    ) {
       lastChat.current = { chatId: route.chatId, projectId: route.projectId };
     }
-  }, [paneLayout.mainPane, projectsDestination, route.connectionsPage, route.chatId, route.projectId, route.overlay]);
+  }, [
+    paneLayout.mainPane,
+    projectsDestination,
+    route.connectionsPage,
+    route.attentionPage,
+    route.chatId,
+    route.projectId,
+    route.overlay,
+  ]);
 
   const switchTab = useCallback(
     (tab: RailTab) => {
@@ -251,6 +266,10 @@ function ThreadView(props: ThreadProps) {
   const openConnections = useCallback(() => {
     if (isMobile) setOpen(false);
     pushRoute({ ...CHAT_ROOT, tab: "chats", agents: null, connectionsPage: true, connectionDetail: null });
+  }, [isMobile, pushRoute]);
+  const openAttention = useCallback(() => {
+    if (isMobile) setOpen(false);
+    pushRoute({ ...CHAT_ROOT, tab: "chats", agents: null, attentionPage: true });
   }, [isMobile, pushRoute]);
   const openSpaceDoc = useCallback(
     (spaceId: string, docId: string, chunk?: number | null, page?: number | null) => {
@@ -368,11 +387,13 @@ function ThreadView(props: ThreadProps) {
     SETTINGS_SECTIONS.find((section) => section.id === settingsSection)?.label ??
     (settingsSection === "profiles"
       ? "Profiles"
-      : settingsSection === "integrations"
-        ? "Integrations"
-        : settingsSection === "llm-gateway"
-          ? "Models & LLM"
-          : "Settings");
+      : settingsSection === "executors"
+        ? "Team Executors"
+        : settingsSection === "integrations"
+          ? "Integrations"
+          : settingsSection === "llm-gateway"
+            ? "Models & LLM"
+            : "Settings");
 
   const routePage = orgRoute ? (
     role !== "admin" ? (
@@ -440,6 +461,10 @@ function ThreadView(props: ThreadProps) {
         onSetupDevice={() => pushRoute({ overlay: { kind: "device" } })}
       />
     </RoutePage>
+  ) : route.attentionPage ? (
+    <RoutePage title="Attention" onOpenDrawer={openDrawerFromContent}>
+      <AttentionPage onOpenChat={openChat} onOpenChannel={openChannel} />
+    </RoutePage>
   ) : route.connectionsPage ? (
     <RoutePage title="Connections" onOpenDrawer={openDrawerFromContent}>
       <ConnectionsPage
@@ -495,9 +520,20 @@ function ThreadView(props: ThreadProps) {
     <RoutePage title="Channels" onOpenDrawer={openDrawerFromContent}>
       <ChannelView
         channelId={route.channels.channelId}
+        threadRootId={route.channels.threadRootId ?? null}
         viewer={{ ...viewer, avatarUrl }}
         onNavigateChannelsHome={openChannelsHome}
         onOpenCreateChannel={openCreateChannel}
+        onOpenThread={(rootId) => {
+          if (route.channels?.channelId) {
+            pushRoute({ channels: { channelId: route.channels.channelId, threadRootId: rootId } });
+          }
+        }}
+        onCloseThread={() => {
+          if (route.channels?.channelId) {
+            pushRoute({ channels: { channelId: route.channels.channelId, threadRootId: null } });
+          }
+        }}
       />
     </RoutePage>
   ) : paneLayout.mainPane === "spaces" && route.spaces !== undefined && route.spaces !== null ? (
@@ -582,6 +618,7 @@ function ThreadView(props: ThreadProps) {
           onOpenOrgSettings={role === "admin" ? openOrgSettings : undefined}
           onBackToApp={backToApp}
           onOpenConnections={openConnections}
+          onOpenAttention={openAttention}
           email={email}
           displayName={displayName}
           avatarUrl={avatarUrl}
@@ -625,6 +662,7 @@ function ThreadView(props: ThreadProps) {
         onOpenConnections={openConnections}
         suppress={
           route.connectionsPage === true ||
+          route.attentionPage === true ||
           route.overlay !== null ||
           !onboarded ||
           createProjectOpen ||

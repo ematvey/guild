@@ -33,7 +33,9 @@ export function routePath(resolved: ChatRoute): string {
       : resolved.projectsTab === "archived"
         ? "/projects/archived"
         : "/projects"
-    : resolved.connectionsPage
+    : resolved.attentionPage
+      ? "/attention"
+      : resolved.connectionsPage
       ? resolved.connectionDetail?.kind === "custom"
         ? `/connections/custom/${encodeURIComponent(resolved.connectionDetail.id)}`
         : resolved.connectionDetail?.kind === "integration"

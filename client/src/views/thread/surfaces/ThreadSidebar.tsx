@@ -15,6 +15,7 @@ import { SidebarMenu, WorkNavigation, WorkSidebarHeader, type RailTab } from "..
 import type { PickedProject } from "../../projects/projects";
 import { GlobalSearchDialog } from "../../search/GlobalSearchDialog";
 import { SidebarSurface } from "./sidebar-surface";
+import { chatsStore } from "../chat-stores";
 import { CHAT_ROOT, isOrgRoute, isPersonalSettingsRoute, type ChatRoute, type RoutePatch } from "../route";
 
 export type SidebarState = ReturnType<typeof useSidebar>;
@@ -47,6 +48,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
   onOpenOrgSettings,
   onBackToApp,
   onOpenConnections,
+  onOpenAttention,
   email,
   displayName,
   avatarUrl,
@@ -82,6 +84,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
   onOpenOrgSettings?: () => void;
   onBackToApp: () => void;
   onOpenConnections: () => void;
+  onOpenAttention: () => void;
   email: string;
   displayName?: string | null;
   avatarUrl?: string | null;
@@ -95,6 +98,8 @@ export const ThreadSidebar = memo(function ThreadSidebar({
     ? allAgents?.find((item) => item.is_personal && item.owner_user_id === memberId && item.status === "active")
     : undefined;
   const { requiredMissingCount } = useMemberConnections();
+  const chats = chatsStore.use();
+  const blockedCount = (chats ?? []).filter((c) => !c.archived && !c.deleted && c.blocked === true).length;
   const workspace = useWorkspaceIdentity();
   const scroller = useRef<HTMLDivElement | null>(null);
   const syncSidebarScroll = useCallback(
@@ -138,13 +143,15 @@ export const ThreadSidebar = memo(function ThreadSidebar({
   const workNavigation = (
     <WorkNavigation
       active={
-        route.connectionsPage
-          ? "connections"
-          : projectsDestination
-            ? "projects"
-            : route.agents?.view === "agent" && route.agents.personalRoutines
-              ? "routines"
-              : railTab
+        route.attentionPage
+          ? "attention"
+          : route.connectionsPage
+            ? "connections"
+            : projectsDestination
+              ? "projects"
+              : route.agents?.view === "agent" && route.agents.personalRoutines
+                ? "routines"
+                : railTab
       }
       onNewChat={() => {
         closeMobile();
@@ -152,6 +159,11 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       }}
       showNewChatShortcut={!isMobile}
       onSearch={openSearch}
+      onAttention={() => {
+        closeMobile();
+        onOpenAttention();
+      }}
+      attentionCount={blockedCount}
       onProjects={openProjects}
       onConnections={onOpenConnections}
       requiredConnectionsCount={requiredMissingCount}

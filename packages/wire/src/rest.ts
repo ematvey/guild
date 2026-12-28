@@ -1282,6 +1282,9 @@ export interface ChannelMessage {
   author_label: string;
   author_avatar_url: string | null;
   body: string;
+  parent_message_id?: string | null;
+  reply_count?: number;
+  last_reply_at?: string | null;
   created_at: string;
 }
 

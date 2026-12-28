@@ -7,6 +7,7 @@ import {
   Building03Icon,
   Calendar03Icon,
   DashboardSquare01Icon,
+  InboxIcon,
   LaptopPhoneSyncIcon,
   Layers01Icon,
   PackageIcon,
@@ -125,15 +126,19 @@ export function WorkNavigation({
   active,
   onNewChat,
   onSearch,
+  onAttention,
+  attentionCount = 0,
   onConnections,
   requiredConnectionsCount = 0,
   onTabChange,
   onOpenRoutines,
   showNewChatShortcut = true,
 }: {
-  active: RailTab | "routines" | "projects" | "connections";
+  active: RailTab | "routines" | "projects" | "connections" | "attention";
   onNewChat: () => void;
   onSearch: () => void;
+  onAttention?: () => void;
+  attentionCount?: number;
   onProjects?: () => void;
   onConnections?: () => void;
   requiredConnectionsCount?: number;
@@ -156,11 +161,20 @@ export function WorkNavigation({
     icon: IconData;
     open?: () => void;
     badge?: number;
+    badgeLabel?: string;
     shortcut?: string | null;
     haspopup?: "dialog";
   }[] = [
     { label: "New chat", icon: PencilEdit02Icon, open: onNewChat, shortcut: newChatShortcut },
     { label: "Search", icon: Search01Icon, open: onSearch, shortcut: searchShortcut, haspopup: "dialog" },
+    {
+      id: "attention",
+      label: "Attention",
+      icon: InboxIcon,
+      open: onAttention,
+      badge: attentionCount > 0 ? attentionCount : undefined,
+      badgeLabel: `${attentionCount} items needing attention`,
+    },
     { id: "spaces", label: "Spaces", icon: Layers01Icon, open: () => onTabChange("spaces") },
     { id: "apps", label: "Apps", icon: DashboardSquare01Icon, open: () => onTabChange("apps") },
     {
@@ -169,6 +183,7 @@ export function WorkNavigation({
       icon: PlugSocketIcon,
       open: onConnections,
       badge: requiredConnectionsCount > 0 ? requiredConnectionsCount : undefined,
+      badgeLabel: `${requiredConnectionsCount} required integrations not connected`,
     },
   ];
   const secondaryItems: { id: string; label: string; icon: IconData; open?: () => void }[] = [
@@ -178,7 +193,7 @@ export function WorkNavigation({
 
   return (
     <nav aria-label="Guild navigation" className="shrink-0 space-y-0.5 px-2 pb-3 pt-1">
-      {primaryItems.map(({ id, label, icon, open, badge, shortcut, haspopup }) => (
+      {primaryItems.map(({ id, label, icon, open, badge, badgeLabel, shortcut, haspopup }) => (
         <Button
           key={label}
           variant="ghost"
@@ -195,7 +210,7 @@ export function WorkNavigation({
           <FadeText>{label}</FadeText>
           {badge !== undefined && (
             <span
-              aria-label={`${badge} required integrations not connected`}
+              aria-label={badgeLabel}
               className="ml-auto tabular-nums text-sm font-medium text-amber-600 dark:text-amber-400"
             >
               {badge}

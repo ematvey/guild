@@ -44,6 +44,7 @@ const SECTION_DETAILS = {
   workspace: null,
   usage: null,
   profiles: entityDetailCodec,
+  executors: null,
   harnesses: entityDetailCodec, // Legacy admin route redirected to Profiles.
   "managed-assistant": null,
   "guild-agents": rowDetailCodec,
@@ -78,6 +79,7 @@ const ADMIN_SECTIONS: ReadonlySet<SettingsSectionId> = new Set<SettingsSectionId
   "workspace",
   "usage",
   "profiles",
+  "executors",
   "harnesses",
   "managed-assistant",
   "guild-agents",

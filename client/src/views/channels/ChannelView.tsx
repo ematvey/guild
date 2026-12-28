@@ -1,6 +1,7 @@
-// Channel surface (`/channels` and `/channels/<id>`): 44px shared toolbar row
-// with single down-chevron channel menu, grouped Markdown message stream, and
-// minimal neutral composer.
+// Channel surface (`/channels`, `/channels/<id>`, `/channels/<id>/t/<msg_id>`):
+// 44px shared toolbar row with single down-chevron channel menu, split-pane
+// reply thread drawer, grouped Markdown message stream, inline reply summaries,
+// and minimal neutral composer with `@` mention autocomplete.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import Markdown from "react-markdown";
@@ -11,7 +12,9 @@ import {
   Delete02Icon,
   HashtagIcon,
   LockIcon,
+  Message01Icon,
   PencilEdit01Icon,
+  Robot01Icon,
   UserMultiple02Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
@@ -45,6 +48,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@guild/ui/components/dropdown-menu";
+import type { AccessPerson } from "@guild/wire/rest";
 import { toast } from "sonner";
 import {
   deleteChannel,
@@ -59,7 +63,9 @@ import {
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, chatUrlTransform, mdComponents } from "../markdown";
 import { AccessPanel } from "../access/AccessPanel";
+import { listAccessPeople } from "../access/access-api";
 import { isImeEnter } from "../thread/route";
+import { useWorkProfiles } from "../thread/work-profiles-store";
 import {
   addOptimisticChannelMessage,
   applyChannelState,
@@ -72,8 +78,18 @@ import {
   useChannelList,
   useChannelMessages,
 } from "./channels-store";
+import { ChannelThreadDrawer } from "./ChannelThreadDrawer";
 
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
+
+interface MentionOption {
+  id: string;
+  kind: "person" | "profile";
+  label: string;
+  handle: string;
+  secondary?: string;
+  avatarUrl?: string | null;
+}
 
 function visibilityLabel(visibility: ChannelSummary["visibility"]): string {
   if (visibility === "org") return "Org-wide";
@@ -92,9 +108,11 @@ function formatMessageTime(iso: string): string {
   if (sameDay) {
     return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   }
-  return date.toLocaleDateString([], { month: "short", day: "numeric" }) +
+  return (
+    date.toLocaleDateString([], { month: "short", day: "numeric" }) +
     " " +
-    date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+  );
 }
 
 function formatShortTime(iso: string): string {
@@ -104,6 +122,7 @@ function formatShortTime(iso: string): string {
 }
 
 function isSameAuthorBurst(prev: ChannelMessage, curr: ChannelMessage): boolean {
+  if ((prev.reply_count ?? 0) > 0) return false;
   const prevAuthor = prev.author_user_id ?? `label:${prev.author_label}`;
   const currAuthor = curr.author_user_id ?? `label:${curr.author_label}`;
   if (prevAuthor !== currAuthor) return false;
@@ -111,6 +130,15 @@ function isSameAuthorBurst(prev: ChannelMessage, curr: ChannelMessage): boolean 
   const currMs = Date.parse(curr.created_at);
   if (Number.isNaN(prevMs) || Number.isNaN(currMs)) return false;
   return currMs - prevMs >= 0 && currMs - prevMs <= GROUP_WINDOW_MS;
+}
+
+/** Finds an active `@query` mention token ending at `cursor` in `text`. */
+function findMentionTrigger(text: string, cursor: number): { start: number; query: string } | null {
+  const before = text.slice(0, cursor);
+  const match = /(^|\s)@([^\s@]*)$/.exec(before);
+  if (!match) return null;
+  const atIndex = cursor - match[2]!.length - 1;
+  return { start: atIndex, query: match[2]! };
 }
 
 export interface ChannelViewViewer {
@@ -123,24 +151,36 @@ export interface ChannelViewViewer {
 
 export function ChannelView({
   channelId,
+  threadRootId = null,
   viewer,
   onNavigateChannelsHome,
   onOpenCreateChannel,
+  onOpenThread,
+  onCloseThread,
 }: {
   channelId: string | null;
+  threadRootId?: string | null;
   viewer: ChannelViewViewer;
   onNavigateChannelsHome: () => void;
   onOpenCreateChannel: () => void;
+  onOpenThread?: (rootMessageId: string) => void;
+  onCloseThread?: () => void;
 }) {
   const channels = useChannelList();
   const { messages, hasMore, loaded } = useChannelMessages(channelId);
+  const { profiles } = useWorkProfiles();
   const channel = useMemo(
     () => (channelId ? (channels?.find((c) => c.id === channelId) ?? null) : null),
     [channels, channelId],
   );
+  const activeRootMessage = useMemo(
+    () => (threadRootId ? (messages.find((m) => m.id === threadRootId) ?? null) : null),
+    [messages, threadRootId],
+  );
 
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [draft, setDraft] = useState("");
+  const [cursorPos, setCursorPos] = useState(0);
   const [sending, setSending] = useState(false);
   const [accessOpen, setAccessOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
@@ -149,11 +189,29 @@ export function ChannelView({
   const [editBusy, setEditBusy] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [people, setPeople] = useState<AccessPerson[]>([]);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [mentionDismissedAt, setMentionDismissedAt] = useState<number | null>(null);
 
   const scrollerRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const pinnedToBottomRef = useRef(true);
   const lastMarkedSeqRef = useRef<Record<string, number>>({});
+
+  // Load org people once for `@` mention autocomplete.
+  useEffect(() => {
+    let cancelled = false;
+    void listAccessPeople()
+      .then((list) => {
+        if (!cancelled) setPeople(list);
+      })
+      .catch(() => {
+        // Non-fatal: mention autocomplete still shows profiles.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Seed initial channel state over HTTP once if the socket sync has not
   // populated this channel yet. Live updates arrive over WebSocket frames.
@@ -177,12 +235,13 @@ export function ChannelView({
     };
   }, [channelId, loaded]);
 
-  // Reset composer and scroll pin when switching channels.
+  // Reset overlays and scroll pin when switching channels.
   useEffect(() => {
     pinnedToBottomRef.current = true;
     setAccessOpen(false);
     setEditOpen(false);
     setDeleteOpen(false);
+    setMentionDismissedAt(null);
   }, [channelId]);
 
   // Keep scrolled to the newest message while pinned near the bottom.
@@ -203,12 +262,82 @@ export function ChannelView({
     lastMarkedSeqRef.current[channelId] = targetSeq;
     markChannelReadLocal(channelId, targetSeq);
     void markChannelRead(channelId, targetSeq).catch(() => {
-      // Allow retry on next update if the POST failed.
       if (lastMarkedSeqRef.current[channelId] === targetSeq) {
         delete lastMarkedSeqRef.current[channelId];
       }
     });
   }, [channelId, messages, channel?.last_seq]);
+
+  const mentionTrigger = useMemo(() => {
+    const trigger = findMentionTrigger(draft, cursorPos);
+    if (!trigger) return null;
+    if (mentionDismissedAt !== null && mentionDismissedAt === trigger.start) return null;
+    return trigger;
+  }, [draft, cursorPos, mentionDismissedAt]);
+
+  const mentionOptions = useMemo<MentionOption[]>(() => {
+    if (!mentionTrigger) return [];
+    const q = mentionTrigger.query.toLowerCase();
+    const out: MentionOption[] = [];
+    for (const p of profiles) {
+      const handle = p.slug || p.label;
+      if (q === "" || p.label.toLowerCase().includes(q) || handle.toLowerCase().includes(q)) {
+        out.push({
+          id: `profile:${p.id}`,
+          kind: "profile",
+          label: p.label,
+          handle,
+          secondary: "Profile",
+        });
+      }
+    }
+    for (const person of people) {
+      const email = person.email ?? "";
+      const display = person.label.trim() || email || person.id;
+      const handle = person.label.trim() || email.split("@")[0] || person.id;
+      if (
+        q === "" ||
+        display.toLowerCase().includes(q) ||
+        email.toLowerCase().includes(q)
+      ) {
+        out.push({
+          id: `person:${person.id}`,
+          kind: "person",
+          label: display,
+          handle,
+          secondary: email && email !== display ? email : undefined,
+          avatarUrl: person.avatar_url ?? null,
+        });
+      }
+    }
+    return out.slice(0, 8);
+  }, [mentionTrigger, profiles, people]);
+
+  useEffect(() => {
+    setMentionIndex(0);
+  }, [mentionTrigger?.query, mentionOptions.length]);
+
+  const insertMention = useCallback(
+    (option: MentionOption) => {
+      if (!mentionTrigger) return;
+      const inserted = `@${option.handle} `;
+      const nextDraft =
+        draft.slice(0, mentionTrigger.start) + inserted + draft.slice(cursorPos);
+      const nextCursor = mentionTrigger.start + inserted.length;
+      setDraft(nextDraft);
+      setCursorPos(nextCursor);
+      setMentionDismissedAt(null);
+      requestAnimationFrame(() => {
+        const el = composerRef.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+        el.style.height = "auto";
+        el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+      });
+    },
+    [mentionTrigger, draft, cursorPos],
+  );
 
   const handleScroll = useCallback(() => {
     const el = scrollerRef.current;
@@ -265,6 +394,8 @@ export function ChannelView({
       created_at: new Date().toISOString(),
     };
     setDraft("");
+    setCursorPos(0);
+    setMentionDismissedAt(null);
     requestAnimationFrame(() => {
       if (composerRef.current) composerRef.current.style.height = "auto";
     });
@@ -284,6 +415,29 @@ export function ChannelView({
   }, [channelId, sending, draft, viewer]);
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mentionTrigger && mentionOptions.length > 0) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setMentionIndex((i) => (i + 1) % mentionOptions.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setMentionIndex((i) => (i - 1 + mentionOptions.length) % mentionOptions.length);
+        return;
+      }
+      if ((event.key === "Enter" || event.key === "Tab") && !isImeEnter(event)) {
+        event.preventDefault();
+        const chosen = mentionOptions[mentionIndex] ?? mentionOptions[0];
+        if (chosen) insertMention(chosen);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setMentionDismissedAt(mentionTrigger.start);
+        return;
+      }
+    }
     if (event.key === "Enter" && !event.shiftKey && !isImeEnter(event)) {
       event.preventDefault();
       void handleSend();
@@ -383,226 +537,333 @@ export function ChannelView({
   const isPrivate = channel?.visibility === "private";
   const memberCountText =
     channel !== null ? `${channel.member_count} ${channel.member_count === 1 ? "member" : "members"}` : null;
+  const drawerOpen = threadRootId !== null && threadRootId !== "";
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-background text-foreground">
-      {/* 44px shared toolbar row */}
-      <header
-        {...titleBarDragDeep}
-        className={`flex shrink-0 items-center gap-1.5 border-b border-border/60 px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
-      >
-        <div className="flex min-w-0 items-center gap-1.5">
-          <button
-            type="button"
-            onClick={onNavigateChannelsHome}
-            className="shrink-0 text-sm text-muted-foreground transition-colors hover:text-foreground"
-          >
-            Channels
-          </button>
-          <span className="shrink-0 text-muted-foreground/60" aria-hidden="true">
-            /
-          </span>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                aria-label={`Channel menu for ${channelName}`}
-                className="flex min-w-0 items-center gap-1 rounded-md px-1.5 py-1 text-sm font-semibold text-foreground transition-colors hover:bg-accent/60"
-              >
-                <Icon
-                  icon={isPrivate ? LockIcon : HashtagIcon}
-                  className="size-3.5 shrink-0 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <FadeText className="min-w-0 max-w-[32ch] whitespace-nowrap">{channelName}</FadeText>
-                <Icon
-                  icon={ArrowDown01Icon}
-                  className="size-3.5 shrink-0 text-muted-foreground"
-                  aria-hidden="true"
-                />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-72">
-              {channel !== null && (
-                <>
-                  <div className="space-y-1 px-2.5 py-2">
-                    {channel.topic.trim() !== "" && (
-                      <p className="text-sm text-foreground">{channel.topic}</p>
-                    )}
-                    <p className="text-xs text-muted-foreground">
-                      {memberCountText} · {visibilityLabel(channel.visibility)}
-                    </p>
-                  </div>
-                  <DropdownMenuSeparator />
-                </>
-              )}
-              <DropdownMenuItem onSelect={() => setAccessOpen(true)}>
-                <Icon icon={UserMultiple02Icon} className="size-4" aria-hidden="true" />
-                Access &amp; members
-              </DropdownMenuItem>
-              {canEdit && (
-                <DropdownMenuItem onSelect={openEditDialog}>
-                  <Icon icon={PencilEdit01Icon} className="size-4" aria-hidden="true" />
-                  Edit channel
-                </DropdownMenuItem>
-              )}
-              {canDelete && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    className="text-destructive focus:text-destructive"
-                    onSelect={() => setDeleteOpen(true)}
-                  >
-                    <Icon icon={Delete02Icon} className="size-4" aria-hidden="true" />
-                    Delete channel
-                  </DropdownMenuItem>
-                </>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      </header>
-
-      {/* Scrollable message stream */}
-      <div
-        ref={scrollerRef}
-        data-scrollable
-        onScroll={handleScroll}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-none px-4"
-      >
-        <div className="mx-auto flex w-full max-w-3xl flex-col py-6">
-          {hasMore && (
-            <div className="mb-4 flex justify-center">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={loadingOlder}
-                onClick={() => void handleLoadOlder()}
-                className="text-muted-foreground hover:text-foreground"
-              >
-                {loadingOlder ? (
+    <div className="flex min-h-0 flex-1 overflow-hidden bg-background text-foreground">
+      {/* Main channel stream pane (hidden on < md when thread drawer is open) */}
+      <div className={`min-h-0 min-w-0 flex-1 flex-col ${drawerOpen ? "hidden md:flex" : "flex"}`}>
+        {/* 44px shared toolbar row */}
+        <header
+          {...titleBarDragDeep}
+          className={`flex shrink-0 items-center gap-1.5 border-b border-border/60 px-4 ${TOP_ROW} ${drawerOpen ? "" : CAPTION_BUTTONS_INSET}`}
+        >
+          <div className="flex min-w-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onNavigateChannelsHome}
+              className="shrink-0 text-sm text-muted-foreground transition-colors hover:text-foreground"
+            >
+              Channels
+            </button>
+            <span className="shrink-0 text-muted-foreground/60" aria-hidden="true">
+              /
+            </span>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={`Channel menu for ${channelName}`}
+                  className="flex min-w-0 items-center gap-1 rounded-md px-1.5 py-1 text-sm font-semibold text-foreground transition-colors hover:bg-accent/60"
+                >
+                  <Icon
+                    icon={isPrivate ? LockIcon : HashtagIcon}
+                    className="size-3.5 shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <FadeText className="min-w-0 max-w-[32ch] whitespace-nowrap">{channelName}</FadeText>
+                  <Icon
+                    icon={ArrowDown01Icon}
+                    className="size-3.5 shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-72">
+                {channel !== null && (
                   <>
-                    <Spinner className="size-3.5" />
-                    Loading older…
+                    <div className="space-y-1 px-2.5 py-2">
+                      {channel.topic.trim() !== "" && (
+                        <p className="text-sm text-foreground">{channel.topic}</p>
+                      )}
+                      <p className="text-xs text-muted-foreground">
+                        {memberCountText} · {visibilityLabel(channel.visibility)}
+                      </p>
+                    </div>
+                    <DropdownMenuSeparator />
                   </>
-                ) : (
-                  "Load older messages"
                 )}
-              </Button>
-            </div>
-          )}
+                <DropdownMenuItem onSelect={() => setAccessOpen(true)}>
+                  <Icon icon={UserMultiple02Icon} className="size-4" aria-hidden="true" />
+                  Access &amp; members
+                </DropdownMenuItem>
+                {canEdit && (
+                  <DropdownMenuItem onSelect={openEditDialog}>
+                    <Icon icon={PencilEdit01Icon} className="size-4" aria-hidden="true" />
+                    Edit channel
+                  </DropdownMenuItem>
+                )}
+                {canDelete && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      className="text-destructive focus:text-destructive"
+                      onSelect={() => setDeleteOpen(true)}
+                    >
+                      <Icon icon={Delete02Icon} className="size-4" aria-hidden="true" />
+                      Delete channel
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </header>
 
-          {!loaded && messages.length === 0 ? (
-            <div className="flex items-center justify-center py-16 text-muted-foreground">
-              <Spinner className="size-5" />
-            </div>
-          ) : messages.length === 0 ? (
-            <div className="py-12">
-              <div className="flex items-center gap-2 text-lg font-semibold text-foreground">
-                <Icon
-                  icon={isPrivate ? LockIcon : HashtagIcon}
-                  className="size-5 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <span>{channelName}</span>
+        {/* Scrollable message stream */}
+        <div
+          ref={scrollerRef}
+          data-scrollable
+          onScroll={handleScroll}
+          className="min-h-0 flex-1 overflow-y-auto overscroll-none px-4"
+        >
+          <div className="mx-auto flex w-full max-w-3xl flex-col py-6">
+            {hasMore && (
+              <div className="mb-4 flex justify-center">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={loadingOlder}
+                  onClick={() => void handleLoadOlder()}
+                  className="text-muted-foreground hover:text-foreground"
+                >
+                  {loadingOlder ? (
+                    <>
+                      <Spinner className="size-3.5" />
+                      Loading older…
+                    </>
+                  ) : (
+                    "Load older messages"
+                  )}
+                </Button>
               </div>
-              <p className="mt-1.5 text-sm text-muted-foreground">
-                {channel?.topic.trim()
-                  ? channel.topic
-                  : "This is the beginning of the channel. Say hello below."}
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-0.5">
-              {messages.map((msg, idx) => {
-                const prev = idx > 0 ? messages[idx - 1] : undefined;
-                const grouped = prev !== undefined && isSameAuthorBurst(prev, msg);
-                const pending = msg.seq <= 0;
-                return (
-                  <article
-                    key={msg.id}
-                    className={`group/msg flex gap-3 rounded-md px-2 py-0.5 transition-colors hover:bg-muted/40 ${
-                      grouped ? "" : idx === 0 ? "pt-1" : "mt-3 pt-1"
-                    } ${pending ? "opacity-70" : ""}`}
-                  >
-                    {grouped ? (
-                      <div className="flex w-8 shrink-0 items-start justify-end pt-1">
-                        <span className="select-none text-2xs text-muted-foreground opacity-0 transition-opacity group-hover/msg:opacity-100">
-                          {formatShortTime(msg.created_at)}
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="pt-0.5">
-                        <Avatar
-                          src={msg.author_avatar_url}
-                          name={msg.author_label}
-                          className="size-8 text-xs"
-                        />
-                      </div>
-                    )}
-                    <div className="min-w-0 flex-1">
-                      {!grouped && (
-                        <div className="flex items-baseline gap-2">
-                          <span className="text-sm font-semibold text-foreground">{msg.author_label}</span>
-                          <time
-                            dateTime={msg.created_at}
-                            className="text-xs text-muted-foreground"
-                          >
-                            {formatMessageTime(msg.created_at)}
-                          </time>
+            )}
+
+            {!loaded && messages.length === 0 ? (
+              <div className="flex items-center justify-center py-16 text-muted-foreground">
+                <Spinner className="size-5" />
+              </div>
+            ) : messages.length === 0 ? (
+              <div className="py-12">
+                <div className="flex items-center gap-2 text-lg font-semibold text-foreground">
+                  <Icon
+                    icon={isPrivate ? LockIcon : HashtagIcon}
+                    className="size-5 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <span>{channelName}</span>
+                </div>
+                <p className="mt-1.5 text-sm text-muted-foreground">
+                  {channel?.topic.trim()
+                    ? channel.topic
+                    : "This is the beginning of the channel. Say hello below."}
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-0.5">
+                {messages.map((msg, idx) => {
+                  const prev = idx > 0 ? messages[idx - 1] : undefined;
+                  const grouped = prev !== undefined && isSameAuthorBurst(prev, msg);
+                  const pending = msg.seq <= 0;
+                  const replyCount = msg.reply_count ?? 0;
+                  const isThreadSelected = threadRootId === msg.id;
+                  return (
+                    <article
+                      key={msg.id}
+                      className={`group/msg relative flex gap-3 rounded-md px-2.5 py-1 transition-colors hover:bg-muted/40 ${
+                        grouped ? "" : idx === 0 ? "pt-1.5" : "mt-3 pt-1.5"
+                      } ${isThreadSelected ? "bg-muted/50" : ""} ${pending ? "opacity-70" : ""}`}
+                    >
+                      {grouped ? (
+                        <div className="flex w-7 shrink-0 items-start justify-end pt-1">
+                          <span className="select-none text-2xs text-muted-foreground opacity-0 transition-opacity group-hover/msg:opacity-100">
+                            {formatShortTime(msg.created_at)}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="pt-0.5">
+                          <Avatar
+                            src={msg.author_avatar_url}
+                            name={msg.author_label}
+                            className="size-7 rounded-md text-xs"
+                          />
                         </div>
                       )}
-                      <div className={`${MD_CLASS} ${MD_TABLE_CLASS} leading-[1.7] text-foreground`}>
-                        <Markdown
-                          remarkPlugins={CHAT_MD_PLUGINS}
-                          components={mdComponents}
-                          urlTransform={chatUrlTransform}
-                        >
-                          {msg.body}
-                        </Markdown>
+                      <div className="min-w-0 flex-1">
+                        {!grouped && (
+                          <div className="flex items-baseline gap-2">
+                            <span className="text-sm font-semibold text-foreground">{msg.author_label}</span>
+                            <time
+                              dateTime={msg.created_at}
+                              className="text-xs text-muted-foreground"
+                            >
+                              {formatMessageTime(msg.created_at)}
+                            </time>
+                          </div>
+                        )}
+                        <div className={`${MD_CLASS} ${MD_TABLE_CLASS} leading-[1.7] text-foreground`}>
+                          <Markdown
+                            remarkPlugins={CHAT_MD_PLUGINS}
+                            components={mdComponents}
+                            urlTransform={chatUrlTransform}
+                          >
+                            {msg.body}
+                          </Markdown>
+                        </div>
+                        {replyCount > 0 && onOpenThread && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenThread(msg.id)}
+                            className="mt-1.5 inline-flex items-center gap-1.5 text-xs transition-opacity hover:opacity-80"
+                          >
+                            <Icon
+                              icon={Message01Icon}
+                              className="size-3.5 text-blue-600 dark:text-blue-400"
+                              aria-hidden="true"
+                            />
+                            <span className="font-medium text-blue-600 dark:text-blue-400">
+                              {replyCount === 1 ? "1 reply" : `${replyCount} replies`}
+                            </span>
+                            {msg.last_reply_at && (
+                              <span className="text-muted-foreground">
+                                · Last reply {formatMessageTime(msg.last_reply_at)}
+                              </span>
+                            )}
+                          </button>
+                        )}
                       </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
 
-      {/* Minimal neutral composer */}
-      <div className="shrink-0 px-4 pb-4 pt-2">
-        <div className="mx-auto w-full max-w-3xl">
-          <div className="flex items-end gap-2 rounded-xl border border-border bg-background px-3 py-2">
-            <textarea
-              ref={composerRef}
-              rows={1}
-              value={draft}
-              onChange={(e) => {
-                setDraft(e.target.value);
-                autoResizeComposer();
-              }}
-              onKeyDown={handleComposerKeyDown}
-              placeholder={`Message #${channelName}`}
-              aria-label={`Message #${channelName}`}
-              className="max-h-44 min-h-6 flex-1 resize-none border-0 bg-transparent py-0.5 text-base text-foreground placeholder:text-muted-foreground outline-none"
-            />
-            <Button
-              type="button"
-              size="icon"
-              variant={draft.trim() ? "default" : "ghost"}
-              disabled={!draft.trim() || sending}
-              aria-label="Send message"
-              title="Send message"
-              onClick={() => void handleSend()}
-              className="size-8 shrink-0 rounded-lg"
-            >
-              <Icon icon={ArrowUp02Icon} className="size-4" aria-hidden="true" />
-            </Button>
+                      {/* Subtle hover action bar */}
+                      {!pending && onOpenThread && (
+                        <div className="pointer-events-none absolute -top-2.5 right-2 flex items-center gap-0.5 rounded-md border border-border/70 bg-background p-0.5 opacity-0 shadow-xs transition-opacity group-hover/msg:pointer-events-auto group-hover/msg:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            aria-label="Reply in thread"
+                            title="Reply in thread"
+                            onClick={() => onOpenThread(msg.id)}
+                            className="size-7 text-muted-foreground hover:text-foreground"
+                          >
+                            <Icon icon={Message01Icon} className="size-3.5" aria-hidden="true" />
+                          </Button>
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Minimal neutral composer with @ mention popover */}
+        <div className="shrink-0 px-4 pb-4 pt-2">
+          <div className="relative mx-auto w-full max-w-3xl">
+            {mentionTrigger && mentionOptions.length > 0 && (
+              <div
+                role="listbox"
+                aria-label="Mention a teammate or profile"
+                className="absolute bottom-full left-0 z-20 mb-2 w-72 overflow-hidden rounded-xl border border-border bg-popover py-1 text-popover-foreground shadow-md"
+              >
+                {mentionOptions.map((option, idx) => (
+                  <button
+                    key={option.id}
+                    type="button"
+                    role="option"
+                    aria-selected={idx === mentionIndex}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      insertMention(option);
+                    }}
+                    onMouseEnter={() => setMentionIndex(idx)}
+                    className={`flex w-full items-center gap-2.5 px-2.5 py-1.5 text-left text-sm transition-colors ${
+                      idx === mentionIndex ? "bg-accent text-accent-foreground" : "hover:bg-accent/60"
+                    }`}
+                  >
+                    {option.kind === "profile" ? (
+                      <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+                        <Icon icon={Robot01Icon} className="size-3.5" aria-hidden="true" />
+                      </span>
+                    ) : (
+                      <Avatar
+                        src={option.avatarUrl}
+                        name={option.label}
+                        className="size-6 shrink-0 rounded-md text-2xs"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <FadeText as="div" className="font-medium text-foreground">
+                        {option.label}
+                      </FadeText>
+                      {option.secondary && (
+                        <FadeText as="div" className="text-xs text-muted-foreground">
+                          {option.secondary}
+                        </FadeText>
+                      )}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="flex items-end gap-2 rounded-xl border border-border bg-background px-3 py-2">
+              <textarea
+                ref={composerRef}
+                rows={1}
+                value={draft}
+                onChange={(e) => {
+                  setDraft(e.target.value);
+                  setCursorPos(e.target.selectionStart ?? e.target.value.length);
+                  setMentionDismissedAt(null);
+                  autoResizeComposer();
+                }}
+                onSelect={(e) => {
+                  setCursorPos(e.currentTarget.selectionStart ?? draft.length);
+                }}
+                onKeyDown={handleComposerKeyDown}
+                placeholder={`Message #${channelName}`}
+                aria-label={`Message #${channelName}`}
+                className="max-h-44 min-h-6 flex-1 resize-none border-0 bg-transparent py-0.5 text-base text-foreground placeholder:text-muted-foreground outline-none"
+              />
+              <Button
+                type="button"
+                size="icon"
+                variant={draft.trim() ? "default" : "ghost"}
+                disabled={!draft.trim() || sending}
+                aria-label="Send message"
+                title="Send message"
+                onClick={() => void handleSend()}
+                className="size-8 shrink-0 rounded-lg"
+              >
+                <Icon icon={ArrowUp02Icon} className="size-4" aria-hidden="true" />
+              </Button>
+            </div>
           </div>
         </div>
       </div>
+
+      {/* Right-hand reply thread drawer */}
+      {drawerOpen && (
+        <ChannelThreadDrawer
+          channelId={channelId}
+          rootMessageId={threadRootId}
+          rootMessage={activeRootMessage}
+          viewer={viewer}
+          onClose={() => onCloseThread?.()}
+        />
+      )}
 
       {/* Access & members dialog */}
       <Dialog open={accessOpen} onOpenChange={setAccessOpen}>
