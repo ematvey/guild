@@ -1,7 +1,7 @@
 // Channel reply thread drawer (`/channels/<id>/t/<msg_id>`): 44px header,
 // pinned root message, live reply stream, and minimal neutral reply composer.
 
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import Markdown from "react-markdown";
 import { ArrowLeft02Icon, ArrowUp02Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
@@ -61,6 +61,34 @@ export function ChannelThreadDrawer({
   const scrollerRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const pinnedToBottomRef = useRef(true);
+  const stableKeysRef = useRef<Map<string, string>>(new Map());
+  const [drawerWidth, setDrawerWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem("guild.channel.threadDrawerWidth"));
+      if (Number.isFinite(saved) && saved >= 280 && saved <= 720) return saved;
+    } catch {}
+    return 380;
+  });
+
+  const startResize = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const startX = event.clientX;
+    const startW = drawerWidth;
+    const onMove = (e: MouseEvent) => {
+      const next = Math.max(280, Math.min(720, startW + (startX - e.clientX)));
+      setDrawerWidth(next);
+    };
+    const onUp = (e: MouseEvent) => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      const finalW = Math.max(280, Math.min(720, startW + (startX - e.clientX)));
+      try {
+        localStorage.setItem("guild.channel.threadDrawerWidth", String(Math.round(finalW)));
+      } catch {}
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  }, [drawerWidth]);
 
   useEffect(() => {
     pinnedToBottomRef.current = true;
@@ -158,6 +186,7 @@ export function ChannelThreadDrawer({
     setSending(true);
     try {
       const confirmed = await postChannelMessage(channelId, body, clientMsgId, rootMessageId);
+      stableKeysRef.current.set(confirmed.id, clientMsgId);
       settleOptimisticThreadReply(channelId, rootMessageId, clientMsgId, confirmed);
     } catch (err) {
       removeOptimisticThreadReply(rootMessageId, clientMsgId);
@@ -180,8 +209,17 @@ export function ChannelThreadDrawer({
   return (
     <aside
       aria-label="Thread replies"
-      className="flex min-h-0 w-full shrink-0 flex-col border-border/60 bg-background md:w-[360px] md:border-l lg:w-[400px]"
+      style={{ "--thread-drawer-w": `${drawerWidth}px` } as CSSProperties}
+      className="relative flex min-h-0 w-full shrink-0 flex-col border-border/60 bg-background md:w-[var(--thread-drawer-w)] md:border-l"
     >
+      {/* Left-edge drag resize handle on desktop */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize thread drawer"
+        onMouseDown={startResize}
+        className="absolute inset-y-0 -left-1 z-20 hidden w-2 cursor-col-resize transition-colors hover:bg-ring/40 active:bg-ring/60 md:block"
+      />
       {/* 44px thread drawer header */}
       <header
         {...titleBarDragDeep}
@@ -293,13 +331,11 @@ export function ChannelThreadDrawer({
           </div>
         ) : (
           <div className="space-y-3">
-            {replies.map((reply) => {
-              const pending = reply.seq <= 0;
-              return (
-                <article
-                  key={reply.id}
-                  className={`flex gap-2.5 rounded-md px-1 py-0.5 ${pending ? "opacity-70" : ""}`}
-                >
+            {replies.map((reply) => (
+              <article
+                key={stableKeysRef.current.get(reply.id) ?? reply.id}
+                className="flex gap-2.5 rounded-md px-1 py-0.5"
+              >
                   <div className="pt-0.5">
                     <Avatar
                       src={reply.author_avatar_url}
@@ -324,16 +360,15 @@ export function ChannelThreadDrawer({
                       </Markdown>
                     </div>
                   </div>
-                </article>
-              );
-            })}
+              </article>
+            ))}
           </div>
         )}
       </div>
 
-      {/* Minimal neutral thread composer */}
+      {/* Guild-native thread composer */}
       <div className="shrink-0 px-3 pb-3 pt-2">
-        <div className="flex items-end gap-2 rounded-xl border border-border bg-background px-3 py-2">
+        <div className="rounded-2xl bg-[var(--chat-composer-background,var(--secondary))] p-2">
           <textarea
             ref={composerRef}
             rows={1}
@@ -345,20 +380,21 @@ export function ChannelThreadDrawer({
             onKeyDown={handleKeyDown}
             placeholder="Reply in thread…"
             aria-label="Reply in thread"
-            className="max-h-36 min-h-6 flex-1 resize-none border-0 bg-transparent py-0.5 text-base text-foreground placeholder:text-muted-foreground outline-none"
+            className="min-h-8 max-h-36 w-full resize-none border-0 bg-transparent px-2.5 pb-1 pt-1.5 font-sans text-base leading-6 text-foreground placeholder:text-muted-foreground shadow-none outline-none"
           />
-          <Button
-            type="button"
-            size="icon"
-            variant={draft.trim() ? "default" : "ghost"}
-            disabled={!draft.trim() || sending}
-            aria-label="Send reply"
-            title="Send reply"
-            onClick={() => void handleSend()}
-            className="size-8 shrink-0 rounded-lg"
-          >
-            <Icon icon={ArrowUp02Icon} className="size-4" aria-hidden="true" />
-          </Button>
+          <div className="flex items-center justify-end px-1 pt-1">
+            <Button
+              type="button"
+              size="icon"
+              disabled={!draft.trim() || sending}
+              aria-label="Send reply"
+              title="Send reply"
+              onClick={() => void handleSend()}
+              className="size-8 shrink-0 rounded-full bg-foreground text-background hover:bg-foreground/90 disabled:opacity-35 pointer-coarse:size-10"
+            >
+              <Icon icon={ArrowUp02Icon} className="size-4" aria-hidden="true" />
+            </Button>
+          </div>
         </div>
       </div>
     </aside>

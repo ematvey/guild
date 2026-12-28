@@ -550,32 +550,6 @@ export const ChatsPanel = memo(function ChatsPanel({
             ))}
           </ChatSection>
         )}
-        <ChatSection
-          label="Projects"
-          open={sections.projects}
-          onToggle={() => toggleSection("projects")}
-          onLabelClick={onOpenProjectsDirectory}
-          active={projectsPageActive}
-          action={
-            onNewProject && (
-              <button
-                type="button"
-                onClick={onNewProject}
-                aria-label="New project"
-                title="New project"
-                className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground pointer-coarse:size-8"
-              >
-                <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
-              </button>
-            )
-          }
-        >
-          {projects === null && <SkeletonRows rows={3} className="[&>div]:h-8 [&>div]:px-2" />}
-          {projects !== null && projects.length === 0 && (
-            <p className="px-2 py-1 text-sm text-muted-foreground">No projects yet.</p>
-          )}
-          {(projects ?? []).map((project) => renderProject(project))}
-        </ChatSection>
         {(channels !== undefined || onNewChannel !== undefined) && (
           <ChatSection
             label="Channels"
@@ -636,6 +610,32 @@ export const ChatsPanel = memo(function ChatsPanel({
               })}
           </ChatSection>
         )}
+        <ChatSection
+          label="Projects"
+          open={sections.projects}
+          onToggle={() => toggleSection("projects")}
+          onLabelClick={onOpenProjectsDirectory}
+          active={projectsPageActive}
+          action={
+            onNewProject && (
+              <button
+                type="button"
+                onClick={onNewProject}
+                aria-label="New project"
+                title="New project"
+                className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground pointer-coarse:size-8"
+              >
+                <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
+              </button>
+            )
+          }
+        >
+          {projects === null && <SkeletonRows rows={3} className="[&>div]:h-8 [&>div]:px-2" />}
+          {projects !== null && projects.length === 0 && (
+            <p className="px-2 py-1 text-sm text-muted-foreground">No projects yet.</p>
+          )}
+          {(projects ?? []).map((project) => renderProject(project))}
+        </ChatSection>
         <ChatSection
           label={historyFilter === "chats" ? "Chats" : historyFilter === "tasks" ? "Tasks" : "Chats"}
           open={sections.recent}

@@ -197,6 +197,7 @@ export function ChannelView({
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const pinnedToBottomRef = useRef(true);
   const lastMarkedSeqRef = useRef<Record<string, number>>({});
+  const stableKeysRef = useRef<Map<string, string>>(new Map());
 
   // Load org people once for `@` mention autocomplete.
   useEffect(() => {
@@ -404,6 +405,7 @@ export function ChannelView({
     setSending(true);
     try {
       const confirmed = await postChannelMessage(channelId, body, clientMsgId);
+      stableKeysRef.current.set(confirmed.id, clientMsgId);
       settleOptimisticChannelMessage(channelId, clientMsgId, confirmed);
     } catch (err) {
       removeOptimisticChannelMessage(channelId, clientMsgId);
@@ -540,13 +542,13 @@ export function ChannelView({
   const drawerOpen = threadRootId !== null && threadRootId !== "";
 
   return (
-    <div className="flex min-h-0 flex-1 overflow-hidden bg-background text-foreground">
+    <div className="guild-chat-surface flex min-h-0 flex-1 overflow-hidden bg-background text-foreground">
       {/* Main channel stream pane (hidden on < md when thread drawer is open) */}
       <div className={`min-h-0 min-w-0 flex-1 flex-col ${drawerOpen ? "hidden md:flex" : "flex"}`}>
         {/* 44px shared toolbar row */}
         <header
           {...titleBarDragDeep}
-          className={`flex shrink-0 items-center gap-1.5 border-b border-border/60 px-4 ${TOP_ROW} ${drawerOpen ? "" : CAPTION_BUTTONS_INSET}`}
+          className={`flex shrink-0 items-center gap-1.5 px-4 ${TOP_ROW} ${drawerOpen ? "" : CAPTION_BUTTONS_INSET}`}
         >
           <div className="flex min-w-0 items-center gap-1.5">
             <button
@@ -680,10 +682,10 @@ export function ChannelView({
                   const isThreadSelected = threadRootId === msg.id;
                   return (
                     <article
-                      key={msg.id}
+                      key={stableKeysRef.current.get(msg.id) ?? msg.id}
                       className={`group/msg relative flex gap-3 rounded-md px-2.5 py-1 transition-colors hover:bg-muted/40 ${
                         grouped ? "" : idx === 0 ? "pt-1.5" : "mt-3 pt-1.5"
-                      } ${isThreadSelected ? "bg-muted/50" : ""} ${pending ? "opacity-70" : ""}`}
+                      } ${isThreadSelected ? "bg-muted/50" : ""}`}
                     >
                       {grouped ? (
                         <div className="flex w-7 shrink-0 items-start justify-end pt-1">
@@ -818,7 +820,7 @@ export function ChannelView({
               </div>
             )}
 
-            <div className="flex items-end gap-2 rounded-xl border border-border bg-background px-3 py-2">
+            <div className="rounded-3xl bg-[var(--chat-composer-background,var(--secondary))] p-2">
               <textarea
                 ref={composerRef}
                 rows={1}
@@ -835,20 +837,40 @@ export function ChannelView({
                 onKeyDown={handleComposerKeyDown}
                 placeholder={`Message #${channelName}`}
                 aria-label={`Message #${channelName}`}
-                className="max-h-44 min-h-6 flex-1 resize-none border-0 bg-transparent py-0.5 text-base text-foreground placeholder:text-muted-foreground outline-none"
+                className="min-h-9 max-h-40 w-full resize-none border-0 bg-transparent px-3 pb-1 pt-2 font-sans text-base leading-6 text-foreground placeholder:text-muted-foreground shadow-none outline-none"
               />
-              <Button
-                type="button"
-                size="icon"
-                variant={draft.trim() ? "default" : "ghost"}
-                disabled={!draft.trim() || sending}
-                aria-label="Send message"
-                title="Send message"
-                onClick={() => void handleSend()}
-                className="size-8 shrink-0 rounded-lg"
-              >
-                <Icon icon={ArrowUp02Icon} className="size-4" aria-hidden="true" />
-              </Button>
+              <div className="flex flex-nowrap items-center justify-between gap-x-2 px-1 pb-0.5 pt-2">
+                <div className="flex items-center gap-0.5">
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    onClick={() => {
+                      const next = draft === "" || draft.endsWith(" ") ? `${draft}@` : `${draft} @`;
+                      setDraft(next);
+                      setCursorPos(next.length);
+                      setMentionDismissedAt(null);
+                      composerRef.current?.focus();
+                    }}
+                    aria-label="Mention teammate or agent"
+                    title="Mention teammate or agent"
+                    className="size-8 shrink-0 rounded-full text-foreground/80 hover:bg-foreground/10 hover:text-foreground pointer-coarse:size-10"
+                  >
+                    <Icon icon={Add01Icon} className="size-4" aria-hidden="true" />
+                  </Button>
+                </div>
+                <Button
+                  type="button"
+                  size="icon"
+                  disabled={!draft.trim() || sending}
+                  aria-label="Send message"
+                  title="Send message"
+                  onClick={() => void handleSend()}
+                  className="size-8 shrink-0 rounded-full bg-foreground text-background hover:bg-foreground/90 disabled:opacity-35 pointer-coarse:size-10"
+                >
+                  <Icon icon={ArrowUp02Icon} className="size-4" aria-hidden="true" />
+                </Button>
+              </div>
             </div>
           </div>
         </div>
