@@ -10,7 +10,6 @@ import {
   Copy01Icon,
   Delete02Icon,
   Key01Icon,
-  Loading02Icon,
   PencilEdit01Icon,
   PlayIcon,
   RefreshIcon,
@@ -67,6 +66,7 @@ import {
 } from "./identity-api";
 import { getAdminIdentity, useAdminIdentity } from "./identity-store";
 import { FadeText } from "@guild/ui/components/fade-text";
+import { Spinner } from "@guild/ui/components/spinner";
 
 type IdentityTab = "providers" | "scim";
 
@@ -1014,7 +1014,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                           onClick={() => void handleTestProvider(provider)}
                         >
                           {testingId === provider.id ? (
-                            <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
+                            <Spinner className="size-3.5" />
                           ) : (
                             <Icon icon={PlayIcon} className="size-3.5" />
                           )}
@@ -1122,11 +1122,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
             )}
             <div className="flex justify-end">
               <Button type="submit" size="sm" disabled={creatingToken}>
-                {creatingToken ? (
-                  <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
-                ) : (
-                  <Icon icon={Add01Icon} className="size-3.5" />
-                )}
+                {creatingToken ? <Spinner className="size-3.5" /> : <Icon icon={Add01Icon} className="size-3.5" />}
                 {creatingToken ? "Creating…" : "Create token"}
               </Button>
             </div>
@@ -1611,7 +1607,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                 Cancel
               </Button>
               <Button type="submit" disabled={savingProvider}>
-                {savingProvider && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
+                {savingProvider && <Spinner className="size-3.5" />}
                 {editingProvider ? "Save changes" : "Create provider"}
               </Button>
             </DialogFooter>

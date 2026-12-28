@@ -19,8 +19,9 @@ import type { EditorView } from "@tiptap/pm/view";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { common, createLowlight } from "lowlight";
-import { Cancel01Icon, Loading02Icon } from "@hugeicons/core-free-icons";
+import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
+import { Spinner } from "@guild/ui/components/spinner";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { openExternal } from "../../../lib/open-external";
 import { parseSpaceDocCitation } from "../../markdown";
@@ -743,7 +744,7 @@ export function RichMarkdownEditor({
           role="status"
           className="mb-3 inline-flex items-center gap-2 self-start rounded-md border border-border bg-card px-2.5 py-1 text-sm text-muted-foreground shadow-xs"
         >
-          <Icon icon={Loading02Icon} className="size-3.5 animate-spin" aria-hidden="true" />
+          <Spinner className="size-3.5" aria-hidden="true" />
           <span>{uploadingCount === 1 ? "Uploading image…" : `Uploading ${uploadingCount} images…`}</span>
         </div>
       )}

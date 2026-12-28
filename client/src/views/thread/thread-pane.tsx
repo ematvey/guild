@@ -13,13 +13,7 @@ import {
   type UIEvent,
 } from "react";
 import Markdown from "react-markdown";
-import {
-  ArrowDown02Icon,
-  CornerUpLeftIcon,
-  Folder01Icon,
-  Layers01Icon,
-  Loading02Icon,
-} from "@hugeicons/core-free-icons";
+import { ArrowDown02Icon, CornerUpLeftIcon, Folder01Icon, Layers01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, chatUrlTransform, mdComponents, WRAP_ANYWHERE } from "../markdown";
@@ -46,6 +40,7 @@ import { GenuiPlacementContext, answersAfter } from "../genui/actions";
 import { AttachmentImageThumb, AttachmentFileChip } from "./attachments";
 import { findInlineSpaceMentions, useMentionableSpaces, type MentionableSpace } from "./hooks/use-composer";
 import { FadeText } from "@guild/ui/components/fade-text";
+import { Spinner } from "@guild/ui/components/spinner";
 
 /** Renders user message text with inline `@Space` / `@Project` mentions styled
  *  as plain inline links with an icon (no pill background or border). */
@@ -555,7 +550,7 @@ export function ThreadPane({
             exact FRAME_ROW_CLASS 28px chrome geometry as CompactionCard. */}
         {compacting && (
           <div className={`${FRAME_ROW_CLASS} text-muted-foreground`}>
-            <Icon icon={Loading02Icon} className="size-3.5 shrink-0 animate-spin" />
+            <Spinner className="size-3.5 shrink-0" />
             <span>Compacting thread…</span>
           </div>
         )}

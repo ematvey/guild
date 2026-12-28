@@ -3,11 +3,12 @@
 // design system.
 
 import type { ReactNode } from "react";
-import { Alert02Icon, Loading02Icon, RefreshIcon } from "@hugeicons/core-free-icons";
+import { Alert02Icon, RefreshIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import type { Agent } from "@guild/wire/rest";
 import { Button } from "@guild/ui/components/button";
 import { Skeleton } from "@guild/ui/components/skeleton";
+import { Spinner } from "@guild/ui/components/spinner";
 import {
   AGENT_STATUS_LABEL,
   RUN_STATUS_LABEL,
@@ -156,7 +157,7 @@ export function LoadingRows({ rows = 4 }: { rows?: number }) {
 export function InlineLoading({ label = "Loading" }: { label?: string }) {
   return (
     <div role="status" className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
-      <Icon icon={Loading02Icon} className="size-4 animate-spin" />
+      <Spinner className="size-4" />
       {label}
     </div>
   );

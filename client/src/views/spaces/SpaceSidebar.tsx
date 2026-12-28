@@ -38,7 +38,6 @@ import {
   FolderAddIcon,
   FolderLibraryIcon,
   FolderOpenIcon,
-  Loading02Icon,
   MoreHorizontalIcon,
   Pdf01Icon,
   PencilEdit01Icon,
@@ -55,6 +54,7 @@ import {
 import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
+import { Spinner } from "@guild/ui/components/spinner";
 import { CAPTION_BUTTONS_INSET_MOBILE, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import {
   Dialog,
@@ -1463,9 +1463,7 @@ export function SpaceSidebar({
             }}
             className="guild-plain-input min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground outline-none focus:outline-none focus-visible:outline-none focus-visible:ring-0 placeholder:text-muted-foreground/70"
           />
-          {inSpaceSearching && (
-            <Icon icon={Loading02Icon} className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
-          )}
+          {inSpaceSearching && <Spinner className="size-3.5 shrink-0 text-muted-foreground" />}
           <button
             type="button"
             aria-label="Clear filter"
@@ -1485,7 +1483,7 @@ export function SpaceSidebar({
         <div className="mx-2.5 mt-2 shrink-0 rounded-md bg-muted/50 px-2.5 py-1.5 text-sm">
           <div className="flex items-center justify-between gap-2 text-foreground">
             <span className="flex min-w-0 flex-1 items-center gap-1.5">
-              <Icon icon={Loading02Icon} className="size-3 shrink-0 animate-spin" />
+              <Spinner className="size-3 shrink-0" />
               <FadeText className="flex-1" fadeWidth={12}>
                 {uploadProgress.current}
               </FadeText>
@@ -1529,11 +1527,7 @@ export function SpaceSidebar({
                   aria-label="New page"
                   className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground/80 transition-colors hover:bg-sidebar-accent hover:text-foreground disabled:opacity-50 pointer-coarse:size-8"
                 >
-                  {creatingPage ? (
-                    <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />
-                  ) : (
-                    <Icon icon={Add01Icon} className="size-3.5" />
-                  )}
+                  {creatingPage ? <Spinner className="size-3.5" /> : <Icon icon={Add01Icon} className="size-3.5" />}
                 </button>
 
                 <button
@@ -1682,7 +1676,7 @@ export function SpaceSidebar({
           <div className="mt-4 border-t border-border/70 pt-3">
             <div className="mb-1.5 flex items-center justify-between px-2 text-sm font-medium text-muted-foreground/80">
               <span>Content matches</span>
-              {inSpaceSearching && <Icon icon={Loading02Icon} className="size-3 animate-spin" />}
+              {inSpaceSearching && <Spinner className="size-3" />}
             </div>
             {inSpaceHits && inSpaceHits.length > 0 ? (
               <div className="space-y-0.5">

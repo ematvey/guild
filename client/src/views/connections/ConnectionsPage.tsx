@@ -5,7 +5,6 @@ import {
   Delete02Icon,
   Key01Icon,
   LinkSquare02Icon,
-  Loading02Icon,
   Plug01Icon,
   PlugSocketIcon,
   RefreshIcon,
@@ -60,6 +59,7 @@ import {
 import type { ConnectionDetailRef } from "../thread/route";
 import { applyMemberConnections, useMemberConnections } from "./connections-store";
 import { FadeText } from "@guild/ui/components/fade-text";
+import { Spinner } from "@guild/ui/components/spinner";
 
 type MemberConnectionWithPolicy = MemberConnection & { allow_member_auth?: boolean };
 
@@ -726,11 +726,7 @@ function CustomIntegrationRow({
                 disabled={probing || !server.enabled}
                 onClick={() => void runProbe()}
               >
-                {probing ? (
-                  <Icon icon={Loading02Icon} className="size-3 animate-spin" />
-                ) : (
-                  <Icon icon={Wrench01Icon} className="size-3" />
-                )}
+                {probing ? <Spinner className="size-3" /> : <Icon icon={Wrench01Icon} className="size-3" />}
                 Test
               </Button>
               {showSignInButton && (
@@ -742,7 +738,7 @@ function CustomIntegrationRow({
                   onClick={() => void triggerSignIn()}
                 >
                   {startingSignIn ? (
-                    <Icon icon={Loading02Icon} className="size-3 animate-spin" />
+                    <Spinner className="size-3" />
                   ) : (
                     <Icon icon={LinkSquare02Icon} className="size-3" />
                   )}
@@ -1128,7 +1124,7 @@ function AddCustomIntegrationDialog({
                 Back
               </Button>
               <Button type="button" disabled={busy || !completionCode.trim()} onClick={() => void handleSubmit()}>
-                {busy && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
+                {busy && <Spinner className="size-3.5" />}
                 Finish connecting
               </Button>
             </>
@@ -1138,7 +1134,7 @@ function AddCustomIntegrationDialog({
                 Cancel
               </Button>
               <Button type="button" disabled={busy || !url.trim()} onClick={() => void handleSubmit()}>
-                {busy && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
+                {busy && <Spinner className="size-3.5" />}
                 Connect
               </Button>
             </>
@@ -1239,7 +1235,7 @@ function ReconnectSignInDialog({
             Cancel
           </Button>
           <Button type="button" disabled={busy || !code.trim()} onClick={() => void finish()}>
-            {busy && <Icon icon={Loading02Icon} className="size-3.5 animate-spin" />}
+            {busy && <Spinner className="size-3.5" />}
             Finish connecting
           </Button>
         </DialogFooter>

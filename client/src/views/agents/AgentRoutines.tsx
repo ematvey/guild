@@ -7,7 +7,6 @@ import {
   Clock01Icon,
   Delete02Icon,
   LinkSquare02Icon,
-  Loading02Icon,
   MoreHorizontalIcon,
   PauseIcon,
   PencilEdit01Icon,
@@ -68,6 +67,7 @@ import {
 import type { AgentsRoute } from "./agents-route";
 import { ErrorState, LoadingRows, RunStatusBadge, ToneBadge } from "./agent-ui";
 import { FadeText } from "@guild/ui/components/fade-text";
+import { Spinner } from "@guild/ui/components/spinner";
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
@@ -384,7 +384,7 @@ function RoutineList({
       onClick={() => void start()}
       disabled={starting}
     >
-      {starting ? <Icon icon={Loading02Icon} className="animate-spin" /> : <Icon icon={Add01Icon} />}
+      {starting ? <Spinner className="" /> : <Icon icon={Add01Icon} />}
     </Button>
   );
 
@@ -766,7 +766,7 @@ function RoutineDetail({
             </div>
             {canManage && (
               <Button size="sm" onClick={() => void toggleSchedule(true)} disabled={changingSchedule}>
-                {changingSchedule ? <Icon icon={Loading02Icon} className="animate-spin" /> : <Icon icon={PlayIcon} />}
+                {changingSchedule ? <Spinner className="" /> : <Icon icon={PlayIcon} />}
                 Resume
               </Button>
             )}
@@ -810,7 +810,7 @@ function RoutineDetail({
           {canManage && (
             <div className="flex items-center gap-1">
               <Button variant="outline" onClick={() => void runNow()} disabled={running}>
-                {running ? <Icon icon={Loading02Icon} className="animate-spin" /> : <Icon icon={PlayIcon} />}
+                {running ? <Spinner className="" /> : <Icon icon={PlayIcon} />}
                 Run now
               </Button>
               <DropdownMenu>
@@ -851,7 +851,7 @@ function RoutineDetail({
             </SelectContent>
           </Select>
           <Button variant="ghost" onClick={() => void openDeliveryChat()} disabled={openingDelivery}>
-            {openingDelivery && <Icon icon={Loading02Icon} className="animate-spin" />}
+            {openingDelivery && <Spinner className="" />}
             Open
           </Button>
           {deliveryMessage && (
