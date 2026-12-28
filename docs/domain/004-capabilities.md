@@ -25,6 +25,8 @@ Guild Gateway (`cmd/guild-gateway`) runs as a semi-independent Go process and se
 
 **In-RAM Runtime Config Cache:** `guild-gateway` caches all Integrations, priority-ordered Shared Connections (with decrypted secrets), and LLM providers/routes in an immutable `atomic.Pointer` RAM snapshot with periodic background refresh plus immediate write-through invalidation on admin mutations, so `/mcp` and `/v1/*` hot paths do not query PostgreSQL for configuration.
 
+**Input modalities:** A model route's `modalities` declare which media types its model accepts. Hosted Turns send image and PDF attachments as model media only when the route declares the matching modality (`image` or `vision` for images, `pdf` for PDFs). An attachment whose media type the route does not declare stays in the Thread and reaches the model as a text note instead.
+
 ## Paired-Machine Tools
 
 Any hosted Turn owned by a Member with approved local folders (`machine_roots`) on their paired Machines accesses local files and commands dynamically across any chat (inside or outside Projects) by addressing each folder's `root_id`:

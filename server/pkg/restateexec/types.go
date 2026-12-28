@@ -211,6 +211,7 @@ type TurnSettings struct {
 	SubagentRole         string
 	MaxOutputTokens      int
 	Model                string
+	Modalities           []string
 	Protocol             agentloop.LLMProtocol
 	ContextLimit         int64
 	PricePerMTokInUSD    float64

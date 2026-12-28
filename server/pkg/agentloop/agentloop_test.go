@@ -93,7 +93,7 @@ func TestProviderStreamsAndAttachmentHydration(t *testing.T) {
 				frames = append(frames, c)
 				return nil
 			}), time.Hour)
-			req := LLMStepRequest{Step: 3, ChatID: "chat-1", TurnID: "turn-1", Model: "alias", Protocol: tc.protocol, Traceparent: trace, Messages: []ModelMessage{
+			req := LLMStepRequest{Step: 3, ChatID: "chat-1", TurnID: "turn-1", Model: "alias", Modalities: []string{"image", "pdf"}, Protocol: tc.protocol, Traceparent: trace, Messages: []ModelMessage{
 				{Role: "system", Text: "system instructions"},
 				{Role: "user", Text: "review", Parts: []ContentPart{
 					{Type: "attachment", Attachment: &AttachmentRef{ID: "img", ContentType: "image/png"}},
@@ -912,7 +912,7 @@ func TestHydrateAssistantAttachmentsAndEncodeAcrossProtocols(t *testing.T) {
 
 	for _, proto := range []LLMProtocol{OpenAIChat, OpenAIResponses, AnthropicMessages} {
 		t.Run(string(proto), func(t *testing.T) {
-			raw, err := client.buildRequest(t.Context(), LLMStepRequest{Model: "test", Protocol: proto, Messages: history})
+			raw, err := client.buildRequest(t.Context(), LLMStepRequest{Model: "test", Modalities: []string{"image"}, Protocol: proto, Messages: history})
 			if err != nil {
 				t.Fatalf("buildRequest(%s): %v", proto, err)
 			}
@@ -1012,8 +1012,9 @@ func TestIDOnlyAttachmentsHydrateBinaryAndText(t *testing.T) {
 		}
 	}
 	raw, err := client.buildRequest(t.Context(), LLMStepRequest{
-		Model:    "test",
-		Protocol: OpenAIChat,
+		Model:      "test",
+		Modalities: []string{"image"},
+		Protocol:   OpenAIChat,
 		Messages: []ModelMessage{{
 			Role: "user",
 			Text: "inspect these",
@@ -1035,6 +1036,56 @@ func TestIDOnlyAttachmentsHydrateBinaryAndText(t *testing.T) {
 	}
 	if !strings.Contains(body, "attachment_id: img-1") || !strings.Contains(body, "attachment_id: txt-1") {
 		t.Fatalf("expected attachment_id annotations for model staging: %s", body)
+	}
+}
+
+func TestAttachmentModalitiesLimitMediaParts(t *testing.T) {
+	client := NewLLMClient("https://gateway.example.test")
+	var hydrated []string
+	client.Hydrate = func(_ context.Context, id string) ([]byte, string, error) {
+		hydrated = append(hydrated, id)
+		if id == "pdf-1" {
+			return []byte("%PDF"), "application/pdf", nil
+		}
+		return []byte{1, 2, 3}, "image/png", nil
+	}
+	messages := []ModelMessage{{
+		Role: "user",
+		Text: "inspect",
+		Parts: []ContentPart{
+			{Type: "attachment", Attachment: &AttachmentRef{ID: "img-1", Filename: "chart.png", ContentType: "image/png"}},
+			{Type: "attachment", Attachment: &AttachmentRef{ID: "pdf-1", Filename: "report.pdf", ContentType: "application/pdf"}},
+		},
+	}}
+	for _, tc := range []struct {
+		name         string
+		modalities   []string
+		wantImage    bool
+		wantHydrated []string
+	}{
+		{"image only", []string{"image"}, true, []string{"img-1"}},
+		{"no modalities", nil, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hydrated = nil
+			raw, err := client.buildRequest(t.Context(), LLMStepRequest{Model: "test", Protocol: OpenAIChat, Modalities: tc.modalities, Messages: messages})
+			if err != nil {
+				t.Fatalf("buildRequest: %v", err)
+			}
+			body := string(raw)
+			if got := strings.Contains(body, `"type":"image_url"`); got != tc.wantImage {
+				t.Fatalf("image_url presence = %v, want %v: %s", got, tc.wantImage, body)
+			}
+			if strings.Contains(body, `"type":"file"`) || strings.Contains(body, "data:application/pdf") || strings.Contains(body, "JVBERg==") {
+				t.Fatalf("PDF file block reached model request: %s", body)
+			}
+			if !strings.Contains(body, "does not accept pdf input") {
+				t.Fatalf("missing omitted-PDF note: %s", body)
+			}
+			if !slices.Equal(hydrated, tc.wantHydrated) {
+				t.Fatalf("hydration calls = %v, want %v", hydrated, tc.wantHydrated)
+			}
+		})
 	}
 }
 

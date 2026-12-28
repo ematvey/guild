@@ -94,13 +94,14 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "fixture-model", settings.Model)
 	require.Equal(t, agentloop.OpenAIChat, settings.Protocol)
-	_, err = pool.Exec(ctx, `INSERT INTO model_routes(org_id,alias,provider,model,enabled,price_per_mtok_in_usd,price_per_mtok_out_usd) VALUES($1,'fixture-responses','openai_responses','gpt-responses',true,0,0)`, orgID)
+	_, err = pool.Exec(ctx, `INSERT INTO model_routes(org_id,alias,provider,model,enabled,price_per_mtok_in_usd,price_per_mtok_out_usd,modalities) VALUES($1,'fixture-responses','openai_responses','gpt-responses',true,0,0,ARRAY['image','pdf'])`, orgID)
 	require.NoError(t, err)
 	respInput := input
 	respInput.SubagentID, respInput.ModelOverride = crypto.UUIDv7(), "fixture-responses"
 	respSettings, err := store.Settings(ctx, respInput)
 	require.NoError(t, err)
 	require.Equal(t, agentloop.OpenAIResponses, respSettings.Protocol)
+	require.Equal(t, []string{"image", "pdf"}, respSettings.Modalities)
 	require.Equal(t, policyPrompt, settings.ApprovalPolicyPrompt)
 	require.Equal(t, profile.EgressProfile, settings.EgressProfile)
 	askIndex := slices.IndexFunc(settings.Tools, func(def agentloop.ToolDef) bool { return def.Name == "ask_user" })
@@ -524,8 +525,15 @@ func testSandboxAttachmentRoundTrip(t *testing.T, store *PGStore, in SubmitReque
 	const csv = "item,total\nfixture,42\n"
 	run("write", fmt.Sprintf(`{"path":"generated.csv","content":%q}`, csv))
 	upload := run("upload_file", `{"path":"generated.csv","filename":"report.csv","content_type":"text/csv"}`)
-	require.Len(t, upload.Attachments, 1)
-	exported := upload.Attachments[0]
+	require.Empty(t, upload.Attachments)
+	var exported struct {
+		ID          string `json:"attachment_id"`
+		Filename    string `json:"filename"`
+		ContentType string `json:"content_type"`
+		SizeBytes   int64  `json:"size_bytes"`
+		DownloadURL string `json:"download_url"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(upload.Content), &exported))
 	require.JSONEq(t, fmt.Sprintf(`{"attachment_id":%q,"filename":"report.csv","content_type":"text/csv","size_bytes":%d,"download_url":%q}`,
 		exported.ID, len(csv), "/api/v1/attachments/"+exported.ID), upload.Content)
 	var commandID, actorKind string
@@ -543,7 +551,8 @@ func testSandboxAttachmentRoundTrip(t *testing.T, store *PGStore, in SubmitReque
 	staged, err := os.ReadFile(filepath.Join(dataDir, "workspace", "staged.csv"))
 	require.NoError(t, err)
 	require.Equal(t, csv, string(staged))
-	return exported
+	return agentloop.AttachmentRef{ID: exported.ID, Filename: exported.Filename, ContentType: exported.ContentType,
+		SizeBytes: exported.SizeBytes, Modality: threads.ModalityOf(exported.ContentType)}
 }
 
 func startTestNotifyCollector(t *testing.T, pool *pgxpool.Pool, channels ...string) func() map[string][]string {
