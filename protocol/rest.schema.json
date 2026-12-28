@@ -78,6 +78,8 @@
     "SkillInstall": { "$ref": "#/$defs/SkillInstall" },
     "App": { "$ref": "#/$defs/App" },
     "SpaceSummary": { "$ref": "#/$defs/SpaceSummary" },
+    "ChannelSummary": { "$ref": "#/$defs/ChannelSummary" },
+    "ChannelMessage": { "$ref": "#/$defs/ChannelMessage" },
     "SpaceFolder": { "$ref": "#/$defs/SpaceFolder" },
     "SpaceDocument": { "$ref": "#/$defs/SpaceDocument" },
     "SpaceDocumentVersion": { "$ref": "#/$defs/SpaceDocumentVersion" },
@@ -2152,6 +2154,68 @@
         "deleted_by_name": { "type": "string" },
         "created_at": { "$ref": "#/$defs/DateTime" },
         "updated_at": { "$ref": "#/$defs/DateTime" }
+      }
+    },
+    "ChannelSummary": {
+      "description": "One Channel visible to the caller, with unread count, membership count, and effective permissions.",
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "topic",
+        "owner_user_id",
+        "owner_label",
+        "visibility",
+        "access_level",
+        "archived",
+        "last_seq",
+        "last_message_at",
+        "unread_count",
+        "member_count",
+        "created_at",
+        "updated_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "name": { "type": "string" },
+        "topic": { "type": "string" },
+        "owner_user_id": { "$ref": "#/$defs/Uuid" },
+        "owner_label": { "type": "string" },
+        "visibility": { "enum": ["private", "shared", "org"] },
+        "access_level": { "enum": ["owner", "edit", "read"] },
+        "archived": { "type": "boolean" },
+        "last_seq": { "type": "integer", "minimum": 0 },
+        "last_message_at": { "type": ["string", "null"], "format": "date-time" },
+        "unread_count": { "type": "integer", "minimum": 0 },
+        "member_count": { "type": "integer", "minimum": 0 },
+        "created_at": { "$ref": "#/$defs/DateTime" },
+        "updated_at": { "$ref": "#/$defs/DateTime" }
+      }
+    },
+    "ChannelMessage": {
+      "description": "One durable message posted in a Channel.",
+      "type": "object",
+      "required": [
+        "id",
+        "channel_id",
+        "seq",
+        "author_user_id",
+        "author_label",
+        "author_avatar_url",
+        "body",
+        "created_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "channel_id": { "$ref": "#/$defs/Uuid" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "author_user_id": { "type": ["string", "null"], "format": "uuid" },
+        "author_label": { "type": "string" },
+        "author_avatar_url": { "type": ["string", "null"] },
+        "body": { "type": "string" },
+        "created_at": { "$ref": "#/$defs/DateTime" }
       }
     },
     "SpaceFolder": {

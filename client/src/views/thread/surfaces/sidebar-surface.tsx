@@ -1,5 +1,6 @@
 import { memo, useCallback } from "react";
 import type { PickedProject } from "../../projects/projects";
+import { useChannelList } from "../../channels/channels-store";
 import { ChatsPanel } from "../../sidebar/chats-panel";
 import {
   archivedProjectsStore,
@@ -18,6 +19,11 @@ export const SidebarSurface = memo(function SidebarSurface({
   onHistoryFilter,
   chatId,
   projectId,
+  channelId,
+  channelsPageActive,
+  onOpenChannel,
+  onOpenChannelsHome,
+  onNewChannel,
   onOpenChat,
   onNewChatInProject,
   onNewProject,
@@ -32,6 +38,11 @@ export const SidebarSurface = memo(function SidebarSurface({
   /** The chat selected by the route. */
   chatId: string | null;
   projectId: string | null;
+  channelId?: string | null;
+  channelsPageActive?: boolean;
+  onOpenChannel?: (channelId: string) => void;
+  onOpenChannelsHome?: () => void;
+  onNewChannel?: () => void;
   onOpenChat: (chatId: string) => void;
   onNewChatInProject: (project: PickedProject) => void;
   onNewProject: () => void;
@@ -47,6 +58,7 @@ export const SidebarSurface = memo(function SidebarSurface({
   const pagination = chatPaginationStore.use();
   const projects = projectsStore.use();
   const archivedProjects = archivedProjectsStore.use();
+  const channels = useChannelList();
   const hasMoreProject = useCallback(
     (pid: string) => Boolean(pagination.projects[pid]?.hasMore),
     [pagination.projects],
@@ -146,6 +158,12 @@ export const SidebarSurface = memo(function SidebarSurface({
       projects={projects}
       archivedProjects={archivedProjects}
       projectId={projectId}
+      channels={channels}
+      channelId={channelId}
+      channelsPageActive={channelsPageActive}
+      onOpenChannel={onOpenChannel}
+      onOpenChannelsHome={onOpenChannelsHome}
+      onNewChannel={onNewChannel}
       onNewProject={onNewProject}
       onOpenProject={onOpenProject}
       onOpenProjectsDirectory={onOpenProjectsDirectory}

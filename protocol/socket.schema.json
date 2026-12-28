@@ -53,6 +53,9 @@
     "AppList": { "$ref": "#/$defs/AppList" },
     "SpaceList": { "$ref": "#/$defs/SpaceList" },
     "SpaceEvent": { "$ref": "#/$defs/SpaceEvent" },
+    "ChannelList": { "$ref": "#/$defs/ChannelList" },
+    "ChannelState": { "$ref": "#/$defs/ChannelState" },
+    "ChannelMessages": { "$ref": "#/$defs/ChannelMessages" },
     "MemberConnections": { "$ref": "#/$defs/MemberConnections" },
     "McpServerClients": { "$ref": "#/$defs/McpServerClients" },
     "Profiles": { "$ref": "#/$defs/Profiles" },
@@ -93,7 +96,7 @@
     "WorkServerFrame": {
       "allOf": [
         {"$ref": "#/$defs/ServerFrame"},
-        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "skill_catalog", "app_list", "space_list", "space_event", "member_connections", "mcp_server_clients", "profiles", "org_event", "thread_list", "chat_status", "thread_events", "sync_begin", "thread_state", "sync_done", "live_frame", "subagent_tree", "machine_status", "archived_thread_list", "project_list", "machine_list", "chat_tree", "chat_row", "chat_deleted", "context_usage"]}}}
+        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "skill_catalog", "app_list", "space_list", "space_event", "channel_list", "channel_state", "channel_messages", "member_connections", "mcp_server_clients", "profiles", "org_event", "thread_list", "chat_status", "thread_events", "sync_begin", "thread_state", "sync_done", "live_frame", "subagent_tree", "machine_status", "archived_thread_list", "project_list", "machine_list", "chat_tree", "chat_row", "chat_deleted", "context_usage"]}}}
       ]
     },
     "ControlServerFrame": {
@@ -111,7 +114,7 @@
     "ControlClientFrame": {
       "allOf": [
         {"$ref": "#/$defs/ClientFrame"},
-        {"properties": {"type": {"enum": ["ping", "sync"]}, "chat_id": {"type": "null"}}}
+        {"properties": {"type": {"enum": ["ping", "sync"]}, "chat_id": {"type": "null"}, "channel_id": {"type": "null"}}}
       ]
     },
     "ServerFrame": {
@@ -153,6 +156,9 @@
         { "$ref": "#/$defs/AppList" },
         { "$ref": "#/$defs/SpaceList" },
         { "$ref": "#/$defs/SpaceEvent" },
+        { "$ref": "#/$defs/ChannelList" },
+        { "$ref": "#/$defs/ChannelState" },
+        { "$ref": "#/$defs/ChannelMessages" },
         { "$ref": "#/$defs/MemberConnections" },
         { "$ref": "#/$defs/McpServerClients" },
         { "$ref": "#/$defs/Profiles" },
@@ -742,6 +748,48 @@
         "settings": { "$ref": "#/$defs/Json" }
       }
     },
+    "ChannelList": {
+      "description": "The Channels visible to the member, newest activity first. Sent on connect and whenever a Channel, message, read mark, or membership changes.",
+      "type": "object",
+      "required": ["type", "channels"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "channel_list" },
+        "channels": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/ChannelSummary" }
+        }
+      }
+    },
+    "ChannelState": {
+      "description": "Authoritative snapshot of one Channel and its newest page of durable messages. Sent inside the channel's sync bracket.",
+      "type": "object",
+      "required": ["type", "channel", "messages", "has_more"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "channel_state" },
+        "channel": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/ChannelSummary" },
+        "messages": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/ChannelMessage" }
+        },
+        "has_more": { "type": "boolean" }
+      }
+    },
+    "ChannelMessages": {
+      "description": "Incremental durable messages appended to a Channel the socket is currently viewing.",
+      "type": "object",
+      "required": ["type", "channel_id", "messages"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "channel_messages" },
+        "channel_id": { "$ref": "#/$defs/Uuid" },
+        "messages": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/ChannelMessage" }
+        }
+      }
+    },
     "MemberConnections": {
       "description": "The member's personal OAuth and org-managed integration connection summary, including the count of required integrations not yet connected. Sent on connect and whenever org integrations or the member's connections change.",
       "type": "object",
@@ -931,6 +979,10 @@
         "chat_id": {
           "type": ["string", "null"],
           "description": "Optional. Omitted or null means no chat is open."
+        },
+        "channel_id": {
+          "type": ["string", "null"],
+          "description": "Optional. Omitted or null means no channel is open."
         },
         "run_id": {
           "$ref": "#/$defs/Uuid",

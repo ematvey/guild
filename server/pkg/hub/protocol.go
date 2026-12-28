@@ -94,6 +94,10 @@ type ServerFrame struct {
 	Documents            json.RawMessage `json:"documents,omitempty"`
 	Markdown             *string         `json:"markdown,omitempty"`
 	Settings             json.RawMessage `json:"settings,omitempty"`
+	ChannelID            string          `json:"channel_id,omitempty"`
+	Channels             json.RawMessage `json:"channels,omitempty"`
+	Channel              json.RawMessage `json:"channel,omitempty"`
+	Messages             json.RawMessage `json:"messages,omitempty"`
 	RequiredMissingCount *int            `json:"required_missing_count,omitempty"`
 	Connections          json.RawMessage `json:"connections,omitempty"`
 	MCPClients           json.RawMessage `json:"clients,omitempty"`
@@ -137,7 +141,7 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 		f.Type != "thread_state" && f.Type != "context_usage" && f.Type != "live_frame" &&
 		f.Type != "thread_list" && f.Type != "archived_thread_list" && f.Type != "thread_events" &&
 		f.Type != "activity_run" && f.Type != "activity_list" && f.Type != "activity_conversation" &&
-		f.Type != "routine_list" && f.Type != "agent_list" && f.Type != "space_list" && f.Type != "space_event" && f.Type != "member_connections" && f.Type != "profiles" && f.Type != "admin_profiles" && f.Type != "harnesses" && f.Type != "admin_integrations" && f.Type != "admin_compliance" && f.Type != "admin_llm_config" && f.Type != "admin_identity" {
+		f.Type != "routine_list" && f.Type != "agent_list" && f.Type != "space_list" && f.Type != "space_event" && f.Type != "channel_list" && f.Type != "channel_state" && f.Type != "channel_messages" && f.Type != "member_connections" && f.Type != "profiles" && f.Type != "admin_profiles" && f.Type != "harnesses" && f.Type != "admin_integrations" && f.Type != "admin_compliance" && f.Type != "admin_llm_config" && f.Type != "admin_identity" {
 		return raw, nil
 	}
 	var m map[string]json.RawMessage
@@ -221,6 +225,21 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 	case "space_event":
 		if _, ok := m["space_id"]; !ok {
 			m["space_id"] = json.RawMessage(`""`)
+		}
+	case "channel_list":
+		if _, ok := m["channels"]; !ok {
+			m["channels"] = json.RawMessage("[]")
+		}
+	case "channel_state":
+		if _, ok := m["messages"]; !ok {
+			m["messages"] = json.RawMessage("[]")
+		}
+		if f.HasMore == nil {
+			m["has_more"] = json.RawMessage("false")
+		}
+	case "channel_messages":
+		if _, ok := m["messages"]; !ok {
+			m["messages"] = json.RawMessage("[]")
 		}
 	case "member_connections":
 		if _, ok := m["required_missing_count"]; !ok {
@@ -424,6 +443,7 @@ func isValidActivityAgentFilter(s string) bool {
 type ClientFrame struct {
 	Type           string          `json:"type"`
 	ChatID         *string         `json:"chat_id,omitempty"`
+	ChannelID      *string         `json:"channel_id,omitempty"`
 	RunID          *string         `json:"run_id,omitempty"`
 	ActivityChatID *string         `json:"activity_chat_id,omitempty"`
 	ActivityList   json.RawMessage `json:"activity_list,omitempty"`
@@ -485,6 +505,9 @@ var DeferredUntilSync = map[string]bool{
 	"app_list":                  false,
 	"space_list":                false,
 	"space_event":               false,
+	"channel_list":              false,
+	"channel_state":             false,
+	"channel_messages":          true,
 	"member_connections":        false,
 	"mcp_server_clients":        false,
 	"chat_tree":                 true,
@@ -511,6 +534,9 @@ func ParseClientFrame(data []byte) (*ClientFrame, error) {
 	case "sync":
 		if f.ChatID != nil && *f.ChatID != "" && !crypto.IsUUID(*f.ChatID) {
 			return nil, fmt.Errorf("invalid sync chat_id")
+		}
+		if f.ChannelID != nil && *f.ChannelID != "" && !crypto.IsUUID(*f.ChannelID) {
+			return nil, fmt.Errorf("invalid sync channel_id")
 		}
 		if f.RunID != nil && *f.RunID != "" && !crypto.IsUUID(*f.RunID) {
 			return nil, fmt.Errorf("invalid sync run_id")

@@ -1,0 +1,357 @@
+package channels_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"guild.dev/server/pkg/access"
+	"guild.dev/server/pkg/channels"
+	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/testutil"
+)
+
+func setupChannelsFixture(t *testing.T) (*channels.Store, *access.Store, string, string, string, string, string, string) {
+	t.Helper()
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	bobID := crypto.UUIDv7()
+	carolID := crypto.UUIDv7()
+	adminID := crypto.UUIDv7()
+	teamID := crypto.UUIDv7()
+
+	mustExec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q, args...); err != nil {
+			t.Fatalf("exec %q: %v", q, err)
+		}
+	}
+
+	mustExec(`INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID)
+	mustExec(`INSERT INTO users (id, org_id, email, password_hash, role, display_name, avatar_url)
+		VALUES ($1, $5, 'alice@example.com', 'hash', 'member', 'Alice', 'https://cdn.example.com/alice.png'),
+		       ($2, $5, 'bob@example.com', 'hash', 'member', 'Bob', NULL),
+		       ($3, $5, 'carol@example.com', 'hash', 'member', 'Carol', NULL),
+		       ($4, $5, 'admin@example.com', 'hash', 'admin', 'Admin', NULL)`,
+		aliceID, bobID, carolID, adminID, orgID)
+	mustExec(`INSERT INTO teams (id, org_id, name) VALUES ($1, $2, 'Engineering')`, teamID, orgID)
+	mustExec(`INSERT INTO team_members (team_id, user_id) VALUES ($1, $2)`, teamID, carolID)
+
+	return channels.NewStore(pool), access.NewStore(pool), orgID, aliceID, bobID, carolID, adminID, teamID
+}
+
+func TestChannelCRUDVisibilityAndAccess(t *testing.T) {
+	store, _, orgID, aliceID, bobID, carolID, adminID, teamID := setupChannelsFixture(t)
+	ctx := context.Background()
+
+	// 1. Private unshared channel: visible only to owner (not bob, not admin).
+	priv, err := store.Create(ctx, orgID, aliceID, "notes", "Private scratchpad", nil)
+	if err != nil {
+		t.Fatalf("Create private channel: %v", err)
+	}
+	if priv.Visibility != "private" || priv.AccessLevel != "owner" || priv.MemberCount != 1 {
+		t.Fatalf("unexpected private summary: %+v", priv)
+	}
+
+	if ok, err := store.CanAccess(ctx, orgID, aliceID, false, priv.ID); err != nil || !ok {
+		t.Fatalf("owner CanAccess(priv) = (%v, %v), want (true, nil)", ok, err)
+	}
+	if ok, err := store.CanAccess(ctx, orgID, bobID, false, priv.ID); err != nil || ok {
+		t.Fatalf("bob CanAccess(priv) = (%v, %v), want (false, nil)", ok, err)
+	}
+	if ok, err := store.CanAccess(ctx, orgID, adminID, true, priv.ID); err != nil || ok {
+		t.Fatalf("admin CanAccess(priv) = (%v, %v), want (false, nil)", ok, err)
+	}
+	authUsers, err := store.AuthorizedUserIDs(ctx, orgID, priv.ID)
+	if err != nil || len(authUsers) != 1 || authUsers[0] != aliceID {
+		t.Fatalf("AuthorizedUserIDs(priv) = (%v, %v), want [%s]", authUsers, err, aliceID)
+	}
+
+	// Duplicate case-insensitive name rejected.
+	if _, err := store.Create(ctx, orgID, aliceID, "NOTES", "", nil); err == nil {
+		t.Fatalf("expected conflict on duplicate channel name")
+	}
+
+	// 2. Shared channel: bob=read, Engineering(carol)=edit.
+	shared, err := store.Create(ctx, orgID, aliceID, "engineering", "Eng room", []access.Input{
+		{SubjectKind: access.SubjectUser, SubjectID: &bobID, Level: access.LevelRead},
+		{SubjectKind: access.SubjectTeam, SubjectID: &teamID, Level: access.LevelEdit},
+	})
+	if err != nil {
+		t.Fatalf("Create shared channel: %v", err)
+	}
+	if shared.Visibility != "shared" || shared.MemberCount != 3 {
+		t.Fatalf("unexpected shared summary: %+v", shared)
+	}
+
+	// Bob sees read, Carol sees edit, Admin sees edit (shared channel).
+	bobView, err := store.GetForUser(ctx, orgID, bobID, false, shared.ID)
+	if err != nil || bobView.AccessLevel != "read" {
+		t.Fatalf("bob GetForUser = (%+v, %v), want read", bobView, err)
+	}
+	carolView, err := store.GetForUser(ctx, orgID, carolID, false, shared.ID)
+	if err != nil || carolView.AccessLevel != "edit" {
+		t.Fatalf("carol GetForUser = (%+v, %v), want edit", carolView, err)
+	}
+	adminView, err := store.GetForUser(ctx, orgID, adminID, true, shared.ID)
+	if err != nil || adminView.AccessLevel != "edit" {
+		t.Fatalf("admin GetForUser = (%+v, %v), want edit", adminView, err)
+	}
+
+	// AuthorizedUserIDs includes owner + bob + carol + admin.
+	sharedUsers, err := store.AuthorizedUserIDs(ctx, orgID, shared.ID)
+	if err != nil || len(sharedUsers) != 4 {
+		t.Fatalf("AuthorizedUserIDs(shared) = (%v, %v), want 4 users", sharedUsers, err)
+	}
+
+	// 3. Org-wide channel.
+	general, err := store.Create(ctx, orgID, aliceID, "general", "Company wide", []access.Input{
+		{SubjectKind: access.SubjectOrg, Level: access.LevelRead},
+	})
+	if err != nil {
+		t.Fatalf("Create org channel: %v", err)
+	}
+	if general.Visibility != "org" || general.MemberCount != 4 {
+		t.Fatalf("unexpected org summary: %+v", general)
+	}
+
+	// ListForUser returns channels sorted by name for Alice (engineering, general, notes).
+	aliceList, err := store.ListForUser(ctx, orgID, aliceID, false)
+	if err != nil || len(aliceList) != 3 {
+		t.Fatalf("alice ListForUser = (%d, %v), want 3", len(aliceList), err)
+	}
+	if aliceList[0].Name != "engineering" || aliceList[1].Name != "general" || aliceList[2].Name != "notes" {
+		t.Fatalf("unexpected channel order: %s, %s, %s", aliceList[0].Name, aliceList[1].Name, aliceList[2].Name)
+	}
+
+	// Update: bob (read) forbidden; carol (edit) can update topic but not archive; owner can archive.
+	newTopic := "Updated topic"
+	if _, err := store.Update(ctx, orgID, bobID, false, shared.ID, channels.UpdatePatch{Topic: &newTopic}); err == nil {
+		t.Fatalf("expected bob update to fail with forbidden")
+	}
+	updated, err := store.Update(ctx, orgID, carolID, false, shared.ID, channels.UpdatePatch{Topic: &newTopic})
+	if err != nil || updated.Topic != newTopic {
+		t.Fatalf("carol update topic = (%+v, %v)", updated, err)
+	}
+	archiveTrue := true
+	if _, err := store.Update(ctx, orgID, carolID, false, shared.ID, channels.UpdatePatch{Archived: &archiveTrue}); err == nil {
+		t.Fatalf("expected non-owner archive to fail")
+	}
+	archived, err := store.Update(ctx, orgID, aliceID, false, shared.ID, channels.UpdatePatch{Archived: &archiveTrue})
+	if err != nil || !archived.Archived {
+		t.Fatalf("owner archive = (%+v, %v)", archived, err)
+	}
+	// Archived channel disappears from ListForUser.
+	aliceListAfterArchive, err := store.ListForUser(ctx, orgID, aliceID, false)
+	if err != nil || len(aliceListAfterArchive) != 2 {
+		t.Fatalf("expected 2 active channels after archive, got %d (%v)", len(aliceListAfterArchive), err)
+	}
+
+	// Delete: carol forbidden; owner succeeds; deleted channel name can be reused.
+	if err := store.Delete(ctx, orgID, carolID, false, shared.ID); err == nil {
+		t.Fatalf("expected carol delete to fail")
+	}
+	if err := store.Delete(ctx, orgID, aliceID, false, shared.ID); err != nil {
+		t.Fatalf("owner delete: %v", err)
+	}
+	if _, err := store.GetForUser(ctx, orgID, aliceID, false, shared.ID); err == nil {
+		t.Fatalf("expected deleted channel to return not found")
+	}
+	if _, err := store.Create(ctx, orgID, aliceID, "engineering", "Recreated", nil); err != nil {
+		t.Fatalf("expected deleted channel name to be reusable: %v", err)
+	}
+}
+
+func TestChannelMessagesIdempotencyPaginationAndReadMarkers(t *testing.T) {
+	store, _, orgID, aliceID, bobID, carolID, _, teamID := setupChannelsFixture(t)
+	ctx := context.Background()
+
+	ch, err := store.Create(ctx, orgID, aliceID, "release", "Release coordination", []access.Input{
+		{SubjectKind: access.SubjectUser, SubjectID: &bobID, Level: access.LevelRead},
+		{SubjectKind: access.SubjectTeam, SubjectID: &teamID, Level: access.LevelEdit},
+	})
+	if err != nil {
+		t.Fatalf("Create channel: %v", err)
+	}
+
+	// Read-only member Bob cannot post.
+	if _, _, err := store.PostMessage(ctx, orgID, bobID, false, ch.ID, "hello?", ""); err == nil {
+		t.Fatalf("expected read-only member Bob to be forbidden from posting")
+	}
+
+	// Owner Alice posts message 1 with idempotency key.
+	m1, created, err := store.PostMessage(ctx, orgID, aliceID, false, ch.ID, "First message", "client-1")
+	if err != nil || !created || m1.Seq != 1 || m1.AuthorLabel != "Alice" {
+		t.Fatalf("PostMessage 1 = (%+v, created=%v, err=%v)", m1, created, err)
+	}
+	// Replay with same client_msg_id returns existing message with created=false.
+	m1Replay, created, err := store.PostMessage(ctx, orgID, aliceID, false, ch.ID, "First message", "client-1")
+	if err != nil || created || m1Replay.ID != m1.ID || m1Replay.Seq != 1 {
+		t.Fatalf("PostMessage 1 replay = (%+v, created=%v, err=%v)", m1Replay, created, err)
+	}
+
+	// Carol (edit via team) posts messages 2 and 3.
+	m2, created, err := store.PostMessage(ctx, orgID, carolID, false, ch.ID, "Second message", "client-2")
+	if err != nil || !created || m2.Seq != 2 {
+		t.Fatalf("PostMessage 2 = (%+v, created=%v, err=%v)", m2, created, err)
+	}
+	m3, created, err := store.PostMessage(ctx, orgID, carolID, false, ch.ID, "Third message", "")
+	if err != nil || !created || m3.Seq != 3 {
+		t.Fatalf("PostMessage 3 = (%+v, created=%v, err=%v)", m3, created, err)
+	}
+
+	// Unread counts: Carol's marker advanced to 3 (0 unread); Alice at 1 (2 unread); Bob at 0 (3 unread).
+	carolCh, err := store.GetForUser(ctx, orgID, carolID, false, ch.ID)
+	if err != nil || carolCh.UnreadCount != 0 || carolCh.LastSeq != 3 || carolCh.LastMessageAt == nil {
+		t.Fatalf("carol summary = (%+v, %v)", carolCh, err)
+	}
+	aliceCh, err := store.GetForUser(ctx, orgID, aliceID, false, ch.ID)
+	if err != nil || aliceCh.UnreadCount != 2 {
+		t.Fatalf("alice summary unread = %d, want 2 (err=%v)", aliceCh.UnreadCount, err)
+	}
+	bobCh, err := store.GetForUser(ctx, orgID, bobID, false, ch.ID)
+	if err != nil || bobCh.UnreadCount != 3 {
+		t.Fatalf("bob summary unread = %d, want 3 (err=%v)", bobCh.UnreadCount, err)
+	}
+
+	// MarkRead is monotonic: advancing Bob to 2, then trying to regress to 1 keeps it at 2.
+	if err := store.MarkRead(ctx, orgID, bobID, false, ch.ID, 2); err != nil {
+		t.Fatalf("MarkRead(2): %v", err)
+	}
+	if err := store.MarkRead(ctx, orgID, bobID, false, ch.ID, 1); err != nil {
+		t.Fatalf("MarkRead(1): %v", err)
+	}
+	bobCh, err = store.GetForUser(ctx, orgID, bobID, false, ch.ID)
+	if err != nil || bobCh.UnreadCount != 1 {
+		t.Fatalf("bob unread after monotonic mark = %d, want 1 (err=%v)", bobCh.UnreadCount, err)
+	}
+
+	// Pagination: limit=2 returns [seq 2, seq 3] with hasMore=true, lastSeq=3.
+	page1, hasMore, lastSeq, err := store.ListMessages(ctx, orgID, bobID, false, ch.ID, 0, 2)
+	if err != nil || !hasMore || lastSeq != 3 || len(page1) != 2 {
+		t.Fatalf("ListMessages page1 = (len=%d, hasMore=%v, lastSeq=%d, err=%v)", len(page1), hasMore, lastSeq, err)
+	}
+	if page1[0].Seq != 2 || page1[1].Seq != 3 {
+		t.Fatalf("page1 seqs = [%d, %d], want [2, 3]", page1[0].Seq, page1[1].Seq)
+	}
+
+	// Older page: beforeSeq=2 returns [seq 1] with hasMore=false.
+	page2, hasMore, lastSeq, err := store.ListMessages(ctx, orgID, bobID, false, ch.ID, 2, 2)
+	if err != nil || hasMore || lastSeq != 3 || len(page2) != 1 || page2[0].Seq != 1 {
+		t.Fatalf("ListMessages page2 = (%+v, hasMore=%v, lastSeq=%d, err=%v)", page2, hasMore, lastSeq, err)
+	}
+}
+
+func TestChannelHTTPHandler(t *testing.T) {
+	store, _, orgID, aliceID, bobID, _, _, _ := setupChannelsFixture(t)
+
+	var caller channels.Caller
+	h := channels.NewHandler(
+		store,
+		func(next http.Handler) http.Handler { return next },
+		func(context.Context) (channels.Caller, bool) { return caller, true },
+	)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	caller = channels.Caller{OrgID: orgID, UserID: aliceID, IsAdmin: false}
+
+	// POST /api/v1/channels
+	createRec := httptest.NewRecorder()
+	mux.ServeHTTP(createRec, httptest.NewRequest(http.MethodPost, "/api/v1/channels",
+		bytes.NewBufferString(`{"name":"general","topic":"Org announcements","access":[{"subject_kind":"org","level":"read"}]}`)))
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/channels status = %d, body = %s", createRec.Code, createRec.Body.String())
+	}
+	var created channels.ChannelSummary
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created channel: %v", err)
+	}
+	if created.Name != "general" || created.Visibility != "org" {
+		t.Fatalf("unexpected created channel: %+v", created)
+	}
+
+	// GET /api/v1/channels as Bob (org member)
+	caller = channels.Caller{OrgID: orgID, UserID: bobID, IsAdmin: false}
+	listRec := httptest.NewRecorder()
+	mux.ServeHTTP(listRec, httptest.NewRequest(http.MethodGet, "/api/v1/channels", nil))
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/channels status = %d, body = %s", listRec.Code, listRec.Body.String())
+	}
+	var listResp struct {
+		Channels []channels.ChannelSummary `json:"channels"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode list response: %v", err)
+	}
+	if len(listResp.Channels) != 1 || listResp.Channels[0].ID != created.ID {
+		t.Fatalf("unexpected list response: %+v", listResp)
+	}
+
+	// POST /api/v1/channels/{id}/messages as Bob in org-wide channel
+	postRec := httptest.NewRecorder()
+	mux.ServeHTTP(postRec, httptest.NewRequest(http.MethodPost, "/api/v1/channels/"+created.ID+"/messages",
+		bytes.NewBufferString(`{"body":"Hi everyone!","client_msg_id":"bob-1"}`)))
+	if postRec.Code != http.StatusCreated {
+		t.Fatalf("POST message status = %d, body = %s", postRec.Code, postRec.Body.String())
+	}
+	// Replay returns 200 OK
+	replayRec := httptest.NewRecorder()
+	mux.ServeHTTP(replayRec, httptest.NewRequest(http.MethodPost, "/api/v1/channels/"+created.ID+"/messages",
+		bytes.NewBufferString(`{"body":"Hi everyone!","client_msg_id":"bob-1"}`)))
+	if replayRec.Code != http.StatusOK {
+		t.Fatalf("POST message replay status = %d, want 200; body = %s", replayRec.Code, replayRec.Body.String())
+	}
+
+	// GET /api/v1/channels/{id}/messages
+	msgsRec := httptest.NewRecorder()
+	mux.ServeHTTP(msgsRec, httptest.NewRequest(http.MethodGet, "/api/v1/channels/"+created.ID+"/messages?limit=10", nil))
+	if msgsRec.Code != http.StatusOK {
+		t.Fatalf("GET messages status = %d, body = %s", msgsRec.Code, msgsRec.Body.String())
+	}
+	var msgsResp struct {
+		Messages []channels.ChannelMessage `json:"messages"`
+		HasMore  bool                      `json:"has_more"`
+		LastSeq  int64                     `json:"last_seq"`
+	}
+	if err := json.Unmarshal(msgsRec.Body.Bytes(), &msgsResp); err != nil {
+		t.Fatalf("decode messages: %v", err)
+	}
+	if len(msgsResp.Messages) != 1 || msgsResp.LastSeq != 1 || msgsResp.HasMore {
+		t.Fatalf("unexpected messages response: %+v", msgsResp)
+	}
+
+	// POST /api/v1/channels/{id}/read as Alice
+	caller = channels.Caller{OrgID: orgID, UserID: aliceID, IsAdmin: false}
+	readRec := httptest.NewRecorder()
+	mux.ServeHTTP(readRec, httptest.NewRequest(http.MethodPost, "/api/v1/channels/"+created.ID+"/read",
+		bytes.NewBufferString(`{"seq":1}`)))
+	if readRec.Code != http.StatusOK {
+		t.Fatalf("POST read status = %d, body = %s", readRec.Code, readRec.Body.String())
+	}
+
+	// PATCH /api/v1/channels/{id}
+	patchRec := httptest.NewRecorder()
+	mux.ServeHTTP(patchRec, httptest.NewRequest(http.MethodPatch, "/api/v1/channels/"+created.ID,
+		bytes.NewBufferString(`{"topic":"Updated org announcements"}`)))
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("PATCH channel status = %d, body = %s", patchRec.Code, patchRec.Body.String())
+	}
+
+	// DELETE /api/v1/channels/{id}
+	delRec := httptest.NewRecorder()
+	mux.ServeHTTP(delRec, httptest.NewRequest(http.MethodDelete, "/api/v1/channels/"+created.ID, nil))
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("DELETE channel status = %d, body = %s", delRec.Code, delRec.Body.String())
+	}
+}

@@ -20,7 +20,12 @@ import { getAccess, listAccessPeople, listAccessTeams, putAccess, type AccessKin
 import { FadeText } from "@guild/ui/components/fade-text";
 import { Spinner } from "@guild/ui/components/spinner";
 
-const KIND_NOUN: Record<AccessKind, string> = { agent: "agent", app: "app", project: "project" };
+const KIND_NOUN: Record<AccessKind, string> = {
+  agent: "agent",
+  app: "app",
+  project: "project",
+  channel: "channel",
+};
 
 function SubjectIcon({ entry }: { entry: AccessEntry }) {
   if (entry.subject_kind === "org") return <Icon icon={Globe02Icon} className="size-4 text-muted-foreground" />;

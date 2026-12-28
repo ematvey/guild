@@ -21,6 +21,8 @@ pub enum WsClientMsg {
     Sync {
         chat_id: Option<Uuid>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         run_id: Option<Uuid>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         activity_chat_id: Option<Uuid>,
@@ -84,6 +86,38 @@ pub struct AssistantOption {
     pub guild_provisioned: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+}
+
+/// One Channel visible to the caller, with unread count, membership count, and effective permissions.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ChannelSummary {
+    pub id: Uuid,
+    pub name: String,
+    pub topic: String,
+    pub owner_user_id: Uuid,
+    pub owner_label: String,
+    pub visibility: String,
+    pub access_level: String,
+    pub archived: bool,
+    pub last_seq: i64,
+    pub last_message_at: Option<String>,
+    pub unread_count: i64,
+    pub member_count: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// One durable message posted in a Channel.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ChannelMessage {
+    pub id: Uuid,
+    pub channel_id: Uuid,
+    pub seq: i64,
+    pub author_user_id: Option<Uuid>,
+    pub author_label: String,
+    pub author_avatar_url: Option<String>,
+    pub body: String,
+    pub created_at: String,
 }
 
 /// Server → client. ThreadState is the only rendered-content source: both
@@ -378,6 +412,25 @@ pub enum WsServerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         settings: Option<serde_json::Value>,
     },
+    /// The Channels visible to the member, newest activity first. Daemons
+    /// tag-peek and ignore it.
+    ChannelList {
+        channels: Vec<ChannelSummary>,
+    },
+    /// Authoritative snapshot of one Channel and its newest page of durable
+    /// messages. Sent inside the channel's sync bracket. Daemons tag-peek and
+    /// ignore it.
+    ChannelState {
+        channel: ChannelSummary,
+        messages: Vec<ChannelMessage>,
+        has_more: bool,
+    },
+    /// Incremental durable messages appended to a Channel the socket is
+    /// currently viewing. Daemons tag-peek and ignore it.
+    ChannelMessages {
+        channel_id: Uuid,
+        messages: Vec<ChannelMessage>,
+    },
     /// The member's personal OAuth and org-managed integration connections
     /// together with the required-missing onboarding counter. Daemons tag-peek
     /// and ignore it.
@@ -467,6 +520,7 @@ mod tests {
     fn client_msgs_round_trip() {
         let sync = WsClientMsg::Sync {
             chat_id: Some(Uuid::nil()),
+            channel_id: None,
             run_id: None,
             activity_chat_id: None,
             activity_list: None,

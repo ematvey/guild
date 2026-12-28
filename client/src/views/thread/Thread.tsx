@@ -19,6 +19,10 @@ import { APPS_HOME } from "../apps/apps-route";
 import { SPACES_HOME } from "../spaces/spaces-route";
 import { SpacesPage } from "../spaces/SpacesPage";
 import { OrgSpacesSection } from "../spaces/OrgSpacesSection";
+import { CHANNELS_HOME } from "../channels/channels-route";
+import { ChannelView } from "../channels/ChannelView";
+import { CreateChannelDialog } from "../channels/CreateChannelDialog";
+import { resetChannelsStore } from "../channels/channels-store";
 import { ProjectWorkspaceView } from "../projects/ProjectWorkspaceView";
 import { ProjectsDirectoryView } from "../projects/ProjectsDirectoryView";
 import { ConnectionsPage } from "../connections/ConnectionsPage";
@@ -99,13 +103,19 @@ function ThreadView(props: ThreadProps) {
   const displayName = pushed !== null ? pushed.display_name : props.displayName;
   const avatarUrl = pushed !== null ? pushed.avatar_url : props.avatarUrl;
   const onboarded = (props.onboarded ?? true) || pushed?.onboarded === true;
-  useEffect(() => resetChatStores, []);
+  useEffect(() => {
+    return () => {
+      resetChatStores();
+      resetChannelsStore();
+    };
+  }, []);
   const { route, pushRoute } = useThreadRoute({ role });
 
   const isMobile = useIsMobile();
   const [open, setOpen] = useState(false); // mobile drawer
   const [sidebarScrolled, setSidebarScrolled] = useState(false);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
+  const [createChannelOpen, setCreateChannelOpen] = useState(false);
   const shell = useRef<HTMLDivElement>(null);
   const openDrawer = useCallback(() => setOpen(true), []);
   useMobileGestures({ isMobile, shell, onEdgeSwipe: openDrawer });
@@ -303,6 +313,18 @@ function ThreadView(props: ThreadProps) {
     [pushRoute],
   );
   const openCreateProject = useCallback(() => setCreateProjectOpen(true), []);
+  const openCreateChannel = useCallback(() => setCreateChannelOpen(true), []);
+  const openChannel = useCallback(
+    (channelId: string) => {
+      setOpen(false);
+      pushRoute({ channels: { channelId } });
+    },
+    [pushRoute],
+  );
+  const openChannelsHome = useCallback(() => {
+    setOpen(false);
+    pushRoute({ channels: CHANNELS_HOME });
+  }, [pushRoute]);
   const leaveDeletedChat = useCallback(() => pushRoute(CHAT_ROOT), [pushRoute]);
   const expandSidebar = useCallback(() => sidebarState.setCollapsed(false), [sidebarState.setCollapsed]);
   const onCloseCreateProject = useCallback((next: boolean) => setCreateProjectOpen(next), []);
@@ -469,6 +491,15 @@ function ThreadView(props: ThreadProps) {
         </div>
       </div>
     </RoutePage>
+  ) : paneLayout.mainPane === "channels" && route.channels !== undefined && route.channels !== null ? (
+    <RoutePage title="Channels" onOpenDrawer={openDrawerFromContent}>
+      <ChannelView
+        channelId={route.channels.channelId}
+        viewer={{ ...viewer, avatarUrl }}
+        onNavigateChannelsHome={openChannelsHome}
+        onOpenCreateChannel={openCreateChannel}
+      />
+    </RoutePage>
   ) : paneLayout.mainPane === "spaces" && route.spaces !== undefined && route.spaces !== null ? (
     <RoutePage title="Spaces" onOpenDrawer={openDrawerFromContent}>
       <SpacesPage route={route.spaces} onNavigate={(next, opts) => pushRoute({ spaces: next }, opts)} />
@@ -536,6 +567,9 @@ function ThreadView(props: ThreadProps) {
           chatId={route.chatId}
           projectId={route.projectId}
           projectsDestination={projectsDestination}
+          onOpenChannel={openChannel}
+          onOpenChannelsHome={openChannelsHome}
+          onNewChannel={openCreateChannel}
           onNewChat={newChat}
           onNewChatInProject={newChatInProject}
           onOpenProject={openProject}
@@ -579,6 +613,12 @@ function ThreadView(props: ThreadProps) {
           bridgeRef={chatBridgeRef}
         />
       </div>
+
+      <CreateChannelDialog
+        open={createChannelOpen}
+        onOpenChange={setCreateChannelOpen}
+        onCreated={(channel) => openChannel(channel.id)}
+      />
 
       <OnboardingConnectionsDialog
         accountKey={email}

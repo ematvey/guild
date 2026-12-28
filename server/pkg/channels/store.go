@@ -1,0 +1,820 @@
+package channels
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"guild.dev/server/pkg/access"
+	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/db"
+)
+
+const (
+	NotifyChannelChannels = "guild_channels"
+	NotifyChannelMessages = "guild_channel_messages"
+
+	maxChannelNameRunes    = 80
+	maxChannelTopicRunes   = 500
+	maxMessageBodyRunes    = 32000
+	defaultMessagePageSize = 50
+	maxMessagePageSize     = 200
+)
+
+// APIError is a structured HTTP error returned by channels store and handlers.
+type APIError struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *APIError) Error() string     { return e.Message }
+func (e *APIError) HTTPStatus() int   { return e.Status }
+func (e *APIError) ErrorCode() string { return e.Code }
+
+func errBadRequest(msg string) *APIError { return &APIError{http.StatusBadRequest, "bad_request", msg} }
+func errForbidden(msg string) *APIError  { return &APIError{http.StatusForbidden, "forbidden", msg} }
+func errNotFound(msg string) *APIError   { return &APIError{http.StatusNotFound, "not_found", msg} }
+func errConflict(code, msg string) *APIError {
+	return &APIError{http.StatusConflict, code, msg}
+}
+func errInternal(msg string) *APIError {
+	return &APIError{http.StatusInternalServerError, "internal", msg}
+}
+
+// ChannelSummary is the wire representation of a Channel for a specific Member.
+type ChannelSummary struct {
+	ID            string     `json:"id"`
+	Name          string     `json:"name"`
+	Topic         string     `json:"topic"`
+	OwnerUserID   string     `json:"owner_user_id"`
+	OwnerLabel    string     `json:"owner_label"`
+	Visibility    string     `json:"visibility"`
+	AccessLevel   string     `json:"access_level"`
+	Archived      bool       `json:"archived"`
+	LastSeq       int64      `json:"last_seq"`
+	LastMessageAt *time.Time `json:"last_message_at"`
+	UnreadCount   int64      `json:"unread_count"`
+	MemberCount   int        `json:"member_count"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+}
+
+// ChannelMessage is the wire representation of a single ordered message in a Channel.
+type ChannelMessage struct {
+	ID              string    `json:"id"`
+	ChannelID       string    `json:"channel_id"`
+	Seq             int64     `json:"seq"`
+	AuthorUserID    *string   `json:"author_user_id"`
+	AuthorLabel     string    `json:"author_label"`
+	AuthorAvatarURL *string   `json:"author_avatar_url"`
+	Body            string    `json:"body"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+// UpdatePatch holds optional fields for updating a Channel.
+type UpdatePatch struct {
+	Name     *string `json:"name,omitempty"`
+	Topic    *string `json:"topic,omitempty"`
+	Archived *bool   `json:"archived,omitempty"`
+}
+
+// Store manages multiplayer Channels, messages, and per-member read markers in PostgreSQL.
+type Store struct {
+	pool *pgxpool.Pool
+}
+
+// NewStore creates a channels Store.
+func NewStore(pool *pgxpool.Pool) *Store {
+	return &Store{pool: pool}
+}
+
+const channelSharedSQL = `(c.visibility = 'org' OR EXISTS (SELECT 1 FROM channel_access ca WHERE ca.channel_id = c.id))`
+
+const channelVisibleToCallerSQL = `(
+	c.owner_user_id = $2
+	OR c.visibility = 'org'
+	OR EXISTS (
+		SELECT 1 FROM channel_access g
+		WHERE g.channel_id = c.id AND (
+			g.user_id = $2
+			OR (g.team_id IS NOT NULL AND EXISTS (
+				SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $2
+			))
+		)
+	)
+	OR ($3::boolean AND ` + channelSharedSQL + `)
+)`
+
+const channelSummarySelectSQL = `
+	SELECT
+		c.id::text,
+		c.name,
+		c.topic,
+		c.owner_user_id::text,
+		COALESCE(NULLIF(u.display_name, ''), u.email, '') AS owner_label,
+		CASE
+			WHEN c.visibility = 'org' THEN 'org'
+			WHEN EXISTS (SELECT 1 FROM channel_access ca WHERE ca.channel_id = c.id) THEN 'shared'
+			ELSE 'private'
+		END AS visibility,
+		CASE
+			WHEN c.owner_user_id = $2 THEN 'owner'
+			WHEN ($3::boolean AND ` + channelSharedSQL + `) THEN 'edit'
+			WHEN EXISTS (
+				SELECT 1 FROM channel_access g
+				WHERE g.channel_id = c.id AND g.level = 'edit' AND (
+					g.user_id = $2
+					OR (g.team_id IS NOT NULL AND EXISTS (
+						SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $2
+					))
+				)
+			) THEN 'edit'
+			ELSE 'read'
+		END AS access_level,
+		c.archived,
+		COALESCE(ms.last_seq, 0) AS last_seq,
+		ms.last_message_at,
+		GREATEST(0, COALESCE(ms.last_seq, 0) - COALESCE(rm.last_read_seq, 0)) AS unread_count,
+		CASE
+			WHEN c.visibility = 'org' THEN (SELECT COUNT(*)::int FROM users ou WHERE ou.org_id = c.org_id)
+			ELSE (
+				SELECT COUNT(*)::int FROM (
+					SELECT c.owner_user_id AS uid
+					UNION
+					SELECT ca.user_id AS uid FROM channel_access ca WHERE ca.channel_id = c.id AND ca.user_id IS NOT NULL
+					UNION
+					SELECT tm.user_id AS uid
+					FROM channel_access ca
+					JOIN team_members tm ON tm.team_id = ca.team_id
+					WHERE ca.channel_id = c.id AND ca.team_id IS NOT NULL
+				) members
+			)
+		END AS member_count,
+		c.created_at,
+		c.updated_at
+	FROM channels c
+	LEFT JOIN users u ON u.id = c.owner_user_id
+	LEFT JOIN LATERAL (
+		SELECT MAX(m.seq) AS last_seq, MAX(m.created_at) AS last_message_at
+		FROM channel_messages m
+		WHERE m.channel_id = c.id
+	) ms ON true
+	LEFT JOIN channel_read_markers rm ON rm.channel_id = c.id AND rm.user_id = $2
+`
+
+func scanChannelSummary(row pgx.Row) (ChannelSummary, error) {
+	var ch ChannelSummary
+	err := row.Scan(
+		&ch.ID,
+		&ch.Name,
+		&ch.Topic,
+		&ch.OwnerUserID,
+		&ch.OwnerLabel,
+		&ch.Visibility,
+		&ch.AccessLevel,
+		&ch.Archived,
+		&ch.LastSeq,
+		&ch.LastMessageAt,
+		&ch.UnreadCount,
+		&ch.MemberCount,
+		&ch.CreatedAt,
+		&ch.UpdatedAt,
+	)
+	return ch, err
+}
+
+func scanChannelMessage(row pgx.Row) (ChannelMessage, error) {
+	var msg ChannelMessage
+	err := row.Scan(
+		&msg.ID,
+		&msg.ChannelID,
+		&msg.Seq,
+		&msg.AuthorUserID,
+		&msg.AuthorLabel,
+		&msg.AuthorAvatarURL,
+		&msg.Body,
+		&msg.CreatedAt,
+	)
+	return msg, err
+}
+
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+func notifyChannelsTx(ctx context.Context, tx pgx.Tx, payload map[string]any) error {
+	raw, _ := json.Marshal(payload)
+	return db.Notify(ctx, tx, NotifyChannelChannels, string(raw))
+}
+
+func notifyChannelMessagesTx(ctx context.Context, tx pgx.Tx, orgID, channelID string, seq int64) error {
+	raw, _ := json.Marshal(map[string]any{
+		"org_id":     orgID,
+		"channel_id": channelID,
+		"seq":        seq,
+	})
+	return db.Notify(ctx, tx, NotifyChannelMessages, string(raw))
+}
+
+// ListForUser returns non-deleted, non-archived channels visible to (userID, isAdmin), ordered by name.
+func (s *Store) ListForUser(ctx context.Context, orgID, userID string, isAdmin bool) ([]ChannelSummary, error) {
+	rows, err := s.pool.Query(ctx,
+		channelSummarySelectSQL+`
+		WHERE c.org_id = $1
+		  AND c.deleted_at IS NULL
+		  AND c.archived = false
+		  AND `+channelVisibleToCallerSQL+`
+		ORDER BY lower(c.name) ASC, c.created_at ASC`,
+		orgID, userID, isAdmin,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]ChannelSummary, 0)
+	for rows.Next() {
+		ch, err := scanChannelSummary(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ch)
+	}
+	return out, rows.Err()
+}
+
+// GetForUser returns a single non-deleted channel visible to (userID, isAdmin).
+func (s *Store) GetForUser(ctx context.Context, orgID, userID string, isAdmin bool, channelID string) (*ChannelSummary, error) {
+	row := s.pool.QueryRow(ctx,
+		channelSummarySelectSQL+`
+		WHERE c.org_id = $1
+		  AND c.id = $4
+		  AND c.deleted_at IS NULL
+		  AND `+channelVisibleToCallerSQL,
+		orgID, userID, isAdmin, channelID,
+	)
+	ch, err := scanChannelSummary(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errNotFound("no such channel")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &ch, nil
+}
+
+// Create creates a new Channel with optional initial access grants and notifies guild_channels.
+func (s *Store) Create(ctx context.Context, orgID, userID, name, topic string, initialAccess []access.Input) (*ChannelSummary, error) {
+	name = strings.TrimSpace(name)
+	topic = strings.TrimSpace(topic)
+	if name == "" {
+		return nil, errBadRequest("name is required")
+	}
+	if utf8.RuneCountInString(name) > maxChannelNameRunes {
+		return nil, errBadRequest("name is too long")
+	}
+	if utf8.RuneCountInString(topic) > maxChannelTopicRunes {
+		return nil, errBadRequest("topic is too long")
+	}
+
+	var orgShared bool
+	var userIDs, teamIDs []string
+	var grants []access.Input
+	if len(initialAccess) > 0 {
+		if err := access.ValidateInputs(initialAccess); err != nil {
+			var accessErr *access.APIError
+			if errors.As(err, &accessErr) {
+				return nil, &APIError{Status: accessErr.Status, Code: accessErr.Code, Message: accessErr.Message}
+			}
+			return nil, errBadRequest(err.Error())
+		}
+		for _, in := range initialAccess {
+			if in.SubjectKind == access.SubjectOrg {
+				orgShared = true
+				continue
+			}
+			grants = append(grants, in)
+			if in.SubjectKind == access.SubjectUser && in.SubjectID != nil {
+				userIDs = append(userIDs, *in.SubjectID)
+			} else if in.SubjectKind == access.SubjectTeam && in.SubjectID != nil {
+				teamIDs = append(teamIDs, *in.SubjectID)
+			}
+		}
+	}
+
+	if len(userIDs) > 0 {
+		var count int
+		if err := s.pool.QueryRow(ctx,
+			`SELECT COUNT(*) FROM users WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+			orgID, userIDs,
+		).Scan(&count); err != nil {
+			return nil, err
+		}
+		if count != len(userIDs) {
+			return nil, errBadRequest("unknown member")
+		}
+	}
+	if len(teamIDs) > 0 {
+		var count int
+		if err := s.pool.QueryRow(ctx,
+			`SELECT COUNT(*) FROM teams WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+			orgID, teamIDs,
+		).Scan(&count); err != nil {
+			return nil, err
+		}
+		if count != len(teamIDs) {
+			return nil, errBadRequest("unknown team")
+		}
+	}
+
+	visibility := "private"
+	if orgShared {
+		visibility = "org"
+	}
+	id := crypto.UUIDv7()
+
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx,
+			`INSERT INTO channels (id, org_id, name, topic, owner_user_id, visibility)
+			 VALUES ($1, $2, $3, $4, $5, $6)`,
+			id, orgID, name, topic, userID, visibility,
+		)
+		if err != nil {
+			if isUniqueViolation(err) {
+				return errConflict("channel_exists", "a channel with that name already exists")
+			}
+			return err
+		}
+		for _, g := range grants {
+			var uID, tID *string
+			if g.SubjectKind == access.SubjectUser {
+				uID = g.SubjectID
+			} else {
+				tID = g.SubjectID
+			}
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO channel_access (channel_id, user_id, team_id, level) VALUES ($1, $2, $3, $4)`,
+				id, uID, tID, string(g.Level),
+			); err != nil {
+				return err
+			}
+		}
+		return notifyChannelsTx(ctx, tx, map[string]any{
+			"org_id":     orgID,
+			"channel_id": id,
+			"action":     "created",
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.GetForUser(ctx, orgID, userID, false, id)
+}
+
+// Update modifies mutable fields on a Channel and notifies guild_channels.
+func (s *Store) Update(ctx context.Context, orgID, userID string, isAdmin bool, channelID string, patch UpdatePatch) (*ChannelSummary, error) {
+	if patch.Name != nil {
+		trimmed := strings.TrimSpace(*patch.Name)
+		if trimmed == "" {
+			return nil, errBadRequest("name cannot be empty")
+		}
+		if utf8.RuneCountInString(trimmed) > maxChannelNameRunes {
+			return nil, errBadRequest("name is too long")
+		}
+		patch.Name = &trimmed
+	}
+	if patch.Topic != nil {
+		trimmed := strings.TrimSpace(*patch.Topic)
+		if utf8.RuneCountInString(trimmed) > maxChannelTopicRunes {
+			return nil, errBadRequest("topic is too long")
+		}
+		patch.Topic = &trimmed
+	}
+
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var ownerID string
+		var isShared, hasEditGrant bool
+		err := tx.QueryRow(ctx,
+			`SELECT c.owner_user_id::text,
+			        `+channelSharedSQL+` AS is_shared,
+			        EXISTS (
+			          SELECT 1 FROM channel_access g
+			          WHERE g.channel_id = c.id AND g.level = 'edit' AND (
+			            g.user_id = $2
+			            OR (g.team_id IS NOT NULL AND EXISTS (
+			              SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $2
+			            ))
+			          )
+			        ) AS has_edit
+			 FROM channels c
+			 WHERE c.org_id = $1 AND c.id = $4 AND c.deleted_at IS NULL AND `+channelVisibleToCallerSQL+`
+			 FOR UPDATE`,
+			orgID, userID, isAdmin, channelID,
+		).Scan(&ownerID, &isShared, &hasEditGrant)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound("no such channel")
+		}
+		if err != nil {
+			return err
+		}
+		isOwner := ownerID == userID
+		canManage := isOwner || (isAdmin && isShared)
+		if !canManage && !hasEditGrant {
+			return errForbidden("you do not have permission to edit this channel")
+		}
+		if patch.Archived != nil && !canManage {
+			return errForbidden("only the channel owner or an organization admin can archive this channel")
+		}
+
+		_, err = tx.Exec(ctx,
+			`UPDATE channels SET
+			   name = COALESCE($3, name),
+			   topic = COALESCE($4, topic),
+			   archived = COALESCE($5, archived),
+			   updated_at = now()
+			 WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL`,
+			orgID, channelID, patch.Name, patch.Topic, patch.Archived,
+		)
+		if err != nil {
+			if isUniqueViolation(err) {
+				return errConflict("channel_exists", "a channel with that name already exists")
+			}
+			return err
+		}
+		return notifyChannelsTx(ctx, tx, map[string]any{
+			"org_id":     orgID,
+			"channel_id": channelID,
+			"action":     "updated",
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.GetForUser(ctx, orgID, userID, isAdmin, channelID)
+}
+
+// Delete soft-deletes a Channel (owner or org admin on shared channels) and notifies guild_channels.
+func (s *Store) Delete(ctx context.Context, orgID, userID string, isAdmin bool, channelID string) error {
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var ownerID string
+		var isShared bool
+		err := tx.QueryRow(ctx,
+			`SELECT c.owner_user_id::text, `+channelSharedSQL+` AS is_shared
+			 FROM channels c
+			 WHERE c.org_id = $1 AND c.id = $4 AND c.deleted_at IS NULL AND `+channelVisibleToCallerSQL+`
+			 FOR UPDATE`,
+			orgID, userID, isAdmin, channelID,
+		).Scan(&ownerID, &isShared)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound("no such channel")
+		}
+		if err != nil {
+			return err
+		}
+		if ownerID != userID && !(isAdmin && isShared) {
+			return errForbidden("only the channel owner or an organization admin can delete this channel")
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE channels SET deleted_at = now(), updated_at = now() WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL`,
+			orgID, channelID,
+		); err != nil {
+			return err
+		}
+		return notifyChannelsTx(ctx, tx, map[string]any{
+			"org_id":     orgID,
+			"channel_id": channelID,
+			"action":     "deleted",
+		})
+	})
+}
+
+// ListMessages returns a page of messages in chronological order (seq ASC), along with hasMore and lastSeq.
+func (s *Store) ListMessages(ctx context.Context, orgID, userID string, isAdmin bool, channelID string, beforeSeq int64, limit int) ([]ChannelMessage, bool, int64, error) {
+	ok, err := s.CanAccess(ctx, orgID, userID, isAdmin, channelID)
+	if err != nil {
+		return nil, false, 0, err
+	}
+	if !ok {
+		return nil, false, 0, errNotFound("no such channel")
+	}
+
+	if limit <= 0 {
+		limit = defaultMessagePageSize
+	}
+	if limit > maxMessagePageSize {
+		limit = maxMessagePageSize
+	}
+
+	var lastSeq int64
+	if err := s.pool.QueryRow(ctx,
+		`SELECT COALESCE(MAX(seq), 0) FROM channel_messages WHERE channel_id = $1`,
+		channelID,
+	).Scan(&lastSeq); err != nil {
+		return nil, false, 0, err
+	}
+
+	var rows pgx.Rows
+	if beforeSeq > 0 {
+		rows, err = s.pool.Query(ctx,
+			`SELECT id::text, channel_id::text, seq, author_user_id::text, author_label, author_avatar_url, body, created_at
+			 FROM channel_messages
+			 WHERE channel_id = $1 AND seq < $2
+			 ORDER BY seq DESC
+			 LIMIT $3`,
+			channelID, beforeSeq, limit+1,
+		)
+	} else {
+		rows, err = s.pool.Query(ctx,
+			`SELECT id::text, channel_id::text, seq, author_user_id::text, author_label, author_avatar_url, body, created_at
+			 FROM channel_messages
+			 WHERE channel_id = $1
+			 ORDER BY seq DESC
+			 LIMIT $2`,
+			channelID, limit+1,
+		)
+	}
+	if err != nil {
+		return nil, false, 0, err
+	}
+	defer rows.Close()
+
+	msgs := make([]ChannelMessage, 0, limit+1)
+	for rows.Next() {
+		m, err := scanChannelMessage(rows)
+		if err != nil {
+			return nil, false, 0, err
+		}
+		msgs = append(msgs, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, 0, err
+	}
+
+	hasMore := false
+	if len(msgs) > limit {
+		hasMore = true
+		msgs = msgs[:limit]
+	}
+	// Reverse to chronological (seq ASC) order.
+	for i, j := 0, len(msgs)-1; i < j; i, j = i+1, j-1 {
+		msgs[i], msgs[j] = msgs[j], msgs[i]
+	}
+	return msgs, hasMore, lastSeq, nil
+}
+
+// PostMessage appends a message to a Channel (idempotent on clientMsgID), allocates the next
+// sequence number under a row lock, advances the author's read marker, and publishes notifications.
+func (s *Store) PostMessage(ctx context.Context, orgID, userID string, isAdmin bool, channelID, body, clientMsgID string) (*ChannelMessage, bool, error) {
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return nil, false, errBadRequest("message body is required")
+	}
+	if utf8.RuneCountInString(body) > maxMessageBodyRunes {
+		return nil, false, errBadRequest("message body is too long")
+	}
+
+	clientMsgID = strings.TrimSpace(clientMsgID)
+	var clientMsgPtr *string
+	if clientMsgID != "" {
+		clientMsgPtr = &clientMsgID
+	}
+
+	var result ChannelMessage
+	var created bool
+
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var ownerID, visibility string
+		var archived, isShared, hasEditGrant bool
+		err := tx.QueryRow(ctx,
+			`SELECT c.owner_user_id::text,
+			        c.visibility,
+			        c.archived,
+			        `+channelSharedSQL+` AS is_shared,
+			        EXISTS (
+			          SELECT 1 FROM channel_access g
+			          WHERE g.channel_id = c.id AND g.level = 'edit' AND (
+			            g.user_id = $2
+			            OR (g.team_id IS NOT NULL AND EXISTS (
+			              SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $2
+			            ))
+			          )
+			        ) AS has_edit
+			 FROM channels c
+			 WHERE c.org_id = $1 AND c.id = $4 AND c.deleted_at IS NULL AND `+channelVisibleToCallerSQL+`
+			 FOR UPDATE`,
+			orgID, userID, isAdmin, channelID,
+		).Scan(&ownerID, &visibility, &archived, &isShared, &hasEditGrant)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound("no such channel")
+		}
+		if err != nil {
+			return err
+		}
+		if archived {
+			return errBadRequest("channel is archived")
+		}
+		canPost := ownerID == userID || (isAdmin && isShared) || hasEditGrant || visibility == "org"
+		if !canPost {
+			return errForbidden("you do not have permission to post in this channel")
+		}
+
+		if clientMsgPtr != nil {
+			existing, err := scanChannelMessage(tx.QueryRow(ctx,
+				`SELECT id::text, channel_id::text, seq, author_user_id::text, author_label, author_avatar_url, body, created_at
+				 FROM channel_messages
+				 WHERE channel_id = $1 AND client_msg_id = $2`,
+				channelID, *clientMsgPtr,
+			))
+			if err == nil {
+				result = existing
+				created = false
+				return nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+
+		var authorLabel string
+		var authorAvatarURL *string
+		if err := tx.QueryRow(ctx,
+			`SELECT COALESCE(NULLIF(display_name, ''), email), avatar_url
+			 FROM users WHERE id = $1 AND org_id = $2`,
+			userID, orgID,
+		).Scan(&authorLabel, &authorAvatarURL); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errNotFound("no such user")
+			}
+			return err
+		}
+
+		var nextSeq int64
+		if err := tx.QueryRow(ctx,
+			`SELECT COALESCE(MAX(seq), 0) + 1 FROM channel_messages WHERE channel_id = $1`,
+			channelID,
+		).Scan(&nextSeq); err != nil {
+			return err
+		}
+
+		msgID := crypto.UUIDv7()
+		msg, err := scanChannelMessage(tx.QueryRow(ctx,
+			`INSERT INTO channel_messages (id, channel_id, seq, author_user_id, author_label, author_avatar_url, body, client_msg_id)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			 RETURNING id::text, channel_id::text, seq, author_user_id::text, author_label, author_avatar_url, body, created_at`,
+			msgID, channelID, nextSeq, userID, authorLabel, authorAvatarURL, body, clientMsgPtr,
+		))
+		if err != nil {
+			return err
+		}
+
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO channel_read_markers (channel_id, user_id, last_read_seq, updated_at)
+			 VALUES ($1, $2, $3, now())
+			 ON CONFLICT (channel_id, user_id)
+			 DO UPDATE SET last_read_seq = GREATEST(channel_read_markers.last_read_seq, EXCLUDED.last_read_seq),
+			               updated_at = now()`,
+			channelID, userID, nextSeq,
+		); err != nil {
+			return err
+		}
+
+		if _, err := tx.Exec(ctx,
+			`UPDATE channels SET updated_at = now() WHERE id = $1`,
+			channelID,
+		); err != nil {
+			return err
+		}
+
+		if err := notifyChannelMessagesTx(ctx, tx, orgID, channelID, nextSeq); err != nil {
+			return err
+		}
+
+		result = msg
+		created = true
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return &result, created, nil
+}
+
+// MarkRead monotonically advances the caller's read marker for a Channel and notifies guild_channels.
+func (s *Store) MarkRead(ctx context.Context, orgID, userID string, isAdmin bool, channelID string, seq int64) error {
+	if seq < 0 {
+		return errBadRequest("seq must be non-negative")
+	}
+	ok, err := s.CanAccess(ctx, orgID, userID, isAdmin, channelID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errNotFound("no such channel")
+	}
+
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO channel_read_markers (channel_id, user_id, last_read_seq, updated_at)
+			 VALUES ($1, $2, $3, now())
+			 ON CONFLICT (channel_id, user_id)
+			 DO UPDATE SET last_read_seq = GREATEST(channel_read_markers.last_read_seq, EXCLUDED.last_read_seq),
+			               updated_at = now()`,
+			channelID, userID, seq,
+		); err != nil {
+			return err
+		}
+		return notifyChannelsTx(ctx, tx, map[string]any{
+			"org_id":     orgID,
+			"user_id":    userID,
+			"channel_id": channelID,
+			"action":     "read",
+		})
+	})
+}
+
+// CanAccess reports whether (userID, isAdmin) can view channelID within orgID.
+func (s *Store) CanAccess(ctx context.Context, orgID, userID string, isAdmin bool, channelID string) (bool, error) {
+	var allowed bool
+	err := s.pool.QueryRow(ctx,
+		`SELECT EXISTS (
+			SELECT 1 FROM channels c
+			WHERE c.org_id = $1 AND c.id = $4 AND c.deleted_at IS NULL AND `+channelVisibleToCallerSQL+`
+		)`,
+		orgID, userID, isAdmin, channelID,
+	).Scan(&allowed)
+	return allowed, err
+}
+
+// AuthorizedUserIDs returns the distinct user IDs in orgID who can view channelID (for hub fan-out).
+func (s *Store) AuthorizedUserIDs(ctx context.Context, orgID, channelID string) ([]string, error) {
+	var ownerID, visibility string
+	var isShared bool
+	err := s.pool.QueryRow(ctx,
+		`SELECT c.owner_user_id::text, c.visibility, `+channelSharedSQL+` AS is_shared
+		 FROM channels c
+		 WHERE c.org_id = $1 AND c.id = $2 AND c.deleted_at IS NULL`,
+		orgID, channelID,
+	).Scan(&ownerID, &visibility, &isShared)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	if !isShared {
+		return []string{ownerID}, nil
+	}
+
+	var rows pgx.Rows
+	if visibility == "org" {
+		rows, err = s.pool.Query(ctx,
+			`SELECT id::text FROM users WHERE org_id = $1 ORDER BY id`,
+			orgID,
+		)
+	} else {
+		rows, err = s.pool.Query(ctx,
+			`SELECT DISTINCT uid::text FROM (
+				SELECT $3::uuid AS uid
+				UNION
+				SELECT ca.user_id AS uid
+				FROM channel_access ca
+				WHERE ca.channel_id = $2 AND ca.user_id IS NOT NULL
+				UNION
+				SELECT tm.user_id AS uid
+				FROM channel_access ca
+				JOIN team_members tm ON tm.team_id = ca.team_id
+				WHERE ca.channel_id = $2 AND ca.team_id IS NOT NULL
+				UNION
+				SELECT u.id AS uid
+				FROM users u
+				WHERE u.org_id = $1 AND u.role = 'admin'
+			) authorized
+			ORDER BY uid::text`,
+			orgID, channelID, ownerID,
+		)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]string, 0)
+	for rows.Next() {
+		var uid string
+		if err := rows.Scan(&uid); err != nil {
+			return nil, err
+		}
+		out = append(out, uid)
+	}
+	return out, rows.Err()
+}

@@ -268,6 +268,7 @@ export const ChatPanel = memo(function ChatPanel({
     recoverMissingChatRef,
     notificationScope: `${apiUrl("")}\n${email}`,
     agentsRoute: route.agents,
+    openChannelId: route.channels?.channelId ?? null,
     role,
     onChatDeleted: deleteDraftForChat,
   });

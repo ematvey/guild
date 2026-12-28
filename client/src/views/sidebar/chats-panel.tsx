@@ -1,9 +1,10 @@
 import { memo, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { Add01Icon, ArrowRight01Icon } from "@hugeicons/core-free-icons";
+import { Add01Icon, ArrowRight01Icon, HashtagIcon, LockIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@guild/ui/components/select";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import type { ChatSummary } from "../../lib/api/chats";
+import type { ChannelSummary } from "../../lib/api/channels";
 import type { Project } from "../../lib/api/projects";
 import {
   byRecentActivity,
@@ -114,6 +115,12 @@ export const ChatsPanel = memo(function ChatsPanel({
   projects = null,
   archivedProjects,
   projectId,
+  channels,
+  channelId = null,
+  channelsPageActive = false,
+  onOpenChannel,
+  onOpenChannelsHome,
+  onNewChannel,
   onNewChatInProject,
   onNewProject,
   onOpenProject,
@@ -152,6 +159,12 @@ export const ChatsPanel = memo(function ChatsPanel({
   projects?: Project[] | null;
   archivedProjects?: Project[] | null;
   projectId?: string | null;
+  channels?: ChannelSummary[] | null;
+  channelId?: string | null;
+  channelsPageActive?: boolean;
+  onOpenChannel?: (id: string) => void;
+  onOpenChannelsHome?: () => void;
+  onNewChannel?: () => void;
   onNewChatInProject?: (project: PickedProject) => void;
   onNewProject?: () => void;
   onOpenProject?: (id: string) => void;
@@ -188,7 +201,7 @@ export const ChatsPanel = memo(function ChatsPanel({
   loadingMoreArchived?: boolean;
   onLoadMoreArchived?: () => void;
 }) {
-  const [sections, setSections] = useState({ pinned: true, projects: true, recent: true, archived: false });
+  const [sections, setSections] = useState({ pinned: true, projects: true, channels: true, recent: true, archived: false });
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [moveTarget, setMoveTarget] = useState<{ id: string; title: string; projectId: string | null } | null>(null);
   const [limits, setLimits] = useState<Record<string, number>>({});
@@ -563,6 +576,66 @@ export const ChatsPanel = memo(function ChatsPanel({
           )}
           {(projects ?? []).map((project) => renderProject(project))}
         </ChatSection>
+        {(channels !== undefined || onNewChannel !== undefined) && (
+          <ChatSection
+            label="Channels"
+            open={sections.channels}
+            onToggle={() => toggleSection("channels")}
+            onLabelClick={onOpenChannelsHome}
+            active={channelsPageActive}
+            action={
+              onNewChannel && (
+                <button
+                  type="button"
+                  onClick={onNewChannel}
+                  aria-label="New channel"
+                  title="New channel"
+                  className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground pointer-coarse:size-8"
+                >
+                  <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
+                </button>
+              )
+            }
+          >
+            {channels === null && <SkeletonRows rows={2} className="[&>div]:h-8 [&>div]:px-2" />}
+            {channels !== null && channels !== undefined && channels.filter((c) => !c.archived).length === 0 && (
+              <p className="px-2 py-1 text-sm text-muted-foreground">No channels yet.</p>
+            )}
+            {(channels ?? [])
+              .filter((c) => !c.archived)
+              .map((channel) => {
+                const isActive = channel.id === channelId;
+                const hasUnread = !isActive && channel.unread_count > 0;
+                return (
+                  <button
+                    key={channel.id}
+                    type="button"
+                    aria-current={isActive ? "page" : undefined}
+                    onClick={() => onOpenChannel?.(channel.id)}
+                    className={`flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm transition-colors pointer-coarse:h-10 ${
+                      isActive
+                        ? "bg-sidebar-accent font-medium text-sidebar-foreground"
+                        : hasUnread
+                          ? "font-semibold text-sidebar-foreground hover:bg-sidebar-accent"
+                          : "text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-foreground"
+                    }`}
+                  >
+                    <Icon
+                      icon={channel.visibility === "private" ? LockIcon : HashtagIcon}
+                      className="size-3.5 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <FadeText className="min-w-0 flex-1 whitespace-nowrap">{channel.name}</FadeText>
+                    {hasUnread && (
+                      <span className="shrink-0 text-xs font-medium tabular-nums text-muted-foreground">
+                        {channel.unread_count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+          </ChatSection>
+        )}
         <ChatSection
           label={historyFilter === "chats" ? "Chats" : historyFilter === "tasks" ? "Tasks" : "Chats"}
           open={sections.recent}

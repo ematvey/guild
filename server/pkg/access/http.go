@@ -121,6 +121,8 @@ func (h *Handler) handlePutAccess(w http.ResponseWriter, r *http.Request) {
 			writeError(w, errForbidden("only the owner or an organization admin can change space sharing"))
 		} else if kind == KindProject {
 			writeError(w, errForbidden("only the owner or an organization admin can change project sharing"))
+		} else if kind == KindChannel {
+			writeError(w, errForbidden("only the owner or an organization admin can change channel sharing"))
 		} else {
 			writeError(w, errForbidden("you do not have permission to edit access"))
 		}

@@ -14,6 +14,8 @@ import type {
   SpaceDocumentVersion,
   SpaceFolder,
   SpaceSummary,
+  ChannelSummary,
+  ChannelMessage,
   AgentRoutine,
   AgentRun,
   ConversationSnapshot,
@@ -46,7 +48,19 @@ import type {
   HarnessRow,
 } from "./rest.js";
 
-export type { Chat, EventRow, Json, MachineInfo, Project, SubagentNode, ThreadEventRow, ToolCall, ToolKind };
+export type {
+  ChannelMessage,
+  ChannelSummary,
+  Chat,
+  EventRow,
+  Json,
+  MachineInfo,
+  Project,
+  SubagentNode,
+  ThreadEventRow,
+  ToolCall,
+  ToolKind,
+};
 
 /** A JSON UUID string. */
 export type Uuid = string;
@@ -258,6 +272,12 @@ export type ServerFrame =
       markdown?: string;
       settings?: Json;
     }
+  /** The Channels visible to the member, newest activity first. */
+  | { type: "channel_list"; channels: ChannelSummary[] }
+  /** Authoritative snapshot of one Channel and its newest page of durable messages. */
+  | { type: "channel_state"; channel: ChannelSummary; messages: ChannelMessage[]; has_more: boolean }
+  /** Incremental durable messages appended to a Channel the socket is currently viewing. */
+  | { type: "channel_messages"; channel_id: Uuid; messages: ChannelMessage[] }
   /** The member's personal OAuth and org-managed integration connections. */
   | {
       type: "member_connections";
@@ -316,6 +336,7 @@ export type ClientFrame =
   | {
       type: "sync";
       chat_id?: string | null;
+      channel_id?: string | null;
       run_id?: Uuid;
       activity_chat_id?: Uuid;
       activity_list?: ActivityListQuery;

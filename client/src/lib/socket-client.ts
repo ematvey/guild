@@ -31,6 +31,7 @@ import { clientId } from "./machine-rpc";
 import { traceEvent } from "./telemetry";
 import type { StreamEvent, ThreadEventRow, ThreadState } from "./thread-events";
 import type { ChatSubagentNode, ChatSummary } from "./api/chats";
+import type { ChannelMessage, ChannelSummary } from "./api/channels";
 import type { Project } from "./api/projects";
 import type { MachineInfo } from "./api/machines";
 import type { WorkspaceIdentity } from "./workspace-store";
@@ -112,6 +113,12 @@ export interface SocketHandlers {
   onSpaceList?: (spaces: SpaceSummary[], canCreate?: boolean, deletedSpaces?: SpaceSummary[]) => void;
   /** An incremental Space mutation notice. */
   onSpaceEvent?: (event: Omit<Extract<ServerFrame, { type: "space_event" }>, "type">) => void;
+  /** The Channels visible to the member: on connect and on every Channel change. */
+  onChannelList?: (channels: ChannelSummary[]) => void;
+  /** Full snapshot of one open channel when synced. */
+  onChannelState?: (payload: { channel: ChannelSummary; messages: ChannelMessage[]; has_more: boolean }) => void;
+  /** Live messages pushed to an open channel. */
+  onChannelMessages?: (payload: { channel_id: string; messages: ChannelMessage[] }) => void;
   /** The member's personal OAuth and org-managed integration connections. */
   onMemberConnections?: (requiredMissingCount: number, connections: MemberConnection[]) => void;
   /** The member's connected external MCP clients. */
@@ -284,6 +291,22 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
       handlers.onSpaceEvent?.(event);
       return;
     }
+    case "channel_list":
+      handlers.onChannelList?.(message.channels);
+      return;
+    case "channel_state":
+      handlers.onChannelState?.({
+        channel: message.channel,
+        messages: message.messages,
+        has_more: message.has_more,
+      });
+      return;
+    case "channel_messages":
+      handlers.onChannelMessages?.({
+        channel_id: message.channel_id,
+        messages: message.messages,
+      });
+      return;
     case "member_connections":
       handlers.onMemberConnections?.(message.required_missing_count, message.connections);
       return;
@@ -348,6 +371,7 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
 export function startSocket(
   opts: SocketHandlers & {
     getOpenChatId: () => string | null;
+    getOpenChannelId?: () => string | null;
     getOpenRunId?: () => string | null;
     getOpenActivityChatId?: () => string | null;
     getOpenActivityList?: () => ActivityListQuery | null;
@@ -431,6 +455,7 @@ export function startSocket(
   const sendSync = () => {
     if (socket?.readyState !== 1) return;
     const chatId = opts.getOpenChatId();
+    const channelId = opts.getOpenChannelId?.();
     traceEvent("socket.sync_sent", { attempt, chat: chatId ?? "-" });
     const runId = opts.getOpenRunId?.();
     const activityChatId = opts.getOpenActivityChatId?.();
@@ -439,6 +464,7 @@ export function startSocket(
       serializeClientFrame({
         type: "sync",
         chat_id: chatId,
+        ...(channelId == null ? {} : { channel_id: channelId }),
         ...(runId == null ? {} : { run_id: runId }),
         ...(activityChatId == null ? {} : { activity_chat_id: activityChatId }),
         ...(activityList == null ? {} : { activity_list: activityList }),

@@ -1152,5 +1152,74 @@
       "created_at": "2026-01-01T00:00:00.000Z",
       "updated_at": "2026-01-02T12:30:00.000Z"
     }
+  },
+  {
+    "type": "channel_list",
+    "channels": [
+      {
+        "id": "018f0b7c-0000-7000-8000-000000000201",
+        "name": "general",
+        "topic": "Team announcements and coordination",
+        "owner_user_id": "018f0b7c-0000-7000-8000-000000000002",
+        "owner_label": "Alice",
+        "visibility": "org",
+        "access_level": "owner",
+        "archived": false,
+        "last_seq": 12,
+        "last_message_at": "2026-01-02T12:30:00Z",
+        "unread_count": 2,
+        "member_count": 5,
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-02T12:30:00Z"
+      }
+    ]
+  },
+  {
+    "type": "channel_state",
+    "channel": {
+      "id": "018f0b7c-0000-7000-8000-000000000201",
+      "name": "general",
+      "topic": "Team announcements and coordination",
+      "owner_user_id": "018f0b7c-0000-7000-8000-000000000002",
+      "owner_label": "Alice",
+      "visibility": "org",
+      "access_level": "owner",
+      "archived": false,
+      "last_seq": 1,
+      "last_message_at": "2026-01-02T12:30:00Z",
+      "unread_count": 0,
+      "member_count": 5,
+      "created_at": "2026-01-01T00:00:00Z",
+      "updated_at": "2026-01-02T12:30:00Z"
+    },
+    "messages": [
+      {
+        "id": "018f0b7c-0000-7000-8000-000000000211",
+        "channel_id": "018f0b7c-0000-7000-8000-000000000201",
+        "seq": 1,
+        "author_user_id": "018f0b7c-0000-7000-8000-000000000002",
+        "author_label": "Alice",
+        "author_avatar_url": null,
+        "body": "Welcome to the channel!",
+        "created_at": "2026-01-02T12:30:00Z"
+      }
+    ],
+    "has_more": false
+  },
+  {
+    "type": "channel_messages",
+    "channel_id": "018f0b7c-0000-7000-8000-000000000201",
+    "messages": [
+      {
+        "id": "018f0b7c-0000-7000-8000-000000000212",
+        "channel_id": "018f0b7c-0000-7000-8000-000000000201",
+        "seq": 2,
+        "author_user_id": "018f0b7c-0000-7000-8000-000000000003",
+        "author_label": "Bob",
+        "author_avatar_url": "https://example.com/bob.png",
+        "body": "Hello everyone.",
+        "created_at": "2026-01-02T12:31:00Z"
+      }
+    ]
   }
 ]

@@ -23,6 +23,7 @@ import (
 	"guild.dev/server/pkg/apps"
 	"guild.dev/server/pkg/auth"
 	"guild.dev/server/pkg/bus"
+	"guild.dev/server/pkg/channels"
 	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
@@ -175,6 +176,8 @@ type App struct {
 	AccessStore      *access.Store
 	Projects         *projects.Handler
 	ProjectsStore    *projects.Store
+	Channels         *channels.Handler
+	ChannelsStore    *channels.Store
 	Machines         *machines.Handler
 	MachinesStore    *machines.Store
 	MachineTools     *machines.ToolHandler
@@ -319,6 +322,24 @@ func NewApp(
 				return projects.Caller{}, false
 			}
 			return projects.Caller{
+				OrgID:   u.OrgID,
+				UserID:  u.ID,
+				IsAdmin: u.Role == "admin",
+			}, true
+		},
+	)
+
+	// 5b. Channels (shared team/org message streams with Access lists).
+	channelsStore := channels.NewStore(pool)
+	channelsHandler := channels.NewHandler(
+		channelsStore,
+		authHandler.RequireUser,
+		func(ctx context.Context) (channels.Caller, bool) {
+			u := auth.UserFromContext(ctx)
+			if u == nil {
+				return channels.Caller{}, false
+			}
+			return channels.Caller{
 				OrgID:   u.OrgID,
 				UserID:  u.ID,
 				IsAdmin: u.Role == "admin",
@@ -804,6 +825,60 @@ func NewApp(
 		gwClient,
 	)
 	providers.ServerVersion = build.Version
+	channelAdminLookup := func(ctx context.Context, userID string) bool {
+		if authStore == nil {
+			return false
+		}
+		u, err := authStore.GetUser(ctx, userID)
+		return err == nil && u != nil && u.Role == "admin"
+	}
+	providers.Channels = func(ctx context.Context, orgID, userID string) (json.RawMessage, error) {
+		rows, err := channelsStore.ListForUser(ctx, orgID, userID, channelAdminLookup(ctx, userID))
+		if err != nil {
+			return nil, err
+		}
+		if rows == nil {
+			rows = []channels.ChannelSummary{}
+		}
+		return json.Marshal(rows)
+	}
+	providers.ChannelState = func(ctx context.Context, orgID, userID, channelID string) (json.RawMessage, json.RawMessage, bool, error) {
+		isAdmin := channelAdminLookup(ctx, userID)
+		ch, err := channelsStore.GetForUser(ctx, orgID, userID, isAdmin, channelID)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		msgs, hasMore, _, err := channelsStore.ListMessages(ctx, orgID, userID, isAdmin, channelID, 0, 50)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		if msgs == nil {
+			msgs = []channels.ChannelMessage{}
+		}
+		chJSON, err := json.Marshal(ch)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		msgsJSON, err := json.Marshal(msgs)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		return chJSON, msgsJSON, hasMore, nil
+	}
+	providers.ChannelMessages = func(ctx context.Context, orgID, userID, channelID string, afterSeq int64) (json.RawMessage, error) {
+		isAdmin := channelAdminLookup(ctx, userID)
+		msgs, _, _, err := channelsStore.ListMessages(ctx, orgID, userID, isAdmin, channelID, 0, 50)
+		if err != nil {
+			return nil, err
+		}
+		filtered := make([]channels.ChannelMessage, 0, len(msgs))
+		for _, m := range msgs {
+			if m.Seq > afterSeq {
+				filtered = append(filtered, m)
+			}
+		}
+		return json.Marshal(filtered)
+	}
 	providers.CanViewSpace = func(ctx context.Context, orgID, userID, spaceID string) (bool, error) {
 		if spacesSvc == nil {
 			return false, nil
@@ -899,6 +974,7 @@ func NewApp(
 	rtHandler.RegisterRoutes(apiMux, authHandler.RequireUser, authHandler.RequireAdmin, requireAutomationOrUser)
 	accessHandler.RegisterRoutes(apiMux)
 	projectsHandler.RegisterRoutes(apiMux)
+	channelsHandler.RegisterRoutes(apiMux)
 	machinesHandler.RegisterRoutes(apiMux)
 	threadsHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
 	hubHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
@@ -1041,6 +1117,8 @@ func NewApp(
 		AccessStore:      accessStore,
 		Projects:         projectsHandler,
 		ProjectsStore:    projectsStore,
+		Channels:         channelsHandler,
+		ChannelsStore:    channelsStore,
 		Machines:         machinesHandler,
 		MachinesStore:    machinesStore,
 		MachineTools:     machineTools,

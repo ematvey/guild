@@ -32,6 +32,9 @@ export const ThreadSidebar = memo(function ThreadSidebar({
   chatId,
   projectId,
   projectsDestination,
+  onOpenChannel,
+  onOpenChannelsHome,
+  onNewChannel,
   onNewChat,
   onNewChatInProject,
   onOpenProject,
@@ -64,6 +67,9 @@ export const ThreadSidebar = memo(function ThreadSidebar({
   chatId: string | null;
   projectId: string | null;
   projectsDestination: boolean;
+  onOpenChannel: (channelId: string) => void;
+  onOpenChannelsHome: () => void;
+  onNewChannel: () => void;
   onNewChat: () => void;
   onNewChatInProject: (project: PickedProject) => void;
   onOpenProject: (projectId: string) => void;
@@ -160,6 +166,20 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       onHistoryFilter={onHistoryFilter}
       chatId={chatId}
       projectId={projectId}
+      channelId={route.channels?.channelId ?? null}
+      channelsPageActive={route.channels !== undefined && route.channels !== null && route.channels.channelId === null}
+      onOpenChannel={(id) => {
+        closeMobile();
+        onOpenChannel(id);
+      }}
+      onOpenChannelsHome={() => {
+        closeMobile();
+        onOpenChannelsHome();
+      }}
+      onNewChannel={() => {
+        closeMobile();
+        onNewChannel();
+      }}
       onOpenChat={onOpenChat}
       onNewChatInProject={onNewChatInProject}
       onNewProject={onNewProject}

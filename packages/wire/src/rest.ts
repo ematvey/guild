@@ -1255,6 +1255,36 @@ export interface SpaceSummary {
   updated_at: string;
 }
 
+/** One Channel visible to the caller, with unread count, membership count, and effective permissions. */
+export interface ChannelSummary {
+  id: string;
+  name: string;
+  topic: string;
+  owner_user_id: string;
+  owner_label: string;
+  visibility: "private" | "shared" | "org";
+  access_level: "owner" | "edit" | "read";
+  archived: boolean;
+  last_seq: number;
+  last_message_at: string | null;
+  unread_count: number;
+  member_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** One durable message posted in a Channel. */
+export interface ChannelMessage {
+  id: string;
+  channel_id: string;
+  seq: number;
+  author_user_id: string | null;
+  author_label: string;
+  author_avatar_url: string | null;
+  body: string;
+  created_at: string;
+}
+
 /** One hierarchical folder inside a Space. */
 export interface SpaceFolder {
   id: string;

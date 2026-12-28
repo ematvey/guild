@@ -572,3 +572,77 @@ func TestProjectAccessRevokePrunesLocalFolderLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestChannelAccessKindAndAuthority(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	kind, err := access.ParseKind("channel")
+	if err != nil || kind != access.KindChannel {
+		t.Fatalf("ParseKind(channel) = (%q, %v), want %q", kind, err, access.KindChannel)
+	}
+
+	orgID := crypto.UUIDv7()
+	ownerID := crypto.UUIDv7()
+	editorID := crypto.UUIDv7()
+	adminID := crypto.UUIDv7()
+	privChannelID := crypto.UUIDv7()
+	sharedChannelID := crypto.UUIDv7()
+
+	mustExec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q, args...); err != nil {
+			t.Fatalf("exec %q: %v", q, err)
+		}
+	}
+
+	mustExec(`INSERT INTO orgs (id, name) VALUES ($1, 'Channel Org')`, orgID)
+	mustExec(`INSERT INTO users (id, org_id, email, password_hash, role, display_name)
+		VALUES ($1, $4, 'owner@example.com', 'hash', 'member', 'Owner'),
+		       ($2, $4, 'editor@example.com', 'hash', 'member', 'Editor'),
+		       ($3, $4, 'admin@example.com', 'hash', 'admin', 'Admin')`,
+		ownerID, editorID, adminID, orgID)
+	mustExec(`INSERT INTO channels (id, org_id, owner_user_id, name, visibility)
+		VALUES ($1, $3, $4, 'private-room', 'private'),
+		       ($2, $3, $4, 'shared-room', 'private')`,
+		privChannelID, sharedChannelID, orgID, ownerID)
+	mustExec(`INSERT INTO channel_access (channel_id, user_id, level) VALUES ($1, $2, 'edit')`, sharedChannelID, editorID)
+
+	store := access.NewStore(pool)
+
+	// Private unshared channel is hidden from admin.
+	if lv, err := store.Level(ctx, orgID, access.KindChannel, privChannelID, adminID, true); err != nil || lv != "" {
+		t.Fatalf("admin Level(privChannel) = (%q, %v), want empty", lv, err)
+	}
+	if ok, err := store.CanManage(ctx, orgID, access.KindChannel, privChannelID, adminID, true); err != nil || ok {
+		t.Fatalf("admin CanManage(privChannel) = (%v, %v), want (false, nil)", ok, err)
+	}
+
+	// Shared channel: editor has edit level but CanManage=false; owner & admin have CanManage=true.
+	if lv, err := store.Level(ctx, orgID, access.KindChannel, sharedChannelID, editorID, false); err != nil || lv != access.LevelEdit {
+		t.Fatalf("editor Level(sharedChannel) = (%q, %v), want edit", lv, err)
+	}
+	if ok, err := store.CanManage(ctx, orgID, access.KindChannel, sharedChannelID, editorID, false); err != nil || ok {
+		t.Fatalf("editor CanManage(sharedChannel) = (%v, %v), want (false, nil)", ok, err)
+	}
+	if ok, err := store.CanManage(ctx, orgID, access.KindChannel, sharedChannelID, ownerID, false); err != nil || !ok {
+		t.Fatalf("owner CanManage(sharedChannel) = (%v, %v), want (true, nil)", ok, err)
+	}
+	if ok, err := store.CanManage(ctx, orgID, access.KindChannel, sharedChannelID, adminID, true); err != nil || !ok {
+		t.Fatalf("admin CanManage(sharedChannel) = (%v, %v), want (true, nil)", ok, err)
+	}
+
+	// Replace works on channel.
+	if err := store.Replace(ctx, orgID, access.KindChannel, sharedChannelID, []access.Input{
+		{SubjectKind: access.SubjectOrg, Level: access.LevelRead},
+	}); err != nil {
+		t.Fatalf("Replace(channel): %v", err)
+	}
+	entries, err := store.Entries(ctx, orgID, access.KindChannel, sharedChannelID)
+	if err != nil || len(entries) != 1 || entries[0].SubjectKind != access.SubjectOrg {
+		t.Fatalf("Entries(channel) = (%+v, %v)", entries, err)
+	}
+}

@@ -58,7 +58,7 @@ var surfaceFrames = map[string]map[string]bool{
 		"hello": true, "pong": true, "auth_required": true, "displaced": true, "error": true,
 		"workspace_identity": true, "member_profile": true,
 		"agent_list": true, "agent_run": true, "agent_threads": true, "agent_routines": true,
-		"routine_list": true, "skill_catalog": true, "app_list": true, "space_list": true, "space_event": true, "member_connections": true, "mcp_server_clients": true, "profiles": true, "org_event": true,
+		"routine_list": true, "skill_catalog": true, "app_list": true, "space_list": true, "space_event": true, "channel_list": true, "channel_state": true, "channel_messages": true, "member_connections": true, "mcp_server_clients": true, "profiles": true, "org_event": true,
 		"thread_list": true, "chat_status": true, "thread_events": true, "sync_begin": true,
 		"thread_state": true, "sync_done": true, "live_frame": true, "subagent_tree": true,
 		"machine_status": true, "archived_thread_list": true, "project_list": true,
@@ -82,6 +82,7 @@ type SocketSink struct {
 	features           map[string]bool
 	viewSet            bool
 	viewChatID         string
+	viewChannelID      string
 	activityListQuery  *ActivityListQuery
 	activityChatID     string
 	activityRunID      string
@@ -154,6 +155,30 @@ func (s *SocketSink) CurrentView() (string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.viewChatID, s.viewSet
+}
+
+// SetChannelView updates the channel ID this member socket is currently viewing ("" means no channel).
+func (s *SocketSink) SetChannelView(channelID string) {
+	s.mu.Lock()
+	s.viewChannelID = channelID
+	s.mu.Unlock()
+}
+
+// MatchesChannel reports whether per-channel frames for channelID should be sent to this socket.
+func (s *SocketSink) MatchesChannel(channelID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.viewChannelID == "" || channelID == "" {
+		return false
+	}
+	return s.viewChannelID == channelID
+}
+
+// CurrentChannelView returns the channel ID currently synced on this socket ("" if none).
+func (s *SocketSink) CurrentChannelView() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.viewChannelID
 }
 
 // SetActivityList sets or clears the socket's active Activity conversation list subscription.

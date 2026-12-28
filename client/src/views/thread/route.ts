@@ -56,6 +56,11 @@ import {
   parseSpacesRoute,
   type SpacesRoute,
 } from "../spaces/spaces-route";
+import {
+  channelsRoutePath,
+  parseChannelsRoute,
+  type ChannelsRoute,
+} from "../channels/channels-route";
 import { DEFAULT_USAGE, parseUsageQuery, usageQueryString, type UsageQuery } from "../settings/usage-route";
 import type { GuildOAuthAuthorizeRequest } from "../../lib/api/settings";
 
@@ -103,6 +108,8 @@ export interface ChatRoute {
   apps?: AppsRoute | null;
   /** The Spaces page route; absent or null when the URL is not one. */
   spaces?: SpacesRoute | null;
+  /** The Channels surface route (`/channels`, `/channels/<id>`); absent or null when the URL is not one. */
+  channels?: ChannelsRoute | null;
   /** Which rail panel tab the URL names: /chats or /settings. */
   tab: "chats" | "settings";
   /** The addressed scratch composer: /chats/new or
@@ -173,6 +180,7 @@ export function isPersonalSettingsRoute(route: ChatRoute): boolean {
     route.agents === null &&
     (route.apps ?? null) === null &&
     (route.spaces ?? null) === null &&
+    (route.channels ?? null) === null &&
     !route.projectsPage &&
     !route.connectionsPage
   );
@@ -424,6 +432,22 @@ const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
       usage,
     };
   }
+  if (parts[0] === "channels" && !orgPrefixed) {
+    const channels = parseChannelsRoute(parts.slice(1));
+    return {
+      chatId: null,
+      projectId: null,
+      overlay: null,
+      skills: null,
+      agents: null,
+      channels,
+      tab: "chats",
+      newChat: false,
+      settingsSection: null,
+      settingsDetail: null,
+      usage,
+    };
+  }
   if (parts[0] === "settings") {
     // Bare /settings normalizes to the default section (/settings/account,
     // via the pane effect); a section (and optional sub-page detail)
@@ -651,6 +675,7 @@ export interface RoutePatch {
   agents?: AgentsRoute | null;
   apps?: AppsRoute | null;
   spaces?: SpacesRoute | null;
+  channels?: ChannelsRoute | null;
   tab?: ChatRoute["tab"];
   newChat?: boolean;
   settingsSection?: string | null;
@@ -675,6 +700,7 @@ export const CHAT_ROOT = {
   skills: null,
   apps: null,
   spaces: null,
+  channels: null,
   newChat: false,
 } as const satisfies RoutePatch;
 
@@ -682,9 +708,12 @@ export const CHAT_ROOT = {
  *  so the URL always reflects what is on screen. Pure for tests. */
 export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute => {
   const opensSpaces = next.spaces !== undefined && next.spaces !== null;
-  const chatId = "chatId" in next ? (next.chatId as string | null) : opensSpaces ? null : route.chatId;
-  const projectId = "projectId" in next ? (next.projectId as string | null) : opensSpaces ? null : route.projectId;
-  const ov = "overlay" in next ? (next.overlay as ChatOverlay) : opensSpaces ? null : route.overlay;
+  const opensChannels = next.channels !== undefined && next.channels !== null;
+  const chatId =
+    "chatId" in next ? (next.chatId as string | null) : opensSpaces || opensChannels ? null : route.chatId;
+  const projectId =
+    "projectId" in next ? (next.projectId as string | null) : opensSpaces || opensChannels ? null : route.projectId;
+  const ov = "overlay" in next ? (next.overlay as ChatOverlay) : opensSpaces || opensChannels ? null : route.overlay;
   // The skills page is replaced by anything that names a chat or opens a
   // dialog overlay — those are chat-context surfaces. An overlay close
   // (overlay: null) keeps it: the dialog was rendered over the skills page.
@@ -695,7 +724,11 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
   const sk =
     "skills" in next
       ? (next.skills as SkillsRoute | null)
-      : "chatId" in next || (next.overlay !== undefined && next.overlay !== null) || opensApps || opensSpaces
+      : "chatId" in next ||
+          (next.overlay !== undefined && next.overlay !== null) ||
+          opensApps ||
+          opensSpaces ||
+          opensChannels
         ? null
         : route.skills;
   // The agents surface is chat-independent too: naming an agents route
@@ -703,7 +736,11 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
   const ag =
     "agents" in next
       ? (next.agents as AgentsRoute | null)
-      : "chatId" in next || (next.overlay !== undefined && next.overlay !== null) || opensApps || opensSpaces
+      : "chatId" in next ||
+          (next.overlay !== undefined && next.overlay !== null) ||
+          opensApps ||
+          opensSpaces ||
+          opensChannels
         ? null
         : route.agents;
   // The Apps page is chat-independent like the others.
@@ -714,6 +751,7 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
           (next.overlay !== undefined && next.overlay !== null) ||
           opensOther ||
           opensSpaces ||
+          opensChannels ||
           "tab" in next
         ? null
         : (route.apps ?? null);
@@ -725,19 +763,34 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
           (next.overlay !== undefined && next.overlay !== null) ||
           opensOther ||
           opensApps ||
+          opensChannels ||
           "tab" in next ||
           next.projectsPage === true ||
           next.connectionsPage === true
         ? null
         : (route.spaces ?? null);
+  // The Channels surface is chat-independent like Spaces and Apps.
+  const ch =
+    "channels" in next
+      ? (next.channels as ChannelsRoute | null)
+      : "chatId" in next ||
+          (next.overlay !== undefined && next.overlay !== null) ||
+          opensOther ||
+          opensApps ||
+          opensSpaces ||
+          "tab" in next ||
+          next.projectsPage === true ||
+          next.connectionsPage === true
+        ? null
+        : (route.channels ?? null);
   // A surface owns the whole address, so the tab is the chat root's — the
   // parse of a surface URL agrees. Keeping the tab the surface was opened
   // from would leave route state that the URL does not spell.
-  const onSurface = sk !== null || ag !== null || ap !== null || sp !== null;
+  const onSurface = sk !== null || ag !== null || ap !== null || sp !== null || ch !== null;
   const tab = onSurface ? "chats" : (next.tab ?? (projectId ? "chats" : route.tab));
   // The scratch composer is chatless: it drops with any open thread,
-  // overlay, skills page, agents page, apps page, or spaces page, and never
-  // rides on Settings.
+  // overlay, skills page, agents page, apps page, spaces page, or channels
+  // page, and never rides on Settings.
   const newChat =
     ("newChat" in next ? !!next.newChat : route.newChat) &&
     chatId === null &&
@@ -746,6 +799,7 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
     ag === null &&
     ap === null &&
     sp === null &&
+    ch === null &&
     tab !== "settings";
   // The Settings tab owns its section in the URL: a navigation naming a
   // section/detail carries it, one leaving the tab drops it, and a
@@ -755,7 +809,7 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
   const settingsSection =
     "settingsSection" in next
       ? (next.settingsSection as string | null)
-      : tab === "settings" && sk === null && ag === null && ap === null && sp === null
+      : tab === "settings" && sk === null && ag === null && ap === null && sp === null && ch === null
         ? route.settingsSection
         : null;
   const settingsDetail =
@@ -763,7 +817,7 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
       ? (next.settingsDetail as string | null)
       : "settingsSection" in next
         ? null
-        : tab === "settings" && sk === null && ag === null && ap === null && sp === null
+        : tab === "settings" && sk === null && ag === null && ap === null && sp === null && ch === null
           ? route.settingsDetail
           : null;
   // The preview pane belongs to a thread: naming another chat closes it, and
@@ -835,6 +889,7 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
     agents: ag,
     ...(ap === null ? {} : { apps: ap }),
     ...(sp === null ? {} : { spaces: sp }),
+    ...(ch === null ? {} : { channels: ch }),
     tab,
     newChat,
     settingsSection,
@@ -861,7 +916,8 @@ export const canonicalSurfacePath = (route: ChatRoute, pathname: string): string
     route.agents === null &&
     route.skills === null &&
     (route.apps ?? null) === null &&
-    (route.spaces ?? null) === null
+    (route.spaces ?? null) === null &&
+    (route.channels ?? null) === null
   )
     return null;
   const canonical = chatRoutePath(
@@ -877,6 +933,7 @@ export const canonicalSurfacePath = (route: ChatRoute, pathname: string): string
     DEFAULT_USAGE,
     route.apps ?? null,
     route.spaces ?? null,
+    route.channels ?? null,
   ).split("?")[0];
   const want = pathSegments(canonical);
   const have = pathSegments(pathname);
@@ -897,11 +954,13 @@ export const chatRoutePath = (
   usage: UsageQuery = DEFAULT_USAGE,
   apps: AppsRoute | null = null,
   spaces: SpacesRoute | null = null,
+  channels: ChannelsRoute | null = null,
 ): string => {
   // The agents surface is chat-independent: its route owns the whole URL.
   if (agents !== null) return agentsRoutePath(agents);
   if (apps !== null) return appsRoutePath(apps);
   if (spaces !== null) return spacesRoutePath(spaces);
+  if (channels !== null) return channelsRoutePath(channels);
   // Skills is chat-independent — top-level URL that replaces the chat view.
   if (skills !== null) return skillsRoutePath(skills);
   // The scratch composer can carry an explicit project binding.
@@ -1006,7 +1065,8 @@ export function canonicalRoute(route: ChatRoute, ctx: RouteContext): RoutePatch 
     route.skills === null &&
     a === null &&
     (route.apps ?? null) === null &&
-    (route.spaces ?? null) === null
+    (route.spaces ?? null) === null &&
+    (route.channels ?? null) === null
   ) {
     const shown = canonicalSettings(route.settingsSection, route.settingsDetail, ctx.role);
     if (shown.section !== route.settingsSection || shown.detail !== route.settingsDetail) {

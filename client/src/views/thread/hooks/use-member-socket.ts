@@ -55,6 +55,7 @@ import { activityListQuery, type AgentsRoute } from "../../agents/agents-route";
 import { applyOrgEvent, applySkillCatalog } from "../../skills/skills-store";
 import { applyAppList } from "../../apps/apps-store";
 import { applySpaceEvent, applySpaceList } from "../../spaces/spaces-store";
+import { applyChannelList, applyChannelMessages, applyChannelState } from "../../channels/channels-store";
 import { applyMemberConnections } from "../../connections/connections-store";
 import { applyGuildMcpServerClients } from "../../settings/mcp-server-store";
 import { applyWorkProfiles } from "../work-profiles-store";
@@ -83,6 +84,8 @@ export interface MemberSocketDeps {
   notificationScope?: string;
   /** Current Activity route (if viewing Org Activity) for live sync subscriptions. */
   agentsRoute?: AgentsRoute | null;
+  /** Currently open channel id (`/channels/<id>`) for live sync subscriptions. */
+  openChannelId?: string | null;
   /** Current member role for Activity list queries. */
   role?: string;
   /** Optional callback invoked when the server pushes an authoritative `chat_deleted` frame. */
@@ -99,11 +102,14 @@ export function useMemberSocket(deps: MemberSocketDeps) {
     recoverMissingChatRef,
     notificationScope,
     agentsRoute = null,
+    openChannelId = null,
     role = "member",
     onChatDeleted,
   } = deps;
   const agentsRouteRef = useRef<AgentsRoute | null>(agentsRoute);
   agentsRouteRef.current = agentsRoute;
+  const openChannelIdRef = useRef<string | null>(openChannelId);
+  openChannelIdRef.current = openChannelId;
   const roleRef = useRef<string>(role);
   roleRef.current = role;
   const { store, retireSendPending, openChatIdRef, onThreadStateApplied, applyChatTree, cancelPending } = thread;
@@ -315,6 +321,9 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       onAppList: applyAppList,
       onSpaceList: (spaces, canCreate, deletedSpaces) => applySpaceList(spaces, canCreate, deletedSpaces),
       onSpaceEvent: applySpaceEvent,
+      onChannelList: applyChannelList,
+      onChannelState: applyChannelState,
+      onChannelMessages: applyChannelMessages,
       onMemberConnections: applyMemberConnections,
       onMcpServerClients: applyGuildMcpServerClients,
       onProfiles: applyWorkProfiles,
@@ -444,6 +453,7 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       onDisplaced: () => toast.error("This chat connection was replaced"),
       onAuthRequired: () => live().signOut(),
       getOpenChatId: () => openChatIdRef.current,
+      getOpenChannelId: () => openChannelIdRef.current,
       isChatSynced: (cid) => store.isChatSynced(cid),
       getOpenActivityList: () => activityListQuery(agentsRouteRef.current, roleRef.current),
       getOpenActivityChatId: () => (agentsRouteRef.current?.view === "chat" ? agentsRouteRef.current.chatId : null),
@@ -502,6 +512,15 @@ export function useMemberSocket(deps: MemberSocketDeps) {
   useEffect(() => {
     if (agentsRoute !== null) socketRef.current?.resync();
   }, [agentsRoute, role]);
+
+  // Re-subscribe when opening, switching, or leaving channels.
+  const prevChannelIdRef = useRef<string | null>(openChannelId);
+  useEffect(() => {
+    if (prevChannelIdRef.current !== openChannelId) {
+      prevChannelIdRef.current = openChannelId;
+      socketRef.current?.resync();
+    }
+  }, [openChannelId]);
 
   return { socketRef, syncingChatsRef };
 }

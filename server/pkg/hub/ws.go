@@ -676,6 +676,9 @@ func (h *Handler) readerLoop(
 			if frame.ChatID != nil {
 				req.ChatID = *frame.ChatID
 			}
+			if frame.ChannelID != nil {
+				req.ChannelID = *frame.ChannelID
+			}
 			if frame.ActivityChatID != nil {
 				req.ActivityChatID = *frame.ActivityChatID
 			}

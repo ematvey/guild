@@ -10,7 +10,9 @@
       "types": [
         "WsClientMsg",
         "WsServerMsg",
-        "AssistantOption"
+        "AssistantOption",
+        "ChannelSummary",
+        "ChannelMessage"
       ],
       "aliases": [
         "ws_message",

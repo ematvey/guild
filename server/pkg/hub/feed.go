@@ -19,6 +19,7 @@ import (
 // SyncRequest carries every view subscription requested by a client sync frame.
 type SyncRequest struct {
 	ChatID         string
+	ChannelID      string
 	ActivityList   *ActivityListQuery
 	ActivityChatID string
 	RunID          string
@@ -49,6 +50,9 @@ type SnapshotProviders struct {
 	CanCreateSpace       func(ctx context.Context, orgID, userID string) (bool, error)
 	CanViewSpace         func(ctx context.Context, orgID, userID, spaceID string) (bool, error)
 	SpaceEventSnapshot   func(ctx context.Context, orgID, userID, spaceID, documentID, kind string) (SpaceEventSnapshotPayload, error)
+	Channels             func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
+	ChannelState         func(ctx context.Context, orgID, userID, channelID string) (channel json.RawMessage, messages json.RawMessage, hasMore bool, err error)
+	ChannelMessages      func(ctx context.Context, orgID, userID, channelID string, afterSeq int64) (json.RawMessage, error)
 	MemberConnections    func(ctx context.Context, orgID, userID string) (int, json.RawMessage, error)
 	MCPServerClients     func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	WorkProfiles         func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
@@ -158,6 +162,45 @@ func NewFeedForwarder(
 		f.PushThreadState(ctx, chatID)
 	}
 	return f
+}
+
+// SetChannelListProvider configures the provider for channel_list snapshots.
+func (f *FeedForwarder) SetChannelListProvider(fn func(ctx context.Context, orgID, userID string) (json.RawMessage, error)) {
+	f.providers.Channels = fn
+}
+
+// SetChannelStateProvider configures the provider for channel_state snapshots on sync.
+func (f *FeedForwarder) SetChannelStateProvider(fn func(ctx context.Context, orgID, userID, channelID string) (channel json.RawMessage, messages json.RawMessage, hasMore bool, err error)) {
+	f.providers.ChannelState = fn
+}
+
+// SetChannelMessageProvider configures the provider for incremental channel_messages pushes.
+func (f *FeedForwarder) SetChannelMessageProvider(fn func(ctx context.Context, orgID, userID, channelID string, afterSeq int64) (json.RawMessage, error)) {
+	f.providers.ChannelMessages = fn
+}
+
+func (f *FeedForwarder) syncChannelToMember(ctx context.Context, member *LiveMember, channelID string) error {
+	member.Sink.StartSync()
+	member.Sink.SetChannelView(channelID)
+	member.Sink.SendSync(ServerFrame{Type: "sync_begin", ChatID: channelID})
+	defer member.Sink.SendSync(ServerFrame{Type: "sync_done", ChatID: channelID})
+
+	ch, msgs, hasMore, err := f.providers.ChannelState(ctx, member.OrgID, member.UserID, channelID)
+	if err != nil {
+		member.Sink.SetChannelView("")
+		member.Sink.SendSync(ServerFrame{Type: "error", Message: "channel unavailable"})
+		return err
+	}
+	if len(msgs) == 0 {
+		msgs = json.RawMessage("[]")
+	}
+	member.Sink.SendSync(ServerFrame{
+		Type:     "channel_state",
+		Channel:  ch,
+		Messages: msgs,
+		HasMore:  BoolPtr(hasMore),
+	})
+	return nil
 }
 
 // Start subscribes to all PostgreSQL NOTIFY channels on notifyHub.
@@ -559,6 +602,16 @@ func (f *FeedForwarder) syncMember(ctx context.Context, member *LiveMember, user
 		f.pushActivityRunToSink(ctx, member, user, req.RunID)
 	}
 
+	// Update Channel view subscription and emit channel_state inside sync_begin..sync_done.
+	if req.ChannelID == "" {
+		member.Sink.SetChannelView("")
+	} else if f.providers.ChannelState != nil && sinkAllows(member.Sink, "channel_state") && sinkAllows(member.Sink, "sync_begin") {
+		if err := f.syncChannelToMember(ctx, member, req.ChannelID); err != nil && req.ChatID == "" {
+			member.Sink.SetView("")
+			return err
+		}
+	}
+
 	if req.ChatID == "" || f.store == nil || !sinkAllows(member.Sink, "sync_begin") {
 		member.Sink.SetView("")
 		return nil
@@ -647,6 +700,15 @@ func (f *FeedForwarder) HandleRoleChange(ctx context.Context, member *LiveMember
 	if f.providers.Spaces != nil && sinkAllows(member.Sink, "space_list") {
 		if raw, err := f.providers.Spaces(ctx, member.OrgID, member.UserID); err == nil {
 			member.Sink.Send(f.buildSpaceListFrame(ctx, member.OrgID, member.UserID, raw))
+		}
+	}
+	// Refresh member's visible Channels on any role change.
+	if f.providers.Channels != nil && sinkAllows(member.Sink, "channel_list") {
+		if raw, err := f.providers.Channels(ctx, member.OrgID, member.UserID); err == nil {
+			if len(raw) == 0 {
+				raw = json.RawMessage("[]")
+			}
+			member.Sink.Send(ServerFrame{Type: "channel_list", Channels: raw})
 		}
 	}
 	// Refresh Control Center admin execution profiles on admin promotion or demotion.
@@ -919,6 +981,16 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 								}
 							}
 						}
+						if f.providers.Channels != nil {
+							for _, uid := range f.hub.MemberUsersOfOrg(msg.OrgID) {
+								if raw, err := f.providers.Channels(ctx, msg.OrgID, uid); err == nil {
+									if len(raw) == 0 {
+										raw = json.RawMessage("[]")
+									}
+									f.sendToUser(uid, ServerFrame{Type: "channel_list", Channels: raw})
+								}
+							}
+						}
 					}
 					break
 				}
@@ -1139,6 +1211,76 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 						}
 					}
 					f.sendToUser(uid, ev)
+				}
+			}
+		}
+	case "guild_channels":
+		var msg struct {
+			OrgID     string `json:"org_id"`
+			ChannelID string `json:"channel_id"`
+			UserID    string `json:"user_id"`
+		}
+		if json.Unmarshal([]byte(payload), &msg) == nil && msg.OrgID != "" && f.providers.Channels != nil {
+			users := f.hub.MemberUsersOfOrg(msg.OrgID)
+			if msg.UserID != "" {
+				users = []string{msg.UserID}
+			}
+			for _, uid := range users {
+				if uid == "" {
+					continue
+				}
+				if raw, err := f.providers.Channels(ctx, msg.OrgID, uid); err == nil {
+					if len(raw) == 0 {
+						raw = json.RawMessage("[]")
+					}
+					f.sendToUser(uid, ServerFrame{Type: "channel_list", Channels: raw})
+				}
+			}
+		}
+	case "guild_channel_messages":
+		var msg struct {
+			OrgID     string          `json:"org_id"`
+			ChannelID string          `json:"channel_id"`
+			Seq       int64           `json:"seq"`
+			AfterSeq  int64           `json:"after_seq"`
+			Messages  json.RawMessage `json:"messages"`
+		}
+		if json.Unmarshal([]byte(payload), &msg) == nil && msg.OrgID != "" && msg.ChannelID != "" {
+			afterSeq := msg.AfterSeq
+			if afterSeq <= 0 && msg.Seq > 0 {
+				afterSeq = msg.Seq - 1
+			}
+			for _, m := range f.hub.MembersOfOrg(msg.OrgID) {
+				if m == nil || m.Sink == nil || !m.Sink.MatchesChannel(msg.ChannelID) || !sinkAllows(m.Sink, "channel_messages") {
+					continue
+				}
+				if f.providers.ChannelMessages != nil {
+					if raw, err := f.providers.ChannelMessages(ctx, m.OrgID, m.UserID, msg.ChannelID, afterSeq); err == nil && len(raw) > 0 && string(raw) != "[]" && string(raw) != "null" {
+						m.Sink.Send(ServerFrame{
+							Type:      "channel_messages",
+							ChannelID: msg.ChannelID,
+							Messages:  raw,
+						})
+					}
+				} else if len(msg.Messages) > 0 && string(msg.Messages) != "null" {
+					m.Sink.Send(ServerFrame{
+						Type:      "channel_messages",
+						ChannelID: msg.ChannelID,
+						Messages:  msg.Messages,
+					})
+				}
+			}
+			if f.providers.Channels != nil {
+				for _, uid := range f.hub.MemberUsersOfOrg(msg.OrgID) {
+					if uid == "" {
+						continue
+					}
+					if raw, err := f.providers.Channels(ctx, msg.OrgID, uid); err == nil {
+						if len(raw) == 0 {
+							raw = json.RawMessage("[]")
+						}
+						f.sendToUser(uid, ServerFrame{Type: "channel_list", Channels: raw})
+					}
 				}
 			}
 		}
@@ -1885,6 +2027,19 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 			return nil
 		})
 	}
+	if f.providers.Channels != nil && sinkAllows(sink, "channel_list") {
+		run("channel_list", func(pctx context.Context) error {
+			raw, err := f.providers.Channels(pctx, orgID, userID)
+			if err != nil {
+				return err
+			}
+			if len(raw) == 0 {
+				raw = json.RawMessage("[]")
+			}
+			sink.Send(ServerFrame{Type: "channel_list", Channels: raw})
+			return nil
+		})
+	}
 	if f.providers.MemberConnections != nil && sinkAllows(sink, "member_connections") {
 		run("member_connections", func(pctx context.Context) error {
 			missing, conns, err := f.providers.MemberConnections(pctx, orgID, userID)
@@ -2241,6 +2396,24 @@ func (f *FeedForwarder) handleReconnect() {
 		}
 		if runID := m.Sink.ActivityRunID(); runID != "" && sinkAllows(m.Sink, "activity_run") {
 			f.pushActivityRunToSink(ctx, m, u, runID)
+		}
+
+		// Refresh open Channel view on reconnect.
+		if chID := m.Sink.CurrentChannelView(); chID != "" && f.providers.ChannelState != nil && sinkAllows(m.Sink, "channel_state") {
+			ch, msgs, hasMore, err := f.providers.ChannelState(ctx, m.OrgID, m.UserID, chID)
+			if err != nil {
+				m.Sink.SetChannelView("")
+			} else {
+				if len(msgs) == 0 {
+					msgs = json.RawMessage("[]")
+				}
+				m.Sink.Send(ServerFrame{
+					Type:     "channel_state",
+					Channel:  ch,
+					Messages: msgs,
+					HasMore:  BoolPtr(hasMore),
+				})
+			}
 		}
 
 		// Refresh open Thread view (thread_state, context_usage, subagent_tree, chat_tree)
