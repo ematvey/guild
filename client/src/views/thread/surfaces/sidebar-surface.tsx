@@ -1,7 +1,7 @@
 import { memo, useCallback } from "react";
 import type { PickedProject } from "../../projects/projects";
 import { useChannelList } from "../../channels/channels-store";
-import { ChatsPanel } from "../../sidebar/chats-panel";
+import { ChatsPanel, type ChatsPanelMode } from "../../sidebar/chats-panel";
 import {
   archivedProjectsStore,
   chatPaginationStore,
@@ -15,6 +15,7 @@ import { useChatActions } from "../hooks/use-chat-actions";
 import type { ChatRoute } from "../route";
 
 export const SidebarSurface = memo(function SidebarSurface({
+  mode = "all",
   historyFilter,
   onHistoryFilter,
   chatId,
@@ -33,6 +34,7 @@ export const SidebarSurface = memo(function SidebarSurface({
   onOpenChatDeleted,
   onOpenChatMoved,
 }: {
+  mode?: ChatsPanelMode;
   historyFilter?: ChatRoute["historyFilter"];
   onHistoryFilter?: (filter: ChatRoute["historyFilter"] | null) => void;
   /** The chat selected by the route. */
@@ -149,6 +151,7 @@ export const SidebarSurface = memo(function SidebarSurface({
 
   return (
     <ChatsPanel
+      mode={mode}
       historyFilter={historyFilter}
       onHistoryFilter={onHistoryFilter}
       grouping={grouping}

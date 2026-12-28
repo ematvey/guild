@@ -108,7 +108,10 @@ function ChatSection({
   );
 }
 
+export type ChatsPanelMode = "all" | "chats" | "channels" | "projects";
+
 export const ChatsPanel = memo(function ChatsPanel({
+  mode = "all",
   grouping,
   historyFilter,
   onHistoryFilter,
@@ -153,6 +156,7 @@ export const ChatsPanel = memo(function ChatsPanel({
   loadingMoreArchived = false,
   onLoadMoreArchived,
 }: {
+  mode?: ChatsPanelMode;
   grouping: SidebarGrouping;
   historyFilter?: "chats" | "tasks";
   onHistoryFilter?: (filter: "chats" | "tasks" | null) => void;
@@ -424,7 +428,7 @@ export const ChatsPanel = memo(function ChatsPanel({
           ]
         : [],
     ),
-    ...(projects ?? []).flatMap((project) =>
+    ...(mode === "chats" ? [] : (projects ?? [])).flatMap((project) =>
       project.pinned_at
         ? [{ id: project.id, rank: project.pin_rank, time: project.pinned_at, render: () => renderProject(project) }]
         : [],
@@ -464,6 +468,7 @@ export const ChatsPanel = memo(function ChatsPanel({
   // by the server, so they do not mark the pagination frontier. A failed page
   // waits for a user retry instead of retrying on every loading-state render.
   useEffect(() => {
+    if (mode === "channels" || mode === "projects") return;
     if (loadingChats || !sections.recent || !chronologicalCutoff) return;
     const cutoffMs = chatActivityMs(chronologicalCutoff);
     const scopeNeedsRows = (chats: ChatSummary[]) => {
@@ -500,12 +505,70 @@ export const ChatsPanel = memo(function ChatsPanel({
     projectPageFailed,
     onLoadMoreProject,
     grouping,
+    mode,
   ]);
+
+  const activeChannels = (channels ?? []).filter((c) => !c.archived);
+  const renderChannelRow = (channel: ChannelSummary) => {
+    const isActive = channel.id === channelId;
+    const hasUnread = !isActive && channel.unread_count > 0;
+    return (
+      <button
+        key={channel.id}
+        type="button"
+        aria-current={isActive ? "page" : undefined}
+        onClick={() => onOpenChannel?.(channel.id)}
+        className={`flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm transition-colors pointer-coarse:h-10 ${
+          isActive
+            ? "bg-sidebar-accent font-medium text-sidebar-foreground"
+            : hasUnread
+              ? "font-semibold text-sidebar-foreground hover:bg-sidebar-accent"
+              : "text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-foreground"
+        }`}
+      >
+        <Icon
+          icon={channel.visibility === "private" ? LockIcon : HashtagIcon}
+          className="size-3.5 shrink-0 text-muted-foreground"
+          aria-hidden="true"
+        />
+        <FadeText className="min-w-0 flex-1 whitespace-nowrap">{channel.name}</FadeText>
+        {hasUnread && (
+          <span className="flex shrink-0 items-center gap-1.5">
+            <span className="size-1.5 rounded-full bg-blue-500" aria-hidden="true" />
+            <span className="text-xs font-medium tabular-nums text-muted-foreground">{channel.unread_count}</span>
+          </span>
+        )}
+      </button>
+    );
+  };
+
+  if (mode === "channels") {
+    return (
+      <div className="flex min-h-0 w-full flex-1 flex-col text-sm">
+        <div className="space-y-0.5 px-2 py-2">
+          {channels === null && <SkeletonRows rows={3} className="[&>div]:h-8 [&>div]:px-2" />}
+          {channels !== null && channels !== undefined && activeChannels.length === 0 && (
+            <p className="px-2 py-1.5 text-sm text-muted-foreground">No channels yet.</p>
+          )}
+          {activeChannels.map(renderChannelRow)}
+        </div>
+      </div>
+    );
+  }
+
+  const showPinned = mode === "all" || mode === "chats";
+  const showChannels = mode === "all" && (channels !== undefined || onNewChannel !== undefined);
+  const showProjects = mode === "all" || mode === "projects";
+  const showChats = mode === "all" || mode === "chats";
+  const showArchivedProjects = mode === "all" || mode === "projects";
+  const showArchivedChats = mode === "all" || mode === "chats";
+  const showArchivedSection =
+    mode === "all" || mode === "chats" || (mode === "projects" && Boolean(archivedProjects?.length));
 
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col text-sm">
-      <div className="px-2">
-        {(pins.length > 0 || dragged !== null) && (
+      <div className={mode === "all" ? "px-2" : "px-2 pt-2"}>
+        {showPinned && (pins.length > 0 || dragged !== null) && (
           <ChatSection
             label="Pinned"
             open={sections.pinned}
@@ -550,7 +613,7 @@ export const ChatsPanel = memo(function ChatsPanel({
             ))}
           </ChatSection>
         )}
-        {(channels !== undefined || onNewChannel !== undefined) && (
+        {showChannels && (
           <ChatSection
             label="Channels"
             open={sections.channels}
@@ -572,149 +635,123 @@ export const ChatsPanel = memo(function ChatsPanel({
             }
           >
             {channels === null && <SkeletonRows rows={2} className="[&>div]:h-8 [&>div]:px-2" />}
-            {channels !== null && channels !== undefined && channels.filter((c) => !c.archived).length === 0 && (
+            {channels !== null && channels !== undefined && activeChannels.length === 0 && (
               <p className="px-2 py-1 text-sm text-muted-foreground">No channels yet.</p>
             )}
-            {(channels ?? [])
-              .filter((c) => !c.archived)
-              .map((channel) => {
-                const isActive = channel.id === channelId;
-                const hasUnread = !isActive && channel.unread_count > 0;
-                return (
-                  <button
-                    key={channel.id}
-                    type="button"
-                    aria-current={isActive ? "page" : undefined}
-                    onClick={() => onOpenChannel?.(channel.id)}
-                    className={`flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm transition-colors pointer-coarse:h-10 ${
-                      isActive
-                        ? "bg-sidebar-accent font-medium text-sidebar-foreground"
-                        : hasUnread
-                          ? "font-semibold text-sidebar-foreground hover:bg-sidebar-accent"
-                          : "text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-foreground"
-                    }`}
-                  >
-                    <Icon
-                      icon={channel.visibility === "private" ? LockIcon : HashtagIcon}
-                      className="size-3.5 shrink-0 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                    <FadeText className="min-w-0 flex-1 whitespace-nowrap">{channel.name}</FadeText>
-                    {hasUnread && (
-                      <span className="shrink-0 text-xs font-medium tabular-nums text-muted-foreground">
-                        {channel.unread_count}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+            {activeChannels.map(renderChannelRow)}
           </ChatSection>
         )}
-        <ChatSection
-          label="Projects"
-          open={sections.projects}
-          onToggle={() => toggleSection("projects")}
-          onLabelClick={onOpenProjectsDirectory}
-          active={projectsPageActive}
-          action={
-            onNewProject && (
+        {showProjects && (
+          <ChatSection
+            label="Projects"
+            open={sections.projects}
+            onToggle={() => toggleSection("projects")}
+            onLabelClick={onOpenProjectsDirectory}
+            active={projectsPageActive}
+            action={
+              onNewProject && (
+                <button
+                  type="button"
+                  onClick={onNewProject}
+                  aria-label="New project"
+                  title="New project"
+                  className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground pointer-coarse:size-8"
+                >
+                  <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
+                </button>
+              )
+            }
+          >
+            {projects === null && <SkeletonRows rows={3} className="[&>div]:h-8 [&>div]:px-2" />}
+            {projects !== null && projects.length === 0 && (
+              <p className="px-2 py-1 text-sm text-muted-foreground">No projects yet.</p>
+            )}
+            {(projects ?? []).map((project) => renderProject(project))}
+          </ChatSection>
+        )}
+        {showChats && (
+          <ChatSection
+            label={historyFilter === "chats" ? "Chats" : historyFilter === "tasks" ? "Tasks" : "Chats"}
+            open={sections.recent}
+            onToggle={() => toggleSection("recent")}
+            action={
+              onHistoryFilter && (
+                <Select
+                  value={historyFilter ?? "all"}
+                  onValueChange={(value) => {
+                    onHistoryFilter(value === "chats" || value === "tasks" ? value : null);
+                  }}
+                >
+                  <SelectTrigger
+                    aria-label="Filter history"
+                    className="size-7 shrink-0 justify-center border-0 bg-transparent p-0 text-muted-foreground shadow-none hover:bg-sidebar-accent hover:text-sidebar-foreground pointer-coarse:size-8"
+                  />
+                  <SelectContent>
+                    <SelectItem value="all" className="text-sm">
+                      Chats and tasks
+                    </SelectItem>
+                    <SelectItem value="chats" className="text-sm">
+                      Chats
+                    </SelectItem>
+                    <SelectItem value="tasks" className="text-sm">
+                      Tasks
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              )
+            }
+          >
+            {loadingChats && <SkeletonRows rows={5} className="[&>div]:h-8 [&>div]:px-2" />}
+            {!loadingChats && displayedChats.map((chat) => renderChat(chat))}
+            {!loadingChats && (history.length > recentLimit || hasMoreRecent || hasMoreRecentProjects) && (
               <button
                 type="button"
-                onClick={onNewProject}
-                aria-label="New project"
-                title="New project"
-                className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground pointer-coarse:size-8"
-              >
-                <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
-              </button>
-            )
-          }
-        >
-          {projects === null && <SkeletonRows rows={3} className="[&>div]:h-8 [&>div]:px-2" />}
-          {projects !== null && projects.length === 0 && (
-            <p className="px-2 py-1 text-sm text-muted-foreground">No projects yet.</p>
-          )}
-          {(projects ?? []).map((project) => renderProject(project))}
-        </ChatSection>
-        <ChatSection
-          label={historyFilter === "chats" ? "Chats" : historyFilter === "tasks" ? "Tasks" : "Chats"}
-          open={sections.recent}
-          onToggle={() => toggleSection("recent")}
-          action={
-            onHistoryFilter && (
-              <Select
-                value={historyFilter ?? "all"}
-                onValueChange={(value) => {
-                  onHistoryFilter(value === "chats" || value === "tasks" ? value : null);
+                disabled={loadingMoreRecent || loadingMoreRecentProjects}
+                onClick={() => {
+                  const nextLimit = recentLimit + RECENT_PAGE_STEP;
+                  setLimits((current) => ({ ...current, recent: nextLimit }));
+                  if (hasMoreRecent) onLoadMoreRecent?.();
+                  for (const pid of recentProjectIdsWithMore) onLoadMoreProject?.(pid);
                 }}
+                className="ml-1.5 mt-1 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
               >
-                <SelectTrigger
-                  aria-label="Filter history"
-                  className="size-7 shrink-0 justify-center border-0 bg-transparent p-0 text-muted-foreground shadow-none hover:bg-sidebar-accent hover:text-sidebar-foreground pointer-coarse:size-8"
-                />
-                <SelectContent>
-                  <SelectItem value="all" className="text-sm">
-                    Chats and tasks
-                  </SelectItem>
-                  <SelectItem value="chats" className="text-sm">
-                    Chats
-                  </SelectItem>
-                  <SelectItem value="tasks" className="text-sm">
-                    Tasks
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            )
-          }
-        >
-          {loadingChats && <SkeletonRows rows={5} className="[&>div]:h-8 [&>div]:px-2" />}
-          {!loadingChats && displayedChats.map((chat) => renderChat(chat))}
-          {!loadingChats && (history.length > recentLimit || hasMoreRecent || hasMoreRecentProjects) && (
-            <button
-              type="button"
-              disabled={loadingMoreRecent || loadingMoreRecentProjects}
-              onClick={() => {
-                const nextLimit = recentLimit + RECENT_PAGE_STEP;
-                setLimits((current) => ({ ...current, recent: nextLimit }));
-                if (hasMoreRecent) onLoadMoreRecent?.();
-                for (const pid of recentProjectIdsWithMore) onLoadMoreProject?.(pid);
-              }}
-              className="ml-1.5 mt-1 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
-            >
-              {loadingMoreRecent || loadingMoreRecentProjects ? "Loading…" : "Show more"}
-            </button>
-          )}
-          {!loadingChats && history.length === 0 && (
-            <p className="px-2 py-1.5 text-muted-foreground">No conversations yet.</p>
-          )}
-        </ChatSection>
-        <ChatSection label="Archived" open={sections.archived} onToggle={() => toggleSection("archived")}>
-          {!archivedProjects?.length && !archivedThreads?.length && (
-            <p className="px-2 py-1.5 text-sm text-muted-foreground">Nothing archived yet.</p>
-          )}
-          {!!archivedProjects?.length && (
-            <div role="group" aria-label="Archived projects" className="space-y-0.5">
-              <p className="px-2 py-1 text-sm text-muted-foreground">Projects</p>
-              {archivedProjects.map((project) => renderProject(project, true))}
-            </div>
-          )}
-          {!!archivedThreads?.length && (
-            <div role="group" aria-label="Archived chats" className="space-y-0.5">
-              <p className="px-2 py-1 text-sm text-muted-foreground">Chats</p>
-              {archivedThreads.map((chat) => renderChat(chat, { restricted: true }))}
-            </div>
-          )}
-          {hasMoreArchived && (
-            <button
-              type="button"
-              disabled={loadingMoreArchived}
-              onClick={() => onLoadMoreArchived?.()}
-              className="ml-1.5 mt-1 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
-            >
-              {loadingMoreArchived ? "Loading…" : "Show more"}
-            </button>
-          )}
-        </ChatSection>
+                {loadingMoreRecent || loadingMoreRecentProjects ? "Loading…" : "Show more"}
+              </button>
+            )}
+            {!loadingChats && history.length === 0 && (
+              <p className="px-2 py-1.5 text-muted-foreground">No conversations yet.</p>
+            )}
+          </ChatSection>
+        )}
+        {showArchivedSection && (
+          <ChatSection label="Archived" open={sections.archived} onToggle={() => toggleSection("archived")}>
+            {!(showArchivedProjects && archivedProjects?.length) && !(showArchivedChats && archivedThreads?.length) && (
+              <p className="px-2 py-1.5 text-sm text-muted-foreground">Nothing archived yet.</p>
+            )}
+            {showArchivedProjects && !!archivedProjects?.length && (
+              <div role="group" aria-label="Archived projects" className="space-y-0.5">
+                {showArchivedChats && <p className="px-2 py-1 text-sm text-muted-foreground">Projects</p>}
+                {archivedProjects.map((project) => renderProject(project, true))}
+              </div>
+            )}
+            {showArchivedChats && !!archivedThreads?.length && (
+              <div role="group" aria-label="Archived chats" className="space-y-0.5">
+                {showArchivedProjects && <p className="px-2 py-1 text-sm text-muted-foreground">Chats</p>}
+                {archivedThreads.map((chat) => renderChat(chat, { restricted: true }))}
+              </div>
+            )}
+            {showArchivedChats && hasMoreArchived && (
+              <button
+                type="button"
+                disabled={loadingMoreArchived}
+                onClick={() => onLoadMoreArchived?.()}
+                className="ml-1.5 mt-1 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+              >
+                {loadingMoreArchived ? "Loading…" : "Show more"}
+              </button>
+            )}
+          </ChatSection>
+        )}
       </div>
       <AlertDialog open={deleteTarget !== null} onOpenChange={() => setDeleteTarget(null)}>
         <AlertDialogContent>

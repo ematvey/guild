@@ -1,17 +1,32 @@
-// The workspace sidebar column: its navigation, chat history, mobile sheet,
-// search dialog and account menu. It owns its store subscriptions (chats,
-// projects, machines, agents, connections) so chat state never renders it.
-import { memo, useCallback, useRef } from "react";
-import { ArrowUp02Icon } from "@hugeicons/core-free-icons";
+// The workspace sidebar column: its dual-pane icon rail, contextual panel,
+// mobile sheet, search dialog and account menu. It owns its store subscriptions
+// (chats, projects, channels, tasks, spaces, machines, agents, connections) so
+// chat state never renders it.
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Add01Icon,
+  ArrowUp02Icon,
+  Calendar03Icon,
+  DashboardSquare01Icon,
+  Layers01Icon,
+  PackageIcon,
+  Task01Icon,
+} from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
+import { FadeText } from "@guild/ui/components/fade-text";
 import { Sheet, SheetContent, SheetTitle } from "@guild/ui/components/sheet";
+import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { useAgentList } from "../../agents/agents-store";
+import { useChannelList } from "../../channels/channels-store";
+import { useAllTasks } from "../../channels/channel-tasks-store";
 import { useMemberConnections } from "../../connections/connections-store";
+import { useSpaces } from "../../spaces/spaces-store";
 import { useWorkspaceIdentity } from "../../../lib/workspace-store";
 import { Sidebar, type useSidebar } from "../../sidebar/sidebar";
 import { OrgSettingsPanel, SettingsPanel } from "../../sidebar/settings-panel";
-import { SidebarMenu, WorkNavigation, WorkSidebarHeader, type RailTab } from "../../sidebar-rail";
+import { WorkspaceRail, type SidebarSectionMode } from "../../sidebar/workspace-rail";
+import { SidebarMenu, WorkSidebarHeader, type RailTab } from "../../sidebar-rail";
 import type { PickedProject } from "../../projects/projects";
 import { GlobalSearchDialog } from "../../search/GlobalSearchDialog";
 import { SidebarSurface } from "./sidebar-surface";
@@ -19,6 +34,13 @@ import { chatsStore } from "../chat-stores";
 import { CHAT_ROOT, isOrgRoute, isPersonalSettingsRoute, type ChatRoute, type RoutePatch } from "../route";
 
 export type SidebarState = ReturnType<typeof useSidebar>;
+
+const PANEL_TITLE: Record<SidebarSectionMode, string> = {
+  chats: "Chats",
+  channels: "Channels",
+  work: "Work",
+  knowledge: "Knowledge",
+};
 
 export const ThreadSidebar = memo(function ThreadSidebar({
   route,
@@ -101,8 +123,48 @@ export const ThreadSidebar = memo(function ThreadSidebar({
     : undefined;
   const { requiredMissingCount } = useMemberConnections();
   const chats = chatsStore.use();
-  const blockedCount = (chats ?? []).filter((c) => !c.archived && !c.deleted && c.blocked === true).length;
+  const channels = useChannelList();
+  const { tasks } = useAllTasks();
+  const { spaces, ready: spacesReady } = useSpaces();
   const workspace = useWorkspaceIdentity();
+
+  const blockedCount = useMemo(
+    () => (chats ?? []).filter((c) => !c.archived && !c.deleted && c.blocked === true).length,
+    [chats],
+  );
+  const hasUnreadChannels = useMemo(
+    () => (channels ?? []).some((c) => !c.archived && c.unread_count > 0 && c.id !== route.channels?.channelId),
+    [channels, route.channels?.channelId],
+  );
+  const { activeTasksCount, needsReviewCount } = useMemo(() => {
+    let active = 0;
+    let needsReview = 0;
+    for (const task of tasks) {
+      if (task.status !== "done") active += 1;
+      if (task.status === "needs_review") needsReview += 1;
+    }
+    return { activeTasksCount: active, needsReviewCount: needsReview };
+  }, [tasks]);
+
+  const isUtilityRoute = Boolean(route.attentionPage || route.connectionsPage);
+  const routeMode: SidebarSectionMode = route.channels
+    ? "channels"
+    : route.tasksPage || projectsDestination || route.projectId
+      ? "work"
+      : (route.spaces && !route.spaces.management) || route.apps || route.skills
+        ? "knowledge"
+        : "chats";
+
+  const [panelMode, setPanelMode] = useState<SidebarSectionMode>(routeMode);
+  const prevRouteModeRef = useRef<SidebarSectionMode>(routeMode);
+  useEffect(() => {
+    if (isUtilityRoute) return;
+    if (prevRouteModeRef.current !== routeMode) {
+      prevRouteModeRef.current = routeMode;
+      setPanelMode(routeMode);
+    }
+  }, [isUtilityRoute, routeMode]);
+
   const scroller = useRef<HTMLDivElement | null>(null);
   const syncSidebarScroll = useCallback(
     (element: HTMLDivElement | null) => {
@@ -135,53 +197,22 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       },
     });
   };
-  const railTab: RailTab = route.skills
-    ? "skills"
-    : route.apps
-      ? "apps"
-      : route.spaces && !route.spaces.management
-        ? "spaces"
-        : route.tab;
-  const workNavigation = (
-    <WorkNavigation
-      active={
-        route.attentionPage
-          ? "attention"
-          : route.tasksPage
-            ? "tasks"
-            : route.connectionsPage
-            ? "connections"
-            : projectsDestination
-              ? "projects"
-              : route.agents?.view === "agent" && route.agents.personalRoutines
-                ? "routines"
-                : railTab
-      }
-      onNewChat={() => {
-        closeMobile();
-        onNewChat();
-      }}
-      showNewChatShortcut={!isMobile}
-      onSearch={openSearch}
-      onAttention={() => {
-        closeMobile();
-        onOpenAttention();
-      }}
-      attentionCount={blockedCount}
-      onTasks={() => {
-        closeMobile();
-        onOpenTasks();
-      }}
-      onProjects={openProjects}
-      onConnections={onOpenConnections}
-      requiredConnectionsCount={requiredMissingCount}
-      onTabChange={onTabChange}
-      onOpenRoutines={openRoutines}
-    />
-  );
+  const handleSelectMode = (mode: SidebarSectionMode) => {
+    if (isMobile) {
+      setPanelMode(mode);
+      return;
+    }
+    if (panelMode === mode && !sidebar.collapsed && !isUtilityRoute) {
+      sidebar.toggleCollapsed();
+      return;
+    }
+    setPanelMode(mode);
+    sidebar.setCollapsed(false);
+  };
 
-  const renderSidebar = () => (
+  const renderSidebarSurface = (mode: "chats" | "channels" | "projects") => (
     <SidebarSurface
+      mode={mode}
       historyFilter={historyFilter}
       onHistoryFilter={onHistoryFilter}
       chatId={chatId}
@@ -221,6 +252,206 @@ export const ThreadSidebar = memo(function ThreadSidebar({
 
   const closeDrawer = isMobile ? () => onMobileOpenChange(false) : undefined;
 
+  const headerAction =
+    panelMode === "chats"
+      ? {
+          label: "New chat",
+          onClick: () => {
+            closeMobile();
+            onNewChat();
+          },
+        }
+      : panelMode === "channels"
+        ? {
+            label: "New channel",
+            onClick: () => {
+              closeMobile();
+              onNewChannel();
+            },
+          }
+        : panelMode === "work"
+          ? {
+              label: "New project",
+              onClick: () => {
+                closeMobile();
+                onNewProject();
+              },
+            }
+          : {
+              label: "Spaces",
+              onClick: () => {
+                closeMobile();
+                onTabChange("spaces");
+              },
+            };
+
+  const contextualHeader = (
+    <div className="flex h-10 shrink-0 items-center justify-between border-b border-border/40 px-3">
+      <span className="text-sm font-semibold text-sidebar-foreground">{PANEL_TITLE[panelMode]}</span>
+      <Button
+        variant="ghost"
+        size="icon"
+        aria-label={headerAction.label}
+        title={headerAction.label}
+        onClick={headerAction.onClick}
+        className="size-7 rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
+      >
+        <Icon icon={Add01Icon} className="size-4" aria-hidden="true" />
+      </Button>
+    </div>
+  );
+
+  const routinesActive = route.agents?.view === "agent" && route.agents.personalRoutines === true;
+  const spacesHomeActive = Boolean(route.spaces && !route.spaces.management && !route.spaces.spaceId);
+  const appsActive = Boolean(route.apps && !route.apps.management);
+  const skillsActive = Boolean(route.skills && !route.skills.management);
+
+  const contextualBody =
+    panelMode === "chats" ? (
+      <div className="flex min-h-full flex-col">
+        <div className="flex-1">{renderSidebarSurface("chats")}</div>
+        <div className="mt-2 border-t border-border/40 px-2 py-2">
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-current={routinesActive ? "page" : undefined}
+            onClick={openRoutines}
+            className="guild-sidebar-current group h-8 w-full justify-start gap-2.5 px-2 text-sm font-normal text-muted-foreground hover:text-sidebar-foreground pointer-coarse:h-10"
+          >
+            <span className="inline-flex w-4 shrink-0 items-center justify-center text-muted-foreground group-hover:text-sidebar-foreground">
+              <Icon icon={Calendar03Icon} aria-hidden="true" className="size-4" />
+            </span>
+            <FadeText>Routines</FadeText>
+          </Button>
+        </div>
+      </div>
+    ) : panelMode === "channels" ? (
+      renderSidebarSurface("channels")
+    ) : panelMode === "work" ? (
+      <div className="flex flex-col">
+        <div className="space-y-0.5 px-2 py-2">
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-current={route.tasksPage === true ? "page" : undefined}
+            onClick={() => {
+              closeMobile();
+              onOpenTasks();
+            }}
+            className="guild-sidebar-current group h-8 w-full justify-start gap-2.5 px-2 text-sm font-normal text-sidebar-foreground/90 hover:text-sidebar-foreground pointer-coarse:h-10"
+          >
+            <span className="inline-flex w-4 shrink-0 items-center justify-center text-muted-foreground group-hover:text-sidebar-foreground">
+              <Icon icon={Task01Icon} aria-hidden="true" className="size-4" />
+            </span>
+            <FadeText>All tasks</FadeText>
+            {activeTasksCount > 0 && (
+              <span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">{activeTasksCount}</span>
+            )}
+          </Button>
+          {needsReviewCount > 0 && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                closeMobile();
+                onOpenTasks();
+              }}
+              className="group h-8 w-full justify-start gap-2.5 px-2 text-sm font-normal text-sidebar-foreground/90 hover:text-sidebar-foreground pointer-coarse:h-10"
+            >
+              <span className="inline-flex w-4 shrink-0 items-center justify-center">
+                <span aria-hidden="true" className="size-1.5 rounded-full bg-violet-500" />
+              </span>
+              <FadeText>Needs review</FadeText>
+              <span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">{needsReviewCount}</span>
+            </Button>
+          )}
+        </div>
+        <div aria-hidden="true" className="mx-2 my-1 h-px bg-border/50" />
+        {renderSidebarSurface("projects")}
+      </div>
+    ) : (
+      <div className="flex flex-col">
+        <div className="space-y-0.5 px-2 py-2">
+          <button
+            type="button"
+            aria-current={spacesHomeActive ? "page" : undefined}
+            onClick={() => {
+              closeMobile();
+              onTabChange("spaces");
+            }}
+            className={`flex h-7 w-full items-center rounded-md px-2 text-left text-xs font-medium transition-colors pointer-coarse:h-9 ${
+              spacesHomeActive
+                ? "bg-sidebar-accent text-sidebar-foreground"
+                : "text-muted-foreground hover:text-sidebar-foreground"
+            }`}
+          >
+            <FadeText className="whitespace-nowrap">Spaces</FadeText>
+          </button>
+          {!spacesReady && spaces.length === 0 ? (
+            <SkeletonRows rows={2} className="[&>div]:h-8 [&>div]:px-2" />
+          ) : spaces.length === 0 ? (
+            <p className="px-2 py-1 text-sm text-muted-foreground">No spaces yet.</p>
+          ) : (
+            spaces.map((space) => {
+              const isActive = route.spaces?.spaceId === space.id && !route.spaces?.management;
+              return (
+                <button
+                  key={space.id}
+                  type="button"
+                  aria-current={isActive ? "page" : undefined}
+                  onClick={() => {
+                    closeMobile();
+                    pushRoute({ spaces: { spaceId: space.id } });
+                  }}
+                  className={`flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm transition-colors pointer-coarse:h-10 ${
+                    isActive
+                      ? "bg-sidebar-accent font-medium text-sidebar-foreground"
+                      : "text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-foreground"
+                  }`}
+                >
+                  <Icon icon={Layers01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <FadeText className="min-w-0 flex-1 whitespace-nowrap">{space.name}</FadeText>
+                </button>
+              );
+            })
+          )}
+        </div>
+        <div aria-hidden="true" className="mx-2 my-1 h-px bg-border/50" />
+        <div className="space-y-0.5 px-2 py-2">
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-current={appsActive ? "page" : undefined}
+            onClick={() => {
+              closeMobile();
+              onTabChange("apps");
+            }}
+            className="guild-sidebar-current group h-8 w-full justify-start gap-2.5 px-2 text-sm font-normal text-sidebar-foreground/90 hover:text-sidebar-foreground pointer-coarse:h-10"
+          >
+            <span className="inline-flex w-4 shrink-0 items-center justify-center text-muted-foreground group-hover:text-sidebar-foreground">
+              <Icon icon={DashboardSquare01Icon} aria-hidden="true" className="size-4" />
+            </span>
+            <FadeText>Apps</FadeText>
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-current={skillsActive ? "page" : undefined}
+            onClick={() => {
+              closeMobile();
+              onTabChange("skills");
+            }}
+            className="guild-sidebar-current group h-8 w-full justify-start gap-2.5 px-2 text-sm font-normal text-sidebar-foreground/90 hover:text-sidebar-foreground pointer-coarse:h-10"
+          >
+            <span className="inline-flex w-4 shrink-0 items-center justify-center text-muted-foreground group-hover:text-sidebar-foreground">
+              <Icon icon={PackageIcon} aria-hidden="true" className="size-4" />
+            </span>
+            <FadeText>Customize</FadeText>
+          </Button>
+        </div>
+      </div>
+    );
+
   const sidebarBody = (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div
@@ -250,10 +481,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
             onClose={closeDrawer}
           />
         ) : (
-          <>
-            {workNavigation}
-            {renderSidebar()}
-          </>
+          contextualBody
         )}
       </div>
       {sidebarScrolled && (
@@ -266,7 +494,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
           onClick={(event) => {
             const element = scroller.current;
             if (event.detail === 0)
-              element?.querySelector<HTMLButtonElement>("nav button")?.focus({ preventScroll: true });
+              element?.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
             element?.scrollTo({
               top: 0,
               behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
@@ -279,34 +507,56 @@ export const ThreadSidebar = memo(function ThreadSidebar({
     </div>
   );
 
-  const menu = (
-    <SidebarMenu
-      onOpenSettings={(section) => {
+  const menuProps = {
+    onOpenSettings: (section: string) => {
+      closeMobile();
+      onOpenSettings(section);
+    },
+    onSetupDevice: () => {
+      closeMobile();
+      pushRoute({ overlay: { kind: "device" } });
+    },
+    onOpenOrgSettings: onOpenOrgSettings
+      ? () => {
+          closeMobile();
+          onOpenOrgSettings();
+        }
+      : undefined,
+    onOpenHelp: () => {
+      closeMobile();
+      pushRoute({ ...CHAT_ROOT, overlay: { kind: "onboard" } });
+    },
+    email,
+    displayName,
+    avatarUrl,
+    onSignOut,
+    onAddWorkspace,
+    workspaceName: workspace?.name,
+  };
+
+  const menu = <SidebarMenu {...menuProps} />;
+  const compactMenu = <SidebarMenu {...menuProps} compact />;
+
+  const workspaceRail = (
+    <WorkspaceRail
+      activeMode={panelMode}
+      onSelectMode={handleSelectMode}
+      hasUnreadChannels={hasUnreadChannels}
+      needsReviewCount={needsReviewCount}
+      attentionActive={route.attentionPage === true}
+      attentionCount={blockedCount}
+      onOpenAttention={() => {
         closeMobile();
-        onOpenSettings(section);
+        onOpenAttention();
       }}
-      onSetupDevice={() => {
+      onOpenSearch={openSearch}
+      connectionsActive={route.connectionsPage === true}
+      requiredConnectionsCount={requiredMissingCount}
+      onOpenConnections={() => {
         closeMobile();
-        pushRoute({ overlay: { kind: "device" } });
+        onOpenConnections();
       }}
-      onOpenOrgSettings={
-        onOpenOrgSettings
-          ? () => {
-              closeMobile();
-              onOpenOrgSettings();
-            }
-          : undefined
-      }
-      onOpenHelp={() => {
-        closeMobile();
-        pushRoute({ ...CHAT_ROOT, overlay: { kind: "onboard" } });
-      }}
-      email={email}
-      displayName={displayName}
-      avatarUrl={avatarUrl}
-      onSignOut={onSignOut}
-      onAddWorkspace={onAddWorkspace}
-      workspaceName={workspace?.name}
+      footer={!isMobile && sidebar.collapsed ? compactMenu : undefined}
     />
   );
 
@@ -317,20 +567,47 @@ export const ThreadSidebar = memo(function ThreadSidebar({
           <SheetContent
             id="work-sidebar"
             side="left"
-            className="guild-sidebar-theme w-72 max-w-[85vw] gap-0 bg-sidebar p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+            className={`guild-sidebar-theme gap-0 bg-sidebar p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] ${
+              sidebarMode === "main" ? "w-80 max-w-[90vw]" : "w-72 max-w-[85vw]"
+            }`}
             hideClose
           >
             <SheetTitle className="sr-only">Guild sidebar</SheetTitle>
-            {sidebarMode === "main" && (
-              <WorkSidebarHeader onClose={() => onMobileOpenChange(false)} showDivider={sidebarScrolled} />
+            {sidebarMode === "main" ? (
+              <div className="flex min-h-0 flex-1">
+                {workspaceRail}
+                <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                  <WorkSidebarHeader onClose={() => onMobileOpenChange(false)} showDivider={sidebarScrolled} />
+                  {contextualHeader}
+                  {sidebarBody}
+                  {menu}
+                </div>
+              </div>
+            ) : (
+              <>
+                {sidebarBody}
+                {menu}
+              </>
             )}
-            {sidebarBody}
-            {menu}
           </SheetContent>
         </Sheet>
+      ) : sidebarMode === "main" ? (
+        <div className="flex min-h-0 shrink-0">
+          {workspaceRail}
+          <Sidebar
+            collapsed={sidebar.collapsed}
+            width={sidebar.width}
+            resizing={sidebar.resizing}
+            startDrag={sidebar.startDrag}
+          >
+            {contextualHeader}
+            {sidebarBody}
+            {menu}
+          </Sidebar>
+        </div>
       ) : (
         <Sidebar
-          collapsed={sidebarMode !== "main" ? false : sidebar.collapsed}
+          collapsed={false}
           width={sidebar.width}
           resizing={sidebar.resizing}
           startDrag={sidebar.startDrag}

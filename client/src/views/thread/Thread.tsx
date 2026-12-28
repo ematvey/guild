@@ -15,6 +15,7 @@ import type { PickedProject } from "../projects/projects";
 import { SKILLS_CATALOG } from "../skills/skills-route";
 import { WorkSidebarHeader, type RailTab } from "../sidebar-rail";
 import { useSidebar } from "../sidebar/sidebar";
+import { WORKSPACE_RAIL_WIDTH } from "../sidebar/workspace-rail";
 import { APPS_HOME } from "../apps/apps-route";
 import { SPACES_HOME } from "../spaces/spaces-route";
 import { SpacesPage } from "../spaces/SpacesPage";
@@ -677,7 +678,7 @@ function ThreadView(props: ThreadProps) {
             <div
               aria-hidden="true"
               className={`pointer-events-none absolute inset-y-0 left-0 bg-sidebar shadow-[inset_-1px_0_var(--border)] ${sidebarScrolled && !sidebarState.collapsed ? "border-b border-border/60" : ""} ${sidebarState.resizing ? "" : "transition-[width] duration-150 motion-reduce:transition-none"}`}
-              style={{ width: sidebarState.collapsed ? 0 : sidebarState.width }}
+              style={{ width: WORKSPACE_RAIL_WIDTH + (sidebarState.collapsed ? 0 : sidebarState.width) }}
             />
           )}
           <div className="relative">

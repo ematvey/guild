@@ -289,6 +289,7 @@ export function SidebarMenu({
   onSignOut,
   onAddWorkspace,
   workspaceName,
+  compact = false,
 }: {
   onOpenSettings: (section: string) => void;
   onSetupDevice: () => void;
@@ -300,119 +301,140 @@ export function SidebarMenu({
   onSignOut: () => void;
   onAddWorkspace?: (baseUrl?: string) => void;
   workspaceName?: string;
+  compact?: boolean;
 }) {
   const machines = useMachines();
   const onlineCount = (machines ?? []).filter((m) => m.connected).length;
+  const userMenu = (
+    <UserBadge email={email} displayName={displayName} avatarUrl={avatarUrl} compact={compact}>
+      {onAddWorkspace ? (
+        <>
+          <ServerMenuItems onAddWorkspace={onAddWorkspace} onReload={() => window.location.reload()} />
+          <DropdownMenuSeparator />
+        </>
+      ) : (
+        workspaceName && (
+          <>
+            <div className="min-w-0 px-2 py-1.5">
+              <div className="text-sm text-muted-foreground">Workspace</div>
+              <FadeText as="div" className="text-sm font-medium" title={workspaceName}>
+                {workspaceName}
+              </FadeText>
+            </div>
+            <DropdownMenuSeparator />
+          </>
+        )
+      )}
+      <DropdownMenuItem className="text-sm" onSelect={() => onOpenSettings("account")}>
+        <Icon icon={Settings01Icon} />
+        Settings
+      </DropdownMenuItem>
+      <DropdownMenuItem className="text-sm" onSelect={() => onOpenSettings("machine")}>
+        <Icon icon={LaptopPhoneSyncIcon} />
+        Devices
+      </DropdownMenuItem>
+      {onOpenOrgSettings && (
+        <DropdownMenuItem className="text-sm" onSelect={onOpenOrgSettings}>
+          <Icon icon={Building03Icon} />
+          Organization settings
+        </DropdownMenuItem>
+      )}
+      <DropdownMenuItem className="text-sm" onClick={onOpenHelp}>
+        Help
+      </DropdownMenuItem>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem className="text-sm text-destructive focus:text-destructive" onClick={onSignOut}>
+        Sign out
+      </DropdownMenuItem>
+    </UserBadge>
+  );
+
+  const devicesMenu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label={onlineCount > 0 ? `Devices (${onlineCount} online)` : "Devices"}
+          title={onlineCount > 0 ? `Devices (${onlineCount} online)` : "Devices"}
+          className={`relative shrink-0 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring ${compact ? "size-9 rounded-lg" : ""}`}
+        >
+          <Icon icon={LaptopPhoneSyncIcon} className={compact ? "size-4" : undefined} />
+          {onlineCount > 0 && (
+            <span
+              aria-hidden="true"
+              className="absolute right-1.5 top-1.5 size-2 rounded-full bg-emerald-500 ring-2 ring-sidebar"
+            />
+          )}
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        side={compact ? "right" : "top"}
+        align="end"
+        sideOffset={8}
+        className="w-64 max-w-[calc(100vw-2rem)]"
+      >
+        <DropdownMenuLabel>Devices</DropdownMenuLabel>
+        {machines && machines.length > 0 ? (
+          <div data-scrollable className="max-h-56 overflow-y-auto py-0.5">
+            {machines.map((m) => {
+              const rootCount = m.roots?.length ?? 0;
+              return (
+                <DropdownMenuItem
+                  key={m.machine_id}
+                  onSelect={() => onOpenSettings("machine")}
+                  className="flex flex-col items-start gap-0.5 py-1.5"
+                >
+                  <div className="flex w-full items-center gap-2">
+                    <span
+                      aria-hidden="true"
+                      className={`size-1.5 shrink-0 rounded-full ${m.connected ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
+                    />
+                    <FadeText className="min-w-0 flex-1 text-sm font-medium text-foreground" fadeWidth={12}>
+                      {m.name}
+                    </FadeText>
+                    <span className="shrink-0 text-sm text-muted-foreground">
+                      {m.connected ? "online" : "offline"}
+                    </span>
+                  </div>
+                  {rootCount > 0 && (
+                    <span className="pl-3.5 text-sm text-muted-foreground">
+                      {rootCount} {rootCount === 1 ? "allowed folder" : "allowed folders"}
+                    </span>
+                  )}
+                </DropdownMenuItem>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="px-2 py-2 text-sm text-muted-foreground">No paired devices yet.</div>
+        )}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem className="text-sm" onSelect={() => onOpenSettings("machine")}>
+          <Icon icon={Settings01Icon} />
+          Manage devices &amp; folders
+        </DropdownMenuItem>
+        <DropdownMenuItem className="text-sm" onSelect={onSetupDevice}>
+          <Icon icon={Add01Icon} />
+          Set up a device
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
+  if (compact) {
+    return (
+      <div className="flex flex-col items-center gap-1">
+        {devicesMenu}
+        {userMenu}
+      </div>
+    );
+  }
+
   return (
     <div className="flex shrink-0 items-center gap-1 border-t border-border/60 px-2 py-2">
-      <div className="min-w-0 flex-1">
-        <UserBadge email={email} displayName={displayName} avatarUrl={avatarUrl}>
-          {onAddWorkspace ? (
-            <>
-              <ServerMenuItems onAddWorkspace={onAddWorkspace} onReload={() => window.location.reload()} />
-              <DropdownMenuSeparator />
-            </>
-          ) : (
-            workspaceName && (
-              <>
-                <div className="min-w-0 px-2 py-1.5">
-                  <div className="text-sm text-muted-foreground">Workspace</div>
-                  <FadeText as="div" className="text-sm font-medium" title={workspaceName}>
-                    {workspaceName}
-                  </FadeText>
-                </div>
-                <DropdownMenuSeparator />
-              </>
-            )
-          )}
-          <DropdownMenuItem className="text-sm" onSelect={() => onOpenSettings("account")}>
-            <Icon icon={Settings01Icon} />
-            Settings
-          </DropdownMenuItem>
-          <DropdownMenuItem className="text-sm" onSelect={() => onOpenSettings("machine")}>
-            <Icon icon={LaptopPhoneSyncIcon} />
-            Devices
-          </DropdownMenuItem>
-          {onOpenOrgSettings && (
-            <DropdownMenuItem className="text-sm" onSelect={onOpenOrgSettings}>
-              <Icon icon={Building03Icon} />
-              Organization settings
-            </DropdownMenuItem>
-          )}
-          <DropdownMenuItem className="text-sm" onClick={onOpenHelp}>
-            Help
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem className="text-sm text-destructive focus:text-destructive" onClick={onSignOut}>
-            Sign out
-          </DropdownMenuItem>
-        </UserBadge>
-      </div>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={onlineCount > 0 ? `Devices (${onlineCount} online)` : "Devices"}
-            title={onlineCount > 0 ? `Devices (${onlineCount} online)` : "Devices"}
-            className="relative shrink-0 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            <Icon icon={LaptopPhoneSyncIcon} />
-            {onlineCount > 0 && (
-              <span
-                aria-hidden="true"
-                className="absolute right-1.5 top-1.5 size-2 rounded-full bg-emerald-500 ring-2 ring-sidebar"
-              />
-            )}
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent side="top" align="end" sideOffset={8} className="w-64 max-w-[calc(100vw-2rem)]">
-          <DropdownMenuLabel>Devices</DropdownMenuLabel>
-          {machines && machines.length > 0 ? (
-            <div data-scrollable className="max-h-56 overflow-y-auto py-0.5">
-              {machines.map((m) => {
-                const rootCount = m.roots?.length ?? 0;
-                return (
-                  <DropdownMenuItem
-                    key={m.machine_id}
-                    onSelect={() => onOpenSettings("machine")}
-                    className="flex flex-col items-start gap-0.5 py-1.5"
-                  >
-                    <div className="flex w-full items-center gap-2">
-                      <span
-                        aria-hidden="true"
-                        className={`size-1.5 shrink-0 rounded-full ${m.connected ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
-                      />
-                      <FadeText className="min-w-0 flex-1 text-sm font-medium text-foreground" fadeWidth={12}>
-                        {m.name}
-                      </FadeText>
-                      <span className="shrink-0 text-sm text-muted-foreground">
-                        {m.connected ? "online" : "offline"}
-                      </span>
-                    </div>
-                    {rootCount > 0 && (
-                      <span className="pl-3.5 text-sm text-muted-foreground">
-                        {rootCount} {rootCount === 1 ? "allowed folder" : "allowed folders"}
-                      </span>
-                    )}
-                  </DropdownMenuItem>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="px-2 py-2 text-sm text-muted-foreground">No paired devices yet.</div>
-          )}
-          <DropdownMenuSeparator />
-          <DropdownMenuItem className="text-sm" onSelect={() => onOpenSettings("machine")}>
-            <Icon icon={Settings01Icon} />
-            Manage devices &amp; folders
-          </DropdownMenuItem>
-          <DropdownMenuItem className="text-sm" onSelect={onSetupDevice}>
-            <Icon icon={Add01Icon} />
-            Set up a device
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <div className="min-w-0 flex-1">{userMenu}</div>
+      {devicesMenu}
     </div>
   );
 }
