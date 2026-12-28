@@ -8,9 +8,9 @@ Mobile viewports (`<= 767 px`, matching `useIsMobile`) shift every step up
 by four pixels, with `--ui-scale` scaling icons, spacing, and controls to
 match. `body` carries `text-sm`, so an element that names no step still lands
 on the scale. Guild uses three classes across every section, including
-personal settings and organizational settings: UI text uses `text-sm` (13 px
-default), content uses `text-base` (14 px default), and page titles use
-`text-lg`, one step above content (16 px default). Appearance offers seven
+personal settings and organizational settings: UI text uses `text-sm` (14 px
+default), content uses `text-base` (15 px default), and page titles use
+`text-lg`, one step above content (17 px default). Appearance offers seven
 fixed sizes, and Command/Control + and − step through them. Each size also
 scales spacing, radii, icons, content column width and dialog widths through
 the same UI scale, so controls and the grid keep their proportions.

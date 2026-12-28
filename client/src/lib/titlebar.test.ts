@@ -21,7 +21,7 @@ describe("TITLE_BAR_FIXED", () => {
     const { TITLE_BAR_FIXED } = await loadTitlebar(false, "iPhone");
     expect(TITLE_BAR_FIXED).toContain("md:[--ui-scale:1]");
     expect(TITLE_BAR_FIXED).toContain("md:[--spacing:0.25rem]");
-    expect(TITLE_BAR_FIXED).toContain("md:[--text-sm:13px]");
+    expect(TITLE_BAR_FIXED).toContain("md:[--text-sm:14px]");
     expect(TITLE_BAR_FIXED).not.toMatch(/(?<![:\w])\[--ui-scale:1\]/);
   });
 
@@ -30,7 +30,7 @@ describe("TITLE_BAR_FIXED", () => {
       const { TITLE_BAR_FIXED } = await loadTitlebar(true, platform);
       expect(TITLE_BAR_FIXED).toContain("[--ui-scale:1]");
       expect(TITLE_BAR_FIXED).toContain("[--spacing:0.25rem]");
-      expect(TITLE_BAR_FIXED).toContain("[--text-sm:13px]");
+      expect(TITLE_BAR_FIXED).toContain("[--text-sm:14px]");
       expect(TITLE_BAR_FIXED).not.toContain("md:[--ui-scale:1]");
     }
   });

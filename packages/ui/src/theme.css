@@ -32,20 +32,20 @@
   --text-2xs--line-height: 1.35;
   --text-xs: 12px;
   --text-xs--line-height: 1.3333;
-  --text-sm: 13px;
-  --text-sm--line-height: 1.4615;
-  --text-sm--letter-spacing: -0.005em;
-  --text-base: 14px;
+  --text-sm: 14px;
+  --text-sm--line-height: 1.4286;
+  --text-sm--letter-spacing: -0.006em;
+  --text-base: 15px;
   --text-base--line-height: 1.5;
-  --text-base--letter-spacing: -0.006em;
-  --text-lg: 16px;
-  --text-lg--line-height: 1.5;
-  --text-lg--letter-spacing: -0.011em;
-  --text-xl: 19px;
-  --text-xl--line-height: 1.3947;
-  --text-xl--letter-spacing: -0.016em;
-  --text-2xl: 23px;
-  --text-2xl--line-height: 1.3261;
+  --text-base--letter-spacing: -0.009em;
+  --text-lg: 17px;
+  --text-lg--line-height: 1.5556;
+  --text-lg--letter-spacing: -0.013em;
+  --text-xl: 20px;
+  --text-xl--line-height: 1.4;
+  --text-xl--letter-spacing: -0.017em;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 1.3333;
   --text-2xl--letter-spacing: -0.019em;
 }
 
@@ -60,10 +60,10 @@
     --text-2xs: 15px;
     --text-xs: 16px;
     --text-sm: 17px;
-    --text-base: 18px;
-    --text-lg: 20px;
-    --text-xl: 23px;
-    --text-2xl: 27px;
+    --text-base: 19px;
+    --text-lg: 21px;
+    --text-xl: 24px;
+    --text-2xl: 28px;
   }
 }
 
