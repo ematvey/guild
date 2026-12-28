@@ -621,7 +621,7 @@ export function ChannelView({
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
-                <span>Board</span>
+                <span>Tasks</span>
                 {activeTaskCount > 0 && (
                   <span className="text-xs tabular-nums text-muted-foreground">
                     {activeTaskCount}
@@ -645,6 +645,7 @@ export function ChannelView({
             channelId={channelId}
             tasks={tasks}
             loaded={tasksLoaded}
+            members={mentions.people}
             selectedTaskId={taskId}
             onSelectTask={(nextTaskId) => onOpenTask?.(nextTaskId)}
           />
