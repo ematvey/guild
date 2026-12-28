@@ -9,11 +9,11 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* Inter Variable (wght + opsz + real italic) is the UI font, JetBrains Mono
-   Variable the mono font, both self-hosted so the Tauri client never depends
-   on a webfont CDN. */
+/* System UI sans is the default for native OS crispness; Inter Variable
+   and JetBrains Mono Variable remain self-hosted for optional selection and
+   code surfaces so the Tauri client never depends on a webfont CDN. */
 @theme {
-  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   /* Standard variable font weights for crisp rendering across macOS and Windows
      DirectWrite/ClearType. */
@@ -135,14 +135,12 @@
   --chart-6: #22d3ee;
 }
 
-/* Inter Variable optical sizing, crisp UI OpenType glyphs (open digits,
-   distinct l/I, single-story a, contextual alternates), and clean font
-   smoothing for dark and light modes. */
+/* Clean font smoothing and contextual alternates across dark and light modes. */
 html {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   font-optical-sizing: auto;
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11", "calt";
+  font-feature-settings: "calt";
   overscroll-behavior: none;
 }
 

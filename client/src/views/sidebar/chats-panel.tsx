@@ -55,7 +55,7 @@ function ChatSection({
   return (
     <section aria-label={label} className="space-y-0.5 pb-3" onDragOver={onDragOver} onDrop={onDrop}>
       <div
-        className={`flex h-8 items-center rounded-md px-2 pointer-coarse:h-9 ${active ? "bg-sidebar-accent" : ""} ${dropTarget ? "ring-1 ring-inset ring-ring/60" : ""}`}
+        className={`flex h-7 items-center rounded-md px-2 pointer-coarse:h-9 ${active ? "bg-sidebar-accent" : ""} ${dropTarget ? "ring-1 ring-inset ring-ring/60" : ""}`}
       >
         {onLabelClick ? (
           <div className="flex h-full min-w-0 flex-1 items-center gap-2.5">
@@ -76,7 +76,7 @@ function ChatSection({
               type="button"
               onClick={onLabelClick}
               aria-current={active ? "page" : undefined}
-              className={`flex h-full min-w-0 flex-1 items-center text-left text-sm font-medium tracking-wide transition-colors hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring ${
+              className={`flex h-full min-w-0 flex-1 items-center text-left text-xs font-medium transition-colors hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring ${
                 active ? "text-sidebar-foreground" : "text-muted-foreground"
               }`}
             >
@@ -88,7 +88,7 @@ function ChatSection({
             type="button"
             aria-expanded={open}
             onClick={onToggle}
-            className="flex h-full min-w-0 flex-1 items-center gap-2.5 text-left text-sm font-medium tracking-wide text-muted-foreground transition-colors hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
+            className="flex h-full min-w-0 flex-1 items-center gap-2.5 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
           >
             <span className="inline-flex w-4 shrink-0 items-center justify-center">
               <Icon

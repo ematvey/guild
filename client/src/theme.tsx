@@ -4,7 +4,7 @@ export { ThemeProvider, useTheme, applyTheme, resolvedDark, type Theme } from "@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 
 export const workPalettes = ["Black & White", "Slate", "Jade", "Ember", "Ocean", "Iris", "Rose"] as const;
-export const workFonts = ["Inter", "System", "Serif", "Mono"] as const;
+export const workFonts = ["System", "Inter", "Serif", "Mono"] as const;
 export const workTextSizes = [
   { id: "xs", label: "Extra small" },
   { id: "sm", label: "Small" },
@@ -22,8 +22,8 @@ type WorkAppearance = {
 };
 
 const appearanceKey = "guild.work.appearance";
-const appearanceVersion = 2;
-const defaults: WorkAppearance = { palette: "Black & White", font: "Inter", textSize: "md" };
+const appearanceVersion = 3;
+const defaults: WorkAppearance = { palette: "Black & White", font: "System", textSize: "md" };
 
 function isWorkTextSize(value: unknown): value is WorkTextSize {
   return workTextSizes.some((size) => size.id === value);
@@ -43,14 +43,17 @@ function readWorkAppearance(): WorkAppearance {
   try {
     const stored = JSON.parse(localStorage.getItem(appearanceKey) ?? "{}");
     const rawPalette = stored?.palette;
-    // Earlier versions eagerly wrote the old default ("Slate") without a version tag;
-    // upgrade unversioned "Slate" to the new "Black & White" default while keeping
-    // explicit non-default palette choices and any v2+ selections intact.
+    const rawFont = stored?.font;
+    // Earlier versions eagerly wrote the old defaults ("Slate" before v2,
+    // "Inter" before v3); upgrade those defaults while preserving explicit
+    // non-default choices and versioned selections.
     const migratedPalette =
-      stored?.version >= appearanceVersion ? rawPalette : rawPalette === "Slate" ? defaults.palette : rawPalette;
+      stored?.version >= 2 ? rawPalette : rawPalette === "Slate" ? defaults.palette : rawPalette;
+    const migratedFont =
+      stored?.version >= appearanceVersion ? rawFont : rawFont === "Inter" ? defaults.font : rawFont;
     return {
       palette: workPalettes.includes(migratedPalette) ? migratedPalette : defaults.palette,
-      font: workFonts.includes(stored?.font) ? stored.font : defaults.font,
+      font: workFonts.includes(migratedFont) ? migratedFont : defaults.font,
       textSize: isWorkTextSize(stored?.textSize) ? stored.textSize : defaults.textSize,
     };
   } catch {
