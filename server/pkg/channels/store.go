@@ -1568,6 +1568,7 @@ func (s *Store) RecordMentions(ctx context.Context, orgID, channelID, messageID,
 	}
 
 	broadcast := bodyMentionsToken(body, "channel") || bodyMentionsToken(body, "here")
+	structuredPersonIDs := extractStructuredMentionIDs(body, "person")
 	mentioned := make([]string, 0)
 	seen := make(map[string]struct{})
 	for _, m := range members {
@@ -1577,7 +1578,8 @@ func (s *Store) RecordMentions(ctx context.Context, orgID, channelID, messageID,
 		if _, dup := seen[m.ID]; dup {
 			continue
 		}
-		if broadcast || memberMatchesMention(body, m) {
+		_, matchedByID := structuredPersonIDs[m.ID]
+		if broadcast || matchedByID || memberMatchesMention(body, m) {
 			seen[m.ID] = struct{}{}
 			mentioned = append(mentioned, m.ID)
 		}

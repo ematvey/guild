@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -684,18 +685,48 @@ func (d *AgentDispatcher) postAgentReply(
 	}
 }
 
-// MatchMentionedProfiles returns every unique ProfileCandidate mentioned by @Label or @Slug in body.
+var structuredMentionRe = regexp.MustCompile(`\[@([^\]]+)\]\(/mention/(agent|person)/([^)\s]+)\)`)
+
+// extractStructuredMentionIDs extracts exact IDs from inline structured mention
+// objects: [@Display Name](/mention/agent/<id>) or [@Display Name](/mention/person/<id>).
+func extractStructuredMentionIDs(body, kind string) map[string]struct{} {
+	matches := structuredMentionRe.FindAllStringSubmatch(body, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	out := make(map[string]struct{}, len(matches))
+	for _, m := range matches {
+		if len(m) >= 4 && strings.EqualFold(m[2], kind) {
+			id := strings.TrimSpace(m[3])
+			if id != "" {
+				out[id] = struct{}{}
+			}
+		}
+	}
+	return out
+}
+
+// formatStructuredMentionsPlain converts inline mention objects [@Label](/mention/...)
+// into readable "@Label" text for LLM transcripts.
+func formatStructuredMentionsPlain(body string) string {
+	return structuredMentionRe.ReplaceAllString(body, "@$1")
+}
+
+// MatchMentionedProfiles returns every unique ProfileCandidate mentioned by
+// inline structured mention [@Label](/mention/agent/<id>) or plain @Label/@Slug in body.
 func MatchMentionedProfiles(body string, profiles []ProfileCandidate) []ProfileCandidate {
 	if !strings.Contains(body, "@") || len(profiles) == 0 {
 		return nil
 	}
+	structuredIDs := extractStructuredMentionIDs(body, "agent")
 	var out []ProfileCandidate
 	seen := make(map[string]struct{})
 	for _, p := range profiles {
 		if _, dup := seen[p.ID]; dup {
 			continue
 		}
-		if bodyMentionsToken(body, p.Label) || bodyMentionsToken(body, p.Slug) {
+		_, matchedByID := structuredIDs[p.ID]
+		if matchedByID || bodyMentionsToken(body, p.Label) || bodyMentionsToken(body, p.Slug) {
 			seen[p.ID] = struct{}{}
 			out = append(out, p)
 		}
@@ -716,7 +747,7 @@ func FormatTranscript(channelName, channelTopic string, messages []ChannelMessag
 		if speaker == "" {
 			speaker = "Member"
 		}
-		fmt.Fprintf(&b, "[%s]: %s\n", speaker, strings.TrimSpace(m.Body))
+		fmt.Fprintf(&b, "[%s]: %s\n", speaker, strings.TrimSpace(formatStructuredMentionsPlain(m.Body)))
 	}
 	fmt.Fprintf(&b, "\nRespond concisely and helpfully as %s to the latest message.", profileName)
 	return b.String()

@@ -231,4 +231,38 @@ describe("resolveComposerEntityTags", () => {
       "Ask @alice about [Research](/project/proj-1) and `@Research` plus [Q4 Roadmap](/spaces/sp-2).\n```\n@Research\n```",
     );
   });
+
+  it("serializes multi-word agent and person mentions as inline objects and renders them as single chips", () => {
+    const body = resolveComposerEntityTags(
+      "Ping @Factory Coder (Pi ACP) and @Alice Smith about this.",
+      [
+        { label: "Factory Coder (Pi ACP)", path: "/mention/agent/prof-coder", aliases: ["factory-coder"] },
+        { label: "Alice Smith", path: "/mention/person/user-alice" },
+      ],
+    );
+    expect(body).toBe(
+      "Ping [@Factory Coder (Pi ACP)](/mention/agent/prof-coder) and [@Alice Smith](/mention/person/user-alice) about this.",
+    );
+
+    const { container } = render(
+      <ChannelMessageBody
+        body={body}
+        members={[
+          {
+            id: "user-alice",
+            label: "Alice Smith",
+            email: "alice@example.com",
+            avatar_url: null,
+            access_level: "owner",
+          },
+        ]}
+        onMention={vi.fn()}
+      />,
+    );
+
+    const agentChip = container.querySelector('button[data-entity-kind="agent"]');
+    const personChip = container.querySelector('button[data-entity-kind="person"]');
+    expect(agentChip?.textContent).toBe("@Factory Coder (Pi ACP)");
+    expect(personChip?.textContent).toBe("@Alice Smith");
+  });
 });

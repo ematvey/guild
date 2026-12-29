@@ -61,35 +61,48 @@ export interface ChannelMentionOption {
 export interface EntityTagTarget {
   label: string;
   path: string;
+  /** Optional alternate handles (e.g. agent slug) that also resolve to this mention object. */
+  aliases?: string[];
 }
 
 /**
- * Replaces inline `@Project` / `@Space` tags in outgoing composer text with
- * canonical Markdown links `[Label](/project/...)` while leaving code blocks,
- * inline code, emails, and `@agent`/`@person` mentions untouched.
+ * Replaces inline `@Agent`, `@Person`, `@Project`, and `@Space` tags in outgoing
+ * composer text with canonical inline Markdown objects:
+ * - Mentions (`/mention/...`): `[@Display Name](/mention/agent/<id>)`
+ * - Entities (`/project/...`, `/spaces/...`): `[Label](/project/<id>)`
+ * Leaves code blocks, inline code, and emails untouched.
  */
 export function resolveComposerEntityTags(text: string, entities: EntityTagTarget[]): string {
   if (!text || entities.length === 0) return text;
 
-  const unique = new Map<string, EntityTagTarget>();
+  const lookup = new Map<string, EntityTagTarget>();
   for (const entity of entities) {
     const label = entity.label.trim();
     if (!label || !entity.path) continue;
+    const entry: EntityTagTarget = { label, path: entity.path };
     const key = label.toLowerCase();
-    if (!unique.has(key)) unique.set(key, { label, path: entity.path });
+    if (!lookup.has(key)) lookup.set(key, entry);
+    for (const alias of entity.aliases ?? []) {
+      const clean = alias.trim();
+      if (!clean) continue;
+      const aKey = clean.toLowerCase();
+      if (!lookup.has(aKey)) lookup.set(aKey, entry);
+    }
   }
-  const sorted = Array.from(unique.values()).sort((a, b) => b.label.length - a.label.length);
-  if (sorted.length === 0) return text;
+  const sortedKeys = Array.from(lookup.keys()).sort((a, b) => b.length - a.length);
+  if (sortedKeys.length === 0) return text;
 
   const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const namesPattern = sorted.map((e) => escapeRe(e.label)).join("|");
+  const namesPattern = sortedKeys.map(escapeRe).join("|");
   const tagRe = new RegExp(`(^|[\\s(])@(${namesPattern})(?=$|[\\s.,!?:;)\\]])`, "gi");
 
   const replacePlain = (segment: string) =>
     segment.replace(tagRe, (full, leading: string, matched: string) => {
-      const target = unique.get(matched.toLowerCase());
+      const target = lookup.get(matched.toLowerCase());
       if (!target) return full;
-      return `${leading}[${escapeMarkdownLabel(target.label)}](${target.path})`;
+      const isMention = target.path.startsWith("/mention/");
+      const prefix = isMention ? "@" : "";
+      return `${leading}[${prefix}${escapeMarkdownLabel(target.label)}](${target.path})`;
     });
 
   // Skip fenced code blocks (```...```) and inline code (`...`).
@@ -280,18 +293,20 @@ export function useChannelMentions({
     const agents: ChannelMentionOption[] = [];
     for (const p of profiles) {
       const handle = p.slug || p.label;
+      const display = p.label.trim() || handle;
       if (
         q === "" ||
-        p.label.toLowerCase().includes(q) ||
+        display.toLowerCase().includes(q) ||
         handle.toLowerCase().includes(q) ||
         p.description.toLowerCase().includes(q)
       ) {
         agents.push({
           id: `agent:${p.id}`,
           kind: "agent",
-          label: p.label,
+          label: display,
           handle,
-          insertText: `@${handle} `,
+          insertText: `@${display} `,
+          entityPath: `/mention/agent/${encodeURIComponent(p.id)}`,
           secondary: p.description.trim() || `@${handle}`,
         });
       }
@@ -314,6 +329,7 @@ export function useChannelMentions({
           label: display,
           handle,
           insertText: `@${handle} `,
+          entityPath: `/mention/person/${encodeURIComponent(person.id)}`,
           secondary:
             person.access_level === "owner"
               ? "Owner"
@@ -449,6 +465,15 @@ export function useChannelMentions({
     (text: string): string => {
       const targets: EntityTagTarget[] = [
         ...pickedEntitiesRef.current.values(),
+        ...profiles.map((p) => ({
+          label: p.label.trim() || p.slug,
+          path: `/mention/agent/${encodeURIComponent(p.id)}`,
+          aliases: p.slug ? [p.slug] : undefined,
+        })),
+        ...people.map((person) => ({
+          label: memberMentionHandle(person),
+          path: `/mention/person/${encodeURIComponent(person.id)}`,
+        })),
         ...(projects ?? []).map((p) => ({
           label: p.name,
           path: `/project/${encodeURIComponent(p.id)}`,
@@ -460,7 +485,7 @@ export function useChannelMentions({
       ];
       return resolveComposerEntityTags(text, targets);
     },
-    [projects, spaces],
+    [profiles, people, projects, spaces],
   );
 
   const insertMentionHandle = useCallback(
@@ -504,33 +529,72 @@ export function useChannelMentions({
   const triggerMention = useCallback(() => insertTriggerChar("@"), [insertTriggerChar]);
   const triggerChannelReference = useCallback(() => insertTriggerChar("#"), [insertTriggerChar]);
 
+  const allMentionEntityNames = useMemo(
+    () => [
+      ...Array.from(pickedEntitiesRef.current.values()).map((e) => e.label),
+      ...profiles.map((p) => p.label),
+      ...people.map((m) => memberMentionHandle(m)),
+      ...(projects ?? []).map((p) => p.name),
+      ...spaces.map((s) => s.name),
+    ],
+    [profiles, people, projects, spaces],
+  );
+
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>): boolean => {
-      if (!trigger || options.length === 0) return false;
-      if (event.key === "ArrowDown") {
-        event.preventDefault();
-        setActiveIndex((i) => (i + 1) % options.length);
-        return true;
+      if (trigger && options.length > 0) {
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          setActiveIndex((i) => (i + 1) % options.length);
+          return true;
+        }
+        if (event.key === "ArrowUp") {
+          event.preventDefault();
+          setActiveIndex((i) => (i - 1 + options.length) % options.length);
+          return true;
+        }
+        if ((event.key === "Enter" || event.key === "Tab") && !isImeEnter(event)) {
+          event.preventDefault();
+          const chosen = options[activeIndex] ?? options[0];
+          if (chosen) selectOption(chosen);
+          return true;
+        }
+        if (event.key === "Escape") {
+          event.preventDefault();
+          setDismissedAt(trigger.start);
+          return true;
+        }
+        return false;
       }
-      if (event.key === "ArrowUp") {
-        event.preventDefault();
-        setActiveIndex((i) => (i - 1 + options.length) % options.length);
-        return true;
-      }
-      if ((event.key === "Enter" || event.key === "Tab") && !isImeEnter(event)) {
-        event.preventDefault();
-        const chosen = options[activeIndex] ?? options[0];
-        if (chosen) selectOption(chosen);
-        return true;
-      }
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setDismissedAt(trigger.start);
-        return true;
+
+      // Slack-style atomic inline mention deletion: Backspace or Delete removes
+      // the entire multi-word mention object in one keystroke.
+      if ((event.key === "Backspace" || event.key === "Delete") && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        const el = event.currentTarget;
+        const start = el.selectionStart ?? cursorPos;
+        const end = el.selectionEnd ?? cursorPos;
+        if (start === end) {
+          const spans = findComposerHighlightSpans(draft, profiles, people, channels, allMentionEntityNames);
+          const hit = spans.find((s) =>
+            event.key === "Backspace"
+              ? start > s.start && start <= s.end
+              : start >= s.start && start < s.end,
+          );
+          if (hit) {
+            event.preventDefault();
+            // Also trim a single trailing space right after the mention if present.
+            const delEnd = draft[hit.end] === " " ? hit.end + 1 : hit.end;
+            const nextDraft = draft.slice(0, hit.start) + draft.slice(delEnd);
+            setDraft(nextDraft);
+            setCursorPos(hit.start);
+            focusAndResize(hit.start);
+            return true;
+          }
+        }
       }
       return false;
     },
-    [trigger, options, activeIndex, selectOption],
+    [trigger, options, activeIndex, selectOption, cursorPos, draft, profiles, people, channels, allMentionEntityNames, setDraft, setCursorPos, focusAndResize],
   );
 
   const resetDismissed = useCallback(() => {
@@ -1075,6 +1139,21 @@ export interface ChannelMessageBodyProps {
   onMention?: (handle: string) => void;
 }
 
+const MENTION_OBJECT_RE = /^\/mention\/(agent|person)\/([^/?#]+)$/i;
+
+function parseMentionObjectHref(href: string | undefined): { kind: "agent" | "person"; id: string } | null {
+  if (!href) return null;
+  const m = MENTION_OBJECT_RE.exec(href.trim());
+  if (!m) return null;
+  return {
+    kind: m[1].toLowerCase() as "agent" | "person",
+    id: decodeURIComponent(m[2]),
+  };
+}
+
+const INLINE_MENTION_CHIP_CLASS =
+  "inline cursor-pointer rounded bg-blue-500/10 px-1 py-0.5 font-medium text-blue-600 transition-colors hover:bg-blue-500/15 focus:outline-none dark:bg-blue-400/15 dark:text-blue-400 dark:hover:bg-blue-400/20";
+
 /** Renders channel message Markdown with interactive `@` mentions, `#` channel links, and SPA internal links. */
 export function ChannelMessageBody({
   body,
@@ -1092,6 +1171,49 @@ export function ChannelMessageBody({
     return {
       ...mdComponents,
       a: ({ node, href, children, ...rest }: ComponentPropsWithoutRef<"a"> & { node?: unknown }) => {
+        const mentionObj = parseMentionObjectHref(href);
+        if (mentionObj !== null) {
+          const rawLabel =
+            typeof children === "string"
+              ? children
+              : Array.isArray(children)
+                ? children.map((c) => (typeof c === "string" ? c : "")).join("")
+                : "";
+          const display = rawLabel.startsWith("@") ? rawLabel : `@${rawLabel}`;
+          if (mentionObj.kind === "agent") {
+            const profile =
+              profiles.find((p) => p.id === mentionObj.id) ?? {
+                id: mentionObj.id,
+                slug: display.replace(/^@/, "").toLowerCase().replace(/\s+/g, "-"),
+                label: display.replace(/^@/, ""),
+                description: "",
+              };
+            return (
+              <AgentMentionCard
+                profile={profile}
+                rawText={display}
+                onMention={onMention}
+                triggerClassName={INLINE_MENTION_CHIP_CLASS}
+              />
+            );
+          }
+          const member =
+            members.find((m) => m.id === mentionObj.id) ?? {
+              id: mentionObj.id,
+              label: display.replace(/^@/, ""),
+              email: "",
+              avatar_url: null,
+              access_level: "read" as const,
+            };
+          return (
+            <PersonMentionCard
+              member={member}
+              rawText={display}
+              onMention={onMention}
+              triggerClassName={INLINE_MENTION_CHIP_CLASS}
+            />
+          );
+        }
         const internal = parseInternalGuildLink(href);
         if (internal !== null) {
           const icon = INTERNAL_LINK_ICONS[internal.kind];
@@ -1239,44 +1361,19 @@ export interface ComposerHighlightSegment {
 const COMPOSER_TOKEN_RE =
   /\[[^\]\n]+\]\((\/(?:project|projects|spaces|channels|thread|apps)\/[^\s)]+)\)|(^|[\s(])(@[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*|#[a-zA-Z0-9][a-zA-Z0-9_-]*)/gu;
 
-/** Splits composer draft text into plain and highlighted entity segments (`@mentions`, `@projects`/`@spaces`, `#channels`, internal links). */
-export function buildChannelComposerSegments(
+export function findComposerHighlightSpans(
   draft: string,
   profiles: WorkProfile[],
   members: ChannelMember[],
   channels: ChannelSummary[] | null,
   entityNames: string[] = [],
-): ComposerHighlightSegment[] | null {
-  if (!draft) return null;
+): Array<{ start: number; end: number }> {
+  if (!draft) return [];
   const spans: Array<{ start: number; end: number }> = [];
 
-  COMPOSER_TOKEN_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = COMPOSER_TOKEN_RE.exec(draft)) !== null) {
-    const full = match[0];
-    const linkPath = match[1];
-    const leading = match[2] ?? "";
-    const token = match[3];
-
-    if (linkPath) {
-      spans.push({ start: match.index, end: match.index + full.length });
-      continue;
-    }
-
-    if (!token) continue;
-    const tokenStart = match.index + leading.length;
-    const rawHandle = token.slice(1);
-    const lowerHandle = rawHandle.toLowerCase();
-    const isRecognized = token.startsWith("@")
-      ? lowerHandle === "channel" ||
-        lowerHandle === "here" ||
-        Boolean(findMatchingProfile(profiles, rawHandle) || findMatchingMember(members, rawHandle))
-      : Boolean(findMatchingChannel(channels, rawHandle));
-
-    if (!isRecognized) continue;
-    spans.push({ start: tokenStart, end: tokenStart + token.length });
-  }
-
+  // Match multi-word entity & mention names FIRST (longest match wins) so
+  // "@Factory Coder (Pi ACP)" or "@Matvey Ezhov" is one atomic span rather than
+  // getting truncated at the first space.
   const cleanEntityNames = Array.from(
     new Set(entityNames.map((n) => n.trim()).filter((n) => n.length > 0)),
   ).sort((a, b) => b.length - a.length);
@@ -1296,8 +1393,54 @@ export function buildChannelComposerSegments(
     }
   }
 
-  if (spans.length === 0) return null;
+  COMPOSER_TOKEN_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = COMPOSER_TOKEN_RE.exec(draft)) !== null) {
+    const full = match[0];
+    const linkPath = match[1];
+    const leading = match[2] ?? "";
+    const token = match[3];
+
+    if (linkPath) {
+      const start = match.index;
+      const end = match.index + full.length;
+      if (!spans.some((s) => start < s.end && end > s.start)) {
+        spans.push({ start, end });
+      }
+      continue;
+    }
+
+    if (!token) continue;
+    const tokenStart = match.index + leading.length;
+    const tokenEnd = tokenStart + token.length;
+    if (spans.some((s) => tokenStart < s.end && tokenEnd > s.start)) continue;
+
+    const rawHandle = token.slice(1);
+    const lowerHandle = rawHandle.toLowerCase();
+    const isRecognized = token.startsWith("@")
+      ? lowerHandle === "channel" ||
+        lowerHandle === "here" ||
+        Boolean(findMatchingProfile(profiles, rawHandle) || findMatchingMember(members, rawHandle))
+      : Boolean(findMatchingChannel(channels, rawHandle));
+
+    if (!isRecognized) continue;
+    spans.push({ start: tokenStart, end: tokenEnd });
+  }
+
   spans.sort((a, b) => a.start - b.start);
+  return spans;
+}
+
+/** Splits composer draft text into plain and highlighted entity segments (`@mentions`, `@projects`/`@spaces`, `#channels`, internal links). */
+export function buildChannelComposerSegments(
+  draft: string,
+  profiles: WorkProfile[],
+  members: ChannelMember[],
+  channels: ChannelSummary[] | null,
+  entityNames: string[] = [],
+): ComposerHighlightSegment[] | null {
+  const spans = findComposerHighlightSpans(draft, profiles, members, channels, entityNames);
+  if (spans.length === 0) return null;
 
   const segments: ComposerHighlightSegment[] = [];
   let cursor = 0;
@@ -1337,8 +1480,13 @@ export function ChannelComposerBackdrop({
   const { spaces } = useSpaces();
 
   const entityNames = useMemo(
-    () => [...(projects ?? []).map((p) => p.name), ...spaces.map((s) => s.name)],
-    [projects, spaces],
+    () => [
+      ...profiles.map((p) => p.label),
+      ...members.map((m) => memberMentionHandle(m)),
+      ...(projects ?? []).map((p) => p.name),
+      ...spaces.map((s) => s.name),
+    ],
+    [profiles, members, projects, spaces],
   );
 
   const segments = useMemo(
