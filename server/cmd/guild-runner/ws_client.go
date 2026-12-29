@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -20,12 +21,23 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+const fsListMaxEntries = 1000
+
 type wsMachineFrame struct {
 	Type      string          `json:"type"`
 	RequestID string          `json:"request_id,omitempty"`
+	Op        string          `json:"op,omitempty"`
 	Command   string          `json:"command,omitempty"`
+	ChatID    string          `json:"chat_id,omitempty"`
+	CallID    string          `json:"call_id,omitempty"`
+	Tool      string          `json:"tool,omitempty"`
+	Args      json.RawMessage `json:"args,omitempty"`
+	Workdir   string          `json:"workdir,omitempty"`
+	TimeoutMs int             `json:"timeout_ms,omitempty"`
 	Payload   json.RawMessage `json:"payload,omitempty"`
 	OK        *bool           `json:"ok,omitempty"`
+	Content   string          `json:"content,omitempty"`
+	IsError   *bool           `json:"is_error,omitempty"`
 	Error     string          `json:"error,omitempty"`
 }
 
@@ -84,7 +96,7 @@ func buildWSURL(serverURL, ticket, machineID, machineLabel string) (string, erro
 
 // runMachineWSLoop maintains an outbound WebSocket connection to guild-server
 // (/api/v1/ws) so the Team Machine shows Online and serves live machine RPCs
-// (project_read, project_write, project_exec, execute, harness_run).
+// (fs_home, fs_list, project_read, project_write, project_exec, execute, harness_run).
 func runMachineWSLoop(ctx context.Context, client *http.Client, cfg runnerConfig, sup *HarnessSupervisor) {
 	if cfg.ServerURL == "" || cfg.MachineID == "" {
 		return
@@ -169,7 +181,11 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 			return fmt.Errorf("auth required")
 		case "machine_request":
 			go func(f wsMachineFrame) {
-				payload, rpcErr := handleMachineRPC(ctx, f.Command, f.Payload, sup)
+				op := f.Op
+				if op == "" {
+					op = f.Command
+				}
+				payload, rpcErr := handleMachineRPC(ctx, op, f.Payload, sup)
 				ok := rpcErr == nil
 				resp := wsMachineFrame{
 					Type:      "machine_response",
@@ -184,12 +200,123 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 				}
 				_ = writeJSON(resp)
 			}(frame)
+		case "tool_dispatch":
+			go func(f wsMachineFrame) {
+				content, isErr := handleToolDispatch(ctx, f, sup)
+				resp := wsMachineFrame{
+					Type:    "tool_result",
+					ChatID:  f.ChatID,
+					CallID:  f.CallID,
+					Content: content,
+					IsError: &isErr,
+				}
+				_ = writeJSON(resp)
+			}(frame)
 		}
 	}
 }
 
-func handleMachineRPC(ctx context.Context, command string, rawPayload json.RawMessage, sup *HarnessSupervisor) (any, error) {
-	switch command {
+func handleToolDispatch(ctx context.Context, f wsMachineFrame, sup *HarnessSupervisor) (string, bool) {
+	payload := f.Args
+	if len(payload) == 0 {
+		payload = f.Payload
+	}
+	// Inject workdir into payload if absent.
+	var argMap map[string]any
+	if err := json.Unmarshal(payload, &argMap); err == nil && argMap != nil {
+		if f.Workdir != "" {
+			if _, ok := argMap["folder"]; !ok {
+				argMap["folder"] = f.Workdir
+			}
+			if _, ok := argMap["cwd"]; !ok {
+				argMap["cwd"] = f.Workdir
+			}
+		}
+		if patched, err := json.Marshal(argMap); err == nil {
+			payload = patched
+		}
+	}
+	res, err := handleMachineRPC(ctx, f.Tool, payload, sup)
+	if err != nil {
+		return err.Error(), true
+	}
+	if m, ok := res.(map[string]any); ok {
+		if s, ok := m["content"].(string); ok {
+			return s, false
+		}
+		if out, ok := m["stdout"].(string); ok {
+			stderr, _ := m["stderr"].(string)
+			exitCode, _ := m["exit_code"].(int)
+			if stderr != "" {
+				if out != "" {
+					out += "\n"
+				}
+				out += stderr
+			}
+			return out, exitCode != 0
+		}
+	}
+	raw, _ := json.Marshal(res)
+	return string(raw), false
+}
+
+func handleMachineRPC(ctx context.Context, op string, rawPayload json.RawMessage, sup *HarnessSupervisor) (any, error) {
+	switch op {
+	case "fs_home":
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			home = "/"
+		}
+		return map[string]any{"home": home}, nil
+
+	case "fs_list":
+		var req struct {
+			Path string `json:"path"`
+		}
+		if err := json.Unmarshal(rawPayload, &req); err != nil {
+			return nil, err
+		}
+		p := strings.TrimSpace(req.Path)
+		if p == "" {
+			return nil, fmt.Errorf("missing path")
+		}
+		if !filepath.IsAbs(p) {
+			return nil, fmt.Errorf("path must be absolute")
+		}
+		entries, err := os.ReadDir(p)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", p, err)
+		}
+		type fsEntry struct {
+			Name  string `json:"name"`
+			IsDir bool   `json:"is_dir"`
+		}
+		var dirs, files []fsEntry
+		truncated := false
+		for _, e := range entries {
+			if len(dirs)+len(files) >= fsListMaxEntries {
+				truncated = true
+				break
+			}
+			item := fsEntry{Name: e.Name(), IsDir: e.IsDir()}
+			if item.IsDir {
+				dirs = append(dirs, item)
+			} else {
+				files = append(files, item)
+			}
+		}
+		sort.Slice(dirs, func(i, j int) bool { return dirs[i].Name < dirs[j].Name })
+		sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
+		all := append(dirs, files...)
+		if all == nil {
+			all = []fsEntry{}
+		}
+		res := map[string]any{"entries": all}
+		if truncated {
+			res["truncated"] = true
+		}
+		return res, nil
+
 	case "harness_run":
 		var req RunRequest
 		if err := json.Unmarshal(rawPayload, &req); err != nil {
@@ -292,6 +419,6 @@ func handleMachineRPC(ctx context.Context, command string, rawPayload json.RawMe
 		}, nil
 
 	default:
-		return nil, fmt.Errorf("unsupported machine command %q", command)
+		return nil, fmt.Errorf("unsupported machine op %q", op)
 	}
 }
