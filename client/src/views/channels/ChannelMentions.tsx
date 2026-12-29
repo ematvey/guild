@@ -218,6 +218,7 @@ export interface UseChannelMentionsResult {
   triggerChannelReference: () => void;
   handleKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean;
   resetDismissed: () => void;
+  resolveOutgoingBody: (text: string) => string;
 }
 
 export function useChannelMentions({
