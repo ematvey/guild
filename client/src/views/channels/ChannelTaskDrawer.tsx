@@ -203,6 +203,7 @@ export function ChannelTaskDrawer({
   const [commentCursorPos, setCommentCursorPos] = useState(0);
   const [sendingComment, setSendingComment] = useState(false);
 
+  const titleRef = useRef<HTMLTextAreaElement>(null);
   const descRef = useRef<HTMLTextAreaElement>(null);
   const bodyScrollerRef = useRef<HTMLDivElement>(null);
   const commentInputRef = useRef<HTMLTextAreaElement>(null);
@@ -306,6 +307,14 @@ export function ChannelTaskDrawer({
     setDescription(task?.description ?? "");
     setDeleteOpen(false);
   }, [task?.id, task?.title, task?.description]);
+
+  // Auto-grow title textarea so long titles wrap cleanly across lines.
+  useEffect(() => {
+    const el = titleRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [title, task?.id, fullScreen, embedded]);
 
   // Auto-grow description textarea to fit content cleanly.
   useEffect(() => {
@@ -449,7 +458,7 @@ export function ChannelTaskDrawer({
     }
   }, [task, title, description, savingText]);
 
-  const handleTitleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+  const handleTitleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !isImeEnter(event)) {
       event.preventDefault();
       event.currentTarget.blur();
@@ -574,15 +583,16 @@ export function ChannelTaskDrawer({
 
   const titleAndDescription = task && (
     <div className="space-y-2.5">
-      <input
-        type="text"
+      <textarea
+        ref={titleRef}
+        rows={1}
         value={title}
-        onChange={(e) => setTitle(e.target.value)}
+        onChange={(e) => setTitle(e.target.value.replace(/\r?\n/g, " "))}
         onBlur={() => void saveTextChanges()}
         onKeyDown={handleTitleKeyDown}
         placeholder="Task title"
         aria-label="Task title"
-        className={`w-full border-0 bg-transparent font-semibold leading-snug text-foreground placeholder:text-muted-foreground/60 shadow-none outline-none ${
+        className={`w-full resize-none overflow-hidden border-0 bg-transparent p-0 font-semibold leading-snug text-foreground placeholder:text-muted-foreground/60 shadow-none outline-none ${
           isExpanded ? "text-xl" : "text-lg"
         }`}
       />
