@@ -28,14 +28,15 @@ import (
 )
 
 type runnerConfig struct {
-	ServerURL       string
-	MachineID       string
-	Token           string
-	DefaultWorkdir  string
-	PollInterval    time.Duration
-	EnabledHarness  []string
-	DiskMounts      []string
-	HTTPListenAddr  string
+	ServerURL      string
+	MachineID      string
+	MachineLabel   string
+	Token          string
+	DefaultWorkdir string
+	PollInterval   time.Duration
+	EnabledHarness []string
+	DiskMounts     []string
+	HTTPListenAddr string
 }
 
 type sessionEntry struct {
@@ -327,6 +328,7 @@ func main() {
 	var (
 		serverURL    = flag.String("server", os.Getenv("GUILD_SERVER_URL"), "Guild server base URL")
 		machineID    = flag.String("machine-id", os.Getenv("GUILD_MACHINE_ID"), "Registered Team Machine ID")
+		machineLabel = flag.String("label", os.Getenv("GUILD_MACHINE_LABEL"), "Display label for this machine")
 		token        = flag.String("token", os.Getenv("GUILD_RUNNER_TOKEN"), "Runner bearer token")
 		workdir      = flag.String("workdir", os.Getenv("GUILD_RUNNER_WORKDIR"), "Default working directory")
 		harnessesCSV = flag.String("harnesses", "agy,claude,codex,pi", "Comma-separated external harnesses to probe/supervise")
@@ -339,6 +341,7 @@ func main() {
 	cfg := runnerConfig{
 		ServerURL:      strings.TrimSpace(*serverURL),
 		MachineID:      strings.TrimSpace(*machineID),
+		MachineLabel:   strings.TrimSpace(*machineLabel),
 		Token:          strings.TrimSpace(*token),
 		DefaultWorkdir: strings.TrimSpace(*workdir),
 		PollInterval:   time.Duration(max(5, *pollSec)) * time.Second,
@@ -387,6 +390,7 @@ func main() {
 	}
 
 	slog.Info("guild-runner started", "machine_id", cfg.MachineID, "server", cfg.ServerURL, "poll", cfg.PollInterval)
+	go runMachineWSLoop(ctx, httpClient, cfg, sup)
 	ticker := time.NewTicker(cfg.PollInterval)
 	defer ticker.Stop()
 
