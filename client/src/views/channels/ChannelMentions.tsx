@@ -527,15 +527,22 @@ export function ChannelMentionPopover({
     };
   }, [open, options.length]);
 
+  useEffect(() => {
+    if (!open) return;
+    const activeEl = listRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+    activeEl?.scrollIntoView({ block: "nearest" });
+  }, [open, activeIndex]);
+
   if (!open || options.length === 0) return null;
 
   return (
     <div
       ref={listRef}
+      data-scrollable
       role="listbox"
       aria-label="Mention an agent, person, project, space, or channel"
       style={{ maxHeight: `${maxHeight}px` }}
-      className="absolute bottom-full left-0 z-50 mb-1.5 w-64 max-w-[calc(100vw-2.5rem)] overflow-y-auto overscroll-contain rounded-lg border border-border bg-card py-1 text-card-foreground shadow-lg"
+      className="absolute bottom-full left-0 z-50 mb-1.5 w-64 max-w-[calc(100vw-2.5rem)] touch-pan-y overflow-y-auto overscroll-contain rounded-lg border border-border bg-card py-1 text-card-foreground shadow-lg"
     >
       {options.map((option, idx) => {
         const showHeader = idx === 0 || options[idx - 1]?.kind !== option.kind;
@@ -556,9 +563,11 @@ export function ChannelMentionPopover({
               aria-selected={idx === activeIndex}
               title={option.secondary ? `${option.label} — ${option.secondary}` : option.label}
               onMouseDown={(e) => {
+                // Keep focus on the composer textarea so keyboard navigation and
+                // selection work without dismissing the mobile keyboard.
                 e.preventDefault();
-                onSelect(option);
               }}
+              onClick={() => onSelect(option)}
               onMouseEnter={() => onHoverIndex(idx)}
               className={`flex w-full items-center gap-2 px-2.5 py-1 text-left text-xs transition-colors ${
                 idx === activeIndex ? "bg-accent text-accent-foreground" : "hover:bg-accent/60"

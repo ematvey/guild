@@ -94,7 +94,7 @@ export function ChannelMembersPopover({
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-72 p-1">
-        <div className="max-h-80 overflow-y-auto">
+        <div data-scrollable className="max-h-80 touch-pan-y overflow-y-auto">
           <div className="px-2 pb-1 pt-1.5 text-2xs font-medium text-muted-foreground">
             Agents
           </div>
