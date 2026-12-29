@@ -685,10 +685,16 @@ func NewApp(
 				if !channelCallerAllowedForProfile(callerIsAdmin, callerTeams, p.AllowedTeams) {
 					continue
 				}
+				singletonID := ""
+				if p.SingletonChatID != nil {
+					singletonID = *p.SingletonChatID
+				}
 				out = append(out, channels.ProfileCandidate{
-					ID:    p.ID,
-					Slug:  p.Slug,
-					Label: p.Label,
+					ID:              p.ID,
+					Slug:            p.Slug,
+					Label:           p.Label,
+					SessionMode:     p.SessionMode,
+					SingletonChatID: singletonID,
 				})
 			}
 			return out, nil
@@ -700,10 +706,22 @@ func NewApp(
 		}
 		dispatcher := channels.NewAgentDispatcher(channelsStore, profileLister, channelRunner, logger).
 			WithMentionNotifier(mentionNotifyFn)
+		if passive, ok := turnRuntime.(interface {
+			AppendPassiveEvent(context.Context, string, restateexec.PassiveEventInput) error
+		}); ok {
+			dispatcher.WithPassiveEcho(func(ctx context.Context, parentChatID, content string) {
+				_ = passive.AppendPassiveEvent(ctx, parentChatID, restateexec.PassiveEventInput{
+					ID:      crypto.UUIDv7(),
+					Source:  "channel_subscription",
+					Content: content,
+				})
+			})
+		}
 		channelsHandler.WithAgentTrigger(dispatcher.Trigger())
 		channelsHandler.WithTaskRunner(dispatcher.TaskRunner())
 		channelsHandler.WithTaskCommentTrigger(dispatcher.TaskCommentTrigger())
 	}
+	machinesHandler.WithAlertPoster(&channelHarnessAlertPoster{store: channelsStore})
 
 	// 13. Threads HTTP handler wired to Restate and the Substrate Actor authenticator.
 	threadsHandler := threads.NewHandler(threadsStore, objects, cfg, turnRuntime, actorAuth)

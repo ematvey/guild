@@ -22,10 +22,16 @@ const (
 
 // ProfileCandidate represents an active Work Profile eligible for @mention dispatch.
 type ProfileCandidate struct {
-	ID    string
-	Slug  string
-	Label string
+	ID              string
+	Slug            string
+	Label           string
+	SessionMode     string // "per_task" (Model B) | "singleton" (Model A Unified Brain)
+	SingletonChatID string
 }
+
+// PassiveEchoNotifier delivers a wake:false FYI event to a parent singleton
+// thread when a subscribed worker handles a Tier-2 follow-up directly.
+type PassiveEchoNotifier func(ctx context.Context, parentChatID, content string)
 
 // ProfileLister returns active Work Profiles in orgID that the caller is authorized to invoke.
 type ProfileLister func(ctx context.Context, orgID, callerUserID string, callerIsAdmin bool) ([]ProfileCandidate, error)
@@ -50,8 +56,16 @@ type AgentDispatcher struct {
 	listProfiles    ProfileLister
 	runner          HeadlessRunner
 	mentionNotifier MentionNotifier
+	passiveEcho     PassiveEchoNotifier
 	logger          *slog.Logger
 	timeout         time.Duration
+}
+
+// WithPassiveEcho configures a callback invoked to echo wake:false FYI events
+// to a parent singleton thread when a subscribed worker receives direct follow-ups.
+func (d *AgentDispatcher) WithPassiveEcho(fn PassiveEchoNotifier) *AgentDispatcher {
+	d.passiveEcho = fn
+	return d
 }
 
 // WithMentionNotifier configures a callback invoked when an agent reply in a channel @mentions human members.
@@ -365,12 +379,37 @@ func (d *AgentDispatcher) runOneTaskComment(
 	}
 }
 
-// HandleMessage checks ev.Message.Body for @Profile mentions and runs each matched Profile.
+// HandleMessage implements DeepSeek Super-Agent 3-tier routing for channel messages:
+//   - Tier 1 (Fast Path, 0 LLM tokens): drops noise with no @mention and no active subscription.
+//   - Tier 2 (Thread Subscription Table, 0 Router tokens): routes follow-up replies in a
+//     subscribed channel thread straight to the subscribed worker thread(s), with optional
+//     passive (wake: false) echo to a parent singleton thread.
+//   - Tier 3 (Slow Path): resolves @Profile mentions (Model A singleton Unified Brain with
+//     conversation envelopes vs Model B per-task isolated thread with auto-subscription).
 func (d *AgentDispatcher) HandleMessage(ctx context.Context, ev AgentTriggerEvent) {
 	if d == nil || d.store == nil || d.listProfiles == nil || d.runner == nil {
 		return
 	}
-	if !strings.Contains(ev.Message.Body, "@") {
+
+	rootMessageID := ev.Message.ID
+	isReply := ev.Message.ParentMessageID != nil && *ev.Message.ParentMessageID != ""
+	if isReply {
+		rootMessageID = *ev.Message.ParentMessageID
+	}
+
+	hasMention := strings.Contains(ev.Message.Body, "@")
+
+	// Tier 2: Check thread_subscriptions for reply threads so follow-up messages
+	// route directly to subscribed workers without waking a persistent router.
+	var subs []ThreadSubscription
+	if isReply {
+		if found, err := d.store.ListThreadSubscriptions(ctx, ev.OrgID, "channel_thread", ev.ChannelID+":"+rootMessageID); err == nil {
+			subs = found
+		}
+	}
+
+	// Tier 1: Fast path — no @mention and no subscribed worker => 0 LLM tokens.
+	if !hasMention && len(subs) == 0 {
 		return
 	}
 
@@ -379,9 +418,9 @@ func (d *AgentDispatcher) HandleMessage(ctx context.Context, ev AgentTriggerEven
 		d.logger.Warn("channel agent dispatch: list profiles failed", "channel_id", ev.ChannelID, "err", err)
 		return
 	}
-	matched := MatchMentionedProfiles(ev.Message.Body, profiles)
-	if len(matched) == 0 {
-		return
+	var matched []ProfileCandidate
+	if hasMention {
+		matched = MatchMentionedProfiles(ev.Message.Body, profiles)
 	}
 
 	chName, chTopic, err := d.store.GetChannelMeta(ctx, ev.OrgID, ev.ChannelID)
@@ -390,10 +429,8 @@ func (d *AgentDispatcher) HandleMessage(ctx context.Context, ev AgentTriggerEven
 		return
 	}
 
-	rootMessageID := ev.Message.ID
 	var contextMsgs []ChannelMessage
-	if ev.Message.ParentMessageID != nil && *ev.Message.ParentMessageID != "" {
-		rootMessageID = *ev.Message.ParentMessageID
+	if isReply {
 		if rootMsg, err := d.store.GetMessageByID(ctx, ev.ChannelID, rootMessageID); err == nil && rootMsg != nil {
 			contextMsgs = append(contextMsgs, *rootMsg)
 		}
@@ -411,9 +448,68 @@ func (d *AgentDispatcher) HandleMessage(ctx context.Context, ev AgentTriggerEven
 		contextMsgs = []ChannelMessage{ev.Message}
 	}
 
+	// Tier 2 direct pass-through when reply thread has active subscriptions and no
+	// explicit @mention overrides routing.
+	if len(matched) == 0 && len(subs) > 0 {
+		profByID := make(map[string]ProfileCandidate, len(profiles))
+		for _, p := range profiles {
+			profByID[p.ID] = p
+		}
+		for _, sub := range subs {
+			prof, ok := profByID[sub.ProfileID]
+			if !ok {
+				continue
+			}
+			d.runSubscribed(ctx, ev, sub, prof, chName, chTopic, rootMessageID, contextMsgs)
+		}
+		return
+	}
+
+	// Tier 3: Cold start / explicit @mention routing.
 	for _, prof := range matched {
 		d.runOne(ctx, ev, prof, chName, chTopic, rootMessageID, contextMsgs)
 	}
+}
+
+func (d *AgentDispatcher) runSubscribed(
+	ctx context.Context,
+	ev AgentTriggerEvent,
+	sub ThreadSubscription,
+	prof ProfileCandidate,
+	chName, chTopic, rootMessageID string,
+	contextMsgs []ChannelMessage,
+) {
+	runTimeout := d.timeout
+	if runTimeout <= 0 {
+		runTimeout = DefaultAgentRunTimeout
+	}
+	runCtx, cancel := context.WithTimeout(ctx, runTimeout)
+	defer cancel()
+
+	profileName := strings.TrimSpace(prof.Label)
+	if profileName == "" {
+		profileName = prof.Slug
+	}
+	prompt := FormatTranscript(chName, chTopic, contextMsgs, profileName)
+	metadata := map[string]string{
+		"source":          "channel_subscription",
+		"internal":        "true",
+		"channel_id":      ev.ChannelID,
+		"message_id":      ev.Message.ID,
+		"root_message_id": rootMessageID,
+		"target_chat_id":  sub.ChatID,
+	}
+
+	if d.passiveEcho != nil && sub.ParentChatID != "" && !sub.WakeParent {
+		speaker := strings.TrimSpace(ev.Message.AuthorLabel)
+		if speaker == "" {
+			speaker = "Member"
+		}
+		d.passiveEcho(ctx, sub.ParentChatID, fmt.Sprintf("[worker:%s · #%s] %s: %s", sub.ChatID, chName, speaker, strings.TrimSpace(ev.Message.Body)))
+	}
+
+	res, err := d.runner.RunProfile(runCtx, ev.OrgID, ev.CallerUserID, prof.Slug, prompt, metadata)
+	d.postAgentReply(ev.OrgID, ev.ChannelID, rootMessageID, prof, profileName, res, err)
 }
 
 func (d *AgentDispatcher) runOne(
@@ -434,20 +530,45 @@ func (d *AgentDispatcher) runOne(
 	if profileName == "" {
 		profileName = prof.Slug
 	}
-	prompt := FormatTranscript(chName, chTopic, contextMsgs, profileName)
+
+	var prompt string
+	if prof.SessionMode == "singleton" {
+		// Model A: Unified Brain with routing envelope.
+		prompt = FormatConversationEnvelope(chName, ev.ChannelID, rootMessageID, ev.Message.AuthorLabel, ev.Message.Body)
+	} else {
+		// Model B: Isolated per-conversation / per-task thread.
+		prompt = FormatTranscript(chName, chTopic, contextMsgs, profileName)
+	}
 	metadata := map[string]string{
 		"source":          "channel_mention",
 		"internal":        "true",
 		"channel_id":      ev.ChannelID,
 		"message_id":      ev.Message.ID,
 		"root_message_id": rootMessageID,
+		"session_mode":    prof.SessionMode,
 	}
 
 	res, err := d.runner.RunProfile(runCtx, ev.OrgID, ev.CallerUserID, prof.Slug, prompt, metadata)
 
+	// Auto-register Tier-2 subscription for per-task worker threads so follow-up
+	// replies in this channel thread route straight to the worker without re-mentioning.
+	if err == nil && prof.SessionMode != "singleton" && crypto.IsUUID(res.ChatID) {
+		_, _ = d.store.SubscribeThread(context.Background(), ev.OrgID, "channel_thread", ev.ChannelID+":"+rootMessageID, res.ChatID, prof.ID, "", false)
+	}
+
+	d.postAgentReply(ev.OrgID, ev.ChannelID, rootMessageID, prof, profileName, res, err)
+}
+
+func (d *AgentDispatcher) postAgentReply(
+	orgID, channelID, rootMessageID string,
+	prof ProfileCandidate,
+	profileName string,
+	res HeadlessRunResult,
+	err error,
+) {
 	var replyBody string
 	if err != nil {
-		d.logger.Warn("channel agent run failed", "channel_id", ev.ChannelID, "profile", prof.Slug, "err", err)
+		d.logger.Warn("channel agent run failed", "channel_id", channelID, "profile", prof.Slug, "err", err)
 		replyBody = fmt.Sprintf("I couldn't complete this request: %s", conciseErr(err.Error()))
 	} else if res.Status == "failed" || res.Status == "cancelled" {
 		msg := strings.TrimSpace(res.ErrorMessage)
@@ -464,10 +585,10 @@ func (d *AgentDispatcher) runOne(
 
 	postCtx, postCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer postCancel()
-	if posted, postErr := d.store.PostAgentMessage(postCtx, ev.OrgID, ev.ChannelID, rootMessageID, prof.ID, profileName, replyBody); postErr != nil {
-		d.logger.Warn("channel agent post reply failed", "channel_id", ev.ChannelID, "profile", prof.Slug, "err", postErr)
+	if posted, postErr := d.store.PostAgentMessage(postCtx, orgID, channelID, rootMessageID, prof.ID, profileName, replyBody); postErr != nil {
+		d.logger.Warn("channel agent post reply failed", "channel_id", channelID, "profile", prof.Slug, "err", postErr)
 	} else {
-		d.notifyAgentMessageMentions(postCtx, ev.OrgID, ev.ChannelID, posted)
+		d.notifyAgentMessageMentions(postCtx, orgID, channelID, posted)
 	}
 }
 

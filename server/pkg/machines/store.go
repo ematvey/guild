@@ -776,9 +776,13 @@ type TeamExecutor struct {
 	Pool              string        `json:"pool"`
 	AllowedTeams      []string      `json:"allowed_teams"`
 	AllowChannels     bool          `json:"allow_channels"`
-	MaxConcurrentRuns int           `json:"max_concurrent_runs"`
-	ExecPolicyName    string        `json:"exec_policy_name"`
-	FirstConnectedAt  string        `json:"first_connected_at"`
+	MaxConcurrentRuns  int              `json:"max_concurrent_runs"`
+	ExecPolicyName     string           `json:"exec_policy_name"`
+	AlertChannelID     *string          `json:"alert_channel_id,omitempty"`
+	Telemetry          MachineTelemetry `json:"telemetry,omitempty"`
+	Harnesses          []HarnessHealth  `json:"harnesses,omitempty"`
+	TelemetryUpdatedAt *string          `json:"telemetry_updated_at,omitempty"`
+	FirstConnectedAt   string           `json:"first_connected_at"`
 	LastConnectedAt   string        `json:"last_connected_at"`
 	LastSeenAt        string        `json:"last_seen_at"`
 	Online            bool          `json:"online"`
@@ -793,6 +797,7 @@ type TeamExecutorPatch struct {
 	AllowChannels     *bool
 	MaxConcurrentRuns *int
 	ExecPolicyName    *string
+	AlertChannelID    *string
 }
 
 // TeamEnrollmentToken is the one-time enrollment secret returned when creating an org runner token.
@@ -805,20 +810,34 @@ const teamExecutorSelectColumns = `
 	machine_id, org_id::text, owner_kind, label, device_name,
 	os, os_version, app_version, last_ip,
 	pool, allowed_teams, allow_channels, max_concurrent_runs, exec_policy_name,
+	alert_channel_id::text, COALESCE(telemetry_json, '{}'::jsonb), COALESCE(harness_status_json, '[]'::jsonb), telemetry_updated_at,
 	first_connected_at, last_connected_at, last_seen_at
 `
 
 func scanTeamExecutor(row pgx.Row) (*TeamExecutor, error) {
 	var e TeamExecutor
 	var firstConn, lastConn, lastSeen time.Time
+	var telUpdated *time.Time
+	var telRaw, harRaw []byte
 	err := row.Scan(
 		&e.MachineID, &e.OrgID, &e.OwnerKind, &e.Label, &e.DeviceName,
 		&e.OS, &e.OSVersion, &e.AppVersion, &e.LastIP,
 		&e.Pool, &e.AllowedTeams, &e.AllowChannels, &e.MaxConcurrentRuns, &e.ExecPolicyName,
+		&e.AlertChannelID, &telRaw, &harRaw, &telUpdated,
 		&firstConn, &lastConn, &lastSeen,
 	)
 	if err != nil {
 		return nil, err
+	}
+	if len(telRaw) > 0 && string(telRaw) != "null" {
+		_ = json.Unmarshal(telRaw, &e.Telemetry)
+	}
+	if len(harRaw) > 0 && string(harRaw) != "null" {
+		_ = json.Unmarshal(harRaw, &e.Harnesses)
+	}
+	if telUpdated != nil {
+		s := telUpdated.UTC().Format(time.RFC3339Nano)
+		e.TelemetryUpdatedAt = &s
 	}
 	if e.AllowedTeams == nil {
 		e.AllowedTeams = []string{}
@@ -1025,6 +1044,19 @@ func (s *Store) UpdateTeamExecutor(ctx context.Context, orgID, machineID string,
 		policyVal = trimmed
 	}
 
+	var setAlertChannel bool
+	var alertChannelVal *string
+	if patch.AlertChannelID != nil {
+		setAlertChannel = true
+		trimmed := strings.TrimSpace(*patch.AlertChannelID)
+		if trimmed != "" {
+			if !crypto.IsUUID(trimmed) {
+				return nil, errBadRequest("invalid alert_channel_id")
+			}
+			alertChannelVal = &trimmed
+		}
+	}
+
 	updated, err := scanTeamExecutor(s.pool.QueryRow(ctx,
 		fmt.Sprintf(`UPDATE machines SET
 		   label               = CASE WHEN $3 THEN $4 ELSE label END,
@@ -1032,7 +1064,8 @@ func (s *Store) UpdateTeamExecutor(ctx context.Context, orgID, machineID string,
 		   allowed_teams       = CASE WHEN $7 THEN $8 ELSE allowed_teams END,
 		   allow_channels      = CASE WHEN $9 THEN $10 ELSE allow_channels END,
 		   max_concurrent_runs = CASE WHEN $11 THEN $12 ELSE max_concurrent_runs END,
-		   exec_policy_name    = CASE WHEN $13 THEN $14 ELSE exec_policy_name END
+		   exec_policy_name    = CASE WHEN $13 THEN $14 ELSE exec_policy_name END,
+		   alert_channel_id    = CASE WHEN $15 THEN $16::uuid ELSE alert_channel_id END
 		 WHERE machine_id = $1 AND org_id = $2 AND owner_kind = 'org'
 		 RETURNING %s`, teamExecutorSelectColumns),
 		machineID, orgID,
@@ -1042,6 +1075,7 @@ func (s *Store) UpdateTeamExecutor(ctx context.Context, orgID, machineID string,
 		setAllowChannels, allowChannelsVal,
 		setMaxRuns, maxRunsVal,
 		setPolicy, policyVal,
+		setAlertChannel, alertChannelVal,
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound("no such team executor")

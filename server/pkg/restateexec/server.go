@@ -24,6 +24,7 @@ func NewRestateServer(deps Deps, cfg Config) *restateserver.Restate {
 		Bind(restate.Reflect(&ChatSession{deps, cfg}, objects...)).
 		Bind(restate.Reflect(&TurnWorkflow{deps, cfg}, workflows...)).
 		Bind(restate.Reflect(&CompactWorkflow{deps}, workflows...)).
+		Bind(restate.Reflect(&APECCompactionWorkflow{deps}, workflows...)).
 		Bind(restate.Reflect(&RoutineScheduler{deps}, objects...)).
 		Bind(restate.Reflect(&RoutineRunWorkflow{deps, cfg}, workflows...)).
 		Bind(restate.Reflect(&SpaceIngestWorkflow{deps, cfg}, spaceWorkflows...)).

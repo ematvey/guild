@@ -34,13 +34,54 @@ func (a *TurnRuntimeAdapter) SteerSubagent(ctx context.Context, id, text string)
 	}
 	// Pass empty TurnID so ChatSession.EnqueueSteer targets the subagent's currently
 	// active initial or continuation turn (and returns 409 when idle/stopping).
-	return a.steerText(ctx, *child.ChildChatID, "", text)
+	if err := a.steerText(ctx, *child.ChildChatID, "", text); err != nil {
+		return err
+	}
+	// Emit passive (wake: false) upward feedback into the parent thread so a
+	// persistent singleton coordinator retains situational awareness without
+	// triggering a competing turn.
+	if child.ParentChatID != "" {
+		_ = a.AppendPassiveEvent(ctx, child.ParentChatID, PassiveEventInput{
+			ID:      crypto.UUIDv7(),
+			Source:  "worker_intervention",
+			Content: "[worker:" + id + "] human intervened: " + strings.TrimSpace(text),
+		})
+	}
+	return nil
+}
+
+// AppendPassiveEvent appends a wake:false FYI event to chatID without triggering a Turn.
+func (a *TurnRuntimeAdapter) AppendPassiveEvent(ctx context.Context, chatID string, ev PassiveEventInput) error {
+	if a == nil || a.Ingress == nil || strings.TrimSpace(chatID) == "" {
+		return nil
+	}
+	return apiError(objectCommand(ctx, a.Ingress, chatService, chatID, "AppendPassiveEvent", ev))
 }
 
 func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slug, text string, attachments []string, unattended bool, metadata map[string]string, principal *runtime.PrincipalInfo) (*threads.TurnCommand, *runtime.ProfileRow, error) {
 	profile, err := a.Store.Runtime.GetProfileBySlug(ctx, org, slug)
 	if err != nil {
 		return nil, nil, err
+	}
+	if chat == "" && metadata != nil {
+		if target := strings.TrimSpace(metadata["target_chat_id"]); crypto.IsUUID(target) {
+			chat = target
+		}
+	}
+	if chat == "" && profile.SessionMode == "singleton" {
+		if profile.SingletonChatID != nil && *profile.SingletonChatID != "" {
+			chat = *profile.SingletonChatID
+		} else {
+			row, err := a.Store.Threads.CreateChat(ctx, org, user, nil, nil)
+			if err != nil {
+				return nil, nil, err
+			}
+			bound, err := a.Store.Runtime.SetProfileSingletonChatID(ctx, org, profile.ID, row.ID)
+			if err != nil {
+				return nil, nil, err
+			}
+			chat = bound
+		}
 	}
 	if chat == "" {
 		if len(attachments) != 0 {

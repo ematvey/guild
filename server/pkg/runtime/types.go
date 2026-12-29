@@ -270,6 +270,13 @@ type ProfileRow struct {
 	SubagentPolicy    SubagentPolicy      `json:"subagent_policy"`
 	AllowedTeams      []string            `json:"allowed_teams"`
 	DefaultSpaceIDs   []string            `json:"default_space_ids,omitempty"`
+	RuntimeKind       string              `json:"runtime_kind,omitempty"`       // "guild" | "external_harness"
+	SessionMode       string              `json:"session_mode,omitempty"`       // "per_task" | "singleton" (Model B vs Model A)
+	SingletonChatID   *string             `json:"singleton_chat_id,omitempty"`  // Persistent Unified Brain thread for Model A
+	CanInvoke         []string            `json:"can_invoke,omitempty"`         // Agent Graph allowed target profile slugs
+	ExternalHarness   string              `json:"external_harness,omitempty"`   // e.g. "agy", "claude", "codex", "pi"
+	MachinePool       string              `json:"machine_pool,omitempty"`       // Team Machine pool or machine_id
+	CuratorSpaceID    *string             `json:"curator_space_id,omitempty"`   // Optional Team Space for async Space Curator
 	AvailableInWork   bool                `json:"available_in_work"`
 	IsDefaultThread   bool                `json:"is_default_thread"`
 	IsDefaultRoutine  bool                `json:"is_default_routine"`
@@ -290,6 +297,12 @@ type MemberProfileView struct {
 	HarnessID         string    `json:"harness_id"`
 	ModelRoute        string    `json:"model_route"`
 	DefaultSpaceIDs   []string  `json:"default_space_ids,omitempty"`
+	RuntimeKind       string    `json:"runtime_kind,omitempty"`
+	SessionMode       string    `json:"session_mode,omitempty"`
+	SingletonChatID   *string   `json:"singleton_chat_id,omitempty"`
+	CanInvoke         []string  `json:"can_invoke,omitempty"`
+	ExternalHarness   string    `json:"external_harness,omitempty"`
+	MachinePool       string    `json:"machine_pool,omitempty"`
 	AvailableInWork   bool      `json:"available_in_work"`
 	IsDefaultThread   bool      `json:"is_default_thread"`
 	IsDefaultRoutine  bool      `json:"is_default_routine"`
@@ -309,6 +322,12 @@ func (p ProfileRow) MemberView() MemberProfileView {
 		HarnessID:         p.HarnessID,
 		ModelRoute:        p.ModelRoute,
 		DefaultSpaceIDs:   p.DefaultSpaceIDs,
+		RuntimeKind:       p.RuntimeKind,
+		SessionMode:       p.SessionMode,
+		SingletonChatID:   p.SingletonChatID,
+		CanInvoke:         p.CanInvoke,
+		ExternalHarness:   p.ExternalHarness,
+		MachinePool:       p.MachinePool,
 		AvailableInWork:   p.AvailableInWork,
 		IsDefaultThread:   p.IsDefaultThread,
 		IsDefaultRoutine:  p.IsDefaultRoutine,

@@ -144,7 +144,7 @@ func joinMachineWorkdir(folder, relCwd string) (string, error) {
 }
 
 // HasDynamicRoots reports whether (orgID, userID) has at least one approved local
-// root folder on an owned paired Machine.
+// root folder on an owned paired Machine or an authorized org Team Executor.
 func (h *ToolHandler) HasDynamicRoots(ctx context.Context, orgID, userID string) bool {
 	if h == nil || h.pool == nil || orgID == "" || userID == "" {
 		return false
@@ -153,8 +153,17 @@ func (h *ToolHandler) HasDynamicRoots(ctx context.Context, orgID, userID string)
 	if err := h.pool.QueryRow(ctx,
 		`SELECT EXISTS (
 		   SELECT 1 FROM machine_roots r
-		   JOIN machines m ON m.machine_id = r.machine_id AND m.org_id = r.org_id AND m.user_id = r.user_id
-		   WHERE r.org_id = $1 AND r.user_id = $2
+		   JOIN machines m ON m.machine_id = r.machine_id AND m.org_id = r.org_id
+		   WHERE r.org_id = $1 AND (
+		     (m.owner_kind = 'member' AND m.user_id = $2 AND r.user_id = $2)
+		     OR (m.owner_kind = 'org' AND r.user_id IS NULL AND (
+		         cardinality(m.allowed_teams) = 0 OR EXISTS (
+		           SELECT 1 FROM team_members tm
+		           JOIN teams t ON t.id = tm.team_id
+		           WHERE tm.user_id = $2 AND (t.id::text = ANY(m.allowed_teams) OR lower(t.name) = ANY(SELECT lower(x) FROM unnest(m.allowed_teams) x))
+		         )
+		     ))
+		   )
 		 )`,
 		orgID, userID,
 	).Scan(&exists); err != nil {
@@ -178,8 +187,17 @@ func (h *ToolHandler) loadMemberMachinesWithRoots(ctx context.Context, orgID, us
 		`SELECT m.machine_id, COALESCE(NULLIF(trim(m.label), ''), NULLIF(trim(m.device_name), ''), m.machine_id),
 		        r.id::text, r.label, r.folder, r.created_at
 		 FROM machine_roots r
-		 JOIN machines m ON m.machine_id = r.machine_id AND m.org_id = r.org_id AND m.user_id = r.user_id
-		 WHERE r.org_id = $1 AND r.user_id = $2
+		 JOIN machines m ON m.machine_id = r.machine_id AND m.org_id = r.org_id
+		 WHERE r.org_id = $1 AND (
+		   (m.owner_kind = 'member' AND m.user_id = $2 AND r.user_id = $2)
+		   OR (m.owner_kind = 'org' AND r.user_id IS NULL AND (
+		       cardinality(m.allowed_teams) = 0 OR EXISTS (
+		         SELECT 1 FROM team_members tm
+		         JOIN teams t ON t.id = tm.team_id
+		         WHERE tm.user_id = $2 AND (t.id::text = ANY(m.allowed_teams) OR lower(t.name) = ANY(SELECT lower(x) FROM unnest(m.allowed_teams) x))
+		       )
+		   ))
+		 )
 		 ORDER BY lower(COALESCE(NULLIF(trim(m.label), ''), NULLIF(trim(m.device_name), ''), m.machine_id)) ASC, lower(r.label) ASC, r.created_at ASC`,
 		orgID, userID,
 	)
@@ -352,8 +370,17 @@ func (h *ToolHandler) resolveApprovedRoot(ctx context.Context, orgID, userID, ro
 	err = h.pool.QueryRow(ctx,
 		`SELECT r.machine_id, r.folder
 		 FROM machine_roots r
-		 JOIN machines m ON m.machine_id = r.machine_id AND m.org_id = r.org_id AND m.user_id = r.user_id
-		 WHERE r.id = $1::uuid AND r.org_id = $2 AND r.user_id = $3`,
+		 JOIN machines m ON m.machine_id = r.machine_id AND m.org_id = r.org_id
+		 WHERE r.id = $1::uuid AND r.org_id = $2 AND (
+		   (m.owner_kind = 'member' AND m.user_id = $3 AND r.user_id = $3)
+		   OR (m.owner_kind = 'org' AND r.user_id IS NULL AND (
+		       cardinality(m.allowed_teams) = 0 OR EXISTS (
+		         SELECT 1 FROM team_members tm
+		         JOIN teams t ON t.id = tm.team_id
+		         WHERE tm.user_id = $3 AND (t.id::text = ANY(m.allowed_teams) OR lower(t.name) = ANY(SELECT lower(x) FROM unnest(m.allowed_teams) x))
+		       )
+		   ))
+		 )`,
 		rootID, orgID, userID,
 	).Scan(&machineID, &folder)
 	if errors.Is(err, pgx.ErrNoRows) {

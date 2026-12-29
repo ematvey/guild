@@ -133,6 +133,10 @@ type ChatState struct {
 	ActivitySeq        string                     `json:"activity_seq"`
 	HistoryStale       bool                       `json:"history_stale,omitempty"`
 	Deleted            bool                       `json:"deleted,omitempty"`
+	APECActiveChunks   []agentloop.APECChunk      `json:"apec_active_chunks,omitempty"`
+	APECReadyChunks    []agentloop.APECChunk      `json:"apec_ready_chunks,omitempty"`
+	APECArchivedCount  int                        `json:"apec_archived_count,omitempty"`
+	APECPendingEndIdx  int                        `json:"apec_pending_end_idx,omitempty"`
 }
 
 type SessionEndRequest struct {
@@ -209,6 +213,12 @@ type TurnSettings struct {
 	ProfileID            string
 	ProfileSlug          string
 	SubagentRole         string
+	RuntimeKind          string
+	SessionMode          string
+	ExternalHarness      string
+	MachinePool          string
+	CuratorSpaceID       string
+	CanInvoke            []string
 	MaxOutputTokens      int
 	Model                string
 	Protocol             agentloop.LLMProtocol
@@ -264,10 +274,12 @@ type DirectStarter interface {
 	AdmitAndStart(ctx context.Context, in SubmitRequest, invocation string) (threads.TurnCommand, bool, error)
 }
 type ColdState struct {
-	Messages   []agentloop.ModelMessage   `json:"messages"`
-	Occupancy  agentloop.ContextOccupancy `json:"occupancy"`
-	Sandbox    SandboxRef                 `json:"sandbox"`
-	TurnNumber int                        `json:"turn_number"`
+	Messages          []agentloop.ModelMessage   `json:"messages"`
+	Occupancy         agentloop.ContextOccupancy `json:"occupancy"`
+	Sandbox           SandboxRef                 `json:"sandbox"`
+	TurnNumber        int                        `json:"turn_number"`
+	APECActiveChunks  []agentloop.APECChunk      `json:"apec_active_chunks,omitempty"`
+	APECArchivedCount int                        `json:"apec_archived_count,omitempty"`
 }
 
 type GatewayCallerStore interface {
@@ -455,4 +467,6 @@ type Deps struct {
 	TitleModel        *config.TitleModelConfig
 	Telemetry          Telemetry
 	Push               PushNotifier
+	Curator            SpaceCurator
+	ExternalHarness    ExternalHarnessBridge
 }

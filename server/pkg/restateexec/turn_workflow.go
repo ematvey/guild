@@ -239,7 +239,11 @@ func (w *TurnWorkflow) Run(ctx restate.WorkflowContext, in TurnInput) (TurnResul
 				restate.WorkflowSend(ctx, turnService, in.MessageID, "NameThread").Send(NameThreadInput{Turn: in.SubmitRequest, Settings: settings})
 			}
 		}
-		settled, err = w.loop(ctx, in, settings, &result, &children)
+		if settings.RuntimeKind == "external_harness" && w.deps.ExternalHarness != nil {
+			settled, err = w.runExternalHarness(ctx, in, settings, &result)
+		} else {
+			settled, err = w.loop(ctx, in, settings, &result, &children)
+		}
 	}
 	if err != nil {
 		result.Status, result.Error = "failed", err.Error()
@@ -396,7 +400,21 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 		if steerErr != nil {
 			return false, steerErr
 		}
-		if agentloop.ShouldCompact(result.Occupancy, result.Messages) {
+		if agentloop.ShouldSwapAPECHead(result.Occupancy, result.Messages) {
+			swap, swapErr := restate.Object[APECSwapResult](ctx, chatService, in.ChatID, "SwapAPECHead").Request(APECSwapRequest{
+				Messages:     result.Messages,
+				ContextLimit: result.Occupancy.ContextLimit,
+			})
+			if swapErr == nil && swap.Swapped {
+				result.Messages = swap.Messages
+				result.Occupancy.Tokens = swap.TokensAfter
+			} else if agentloop.ShouldCompact(result.Occupancy, result.Messages) {
+				w.phaseStep(ctx, in, step, "compacting")
+				if err := w.deps.compact(ctx, in, settings, catalog, result, step, agentloop.CompactProactive); err != nil {
+					return false, err
+				}
+			}
+		} else if agentloop.ShouldCompact(result.Occupancy, result.Messages) {
 			w.phaseStep(ctx, in, step, "compacting")
 			if err := w.deps.compact(ctx, in, settings, catalog, result, step, agentloop.CompactProactive); err != nil {
 				return false, err
@@ -437,6 +455,16 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 			return false, err
 		}
 		result.Messages = append(result.Messages, agentloop.ModelMessage{Role: "assistant", Text: llm.Text, Thinking: llm.Thinking, ToolCalls: llm.ToolCalls})
+		if agentloop.ShouldStartAPECBackground(result.Occupancy, result.Messages) {
+			restate.ObjectSend(ctx, chatService, in.ChatID, "ScheduleAPECBackground").Send(APECBackgroundTrigger{
+				Turn:           in.SubmitRequest,
+				Messages:       result.Messages,
+				ContextLimit:   result.Occupancy.ContextLimit,
+				Model:          settings.Model,
+				Protocol:       settings.Protocol,
+				CuratorSpaceID: settings.CuratorSpaceID,
+			})
+		}
 		if llm.Interrupted {
 			for _, call := range llm.ToolCalls {
 				result.Messages = append(result.Messages, agentloop.ModelMessage{Role: "tool", ToolCallID: call.ID, Name: call.Name, Text: "Tool execution was interrupted before a result was recorded.", IsError: true})

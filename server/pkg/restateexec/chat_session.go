@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/restatedev/sdk-go"
+	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/threads"
 )
 
@@ -57,6 +59,7 @@ func (s *ChatSession) hydrate(ctx restate.ObjectContext, state *ChatState) error
 	}
 	state.Hydrated, state.Messages = true, snapshot.Messages
 	state.Occupancy, state.Sandbox, state.TurnNumber = snapshot.Occupancy, snapshot.Sandbox, snapshot.TurnNumber
+	state.APECActiveChunks, state.APECArchivedCount = snapshot.APECActiveChunks, snapshot.APECArchivedCount
 	return nil
 }
 
@@ -714,5 +717,173 @@ func (s *ChatSession) EndSession(ctx restate.ObjectContext, req SessionEndReques
 		}
 		restate.Set(ctx, chatStateKey, state)
 	}
+	return nil
+}
+
+// RegisterAPECChunk stores a completed background APEC chunk so it is ready
+// for atomic head swap when the thread reaches ~70% context utilization.
+func (s *ChatSession) RegisterAPECChunk(ctx restate.ObjectContext, chunk agentloop.APECChunk) error {
+	state, err := s.GetState(ctx)
+	if err != nil {
+		return err
+	}
+	for _, existing := range state.APECActiveChunks {
+		if existing.Index == chunk.Index {
+			return nil
+		}
+	}
+	for _, existing := range state.APECReadyChunks {
+		if existing.Index == chunk.Index {
+			return nil
+		}
+	}
+	state.APECReadyChunks = append(state.APECReadyChunks, chunk)
+	slices.SortFunc(state.APECReadyChunks, func(a, b agentloop.APECChunk) int {
+		return a.Index - b.Index
+	})
+	restate.Set(ctx, chatStateKey, state)
+	return nil
+}
+
+// ScheduleAPECBackground inspects the current raw tail and launches one
+// off-critical-path APECCompactionWorkflow when an uncovered ~12% span sits
+// behind the protected ~16% verbatim tail.
+func (s *ChatSession) ScheduleAPECBackground(ctx restate.ObjectContext, req APECBackgroundTrigger) error {
+	state, err := s.GetState(ctx)
+	if err != nil {
+		return err
+	}
+	rawTail := agentloop.StripAPECPrefix(req.Messages)
+	covered := state.APECPendingEndIdx
+	readyCovered := 0
+	for _, c := range state.APECReadyChunks {
+		readyCovered += c.CoveredMsgs
+	}
+	if readyCovered > covered {
+		covered = readyCovered
+	}
+	plan, ok := agentloop.PlanAPECChunk(rawTail, covered, req.ContextLimit)
+	if !ok {
+		return nil
+	}
+	nextIndex := state.APECArchivedCount + len(state.APECActiveChunks) + len(state.APECReadyChunks) + 1
+	for _, c := range state.APECActiveChunks {
+		if c.Index >= nextIndex {
+			nextIndex = c.Index + 1
+		}
+	}
+	for _, c := range state.APECReadyChunks {
+		if c.Index >= nextIndex {
+			nextIndex = c.Index + 1
+		}
+	}
+	state.APECPendingEndIdx = plan.EndIdx
+	restate.Set(ctx, chatStateKey, state)
+
+	segment := slices.Clone(rawTail[plan.StartIdx:plan.EndIdx])
+	workflowID := fmt.Sprintf("apec:%s:%d", restate.Key(ctx), nextIndex)
+	restate.WorkflowSend(ctx, apecService, workflowID, "Run").Send(APECBackgroundRequest{
+		Turn:           req.Turn,
+		ChunkIndex:     nextIndex,
+		StartSeq:       int64(plan.StartIdx + 1),
+		EndSeq:         int64(plan.EndIdx),
+		Segment:        segment,
+		Model:          req.Model,
+		Protocol:       req.Protocol,
+		CuratorSpaceID: req.CuratorSpaceID,
+	})
+	return nil
+}
+
+// SwapAPECHead atomically mounts all ready background APEC chunks onto the
+// stable prefix, drops the covered raw messages from the active tail, and
+// archives oldest chunks when the active chunk prefix exceeds ~28% of window.
+func (s *ChatSession) SwapAPECHead(ctx restate.ObjectContext, req APECSwapRequest) (APECSwapResult, error) {
+	state, err := s.GetState(ctx)
+	if err != nil {
+		return APECSwapResult{}, err
+	}
+	if len(state.APECReadyChunks) == 0 {
+		return APECSwapResult{Swapped: false}, nil
+	}
+	rawTail := agentloop.StripAPECPrefix(req.Messages)
+	dropMsgs := 0
+	for _, c := range state.APECReadyChunks {
+		dropMsgs += c.CoveredMsgs
+	}
+	if dropMsgs <= 0 || dropMsgs > len(rawTail) {
+		return APECSwapResult{Swapped: false}, nil
+	}
+	remainingTail := slices.Clone(rawTail[dropMsgs:])
+	state.APECActiveChunks = append(state.APECActiveChunks, state.APECReadyChunks...)
+	state.APECReadyChunks = nil
+	if state.APECPendingEndIdx >= dropMsgs {
+		state.APECPendingEndIdx -= dropMsgs
+	} else {
+		state.APECPendingEndIdx = 0
+	}
+
+	// Long-horizon chunk archiving (never merging summaries).
+	if archiveN := agentloop.SelectChunksToArchive(state.APECActiveChunks, req.ContextLimit); archiveN > 0 {
+		var archiveIndices []int
+		for i := 0; i < archiveN; i++ {
+			archiveIndices = append(archiveIndices, state.APECActiveChunks[i].Index)
+		}
+		if store, ok := s.deps.Store.(APECStore); ok {
+			chat := restate.Key(ctx)
+			_ = runWrite(ctx, "apec-archive-chunks", func(rc restate.RunContext) error {
+				return store.ArchiveAPECChunks(rc, chat, archiveIndices)
+			})
+		}
+		state.APECActiveChunks = slices.Clone(state.APECActiveChunks[archiveN:])
+		state.APECArchivedCount += archiveN
+	}
+
+	assembled := agentloop.AssembleAPECMessages(state.APECActiveChunks, state.APECArchivedCount, remainingTail)
+	tokensAfter := agentloop.EstimateHistoryTokens(assembled)
+	state.Messages = assembled
+	state.Occupancy.Tokens = tokensAfter
+	restate.Set(ctx, chatStateKey, state)
+
+	return APECSwapResult{
+		Swapped:       true,
+		Messages:      assembled,
+		TokensAfter:   tokensAfter,
+		ArchivedCount: state.APECArchivedCount,
+	}, nil
+}
+
+// AppendPassiveEvent appends a wake:false FYI event to a persistent thread's
+// history without triggering an LLM turn. Used for upward feedback from direct
+// human-to-worker interventions and passive channel context.
+func (s *ChatSession) AppendPassiveEvent(ctx restate.ObjectContext, ev PassiveEventInput) error {
+	content := strings.TrimSpace(ev.Content)
+	if content == "" {
+		return nil
+	}
+	state, err := s.GetState(ctx)
+	if err != nil {
+		return err
+	}
+	if ev.ID == "" {
+		ev.ID = restate.UUID(ctx).String()
+	}
+	if slices.Contains(state.Seen, ev.ID) {
+		return nil
+	}
+	remember(&state, ev.ID)
+	chat := restate.Key(ctx)
+	if err := runWrite(ctx, "persist-passive-event", func(rc restate.RunContext) error {
+		return s.deps.Store.Events(rc, chat, []Event{systemEvent(ev.ID, content)})
+	}); err != nil {
+		return err
+	}
+	if state.Hydrated {
+		state.Messages = append(state.Messages, agentloop.ModelMessage{
+			Role: "user",
+			Text: content,
+		})
+	}
+	restate.Set(ctx, chatStateKey, state)
 	return nil
 }

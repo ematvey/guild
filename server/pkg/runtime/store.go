@@ -510,6 +510,9 @@ const profileSelectCols = `
 	id::text, org_id::text, slug, label, description, harness_id::text,
 	model_route, system_prompt, mcp_policy, egress_profile,
 	subagent_policy, COALESCE(allowed_teams, '{}'), COALESCE(default_space_ids, '{}')::text[],
+	COALESCE(runtime_kind, 'guild'), COALESCE(session_mode, 'per_task'),
+	singleton_chat_id::text, COALESCE(can_invoke, '{}'),
+	COALESCE(external_harness, ''), COALESCE(machine_pool, ''), curator_space_id::text,
 	available_in_work, is_default_thread, is_default_routine, revision, created_at, updated_at`
 
 func scanProfileRow(row pgx.Row) (*ProfileRow, error) {
@@ -518,7 +521,10 @@ func scanProfileRow(row pgx.Row) (*ProfileRow, error) {
 	err := row.Scan(
 		&p.ID, &p.OrgID, &p.Slug, &p.Label, &p.Description, &p.HarnessID,
 		&p.ModelRoute, &p.SystemPrompt, &mcpRaw, &egressRaw,
-		&subRaw, &p.AllowedTeams, &p.DefaultSpaceIDs, &p.AvailableInWork,
+		&subRaw, &p.AllowedTeams, &p.DefaultSpaceIDs,
+		&p.RuntimeKind, &p.SessionMode, &p.SingletonChatID, &p.CanInvoke,
+		&p.ExternalHarness, &p.MachinePool, &p.CuratorSpaceID,
+		&p.AvailableInWork,
 		&p.IsDefaultThread, &p.IsDefaultRoutine, &p.Revision, &p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
@@ -538,6 +544,15 @@ func scanProfileRow(row pgx.Row) (*ProfileRow, error) {
 	}
 	if p.DefaultSpaceIDs == nil {
 		p.DefaultSpaceIDs = []string{}
+	}
+	if p.CanInvoke == nil {
+		p.CanInvoke = []string{}
+	}
+	if p.RuntimeKind == "" {
+		p.RuntimeKind = "guild"
+	}
+	if p.SessionMode == "" {
+		p.SessionMode = "per_task"
 	}
 	return &p, nil
 }
@@ -674,6 +689,45 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 	if in.AllowedTeams == nil {
 		in.AllowedTeams = []string{}
 	}
+	in.RuntimeKind = strings.TrimSpace(in.RuntimeKind)
+	if in.RuntimeKind == "" {
+		in.RuntimeKind = "guild"
+	}
+	if in.RuntimeKind != "guild" && in.RuntimeKind != "external_harness" {
+		return nil, ErrBadRequest("runtime_kind must be 'guild' or 'external_harness'")
+	}
+	in.SessionMode = strings.TrimSpace(in.SessionMode)
+	if in.SessionMode == "" {
+		in.SessionMode = "per_task"
+	}
+	if in.SessionMode != "per_task" && in.SessionMode != "singleton" {
+		return nil, ErrBadRequest("session_mode must be 'per_task' or 'singleton'")
+	}
+	if in.CanInvoke == nil {
+		in.CanInvoke = []string{}
+	}
+	in.ExternalHarness = strings.TrimSpace(in.ExternalHarness)
+	in.MachinePool = strings.TrimSpace(in.MachinePool)
+	if in.CuratorSpaceID != nil {
+		trimmed := strings.TrimSpace(*in.CuratorSpaceID)
+		if trimmed == "" {
+			in.CuratorSpaceID = nil
+		} else if !crypto.IsUUID(trimmed) {
+			return nil, ErrBadRequest("invalid curator_space_id")
+		} else {
+			in.CuratorSpaceID = &trimmed
+		}
+	}
+	if in.SingletonChatID != nil {
+		trimmed := strings.TrimSpace(*in.SingletonChatID)
+		if trimmed == "" {
+			in.SingletonChatID = nil
+		} else if !crypto.IsUUID(trimmed) {
+			return nil, ErrBadRequest("invalid singleton_chat_id")
+		} else {
+			in.SingletonChatID = &trimmed
+		}
+	}
 	defaultSpaces := make([]string, 0, len(in.DefaultSpaceIDs))
 	seenSpaces := make(map[string]struct{}, len(in.DefaultSpaceIDs))
 	for _, rawID := range in.DefaultSpaceIDs {
@@ -797,6 +851,13 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 				    available_in_work = $14,
 				    is_default_thread = $15,
 				    is_default_routine = $16,
+				    runtime_kind = $17,
+				    session_mode = $18,
+				    singleton_chat_id = COALESCE($19::uuid, singleton_chat_id),
+				    can_invoke = $20,
+				    external_harness = $21,
+				    machine_pool = $22,
+				    curator_space_id = $23::uuid,
 				    revision = revision + 1,
 				    updated_at = now()
 				WHERE id = $1::uuid AND org_id = $2::uuid
@@ -806,6 +867,8 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 				in.ModelRoute, in.SystemPrompt, string(mcpBytes), string(egressBytes),
 				string(subBytes), in.AllowedTeams, in.DefaultSpaceIDs, in.AvailableInWork,
 				in.IsDefaultThread, in.IsDefaultRoutine,
+				in.RuntimeKind, in.SessionMode, in.SingletonChatID, in.CanInvoke,
+				in.ExternalHarness, in.MachinePool, in.CuratorSpaceID,
 			))
 			if err != nil {
 				var pgErr *pgconn.PgError
@@ -823,15 +886,19 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 				id, org_id, slug, label, description, harness_id,
 				model_route, system_prompt, mcp_policy, egress_profile,
 				subagent_policy, allowed_teams, default_space_ids, available_in_work,
-				is_default_thread, is_default_routine, revision
+				is_default_thread, is_default_routine,
+				runtime_kind, session_mode, singleton_chat_id, can_invoke,
+				external_harness, machine_pool, curator_space_id, revision
 			)
-			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12, $13::uuid[], $14, $15, $16, 1)
+			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12, $13::uuid[], $14, $15, $16, $17, $18, $19::uuid, $20, $21, $22, $23::uuid, 1)
 			RETURNING %s
 		`, profileSelectCols),
 			in.ID, in.OrgID, in.Slug, in.Label, in.Description, in.HarnessID,
 			in.ModelRoute, in.SystemPrompt, string(mcpBytes), string(egressBytes),
 			string(subBytes), in.AllowedTeams, in.DefaultSpaceIDs, in.AvailableInWork,
 			in.IsDefaultThread, in.IsDefaultRoutine,
+			in.RuntimeKind, in.SessionMode, in.SingletonChatID, in.CanInvoke,
+			in.ExternalHarness, in.MachinePool, in.CuratorSpaceID,
 		))
 		if err != nil {
 			return err
@@ -843,6 +910,21 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 		return nil, err
 	}
 	return out, nil
+}
+
+// SetProfileSingletonChatID atomically binds a persistent Unified Brain thread
+// to a singleton-mode Profile if one is not already bound.
+func (s *Store) SetProfileSingletonChatID(ctx context.Context, orgID, profileID, chatID string) (string, error) {
+	var bound string
+	err := s.pool.QueryRow(ctx, `
+		UPDATE profiles
+		SET singleton_chat_id = COALESCE(singleton_chat_id, $3::uuid),
+		    updated_at = now()
+		WHERE id = $1::uuid AND org_id = $2::uuid
+		RETURNING singleton_chat_id::text`,
+		profileID, orgID, chatID,
+	).Scan(&bound)
+	return bound, err
 }
 
 // DeleteProfile deletes a profile in orgID by id.

@@ -113,8 +113,84 @@ func (s *PGStore) ColdState(ctx context.Context, chat string) (ColdState, error)
 	if err != nil {
 		return out, err
 	}
+	if activeChunks, archivedCount, apecErr := s.ListAPECChunks(ctx, chat); apecErr == nil && (len(activeChunks) > 0 || archivedCount > 0) {
+		out.APECActiveChunks = activeChunks
+		out.APECArchivedCount = archivedCount
+		rawTail := agentloop.StripAPECPrefix(out.Messages)
+		out.Messages = agentloop.AssembleAPECMessages(activeChunks, archivedCount, rawTail)
+	}
 	out.TurnNumber, err = s.Threads.LatestTurn(ctx, chat)
 	return out, err
+}
+
+// SaveAPECChunk persists one immutable append-only APEC chunk.
+func (s *PGStore) SaveAPECChunk(ctx context.Context, orgID, chatID string, chunk agentloop.APECChunk) (agentloop.APECChunk, error) {
+	if s.Pool == nil {
+		return chunk, nil
+	}
+	var id string
+	err := s.Pool.QueryRow(ctx, `
+		INSERT INTO thread_apec_chunks
+			(chat_id, org_id, chunk_index, start_seq, end_seq, summary, raw_tokens, summary_tokens, model)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		ON CONFLICT (chat_id, chunk_index) DO UPDATE
+			SET summary = thread_apec_chunks.summary
+		RETURNING id::text`,
+		chatID, orgID, chunk.Index, chunk.StartSeq, chunk.EndSeq,
+		chunk.Summary, chunk.RawTokens, chunk.SummaryTokens, chunk.Model,
+	).Scan(&id)
+	if err != nil {
+		return chunk, err
+	}
+	chunk.ID = id
+	return chunk, nil
+}
+
+// ListAPECChunks loads all active (non-archived) immutable APEC chunks for chatID
+// along with the total count of archived chunks.
+func (s *PGStore) ListAPECChunks(ctx context.Context, chatID string) ([]agentloop.APECChunk, int, error) {
+	if s.Pool == nil {
+		return nil, 0, nil
+	}
+	rows, err := s.Pool.Query(ctx, `
+		SELECT id::text, chunk_index, start_seq, end_seq, summary, raw_tokens, summary_tokens, model
+		FROM thread_apec_chunks
+		WHERE chat_id = $1 AND archived_at IS NULL
+		ORDER BY chunk_index ASC`, chatID)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var active []agentloop.APECChunk
+	for rows.Next() {
+		var c agentloop.APECChunk
+		if err := rows.Scan(&c.ID, &c.Index, &c.StartSeq, &c.EndSeq, &c.Summary, &c.RawTokens, &c.SummaryTokens, &c.Model); err != nil {
+			return nil, 0, err
+		}
+		active = append(active, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	var archivedCount int
+	if err := s.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM thread_apec_chunks WHERE chat_id = $1 AND archived_at IS NOT NULL`, chatID).Scan(&archivedCount); err != nil {
+		return active, 0, err
+	}
+	return active, archivedCount, nil
+}
+
+// ArchiveAPECChunks marks older APEC chunks as archived rather than merging them.
+func (s *PGStore) ArchiveAPECChunks(ctx context.Context, chatID string, chunkIndices []int) error {
+	if s.Pool == nil || len(chunkIndices) == 0 {
+		return nil
+	}
+	_, err := s.Pool.Exec(ctx, `
+		UPDATE thread_apec_chunks
+		SET archived_at = now()
+		WHERE chat_id = $1 AND chunk_index = ANY($2) AND archived_at IS NULL`,
+		chatID, chunkIndices,
+	)
+	return err
 }
 
 func (s *PGStore) GatewayCaller(ctx context.Context, in SubmitRequest) (gateway.CallerIdentity, error) {
@@ -221,8 +297,14 @@ func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings,
 	}
 	out := TurnSettings{Model: model, Protocol: agentloop.OpenAIChat, SystemPrompt: profile.SystemPrompt, EgressProfile: profile.EgressProfile,
 		Principal: resolvedPrincipal, ProfileID: profile.ID, ProfileSlug: profile.Slug, SubagentRole: subagentRole,
+		RuntimeKind: profile.RuntimeKind, SessionMode: profile.SessionMode,
+		ExternalHarness: profile.ExternalHarness, MachinePool: profile.MachinePool,
+		CanInvoke: profile.CanInvoke,
 		PricePerMTokInUSD: pricePerMTokInUSD, PricePerMTokOutUSD: pricePerMTokOutUSD,
 		Policy: profileToolPolicy(profile.MCPPolicy, in)}
+	if profile.CuratorSpaceID != nil {
+		out.CuratorSpaceID = *profile.CuratorSpaceID
+	}
 	out.ApprovalPolicyPrompt, _, err = org.NewStore(s.Pool, nil).GetKV(ctx, in.OrgID, "assistant_approval_policy_prompt")
 	if err != nil {
 		return TurnSettings{}, err
@@ -1048,6 +1130,9 @@ func (s *PGStore) ReserveChild(ctx context.Context, parent TurnInput, call agent
 	}
 	principal := parent.Principal
 	if override := strings.TrimSpace(args.ProfileOverride); override != "" && override != profile.Slug {
+		if len(profile.CanInvoke) > 0 && !slices.Contains(profile.CanInvoke, override) {
+			return SubmitRequest{}, false, badRequest("agent graph does not permit invoking profile "+override, 403)
+		}
 		if len(policy.AllowedProfiles) > 0 && !slices.Contains(policy.AllowedProfiles, override) {
 			return SubmitRequest{}, false, badRequest("subagent profile override is not allowed", 403)
 		}

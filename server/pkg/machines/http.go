@@ -39,8 +39,16 @@ type Handler struct {
 	hub         MachineHub
 	dispatcher  *Dispatcher
 	sessions    SessionRevoker
+	alertPoster ChannelAlertPoster
 	requireUser func(http.Handler) http.Handler
 	caller      CallerLookup
+}
+
+// WithAlertPoster configures automatic channel alerting when a Team Machine's
+// external harness transitions into or out of a bad state (expired / out_of_usage / rate_limited).
+func (h *Handler) WithAlertPoster(poster ChannelAlertPoster) *Handler {
+	h.alertPoster = poster
+	return h
 }
 
 // NewHandler creates a machines Handler.
@@ -72,6 +80,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/machines/{id}/roots", h.requireUser(http.HandlerFunc(h.handleAddRoot)))
 	mux.Handle("DELETE /api/v1/machines/{id}/roots/{rootId}", h.requireUser(http.HandlerFunc(h.handleRemoveRoot)))
 	mux.Handle("POST /api/v1/machines/{id}/fs", h.requireUser(http.HandlerFunc(h.handleFS)))
+	mux.Handle("POST /api/v1/machines/{id}/telemetry", h.requireUser(http.HandlerFunc(h.handleReportTelemetry)))
 }
 
 // RegisterAdminRoutes attaches admin-only /api/v1/org/executors routes for Team Executors.
@@ -427,6 +436,7 @@ func (h *Handler) handleUpdateTeamExecutor(w http.ResponseWriter, r *http.Reques
 		AllowChannels     *bool     `json:"allow_channels"`
 		MaxConcurrentRuns *int      `json:"max_concurrent_runs"`
 		ExecPolicyName    *string   `json:"exec_policy_name"`
+		AlertChannelID    *string   `json:"alert_channel_id"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, err)
@@ -439,6 +449,7 @@ func (h *Handler) handleUpdateTeamExecutor(w http.ResponseWriter, r *http.Reques
 		AllowChannels:     body.AllowChannels,
 		MaxConcurrentRuns: body.MaxConcurrentRuns,
 		ExecPolicyName:    body.ExecPolicyName,
+		AlertChannelID:    body.AlertChannelID,
 	})
 	if err != nil {
 		writeError(w, err)
@@ -469,6 +480,36 @@ func (h *Handler) handleDeleteTeamExecutor(w http.ResponseWriter, r *http.Reques
 		h.hub.DisplaceMachine(machineID)
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (h *Handler) handleReportTelemetry(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	machineID := strings.TrimSpace(r.PathValue("id"))
+	if machineID == "" {
+		writeError(w, errBadRequest("invalid machine id"))
+		return
+	}
+	var body struct {
+		Telemetry MachineTelemetry `json:"telemetry"`
+		Harnesses []HarnessHealth  `json:"harnesses"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, err)
+		return
+	}
+	transitions, err := h.store.RecordTelemetry(r.Context(), c.OrgID, machineID, body.Telemetry, body.Harnesses, h.alertPoster)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"transitions": transitions,
+	})
 }
 
 func decodeJSON(r *http.Request, out any) error {
