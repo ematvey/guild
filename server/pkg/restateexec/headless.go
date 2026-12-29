@@ -3,6 +3,8 @@ package restateexec
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"hash/fnv"
 	"strconv"
 	"strings"
 
@@ -58,6 +60,18 @@ func (a *TurnRuntimeAdapter) AppendPassiveEvent(ctx context.Context, chatID stri
 	return apiError(objectCommand(ctx, a.Ingress, chatService, chatID, "AppendPassiveEvent", ev))
 }
 
+// deterministicAgentThreadTitle generates a stable, readable thread name such
+// as "fm-implementer-1458" from the agent profile slug and thread UUID.
+func deterministicAgentThreadTitle(slug, chatID string) string {
+	base := strings.TrimSpace(strings.ToLower(slug))
+	if base == "" {
+		base = "agent"
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(chatID))
+	return fmt.Sprintf("%s-%04d", base, h.Sum32()%10000)
+}
+
 func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slug, text string, attachments []string, unattended bool, metadata map[string]string, principal *runtime.PrincipalInfo) (*threads.TurnCommand, *runtime.ProfileRow, error) {
 	profile, err := a.Store.Runtime.GetProfileBySlug(ctx, org, slug)
 	if err != nil {
@@ -100,8 +114,14 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 			return nil, nil, err
 		}
 		chat = row.ID
-		if metadata["source"] == "channel" || metadata["internal"] == "true" {
-			if _, err := a.Store.Pool.Exec(ctx, `UPDATE chats SET internal = TRUE WHERE id = $1`, chat); err != nil {
+		title := deterministicAgentThreadTitle(profile.Slug, chat)
+		isInternal := metadata["source"] == "channel" || metadata["internal"] == "true"
+		if isInternal {
+			if _, err := a.Store.Pool.Exec(ctx, `UPDATE chats SET internal = TRUE, title = $2 WHERE id = $1`, chat, title); err != nil {
+				return nil, nil, err
+			}
+		} else {
+			if _, err := a.Store.Pool.Exec(ctx, `UPDATE chats SET title = $2 WHERE id = $1 AND COALESCE(title, '') = ''`, chat, title); err != nil {
 				return nil, nil, err
 			}
 		}
