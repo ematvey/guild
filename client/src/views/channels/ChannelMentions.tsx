@@ -1015,6 +1015,7 @@ export function ChannelAuthorTrigger({
   authorAvatarUrl,
   members = [],
   onMention,
+  className = "text-sm font-semibold",
 }: {
   authorLabel: string;
   authorUserId: string | null;
@@ -1022,6 +1023,7 @@ export function ChannelAuthorTrigger({
   authorAvatarUrl?: string | null;
   members?: ChannelMember[];
   onMention?: (handle: string) => void;
+  className?: string;
 }) {
   const { profiles } = useWorkProfiles();
 
@@ -1040,7 +1042,7 @@ export function ChannelAuthorTrigger({
         profile={profile}
         rawText={authorLabel}
         onMention={onMention}
-        triggerClassName="inline cursor-pointer text-sm font-semibold text-foreground hover:underline focus:outline-none"
+        triggerClassName={`inline cursor-pointer ${className} text-foreground hover:underline focus:outline-none`}
       />
     );
   }

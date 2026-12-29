@@ -1007,25 +1007,26 @@ export function ChannelTaskDrawer({
             }
 
             return (
-              <article key={itemKey} className="flex gap-2.5">
-                <div className="pt-0.5">
+              <article
+                key={itemKey}
+                className="overflow-hidden rounded-lg border border-border/60 bg-card/40"
+              >
+                <div className="flex items-center gap-2 border-b border-border/40 bg-muted/20 px-3 py-1.5">
                   {item.author_profile_id ? (
                     <span
                       aria-hidden="true"
-                      className="flex size-6 shrink-0 items-center justify-center rounded-md bg-blue-500/10 text-blue-600 dark:bg-blue-400/15 dark:text-blue-400"
+                      className="flex size-5 shrink-0 items-center justify-center rounded bg-blue-500/10 text-blue-600 dark:bg-blue-400/15 dark:text-blue-400"
                     >
-                      <Icon icon={Robot01Icon} className="size-3.5" aria-hidden="true" />
+                      <Icon icon={Robot01Icon} className="size-3" aria-hidden="true" />
                     </span>
                   ) : (
                     <Avatar
                       src={item.author_avatar_url}
                       name={item.author_label}
-                      className="size-6 rounded-md text-2xs"
+                      className="size-5 rounded text-3xs"
                     />
                   )}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-baseline gap-1.5">
+                  <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
                     <ChannelAuthorTrigger
                       authorLabel={item.author_label}
                       authorUserId={item.author_user_id}
@@ -1033,6 +1034,7 @@ export function ChannelTaskDrawer({
                       authorAvatarUrl={item.author_avatar_url}
                       members={members}
                       onMention={mentions.insertMentionHandle}
+                      className="text-xs font-medium"
                     />
                     {item.author_profile_id ? (
                       <span className="text-xs text-muted-foreground">
@@ -1054,9 +1056,11 @@ export function ChannelTaskDrawer({
                       </time>
                     )}
                   </div>
+                </div>
+                <div className="px-3 py-2.5">
                   <ChannelMessageBody
                     body={item.body}
-                    className="mt-0.5 text-sm leading-6 [&_p]:text-sm [&_li]:text-sm [&_td]:text-xs [&_th]:text-xs"
+                    className="text-xs leading-relaxed [&_p]:text-xs [&_p]:leading-relaxed [&_li]:text-xs [&_li]:leading-relaxed [&_td]:text-xs [&_th]:text-xs [&_code]:text-2xs [&_h1]:text-sm [&_h2]:text-xs [&_h3]:text-xs"
                     members={members}
                     onNavigatePath={navigateInternalPath}
                     onMention={mentions.insertMentionHandle}
