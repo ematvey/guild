@@ -595,9 +595,12 @@ type contextBlock struct {
 }
 
 func dynamicContextBlocks(in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, startedAt time.Time) []contextBlock {
+	audience := ResolvePromptAudience(in, settings)
 	var blocks []contextBlock
-	if content := strings.TrimSpace(settings.Sections.SkillsCatalog); content != "" {
-		blocks = append(blocks, contextBlock{source: "skills", content: content})
+	if audience == agentloop.AudienceUserChat {
+		if content := strings.TrimSpace(settings.Sections.SkillsCatalog); content != "" {
+			blocks = append(blocks, contextBlock{source: "skills", content: content})
+		}
 	}
 	if !settings.Policy.SpaceToolsDisabled() {
 		if content := strings.TrimSpace(settings.Sections.SpacesCatalog); content != "" {
@@ -607,8 +610,10 @@ func dynamicContextBlocks(in TurnInput, settings TurnSettings, catalog agentloop
 	if content := strings.TrimSpace(settings.Sections.MachineInstructions); content != "" {
 		blocks = append(blocks, contextBlock{source: "project_instructions", content: content})
 	}
-	if content := strings.TrimSpace(catalog.DeferredCatalogPrompt()); content != "" {
-		blocks = append(blocks, contextBlock{source: "deferred_tools", content: content})
+	if audience != agentloop.AudienceSubagent {
+		if content := strings.TrimSpace(catalog.DeferredCatalogPrompt()); content != "" {
+			blocks = append(blocks, contextBlock{source: "deferred_tools", content: content})
+		}
 	}
 	if in.Kind == "routine" {
 		if content := strings.TrimSpace(buildRoutineGuidance(in.SubmitRequest, startedAt)); content != "" {
@@ -618,25 +623,31 @@ func dynamicContextBlocks(in TurnInput, settings TurnSettings, catalog agentloop
 	return blocks
 }
 
-func isAutonomousAgentTurn(in TurnInput, settings TurnSettings) bool {
-	if settings.SessionMode == "singleton" || in.SubagentID != "" || in.Unattended {
-		return true
+// ResolvePromptAudience classifies a Turn into one of four isolated prompt
+// audiences so 1:1 user chat instructions, OpenUI widgets, and personal MCP
+// catalogs never pollute autonomous channel agents, subagents, or routines.
+func ResolvePromptAudience(in TurnInput, settings TurnSettings) agentloop.PromptAudience {
+	if in.SubagentID != "" || in.Kind == "async_subagent" {
+		return agentloop.AudienceSubagent
 	}
-	switch in.Kind {
-	case "subagent_result", "headless_run", "async_subagent":
-		return true
+	if in.RoutineID != "" || in.Unattended {
+		return agentloop.AudienceRoutine
+	}
+	if settings.SessionMode == "singleton" || in.Kind == "subagent_result" || in.Kind == "headless_run" {
+		return agentloop.AudienceChannelAgent
 	}
 	if in.Metadata != nil {
 		switch in.Metadata["source"] {
 		case "channel_mention", "channel_subscription", "channel_task", "task_comment":
-			return true
+			return agentloop.AudienceChannelAgent
 		}
 	}
-	return false
+	return agentloop.AudienceUserChat
 }
 
 func buildTurnSystemPromptForTurn(in TurnInput, settings TurnSettings, hasSandbox bool, tools []agentloop.ToolDef) string {
-	if !isAutonomousAgentTurn(in, settings) {
+	audience := ResolvePromptAudience(in, settings)
+	if audience == agentloop.AudienceUserChat {
 		return buildTurnSystemPrompt(settings, hasSandbox, tools)
 	}
 	sections := settings.Sections
@@ -652,7 +663,15 @@ func buildTurnSystemPromptForTurn(in TurnInput, settings TurnSettings, hasSandbo
 	if hasSandbox {
 		sections.SandboxGuidance = "A cloud sandbox at `/data/workspace` is available via `exec`, `read`, `write`, `edit`. For GPU/host tasks on a connected Team Machine, prefer `machine_list` / `machine_read` / `machine_exec` over the cloud sandbox."
 	}
-	base := agentloop.AutonomousAgentPrompt
+	var base string
+	switch audience {
+	case agentloop.AudienceSubagent:
+		base = agentloop.SubagentPrompt
+	case agentloop.AudienceRoutine:
+		base = agentloop.RoutinePrompt
+	default:
+		base = agentloop.AutonomousAgentPrompt
+	}
 	if p := strings.TrimSpace(settings.SystemPrompt); p != "" {
 		base = base + "\n\n## Profile Role\n" + p
 	}

@@ -30,6 +30,8 @@ type ActorIdentity struct {
 	OrgID               string
 	UserID              string
 	ChatID              string
+	ProfileID           string
+	ProfileLabel        string
 	Role                string
 	Email               string
 	Label               string

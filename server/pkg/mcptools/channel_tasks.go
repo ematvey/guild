@@ -303,9 +303,11 @@ func (h *Handler) callChannelTaskCreate(ctx context.Context, actor *ActorIdentit
 		return toolError("invalid project_id UUID")
 	}
 	in := channels.CreateTaskInput{
-		Title:       strArg(args, "title"),
-		Description: strArg(args, "description"),
-		Status:      strArg(args, "status"),
+		Title:             strArg(args, "title"),
+		Description:       strArg(args, "description"),
+		Status:            strArg(args, "status"),
+		ActorProfileID:    actor.ProfileID,
+		ActorProfileLabel: actor.ProfileLabel,
 	}
 	if channelID != "" {
 		in.ChannelID = &channelID
@@ -352,9 +354,15 @@ func (h *Handler) callChannelTaskClaim(ctx context.Context, actor *ActorIdentity
 	if !crypto.IsUUID(taskID) {
 		return toolError("valid task_id UUID is required")
 	}
+	claimedByType := strings.TrimSpace(strArg(args, "claimed_by_type"))
+	claimedByID := strings.TrimSpace(strArg(args, "claimed_by_id"))
+	if claimedByType == "" && actor.ProfileID != "" {
+		claimedByType = "profile"
+		claimedByID = actor.ProfileID
+	}
 	in := channels.ClaimTaskInput{
-		ClaimedByType: strArg(args, "claimed_by_type"),
-		ClaimedByID:   strArg(args, "claimed_by_id"),
+		ClaimedByType: claimedByType,
+		ClaimedByID:   claimedByID,
 	}
 	if v, ok := int64Arg(args, "expected_claim_version"); ok {
 		in.ExpectedClaimVersion = &v
@@ -391,7 +399,10 @@ func (h *Handler) callChannelTaskUpdate(ctx context.Context, actor *ActorIdentit
 	if !crypto.IsUUID(taskID) {
 		return toolError("valid task_id UUID is required")
 	}
-	var patch channels.UpdateTaskPatch
+	patch := channels.UpdateTaskPatch{
+		ActorProfileID:    actor.ProfileID,
+		ActorProfileLabel: actor.ProfileLabel,
+	}
 	if raw, ok := args["project_id"]; ok {
 		patch.SetProjectID = true
 		if raw != nil {
@@ -523,11 +534,14 @@ func (h *Handler) callChannelPostMessage(ctx context.Context, actor *ActorIdenti
 	if body == "" {
 		return toolError("body is required")
 	}
-	label := strings.TrimSpace(actor.Email)
+	label := strings.TrimSpace(actor.ProfileLabel)
+	if label == "" {
+		label = strings.TrimSpace(actor.Email)
+	}
 	if label == "" {
 		label = "Agent"
 	}
-	msg, err := h.deps.ChannelTasks.PostAgentMessage(ctx, actor.OrgID, channelID, parentID, "", label, body)
+	msg, err := h.deps.ChannelTasks.PostAgentMessage(ctx, actor.OrgID, channelID, parentID, actor.ProfileID, label, body)
 	if err != nil {
 		return toolError(err.Error())
 	}
@@ -546,11 +560,14 @@ func (h *Handler) callTaskCommentPost(ctx context.Context, actor *ActorIdentity,
 	if body == "" {
 		return toolError("body is required")
 	}
-	label := strings.TrimSpace(actor.Email)
+	label := strings.TrimSpace(actor.ProfileLabel)
+	if label == "" {
+		label = strings.TrimSpace(actor.Email)
+	}
 	if label == "" {
 		label = "Agent"
 	}
-	comment, err := h.deps.ChannelTasks.PostAgentTaskComment(ctx, actor.OrgID, taskID, "", label, body)
+	comment, err := h.deps.ChannelTasks.PostAgentTaskComment(ctx, actor.OrgID, taskID, actor.ProfileID, label, body)
 	if err != nil {
 		return toolError(err.Error())
 	}

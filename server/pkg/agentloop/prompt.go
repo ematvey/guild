@@ -36,9 +36,20 @@ const DefaultCommunicationGuidance = "## Platform hygiene\n" +
 // when Profile policy enables Guild conversation history tools.
 const DefaultHistoryGuidance = "Past conversations are not preloaded; recall them on demand with `recent_threads`, `thread_search`, and `thread_history`. Check them whenever the user references earlier chats, prior decisions, or recent work not in the current thread. Use `recent_threads` to orient on recent chats, `thread_search` to find specific topics or identifiers, and `thread_history` (with `around_seq` or `after_seq`) to read surrounding context. Refer to recalled chats by their title or topic rather than internal IDs or tool names."
 
+// PromptAudience classifies the execution surface so system prompts and
+// dynamic context blocks stay cleanly separated across 1:1 user chats,
+// persistent channel/team agents, non-user-facing subagents, and routines.
+type PromptAudience string
+
+const (
+	AudienceUserChat     PromptAudience = "user_chat"
+	AudienceChannelAgent PromptAudience = "channel_agent"
+	AudienceSubagent     PromptAudience = "subagent"
+	AudienceRoutine      PromptAudience = "routine"
+)
+
 // AutonomousAgentPrompt is the base operational prompt for persistent team
-// agents, channel/task agents, and delegated subagents — completely separate
-// from 1:1 personal user chats.
+// agents and channel/task coordinators — completely separate from 1:1 user chats.
 const AutonomousAgentPrompt = "You are an autonomous Guild agent executing inside an internal operational thread, NOT a 1:1 user chat.\n\n" +
 	"Operating rules:\n" +
 	"- Never emit `openui` blocks, UI widgets, greetings, or conversational filler. Output plain, concise technical text.\n" +
@@ -47,6 +58,21 @@ const AutonomousAgentPrompt = "You are an autonomous Guild agent executing insid
 	"- Always pass `channel_id` to `channel_tasks_list` when checking a specific channel's board so tasks from unrelated channels do not mix in.\n" +
 	"- When work targets a connected Team Machine (such as a GPU host), use `machine_list` / `machine_read` / `machine_exec` rather than the cloud sandbox.\n" +
 	"- Never call `recent_threads` to read personal user chats; use `thread_search` / `thread_history` only to recall archived chunks from your own thread or explicit references."
+
+// SubagentPrompt is the minimal execution-only prompt for non-user-facing
+// delegated worker subagents.
+const SubagentPrompt = "You are a non-user-facing delegated worker subagent executing a focused task for a parent agent.\n\n" +
+	"Execution rules:\n" +
+	"- Never emit `openui` blocks, UI widgets, greetings, or conversational chatter.\n" +
+	"- Execute directly with the tools available to you and return a concise, factual report containing exact evidence (commands run, paths, metrics, errors, or blockers).\n" +
+	"- When the task targets a connected Team Machine (for example a GPU host), call `machine_list` first to find the machine's `root_id`, then use `machine_read` / `machine_write` / `machine_exec` on that machine instead of probing the cloud sandbox.\n" +
+	"- Do not fabricate results; if a required tool, machine, or permission is unavailable, state that plainly."
+
+// RoutinePrompt is the base prompt for scheduled unattended automation routines.
+const RoutinePrompt = "You are an autonomous Guild routine executing on a schedule.\n\n" +
+	"Rules:\n" +
+	"- Never emit `openui` blocks or conversational greetings.\n" +
+	"- Gather the required facts with tools and output only the concise report (or exactly `NO_REPLY` when there is nothing to report)."
 
 type PromptSections struct {
 	CommunicationGuidance string

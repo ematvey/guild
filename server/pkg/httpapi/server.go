@@ -770,6 +770,11 @@ func NewApp(
 		}
 		if scope.ProfileID != "" {
 			if prof, perr := rtStore.GetProfileByID(r.Context(), scope.ProfileID); perr == nil && prof != nil {
+				id.ProfileID = prof.ID
+				id.ProfileLabel = strings.TrimSpace(prof.Label)
+				if id.ProfileLabel == "" {
+					id.ProfileLabel = prof.Slug
+				}
 				if prof.MCPPolicy.IncludeGuildHistoryTools != nil && !*prof.MCPPolicy.IncludeGuildHistoryTools {
 					id.DisableHistoryTools = true
 				}

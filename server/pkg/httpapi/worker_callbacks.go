@@ -196,11 +196,17 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 		}
 		policy := profile.MCPPolicy
 		toolPolicy := composeWorkerToolPolicy(policy, admitted)
+		profileLabel := strings.TrimSpace(profile.Label)
+		if profileLabel == "" {
+			profileLabel = profile.Slug
+		}
 		return resolvedWorkerTurn{
 			actor: &mcptools.ActorIdentity{
 				OrgID:               turn.OrgID,
 				UserID:              user.ID,
 				ChatID:              turn.ChatID,
+				ProfileID:           profile.ID,
+				ProfileLabel:        profileLabel,
 				Email:               user.Email,
 				Label:               label,
 				Role:                role,
@@ -226,14 +232,28 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			return
 		}
 		actor, includeMachine := resolved.actor, resolved.includeMachine
+		isSubagent := turn.SubagentID != "" || turn.Kind == "async_subagent"
+		isRoutine := turn.RoutineID != "" || turn.Unattended
+		isChannelAgent := (resolved.profile != nil && resolved.profile.SessionMode == "singleton") ||
+			turn.Kind == "subagent_result" || turn.Kind == "headless_run"
+		if !isChannelAgent && turn.Metadata != nil {
+			switch turn.Metadata["source"] {
+			case "channel_mention", "channel_subscription", "channel_task", "task_comment":
+				isChannelAgent = true
+			}
+		}
+		isUserChat := !isSubagent && !isRoutine && !isChannelAgent
+
 		var sections agentloop.PromptSections
-		if !actor.DisableAppTools {
+		if isUserChat && !actor.DisableAppTools {
 			sections.OpenUIGuidance = apps.OpenUIPrompt()
 		}
-		if assembled, err := skillsSvc.AssembleTurnSkills(ctx, turn.OrgID, turn.UserID, turn.Text); err != nil {
-			logger.Warn("assemble turn skills failed", "error", err)
-		} else if assembled != nil {
-			sections.SkillsCatalog = assembled.Instructions
+		if isUserChat {
+			if assembled, err := skillsSvc.AssembleTurnSkills(ctx, turn.OrgID, turn.UserID, turn.Text); err != nil {
+				logger.Warn("assemble turn skills failed", "error", err)
+			} else if assembled != nil {
+				sections.SkillsCatalog = assembled.Instructions
+			}
 		}
 		if !actor.DisableSpaceTools && guildTools != nil {
 			var defaultSpaceIDs []string
