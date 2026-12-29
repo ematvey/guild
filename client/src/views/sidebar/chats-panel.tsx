@@ -641,34 +641,76 @@ export const ChatsPanel = memo(function ChatsPanel({
             {activeChannels.map(renderChannelRow)}
           </ChatSection>
         )}
-        {showProjects && (
-          <ChatSection
-            label="Projects"
-            open={sections.projects}
-            onToggle={() => toggleSection("projects")}
-            onLabelClick={onOpenProjectsDirectory}
-            active={projectsPageActive}
-            action={
-              onNewProject && (
-                <button
-                  type="button"
-                  onClick={onNewProject}
-                  aria-label="New project"
-                  title="New project"
-                  className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground pointer-coarse:size-8"
-                >
-                  <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
-                </button>
-              )
-            }
-          >
-            {projects === null && <SkeletonRows rows={3} className="[&>div]:h-8 [&>div]:px-2" />}
-            {projects !== null && projects.length === 0 && (
-              <p className="px-2 py-1 text-sm text-muted-foreground">No projects yet.</p>
-            )}
-            {(projects ?? []).map((project) => renderProject(project))}
-          </ChatSection>
-        )}
+        {showProjects &&
+          (mode === "projects" ? (
+            <section aria-label="Projects" className="space-y-0.5 pb-3">
+              <div
+                className={`flex h-7 items-center rounded-md px-2 pointer-coarse:h-9 ${projectsPageActive ? "bg-sidebar-accent" : ""}`}
+              >
+                {onOpenProjectsDirectory ? (
+                  <button
+                    type="button"
+                    onClick={onOpenProjectsDirectory}
+                    aria-current={projectsPageActive ? "page" : undefined}
+                    className={`flex h-full min-w-0 flex-1 items-center text-left text-xs font-medium outline-none transition-colors hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring ${
+                      projectsPageActive ? "text-sidebar-foreground" : "text-muted-foreground"
+                    }`}
+                  >
+                    <FadeText className="whitespace-nowrap">Projects</FadeText>
+                  </button>
+                ) : (
+                  <span className="flex h-full min-w-0 flex-1 items-center text-xs font-medium text-muted-foreground">
+                    <FadeText className="whitespace-nowrap">Projects</FadeText>
+                  </span>
+                )}
+                {onNewProject && (
+                  <div className="-mr-1 flex shrink-0 items-center">
+                    <button
+                      type="button"
+                      onClick={onNewProject}
+                      aria-label="New project"
+                      title="New project"
+                      className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring pointer-coarse:size-8"
+                    >
+                      <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
+              </div>
+              {projects === null && <SkeletonRows rows={3} className="[&>div]:h-8 [&>div]:px-2" />}
+              {projects !== null && projects.length === 0 && (
+                <p className="px-2 py-1 text-sm text-muted-foreground">No projects yet.</p>
+              )}
+              {(projects ?? []).map((project) => renderProject(project))}
+            </section>
+          ) : (
+            <ChatSection
+              label="Projects"
+              open={sections.projects}
+              onToggle={() => toggleSection("projects")}
+              onLabelClick={onOpenProjectsDirectory}
+              active={projectsPageActive}
+              action={
+                onNewProject && (
+                  <button
+                    type="button"
+                    onClick={onNewProject}
+                    aria-label="New project"
+                    title="New project"
+                    className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground pointer-coarse:size-8"
+                  >
+                    <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
+                  </button>
+                )
+              }
+            >
+              {projects === null && <SkeletonRows rows={3} className="[&>div]:h-8 [&>div]:px-2" />}
+              {projects !== null && projects.length === 0 && (
+                <p className="px-2 py-1 text-sm text-muted-foreground">No projects yet.</p>
+              )}
+              {(projects ?? []).map((project) => renderProject(project))}
+            </ChatSection>
+          ))}
         {showChats &&
           (mode === "chats" ? (
             <div className="space-y-0.5 pb-3 pt-1">
