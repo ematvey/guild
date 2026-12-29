@@ -576,7 +576,7 @@ export function ChannelBoardView({
                   />
                 )}
                 {!compact && (
-                  <FadeText className="min-w-0 max-w-[14ch]">{task.assignee_label}</FadeText>
+                  <FadeText className="hidden min-w-0 max-w-[14ch] sm:block">{task.assignee_label}</FadeText>
                 )}
               </>
             ) : (
