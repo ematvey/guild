@@ -82,11 +82,13 @@ describe("MessageStamp", () => {
     expect(html).not.toContain("Copy message");
   });
 
-  it("reveals the footer only on hover or focus", () => {
+  it("shows the footer always on mobile and on hover or focus on desktop", () => {
     const html = renderToStaticMarkup(<MessageStamp ts={new Date().toISOString()} />);
-    expect(html).toContain("opacity-0");
-    expect(html).toContain("group-hover:opacity-100");
-    expect(html).toContain("focus-within:opacity-100");
+    expect(html).toContain("opacity-100");
+    expect(html).toContain("pointer-coarse:opacity-100");
+    expect(html).toContain("md:opacity-0");
+    expect(html).toContain("md:group-hover:opacity-100");
+    expect(html).toContain("md:focus-within:opacity-100");
   });
 
   it("puts the copy button before the time", () => {
