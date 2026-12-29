@@ -1,11 +1,19 @@
 import { memo, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { Add01Icon, ArrowRight01Icon, HashtagIcon, LockIcon } from "@hugeicons/core-free-icons";
+import { Add01Icon, ArrowRight01Icon, Delete02Icon, Folder01Icon, HashtagIcon, LockIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@guild/ui/components/select";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import type { ChatSummary } from "../../lib/api/chats";
 import type { ChannelSummary } from "../../lib/api/channels";
 import type { Project } from "../../lib/api/projects";
+import {
+  assignChatToFolder,
+  createChatFolder,
+  deleteChatFolder,
+  startNewChatInFolder,
+  toggleChatFolderCollapsed,
+  useWorkingFolders,
+} from "../../lib/working-folders";
 import {
   byRecentActivity,
   chatActivityMs,
@@ -556,6 +564,10 @@ export const ChatsPanel = memo(function ChatsPanel({
     );
   }
 
+  const { folders: userFolders } = useWorkingFolders();
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState("");
+  const [folderDropId, setFolderDropId] = useState<string | null>(null);
   const showPinned = mode === "all" || mode === "chats";
   const showChannels = mode === "all" && (channels !== undefined || onNewChannel !== undefined);
   const showProjects = mode === "all" || mode === "projects";
@@ -611,6 +623,133 @@ export const ChatsPanel = memo(function ChatsPanel({
                 {pin.render()}
               </div>
             ))}
+          </ChatSection>
+        )}
+        {mode === "chats" && (
+          <ChatSection
+            label="Folders"
+            open={true}
+            onToggle={() => {}}
+            action={
+              <button
+                type="button"
+                onClick={() => {
+                  setCreatingFolder((v) => !v);
+                  setNewFolderName("");
+                }}
+                aria-label="New folder"
+                title="New folder"
+                className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground pointer-coarse:size-8"
+              >
+                <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
+              </button>
+            }
+          >
+            {creatingFolder && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const name = newFolderName.trim();
+                  if (!name) return;
+                  createChatFolder(name);
+                  setNewFolderName("");
+                  setCreatingFolder(false);
+                }}
+                className="flex items-center gap-1 px-2 py-1"
+              >
+                <Icon icon={Folder01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <input
+                  type="text"
+                  autoFocus
+                  value={newFolderName}
+                  onChange={(e) => setNewFolderName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      setCreatingFolder(false);
+                      setNewFolderName("");
+                    }
+                  }}
+                  placeholder="Folder name…"
+                  className="min-w-0 flex-1 border-0 bg-transparent text-xs text-foreground placeholder:text-muted-foreground/60 shadow-none outline-none"
+                />
+              </form>
+            )}
+            {userFolders.map((folder) => {
+              const folderChats = allLiveChats.filter((c) => folder.chatIds.includes(c.id));
+              const isDrop = folderDropId === folder.id;
+              return (
+                <div
+                  key={folder.id}
+                  onDragOver={(e) => {
+                    if (dragged?.kind === "chat") {
+                      e.preventDefault();
+                      setFolderDropId(folder.id);
+                    }
+                  }}
+                  onDragLeave={() => {
+                    if (folderDropId === folder.id) setFolderDropId(null);
+                  }}
+                  onDrop={(e) => {
+                    if (dragged?.kind === "chat") {
+                      e.preventDefault();
+                      assignChatToFolder(dragged.id, folder.id);
+                      setFolderDropId(null);
+                    }
+                  }}
+                  className={`rounded-md ${isDrop ? "ring-1 ring-inset ring-ring/60" : ""}`}
+                >
+                  <div className="group/cf flex h-8 items-center gap-1.5 rounded-md px-2 hover:bg-sidebar-accent/60">
+                    <button
+                      type="button"
+                      onClick={() => toggleChatFolderCollapsed(folder.id)}
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left text-sm text-sidebar-foreground/90"
+                    >
+                      <Icon
+                        icon={ArrowRight01Icon}
+                        className={`size-3 shrink-0 text-muted-foreground transition-transform ${
+                          folder.collapsed ? "" : "rotate-90"
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <Icon icon={Folder01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      <FadeText className="min-w-0 flex-1 text-sm">{folder.name}</FadeText>
+                    </button>
+                    <button
+                      type="button"
+                      title={`New chat in ${folder.name}`}
+                      aria-label={`New chat in ${folder.name}`}
+                      onClick={() => {
+                        startNewChatInFolder(folder.id);
+                        window.history.pushState(null, "", "/chats/new");
+                        window.dispatchEvent(new PopStateEvent("popstate"));
+                      }}
+                      className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:text-sidebar-foreground group-hover/cf:opacity-100"
+                    >
+                      <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      title={`Delete ${folder.name}`}
+                      aria-label={`Delete ${folder.name}`}
+                      onClick={() => deleteChatFolder(folder.id)}
+                      className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:text-destructive group-hover/cf:opacity-100"
+                    >
+                      <Icon icon={Delete02Icon} className="size-3" aria-hidden="true" />
+                    </button>
+                  </div>
+                  {!folder.collapsed && folderChats.length > 0 && (
+                    <div className="ml-3.5 mt-0.5 space-y-0.5 border-l border-foreground/[0.08] pl-2.5 pb-1">
+                      {folderChats.map((chat) => renderChat(chat))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            {userFolders.length === 0 && !creatingFolder && (
+              <p className="px-2 py-0.5 text-xs text-muted-foreground/70">
+                Click + to group chats into folders.
+              </p>
+            )}
           </ChatSection>
         )}
         {showChannels && (

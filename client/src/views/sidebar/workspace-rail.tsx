@@ -32,7 +32,7 @@ interface RailModeItem {
 export const RAIL_MODES: readonly RailModeItem[] = [
   { id: "chats", label: "Chats", description: "Direct threads & routines", hotkey: "mod+1", icon: Message01Icon },
   { id: "channels", label: "Channels", description: "Team rooms & boards", hotkey: "mod+2", icon: HashtagIcon },
-  { id: "work", label: "Work", description: "Tasks & projects", hotkey: "mod+3", icon: Task01Icon },
+  { id: "work", label: "Work", description: "Tasks & review", hotkey: "mod+3", icon: Task01Icon },
   { id: "agents", label: "Agents", description: "Profiles, graph & runtime", hotkey: "mod+4", icon: Robot01Icon },
   { id: "knowledge", label: "Knowledge", description: "Spaces, apps & skills", hotkey: "mod+5", icon: Layers01Icon },
 ];

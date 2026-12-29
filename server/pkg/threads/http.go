@@ -173,33 +173,7 @@ func (h *Handler) resolveThreadProfile(ctx context.Context, user *auth.User, pro
 		slug = strings.TrimSpace(*profileSlugPtr)
 	}
 	if pid == "" && slug == "" {
-		if h.store == nil || h.store.Pool() == nil {
-			return "", nil
-		}
-		var (
-			allowedTeams    []string
-			availableInWork bool
-		)
-		err := h.store.Pool().QueryRow(ctx,
-			`SELECT COALESCE(allowed_teams, '{}'), available_in_work
-			 FROM profiles
-			 WHERE org_id = $1::uuid
-			 ORDER BY is_default_thread DESC, available_in_work DESC, created_at ASC
-			 LIMIT 1`,
-			user.OrgID,
-		).Scan(&allowedTeams, &availableInWork)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", nil
-		}
-		if err != nil {
-			return "", err
-		}
-		if !availableInWork {
-			return "", ErrForbidden("default profile is not available in Work")
-		}
-		if !h.userAllowedForProfile(ctx, user, allowedTeams) {
-			return "", ErrForbidden("caller is not authorized for the default profile")
-		}
+		// Personal user chats are agentless by default.
 		return "", nil
 	}
 	if pid != "" && !crypto.IsUUID(pid) {

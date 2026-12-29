@@ -37,6 +37,14 @@ import { Textarea } from "@guild/ui/components/textarea";
 import { Skeleton } from "@guild/ui/components/skeleton";
 import { Spinner } from "@guild/ui/components/spinner";
 import { ContextRing } from "../../components/context-ring";
+import { addMachineRoot } from "../../lib/api/machines";
+import { useMachines } from "../../lib/machines-store";
+import {
+  recordWorkingFolderUse,
+  setActiveWorkingFolder,
+  shortFolderName,
+  useWorkingFolders,
+} from "../../lib/working-folders";
 import type { PickedProject } from "../projects/projects";
 import type { ChatApprovalMode } from "../../lib/api/approvals";
 import { steerThread } from "../../lib/api/runtime";
@@ -67,69 +75,205 @@ function readOnlyNotice(facts: ThreadFacts, foreign: boolean, deletingAgent: Age
   return "Archived. Unarchive this thread to send a message.";
 }
 
-/** Interactive project picker on a new unsent thread. Active threads display
- *  their project in the header breadcrumb and move via the thread menu. */
-function ProjectSelector({
-  project,
-  projects,
-  disabled,
-  onPick,
-}: {
-  project: PickedProject | null;
-  projects?: PickedProject[];
-  disabled?: boolean;
-  onPick?: (project: PickedProject | null) => void;
-}) {
-  if (!onPick || !projects || projects.length === 0) {
-    return null;
-  }
+/** Lightweight non-binding Working Folder picker: lets the user grant agent
+ *  access to a folder on any connected machine (recently used folders, approved
+ *  roots, or pick/allow a new folder path). Defaults to the local desktop
+ *  machine when running in the desktop shell. */
+function WorkingFolderPicker({ disabled }: { disabled?: boolean }) {
+  const machines = useMachines() ?? [];
+  const { recents, active } = useWorkingFolders();
+  const [open, setOpen] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [targetMachineId, setTargetMachineId] = useState("");
+  const [folderInput, setFolderInput] = useState("");
+  const [savingRoot, setSavingRoot] = useState(false);
+
+  const onlineMachines = useMemo(() => machines.filter((m) => m.connected), [machines]);
+  const defaultMachine = onlineMachines[0] ?? machines[0] ?? null;
+
+  const pickFolder = (machineId: string, machineName: string, folder: string) => {
+    recordWorkingFolderUse({ machineId, machineName, folder });
+    setOpen(false);
+    setAdding(false);
+  };
+
+  const handleAllowFolder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const mid = targetMachineId || defaultMachine?.machine_id || "";
+    const machine = machines.find((m) => m.machine_id === mid) ?? defaultMachine;
+    const folder = folderInput.trim();
+    if (!machine || !folder || savingRoot) return;
+    setSavingRoot(true);
+    try {
+      const alreadyApproved = (machine.roots ?? []).some((r) => r.folder === folder);
+      if (!alreadyApproved) {
+        await addMachineRoot(machine.machine_id, folder);
+      }
+      pickFolder(machine.machine_id, machine.name, folder);
+      setFolderInput("");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not allow folder.");
+    } finally {
+      setSavingRoot(false);
+    }
+  };
+
+  const buttonLabel = active
+    ? `${active.machineName} · ${shortFolderName(active.folder)}`
+    : "Folder";
+
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) setAdding(false);
+        else if (!targetMachineId && defaultMachine) setTargetMachineId(defaultMachine.machine_id);
+      }}
+    >
       <DropdownMenuTrigger asChild>
         <Button
           type="button"
           size="sm"
           variant="ghost"
           disabled={disabled}
-          className={`h-8 min-w-0 max-w-44 shrink-0 gap-1.5 rounded-full px-2.5 text-sm font-normal hover:bg-foreground/10 pointer-coarse:h-10 ${
-            project ? "text-foreground/90 hover:text-foreground" : "text-muted-foreground hover:text-foreground"
+          className={`h-8 min-w-0 max-w-52 shrink-0 gap-1.5 rounded-full px-2.5 text-sm font-normal hover:bg-foreground/10 pointer-coarse:h-10 ${
+            active ? "text-foreground/90 hover:text-foreground" : "text-muted-foreground hover:text-foreground"
           }`}
-          title={project ? `Project: ${project.name}` : "Select a project"}
+          title={active ? `Working folder: ${active.folder} on ${active.machineName}` : "Allow working folder"}
         >
           <Icon icon={Folder01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <FadeText className="min-w-0 max-w-28" fadeWidth={12}>
-            {project?.name || "Project"}
+          <FadeText className="min-w-0 max-w-36" fadeWidth={12}>
+            {buttonLabel}
           </FadeText>
           <Icon icon={ArrowDown01Icon} className="size-3 shrink-0 text-muted-foreground/80" aria-hidden="true" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-64">
-        <DropdownMenuLabel>Project</DropdownMenuLabel>
-        <DropdownMenuItem onSelect={() => onPick(null)} className={!project ? "bg-foreground/[0.06]" : undefined}>
-          <span className="flex-1 text-sm text-foreground">No project</span>
-          {!project && <Icon icon={Tick02Icon} className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <div data-scrollable className="max-h-60 overflow-y-auto">
-          {projects.map((p) => {
-            const selected = project?.id === p.id;
-            return (
-              <DropdownMenuItem
-                key={p.id}
-                onSelect={() => onPick(p)}
-                className={selected ? "bg-foreground/[0.06]" : undefined}
-              >
-                <Icon icon={Folder01Icon} className="size-4 shrink-0" aria-hidden="true" />
-                <FadeText className="min-w-0 flex-1 text-sm text-foreground" fadeWidth={12}>
-                  {p.name}
-                </FadeText>
-                {selected && (
-                  <Icon icon={Tick02Icon} className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
+      <DropdownMenuContent align="start" className="w-72">
+        <DropdownMenuLabel className="text-2xs font-medium text-muted-foreground">
+          Working folder (non-binding)
+        </DropdownMenuLabel>
+        {active && (
+          <DropdownMenuItem
+            onSelect={() => {
+              setActiveWorkingFolder(null);
+              setOpen(false);
+            }}
+          >
+            <span className="flex-1 text-xs text-muted-foreground">No folder access</span>
+          </DropdownMenuItem>
+        )}
+
+        {recents.length > 0 && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel className="text-2xs font-normal text-muted-foreground">Recently used</DropdownMenuLabel>
+            {recents.slice(0, 5).map((r) => {
+              const selected = active?.machineId === r.machineId && active?.folder === r.folder;
+              return (
+                <DropdownMenuItem
+                  key={`${r.machineId}:${r.folder}`}
+                  onSelect={() => pickFolder(r.machineId, r.machineName, r.folder)}
+                >
+                  <Icon icon={Folder01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <div className="min-w-0 flex-1">
+                    <FadeText className="text-xs font-medium text-foreground">{shortFolderName(r.folder)}</FadeText>
+                    <FadeText className="font-mono text-2xs text-muted-foreground">
+                      {r.machineName} · {r.folder}
+                    </FadeText>
+                  </div>
+                  {selected && <Icon icon={Tick02Icon} className="size-3.5 shrink-0" aria-hidden="true" />}
+                </DropdownMenuItem>
+              );
+            })}
+          </>
+        )}
+
+        {machines.some((m) => (m.roots?.length ?? 0) > 0) && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel className="text-2xs font-normal text-muted-foreground">Machine folders</DropdownMenuLabel>
+            <div data-scrollable className="max-h-44 overflow-y-auto">
+              {machines.flatMap((m) =>
+                (m.roots ?? []).map((root) => {
+                  const selected = active?.machineId === m.machine_id && active?.folder === root.folder;
+                  return (
+                    <DropdownMenuItem
+                      key={`${m.machine_id}:${root.id}`}
+                      onSelect={() => pickFolder(m.machine_id, m.name, root.folder)}
+                    >
+                      <span
+                        className={`size-1.5 shrink-0 rounded-full ${
+                          m.connected ? "bg-emerald-500" : "bg-muted-foreground/40"
+                        }`}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <FadeText className="text-xs text-foreground">{shortFolderName(root.folder)}</FadeText>
+                        <FadeText className="font-mono text-2xs text-muted-foreground">
+                          {m.name} · {root.folder}
+                        </FadeText>
+                      </div>
+                      {selected && <Icon icon={Tick02Icon} className="size-3.5 shrink-0" aria-hidden="true" />}
+                    </DropdownMenuItem>
+                  );
+                }),
+              )}
+            </div>
+          </>
+        )}
+
+        {machines.length > 0 && (
+          <>
+            <DropdownMenuSeparator />
+            {adding ? (
+              <form onSubmit={(e) => void handleAllowFolder(e)} className="space-y-2 p-2">
+                {machines.length > 1 && (
+                  <select
+                    value={targetMachineId || defaultMachine?.machine_id || ""}
+                    onChange={(e) => setTargetMachineId(e.target.value)}
+                    onKeyDown={(e) => e.stopPropagation()}
+                    className="w-full rounded-md border border-border/60 bg-background px-2 py-1 text-xs text-foreground outline-none"
+                  >
+                    {machines.map((m) => (
+                      <option key={m.machine_id} value={m.machine_id}>
+                        {m.name} {m.connected ? "(online)" : "(offline)"}
+                      </option>
+                    ))}
+                  </select>
                 )}
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    autoFocus
+                    value={folderInput}
+                    onChange={(e) => setFolderInput(e.target.value)}
+                    onKeyDown={(e) => e.stopPropagation()}
+                    placeholder="/path/to/folder"
+                    className="min-w-0 flex-1 rounded-md border border-border/60 bg-background px-2 py-1 font-mono text-xs text-foreground placeholder:text-muted-foreground/60 outline-none"
+                  />
+                  <Button
+                    type="submit"
+                    size="sm"
+                    disabled={!folderInput.trim() || savingRoot}
+                    className="h-7 px-2 text-xs"
+                  >
+                    {savingRoot ? "…" : "Use"}
+                  </Button>
+                </div>
+              </form>
+            ) : (
+              <DropdownMenuItem
+                onSelect={(e) => {
+                  e.preventDefault();
+                  setAdding(true);
+                }}
+              >
+                <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
+                <span className="text-xs">Allow another folder…</span>
               </DropdownMenuItem>
-            );
-          })}
-        </div>
+            )}
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -224,9 +368,9 @@ export function ThreadComposer({
   openGenerating,
   stopping,
   access,
-  currentProject,
-  availableProjects,
-  onPickProject,
+  currentProject: _currentProject,
+  availableProjects: _availableProjects,
+  onPickProject: _onPickProject,
   centered = false,
   centeredHeading = "What should we work on?",
   setComposerEl,
@@ -929,14 +1073,7 @@ export function ThreadComposer({
                 </DropdownMenuContent>
               </DropdownMenu>
               {!assistantInbox && <ApprovalModeMenu {...approval} />}
-              {viewChatId === null && (
-                <ProjectSelector
-                  project={currentProject}
-                  projects={availableProjects}
-                  disabled={busy || navigating || holdingFirstSend}
-                  onPick={onPickProject}
-                />
-              )}
+              {!assistantInbox && <WorkingFolderPicker disabled={busy || navigating || holdingFirstSend} />}
             </div>
             <div className="flex min-w-0 max-w-[55%] items-center gap-1">
               {!assistantInbox && <ContextRing chatId={viewChatId} />}

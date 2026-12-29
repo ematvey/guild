@@ -411,10 +411,10 @@ export const ThreadSidebar = memo(function ThreadSidebar({
           }
         : panelMode === "work"
           ? {
-              label: "New project",
+              label: "Tasks",
               onClick: () => {
                 closeMobile();
-                onNewProject();
+                onOpenTasks();
               },
             }
           : panelMode === "agents"
@@ -517,8 +517,6 @@ export const ThreadSidebar = memo(function ThreadSidebar({
             </Button>
           )}
         </div>
-        <div aria-hidden="true" className="mx-2 my-1 h-px bg-border/50" />
-        {renderSidebarSurface("projects")}
       </div>
     ) : panelMode === "agents" ? (
       <div className="flex flex-col">

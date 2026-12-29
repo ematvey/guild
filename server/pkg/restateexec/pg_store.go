@@ -243,16 +243,15 @@ func (s *PGStore) profile(ctx context.Context, in SubmitRequest) (*runtime.Profi
 			return profile, err
 		}
 	}
-	return s.Runtime.GetDefaultThreadProfile(ctx, in.OrgID)
+	// Personal user chats are agentless by default unless an explicit profile
+	// was selected on the turn or chat.
+	return nil, nil
 }
 
 func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings, error) {
 	profile, err := s.profile(ctx, in)
 	if err != nil {
 		return TurnSettings{}, err
-	}
-	if profile == nil {
-		return TurnSettings{}, badRequest("thread profile is unavailable", 422)
 	}
 	resolvedPrincipal := in.Principal
 	if resolvedPrincipal == nil {
@@ -265,14 +264,17 @@ func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings,
 	if err != nil {
 		return TurnSettings{}, err
 	}
-	if !teamAllowed(profile.AllowedTeams, principal) {
+	if profile != nil && !teamAllowed(profile.AllowedTeams, principal) {
 		return TurnSettings{}, badRequest("profile access denied", 403)
 	}
 	subagentRole := in.SubagentRole
 	if subagentRole == "" && crypto.IsUUID(in.SubagentID) {
 		_ = s.Pool.QueryRow(ctx, `SELECT COALESCE(role,'') FROM subagent_runs WHERE id=$1`, in.SubagentID).Scan(&subagentRole)
 	}
-	model := profile.ModelRoute
+	var model string
+	if profile != nil {
+		model = profile.ModelRoute
+	}
 	if in.SubagentID != "" && in.ModelOverride != "" {
 		model = in.ModelOverride
 	}
@@ -295,16 +297,31 @@ func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings,
 			return TurnSettings{}, err
 		}
 	}
-	out := TurnSettings{Model: model, Protocol: agentloop.OpenAIChat, SystemPrompt: profile.SystemPrompt, EgressProfile: profile.EgressProfile,
-		Principal: resolvedPrincipal, ProfileID: profile.ID, ProfileSlug: profile.Slug, SubagentRole: subagentRole,
-		RuntimeKind: profile.RuntimeKind, SessionMode: profile.SessionMode,
-		ExternalHarness: profile.ExternalHarness, MachinePool: profile.MachinePool,
-		CanInvoke: profile.CanInvoke,
-		PricePerMTokInUSD: pricePerMTokInUSD, PricePerMTokOutUSD: pricePerMTokOutUSD,
-		Policy: profileToolPolicy(profile.MCPPolicy, in)}
-	out.ResolvedProfileID = profile.ID
-	if memCtx, mErr := s.Runtime.BuildAgentMemoryPrompt(ctx, profile.ID); mErr == nil && memCtx != "" {
-		out.AgentMemoryContext = memCtx
+	var out TurnSettings
+	if profile != nil {
+		out = TurnSettings{Model: model, Protocol: agentloop.OpenAIChat, SystemPrompt: profile.SystemPrompt, EgressProfile: profile.EgressProfile,
+			Principal: resolvedPrincipal, ProfileID: profile.ID, ProfileSlug: profile.Slug, SubagentRole: subagentRole,
+			RuntimeKind: profile.RuntimeKind, SessionMode: profile.SessionMode,
+			ExternalHarness: profile.ExternalHarness, MachinePool: profile.MachinePool,
+			CanInvoke: profile.CanInvoke,
+			PricePerMTokInUSD: pricePerMTokInUSD, PricePerMTokOutUSD: pricePerMTokOutUSD,
+			Policy: profileToolPolicy(profile.MCPPolicy, in)}
+		out.ResolvedProfileID = profile.ID
+		if memCtx, mErr := s.Runtime.BuildAgentMemoryPrompt(ctx, profile.ID); mErr == nil && memCtx != "" {
+			out.AgentMemoryContext = memCtx
+		}
+	} else {
+		out = TurnSettings{
+			Model:              model,
+			Protocol:           agentloop.OpenAIChat,
+			Principal:          resolvedPrincipal,
+			SubagentRole:       subagentRole,
+			RuntimeKind:        "guild",
+			SessionMode:        "per_task",
+			PricePerMTokInUSD:  pricePerMTokInUSD,
+			PricePerMTokOutUSD: pricePerMTokOutUSD,
+			Policy:             profileToolPolicy(runtime.MCPPolicy{Mode: "all_allowed"}, in),
+		}
 	}
 	out.ApprovalPolicyPrompt, _, err = org.NewStore(s.Pool, nil).GetKV(ctx, in.OrgID, "assistant_approval_policy_prompt")
 	if err != nil {

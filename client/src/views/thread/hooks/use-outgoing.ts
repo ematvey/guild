@@ -27,6 +27,12 @@ import {
   type OutgoingCommand,
 } from "../../../lib/outgoing-command";
 import type { RenderBlock } from "../../../lib/thread-reducer";
+import {
+  attachCreatedChatToPendingFolder,
+  getWorkingFoldersState,
+  recordWorkingFolderUse,
+  updateFolderLastWorkingFolder,
+} from "../../../lib/working-folders";
 import { outgoingProjectId, type PickedProject } from "../../projects/projects";
 import type { ComposerHandle } from "./use-composer";
 import type { ThreadStoreHandle } from "./use-thread-store";
@@ -247,6 +253,7 @@ export function useOutgoing(deps: OutgoingDeps) {
         }),
       );
       store.seed(cid);
+      attachCreatedChatToPendingFolder(cid);
       justCreatedChatRef.current = cid;
       // The turn is live server-side; until the chat's state echoing this
       // message arrives, the pending send holds `busy`.
@@ -421,11 +428,26 @@ export function useOutgoing(deps: OutgoingDeps) {
     )
       return;
     if (!chatId && [...outgoingRef.current.values()].some((c) => c.running && c.originChatId === null)) return;
+    const activeFolder = getWorkingFoldersState().active;
+    let outgoingText = text;
+    if (activeFolder && outgoingText.trim()) {
+      const stamped = recordWorkingFolderUse({
+        machineId: activeFolder.machineId,
+        machineName: activeFolder.machineName,
+        folder: activeFolder.folder,
+      });
+      if (chatId) {
+        updateFolderLastWorkingFolder(chatId, stamped);
+      }
+      if (!outgoingText.includes(activeFolder.folder)) {
+        outgoingText = `[Working folder: ${activeFolder.folder} on ${activeFolder.machineName}]\n\n${outgoingText}`;
+      }
+    }
     const command = captureCommand({
       id: crypto.randomUUID(),
       originChatId: chatId,
       chatId,
-      text,
+      text: outgoingText,
       createProjectId: pickedProjectRef.current?.id ?? null,
       projectId: outgoingProjectId(pickedProjectRef.current),
       prepareLocally: HAS_ENGINE,
