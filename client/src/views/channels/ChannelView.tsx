@@ -5,7 +5,7 @@
 // message stream, inline reply summaries, and minimal neutral composer with `@`
 // mention autocomplete.
 
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import {
   Add01Icon,
   ArrowDown01Icon,
@@ -304,8 +304,8 @@ export function ChannelView({
     setDeleteOpen(false);
   }, [channelId]);
 
-  // Keep scrolled to the newest message while pinned near the bottom.
-  useEffect(() => {
+  // Keep scrolled to the newest message synchronously before paint to prevent 1-frame jitter.
+  useLayoutEffect(() => {
     const el = scrollerRef.current;
     if (!el || !pinnedToBottomRef.current) return;
     el.scrollTop = el.scrollHeight;
@@ -390,9 +390,9 @@ export function ChannelView({
     setDraft("");
     setCursorPos(0);
     mentions.resetDismissed();
-    requestAnimationFrame(() => {
-      if (composerRef.current) composerRef.current.style.height = "auto";
-    });
+    if (composerRef.current) {
+      composerRef.current.style.height = "auto";
+    }
     pinnedToBottomRef.current = true;
     addOptimisticChannelMessage(channelId, optimistic);
     setSending(true);

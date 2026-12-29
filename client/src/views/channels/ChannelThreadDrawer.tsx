@@ -1,7 +1,7 @@
 // Channel reply thread drawer (`/channels/<id>/t/<msg_id>`): 44px header,
 // pinned root message, live reply stream, and minimal neutral reply composer.
 
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import {
   ArrowLeft02Icon,
   ArrowUp02Icon,
@@ -144,8 +144,8 @@ export function ChannelThreadDrawer({
     };
   }, [channelId, rootMessageId, loaded]);
 
-  // Auto-scroll when pinned near the bottom.
-  useEffect(() => {
+  // Auto-scroll synchronously before paint when pinned near the bottom to prevent 1-frame jitter.
+  useLayoutEffect(() => {
     const el = scrollerRef.current;
     if (!el || !pinnedToBottomRef.current) return;
     el.scrollTop = el.scrollHeight;
@@ -217,9 +217,9 @@ export function ChannelThreadDrawer({
     setDraft("");
     setCursorPos(0);
     mentions.resetDismissed();
-    requestAnimationFrame(() => {
-      if (composerRef.current) composerRef.current.style.height = "auto";
-    });
+    if (composerRef.current) {
+      composerRef.current.style.height = "auto";
+    }
     pinnedToBottomRef.current = true;
     addOptimisticThreadReply(rootMessageId, optimistic);
     setSending(true);
