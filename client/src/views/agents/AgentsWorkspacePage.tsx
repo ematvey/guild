@@ -38,6 +38,7 @@ import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { Spinner } from "@guild/ui/components/spinner";
 import { toast } from "sonner";
 import { trackDrag } from "../../lib/drag";
+import { listTeamExecutors, type HarnessHealthInfo, type TeamExecutor } from "../../lib/api/executors";
 import { useMachines } from "../../lib/machines-store";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { listIntegrations, type IntegrationRow } from "../org/integrations/gateway-api";
@@ -341,6 +342,7 @@ export function AgentsWorkspacePage({
   const machines = useMachines() ?? [];
 
   const [integrations, setIntegrations] = useState<IntegrationRow[]>([]);
+  const [executors, setExecutors] = useState<TeamExecutor[]>([]);
   useEffect(() => {
     if (!isAdmin) return;
     let cancelled = false;
@@ -350,6 +352,13 @@ export function AgentsWorkspacePage({
       })
       .catch(() => {
         /* ignore if gateway integrations endpoint is unavailable */
+      });
+    void listTeamExecutors()
+      .then((rows) => {
+        if (!cancelled) setExecutors(rows ?? []);
+      })
+      .catch(() => {
+        /* ignore */
       });
     return () => {
       cancelled = true;
@@ -805,20 +814,58 @@ export function AgentsWorkspacePage({
   }
 
   const isPersistent = draft.session_mode === "singleton";
+  const isExternalRuntime = draft.runtime_kind === "external_harness";
   const showPersistentThread = isPersistent && Boolean(selectedProfile?.singleton_chat_id);
   const linkedSpaces = spaces.filter((s) => draft.default_space_ids.includes(s.id));
   const selectedCadenceLabel =
     DREAM_CADENCES.find((c) => c.hours === draft.dream_interval_hours)?.label ??
     `Every ${draft.dream_interval_hours}h`;
   const latestDreamRun = dreamRuns[0] ?? null;
-  const selectedModelLabel =
-    modelChoices.find((c) => c.value === draft.model_route)?.label ||
-    draft.model_route ||
-    "Auto (Workspace default)";
+
+  // Match selected Machine (by machine_id, pool, or label) to inspect its live detected harnesses.
+  const selectedExecutor = useMemo(() => {
+    const key = draft.machine_pool.trim().toLowerCase();
+    if (!key) return null;
+    return (
+      executors.find(
+        (ex) =>
+          ex.machine_id.toLowerCase() === key ||
+          (ex.pool && ex.pool.toLowerCase() === key) ||
+          (ex.label && ex.label.toLowerCase() === key) ||
+          (ex.device_name && ex.device_name.toLowerCase() === key),
+      ) ?? null
+    );
+  }, [executors, draft.machine_pool]);
+
+  const detectedHarnesses: HarnessHealthInfo[] = useMemo(() => {
+    const raw = selectedExecutor?.harness_status ?? [];
+    return raw.filter((h) => h.installed === true || (h.installed === undefined && h.status !== "unavailable"));
+  }, [selectedExecutor]);
+
+  const selectedHarnessInfo = useMemo(
+    () => detectedHarnesses.find((h) => h.harness === draft.external_harness) ?? null,
+    [detectedHarnesses, draft.external_harness],
+  );
+
+  const selectedMachineLabel =
+    selectedExecutor?.label || selectedExecutor?.device_name || draft.machine_pool || "Select a machine…";
   const selectedHarnessLabel =
+    selectedHarnessInfo?.display_name ||
     EXTERNAL_HARNESSES.find((h) => h.id === draft.external_harness)?.label ||
     draft.external_harness ||
-    "Claude Code";
+    (selectedExecutor ? "Select a harness…" : "Select a machine first");
+
+  const activeModelChoices = useMemo(() => {
+    if (isExternalRuntime) {
+      return (selectedHarnessInfo?.models ?? []).map((m) => ({ value: m, label: m }));
+    }
+    return modelChoices;
+  }, [isExternalRuntime, selectedHarnessInfo, modelChoices]);
+
+  const selectedModelLabel =
+    activeModelChoices.find((c) => c.value === draft.model_route)?.label ||
+    draft.model_route ||
+    (isExternalRuntime ? "Default (harness default)" : "Auto (Workspace default)");
   const currentMcpMode = MCP_MODES.find((m) => m.id === draft.mcp_mode) ?? MCP_MODES[0];
 
   return (
@@ -1322,58 +1369,181 @@ export function AgentsWorkspacePage({
                     >
                       <Icon icon={CpuIcon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                       <FadeText className="flex-1">
-                        {draft.runtime_kind === "external_harness" ? "External harness" : "Guild cloud"}
+                        {isExternalRuntime ? "External harness" : "Guild"}
                       </FadeText>
                     </button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start" className="w-56">
                     <DropdownMenuItem
-                      onSelect={() => patchProperty((prev) => ({ ...prev, runtime_kind: "guild" }))}
+                      onSelect={() =>
+                        patchProperty((prev) => ({
+                          ...prev,
+                          runtime_kind: "guild",
+                          external_harness: "",
+                          machine_pool: "",
+                        }))
+                      }
                     >
                       <div className="flex-1">
-                        <div className="text-xs font-medium">Guild cloud</div>
-                        <div className="text-2xs text-muted-foreground">APEC persistence + machine tools</div>
+                        <div className="text-xs font-medium">Guild</div>
+                        <div className="text-2xs text-muted-foreground">Built-in runtime with APEC persistence</div>
                       </div>
-                      {draft.runtime_kind === "guild" && <Icon icon={Tick02Icon} className="size-3.5" />}
+                      {!isExternalRuntime && <Icon icon={Tick02Icon} className="size-3.5" />}
                     </DropdownMenuItem>
                     <DropdownMenuItem
-                      onSelect={() => patchProperty((prev) => ({ ...prev, runtime_kind: "external_harness" }))}
+                      onSelect={() =>
+                        patchProperty((prev) => ({
+                          ...prev,
+                          runtime_kind: "external_harness",
+                          external_harness: "",
+                          model_route: "",
+                        }))
+                      }
                     >
                       <div className="flex-1">
                         <div className="text-xs font-medium">External harness</div>
-                        <div className="text-2xs text-muted-foreground">CLI agent on Team Machine</div>
+                        <div className="text-2xs text-muted-foreground">Detected CLI harness on a Team Machine</div>
                       </div>
-                      {draft.runtime_kind === "external_harness" && <Icon icon={Tick02Icon} className="size-3.5" />}
+                      {isExternalRuntime && <Icon icon={Tick02Icon} className="size-3.5" />}
                     </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
               </PropertyRow>
 
-              {draft.runtime_kind === "external_harness" && (
-                <PropertyRow label="Harness">
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <button
-                        type="button"
-                        disabled={!isAdmin}
-                        className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50 disabled:opacity-70"
-                      >
-                        <FadeText className="flex-1">{selectedHarnessLabel}</FadeText>
-                      </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" className="w-48">
-                      {EXTERNAL_HARNESSES.map((h) => (
-                        <DropdownMenuItem
-                          key={h.id}
-                          onSelect={() => patchProperty((prev) => ({ ...prev, external_harness: h.id }))}
+              {isExternalRuntime && (
+                <>
+                  <PropertyRow label="Machine">
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <button
+                          type="button"
+                          disabled={!isAdmin}
+                          className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50 disabled:opacity-70"
                         >
-                          <span className="flex-1 text-xs">{h.label}</span>
-                          {draft.external_harness === h.id && <Icon icon={Tick02Icon} className="size-3.5" />}
-                        </DropdownMenuItem>
-                      ))}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </PropertyRow>
+                          {selectedExecutor && (
+                            <span
+                              className={`size-1.5 shrink-0 rounded-full ${
+                                selectedExecutor.online ? "bg-emerald-500" : "bg-muted-foreground/40"
+                              }`}
+                            />
+                          )}
+                          <FadeText className="flex-1">{selectedMachineLabel}</FadeText>
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="start" className="w-60">
+                        <DropdownMenuLabel className="text-2xs font-normal text-muted-foreground">
+                          Select Team Machine
+                        </DropdownMenuLabel>
+                        {executors.length === 0 ? (
+                          <DropdownMenuItem disabled>No Team Machines enrolled</DropdownMenuItem>
+                        ) : (
+                          executors.map((ex) => {
+                            const exKey = ex.pool || ex.machine_id;
+                            const exName = ex.label || ex.device_name || ex.machine_id;
+                            const installedCount = (ex.harness_status ?? []).filter(
+                              (h) => h.installed === true || (h.installed === undefined && h.status !== "unavailable"),
+                            ).length;
+                            const isSelected = selectedExecutor?.machine_id === ex.machine_id;
+                            return (
+                              <DropdownMenuItem
+                                key={ex.machine_id}
+                                onSelect={() =>
+                                  patchProperty((prev) => ({
+                                    ...prev,
+                                    machine_pool: exKey,
+                                    external_harness: "",
+                                    model_route: "",
+                                  }))
+                                }
+                              >
+                                <span
+                                  className={`size-1.5 shrink-0 rounded-full ${
+                                    ex.online ? "bg-emerald-500" : "bg-muted-foreground/40"
+                                  }`}
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <FadeText className="text-xs font-medium">{exName}</FadeText>
+                                  <div className="text-2xs text-muted-foreground">
+                                    {installedCount > 0
+                                      ? `${installedCount} ${installedCount === 1 ? "harness" : "harnesses"} detected`
+                                      : "No harnesses detected"}
+                                  </div>
+                                </div>
+                                {isSelected && <Icon icon={Tick02Icon} className="size-3.5" />}
+                              </DropdownMenuItem>
+                            );
+                          })
+                        )}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </PropertyRow>
+
+                  <PropertyRow label="Harness">
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <button
+                          type="button"
+                          disabled={!isAdmin || !selectedExecutor}
+                          className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50 disabled:opacity-50"
+                        >
+                          {selectedHarnessInfo && (
+                            <span
+                              className={`size-1.5 shrink-0 rounded-full ${
+                                selectedHarnessInfo.status === "healthy" ? "bg-emerald-500" : "bg-amber-500"
+                              }`}
+                            />
+                          )}
+                          <FadeText className="flex-1">{selectedHarnessLabel}</FadeText>
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="start" className="w-60">
+                        <DropdownMenuLabel className="text-2xs font-normal text-muted-foreground">
+                          Detected on {selectedMachineLabel}
+                        </DropdownMenuLabel>
+                        {detectedHarnesses.length === 0 ? (
+                          <DropdownMenuItem disabled>No installed harnesses reported yet</DropdownMenuItem>
+                        ) : (
+                          detectedHarnesses.map((h) => {
+                            const healthy = h.status === "healthy";
+                            const modelsCount = h.models?.length ?? 0;
+                            return (
+                              <DropdownMenuItem
+                                key={h.harness}
+                                onSelect={() =>
+                                  patchProperty((prev) => ({
+                                    ...prev,
+                                    external_harness: h.harness,
+                                    model_route:
+                                      h.models && h.models.includes(prev.model_route) ? prev.model_route : "",
+                                  }))
+                                }
+                              >
+                                <span
+                                  className={`size-1.5 shrink-0 rounded-full ${
+                                    healthy ? "bg-emerald-500" : "bg-amber-500"
+                                  }`}
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-xs font-medium">
+                                    {h.display_name || h.harness}
+                                  </div>
+                                  <div className="text-2xs text-muted-foreground">
+                                    {healthy
+                                      ? modelsCount > 0
+                                        ? `${modelsCount} ${modelsCount === 1 ? "model" : "models"}`
+                                        : "Ready"
+                                      : h.error || h.status}
+                                  </div>
+                                </div>
+                                {draft.external_harness === h.harness && <Icon icon={Tick02Icon} className="size-3.5" />}
+                              </DropdownMenuItem>
+                            );
+                          })
+                        )}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </PropertyRow>
+                </>
               )}
 
               <PropertyRow label="Model">
@@ -1385,18 +1555,24 @@ export function AgentsWorkspacePage({
                   <DropdownMenuTrigger asChild>
                     <button
                       type="button"
-                      disabled={!isAdmin}
-                      className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50 disabled:opacity-70"
+                      disabled={!isAdmin || (isExternalRuntime && !draft.external_harness)}
+                      className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50 disabled:opacity-50"
                     >
-                      <FadeText className="flex-1">{selectedModelLabel}</FadeText>
+                      <FadeText className="flex-1">
+                        {isExternalRuntime && !draft.external_harness
+                          ? "Select a harness first"
+                          : selectedModelLabel}
+                      </FadeText>
                     </button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start" className="w-60">
                     <DropdownMenuItem onSelect={() => patchProperty((prev) => ({ ...prev, model_route: "" }))}>
-                      <span className="flex-1 text-xs">Auto (Workspace default)</span>
+                      <span className="flex-1 text-xs">
+                        {isExternalRuntime ? "Default (harness default)" : "Auto (Workspace default)"}
+                      </span>
                       {!draft.model_route && <Icon icon={Tick02Icon} className="size-3.5" />}
                     </DropdownMenuItem>
-                    {modelChoices.map((c) => (
+                    {activeModelChoices.map((c) => (
                       <DropdownMenuItem
                         key={c.value}
                         onSelect={() => patchProperty((prev) => ({ ...prev, model_route: c.value }))}
@@ -1418,7 +1594,7 @@ export function AgentsWorkspacePage({
                         value={customModelInput}
                         onChange={(e) => setCustomModelInput(e.target.value)}
                         onKeyDown={(e) => e.stopPropagation()}
-                        placeholder="Custom model route…"
+                        placeholder="Custom model…"
                         className="min-w-0 flex-1 border-0 bg-transparent text-xs text-foreground placeholder:text-muted-foreground/60 shadow-none outline-none"
                       />
                       <button
@@ -1428,42 +1604,6 @@ export function AgentsWorkspacePage({
                         Set
                       </button>
                     </form>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </PropertyRow>
-
-              <PropertyRow label="Machine">
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <button
-                      type="button"
-                      disabled={!isAdmin}
-                      className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50 disabled:opacity-70"
-                    >
-                      <FadeText className="flex-1">
-                        {draft.machine_pool || "Any connected machine"}
-                      </FadeText>
-                    </button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="w-52">
-                    <DropdownMenuItem onSelect={() => patchProperty((prev) => ({ ...prev, machine_pool: "" }))}>
-                      <span className="flex-1 text-xs">Any connected machine</span>
-                      {!draft.machine_pool && <Icon icon={Tick02Icon} className="size-3.5" />}
-                    </DropdownMenuItem>
-                    {machines.map((m) => (
-                      <DropdownMenuItem
-                        key={m.machine_id}
-                        onSelect={() => patchProperty((prev) => ({ ...prev, machine_pool: m.name }))}
-                      >
-                        <span
-                          className={`size-1.5 shrink-0 rounded-full ${
-                            m.connected ? "bg-emerald-500" : "bg-muted-foreground/40"
-                          }`}
-                        />
-                        <FadeText className="flex-1 text-xs">{m.name}</FadeText>
-                        {draft.machine_pool === m.name && <Icon icon={Tick02Icon} className="size-3.5" />}
-                      </DropdownMenuItem>
-                    ))}
                   </DropdownMenuContent>
                 </DropdownMenu>
               </PropertyRow>

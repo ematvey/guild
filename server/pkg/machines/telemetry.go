@@ -45,12 +45,16 @@ type MachineTelemetry struct {
 	UpdatedAt  string          `json:"updated_at,omitempty"`
 }
 
-// HarnessHealth reports sign-in status and remaining usage quota for one
-// external CLI/ACP harness (`agy`, `claude`, `codex`, `pi`) on a Team Machine.
+// HarnessHealth reports sign-in status, discovered models, and remaining usage
+// quota for one external CLI/ACP harness (`agy`, `claude`, `codex`, `pi`) on a Team Machine.
 type HarnessHealth struct {
 	Harness      string   `json:"harness"`
+	DisplayName  string   `json:"display_name,omitempty"`
+	Installed    bool     `json:"installed"`
+	BinaryPath   string   `json:"binary_path,omitempty"`
 	Status       string   `json:"status"` // healthy | expired | rate_limited | out_of_usage | unavailable
 	SignedIn     bool     `json:"signed_in"`
+	Models       []string `json:"models,omitempty"`
 	RemainingPct *float64 `json:"remaining_pct,omitempty"`
 	ResetAt      string   `json:"reset_at,omitempty"`
 	AccountLabel string   `json:"account_label,omitempty"`

@@ -10,6 +10,20 @@ export interface ExecutorRoot {
   created_at: string;
 }
 
+export interface HarnessHealthInfo {
+  harness: string;
+  display_name?: string;
+  installed?: boolean;
+  binary_path?: string;
+  status: string;
+  signed_in: boolean;
+  models?: string[];
+  remaining_pct?: number;
+  reset_at?: string;
+  account_label?: string;
+  error?: string;
+}
+
 export interface TeamExecutor {
   machine_id: string;
   org_id: string;
@@ -30,6 +44,8 @@ export interface TeamExecutor {
   last_seen_at: string;
   online: boolean;
   roots: ExecutorRoot[];
+  harness_status?: HarnessHealthInfo[];
+  telemetry_updated_at?: string | null;
 }
 
 export interface CreateEnrollmentTokenInput {

@@ -229,6 +229,101 @@ func probeDisks(mounts []string) []machines.DiskTelemetry {
 	return disks
 }
 
+func harnessDisplayName(h string) string {
+	switch h {
+	case "agy":
+		return "Antigravity (agy)"
+	case "claude":
+		return "Claude Code"
+	case "codex":
+		return "Codex CLI"
+	case "pi":
+		return "Pi Agent"
+	default:
+		return h
+	}
+}
+
+func findHarnessBinary(home, name string) (string, bool) {
+	if p, err := exec.LookPath(name); err == nil && p != "" {
+		return p, true
+	}
+	candidates := []string{
+		filepath.Join(home, ".local", "bin", name),
+		filepath.Join(home, ".pi", "agent", "bin", name),
+		filepath.Join(home, ".npm-global", "bin", name),
+		filepath.Join(home, ".bun", "bin", name),
+		filepath.Join(home, ".cargo", "bin", name),
+		filepath.Join("/usr/local/bin", name),
+	}
+	for _, c := range candidates {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() && st.Mode()&0111 != 0 {
+			return c, true
+		}
+	}
+	return "", false
+}
+
+func probePiModels(ctx context.Context, bin string) []string {
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(probeCtx, bin, "--list-models").Output()
+	if err != nil {
+		return nil
+	}
+	var models []string
+	seen := map[string]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		if strings.EqualFold(fields[0], "provider") && strings.EqualFold(fields[1], "model") {
+			continue
+		}
+		m := strings.TrimSpace(fields[1])
+		if m != "" && !seen[m] {
+			seen[m] = true
+			models = append(models, m)
+		}
+	}
+	return models
+}
+
+func probeAgyModelsAndAuth(ctx context.Context, bin string) (status string, signedIn bool, models []string, errMsg string) {
+	probeCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	outBytes, err := exec.CommandContext(probeCtx, bin, "models").CombinedOutput()
+	text := string(outBytes)
+	lower := strings.ToLower(text)
+	if strings.Contains(lower, "please sign in") || strings.Contains(lower, "expired") || strings.Contains(lower, "unauthenticated") {
+		return machines.HarnessStatusExpired, false, nil, "Not signed in (run agy to sign in)"
+	}
+	if strings.Contains(lower, "quota") || strings.Contains(lower, "usage limit") {
+		return machines.HarnessStatusOutOfUsage, true, nil, "Usage limit reached"
+	}
+	if err != nil {
+		return machines.HarnessStatusHealthy, true, nil, ""
+	}
+	seen := map[string]bool{}
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "Fetching") || strings.HasPrefix(line, "Available") || strings.HasPrefix(line, "-") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		m := strings.Trim(fields[0], "•*`")
+		if m != "" && !seen[m] && !strings.EqualFold(m, "model") && !strings.EqualFold(m, "id") {
+			seen[m] = true
+			models = append(models, m)
+		}
+	}
+	return machines.HarnessStatusHealthy, true, models, ""
+}
+
 func probeHarnessHealth(ctx context.Context, names []string) []machines.HarnessHealth {
 	home, _ := os.UserHomeDir()
 	out := make([]machines.HarnessHealth, 0, len(names))
@@ -237,21 +332,26 @@ func probeHarnessHealth(ctx context.Context, names []string) []machines.HarnessH
 		if h == "" {
 			continue
 		}
-		if _, err := exec.LookPath(h); err != nil {
+		binPath, found := findHarnessBinary(home, h)
+		if !found {
 			out = append(out, machines.HarnessHealth{
-				Harness:  h,
-				Status:   machines.HarnessStatusUnavailable,
-				SignedIn: false,
-				Error:    "binary not found in PATH",
+				Harness:     h,
+				DisplayName: harnessDisplayName(h),
+				Installed:   false,
+				Status:      machines.HarnessStatusUnavailable,
+				SignedIn:    false,
+				Error:       "binary not found on machine",
 			})
 			continue
 		}
 		health := machines.HarnessHealth{
-			Harness:  h,
-			Status:   machines.HarnessStatusHealthy,
-			SignedIn: true,
+			Harness:     h,
+			DisplayName: harnessDisplayName(h),
+			Installed:   true,
+			BinaryPath:  binPath,
+			Status:      machines.HarnessStatusHealthy,
+			SignedIn:    true,
 		}
-		// Check well-known credential state files / auth probes per CLI.
 		switch h {
 		case "claude":
 			credPath := filepath.Join(home, ".claude", ".credentials.json")
@@ -259,6 +359,8 @@ func probeHarnessHealth(ctx context.Context, names []string) []machines.HarnessH
 				health.Status = machines.HarnessStatusExpired
 				health.SignedIn = false
 				health.Error = "missing ~/.claude/.credentials.json"
+			} else {
+				health.Models = []string{"claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"}
 			}
 		case "codex":
 			authPath := filepath.Join(home, ".codex", "auth.json")
@@ -266,27 +368,19 @@ func probeHarnessHealth(ctx context.Context, names []string) []machines.HarnessH
 				health.Status = machines.HarnessStatusExpired
 				health.SignedIn = false
 				health.Error = "missing ~/.codex/auth.json"
+			} else {
+				health.Models = []string{"gpt-5.4", "o3", "o4-mini"}
 			}
 		case "agy":
-			probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			cmd := exec.CommandContext(probeCtx, "agy", "status")
-			outBytes, err := cmd.CombinedOutput()
-			cancel()
-			if err != nil {
-				lower := strings.ToLower(string(outBytes))
-				if strings.Contains(lower, "expired") || strings.Contains(lower, "sign in") || strings.Contains(lower, "unauthenticated") {
-					health.Status = machines.HarnessStatusExpired
-					health.SignedIn = false
-					health.Error = "agy authentication expired"
-				} else if strings.Contains(lower, "quota") || strings.Contains(lower, "limit") {
-					health.Status = machines.HarnessStatusOutOfUsage
-					health.Error = "agy usage limit reached"
-				}
-			}
+			st, signed, models, errMsg := probeAgyModelsAndAuth(ctx, binPath)
+			health.Status = st
+			health.SignedIn = signed
+			health.Models = models
+			health.Error = errMsg
 		case "pi":
-			// pi runs via configured model gateway / API keys.
 			health.Status = machines.HarnessStatusHealthy
 			health.SignedIn = true
+			health.Models = probePiModels(ctx, binPath)
 		}
 		out = append(out, health)
 	}
