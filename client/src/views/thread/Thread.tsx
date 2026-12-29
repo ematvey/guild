@@ -724,7 +724,7 @@ function ThreadView(props: ThreadProps) {
           route={route}
           pushRoute={pushRoute}
           routePage={routePage}
-          hasTopHeader={!inSettingsMode}
+          hasTopHeader={false}
           sidebarCollapsed={sidebarState.collapsed}
           isMobile={isMobile}
           openDrawerFromContent={openDrawerFromContent}
