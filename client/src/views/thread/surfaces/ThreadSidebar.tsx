@@ -602,7 +602,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
         setUtilityPanelOpen(false);
         onOpenConnections();
       }}
-      footer={!isMobile && effectiveCollapsed ? compactMenu : undefined}
+      footer={compactMenu}
     />
   );
 
@@ -626,7 +626,6 @@ export const ThreadSidebar = memo(function ThreadSidebar({
                 <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                   {contextualHeader}
                   {sidebarBody}
-                  {menu}
                 </div>
               </div>
             ) : (
@@ -649,7 +648,6 @@ export const ThreadSidebar = memo(function ThreadSidebar({
             <div className={`flex min-h-0 flex-1 flex-col ${TITLE_BAR_INSET}`}>
               {contextualHeader}
               {sidebarBody}
-              {menu}
             </div>
           </Sidebar>
         </div>
