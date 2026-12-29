@@ -5,7 +5,9 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ComponentPropsWithoutRef,
   type KeyboardEvent,
@@ -460,7 +462,7 @@ function OptionLeadingIcon({ option }: { option: ChannelMentionOption }) {
       <Avatar
         src={option.avatarUrl}
         name={option.label}
-        className="size-6 shrink-0 text-2xs"
+        className="size-5 shrink-0 text-3xs"
       />
     );
   }
@@ -475,8 +477,8 @@ function OptionLeadingIcon({ option }: { option: ChannelMentionOption }) {
             ? LockIcon
             : HashtagIcon;
   return (
-    <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
-      <Icon icon={icon} className="size-3.5" aria-hidden="true" />
+    <span className="flex size-5 shrink-0 items-center justify-center rounded bg-muted text-muted-foreground">
+      <Icon icon={icon} className="size-3" aria-hidden="true" />
     </span>
   );
 }
@@ -494,13 +496,46 @@ export function ChannelMentionPopover({
   onHoverIndex: (index: number) => void;
   onSelect: (option: ChannelMentionOption) => void;
 }) {
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const [maxHeight, setMaxHeight] = useState<number>(220);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+
+    const updateMaxHeight = () => {
+      const el = listRef.current;
+      const anchor = el?.parentElement;
+      if (!anchor) return;
+      const anchorTop = anchor.getBoundingClientRect().top;
+      const container = anchor.closest("section, aside, main");
+      const header = container?.querySelector("header");
+      const headerBottom = header ? header.getBoundingClientRect().bottom : 0;
+      const viewportTop = (window.visualViewport?.offsetTop ?? 0) + 8;
+      const ceiling = Math.max(headerBottom + 8, viewportTop);
+      const available = Math.floor(anchorTop - ceiling - 8);
+      setMaxHeight(Math.max(88, Math.min(220, available)));
+    };
+
+    updateMaxHeight();
+    window.addEventListener("resize", updateMaxHeight);
+    window.visualViewport?.addEventListener("resize", updateMaxHeight);
+    window.visualViewport?.addEventListener("scroll", updateMaxHeight);
+    return () => {
+      window.removeEventListener("resize", updateMaxHeight);
+      window.visualViewport?.removeEventListener("resize", updateMaxHeight);
+      window.visualViewport?.removeEventListener("scroll", updateMaxHeight);
+    };
+  }, [open, options.length]);
+
   if (!open || options.length === 0) return null;
 
   return (
     <div
+      ref={listRef}
       role="listbox"
       aria-label="Mention an agent, person, project, space, or channel"
-      className="absolute bottom-full left-0 z-50 mb-2 max-h-72 w-72 overflow-y-auto rounded-xl border border-border bg-card py-1 text-card-foreground shadow-lg"
+      style={{ maxHeight: `${maxHeight}px` }}
+      className="absolute bottom-full left-0 z-50 mb-1.5 w-64 max-w-[calc(100vw-2.5rem)] overflow-y-auto overscroll-contain rounded-lg border border-border bg-card py-1 text-card-foreground shadow-lg"
     >
       {options.map((option, idx) => {
         const showHeader = idx === 0 || options[idx - 1]?.kind !== option.kind;
@@ -508,8 +543,8 @@ export function ChannelMentionPopover({
           <div key={option.id}>
             {showHeader && (
               <div
-                className={`px-2.5 pb-0.5 text-2xs font-medium text-muted-foreground ${
-                  idx > 0 ? "mt-1 border-t border-border/60 pt-1.5" : "pt-1"
+                className={`px-2.5 pb-0.5 text-3xs font-medium text-muted-foreground ${
+                  idx > 0 ? "pt-1.5" : "pt-0.5"
                 }`}
               >
                 {SECTION_LABELS[option.kind]}
@@ -519,26 +554,20 @@ export function ChannelMentionPopover({
               type="button"
               role="option"
               aria-selected={idx === activeIndex}
+              title={option.secondary ? `${option.label} — ${option.secondary}` : option.label}
               onMouseDown={(e) => {
                 e.preventDefault();
                 onSelect(option);
               }}
               onMouseEnter={() => onHoverIndex(idx)}
-              className={`flex w-full items-center gap-2.5 px-2.5 py-1.5 text-left text-sm transition-colors ${
+              className={`flex w-full items-center gap-2 px-2.5 py-1 text-left text-xs transition-colors ${
                 idx === activeIndex ? "bg-accent text-accent-foreground" : "hover:bg-accent/60"
               }`}
             >
               <OptionLeadingIcon option={option} />
-              <div className="min-w-0 flex-1">
-                <FadeText as="div" className="font-medium text-foreground">
-                  {option.label}
-                </FadeText>
-                {option.secondary && (
-                  <FadeText as="div" className="text-xs text-muted-foreground">
-                    {option.secondary}
-                  </FadeText>
-                )}
-              </div>
+              <FadeText as="span" className="min-w-0 flex-1 font-medium text-foreground">
+                {option.label}
+              </FadeText>
             </button>
           </div>
         );
