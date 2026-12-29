@@ -669,60 +669,84 @@ export const ChatsPanel = memo(function ChatsPanel({
             {(projects ?? []).map((project) => renderProject(project))}
           </ChatSection>
         )}
-        {showChats && (
-          <ChatSection
-            label={historyFilter === "chats" ? "Chats" : historyFilter === "tasks" ? "Tasks" : "Chats"}
-            open={sections.recent}
-            onToggle={() => toggleSection("recent")}
-            action={
-              onHistoryFilter && (
-                <Select
-                  value={historyFilter ?? "all"}
-                  onValueChange={(value) => {
-                    onHistoryFilter(value === "chats" || value === "tasks" ? value : null);
+        {showChats &&
+          (mode === "chats" ? (
+            <div className="space-y-0.5 pb-3 pt-1">
+              {loadingChats && <SkeletonRows rows={5} className="[&>div]:h-8 [&>div]:px-2" />}
+              {!loadingChats && displayedChats.map((chat) => renderChat(chat))}
+              {!loadingChats && (history.length > recentLimit || hasMoreRecent || hasMoreRecentProjects) && (
+                <button
+                  type="button"
+                  disabled={loadingMoreRecent || loadingMoreRecentProjects}
+                  onClick={() => {
+                    const nextLimit = recentLimit + RECENT_PAGE_STEP;
+                    setLimits((current) => ({ ...current, recent: nextLimit }));
+                    if (hasMoreRecent) onLoadMoreRecent?.();
+                    for (const pid of recentProjectIdsWithMore) onLoadMoreProject?.(pid);
                   }}
+                  className="ml-1.5 mt-1 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
                 >
-                  <SelectTrigger
-                    aria-label="Filter history"
-                    className="size-7 shrink-0 justify-center border-0 bg-transparent p-0 text-muted-foreground shadow-none hover:bg-sidebar-accent hover:text-sidebar-foreground pointer-coarse:size-8"
-                  />
-                  <SelectContent>
-                    <SelectItem value="all" className="text-sm">
-                      Chats and tasks
-                    </SelectItem>
-                    <SelectItem value="chats" className="text-sm">
-                      Chats
-                    </SelectItem>
-                    <SelectItem value="tasks" className="text-sm">
-                      Tasks
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-              )
-            }
-          >
-            {loadingChats && <SkeletonRows rows={5} className="[&>div]:h-8 [&>div]:px-2" />}
-            {!loadingChats && displayedChats.map((chat) => renderChat(chat))}
-            {!loadingChats && (history.length > recentLimit || hasMoreRecent || hasMoreRecentProjects) && (
-              <button
-                type="button"
-                disabled={loadingMoreRecent || loadingMoreRecentProjects}
-                onClick={() => {
-                  const nextLimit = recentLimit + RECENT_PAGE_STEP;
-                  setLimits((current) => ({ ...current, recent: nextLimit }));
-                  if (hasMoreRecent) onLoadMoreRecent?.();
-                  for (const pid of recentProjectIdsWithMore) onLoadMoreProject?.(pid);
-                }}
-                className="ml-1.5 mt-1 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
-              >
-                {loadingMoreRecent || loadingMoreRecentProjects ? "Loading…" : "Show more"}
-              </button>
-            )}
-            {!loadingChats && history.length === 0 && (
-              <p className="px-2 py-1.5 text-muted-foreground">No conversations yet.</p>
-            )}
-          </ChatSection>
-        )}
+                  {loadingMoreRecent || loadingMoreRecentProjects ? "Loading…" : "Show more"}
+                </button>
+              )}
+              {!loadingChats && history.length === 0 && (
+                <p className="px-2 py-1.5 text-muted-foreground">No conversations yet.</p>
+              )}
+            </div>
+          ) : (
+            <ChatSection
+              label={historyFilter === "chats" ? "Chats" : historyFilter === "tasks" ? "Tasks" : "Chats"}
+              open={sections.recent}
+              onToggle={() => toggleSection("recent")}
+              action={
+                onHistoryFilter && (
+                  <Select
+                    value={historyFilter ?? "all"}
+                    onValueChange={(value) => {
+                      onHistoryFilter(value === "chats" || value === "tasks" ? value : null);
+                    }}
+                  >
+                    <SelectTrigger
+                      aria-label="Filter history"
+                      className="size-7 shrink-0 justify-center border-0 bg-transparent p-0 text-muted-foreground shadow-none hover:bg-sidebar-accent hover:text-sidebar-foreground pointer-coarse:size-8"
+                    />
+                    <SelectContent>
+                      <SelectItem value="all" className="text-sm">
+                        Chats and tasks
+                      </SelectItem>
+                      <SelectItem value="chats" className="text-sm">
+                        Chats
+                      </SelectItem>
+                      <SelectItem value="tasks" className="text-sm">
+                        Tasks
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                )
+              }
+            >
+              {loadingChats && <SkeletonRows rows={5} className="[&>div]:h-8 [&>div]:px-2" />}
+              {!loadingChats && displayedChats.map((chat) => renderChat(chat))}
+              {!loadingChats && (history.length > recentLimit || hasMoreRecent || hasMoreRecentProjects) && (
+                <button
+                  type="button"
+                  disabled={loadingMoreRecent || loadingMoreRecentProjects}
+                  onClick={() => {
+                    const nextLimit = recentLimit + RECENT_PAGE_STEP;
+                    setLimits((current) => ({ ...current, recent: nextLimit }));
+                    if (hasMoreRecent) onLoadMoreRecent?.();
+                    for (const pid of recentProjectIdsWithMore) onLoadMoreProject?.(pid);
+                  }}
+                  className="ml-1.5 mt-1 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+                >
+                  {loadingMoreRecent || loadingMoreRecentProjects ? "Loading…" : "Show more"}
+                </button>
+              )}
+              {!loadingChats && history.length === 0 && (
+                <p className="px-2 py-1.5 text-muted-foreground">No conversations yet.</p>
+              )}
+            </ChatSection>
+          ))}
         {showArchivedSection && (
           <ChatSection label="Archived" open={sections.archived} onToggle={() => toggleSection("archived")}>
             {!(showArchivedProjects && archivedProjects?.length) && !(showArchivedChats && archivedThreads?.length) && (
