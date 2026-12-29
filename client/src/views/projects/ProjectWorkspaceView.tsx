@@ -1036,14 +1036,16 @@ export function ProjectWorkspaceView({
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background">
       <div className={`min-h-0 min-w-0 flex-1 flex-col ${taskDrawerOpen ? "hidden md:flex" : "flex"}`}>
-      {/* Unified borderless liquid-glass top bar on Project Home */}
+      {/* Unified top bar on Project Home (liquid-glass overlay on Overview, in-flow bar on Tasks) */}
       <div
         {...titleBarDragDeep}
         onContextMenu={(event) => {
           event.preventDefault();
           setHeaderContextPoint({ x: event.clientX, y: event.clientY });
         }}
-        className={`guild-liquid-glass-header flex ${TOP_ROW} shrink-0 items-center justify-between gap-2 px-3 sm:gap-3 sm:px-4 ${taskDrawerOpen ? "" : CAPTION_BUTTONS_INSET}`}
+        className={`${
+          view === "tasks" ? "border-b border-border/50 bg-background" : "guild-liquid-glass-header"
+        } flex ${TOP_ROW} shrink-0 items-center justify-between gap-2 px-3 sm:gap-3 sm:px-4 ${taskDrawerOpen ? "" : CAPTION_BUTTONS_INSET}`}
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
           <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-sm">
