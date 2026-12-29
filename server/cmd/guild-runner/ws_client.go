@@ -241,6 +241,10 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 					})
 					continue
 				}
+				streamID := strings.TrimSpace(req.StreamID)
+				if streamID == "" {
+					streamID = frame.RequestID
+				}
 				runCtx, cancelRun := context.WithCancel(ctx)
 				st := &activeACPStream{
 					chatID:      req.ChatID,
@@ -248,11 +252,11 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 					permWaiters: make(map[string]chan acp.PermissionDecision),
 				}
 				streamsMu.Lock()
-				activeStreams[frame.RequestID] = st
+				activeStreams[streamID] = st
 				streamsMu.Unlock()
 
 				ok := true
-				ackPayload, _ := json.Marshal(map[string]any{"started": true})
+				ackPayload, _ := json.Marshal(map[string]any{"started": true, "stream_id": streamID})
 				_ = writeJSON(wsMachineFrame{
 					Type:      "machine_response",
 					RequestID: frame.RequestID,
@@ -261,6 +265,7 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 				})
 
 				go func(requestID string, runReq RunRequest, stream *activeACPStream) {
+					slog.Info("harness acp stream starting", "stream_id", requestID, "chat_id", runReq.ChatID, "harness", runReq.Harness, "model", runReq.Model)
 					defer func() {
 						stream.cancel()
 						streamsMu.Lock()
@@ -309,6 +314,7 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 
 					res, runErr := sup.RunStream(runCtx, runReq, onEvent, onPerm)
 					if runErr != nil {
+						slog.Warn("harness acp stream failed", "stream_id", requestID, "chat_id", runReq.ChatID, "err", runErr)
 						emitHarnessEvent(requestID, map[string]any{
 							"type":   "error",
 							"error":  runErr.Error(),
@@ -316,11 +322,12 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 						})
 						return
 					}
+					slog.Info("harness acp stream completed", "stream_id", requestID, "chat_id", runReq.ChatID, "session_id", res.SessionID, "text_len", len(res.Text))
 					emitHarnessEvent(requestID, map[string]any{
 						"type":   "completed",
 						"result": res,
 					})
-				}(frame.RequestID, req, st)
+				}(streamID, req, st)
 				continue
 			}
 			go func(f wsMachineFrame, rpcOp string) {

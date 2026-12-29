@@ -1000,6 +1000,7 @@ func registerExternalHarnessCallbacks(
 		}
 
 		startPayload := map[string]any{
+			"stream_id":         requestID,
 			"chat_id":           req.ChatID,
 			"harness":           req.Harness,
 			"model":             req.Model,

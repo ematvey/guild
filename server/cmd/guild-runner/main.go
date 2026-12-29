@@ -75,6 +75,7 @@ type RunRequest struct {
 	Mode            string                `json:"mode,omitempty"`
 	ThoughtLevel    string                `json:"thought_level,omitempty"`
 	ResumeSessionID string                `json:"resume_session_id,omitempty"`
+	StreamID        string                `json:"stream_id,omitempty"`
 	Prompt          string                `json:"prompt"`
 	WorkingDir      string                `json:"working_dir,omitempty"`
 	MCPServers      []acp.MCPServerConfig `json:"mcp_servers,omitempty"`
