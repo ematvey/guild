@@ -341,14 +341,14 @@ func (s *Store) LookupProfile(ctx context.Context, orgID, profileID, profileSlug
 			return nil, errBadRequest("invalid profile id")
 		}
 		err = s.pool.QueryRow(ctx,
-			`SELECT id::text, slug, label FROM profiles WHERE org_id = $1 AND id = $2`,
+			`SELECT id::text, slug, label, COALESCE(session_mode, 'per_task'), COALESCE(singleton_chat_id::text, '') FROM profiles WHERE org_id = $1 AND id = $2`,
 			orgID, profileID,
-		).Scan(&p.ID, &p.Slug, &p.Label)
+		).Scan(&p.ID, &p.Slug, &p.Label, &p.SessionMode, &p.SingletonChatID)
 	case profileSlug != "":
 		err = s.pool.QueryRow(ctx,
-			`SELECT id::text, slug, label FROM profiles WHERE org_id = $1 AND slug = $2`,
+			`SELECT id::text, slug, label, COALESCE(session_mode, 'per_task'), COALESCE(singleton_chat_id::text, '') FROM profiles WHERE org_id = $1 AND slug = $2`,
 			orgID, profileSlug,
-		).Scan(&p.ID, &p.Slug, &p.Label)
+		).Scan(&p.ID, &p.Slug, &p.Label, &p.SessionMode, &p.SingletonChatID)
 	default:
 		return nil, errBadRequest("profile id or slug is required")
 	}

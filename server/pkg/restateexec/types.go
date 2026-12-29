@@ -137,6 +137,7 @@ type ChatState struct {
 	APECReadyChunks    []agentloop.APECChunk      `json:"apec_ready_chunks,omitempty"`
 	APECArchivedCount  int                        `json:"apec_archived_count,omitempty"`
 	APECPendingEndIdx  int                        `json:"apec_pending_end_idx,omitempty"`
+	APECNextChunkIndex int                        `json:"apec_next_chunk_index,omitempty"`
 }
 
 type SessionEndRequest struct {

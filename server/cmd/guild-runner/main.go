@@ -73,6 +73,7 @@ func (s *HarnessSupervisor) ActiveRuns() int {
 type RunRequest struct {
 	ChatID     string `json:"chat_id"`
 	Harness    string `json:"harness"`
+	Model      string `json:"model,omitempty"`
 	Prompt     string `json:"prompt"`
 	WorkingDir string `json:"working_dir,omitempty"`
 }
@@ -114,31 +115,50 @@ func (s *HarnessSupervisor) Run(ctx context.Context, req RunRequest) (RunRespons
 		sessionID = entry.SessionID
 	}
 
+	home, _ := os.UserHomeDir()
+	binPath, found := findHarnessBinary(home, harness)
+	if !found {
+		return RunResponse{}, fmt.Errorf("harness %q binary not found on machine", harness)
+	}
+	model := strings.TrimSpace(req.Model)
+
 	switch harness {
 	case "claude":
 		args := []string{"-p", req.Prompt, "--output-format", "text"}
+		if model != "" {
+			args = append(args, "--model", model)
+		}
 		if sessionID != "" {
 			args = append([]string{"--resume", sessionID}, args...)
 		}
-		cmd = exec.CommandContext(ctx, "claude", args...)
+		cmd = exec.CommandContext(ctx, binPath, args...)
 	case "codex":
 		args := []string{"exec", req.Prompt}
+		if model != "" {
+			args = []string{"exec", "--model", model, req.Prompt}
+		}
 		if sessionID != "" {
 			args = []string{"exec", "resume", sessionID, req.Prompt}
 		}
-		cmd = exec.CommandContext(ctx, "codex", args...)
+		cmd = exec.CommandContext(ctx, binPath, args...)
 	case "agy":
-		args := []string{"run", "--prompt", req.Prompt}
+		args := []string{"-p", req.Prompt, "--output-format", "text"}
+		if model != "" {
+			args = append(args, "--model", model)
+		}
 		if sessionID != "" {
 			args = append(args, "--conversation", sessionID)
 		}
-		cmd = exec.CommandContext(ctx, "agy", args...)
+		cmd = exec.CommandContext(ctx, binPath, args...)
 	case "pi":
 		args := []string{"-p", req.Prompt}
+		if model != "" {
+			args = append(args, "--model", model)
+		}
 		if sessionID != "" {
 			args = append(args, "--session", sessionID)
 		}
-		cmd = exec.CommandContext(ctx, "pi", args...)
+		cmd = exec.CommandContext(ctx, binPath, args...)
 	default:
 		return RunResponse{}, fmt.Errorf("unsupported external harness %q", harness)
 	}
@@ -303,7 +323,7 @@ func probeAgyModelsAndAuth(ctx context.Context, bin string) (status string, sign
 		return machines.HarnessStatusOutOfUsage, true, nil, "Usage limit reached"
 	}
 	if err != nil {
-		return machines.HarnessStatusHealthy, true, nil, ""
+		return machines.HarnessStatusUnavailable, false, nil, strings.TrimSpace(text)
 	}
 	seen := map[string]bool{}
 	for _, line := range strings.Split(text, "\n") {

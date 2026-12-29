@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -348,9 +349,9 @@ func handleMachineRPC(ctx context.Context, op string, rawPayload json.RawMessage
 		if err := json.Unmarshal(rawPayload, &req); err != nil {
 			return nil, err
 		}
-		full := req.Folder
-		if req.Path != "" {
-			full = filepath.Join(req.Folder, req.Path)
+		full, err := safeJoinUnder(req.Folder, req.Path)
+		if err != nil {
+			return nil, err
 		}
 		data, err := os.ReadFile(full)
 		if err != nil {
@@ -372,7 +373,10 @@ func handleMachineRPC(ctx context.Context, op string, rawPayload json.RawMessage
 		if err := json.Unmarshal(rawPayload, &req); err != nil {
 			return nil, err
 		}
-		full := filepath.Join(req.Folder, req.Path)
+		full, err := safeJoinUnder(req.Folder, req.Path)
+		if err != nil {
+			return nil, err
+		}
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			return nil, err
 		}
@@ -393,10 +397,11 @@ func handleMachineRPC(ctx context.Context, op string, rawPayload json.RawMessage
 
 	case "execute", "project_exec":
 		var req struct {
-			Folder  string `json:"folder"`
-			Cwd     string `json:"cwd"`
-			Command string `json:"command"`
-			Timeout int    `json:"timeout_seconds"`
+			Folder    string `json:"folder"`
+			Cwd       string `json:"cwd"`
+			Command   string `json:"command"`
+			Timeout   int    `json:"timeout_seconds"`
+			TimeoutMs int    `json:"timeout_ms"`
 		}
 		if err := json.Unmarshal(rawPayload, &req); err != nil {
 			return nil, err
@@ -406,14 +411,26 @@ func handleMachineRPC(ctx context.Context, op string, rawPayload json.RawMessage
 			workdir = strings.TrimSpace(req.Folder)
 		}
 		timeout := 60 * time.Second
-		if req.Timeout > 0 && req.Timeout <= 600 {
+		if req.TimeoutMs > 0 {
+			timeout = time.Duration(req.TimeoutMs) * time.Millisecond
+		} else if req.Timeout > 0 {
 			timeout = time.Duration(req.Timeout) * time.Second
+		}
+		if timeout > 10*time.Minute {
+			timeout = 10 * time.Minute
 		}
 		runCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		cmd := exec.CommandContext(runCtx, "bash", "-lc", req.Command)
 		if workdir != "" {
 			cmd.Dir = workdir
+		}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error {
+			if cmd.Process != nil {
+				return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			}
+			return nil
 		}
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
@@ -436,4 +453,24 @@ func handleMachineRPC(ctx context.Context, op string, rawPayload json.RawMessage
 	default:
 		return nil, fmt.Errorf("unsupported machine op %q", op)
 	}
+}
+
+func safeJoinUnder(baseDir, relPath string) (string, error) {
+	baseAbs, err := filepath.Abs(strings.TrimSpace(baseDir))
+	if err != nil || baseAbs == "" {
+		return "", fmt.Errorf("invalid base folder")
+	}
+	if strings.TrimSpace(relPath) == "" {
+		return baseAbs, nil
+	}
+	joined := filepath.Join(baseAbs, relPath)
+	targetAbs, err := filepath.Abs(joined)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(baseAbs, targetAbs)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path escapes base folder")
+	}
+	return targetAbs, nil
 }

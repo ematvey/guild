@@ -30,6 +30,20 @@ func (h *Handler) handleGetProfileMemory(w http.ResponseWriter, r *http.Request)
 		writeErr(w, err)
 		return
 	}
+	if user.Role != "admin" {
+		if !profile.AvailableInWork {
+			writeErr(w, ErrForbidden("profile is not available"))
+			return
+		}
+		var userTeams []string
+		if resolved, rErr := h.store.ResolvePrincipal(r.Context(), user.OrgID, user.ID); rErr == nil && resolved != nil {
+			userTeams = resolved.Teams
+		}
+		if !userAllowedForProfile(user.Role, userTeams, profile.AllowedTeams) {
+			writeErr(w, ErrForbidden("not authorized to view this agent's memory"))
+			return
+		}
+	}
 	files, err := h.store.ListAgentMemoryFiles(r.Context(), profile.ID)
 	if err != nil {
 		writeErr(w, err)

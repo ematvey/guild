@@ -125,7 +125,7 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 		if !crypto.IsUUID(turn.MessageID) || !crypto.IsUUID(turn.ChatID) || !crypto.IsUUID(turn.OrgID) || !crypto.IsUUID(turn.UserID) {
 			return resolvedWorkerTurn{}, errors.New("invalid Turn scope")
 		}
-		var profileID string
+		var profileIDPtr *string
 		var chatProjectID *string
 		var rawRequest []byte
 		err := pool.QueryRow(ctx, `SELECT COALESCE(tc.profile_id,c.profile_id)::text,
@@ -135,7 +135,7 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 		  JOIN chats c ON c.id=tc.chat_id AND c.org_id=tc.org_id AND c.user_id=tc.user_id
 		  WHERE tc.id=$1 AND c.id=$2 AND c.org_id=$3 AND c.user_id=$4 AND tc.status='running'
 		    AND NOT tc.stop_requested AND c.deleted_at IS NULL AND c.archived_at IS NULL`,
-			turn.MessageID, turn.ChatID, turn.OrgID, turn.UserID).Scan(&profileID, &chatProjectID, &rawRequest)
+			turn.MessageID, turn.ChatID, turn.OrgID, turn.UserID).Scan(&profileIDPtr, &chatProjectID, &rawRequest)
 		if err != nil {
 			return resolvedWorkerTurn{}, err
 		}
@@ -150,9 +150,12 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 		if user == nil || user.OrgID != turn.OrgID || !user.Active {
 			return resolvedWorkerTurn{}, errors.New("member is unavailable")
 		}
-		profile, err := profiles.GetProfile(ctx, turn.OrgID, profileID)
-		if err != nil {
-			return resolvedWorkerTurn{}, err
+		var profile *runtime.ProfileRow
+		if profileIDPtr != nil && strings.TrimSpace(*profileIDPtr) != "" {
+			profile, err = profiles.GetProfile(ctx, turn.OrgID, strings.TrimSpace(*profileIDPtr))
+			if err != nil {
+				return resolvedWorkerTurn{}, err
+			}
 		}
 		role := strings.TrimSpace(user.Role)
 		if admitted.Principal != nil {
@@ -194,18 +197,23 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 				})
 			}
 		}
-		policy := profile.MCPPolicy
-		toolPolicy := composeWorkerToolPolicy(policy, admitted)
-		profileLabel := strings.TrimSpace(profile.Label)
-		if profileLabel == "" {
-			profileLabel = profile.Slug
+		policy := runtime.MCPPolicy{Mode: "all_allowed"}
+		var profileID, profileLabel string
+		if profile != nil {
+			policy = profile.MCPPolicy
+			profileID = profile.ID
+			profileLabel = strings.TrimSpace(profile.Label)
+			if profileLabel == "" {
+				profileLabel = profile.Slug
+			}
 		}
+		toolPolicy := composeWorkerToolPolicy(policy, admitted)
 		return resolvedWorkerTurn{
 			actor: &mcptools.ActorIdentity{
 				OrgID:               turn.OrgID,
 				UserID:              user.ID,
 				ChatID:              turn.ChatID,
-				ProfileID:           profile.ID,
+				ProfileID:           profileID,
 				ProfileLabel:        profileLabel,
 				Email:               user.Email,
 				Label:               label,

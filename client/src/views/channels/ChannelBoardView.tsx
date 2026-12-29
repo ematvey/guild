@@ -692,7 +692,7 @@ export function ChannelBoardView({
     );
   }
 
-  const listGroups = CHANNEL_TASK_COLUMNS.filter(
+  const listGroups = activeColumns.filter(
     (col) => tasksByStatus[col.status].length > 0 || addingStatus === col.status,
   );
   const showEmptyCanvas = tasks.length === 0 && addingStatus === null;

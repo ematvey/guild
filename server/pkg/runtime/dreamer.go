@@ -168,7 +168,11 @@ func (d *Dreamer) RunDream(ctx context.Context, orgID, profileID, trigger string
 			summary = fmt.Sprintf("Consolidated %d memory file(s).", len(changed))
 		}
 	}
-	return d.store.FinishDreamRun(ctx, run.ID, profileID, "completed", summary, changed, len(evidence), "", now)
+	cursor := now
+	if len(evidence) > 0 {
+		cursor = evidence[len(evidence)-1].Timestamp
+	}
+	return d.store.FinishDreamRun(ctx, run.ID, profileID, "completed", summary, changed, len(evidence), "", cursor)
 }
 
 func parseDreamPatch(raw string) (*dreamPatch, error) {

@@ -274,7 +274,7 @@ func (s *Store) RecordTelemetry(
 	var transitions []HarnessAlertTransition
 
 	for _, h := range harnesses {
-		if h.Harness == "" {
+		if h.Harness == "" || !h.Installed {
 			continue
 		}
 		var prevStatus string

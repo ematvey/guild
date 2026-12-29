@@ -139,7 +139,7 @@ func (s *Store) UpsertAgentMemoryFile(ctx context.Context, orgID, profileID, raw
 		limit = MaxMemoryIndexBytes
 	}
 	if len(content) > limit {
-		content = content[:limit]
+		content = truncateUTF8Bytes(content, limit)
 	}
 	title = strings.TrimSpace(title)
 	if title == "" {
@@ -353,7 +353,7 @@ func (s *Store) GatherDreamEvidence(ctx context.Context, orgID, profileID string
 		WHERE e.type IN ('user_message', 'assistant_message')
 		  AND e.created_at > $3
 		  AND trim(COALESCE(e.payload->>'text', e.payload->>'content', '')) <> ''
-		ORDER BY e.created_at DESC
+		ORDER BY e.created_at ASC
 		LIMIT $4`,
 		orgID, profileID, since, limit,
 	)
@@ -370,14 +370,18 @@ func (s *Store) GatherDreamEvidence(ctx context.Context, orgID, profileID string
 		}
 		out = append(out, item)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	return out, rows.Err()
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
 	}
-	// Reverse to chronological order.
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
+	cut := maxBytes
+	for cut > 0 && (s[cut]&0xc0) == 0x80 {
+		cut--
 	}
-	return out, nil
+	return s[:cut]
 }
 
 // ListProfilesDueForAutoDream returns profiles where dream_enabled=true and

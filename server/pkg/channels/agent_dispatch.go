@@ -178,15 +178,33 @@ func (d *AgentDispatcher) HandleTaskAutoDispatch(ctx context.Context, ev TaskAut
 	}
 
 	for _, prof := range targets {
+		taskToRun := ev.Task
+		// Atomically claim queued tasks so multiple listeners on Queued never double-run.
+		if taskToRun.Status == "queued" {
+			v := taskToRun.ClaimVersion
+			claimed, claimErr := d.store.ClaimTaskByID(ctx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin, taskToRun.ID, ClaimTaskInput{
+				ClaimedByType:        "profile",
+				ClaimedByID:          prof.ID,
+				ExpectedClaimVersion: &v,
+			})
+			if claimErr != nil || claimed == nil {
+				// Another listener already claimed this task.
+				continue
+			}
+			taskToRun = *claimed
+		}
 		runEv := TaskRunEvent{
 			OrgID:         ev.OrgID,
 			ChannelID:     channelID,
 			CallerUserID:  ev.CallerUserID,
 			CallerIsAdmin: ev.CallerIsAdmin,
 			Profile:       prof,
-			Task:          ev.Task,
+			Task:          taskToRun,
 		}
 		go d.HandleTaskRun(context.Background(), runEv)
+		if ev.Task.Status == "queued" {
+			break
+		}
 	}
 }
 
@@ -299,7 +317,10 @@ func (d *AgentDispatcher) HandleTaskRun(ctx context.Context, ev TaskRunEvent) {
 	}
 
 	if current, getErr := d.store.GetTaskByID(postCtx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin, ev.Task.ID); getErr == nil && current != nil {
-		var patch UpdateTaskPatch
+		patch := UpdateTaskPatch{
+			ActorProfileID:    ev.Profile.ID,
+			ActorProfileLabel: profileName,
+		}
 		shouldUpdate := false
 		if cid := strings.TrimSpace(res.ChatID); cid != "" && crypto.IsUUID(cid) && (current.ChatID == nil || *current.ChatID != cid) {
 			patch.ChatID = &cid

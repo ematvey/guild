@@ -239,8 +239,12 @@ func (w *TurnWorkflow) Run(ctx restate.WorkflowContext, in TurnInput) (TurnResul
 				restate.WorkflowSend(ctx, turnService, in.MessageID, "NameThread").Send(NameThreadInput{Turn: in.SubmitRequest, Settings: settings})
 			}
 		}
-		if settings.RuntimeKind == "external_harness" && w.deps.ExternalHarness != nil {
-			settled, err = w.runExternalHarness(ctx, in, settings, &result)
+		if settings.RuntimeKind == "external_harness" {
+			if w.deps.ExternalHarness == nil {
+				err = restate.ToTerminalError(fmt.Errorf("external harness runner is not configured on this worker"), restate.WithErrorCode(restate.Code(503)))
+			} else {
+				settled, err = w.runExternalHarness(ctx, in, settings, &result)
+			}
 		} else {
 			settled, err = w.loop(ctx, in, settings, &result, &children)
 		}

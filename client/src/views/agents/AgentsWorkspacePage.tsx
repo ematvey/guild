@@ -564,6 +564,39 @@ export function AgentsWorkspacePage({
     [profiles, selectedProfile?.id],
   );
 
+  // Match selected Machine (by machine_id, pool, or label) to inspect its live detected harnesses.
+  const isExternalRuntime = draft.runtime_kind === "external_harness";
+  const selectedExecutor = useMemo(() => {
+    const key = draft.machine_pool.trim().toLowerCase();
+    if (!key) return null;
+    return (
+      executors.find(
+        (ex) =>
+          ex.machine_id.toLowerCase() === key ||
+          (ex.pool && ex.pool.toLowerCase() === key) ||
+          (ex.label && ex.label.toLowerCase() === key) ||
+          (ex.device_name && ex.device_name.toLowerCase() === key),
+      ) ?? null
+    );
+  }, [executors, draft.machine_pool]);
+
+  const detectedHarnesses: HarnessHealthInfo[] = useMemo(() => {
+    const raw = selectedExecutor?.harness_status ?? [];
+    return raw.filter((h) => h.installed === true || (h.installed === undefined && h.status !== "unavailable"));
+  }, [selectedExecutor]);
+
+  const selectedHarnessInfo = useMemo(
+    () => detectedHarnesses.find((h) => h.harness === draft.external_harness) ?? null,
+    [detectedHarnesses, draft.external_harness],
+  );
+
+  const activeModelChoices = useMemo(() => {
+    if (isExternalRuntime) {
+      return (selectedHarnessInfo?.models ?? []).map((m) => ({ value: m, label: m }));
+    }
+    return modelChoices;
+  }, [isExternalRuntime, selectedHarnessInfo, modelChoices]);
+
   const persistDraft = useCallback(
     async (nextDraft: AgentDraft, opts?: { silent?: boolean }) => {
       if (!isAdmin) return;
@@ -814,38 +847,12 @@ export function AgentsWorkspacePage({
   }
 
   const isPersistent = draft.session_mode === "singleton";
-  const isExternalRuntime = draft.runtime_kind === "external_harness";
   const showPersistentThread = isPersistent && Boolean(selectedProfile?.singleton_chat_id);
   const linkedSpaces = spaces.filter((s) => draft.default_space_ids.includes(s.id));
   const selectedCadenceLabel =
     DREAM_CADENCES.find((c) => c.hours === draft.dream_interval_hours)?.label ??
     `Every ${draft.dream_interval_hours}h`;
   const latestDreamRun = dreamRuns[0] ?? null;
-
-  // Match selected Machine (by machine_id, pool, or label) to inspect its live detected harnesses.
-  const selectedExecutor = useMemo(() => {
-    const key = draft.machine_pool.trim().toLowerCase();
-    if (!key) return null;
-    return (
-      executors.find(
-        (ex) =>
-          ex.machine_id.toLowerCase() === key ||
-          (ex.pool && ex.pool.toLowerCase() === key) ||
-          (ex.label && ex.label.toLowerCase() === key) ||
-          (ex.device_name && ex.device_name.toLowerCase() === key),
-      ) ?? null
-    );
-  }, [executors, draft.machine_pool]);
-
-  const detectedHarnesses: HarnessHealthInfo[] = useMemo(() => {
-    const raw = selectedExecutor?.harness_status ?? [];
-    return raw.filter((h) => h.installed === true || (h.installed === undefined && h.status !== "unavailable"));
-  }, [selectedExecutor]);
-
-  const selectedHarnessInfo = useMemo(
-    () => detectedHarnesses.find((h) => h.harness === draft.external_harness) ?? null,
-    [detectedHarnesses, draft.external_harness],
-  );
 
   const selectedMachineLabel =
     selectedExecutor?.label || selectedExecutor?.device_name || draft.machine_pool || "Select a machine…";
@@ -854,13 +861,6 @@ export function AgentsWorkspacePage({
     EXTERNAL_HARNESSES.find((h) => h.id === draft.external_harness)?.label ||
     draft.external_harness ||
     (selectedExecutor ? "Select a harness…" : "Select a machine first");
-
-  const activeModelChoices = useMemo(() => {
-    if (isExternalRuntime) {
-      return (selectedHarnessInfo?.models ?? []).map((m) => ({ value: m, label: m }));
-    }
-    return modelChoices;
-  }, [isExternalRuntime, selectedHarnessInfo, modelChoices]);
 
   const selectedModelLabel =
     activeModelChoices.find((c) => c.value === draft.model_route)?.label ||
@@ -1751,7 +1751,7 @@ export function AgentsWorkspacePage({
                           </FadeText>
                         </button>
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start" className="max-h-64 w-56 overflow-y-auto">
+                      <DropdownMenuContent align="start" className="max-h-64 w-56 overflow-y-auto overscroll-none">
                         {integrations.length === 0 ? (
                           <DropdownMenuItem disabled>No workspace integrations</DropdownMenuItem>
                         ) : (

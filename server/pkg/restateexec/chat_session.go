@@ -766,7 +766,10 @@ func (s *ChatSession) ScheduleAPECBackground(ctx restate.ObjectContext, req APEC
 	if !ok {
 		return nil
 	}
-	nextIndex := state.APECArchivedCount + len(state.APECActiveChunks) + len(state.APECReadyChunks) + 1
+	nextIndex := state.APECNextChunkIndex
+	if minNext := state.APECArchivedCount + len(state.APECActiveChunks) + len(state.APECReadyChunks) + 1; minNext > nextIndex {
+		nextIndex = minNext
+	}
 	for _, c := range state.APECActiveChunks {
 		if c.Index >= nextIndex {
 			nextIndex = c.Index + 1
@@ -777,6 +780,7 @@ func (s *ChatSession) ScheduleAPECBackground(ctx restate.ObjectContext, req APEC
 			nextIndex = c.Index + 1
 		}
 	}
+	state.APECNextChunkIndex = nextIndex + 1
 	state.APECPendingEndIdx = plan.EndIdx
 	restate.Set(ctx, chatStateKey, state)
 
@@ -805,17 +809,32 @@ func (s *ChatSession) SwapAPECHead(ctx restate.ObjectContext, req APECSwapReques
 	if len(state.APECReadyChunks) == 0 {
 		return APECSwapResult{Swapped: false}, nil
 	}
+	// Only swap a contiguous prefix of ready chunks starting right after the last
+	// active/archived chunk so out-of-order completions never drop unsummarized spans.
+	expectedIdx := state.APECArchivedCount + 1
+	if n := len(state.APECActiveChunks); n > 0 {
+		expectedIdx = state.APECActiveChunks[n-1].Index + 1
+	}
+	contiguous := 0
+	for contiguous < len(state.APECReadyChunks) && state.APECReadyChunks[contiguous].Index == expectedIdx {
+		expectedIdx++
+		contiguous++
+	}
+	if contiguous == 0 {
+		return APECSwapResult{Swapped: false}, nil
+	}
+	readyBatch := state.APECReadyChunks[:contiguous]
 	rawTail := agentloop.StripAPECPrefix(req.Messages)
 	dropMsgs := 0
-	for _, c := range state.APECReadyChunks {
+	for _, c := range readyBatch {
 		dropMsgs += c.CoveredMsgs
 	}
 	if dropMsgs <= 0 || dropMsgs > len(rawTail) {
 		return APECSwapResult{Swapped: false}, nil
 	}
 	remainingTail := slices.Clone(rawTail[dropMsgs:])
-	state.APECActiveChunks = append(state.APECActiveChunks, state.APECReadyChunks...)
-	state.APECReadyChunks = nil
+	state.APECActiveChunks = append(state.APECActiveChunks, readyBatch...)
+	state.APECReadyChunks = slices.Clone(state.APECReadyChunks[contiguous:])
 	if state.APECPendingEndIdx >= dropMsgs {
 		state.APECPendingEndIdx -= dropMsgs
 	} else {

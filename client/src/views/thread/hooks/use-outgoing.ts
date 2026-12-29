@@ -429,8 +429,7 @@ export function useOutgoing(deps: OutgoingDeps) {
       return;
     if (!chatId && [...outgoingRef.current.values()].some((c) => c.running && c.originChatId === null)) return;
     const activeFolder = getWorkingFoldersState().active;
-    let outgoingText = text;
-    if (activeFolder && outgoingText.trim()) {
+    if (activeFolder && text.trim()) {
       const stamped = recordWorkingFolderUse({
         machineId: activeFolder.machineId,
         machineName: activeFolder.machineName,
@@ -439,15 +438,12 @@ export function useOutgoing(deps: OutgoingDeps) {
       if (chatId) {
         updateFolderLastWorkingFolder(chatId, stamped);
       }
-      if (!outgoingText.includes(activeFolder.folder)) {
-        outgoingText = `[Working folder: ${activeFolder.folder} on ${activeFolder.machineName}]\n\n${outgoingText}`;
-      }
     }
     const command = captureCommand({
       id: crypto.randomUUID(),
       originChatId: chatId,
       chatId,
-      text: outgoingText,
+      text,
       createProjectId: pickedProjectRef.current?.id ?? null,
       projectId: outgoingProjectId(pickedProjectRef.current),
       prepareLocally: HAS_ENGINE,

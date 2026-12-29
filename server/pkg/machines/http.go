@@ -493,6 +493,17 @@ func (h *Handler) handleReportTelemetry(w http.ResponseWriter, r *http.Request) 
 		writeError(w, errBadRequest("invalid machine id"))
 		return
 	}
+	if !c.IsAdmin {
+		row, err := h.store.Get(r.Context(), c.OrgID, c.UserID, machineID)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if row == nil || row.UserID != c.UserID {
+			writeError(w, errForbidden("not authorized to report telemetry for this machine"))
+			return
+		}
+	}
 	var body struct {
 		Telemetry MachineTelemetry `json:"telemetry"`
 		Harnesses []HarnessHealth  `json:"harnesses"`

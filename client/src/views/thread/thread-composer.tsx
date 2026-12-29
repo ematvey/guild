@@ -193,7 +193,7 @@ function WorkingFolderPicker({ disabled }: { disabled?: boolean }) {
           <>
             <DropdownMenuSeparator />
             <DropdownMenuLabel className="text-2xs font-normal text-muted-foreground">Machine folders</DropdownMenuLabel>
-            <div data-scrollable className="max-h-44 overflow-y-auto">
+            <div data-scrollable className="max-h-44 overflow-y-auto overscroll-none">
               {machines.flatMap((m) =>
                 (m.roots ?? []).map((root) => {
                   const selected = active?.machineId === m.machine_id && active?.folder === root.folder;
@@ -232,7 +232,7 @@ function WorkingFolderPicker({ disabled }: { disabled?: boolean }) {
                     value={targetMachineId || defaultMachine?.machine_id || ""}
                     onChange={(e) => setTargetMachineId(e.target.value)}
                     onKeyDown={(e) => e.stopPropagation()}
-                    className="w-full rounded-md border border-border/60 bg-background px-2 py-1 text-xs text-foreground outline-none"
+                    className="w-full rounded-md bg-muted/40 px-2 py-1 text-xs text-foreground outline-none"
                   >
                     {machines.map((m) => (
                       <option key={m.machine_id} value={m.machine_id}>
@@ -249,7 +249,7 @@ function WorkingFolderPicker({ disabled }: { disabled?: boolean }) {
                     onChange={(e) => setFolderInput(e.target.value)}
                     onKeyDown={(e) => e.stopPropagation()}
                     placeholder="/path/to/folder"
-                    className="min-w-0 flex-1 rounded-md border border-border/60 bg-background px-2 py-1 font-mono text-xs text-foreground placeholder:text-muted-foreground/60 outline-none"
+                    className="min-w-0 flex-1 rounded-md bg-muted/40 px-2 py-1 font-mono text-xs text-foreground placeholder:text-muted-foreground/60 outline-none"
                   />
                   <Button
                     type="submit"

@@ -274,6 +274,13 @@ func (h *Handler) handleListBoardStatuses(w http.ResponseWriter, r *http.Request
 		writeError(w, errBadRequest("invalid channel id"))
 		return
 	}
+	if ok, err := h.store.CanAccess(r.Context(), c.OrgID, c.UserID, c.IsAdmin, channelID); err != nil {
+		writeError(w, err)
+		return
+	} else if !ok {
+		writeError(w, errNotFound("channel not found"))
+		return
+	}
 	statuses, err := h.store.ListBoardStatuses(r.Context(), c.OrgID, channelID, "")
 	if err != nil {
 		writeError(w, err)
@@ -291,6 +298,10 @@ func (h *Handler) handleUpsertBoardStatus(w http.ResponseWriter, r *http.Request
 	channelID := r.PathValue("id")
 	if !crypto.IsUUID(channelID) {
 		writeError(w, errBadRequest("invalid channel id"))
+		return
+	}
+	if err := h.store.CheckPostPermission(r.Context(), c.OrgID, c.UserID, c.IsAdmin, channelID); err != nil {
+		writeError(w, err)
 		return
 	}
 	var in UpsertBoardStatusInput
@@ -317,6 +328,10 @@ func (h *Handler) handleDeleteBoardStatus(w http.ResponseWriter, r *http.Request
 	slug := strings.TrimSpace(r.PathValue("slug"))
 	if !crypto.IsUUID(channelID) || slug == "" {
 		writeError(w, errBadRequest("invalid channel id or status slug"))
+		return
+	}
+	if err := h.store.CheckPostPermission(r.Context(), c.OrgID, c.UserID, c.IsAdmin, channelID); err != nil {
+		writeError(w, err)
 		return
 	}
 	if err := h.store.DeleteBoardStatus(r.Context(), c.OrgID, channelID, "", slug); err != nil {

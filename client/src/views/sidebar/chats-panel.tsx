@@ -550,6 +550,12 @@ export const ChatsPanel = memo(function ChatsPanel({
     );
   };
 
+  const { folders: userFolders } = useWorkingFolders();
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState("");
+  const [folderDropId, setFolderDropId] = useState<string | null>(null);
+  const [foldersOpen, setFoldersOpen] = useState(true);
+
   if (mode === "channels") {
     return (
       <div className="flex min-h-0 w-full flex-1 flex-col text-sm">
@@ -564,10 +570,6 @@ export const ChatsPanel = memo(function ChatsPanel({
     );
   }
 
-  const { folders: userFolders } = useWorkingFolders();
-  const [creatingFolder, setCreatingFolder] = useState(false);
-  const [newFolderName, setNewFolderName] = useState("");
-  const [folderDropId, setFolderDropId] = useState<string | null>(null);
   const showPinned = mode === "all" || mode === "chats";
   const showChannels = mode === "all" && (channels !== undefined || onNewChannel !== undefined);
   const showProjects = mode === "all" || mode === "projects";
@@ -628,8 +630,8 @@ export const ChatsPanel = memo(function ChatsPanel({
         {mode === "chats" && (
           <ChatSection
             label="Folders"
-            open={true}
-            onToggle={() => {}}
+            open={foldersOpen}
+            onToggle={() => setFoldersOpen((v) => !v)}
             action={
               <button
                 type="button"
