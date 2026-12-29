@@ -30,6 +30,8 @@ type wsMachineFrame struct {
 	Command   string          `json:"command,omitempty"`
 	ChatID    string          `json:"chat_id,omitempty"`
 	CallID    string          `json:"call_id,omitempty"`
+	Name      string          `json:"name,omitempty"`
+	Arguments string          `json:"arguments,omitempty"`
 	Tool      string          `json:"tool,omitempty"`
 	Args      json.RawMessage `json:"args,omitempty"`
 	Workdir   string          `json:"workdir,omitempty"`
@@ -42,7 +44,7 @@ type wsMachineFrame struct {
 }
 
 func mintWSTicket(ctx context.Context, client *http.Client, serverURL, token string) (string, error) {
-	endpoint := strings.TrimRight(serverURL, "/") + "/api/v1/ws/ticket?surface=work"
+	endpoint := strings.TrimRight(serverURL, "/") + "/api/v1/ws/ticket"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
 	if err != nil {
 		return "", err
@@ -172,7 +174,11 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 		}
 		var frame wsMachineFrame
 		if err := json.Unmarshal(data, &frame); err != nil {
+			slog.Warn("machine ws unmarshal failed", "err", err, "raw", string(data[:min(200, len(data))]))
 			continue
+		}
+		if frame.Type != "pong" {
+			slog.Info("machine ws recv", "type", frame.Type, "op", frame.Op, "req_id", frame.RequestID)
 		}
 		switch frame.Type {
 		case "displaced":
@@ -198,7 +204,9 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 					raw, _ := json.Marshal(payload)
 					resp.Payload = raw
 				}
-				_ = writeJSON(resp)
+				if wErr := writeJSON(resp); wErr != nil {
+					slog.Warn("machine ws send response failed", "req_id", f.RequestID, "err", wErr)
+				}
 			}(frame)
 		case "tool_dispatch":
 			go func(f wsMachineFrame) {
@@ -217,7 +225,14 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 }
 
 func handleToolDispatch(ctx context.Context, f wsMachineFrame, sup *HarnessSupervisor) (string, bool) {
+	toolName := f.Name
+	if toolName == "" {
+		toolName = f.Tool
+	}
 	payload := f.Args
+	if len(payload) == 0 && f.Arguments != "" {
+		payload = json.RawMessage(f.Arguments)
+	}
 	if len(payload) == 0 {
 		payload = f.Payload
 	}
@@ -236,7 +251,7 @@ func handleToolDispatch(ctx context.Context, f wsMachineFrame, sup *HarnessSuper
 			payload = patched
 		}
 	}
-	res, err := handleMachineRPC(ctx, f.Tool, payload, sup)
+	res, err := handleMachineRPC(ctx, toolName, payload, sup)
 	if err != nil {
 		return err.Error(), true
 	}

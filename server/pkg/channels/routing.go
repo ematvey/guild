@@ -124,14 +124,25 @@ func (s *Store) ListThreadSubscriptions(ctx context.Context, orgID, source, exte
 	return out, rows.Err()
 }
 
-// FormatConversationEnvelope wraps an inbound message for a Model A (singleton
-// Unified Brain) agent so the agent can distinguish concurrent conversations
-// across channels and threads while retaining one continuous mind.
-func FormatConversationEnvelope(channelName, channelID, rootMessageID, speaker, body string) string {
-	speaker = strings.TrimSpace(speaker)
-	if speaker == "" {
-		speaker = "Member"
+// FormatConversationEnvelope wraps an inbound channel/thread conversation for a
+// Model A (singleton Unified Brain) agent so it sees both the routing envelope
+// (channel ID, thread ID, speaker) AND the recent thread messages (including any
+// messages sent before the @mention) while retaining one continuous mind.
+func FormatConversationEnvelope(channelName, channelTopic, channelID, rootMessageID string, messages []ChannelMessage, profileName string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "[conv: channel:%s:thread:%s · #%s]\n", channelID, rootMessageID, channelName)
+	if topic := strings.TrimSpace(channelTopic); topic != "" {
+		fmt.Fprintf(&b, "Channel topic: %s\n", topic)
 	}
-	return fmt.Sprintf("[conv: channel:%s:thread:%s · #%s · from: %s]\n%s",
-		channelID, rootMessageID, channelName, speaker, strings.TrimSpace(body))
+	fmt.Fprintf(&b, "Current channel_id: %s (pass this channel_id to channel_tasks_list when checking this channel's board).\n\n", channelID)
+	b.WriteString("Recent messages in this thread:\n")
+	for _, m := range messages {
+		speaker := strings.TrimSpace(m.AuthorLabel)
+		if speaker == "" {
+			speaker = "Member"
+		}
+		fmt.Fprintf(&b, "[%s]: %s\n", speaker, strings.TrimSpace(m.Body))
+	}
+	fmt.Fprintf(&b, "\nRespond concisely and helpfully as %s to the conversation above.", profileName)
+	return b.String()
 }

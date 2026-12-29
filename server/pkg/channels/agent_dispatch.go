@@ -490,7 +490,12 @@ func (d *AgentDispatcher) runSubscribed(
 	if profileName == "" {
 		profileName = prof.Slug
 	}
-	prompt := FormatTranscript(chName, chTopic, contextMsgs, profileName)
+	var prompt string
+	if prof.SessionMode == "singleton" {
+		prompt = FormatConversationEnvelope(chName, chTopic, ev.ChannelID, rootMessageID, contextMsgs, profileName)
+	} else {
+		prompt = FormatTranscript(chName, chTopic, contextMsgs, profileName)
+	}
 	metadata := map[string]string{
 		"source":          "channel_subscription",
 		"internal":        "true",
@@ -533,8 +538,8 @@ func (d *AgentDispatcher) runOne(
 
 	var prompt string
 	if prof.SessionMode == "singleton" {
-		// Model A: Unified Brain with routing envelope.
-		prompt = FormatConversationEnvelope(chName, ev.ChannelID, rootMessageID, ev.Message.AuthorLabel, ev.Message.Body)
+		// Model A: Unified Brain with routing envelope + full thread context.
+		prompt = FormatConversationEnvelope(chName, chTopic, ev.ChannelID, rootMessageID, contextMsgs, profileName)
 	} else {
 		// Model B: Isolated per-conversation / per-task thread.
 		prompt = FormatTranscript(chName, chTopic, contextMsgs, profileName)
@@ -550,9 +555,9 @@ func (d *AgentDispatcher) runOne(
 
 	res, err := d.runner.RunProfile(runCtx, ev.OrgID, ev.CallerUserID, prof.Slug, prompt, metadata)
 
-	// Auto-register Tier-2 subscription for per-task worker threads so follow-up
-	// replies in this channel thread route straight to the worker without re-mentioning.
-	if err == nil && prof.SessionMode != "singleton" && crypto.IsUUID(res.ChatID) {
+	// Auto-register Tier-2 subscription so follow-up replies in this channel thread
+	// route straight to the participating agent without needing an explicit @mention.
+	if err == nil && crypto.IsUUID(res.ChatID) {
 		_, _ = d.store.SubscribeThread(context.Background(), ev.OrgID, "channel_thread", ev.ChannelID+":"+rootMessageID, res.ChatID, prof.ID, "", false)
 	}
 

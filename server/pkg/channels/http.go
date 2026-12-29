@@ -366,7 +366,9 @@ func (h *Handler) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 				h.mentionNotifier(notifyCtx, mentionedIDs, id, chName, posted)
 			}()
 		}
-		if h.agentTrigger != nil && strings.Contains(msg.Body, "@") {
+		// Invoke agentTrigger on explicit @mentions OR any reply message (so Tier-2
+		// thread_subscriptions can route follow-ups without requiring @mention).
+		if h.agentTrigger != nil && (strings.Contains(msg.Body, "@") || msg.ParentMessageID != nil) {
 			ev := AgentTriggerEvent{
 				OrgID:         c.OrgID,
 				ChannelID:     id,
