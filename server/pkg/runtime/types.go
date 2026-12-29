@@ -274,10 +274,15 @@ type ProfileRow struct {
 	SessionMode       string              `json:"session_mode,omitempty"`       // "per_task" | "singleton" (Model B vs Model A)
 	SingletonChatID   *string             `json:"singleton_chat_id,omitempty"`  // Persistent Unified Brain thread for Model A
 	CanInvoke         []string            `json:"can_invoke,omitempty"`         // Agent Graph allowed target profile slugs
-	ExternalHarness   string              `json:"external_harness,omitempty"`   // e.g. "agy", "claude", "codex", "pi"
-	MachinePool       string              `json:"machine_pool,omitempty"`       // Team Machine pool or machine_id
-	CuratorSpaceID    *string             `json:"curator_space_id,omitempty"`   // Optional Team Space for async Space Curator
-	AvailableInWork   bool                `json:"available_in_work"`
+	ExternalHarness    string              `json:"external_harness,omitempty"`   // e.g. "agy", "claude", "codex", "pi"
+	MachinePool        string              `json:"machine_pool,omitempty"`       // Team Machine pool or machine_id
+	CuratorSpaceID     *string             `json:"curator_space_id,omitempty"`   // Legacy nullable column
+	DreamEnabled       bool                `json:"dream_enabled"`                // Automatic background memory consolidation
+	DreamIntervalHours int                 `json:"dream_interval_hours"`         // Minimum hours between automatic dream runs
+	DreamMinEvents     int                 `json:"dream_min_events"`             // Minimum new activity events before auto-dream
+	LastDreamAt        *time.Time          `json:"last_dream_at,omitempty"`
+	LastDreamCursor    *time.Time          `json:"last_dream_cursor,omitempty"`
+	AvailableInWork    bool                `json:"available_in_work"`
 	IsDefaultThread   bool                `json:"is_default_thread"`
 	IsDefaultRoutine  bool                `json:"is_default_routine"`
 	Revision          int                 `json:"revision"`
@@ -301,9 +306,12 @@ type MemberProfileView struct {
 	SessionMode       string    `json:"session_mode,omitempty"`
 	SingletonChatID   *string   `json:"singleton_chat_id,omitempty"`
 	CanInvoke         []string  `json:"can_invoke,omitempty"`
-	ExternalHarness   string    `json:"external_harness,omitempty"`
-	MachinePool       string    `json:"machine_pool,omitempty"`
-	AvailableInWork   bool      `json:"available_in_work"`
+	ExternalHarness    string    `json:"external_harness,omitempty"`
+	MachinePool        string    `json:"machine_pool,omitempty"`
+	DreamEnabled       bool      `json:"dream_enabled"`
+	DreamIntervalHours int       `json:"dream_interval_hours"`
+	LastDreamAt        *time.Time `json:"last_dream_at,omitempty"`
+	AvailableInWork    bool      `json:"available_in_work"`
 	IsDefaultThread   bool      `json:"is_default_thread"`
 	IsDefaultRoutine  bool      `json:"is_default_routine"`
 	Revision          int       `json:"revision"`
@@ -326,9 +334,12 @@ func (p ProfileRow) MemberView() MemberProfileView {
 		SessionMode:       p.SessionMode,
 		SingletonChatID:   p.SingletonChatID,
 		CanInvoke:         p.CanInvoke,
-		ExternalHarness:   p.ExternalHarness,
-		MachinePool:       p.MachinePool,
-		AvailableInWork:   p.AvailableInWork,
+		ExternalHarness:    p.ExternalHarness,
+		MachinePool:        p.MachinePool,
+		DreamEnabled:       p.DreamEnabled,
+		DreamIntervalHours: p.DreamIntervalHours,
+		LastDreamAt:        p.LastDreamAt,
+		AvailableInWork:    p.AvailableInWork,
 		IsDefaultThread:   p.IsDefaultThread,
 		IsDefaultRoutine:  p.IsDefaultRoutine,
 		Revision:          p.Revision,

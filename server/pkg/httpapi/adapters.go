@@ -2334,6 +2334,11 @@ func (a *gatewayEmbedderAdapter) CompleteText(ctx context.Context, orgID, userID
 	return a.client.CompleteText(ctx, a.callerFor(ctx, orgID, userID), model, systemPrompt, userPrompt, maxTokens)
 }
 
+// CompleteDream satisfies runtime.DreamCompleter for background Agent Memory consolidation.
+func (a *gatewayEmbedderAdapter) CompleteDream(ctx context.Context, orgID, modelRoute, systemPrompt, userPrompt string) (string, error) {
+	return a.CompleteText(ctx, orgID, "", modelRoute, systemPrompt, userPrompt, 4096)
+}
+
 func (a *gatewayEmbedderAdapter) CaptionImage(ctx context.Context, orgID, userID, route, contentType string, data []byte) (string, error) {
 	if a == nil || a.client == nil {
 		return "", errors.New("guild-gateway client is not configured")

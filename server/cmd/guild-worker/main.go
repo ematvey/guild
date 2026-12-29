@@ -168,7 +168,6 @@ func run(ctx context.Context) error {
 			WithTextCompleter(gwAdapter)
 	}
 	deps.Spaces = spacesSvc
-	deps.Curator = restateexec.NewSpacesAPECurator(pool, spacesSvc)
 	if image := baseURL("GUILD_SANDBOX_IMAGE"); image != "" {
 		space := os.Getenv("GUILD_SUBSTRATE_ATESPACE")
 		if space == "" {

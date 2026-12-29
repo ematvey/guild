@@ -788,9 +788,8 @@ func (s *ChatSession) ScheduleAPECBackground(ctx restate.ObjectContext, req APEC
 		StartSeq:       int64(plan.StartIdx + 1),
 		EndSeq:         int64(plan.EndIdx),
 		Segment:        segment,
-		Model:          req.Model,
-		Protocol:       req.Protocol,
-		CuratorSpaceID: req.CuratorSpaceID,
+		Model:      req.Model,
+		Protocol:   req.Protocol,
 	})
 	return nil
 }

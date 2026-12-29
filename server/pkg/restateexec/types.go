@@ -217,7 +217,8 @@ type TurnSettings struct {
 	SessionMode          string
 	ExternalHarness      string
 	MachinePool          string
-	CuratorSpaceID       string
+	AgentMemoryContext   string
+	ResolvedProfileID    string
 	CanInvoke            []string
 	MaxOutputTokens      int
 	Model                string
@@ -467,6 +468,5 @@ type Deps struct {
 	TitleModel        *config.TitleModelConfig
 	Telemetry          Telemetry
 	Push               PushNotifier
-	Curator            SpaceCurator
 	ExternalHarness    ExternalHarnessBridge
 }

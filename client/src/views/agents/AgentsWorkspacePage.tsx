@@ -13,12 +13,14 @@ import {
   ArrowRight01Icon,
   CpuIcon,
   Delete02Icon,
+  File01Icon,
   GitBranchIcon,
   LaptopPhoneSyncIcon,
   Layers01Icon,
   Message01Icon,
   PlugSocketIcon,
   Robot01Icon,
+  SparklesIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
@@ -44,10 +46,17 @@ import { useAdminProfiles } from "../org/runtime/profiles-store";
 import {
   createProfile,
   deleteProfile,
+  deleteProfileMemoryFile,
+  getProfileMemory,
+  triggerProfileDream,
   updateProfile,
+  upsertProfileMemoryFile,
+  type AgentDreamRun,
+  type AgentMemoryFile,
   type ProfileRow,
   type UpsertProfileInput,
 } from "../org/runtime/runtime-api";
+import { relativeTime } from "../../lib/relative-time";
 import { useSpaces } from "../spaces/spaces-store";
 import { useWorkProfiles } from "../thread/work-profiles-store";
 
@@ -63,6 +72,13 @@ const MCP_MODES = [
   { id: "selected", label: "Selected only", hint: "Only integrations checked below" },
   { id: "denylist", label: "All except blocked", hint: "Block integrations checked below" },
   { id: "none", label: "No MCP tools", hint: "Built-in tools only" },
+] as const;
+
+const DREAM_CADENCES = [
+  { hours: 6, label: "Every 6 hours" },
+  { hours: 12, label: "Every 12 hours" },
+  { hours: 24, label: "Daily" },
+  { hours: 72, label: "Every 3 days" },
 ] as const;
 
 const INSPECTOR_WIDTH_KEY = "guild:agents-inspector-width";
@@ -93,7 +109,9 @@ interface AgentDraft {
   external_harness: string;
   machine_pool: string;
   can_invoke: string[];
-  curator_space_id: string;
+  dream_enabled: boolean;
+  dream_interval_hours: number;
+  dream_min_events: number;
   default_space_ids: string[];
   mcp_mode: string;
   mcp_integrations: string[];
@@ -138,7 +156,9 @@ function emptyDraft(): AgentDraft {
     external_harness: "claude",
     machine_pool: "",
     can_invoke: [],
-    curator_space_id: "",
+    dream_enabled: true,
+    dream_interval_hours: 6,
+    dream_min_events: 5,
     default_space_ids: [],
     mcp_mode: "all_allowed",
     mcp_integrations: [],
@@ -172,7 +192,9 @@ function draftFromProfile(p: ProfileRow): AgentDraft {
     external_harness: p.external_harness || "claude",
     machine_pool: p.machine_pool ?? "",
     can_invoke: Array.isArray(p.can_invoke) ? p.can_invoke : [],
-    curator_space_id: p.curator_space_id ?? "",
+    dream_enabled: p.dream_enabled ?? true,
+    dream_interval_hours: p.dream_interval_hours ?? 6,
+    dream_min_events: p.dream_min_events ?? 5,
     default_space_ids: Array.isArray(p.default_space_ids) ? p.default_space_ids : [],
     mcp_mode: normalizedMode,
     mcp_integrations: Array.isArray(p.mcp_policy?.integrations) ? p.mcp_policy.integrations : [],
@@ -229,7 +251,9 @@ function buildPayload(draft: AgentDraft, base: ProfileRow | null): UpsertProfile
     can_invoke: draft.can_invoke,
     external_harness: draft.runtime_kind === "external_harness" ? draft.external_harness : "",
     machine_pool: draft.machine_pool.trim(),
-    curator_space_id: draft.curator_space_id || null,
+    dream_enabled: draft.dream_enabled,
+    dream_interval_hours: draft.dream_interval_hours,
+    dream_min_events: draft.dream_min_events,
     available_in_work: draft.available_in_work,
     is_default_thread: draft.is_default_thread,
     is_default_routine: draft.is_default_routine,
@@ -386,7 +410,9 @@ export function AgentsWorkspacePage({
       can_invoke: (p as unknown as ProfileRow).can_invoke ?? [],
       external_harness: (p as unknown as ProfileRow).external_harness ?? "",
       machine_pool: (p as unknown as ProfileRow).machine_pool ?? "",
-      curator_space_id: (p as unknown as ProfileRow).curator_space_id ?? null,
+      dream_enabled: (p as unknown as ProfileRow).dream_enabled ?? true,
+      dream_interval_hours: (p as unknown as ProfileRow).dream_interval_hours ?? 6,
+      last_dream_at: (p as unknown as ProfileRow).last_dream_at ?? null,
       available_in_work: true,
       is_default_thread: p.is_default_thread,
       is_default_routine: p.is_default_routine,
@@ -414,6 +440,85 @@ export function AgentsWorkspacePage({
   const [deleting, setDeleting] = useState(false);
   const [customModelInput, setCustomModelInput] = useState("");
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Per-agent built-in Memory & Dreaming state.
+  const [memoryFiles, setMemoryFiles] = useState<AgentMemoryFile[]>([]);
+  const [dreamRuns, setDreamRuns] = useState<AgentDreamRun[]>([]);
+  const [lastDreamAt, setLastDreamAt] = useState<string | null>(null);
+  const [loadingMemory, setLoadingMemory] = useState(false);
+  const [dreaming, setDreaming] = useState(false);
+  const [openMemoryPath, setOpenMemoryPath] = useState<string | null>(null);
+  const [memoryDraftContent, setMemoryDraftContent] = useState("");
+  const [addingNote, setAddingNote] = useState(false);
+  const [newNotePath, setNewNotePath] = useState("");
+  const [newNoteContent, setNewNoteContent] = useState("");
+
+  const refreshMemory = useCallback(async (id: string) => {
+    setLoadingMemory(true);
+    try {
+      const snap = await getProfileMemory(id);
+      setMemoryFiles(snap.files ?? []);
+      setDreamRuns(snap.dream_runs ?? []);
+      setLastDreamAt(snap.last_dream_at ?? null);
+    } catch {
+      setMemoryFiles([]);
+      setDreamRuns([]);
+    } finally {
+      setLoadingMemory(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    setOpenMemoryPath(null);
+    setAddingNote(false);
+    if (!selectedProfile?.id || isCreating) {
+      setMemoryFiles([]);
+      setDreamRuns([]);
+      setLastDreamAt(null);
+      return;
+    }
+    void refreshMemory(selectedProfile.id);
+  }, [selectedProfile?.id, isCreating, refreshMemory]);
+
+  const handleSaveMemoryFile = async (path: string, content: string, title?: string) => {
+    if (!isAdmin || !selectedProfile) return;
+    try {
+      await upsertProfileMemoryFile(selectedProfile.id, { path, title, content });
+      await refreshMemory(selectedProfile.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not save memory note.");
+    }
+  };
+
+  const handleDeleteMemoryFile = async (path: string) => {
+    if (!isAdmin || !selectedProfile) return;
+    try {
+      await deleteProfileMemoryFile(selectedProfile.id, path);
+      if (openMemoryPath === path) setOpenMemoryPath(null);
+      await refreshMemory(selectedProfile.id);
+      toast.success(`Removed ${path}.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not delete memory note.");
+    }
+  };
+
+  const handleDreamNow = async () => {
+    if (!isAdmin || !selectedProfile || dreaming) return;
+    setDreaming(true);
+    try {
+      const run = await triggerProfileDream(selectedProfile.id);
+      await refreshMemory(selectedProfile.id);
+      if (run.status === "failed") {
+        toast.error(run.error || "Memory consolidation failed.");
+      } else {
+        toast.success(run.summary || "Memory consolidated.");
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not consolidate memory.");
+    } finally {
+      setDreaming(false);
+    }
+  };
 
   useEffect(() => {
     setDirtyText(false);
@@ -701,8 +806,11 @@ export function AgentsWorkspacePage({
 
   const isPersistent = draft.session_mode === "singleton";
   const showPersistentThread = isPersistent && Boolean(selectedProfile?.singleton_chat_id);
-  const curatorSpace = spaces.find((s) => s.id === draft.curator_space_id) ?? null;
   const linkedSpaces = spaces.filter((s) => draft.default_space_ids.includes(s.id));
+  const selectedCadenceLabel =
+    DREAM_CADENCES.find((c) => c.hours === draft.dream_interval_hours)?.label ??
+    `Every ${draft.dream_interval_hours}h`;
+  const latestDreamRun = dreamRuns[0] ?? null;
   const selectedModelLabel =
     modelChoices.find((c) => c.value === draft.model_route)?.label ||
     draft.model_route ||
@@ -949,6 +1057,182 @@ export function AgentsWorkspacePage({
                 </div>
               )}
             </section>
+
+            {/* Built-in per-agent Memory & Dreaming */}
+            {!isCreating && selectedProfile && (
+              <>
+                <div className="h-px bg-border/40" />
+                <section className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                        <Icon icon={SparklesIcon} className="size-3.5" aria-hidden="true" />
+                        Memory
+                      </span>
+                      <span className="text-xs text-muted-foreground/60">
+                        {lastDreamAt ? `Last dreamed ${relativeTime(lastDreamAt)}` : "Not dreamed yet"}
+                      </span>
+                    </div>
+                    {isAdmin && (
+                      <div className="flex items-center gap-1">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            setAddingNote((v) => !v);
+                            setNewNotePath("");
+                            setNewNoteContent("");
+                          }}
+                          className="h-6 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                        >
+                          <Icon icon={Add01Icon} className="size-3" aria-hidden="true" />
+                          Note
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={dreaming}
+                          onClick={() => void handleDreamNow()}
+                          className="h-6 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                        >
+                          {dreaming ? (
+                            <Spinner className="size-3" />
+                          ) : (
+                            <Icon icon={SparklesIcon} className="size-3" aria-hidden="true" />
+                          )}
+                          {dreaming ? "Dreaming…" : "Dream now"}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+
+                  {addingNote && isAdmin && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!newNotePath.trim() || !newNoteContent.trim()) return;
+                        void handleSaveMemoryFile(newNotePath.trim(), newNoteContent.trim()).then(() => {
+                          setAddingNote(false);
+                          setNewNotePath("");
+                          setNewNoteContent("");
+                        });
+                      }}
+                      className="space-y-2 rounded-lg border border-border/50 bg-muted/15 p-3"
+                    >
+                      <input
+                        type="text"
+                        autoFocus
+                        value={newNotePath}
+                        onChange={(e) => setNewNotePath(e.target.value)}
+                        placeholder="filename.md (e.g. MEMORY.md or environment.md)"
+                        className="w-full border-0 bg-transparent font-mono text-xs text-foreground placeholder:text-muted-foreground/55 shadow-none outline-none"
+                      />
+                      <textarea
+                        rows={4}
+                        value={newNoteContent}
+                        onChange={(e) => setNewNoteContent(e.target.value)}
+                        placeholder="Durable facts, preferences, or hardware gotchas…"
+                        className="w-full resize-none border-0 bg-transparent text-xs leading-relaxed text-foreground placeholder:text-muted-foreground/55 shadow-none outline-none"
+                      />
+                      <div className="flex justify-end gap-1.5">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setAddingNote(false)}
+                          className="h-6 px-2 text-xs"
+                        >
+                          Cancel
+                        </Button>
+                        <Button
+                          type="submit"
+                          size="sm"
+                          disabled={!newNotePath.trim() || !newNoteContent.trim()}
+                          className="h-6 px-2.5 text-xs"
+                        >
+                          Save note
+                        </Button>
+                      </div>
+                    </form>
+                  )}
+
+                  {loadingMemory && memoryFiles.length === 0 ? (
+                    <p className="py-1 text-xs text-muted-foreground">Loading memory…</p>
+                  ) : memoryFiles.length === 0 ? (
+                    <p className="py-1 text-xs text-muted-foreground">
+                      No memory notes yet. Run Dream now or let this agent accumulate durable notes across sessions.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-border/35">
+                      {memoryFiles.map((file) => {
+                        const isOpen = openMemoryPath === file.path;
+                        return (
+                          <div key={file.id} className="py-1.5">
+                            <div className="group flex items-center gap-2 -mx-2 px-2 py-1 rounded-md hover:bg-accent/25">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isOpen) {
+                                    setOpenMemoryPath(null);
+                                  } else {
+                                    setOpenMemoryPath(file.path);
+                                    setMemoryDraftContent(file.content);
+                                  }
+                                }}
+                                className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                              >
+                                <Icon icon={File01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                                <span className="font-mono text-xs font-medium text-foreground">{file.path}</span>
+                                <span className="text-xs text-muted-foreground/65">
+                                  · {file.updated_by} · {relativeTime(file.updated_at)}
+                                </span>
+                              </button>
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  aria-label={`Delete ${file.path}`}
+                                  onClick={() => void handleDeleteMemoryFile(file.path)}
+                                  className="shrink-0 p-1 text-muted-foreground opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"
+                                >
+                                  <Icon icon={Delete02Icon} className="size-3.5" aria-hidden="true" />
+                                </button>
+                              )}
+                            </div>
+                            {isOpen && (
+                              <div className="mt-1.5 pl-5">
+                                <textarea
+                                  rows={Math.min(16, Math.max(4, memoryDraftContent.split("\n").length + 1))}
+                                  value={memoryDraftContent}
+                                  disabled={!isAdmin}
+                                  onChange={(e) => setMemoryDraftContent(e.target.value)}
+                                  onBlur={() => {
+                                    if (isAdmin && memoryDraftContent !== file.content) {
+                                      void handleSaveMemoryFile(file.path, memoryDraftContent, file.title);
+                                    }
+                                  }}
+                                  className="w-full resize-none rounded-lg border border-border/40 bg-muted/15 p-3 font-mono text-xs leading-relaxed text-foreground shadow-none outline-none"
+                                />
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {latestDreamRun && (
+                    <p className="pt-1 text-xs text-muted-foreground/75">
+                      Last consolidation ({relativeTime(latestDreamRun.started_at)}):{" "}
+                      {latestDreamRun.status === "failed"
+                        ? latestDreamRun.error || "Failed"
+                        : latestDreamRun.summary || latestDreamRun.status}
+                    </p>
+                  )}
+                </section>
+              </>
+            )}
           </div>
         </div>
 
@@ -1187,13 +1471,45 @@ export function AgentsWorkspacePage({
 
             <div className="h-px bg-border/40" />
 
-            {/* Memory & Spaces */}
-            <div className="space-y-0.5">
-              <div className="px-1.5 pb-1 text-xs font-medium text-muted-foreground">Memory & Spaces</div>
-              <PropertyRow
-                label="Auto-curate"
-                title="Space where background compaction automatically promotes durable findings from this agent"
-              >
+            {/* Memory & Knowledge Spaces */}
+            <div className="space-y-1">
+              <div className="px-1.5 pb-0.5 text-xs font-medium text-muted-foreground">Memory & Knowledge</div>
+              <ToolSwitchRow
+                label="Auto-dream consolidation"
+                hint="Periodically consolidate this agent's recent activity into its personal Memory notes"
+                checked={draft.dream_enabled}
+                disabled={!isAdmin}
+                onChange={(v) => patchProperty((prev) => ({ ...prev, dream_enabled: v }))}
+              />
+
+              {draft.dream_enabled && (
+                <PropertyRow label="Dream cadence">
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        disabled={!isAdmin}
+                        className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50 disabled:opacity-70"
+                      >
+                        <FadeText className="flex-1">{selectedCadenceLabel}</FadeText>
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start" className="w-44">
+                      {DREAM_CADENCES.map((c) => (
+                        <DropdownMenuItem
+                          key={c.hours}
+                          onSelect={() => patchProperty((prev) => ({ ...prev, dream_interval_hours: c.hours }))}
+                        >
+                          <span className="flex-1 text-xs">{c.label}</span>
+                          {draft.dream_interval_hours === c.hours && <Icon icon={Tick02Icon} className="size-3.5" />}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </PropertyRow>
+              )}
+
+              <PropertyRow label="Knowledge" title="Shared team Knowledge Spaces this agent can search and read">
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <button
@@ -1202,39 +1518,6 @@ export function AgentsWorkspacePage({
                       className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50 disabled:opacity-70"
                     >
                       <Icon icon={Layers01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                      <FadeText className="flex-1">{curatorSpace?.name ?? "Off"}</FadeText>
-                    </button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="w-60">
-                    <DropdownMenuLabel className="text-2xs font-normal text-muted-foreground">
-                      Promotes durable findings into this Space during background compaction
-                    </DropdownMenuLabel>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem onSelect={() => patchProperty((prev) => ({ ...prev, curator_space_id: "" }))}>
-                      <span className="flex-1 text-xs">Off</span>
-                      {!draft.curator_space_id && <Icon icon={Tick02Icon} className="size-3.5" />}
-                    </DropdownMenuItem>
-                    {spaces.map((s) => (
-                      <DropdownMenuItem
-                        key={s.id}
-                        onSelect={() => patchProperty((prev) => ({ ...prev, curator_space_id: s.id }))}
-                      >
-                        <FadeText className="flex-1 text-xs">{s.name}</FadeText>
-                        {draft.curator_space_id === s.id && <Icon icon={Tick02Icon} className="size-3.5" />}
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </PropertyRow>
-
-              <PropertyRow label="Linked Spaces">
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <button
-                      type="button"
-                      disabled={!isAdmin}
-                      className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50 disabled:opacity-70"
-                    >
                       <FadeText className="flex-1">
                         {linkedSpaces.length === 0
                           ? "None"
@@ -1242,10 +1525,11 @@ export function AgentsWorkspacePage({
                       </FadeText>
                     </button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="w-52">
-                    <DropdownMenuLabel className="text-2xs text-muted-foreground">
-                      Mounted Team Spaces
+                  <DropdownMenuContent align="start" className="w-56">
+                    <DropdownMenuLabel className="text-2xs font-normal text-muted-foreground">
+                      Shared Knowledge Spaces (read & search)
                     </DropdownMenuLabel>
+                    <DropdownMenuSeparator />
                     {spaces.length === 0 ? (
                       <DropdownMenuItem disabled>No Spaces available</DropdownMenuItem>
                     ) : (

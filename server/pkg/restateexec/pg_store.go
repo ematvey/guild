@@ -302,8 +302,9 @@ func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings,
 		CanInvoke: profile.CanInvoke,
 		PricePerMTokInUSD: pricePerMTokInUSD, PricePerMTokOutUSD: pricePerMTokOutUSD,
 		Policy: profileToolPolicy(profile.MCPPolicy, in)}
-	if profile.CuratorSpaceID != nil {
-		out.CuratorSpaceID = *profile.CuratorSpaceID
+	out.ResolvedProfileID = profile.ID
+	if memCtx, mErr := s.Runtime.BuildAgentMemoryPrompt(ctx, profile.ID); mErr == nil && memCtx != "" {
+		out.AgentMemoryContext = memCtx
 	}
 	out.ApprovalPolicyPrompt, _, err = org.NewStore(s.Pool, nil).GetKV(ctx, in.OrgID, "assistant_approval_policy_prompt")
 	if err != nil {

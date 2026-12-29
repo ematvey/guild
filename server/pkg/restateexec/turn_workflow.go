@@ -460,9 +460,8 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 				Turn:           in.SubmitRequest,
 				Messages:       result.Messages,
 				ContextLimit:   result.Occupancy.ContextLimit,
-				Model:          settings.Model,
-				Protocol:       settings.Protocol,
-				CuratorSpaceID: settings.CuratorSpaceID,
+				Model:        settings.Model,
+				Protocol:     settings.Protocol,
 			})
 		}
 		if llm.Interrupted {
@@ -675,6 +674,9 @@ func buildTurnSystemPromptForTurn(in TurnInput, settings TurnSettings, hasSandbo
 	if p := strings.TrimSpace(settings.SystemPrompt); p != "" {
 		base = base + "\n\n## Profile Role\n" + p
 	}
+	if mem := strings.TrimSpace(settings.AgentMemoryContext); mem != "" {
+		base = base + "\n\n" + mem
+	}
 	return agentloop.AssembleSystemPrompt(base, sections)
 }
 
@@ -696,6 +698,9 @@ func buildTurnSystemPrompt(settings TurnSettings, hasSandbox bool, tools []agent
 	basePrompt := settings.SystemPrompt
 	if strings.TrimSpace(basePrompt) == "" {
 		basePrompt = agentloop.DefaultSystemPrompt
+	}
+	if mem := strings.TrimSpace(settings.AgentMemoryContext); mem != "" {
+		basePrompt = basePrompt + "\n\n" + mem
 	}
 	return agentloop.AssembleSystemPrompt(basePrompt, sections)
 }

@@ -55,7 +55,10 @@ export interface ProfileRow {
   can_invoke?: string[];
   external_harness?: string;
   machine_pool?: string;
-  curator_space_id?: string | null;
+  dream_enabled?: boolean;
+  dream_interval_hours?: number;
+  dream_min_events?: number;
+  last_dream_at?: string | null;
   available_in_work: boolean;
   is_default_thread: boolean;
   is_default_routine: boolean;
@@ -81,7 +84,9 @@ export interface UpsertProfileInput {
   can_invoke?: string[];
   external_harness?: string;
   machine_pool?: string;
-  curator_space_id?: string | null;
+  dream_enabled?: boolean;
+  dream_interval_hours?: number;
+  dream_min_events?: number;
   available_in_work: boolean;
   is_default_thread: boolean;
   is_default_routine: boolean;
@@ -100,3 +105,56 @@ export const updateProfile = (id: string, body: UpsertProfileInput) =>
 
 export const deleteProfile = (id: string) =>
   request<{ deleted: boolean }>("DELETE", `${PROFILES_BASE}/${encodeURIComponent(id)}`);
+
+export interface AgentMemoryFile {
+  id: string;
+  org_id: string;
+  profile_id: string;
+  path: string;
+  title: string;
+  content: string;
+  updated_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgentDreamRun {
+  id: string;
+  org_id: string;
+  profile_id: string;
+  status: "running" | "completed" | "skipped" | "failed" | string;
+  trigger: string;
+  summary: string;
+  files_changed: string[];
+  sources_scanned: number;
+  error?: string;
+  started_at: string;
+  finished_at?: string | null;
+}
+
+export interface AgentMemorySnapshot {
+  profile_id: string;
+  dream_enabled: boolean;
+  dream_interval_hours: number;
+  dream_min_events: number;
+  last_dream_at?: string | null;
+  files: AgentMemoryFile[];
+  dream_runs: AgentDreamRun[];
+}
+
+export const getProfileMemory = (id: string) =>
+  request<AgentMemorySnapshot>("GET", `/api/v1/profiles/${encodeURIComponent(id)}/memory`);
+
+export const upsertProfileMemoryFile = (
+  id: string,
+  body: { path: string; title?: string; content: string },
+) => request<AgentMemoryFile>("PUT", `/api/v1/profiles/${encodeURIComponent(id)}/memory/files`, body);
+
+export const deleteProfileMemoryFile = (id: string, path: string) =>
+  request<{ deleted: boolean }>(
+    "DELETE",
+    `/api/v1/profiles/${encodeURIComponent(id)}/memory/files/${encodeURIComponent(path)}`,
+  );
+
+export const triggerProfileDream = (id: string) =>
+  request<AgentDreamRun>("POST", `/api/v1/profiles/${encodeURIComponent(id)}/dream`, {});

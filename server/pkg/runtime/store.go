@@ -513,6 +513,8 @@ const profileSelectCols = `
 	COALESCE(runtime_kind, 'guild'), COALESCE(session_mode, 'per_task'),
 	singleton_chat_id::text, COALESCE(can_invoke, '{}'),
 	COALESCE(external_harness, ''), COALESCE(machine_pool, ''), curator_space_id::text,
+	COALESCE(dream_enabled, TRUE), COALESCE(dream_interval_hours, 6), COALESCE(dream_min_events, 5),
+	last_dream_at, last_dream_cursor,
 	available_in_work, is_default_thread, is_default_routine, revision, created_at, updated_at`
 
 func scanProfileRow(row pgx.Row) (*ProfileRow, error) {
@@ -524,6 +526,8 @@ func scanProfileRow(row pgx.Row) (*ProfileRow, error) {
 		&subRaw, &p.AllowedTeams, &p.DefaultSpaceIDs,
 		&p.RuntimeKind, &p.SessionMode, &p.SingletonChatID, &p.CanInvoke,
 		&p.ExternalHarness, &p.MachinePool, &p.CuratorSpaceID,
+		&p.DreamEnabled, &p.DreamIntervalHours, &p.DreamMinEvents,
+		&p.LastDreamAt, &p.LastDreamCursor,
 		&p.AvailableInWork,
 		&p.IsDefaultThread, &p.IsDefaultRoutine, &p.Revision, &p.CreatedAt, &p.UpdatedAt,
 	)
@@ -858,6 +862,9 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 				    external_harness = $21,
 				    machine_pool = $22,
 				    curator_space_id = $23::uuid,
+				    dream_enabled = $24,
+				    dream_interval_hours = $25,
+				    dream_min_events = $26,
 				    revision = revision + 1,
 				    updated_at = now()
 				WHERE id = $1::uuid AND org_id = $2::uuid
@@ -869,6 +876,7 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 				in.IsDefaultThread, in.IsDefaultRoutine,
 				in.RuntimeKind, in.SessionMode, in.SingletonChatID, in.CanInvoke,
 				in.ExternalHarness, in.MachinePool, in.CuratorSpaceID,
+				in.DreamEnabled, max(1, in.DreamIntervalHours), max(1, in.DreamMinEvents),
 			))
 			if err != nil {
 				var pgErr *pgconn.PgError
@@ -888,9 +896,10 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 				subagent_policy, allowed_teams, default_space_ids, available_in_work,
 				is_default_thread, is_default_routine,
 				runtime_kind, session_mode, singleton_chat_id, can_invoke,
-				external_harness, machine_pool, curator_space_id, revision
+				external_harness, machine_pool, curator_space_id,
+				dream_enabled, dream_interval_hours, dream_min_events, revision
 			)
-			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12, $13::uuid[], $14, $15, $16, $17, $18, $19::uuid, $20, $21, $22, $23::uuid, 1)
+			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12, $13::uuid[], $14, $15, $16, $17, $18, $19::uuid, $20, $21, $22, $23::uuid, $24, $25, $26, 1)
 			RETURNING %s
 		`, profileSelectCols),
 			in.ID, in.OrgID, in.Slug, in.Label, in.Description, in.HarnessID,
@@ -899,6 +908,7 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 			in.IsDefaultThread, in.IsDefaultRoutine,
 			in.RuntimeKind, in.SessionMode, in.SingletonChatID, in.CanInvoke,
 			in.ExternalHarness, in.MachinePool, in.CuratorSpaceID,
+			in.DreamEnabled, max(1, in.DreamIntervalHours), max(1, in.DreamMinEvents),
 		))
 		if err != nil {
 			return err

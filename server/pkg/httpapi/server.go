@@ -656,6 +656,11 @@ func NewApp(
 		turnRuntime, execution = adapter, adapter
 	}
 	rtHandler := runtime.NewHandler(execution, rtStore, threadsStore).WithSkipGetRunRoute()
+	if spacesGWAdapter != nil {
+		dreamer := runtime.NewDreamer(rtStore, spacesGWAdapter, slog.Default())
+		rtHandler.WithDreamer(dreamer)
+		dreamer.StartBackgroundLoop(context.Background())
+	}
 
 	// Wire channel @mention Web Push notifications and asynchronous @Profile agent dispatch.
 	mentionNotifyFn := func(ctx context.Context, mentionedUserIDs []string, channelID, channelName string, msg channels.ChannelMessage) {
@@ -820,6 +825,7 @@ func NewApp(
 	}
 	mcpToolsHandler.WithRoutines(&orchestratedRoutineService{store: routinesStore, orchestrator: orchestrator})
 	mcpToolsHandler.WithChannelTasks(channelsStore)
+	mcpToolsHandler.WithAgentMemory(rtStore)
 	routinesHandler := routines.NewHandler(
 		routinesStore,
 		orchestrator,

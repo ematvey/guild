@@ -19,12 +19,6 @@ type APECStore interface {
 	ArchiveAPECChunks(ctx context.Context, chatID string, chunkIndices []int) error
 }
 
-// SpaceCurator piggybacks on completed APEC chunks to promote durable
-// cross-team facts into a linked Team Space without interrupting active agents.
-type SpaceCurator interface {
-	CurateChunk(ctx context.Context, orgID, spaceID, chatID string, chunk agentloop.APECChunk) error
-}
-
 // ExternalHarnessRequest dispatches a persistent turn to an external CLI/ACP
 // harness (`agy`, `claude`, `codex`, `pi`) running on a Team Machine.
 type ExternalHarnessRequest struct {
@@ -60,20 +54,18 @@ type APECBackgroundRequest struct {
 	StartSeq       int64                    `json:"start_seq"`
 	EndSeq         int64                    `json:"end_seq"`
 	Segment        []agentloop.ModelMessage `json:"segment"`
-	Model          string                   `json:"model"`
-	Protocol       agentloop.LLMProtocol    `json:"protocol"`
-	CuratorSpaceID string                   `json:"curator_space_id,omitempty"`
+	Model      string                   `json:"model"`
+	Protocol   agentloop.LLMProtocol    `json:"protocol"`
 }
 
 // APECBackgroundTrigger is sent from TurnWorkflow to ChatSession after a step
 // when the thread crosses ~30% context utilization.
 type APECBackgroundTrigger struct {
-	Turn           SubmitRequest            `json:"turn"`
-	Messages       []agentloop.ModelMessage `json:"messages"`
-	ContextLimit   int64                    `json:"context_limit"`
-	Model          string                   `json:"model"`
-	Protocol       agentloop.LLMProtocol    `json:"protocol"`
-	CuratorSpaceID string                   `json:"curator_space_id,omitempty"`
+	Turn         SubmitRequest            `json:"turn"`
+	Messages     []agentloop.ModelMessage `json:"messages"`
+	ContextLimit int64                    `json:"context_limit"`
+	Model        string                   `json:"model"`
+	Protocol     agentloop.LLMProtocol    `json:"protocol"`
 }
 
 // APECSwapRequest asks ChatSession to atomically mount ready APEC chunks onto
@@ -163,12 +155,6 @@ func (w *APECCompactionWorkflow) Run(ctx restate.WorkflowContext, in APECBackgro
 	}
 
 	restate.ObjectSend(ctx, chatService, in.Turn.ChatID, "RegisterAPECChunk").Send(chunk)
-
-	if in.CuratorSpaceID != "" && w.deps.Curator != nil {
-		_ = restate.RunVoid(ctx, func(rc restate.RunContext) error {
-			return w.deps.Curator.CurateChunk(rc, in.Turn.OrgID, in.CuratorSpaceID, in.Turn.ChatID, chunk)
-		}, restate.WithName(fmt.Sprintf("apec-space-curator-%d", in.ChunkIndex)), restate.WithMaxRetryAttempts(1))
-	}
 	return chunk, nil
 }
 

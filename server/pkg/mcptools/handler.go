@@ -150,6 +150,7 @@ type Deps struct {
 	Spaces       *spaces.Service
 	Projects     *projects.Store
 	ChannelTasks ChannelTasksStore
+	AgentMemory  AgentMemoryService
 }
 
 // Handler serves MCP JSON-RPC 2.0 on POST /api/v1/internal/guild-tools.
@@ -189,6 +190,12 @@ func (h *Handler) WithProjects(store *projects.Store) *Handler {
 // WithChannelTasks attaches a ChannelTasksStore to the Handler and returns h.
 func (h *Handler) WithChannelTasks(store ChannelTasksStore) *Handler {
 	h.deps.ChannelTasks = store
+	return h
+}
+
+// WithAgentMemory attaches an AgentMemoryService to the Handler and returns h.
+func (h *Handler) WithAgentMemory(svc AgentMemoryService) *Handler {
+	h.deps.AgentMemory = svc
 	return h
 }
 
@@ -578,6 +585,9 @@ func (h *Handler) toolDefinitions(includeHistory, includeApps, includeSpaces boo
 	if h.deps.ChannelTasks != nil {
 		all = append(all, channelTaskToolDefinitions()...)
 	}
+	if h.deps.AgentMemory != nil && strings.TrimSpace(actor.ProfileID) != "" {
+		all = append(all, agentMemoryToolDefinitions()...)
+	}
 	defs := make([]toolDefinition, 0, len(all))
 	for _, d := range all {
 		if !includeHistory && isHistoryTool(d.Name) {
@@ -669,6 +679,14 @@ func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name s
 		return h.callChannelPostMessage(ctx, actor, args), nil
 	case "task_comment_post":
 		return h.callTaskCommentPost(ctx, actor, args), nil
+	case "memory_list":
+		return h.callMemoryList(ctx, actor), nil
+	case "memory_read":
+		return h.callMemoryRead(ctx, actor, args), nil
+	case "memory_write":
+		return h.callMemoryWrite(ctx, actor, args), nil
+	case "memory_delete":
+		return h.callMemoryDelete(ctx, actor, args), nil
 	default:
 		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("unknown tool: %s", name)}
 	}
