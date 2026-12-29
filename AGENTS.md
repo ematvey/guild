@@ -20,11 +20,23 @@ only what the repo cannot tell you.
   image build and rollout, and the frontend-embedding model. Read before shipping
   anything. `deploy/kubernetes/README.md` is the chart procedure.
 - **`docs/clients.md`** — building, signing, and releasing desktop clients.
-- **`docs/PRD.md`**, **`docs/SRS.md`**, and **`docs/work-ui.md`** — what the
-  product is, the system contracts that satisfy it, and the Guild UI principles.
+- **`docs/PRD.md`**, **`docs/SRS.md`**, **`docs/work-ui.md`**, and **`DESIGN.md`** — what the
+  product is, the system contracts that satisfy it, the Guild UI principles, and
+  the concrete visual & interaction craft behind Guild's modern Work surfaces
+  (Boards, Cards/Drawers, Workspace Rail, and Agents).
 
 ## Conventions
 
+- **Always fix the root cause at the architectural boundary — never paper over
+  bugs with surface patches.** When something looks wrong in the UI, trace the
+  invariant all the way down to the data model, event bus, or server contract
+  before touching a component. Do not add client-side filters to hide leaked
+  server frames (e.g., fix `GetSidebarChatRow` in the hub feed instead of
+  filtering internal threads in React), do not mask prompt pollution with extra
+  instructions (fix `PromptAudience` composition at the source), and do not add
+  fallback workarounds for broken routing or missing schema fields. If a fix
+  only hides a symptom downstream, keep digging until the upstream invariant
+  holds for every caller and surface.
 - **Every chat/thread UI update arrives over the member WebSocket.** Any
   state the user sees change live — messages, run status, the subagent
   tree, the chat list, routines, apps, skills, presence — is pushed as a
