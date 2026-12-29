@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"guild.dev/server/pkg/acp"
 	"guild.dev/server/pkg/machines"
 )
 
@@ -39,26 +40,23 @@ type runnerConfig struct {
 	HTTPListenAddr string
 }
 
-type sessionEntry struct {
-	Harness    string
-	WorkingDir string
-	SessionID  string
-	UpdatedAt  time.Time
-}
-
-// HarnessSupervisor supervises persistent external CLI/ACP harness sessions
+// HarnessSupervisor supervises persistent external ACP harness sessions
 // keyed by Guild chat_id, delegating conversation persistence to the external
-// harness's own session resume mechanism.
+// harness's own ACP session resume mechanism.
 type HarnessSupervisor struct {
 	mu             sync.Mutex
-	sessions       map[string]*sessionEntry
+	mgr            *acp.SessionManager
 	defaultWorkdir string
 	activeRuns     int
 }
 
 func NewHarnessSupervisor(defaultWorkdir string) *HarnessSupervisor {
+	return NewHarnessSupervisorWithFactory(defaultWorkdir, nil)
+}
+
+func NewHarnessSupervisorWithFactory(defaultWorkdir string, factory acp.CommandFactory) *HarnessSupervisor {
 	return &HarnessSupervisor{
-		sessions:       make(map[string]*sessionEntry),
+		mgr:            acp.NewSessionManager(factory),
 		defaultWorkdir: defaultWorkdir,
 	}
 }
@@ -69,26 +67,47 @@ func (s *HarnessSupervisor) ActiveRuns() int {
 	return s.activeRuns
 }
 
-// RunRequest invokes or resumes an external harness session for chat_id.
+// RunRequest invokes or resumes an external ACP harness session for chat_id.
 type RunRequest struct {
-	ChatID     string `json:"chat_id"`
-	Harness    string `json:"harness"`
-	Model      string `json:"model,omitempty"`
-	Prompt     string `json:"prompt"`
-	WorkingDir string `json:"working_dir,omitempty"`
+	ChatID          string                `json:"chat_id"`
+	Harness         string                `json:"harness"`
+	Model           string                `json:"model,omitempty"`
+	Mode            string                `json:"mode,omitempty"`
+	ThoughtLevel    string                `json:"thought_level,omitempty"`
+	ResumeSessionID string                `json:"resume_session_id,omitempty"`
+	Prompt          string                `json:"prompt"`
+	WorkingDir      string                `json:"working_dir,omitempty"`
+	MCPServers      []acp.MCPServerConfig `json:"mcp_servers,omitempty"`
+	TimeoutMs       int                   `json:"timeout_ms,omitempty"`
 }
 
 // RunResponse carries the external harness output and session identifier.
 type RunResponse struct {
-	SessionID string `json:"session_id"`
-	Text      string `json:"text"`
-	Error     string `json:"error,omitempty"`
+	SessionID   string             `json:"session_id"`
+	Text        string             `json:"text"`
+	Thinking    string             `json:"thinking,omitempty"`
+	Model       string             `json:"model,omitempty"`
+	StopReason  string             `json:"stop_reason,omitempty"`
+	Interrupted bool               `json:"interrupted,omitempty"`
+	Usage       acp.Usage          `json:"usage,omitempty"`
+	Options     acp.SessionOptions `json:"options,omitempty"`
+	Error       string             `json:"error,omitempty"`
 }
 
-func (s *HarnessSupervisor) Run(ctx context.Context, req RunRequest) (RunResponse, error) {
+// RunStream executes an interactive ACP prompt turn, streaming events to onEvent
+// and forwarding permission requests to onPerm (never auto-approving).
+func (s *HarnessSupervisor) RunStream(
+	ctx context.Context,
+	req RunRequest,
+	onEvent acp.EventHandler,
+	onPerm acp.PermissionHandler,
+) (acp.RunResult, error) {
 	harness := strings.ToLower(strings.TrimSpace(req.Harness))
 	if harness == "" {
-		return RunResponse{}, fmt.Errorf("harness is required")
+		return acp.RunResult{}, fmt.Errorf("harness is required")
+	}
+	if strings.TrimSpace(req.ChatID) == "" {
+		return acp.RunResult{}, fmt.Errorf("chat_id is required")
 	}
 	workdir := strings.TrimSpace(req.WorkingDir)
 	if workdir == "" {
@@ -99,99 +118,84 @@ func (s *HarnessSupervisor) Run(ctx context.Context, req RunRequest) (RunRespons
 	}
 
 	s.mu.Lock()
-	entry := s.sessions[req.ChatID]
 	s.activeRuns++
 	s.mu.Unlock()
-
 	defer func() {
 		s.mu.Lock()
 		s.activeRuns--
 		s.mu.Unlock()
 	}()
 
-	var cmd *exec.Cmd
-	sessionID := ""
-	if entry != nil {
-		sessionID = entry.SessionID
+	var timeout time.Duration
+	if req.TimeoutMs > 0 {
+		timeout = time.Duration(req.TimeoutMs) * time.Millisecond
 	}
 
-	home, _ := os.UserHomeDir()
-	binPath, found := findHarnessBinary(home, harness)
-	if !found {
-		return RunResponse{}, fmt.Errorf("harness %q binary not found on machine", harness)
-	}
-	model := strings.TrimSpace(req.Model)
+	return s.mgr.Run(ctx, acp.RunOptions{
+		ChatID:          req.ChatID,
+		Harness:         harness,
+		WorkingDir:      workdir,
+		ResumeSessionID: strings.TrimSpace(req.ResumeSessionID),
+		Model:           strings.TrimSpace(req.Model),
+		Mode:            strings.TrimSpace(req.Mode),
+		ThoughtLevel:    strings.TrimSpace(req.ThoughtLevel),
+		Prompt:          req.Prompt,
+		MCPServers:      req.MCPServers,
+		Timeout:         timeout,
+	}, onEvent, onPerm)
+}
 
-	switch harness {
-	case "claude":
-		args := []string{"-p", req.Prompt, "--output-format", "text"}
-		if model != "" {
-			args = append(args, "--model", model)
-		}
-		if sessionID != "" {
-			args = append([]string{"--resume", sessionID}, args...)
-		}
-		cmd = exec.CommandContext(ctx, binPath, args...)
-	case "codex":
-		args := []string{"exec", req.Prompt}
-		if model != "" {
-			args = []string{"exec", "--model", model, req.Prompt}
-		}
-		if sessionID != "" {
-			args = []string{"exec", "resume", sessionID, req.Prompt}
-		}
-		cmd = exec.CommandContext(ctx, binPath, args...)
-	case "agy":
-		args := []string{"-p", req.Prompt, "--output-format", "text"}
-		if model != "" {
-			args = append(args, "--model", model)
-		}
-		if sessionID != "" {
-			args = append(args, "--conversation", sessionID)
-		}
-		cmd = exec.CommandContext(ctx, binPath, args...)
-	case "pi":
-		args := []string{"-p", req.Prompt}
-		if model != "" {
-			args = append(args, "--model", model)
-		}
-		if sessionID != "" {
-			args = append(args, "--session", sessionID)
-		}
-		cmd = exec.CommandContext(ctx, binPath, args...)
-	default:
-		return RunResponse{}, fmt.Errorf("unsupported external harness %q", harness)
+// Run executes a synchronous ACP turn without interactive permission approval
+// (any permission request is denied).
+func (s *HarnessSupervisor) Run(ctx context.Context, req RunRequest) (RunResponse, error) {
+	res, err := s.RunStream(ctx, req, nil, nil)
+	out := RunResponse{
+		SessionID:   res.SessionID,
+		Text:        res.Text,
+		Thinking:    res.Thinking,
+		Model:       res.Model,
+		StopReason:  res.StopReason,
+		Interrupted: res.Interrupted,
+		Usage:       res.Usage,
+		Options:     res.Options,
 	}
-
-	cmd.Dir = workdir
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
 	if err != nil {
-		return RunResponse{
-			SessionID: sessionID,
-			Text:      strings.TrimSpace(stdout.String()),
-			Error:     fmt.Sprintf("%v: %s", err, strings.TrimSpace(stderr.String())),
-		}, err
+		out.Error = err.Error()
+		return out, err
 	}
+	return out, nil
+}
 
-	if sessionID == "" {
-		sessionID = fmt.Sprintf("%s-%s", harness, req.ChatID)
+// Cancel sends session/cancel to the active ACP session for chatID.
+func (s *HarnessSupervisor) Cancel(chatID string) error {
+	if s == nil || s.mgr == nil {
+		return nil
 	}
-	s.mu.Lock()
-	s.sessions[req.ChatID] = &sessionEntry{
-		Harness:    harness,
-		WorkingDir: workdir,
-		SessionID:  sessionID,
-		UpdatedAt:  time.Now().UTC(),
-	}
-	s.mu.Unlock()
+	return s.mgr.Cancel(chatID)
+}
 
-	return RunResponse{
-		SessionID: sessionID,
-		Text:      strings.TrimSpace(stdout.String()),
-	}, nil
+// Steer queues a live steering prompt on chatID's active ACP session.
+func (s *HarnessSupervisor) Steer(chatID, text string) error {
+	if s == nil || s.mgr == nil {
+		return fmt.Errorf("supervisor not initialized")
+	}
+	return s.mgr.Steer(chatID, text)
+}
+
+// SetOption updates a config option (model, mode, thought_level) on a live ACP session.
+func (s *HarnessSupervisor) SetOption(ctx context.Context, chatID, configID, value string) (acp.SessionOptions, error) {
+	if s == nil || s.mgr == nil {
+		return acp.SessionOptions{}, fmt.Errorf("supervisor not initialized")
+	}
+	return s.mgr.SetOption(ctx, chatID, configID, value)
+}
+
+// CloseAll terminates all managed ACP agent subprocesses cleanly.
+func (s *HarnessSupervisor) CloseAll() {
+	if s == nil || s.mgr == nil {
+		return
+	}
+	s.mgr.CloseAll()
 }
 
 func probeGPUs(ctx context.Context) []machines.GPUTelemetry {
@@ -468,6 +472,7 @@ func main() {
 	defer stop()
 
 	sup := NewHarnessSupervisor(cfg.DefaultWorkdir)
+	defer sup.CloseAll()
 	httpClient := &http.Client{Timeout: 15 * time.Second}
 
 	if cfg.HTTPListenAddr != "" {

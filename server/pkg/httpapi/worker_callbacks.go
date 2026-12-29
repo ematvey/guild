@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -13,13 +14,17 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
+	"guild.dev/server/pkg/acp"
 	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/apps"
 	"guild.dev/server/pkg/auth"
 	"guild.dev/server/pkg/bus"
 	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/hub"
 	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/mcptools"
@@ -29,6 +34,7 @@ import (
 	"guild.dev/server/pkg/routines"
 	"guild.dev/server/pkg/runtime"
 	"guild.dev/server/pkg/skills"
+	"guild.dev/server/pkg/threads"
 )
 
 const defaultClientToolTimeout = 300 * time.Second
@@ -588,6 +594,689 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 
 func humanWorkerPrincipal(principal *runtime.PrincipalInfo) bool {
 	return !principal.IsBot && principal.Role != "bot" && (principal.PrincipalKind == "" || principal.PrincipalKind == "human")
+}
+
+type activeExternalHarnessRun struct {
+	requestID string
+	machineID string
+	orgID     string
+	chatID    string
+	turnID    string
+}
+
+type externalHarnessStreamFrame struct {
+	Type         string                 `json:"type"` // "acp_event", "permission_request", "completed", "error"
+	Event        *acp.Event             `json:"event,omitempty"`
+	PermissionID string                 `json:"permission_id,omitempty"`
+	Request      *acp.PermissionRequest `json:"request,omitempty"`
+	Result       *acp.RunResult         `json:"result,omitempty"`
+	Error        string                 `json:"error,omitempty"`
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func extractACPCommand(kind string, parsedArgs any) string {
+	if m, ok := parsedArgs.(map[string]any); ok {
+		for _, k := range []string{"command", "cmd"} {
+			if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+		}
+	}
+	if strings.EqualFold(kind, "execute") {
+		if s, ok := parsedArgs.(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
+
+func registerExternalHarnessCallbacks(
+	mux *http.ServeMux,
+	key string,
+	pool *pgxpool.Pool,
+	liveHub *hub.LiveHub,
+	execPolicy *machines.ExecPolicy,
+	natsBus *bus.Bus,
+	logger *slog.Logger,
+) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	var activeMu sync.Mutex
+	activeRuns := make(map[string]*activeExternalHarnessRun) // chatID -> active run
+
+	lookupActive := func(chatID string) *activeExternalHarnessRun {
+		activeMu.Lock()
+		defer activeMu.Unlock()
+		return activeRuns[chatID]
+	}
+
+	publishLiveChunk := func(chunk agentloop.LiveChunk) {
+		if natsBus == nil || chunk.ChatID == "" {
+			return
+		}
+		if raw, err := json.Marshal(chunk); err == nil {
+			_ = natsBus.Publish(bus.LiveSubject(chunk.ChatID), raw)
+		}
+	}
+
+	upsertExternalSession := func(ctx context.Context, req restateexec.ExternalHarnessRequest, machineID, sessionID, model, mode, thought string, opts *acp.SessionOptions) {
+		if pool == nil || !crypto.IsUUID(req.ChatID) || !crypto.IsUUID(req.OrgID) || strings.TrimSpace(sessionID) == "" {
+			return
+		}
+		optsJSON := "{}"
+		if opts != nil {
+			if raw, err := json.Marshal(opts); err == nil && len(raw) > 0 {
+				optsJSON = string(raw)
+			}
+		}
+		_, err := pool.Exec(ctx, `
+			INSERT INTO chat_external_sessions (
+				chat_id, org_id, machine_id, harness, external_session_id,
+				model, mode, thought_level, options_json, updated_at
+			) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9::jsonb, now())
+			ON CONFLICT (chat_id) DO UPDATE SET
+				machine_id = EXCLUDED.machine_id,
+				harness = EXCLUDED.harness,
+				external_session_id = EXCLUDED.external_session_id,
+				model = CASE WHEN EXCLUDED.model <> '' THEN EXCLUDED.model ELSE chat_external_sessions.model END,
+				mode = CASE WHEN EXCLUDED.mode <> '' THEN EXCLUDED.mode ELSE chat_external_sessions.mode END,
+				thought_level = CASE WHEN EXCLUDED.thought_level <> '' THEN EXCLUDED.thought_level ELSE chat_external_sessions.thought_level END,
+				options_json = CASE WHEN EXCLUDED.options_json <> '{}'::jsonb THEN EXCLUDED.options_json ELSE chat_external_sessions.options_json END,
+				updated_at = now()`,
+			req.ChatID, req.OrgID, machineID, req.Harness, sessionID,
+			strings.TrimSpace(model), strings.TrimSpace(mode), strings.TrimSpace(thought), optsJSON,
+		)
+		if err != nil {
+			logger.Warn("persist chat_external_sessions failed", "chat_id", req.ChatID, "err", err)
+		}
+	}
+
+	resolveMachine := func(ctx context.Context, orgID, preferredMachineID, poolName string) (string, error) {
+		if liveHub == nil {
+			return "", errors.New("live hub is unavailable")
+		}
+		if preferredMachineID != "" && liveHub.MachineOnline(preferredMachineID) {
+			return preferredMachineID, nil
+		}
+		if pool == nil {
+			return "", errors.New("no online team machine available")
+		}
+		var rows pgx.Rows
+		var err error
+		if strings.TrimSpace(poolName) != "" {
+			rows, err = pool.Query(ctx, `
+				SELECT machine_id
+				FROM machines
+				WHERE org_id = $1::uuid AND pool = $2
+				ORDER BY last_seen_at DESC`, orgID, strings.TrimSpace(poolName))
+		} else {
+			rows, err = pool.Query(ctx, `
+				SELECT machine_id
+				FROM machines
+				WHERE org_id = $1::uuid
+				ORDER BY last_seen_at DESC`, orgID)
+		}
+		if err != nil {
+			return "", err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var mid string
+			if scanErr := rows.Scan(&mid); scanErr == nil && mid != "" && liveHub.MachineOnline(mid) {
+				return mid, nil
+			}
+		}
+		return "", errors.New("no online team machine available for external harness")
+	}
+
+	handlePermissionRequest := func(
+		ctx context.Context,
+		req restateexec.ExternalHarnessRequest,
+		machineID, requestID, permID string,
+		permReq acp.PermissionRequest,
+	) {
+		callID := firstNonEmptyStr(permReq.ToolCall.ToolCallID, permID, crypto.UUIDv7())
+		toolName := firstNonEmptyStr(permReq.ToolCall.Title, permReq.ToolCall.Kind, "acp_tool")
+
+		var parsedArgs any = map[string]any{}
+		if len(permReq.ToolCall.RawInput) > 0 && json.Valid(permReq.ToolCall.RawInput) {
+			var decoded any
+			if err := json.Unmarshal(permReq.ToolCall.RawInput, &decoded); err == nil && decoded != nil {
+				parsedArgs = decoded
+			}
+		}
+		canonicalArgs, argsHash, err := machines.ArgsHash(parsedArgs)
+		if err != nil {
+			canonicalArgs = "{}"
+			argsHash = crypto.SHA256HexString(canonicalArgs)
+		}
+
+		sendDecision := func(approved bool, reason string) {
+			_ = liveHub.SendHarnessControl(machineID, req.OrgID, requestID, "permission_response", map[string]any{
+				"permission_id": permID,
+				"tool_call_id":  permReq.ToolCall.ToolCallID,
+				"approved":      approved,
+				"reason":        reason,
+			})
+		}
+
+		// 1. Check MachineExecPolicy — deny immediately if policy denies.
+		// Never auto-approve even if policy says allow.
+		if execPolicy != nil {
+			if cmd := extractACPCommand(permReq.ToolCall.Kind, parsedArgs); cmd != "" {
+				verdict := execPolicy.EvaluateCommand(cmd)
+				if verdict.Kind == machines.DecisionDeny {
+					reason := "denied by machine exec policy"
+					if strings.TrimSpace(verdict.Reason) != "" {
+						reason += ": " + strings.TrimSpace(verdict.Reason)
+					}
+					if pool != nil && crypto.IsUUID(req.ChatID) {
+						reqEventID := crypto.UUIDv7()
+						reqPayload, _ := json.Marshal(map[string]any{
+							"type":      "approval_request",
+							"call_id":   callID,
+							"name":      toolName,
+							"arguments": canonicalArgs,
+							"args_hash": argsHash,
+							"acp_kind":  permReq.ToolCall.Kind,
+							"summary":   fmt.Sprintf("External harness %s requests %s", req.Harness, toolName),
+						})
+						decPayload, _ := json.Marshal(map[string]any{
+							"type":     "approval_decision",
+							"call_id":  callID,
+							"approved": false,
+							"reason":   reason,
+						})
+						_ = db.WithTx(ctx, pool, func(tx pgx.Tx) error {
+							if _, _, err := threads.AppendEventWithTurnTx(ctx, tx, req.ChatID, reqEventID, "approval_request", req.TurnID, reqPayload); err != nil {
+								return err
+							}
+							decEventID := threads.KagentEventID("approval-decision:" + req.ChatID + ":" + callID)
+							_, _, err := threads.AppendEventWithTurnTx(ctx, tx, req.ChatID, decEventID, "approval_decision", req.TurnID, decPayload)
+							return err
+						})
+					}
+					sendDecision(false, reason)
+					return
+				}
+			}
+		}
+
+		// 2. Persist a Guild approval_request tied to exact (call_id, tool_name, canonical_args_hash).
+		if pool == nil || !crypto.IsUUID(req.ChatID) || !crypto.IsUUID(req.OrgID) {
+			sendDecision(false, "approval store unavailable")
+			return
+		}
+		reqEventID := crypto.UUIDv7()
+		reqPayload, _ := json.Marshal(map[string]any{
+			"type":           "approval_request",
+			"call_id":        callID,
+			"name":           toolName,
+			"arguments":      canonicalArgs,
+			"args_hash":      argsHash,
+			"acp_kind":       permReq.ToolCall.Kind,
+			"acp_session_id": permReq.SessionID,
+			"summary":        fmt.Sprintf("External harness %s requests %s", req.Harness, toolName),
+		})
+		err = db.WithTx(ctx, pool, func(tx pgx.Tx) error {
+			if _, _, err := threads.AppendEventWithTurnTx(ctx, tx, req.ChatID, reqEventID, "approval_request", req.TurnID, reqPayload); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `
+				INSERT INTO dispatch_approvals (
+					request_event_id, org_id, chat_id, runtime_run_id, tool_name, arguments_hash
+				) VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6)
+				ON CONFLICT (request_event_id) DO NOTHING`,
+				reqEventID, req.OrgID, req.ChatID, req.TurnID, toolName, argsHash,
+			)
+			return err
+		})
+		if err != nil {
+			logger.Warn("persist external harness approval_request failed", "chat_id", req.ChatID, "call_id", callID, "err", err)
+			sendDecision(false, "failed to record approval request")
+			return
+		}
+
+		// 3. Wait for the user's explicit approval_decision for this exact call (NEVER auto-approve).
+		waitCtx, waitCancel := context.WithTimeout(ctx, 15*time.Minute)
+		defer waitCancel()
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+
+		for {
+			var approved, expired bool
+			var reason string
+			qErr := pool.QueryRow(waitCtx, `
+				SELECT COALESCE((payload->>'approved')::boolean, false),
+				       COALESCE((payload->>'expired')::boolean, false),
+				       COALESCE(payload->>'reason', '')
+				FROM thread_events
+				WHERE chat_id = $1::uuid
+				  AND type = 'approval_decision'
+				  AND payload->>'call_id' = $2
+				ORDER BY seq DESC
+				LIMIT 1`,
+				req.ChatID, callID,
+			).Scan(&approved, &expired, &reason)
+			if qErr == nil {
+				finalApproved := approved && !expired
+				if finalApproved {
+					tag, claimErr := pool.Exec(waitCtx, `
+						UPDATE dispatch_approvals
+						SET approved = true, consumed_at = now()
+						WHERE request_event_id = $1::uuid
+						  AND tool_name = $2
+						  AND arguments_hash = $3
+						  AND consumed_at IS NULL`,
+						reqEventID, toolName, argsHash,
+					)
+					if claimErr != nil || tag.RowsAffected() != 1 {
+						finalApproved = false
+						reason = "approval verification failed for exact call"
+					}
+				}
+				if !finalApproved && reason == "" {
+					reason = "denied by user"
+				}
+				sendDecision(finalApproved, reason)
+				return
+			}
+			if !errors.Is(qErr, pgx.ErrNoRows) && waitCtx.Err() == nil {
+				logger.Warn("poll approval_decision failed", "chat_id", req.ChatID, "call_id", callID, "err", qErr)
+			}
+
+			select {
+			case <-waitCtx.Done():
+				sendDecision(false, "approval cancelled or timed out")
+				return
+			case <-ticker.C:
+			}
+		}
+	}
+
+	workerCallback(mux, restateexec.ExternalHarnessRunPath, key, func(w http.ResponseWriter, r *http.Request, req restateexec.ExternalHarnessRequest) {
+		ctx := r.Context()
+		if !crypto.IsUUID(req.OrgID) || !crypto.IsUUID(req.ChatID) || strings.TrimSpace(req.Harness) == "" {
+			WriteError(w, http.StatusBadRequest, "invalid_request", "org_id, chat_id, and harness are required")
+			return
+		}
+		if liveHub == nil {
+			WriteError(w, http.StatusServiceUnavailable, "hub_unavailable", "live hub is not configured")
+			return
+		}
+
+		// Load persisted session state from chat_external_sessions if not already supplied.
+		if pool != nil {
+			var savedMachine, savedHarness, savedSessionID, savedModel, savedMode, savedThought string
+			err := pool.QueryRow(ctx, `
+				SELECT machine_id, harness, external_session_id, model, mode, thought_level
+				FROM chat_external_sessions
+				WHERE chat_id = $1::uuid AND org_id = $2::uuid`,
+				req.ChatID, req.OrgID,
+			).Scan(&savedMachine, &savedHarness, &savedSessionID, &savedModel, &savedMode, &savedThought)
+			if err == nil && strings.EqualFold(savedHarness, req.Harness) {
+				if req.ResumeSessionID == "" {
+					req.ResumeSessionID = savedSessionID
+				}
+				if req.MachineID == "" {
+					req.MachineID = savedMachine
+				}
+				if req.Model == "" {
+					req.Model = savedModel
+				}
+				if req.Mode == "" {
+					req.Mode = savedMode
+				}
+				if req.ThoughtLevel == "" {
+					req.ThoughtLevel = savedThought
+				}
+			}
+		}
+
+		machineID, err := resolveMachine(ctx, req.OrgID, req.MachineID, req.Pool)
+		if err != nil {
+			WriteError(w, http.StatusServiceUnavailable, "machine_offline", err.Error())
+			return
+		}
+
+		requestID := crypto.UUIDv7()
+		streamCh, closeStream, err := liveHub.OpenHarnessStream(machineID, req.OrgID, requestID)
+		if err != nil {
+			WriteError(w, http.StatusServiceUnavailable, "machine_offline", err.Error())
+			return
+		}
+		defer closeStream()
+
+		runEntry := &activeExternalHarnessRun{
+			requestID: requestID,
+			machineID: machineID,
+			orgID:     req.OrgID,
+			chatID:    req.ChatID,
+			turnID:    req.TurnID,
+		}
+		activeMu.Lock()
+		activeRuns[req.ChatID] = runEntry
+		activeMu.Unlock()
+		defer func() {
+			activeMu.Lock()
+			if cur := activeRuns[req.ChatID]; cur == runEntry {
+				delete(activeRuns, req.ChatID)
+			}
+			activeMu.Unlock()
+		}()
+
+		turnCtx, cancelTurn := context.WithCancel(ctx)
+		defer cancelTurn()
+
+		sendCancelOnce := sync.OnceFunc(func() {
+			_ = liveHub.SendHarnessControl(machineID, req.OrgID, requestID, "cancel", map[string]any{
+				"chat_id": req.ChatID,
+			})
+		})
+
+		var stopSub *nats.Subscription
+		if natsBus != nil && req.TurnID != "" {
+			if sub, subErr := natsBus.Subscribe(bus.TurnStopSubject(req.TurnID), func(_ *nats.Msg) {
+				sendCancelOnce()
+				cancelTurn()
+			}); subErr == nil {
+				stopSub = sub
+				flushCtx, flushCancel := context.WithTimeout(ctx, 200*time.Millisecond)
+				_ = natsBus.Flush(flushCtx)
+				flushCancel()
+			}
+		}
+		if stopSub != nil {
+			defer func() { _ = stopSub.Unsubscribe() }()
+		}
+
+		startPayload := map[string]any{
+			"chat_id":           req.ChatID,
+			"harness":           req.Harness,
+			"model":             req.Model,
+			"mode":              req.Mode,
+			"thought_level":     req.ThoughtLevel,
+			"resume_session_id": req.ResumeSessionID,
+			"prompt":            req.Prompt,
+			"working_dir":       req.WorkingDir,
+		}
+		if _, err := liveHub.MachineRequest(turnCtx, machineID, req.OrgID, "harness_acp_start", startPayload, 15*time.Second); err != nil {
+			WriteError(w, http.StatusBadGateway, "harness_start_failed", err.Error())
+			return
+		}
+
+		var (
+			toolOrder   []string
+			toolByID    = make(map[string]*restateexec.ExternalHarnessToolRecord)
+			latestOpts  *acp.SessionOptions
+			latestSID   = req.ResumeSessionID
+			permWG      sync.WaitGroup
+		)
+		defer permWG.Wait()
+
+		collectTools := func() []restateexec.ExternalHarnessToolRecord {
+			if len(toolOrder) == 0 {
+				return nil
+			}
+			out := make([]restateexec.ExternalHarnessToolRecord, 0, len(toolOrder))
+			for _, id := range toolOrder {
+				if rec := toolByID[id]; rec != nil {
+					out = append(out, *rec)
+				}
+			}
+			return out
+		}
+
+		for {
+			select {
+			case <-turnCtx.Done():
+				sendCancelOnce()
+				WriteJSON(w, http.StatusOK, restateexec.ExternalHarnessResult{
+					MachineID:   machineID,
+					SessionID:   latestSID,
+					Model:       req.Model,
+					Mode:        req.Mode,
+					ThoughtLevel: req.ThoughtLevel,
+					StopReason:  "cancelled",
+					Interrupted: true,
+					ToolCalls:   collectTools(),
+				})
+				return
+
+			case raw, ok := <-streamCh:
+				if !ok {
+					WriteError(w, http.StatusBadGateway, "machine_disconnected", "machine disconnected during external harness turn")
+					return
+				}
+				var frame externalHarnessStreamFrame
+				if err := json.Unmarshal(raw, &frame); err != nil {
+					continue
+				}
+				switch frame.Type {
+				case "acp_event":
+					if frame.Event == nil {
+						continue
+					}
+					ev := frame.Event
+					if ev.SessionID != "" {
+						latestSID = ev.SessionID
+					}
+					if ev.Options != nil {
+						cp := *ev.Options
+						latestOpts = &cp
+					}
+					switch ev.Kind {
+					case acp.EventDelta:
+						publishLiveChunk(agentloop.LiveChunk{
+							ChatID:  req.ChatID,
+							TurnID:  req.TurnID,
+							Step:    1,
+							Kind:    agentloop.LiveDelta,
+							Content: ev.Text,
+						})
+					case acp.EventThinkingDelta:
+						publishLiveChunk(agentloop.LiveChunk{
+							ChatID:   req.ChatID,
+							TurnID:   req.TurnID,
+							Step:     1,
+							Kind:     agentloop.LiveThinkingDelta,
+							Thinking: ev.Thinking,
+						})
+					case acp.EventToolCall:
+						callID := ev.ToolCallID
+						if callID == "" {
+							callID = fmt.Sprintf("acp-tc-%d", len(toolOrder)+1)
+						}
+						name := firstNonEmptyStr(ev.ToolName, ev.ToolKind, "acp_tool")
+						if _, exists := toolByID[callID]; !exists {
+							toolOrder = append(toolOrder, callID)
+							toolByID[callID] = &restateexec.ExternalHarnessToolRecord{
+								CallID:    callID,
+								Name:      name,
+								Kind:      ev.ToolKind,
+								Arguments: ev.ToolArgs,
+							}
+						}
+						publishLiveChunk(agentloop.LiveChunk{
+							ChatID:     req.ChatID,
+							TurnID:     req.TurnID,
+							Step:       1,
+							Kind:       agentloop.LiveToolStarted,
+							ToolCallID: callID,
+							ToolName:   name,
+							ToolArgs:   ev.ToolArgs,
+							Executor:   "client",
+						})
+					case acp.EventToolCallUpdate:
+						callID := ev.ToolCallID
+						rec := toolByID[callID]
+						if rec == nil && callID != "" {
+							toolOrder = append(toolOrder, callID)
+							rec = &restateexec.ExternalHarnessToolRecord{
+								CallID: callID,
+								Name:   firstNonEmptyStr(ev.ToolName, ev.ToolKind, "acp_tool"),
+								Kind:   ev.ToolKind,
+							}
+							toolByID[callID] = rec
+						}
+						if rec != nil {
+							if ev.Content != "" {
+								rec.Content = ev.Content
+							}
+							if ev.IsError || ev.Status == "failed" {
+								rec.IsError = true
+							}
+						}
+						if ev.Status == "completed" || ev.Status == "failed" {
+							toolName := firstNonEmptyStr(ev.ToolName, ev.ToolKind, "acp_tool")
+							if rec != nil && rec.Name != "" {
+								toolName = rec.Name
+							}
+							publishLiveChunk(agentloop.LiveChunk{
+								ChatID:     req.ChatID,
+								TurnID:     req.TurnID,
+								Step:       1,
+								Kind:       agentloop.LiveToolCompleted,
+								ToolCallID: callID,
+								ToolName:   toolName,
+								Content:    ev.Content,
+								IsError:    ev.IsError || ev.Status == "failed",
+							})
+						}
+					}
+
+				case "permission_request":
+					if frame.Request == nil {
+						continue
+					}
+					permReq := *frame.Request
+					permID := frame.PermissionID
+					permWG.Add(1)
+					go func() {
+						defer permWG.Done()
+						handlePermissionRequest(turnCtx, req, machineID, requestID, permID, permReq)
+					}()
+
+				case "completed":
+					var acpRes acp.RunResult
+					if frame.Result != nil {
+						acpRes = *frame.Result
+					}
+					sid := firstNonEmptyStr(acpRes.SessionID, latestSID)
+					opts := latestOpts
+					if acpRes.Options.Model != "" || acpRes.Options.Mode != "" || acpRes.Options.ThoughtLevel != "" || len(acpRes.Options.ConfigOptions) > 0 {
+						cp := acpRes.Options
+						opts = &cp
+					}
+					resolvedModel := firstNonEmptyStr(acpRes.Model, req.Model)
+					resolvedMode := req.Mode
+					resolvedThought := req.ThoughtLevel
+					if opts != nil {
+						resolvedModel = firstNonEmptyStr(acpRes.Model, opts.Model, req.Model)
+						resolvedMode = firstNonEmptyStr(opts.Mode, req.Mode)
+						resolvedThought = firstNonEmptyStr(opts.ThoughtLevel, req.ThoughtLevel)
+					}
+					var optsRaw json.RawMessage
+					if opts != nil {
+						optsRaw, _ = json.Marshal(opts)
+					}
+					upsertExternalSession(context.Background(), req, machineID, sid, resolvedModel, resolvedMode, resolvedThought, opts)
+
+					WriteJSON(w, http.StatusOK, restateexec.ExternalHarnessResult{
+						MachineID:    machineID,
+						SessionID:    sid,
+						Model:        resolvedModel,
+						Mode:         resolvedMode,
+						ThoughtLevel: resolvedThought,
+						OptionsJSON:  optsRaw,
+						Text:         acpRes.Text,
+						Thinking:     acpRes.Thinking,
+						StopReason:   acpRes.StopReason,
+						Interrupted:  acpRes.Interrupted,
+						Usage: agentloop.Usage{
+							Model:        resolvedModel,
+							InputTokens:  acpRes.Usage.InputTokens,
+							OutputTokens: acpRes.Usage.OutputTokens,
+							CachedTokens: acpRes.Usage.CachedReadTokens,
+						},
+						ToolCalls: collectTools(),
+					})
+					return
+
+				case "error":
+					if frame.Result != nil && frame.Result.SessionID != "" {
+						upsertExternalSession(context.Background(), req, machineID, frame.Result.SessionID, firstNonEmptyStr(frame.Result.Model, req.Model), req.Mode, req.ThoughtLevel, latestOpts)
+					}
+					if frame.Result != nil && frame.Result.Interrupted {
+						WriteJSON(w, http.StatusOK, restateexec.ExternalHarnessResult{
+							MachineID:   machineID,
+							SessionID:   firstNonEmptyStr(frame.Result.SessionID, latestSID),
+							Model:       firstNonEmptyStr(frame.Result.Model, req.Model),
+							Text:        frame.Result.Text,
+							Thinking:    frame.Result.Thinking,
+							StopReason:  "cancelled",
+							Interrupted: true,
+							ToolCalls:   collectTools(),
+						})
+						return
+					}
+					errMsg := firstNonEmptyStr(frame.Error, "external harness failed")
+					WriteError(w, http.StatusBadGateway, "harness_error", errMsg)
+					return
+				}
+			}
+		}
+	})
+
+	workerCallback(mux, restateexec.ExternalHarnessSteerPath, key, func(w http.ResponseWriter, r *http.Request, req restateexec.ExternalHarnessSteerRequest) {
+		if liveHub == nil || req.ChatID == "" || strings.TrimSpace(req.Text) == "" {
+			WriteError(w, http.StatusBadRequest, "invalid_request", "chat_id and text are required")
+			return
+		}
+		active := lookupActive(req.ChatID)
+		if active == nil {
+			WriteError(w, http.StatusConflict, "not_running", "no active external harness run for chat")
+			return
+		}
+		if err := liveHub.SendHarnessControl(active.machineID, active.orgID, active.requestID, "steer", map[string]any{
+			"chat_id": req.ChatID,
+			"text":    req.Text,
+		}); err != nil {
+			WriteError(w, http.StatusBadGateway, "steer_failed", err.Error())
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	workerCallback(mux, restateexec.ExternalHarnessSetOptionPath, key, func(w http.ResponseWriter, r *http.Request, req restateexec.ExternalHarnessSetOptionRequest) {
+		if liveHub == nil || req.ChatID == "" || strings.TrimSpace(req.ConfigID) == "" {
+			WriteError(w, http.StatusBadRequest, "invalid_request", "chat_id and config_id are required")
+			return
+		}
+		active := lookupActive(req.ChatID)
+		if active == nil {
+			WriteError(w, http.StatusConflict, "not_running", "no active external harness run for chat")
+			return
+		}
+		if err := liveHub.SendHarnessControl(active.machineID, active.orgID, active.requestID, "set_option", map[string]any{
+			"chat_id":   req.ChatID,
+			"config_id": req.ConfigID,
+			"value":     req.Value,
+		}); err != nil {
+			WriteError(w, http.StatusBadGateway, "set_option_failed", err.Error())
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 }
 
 type orchestratedRoutineService struct {

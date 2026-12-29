@@ -29,7 +29,7 @@ import { useSpaces } from "../../spaces/spaces-store";
 import { useWorkspaceIdentity } from "../../../lib/workspace-store";
 import { Sidebar, type useSidebar } from "../../sidebar/sidebar";
 import { OrgSettingsPanel, SettingsPanel } from "../../sidebar/settings-panel";
-import { WorkspaceRail, type SidebarSectionMode } from "../../sidebar/workspace-rail";
+import { WorkspaceRail, isDesktopShell, type SidebarSectionMode } from "../../sidebar/workspace-rail";
 import { SidebarMenu, type RailTab } from "../../sidebar-rail";
 import { CloseSidebarButton } from "../../sidebar/chrome";
 import { TITLE_BAR_INSET, TOP_ROW, titleBarDragDeep } from "../../../lib/titlebar";
@@ -264,10 +264,15 @@ export const ThreadSidebar = memo(function ThreadSidebar({
     sidebar.setCollapsed(false);
   };
 
-  // Numbered rail switching shortcuts: Cmd/Ctrl + 1..6.
+  // Numbered rail switching shortcuts: Cmd/Ctrl + 1..6 on desktop, Alt + 1..6 on web
+  // so browser tab switching is never hijacked.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
+      const desktop = isDesktopShell();
+      const modMatch = desktop
+        ? (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey
+        : e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey;
+      if (!modMatch) return;
       switch (e.code) {
         case "Digit1":
           e.preventDefault();

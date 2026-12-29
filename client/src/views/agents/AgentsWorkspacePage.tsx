@@ -13,18 +13,27 @@ import {
   ArrowRight01Icon,
   CpuIcon,
   Delete02Icon,
-  File01Icon,
   GitBranchIcon,
   LaptopPhoneSyncIcon,
   Layers01Icon,
   Message01Icon,
   PlugSocketIcon,
+  RefreshIcon,
   Robot01Icon,
-  SparklesIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@guild/ui/components/alert-dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -57,9 +66,9 @@ import {
   type ProfileRow,
   type UpsertProfileInput,
 } from "../org/runtime/runtime-api";
-import { relativeTime } from "../../lib/relative-time";
 import { useSpaces } from "../spaces/spaces-store";
 import { useWorkProfiles } from "../thread/work-profiles-store";
+import { AgentMemoryWorkspace } from "./AgentMemoryWorkspace";
 
 const EXTERNAL_HARNESSES = [
   { id: "claude", label: "Claude Code" },
@@ -343,6 +352,21 @@ export function AgentsWorkspacePage({
 
   const [integrations, setIntegrations] = useState<IntegrationRow[]>([]);
   const [executors, setExecutors] = useState<TeamExecutor[]>([]);
+  const [refreshingExecutors, setRefreshingExecutors] = useState(false);
+
+  const refreshExecutors = useCallback(async () => {
+    if (!isAdmin) return;
+    setRefreshingExecutors(true);
+    try {
+      const rows = await listTeamExecutors();
+      setExecutors(rows ?? []);
+    } catch {
+      /* ignore */
+    } finally {
+      setRefreshingExecutors(false);
+    }
+  }, [isAdmin]);
+
   useEffect(() => {
     if (!isAdmin) return;
     let cancelled = false;
@@ -447,6 +471,7 @@ export function AgentsWorkspacePage({
   const [dirtyText, setDirtyText] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [customModelInput, setCustomModelInput] = useState("");
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -456,11 +481,6 @@ export function AgentsWorkspacePage({
   const [lastDreamAt, setLastDreamAt] = useState<string | null>(null);
   const [loadingMemory, setLoadingMemory] = useState(false);
   const [dreaming, setDreaming] = useState(false);
-  const [openMemoryPath, setOpenMemoryPath] = useState<string | null>(null);
-  const [memoryDraftContent, setMemoryDraftContent] = useState("");
-  const [addingNote, setAddingNote] = useState(false);
-  const [newNotePath, setNewNotePath] = useState("");
-  const [newNoteContent, setNewNoteContent] = useState("");
 
   const refreshMemory = useCallback(async (id: string) => {
     setLoadingMemory(true);
@@ -478,8 +498,7 @@ export function AgentsWorkspacePage({
   }, []);
 
   useEffect(() => {
-    setOpenMemoryPath(null);
-    setAddingNote(false);
+    setDeleteDialogOpen(false);
     if (!selectedProfile?.id || isCreating) {
       setMemoryFiles([]);
       setDreamRuns([]);
@@ -494,6 +513,7 @@ export function AgentsWorkspacePage({
     try {
       await upsertProfileMemoryFile(selectedProfile.id, { path, title, content });
       await refreshMemory(selectedProfile.id);
+      toast.success(`Saved ${path}.`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not save memory note.");
     }
@@ -503,7 +523,6 @@ export function AgentsWorkspacePage({
     if (!isAdmin || !selectedProfile) return;
     try {
       await deleteProfileMemoryFile(selectedProfile.id, path);
-      if (openMemoryPath === path) setOpenMemoryPath(null);
       await refreshMemory(selectedProfile.id);
       toast.success(`Removed ${path}.`);
     } catch (err) {
@@ -653,12 +672,12 @@ export function AgentsWorkspacePage({
     return () => window.removeEventListener("keydown", onKey);
   }, [profileId, isAdmin, draft, persistDraft]);
 
-  const handleDelete = async () => {
+  const handleConfirmDelete = async () => {
     if (!isAdmin || !selectedProfile || deleting) return;
-    if (!window.confirm(`Delete agent "${selectedProfile.label}"?`)) return;
     setDeleting(true);
     try {
       await deleteProfile(selectedProfile.id);
+      setDeleteDialogOpen(false);
       toast.success(`Deleted ${selectedProfile.label}.`);
       onSelectAgent(null);
     } catch (err) {
@@ -852,7 +871,6 @@ export function AgentsWorkspacePage({
   const selectedCadenceLabel =
     DREAM_CADENCES.find((c) => c.hours === draft.dream_interval_hours)?.label ??
     `Every ${draft.dream_interval_hours}h`;
-  const latestDreamRun = dreamRuns[0] ?? null;
 
   const selectedMachineLabel =
     selectedExecutor?.label || selectedExecutor?.device_name || draft.machine_pool || "Select a machine…";
@@ -914,7 +932,7 @@ export function AgentsWorkspacePage({
                     <DropdownMenuItem
                       disabled={deleting}
                       className="text-destructive focus:text-destructive"
-                      onSelect={() => void handleDelete()}
+                      onSelect={() => setDeleteDialogOpen(true)}
                     >
                       <Icon icon={Delete02Icon} className="size-3.5" aria-hidden="true" />
                       Delete agent
@@ -960,10 +978,16 @@ export function AgentsWorkspacePage({
         </div>
       </header>
 
-      {/* Two-column document + drag-resizable properties inspector */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
+      {/* Two-column document + drag-resizable properties inspector (stacks cleanly on < lg) */}
+      <div
+        data-scrollable
+        className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-none lg:flex-row lg:overflow-hidden"
+      >
         {/* Left: borderless document canvas */}
-        <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none px-6 py-7 lg:px-10">
+        <div
+          data-scrollable
+          className="px-6 py-7 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:overscroll-none lg:px-10"
+        >
           <div className="mx-auto max-w-2xl space-y-6">
             {/* Inline borderless title + @handle + summary */}
             <div className="space-y-1.5">
@@ -1105,179 +1129,21 @@ export function AgentsWorkspacePage({
               )}
             </section>
 
-            {/* Built-in per-agent Memory & Dreaming */}
+            {/* Built-in per-agent Memory & Dreaming workspace */}
             {!isCreating && selectedProfile && (
               <>
                 <div className="h-px bg-border/40" />
-                <section className="space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                        <Icon icon={SparklesIcon} className="size-3.5" aria-hidden="true" />
-                        Memory
-                      </span>
-                      <span className="text-xs text-muted-foreground/60">
-                        {lastDreamAt ? `Last dreamed ${relativeTime(lastDreamAt)}` : "Not dreamed yet"}
-                      </span>
-                    </div>
-                    {isAdmin && (
-                      <div className="flex items-center gap-1">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => {
-                            setAddingNote((v) => !v);
-                            setNewNotePath("");
-                            setNewNoteContent("");
-                          }}
-                          className="h-6 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
-                        >
-                          <Icon icon={Add01Icon} className="size-3" aria-hidden="true" />
-                          Note
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={dreaming}
-                          onClick={() => void handleDreamNow()}
-                          className="h-6 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
-                        >
-                          {dreaming ? (
-                            <Spinner className="size-3" />
-                          ) : (
-                            <Icon icon={SparklesIcon} className="size-3" aria-hidden="true" />
-                          )}
-                          {dreaming ? "Dreaming…" : "Dream now"}
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-
-                  {addingNote && isAdmin && (
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        if (!newNotePath.trim() || !newNoteContent.trim()) return;
-                        void handleSaveMemoryFile(newNotePath.trim(), newNoteContent.trim()).then(() => {
-                          setAddingNote(false);
-                          setNewNotePath("");
-                          setNewNoteContent("");
-                        });
-                      }}
-                      className="space-y-2 rounded-lg border border-border/50 bg-muted/15 p-3"
-                    >
-                      <input
-                        type="text"
-                        autoFocus
-                        value={newNotePath}
-                        onChange={(e) => setNewNotePath(e.target.value)}
-                        placeholder="filename.md (e.g. MEMORY.md or environment.md)"
-                        className="w-full border-0 bg-transparent font-mono text-xs text-foreground placeholder:text-muted-foreground/55 shadow-none outline-none"
-                      />
-                      <textarea
-                        rows={4}
-                        value={newNoteContent}
-                        onChange={(e) => setNewNoteContent(e.target.value)}
-                        placeholder="Durable facts, preferences, or hardware gotchas…"
-                        className="w-full resize-none border-0 bg-transparent text-xs leading-relaxed text-foreground placeholder:text-muted-foreground/55 shadow-none outline-none"
-                      />
-                      <div className="flex justify-end gap-1.5">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => setAddingNote(false)}
-                          className="h-6 px-2 text-xs"
-                        >
-                          Cancel
-                        </Button>
-                        <Button
-                          type="submit"
-                          size="sm"
-                          disabled={!newNotePath.trim() || !newNoteContent.trim()}
-                          className="h-6 px-2.5 text-xs"
-                        >
-                          Save note
-                        </Button>
-                      </div>
-                    </form>
-                  )}
-
-                  {loadingMemory && memoryFiles.length === 0 ? (
-                    <p className="py-1 text-xs text-muted-foreground">Loading memory…</p>
-                  ) : memoryFiles.length === 0 ? (
-                    <p className="py-1 text-xs text-muted-foreground">
-                      No memory notes yet. Run Dream now or let this agent accumulate durable notes across sessions.
-                    </p>
-                  ) : (
-                    <div className="divide-y divide-border/35">
-                      {memoryFiles.map((file) => {
-                        const isOpen = openMemoryPath === file.path;
-                        return (
-                          <div key={file.id} className="py-1.5">
-                            <div className="group flex items-center gap-2 -mx-2 px-2 py-1 rounded-md hover:bg-accent/25">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (isOpen) {
-                                    setOpenMemoryPath(null);
-                                  } else {
-                                    setOpenMemoryPath(file.path);
-                                    setMemoryDraftContent(file.content);
-                                  }
-                                }}
-                                className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                              >
-                                <Icon icon={File01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                                <span className="font-mono text-xs font-medium text-foreground">{file.path}</span>
-                                <span className="text-xs text-muted-foreground/65">
-                                  · {file.updated_by} · {relativeTime(file.updated_at)}
-                                </span>
-                              </button>
-                              {isAdmin && (
-                                <button
-                                  type="button"
-                                  aria-label={`Delete ${file.path}`}
-                                  onClick={() => void handleDeleteMemoryFile(file.path)}
-                                  className="shrink-0 p-1 text-muted-foreground opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"
-                                >
-                                  <Icon icon={Delete02Icon} className="size-3.5" aria-hidden="true" />
-                                </button>
-                              )}
-                            </div>
-                            {isOpen && (
-                              <div className="mt-1.5 pl-5">
-                                <textarea
-                                  rows={Math.min(16, Math.max(4, memoryDraftContent.split("\n").length + 1))}
-                                  value={memoryDraftContent}
-                                  disabled={!isAdmin}
-                                  onChange={(e) => setMemoryDraftContent(e.target.value)}
-                                  onBlur={() => {
-                                    if (isAdmin && memoryDraftContent !== file.content) {
-                                      void handleSaveMemoryFile(file.path, memoryDraftContent, file.title);
-                                    }
-                                  }}
-                                  className="w-full resize-none rounded-lg border border-border/40 bg-muted/15 p-3 font-mono text-xs leading-relaxed text-foreground shadow-none outline-none"
-                                />
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {latestDreamRun && (
-                    <p className="pt-1 text-xs text-muted-foreground/75">
-                      Last consolidation ({relativeTime(latestDreamRun.started_at)}):{" "}
-                      {latestDreamRun.status === "failed"
-                        ? latestDreamRun.error || "Failed"
-                        : latestDreamRun.summary || latestDreamRun.status}
-                    </p>
-                  )}
-                </section>
+                <AgentMemoryWorkspace
+                  files={memoryFiles}
+                  dreamRuns={dreamRuns}
+                  lastDreamAt={lastDreamAt}
+                  loading={loadingMemory}
+                  dreaming={dreaming}
+                  isAdmin={isAdmin}
+                  onSaveFile={handleSaveMemoryFile}
+                  onDeleteFile={handleDeleteMemoryFile}
+                  onDreamNow={handleDreamNow}
+                />
               </>
             )}
           </div>
@@ -1287,7 +1153,7 @@ export function AgentsWorkspacePage({
         <aside
           data-scrollable
           style={{ width: undefined }}
-          className={`relative shrink-0 overflow-y-auto overscroll-none border-t border-border/50 px-5 py-5 lg:border-l lg:border-t-0 ${
+          className={`relative shrink-0 border-t border-border/50 px-5 py-5 lg:min-h-0 lg:overflow-y-auto lg:overscroll-none lg:border-l lg:border-t-0 ${
             resizingInspector ? "select-none" : ""
           }`}
         >
@@ -1413,69 +1279,87 @@ export function AgentsWorkspacePage({
               {isExternalRuntime && (
                 <>
                   <PropertyRow label="Machine">
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
+                    <div className="flex items-center gap-1">
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <button
+                            type="button"
+                            disabled={!isAdmin}
+                            className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50 disabled:opacity-70"
+                          >
+                            {selectedExecutor && (
+                              <span
+                                className={`size-1.5 shrink-0 rounded-full ${
+                                  selectedExecutor.online ? "bg-emerald-500" : "bg-muted-foreground/40"
+                                }`}
+                              />
+                            )}
+                            <FadeText className="flex-1">{selectedMachineLabel}</FadeText>
+                          </button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="start" className="w-60">
+                          <DropdownMenuLabel className="text-2xs font-normal text-muted-foreground">
+                            Select Team Machine
+                          </DropdownMenuLabel>
+                          {executors.length === 0 ? (
+                            <DropdownMenuItem disabled>No Team Machines enrolled</DropdownMenuItem>
+                          ) : (
+                            executors.map((ex) => {
+                              const exKey = ex.pool || ex.machine_id;
+                              const exName = ex.label || ex.device_name || ex.machine_id;
+                              const installedCount = (ex.harness_status ?? []).filter(
+                                (h) => h.installed === true || (h.installed === undefined && h.status !== "unavailable"),
+                              ).length;
+                              const isSelected = selectedExecutor?.machine_id === ex.machine_id;
+                              return (
+                                <DropdownMenuItem
+                                  key={ex.machine_id}
+                                  onSelect={() =>
+                                    patchProperty((prev) => ({
+                                      ...prev,
+                                      machine_pool: exKey,
+                                      external_harness: "",
+                                      model_route: "",
+                                    }))
+                                  }
+                                >
+                                  <span
+                                    className={`size-1.5 shrink-0 rounded-full ${
+                                      ex.online ? "bg-emerald-500" : "bg-muted-foreground/40"
+                                    }`}
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <FadeText className="text-xs font-medium">{exName}</FadeText>
+                                    <div className="text-2xs text-muted-foreground">
+                                      {installedCount > 0
+                                        ? `${installedCount} ${installedCount === 1 ? "harness" : "harnesses"} detected`
+                                        : "No harnesses detected"}
+                                    </div>
+                                  </div>
+                                  {isSelected && <Icon icon={Tick02Icon} className="size-3.5" />}
+                                </DropdownMenuItem>
+                              );
+                            })
+                          )}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                      {isAdmin && (
                         <button
                           type="button"
-                          disabled={!isAdmin}
-                          className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50 disabled:opacity-70"
+                          disabled={refreshingExecutors}
+                          title="Refresh machines and detected harnesses"
+                          aria-label="Refresh machines and detected harnesses"
+                          onClick={() => void refreshExecutors()}
+                          className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground disabled:opacity-50"
                         >
-                          {selectedExecutor && (
-                            <span
-                              className={`size-1.5 shrink-0 rounded-full ${
-                                selectedExecutor.online ? "bg-emerald-500" : "bg-muted-foreground/40"
-                              }`}
-                            />
+                          {refreshingExecutors ? (
+                            <Spinner className="size-3" />
+                          ) : (
+                            <Icon icon={RefreshIcon} className="size-3.5" aria-hidden="true" />
                           )}
-                          <FadeText className="flex-1">{selectedMachineLabel}</FadeText>
                         </button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start" className="w-60">
-                        <DropdownMenuLabel className="text-2xs font-normal text-muted-foreground">
-                          Select Team Machine
-                        </DropdownMenuLabel>
-                        {executors.length === 0 ? (
-                          <DropdownMenuItem disabled>No Team Machines enrolled</DropdownMenuItem>
-                        ) : (
-                          executors.map((ex) => {
-                            const exKey = ex.pool || ex.machine_id;
-                            const exName = ex.label || ex.device_name || ex.machine_id;
-                            const installedCount = (ex.harness_status ?? []).filter(
-                              (h) => h.installed === true || (h.installed === undefined && h.status !== "unavailable"),
-                            ).length;
-                            const isSelected = selectedExecutor?.machine_id === ex.machine_id;
-                            return (
-                              <DropdownMenuItem
-                                key={ex.machine_id}
-                                onSelect={() =>
-                                  patchProperty((prev) => ({
-                                    ...prev,
-                                    machine_pool: exKey,
-                                    external_harness: "",
-                                    model_route: "",
-                                  }))
-                                }
-                              >
-                                <span
-                                  className={`size-1.5 shrink-0 rounded-full ${
-                                    ex.online ? "bg-emerald-500" : "bg-muted-foreground/40"
-                                  }`}
-                                />
-                                <div className="min-w-0 flex-1">
-                                  <FadeText className="text-xs font-medium">{exName}</FadeText>
-                                  <div className="text-2xs text-muted-foreground">
-                                    {installedCount > 0
-                                      ? `${installedCount} ${installedCount === 1 ? "harness" : "harnesses"} detected`
-                                      : "No harnesses detected"}
-                                  </div>
-                                </div>
-                                {isSelected && <Icon icon={Tick02Icon} className="size-3.5" />}
-                              </DropdownMenuItem>
-                            );
-                          })
-                        )}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
+                      )}
+                    </div>
                   </PropertyRow>
 
                   <PropertyRow label="Harness">
@@ -1890,6 +1774,36 @@ export function AgentsWorkspacePage({
           </div>
         </aside>
       </div>
+
+      {/* Delete agent confirmation */}
+      <AlertDialog
+        open={deleteDialogOpen}
+        onOpenChange={(open) => {
+          if (!deleting) setDeleteDialogOpen(open);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete agent?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently deletes "{selectedProfile?.label}" and its configuration.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={deleting}
+              onClick={(e) => {
+                e.preventDefault();
+                void handleConfirmDelete();
+              }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {deleting ? "Deleting…" : "Delete"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"guild.dev/server/pkg/acp"
 )
 
 const fsListMaxEntries = 1000
@@ -149,6 +150,39 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 		return conn.WriteJSON(v)
 	}
 
+	type activeACPStream struct {
+		mu          sync.Mutex
+		chatID      string
+		cancel      context.CancelFunc
+		permWaiters map[string]chan acp.PermissionDecision
+	}
+	var streamsMu sync.Mutex
+	activeStreams := make(map[string]*activeACPStream)
+	defer func() {
+		streamsMu.Lock()
+		for id, st := range activeStreams {
+			if st.cancel != nil {
+				st.cancel()
+			}
+			delete(activeStreams, id)
+		}
+		streamsMu.Unlock()
+	}()
+
+	emitHarnessEvent := func(requestID string, payload any) {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return
+		}
+		if wErr := writeJSON(wsMachineFrame{
+			Type:      "harness_event",
+			RequestID: requestID,
+			Payload:   raw,
+		}); wErr != nil {
+			slog.Warn("machine ws send harness_event failed", "req_id", requestID, "err", wErr)
+		}
+	}
+
 	pingDone := make(chan struct{})
 	defer close(pingDone)
 	go func() {
@@ -187,12 +221,110 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 		case "auth_required":
 			return fmt.Errorf("auth required")
 		case "machine_request":
-			go func(f wsMachineFrame) {
-				op := f.Op
-				if op == "" {
-					op = f.Command
+			op := frame.Op
+			if op == "" {
+				op = frame.Command
+			}
+			if op == "harness_acp_start" {
+				var req RunRequest
+				if err := json.Unmarshal(frame.Payload, &req); err != nil || strings.TrimSpace(req.ChatID) == "" || strings.TrimSpace(req.Harness) == "" {
+					ok := false
+					errMsg := "invalid harness_acp_start payload"
+					if err != nil {
+						errMsg = err.Error()
+					}
+					_ = writeJSON(wsMachineFrame{
+						Type:      "machine_response",
+						RequestID: frame.RequestID,
+						OK:        &ok,
+						Error:     errMsg,
+					})
+					continue
 				}
-				payload, rpcErr := handleMachineRPC(ctx, op, f.Payload, sup)
+				runCtx, cancelRun := context.WithCancel(ctx)
+				st := &activeACPStream{
+					chatID:      req.ChatID,
+					cancel:      cancelRun,
+					permWaiters: make(map[string]chan acp.PermissionDecision),
+				}
+				streamsMu.Lock()
+				activeStreams[frame.RequestID] = st
+				streamsMu.Unlock()
+
+				ok := true
+				ackPayload, _ := json.Marshal(map[string]any{"started": true})
+				_ = writeJSON(wsMachineFrame{
+					Type:      "machine_response",
+					RequestID: frame.RequestID,
+					OK:        &ok,
+					Payload:   ackPayload,
+				})
+
+				go func(requestID string, runReq RunRequest, stream *activeACPStream) {
+					defer func() {
+						stream.cancel()
+						streamsMu.Lock()
+						if cur, exists := activeStreams[requestID]; exists && cur == stream {
+							delete(activeStreams, requestID)
+						}
+						streamsMu.Unlock()
+					}()
+
+					onEvent := func(ev acp.Event) {
+						emitHarnessEvent(requestID, map[string]any{
+							"type":  "acp_event",
+							"event": ev,
+						})
+					}
+					onPerm := func(permCtx context.Context, permReq acp.PermissionRequest) (acp.PermissionDecision, error) {
+						permID := strings.TrimSpace(permReq.ToolCall.ToolCallID)
+						if permID == "" {
+							permID = fmt.Sprintf("perm-%d", time.Now().UnixNano())
+						}
+						waitCh := make(chan acp.PermissionDecision, 1)
+						stream.mu.Lock()
+						stream.permWaiters[permID] = waitCh
+						stream.mu.Unlock()
+						defer func() {
+							stream.mu.Lock()
+							delete(stream.permWaiters, permID)
+							stream.mu.Unlock()
+						}()
+
+						emitHarnessEvent(requestID, map[string]any{
+							"type":          "permission_request",
+							"permission_id": permID,
+							"request":       permReq,
+						})
+
+						select {
+						case dec := <-waitCh:
+							return dec, nil
+						case <-permCtx.Done():
+							return acp.PermissionDecision{Approved: false, Reason: "cancelled"}, permCtx.Err()
+						case <-runCtx.Done():
+							return acp.PermissionDecision{Approved: false, Reason: "cancelled"}, runCtx.Err()
+						}
+					}
+
+					res, runErr := sup.RunStream(runCtx, runReq, onEvent, onPerm)
+					if runErr != nil {
+						emitHarnessEvent(requestID, map[string]any{
+							"type":   "error",
+							"error":  runErr.Error(),
+							"result": res,
+						})
+						return
+					}
+					emitHarnessEvent(requestID, map[string]any{
+						"type":   "completed",
+						"result": res,
+					})
+				}(frame.RequestID, req, st)
+				continue
+			}
+			go func(f wsMachineFrame, rpcOp string) {
+				payload, rpcErr := handleMachineRPC(ctx, rpcOp, f.Payload, sup)
 				ok := rpcErr == nil
 				resp := wsMachineFrame{
 					Type:      "machine_response",
@@ -207,6 +339,111 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 				}
 				if wErr := writeJSON(resp); wErr != nil {
 					slog.Warn("machine ws send response failed", "req_id", f.RequestID, "err", wErr)
+				}
+			}(frame, op)
+		case "harness_control":
+			go func(f wsMachineFrame) {
+				streamsMu.Lock()
+				st := activeStreams[f.RequestID]
+				streamsMu.Unlock()
+
+				switch f.Op {
+				case "cancel":
+					var p struct {
+						ChatID string `json:"chat_id"`
+					}
+					_ = json.Unmarshal(f.Payload, &p)
+					chatID := strings.TrimSpace(p.ChatID)
+					if chatID == "" && st != nil {
+						chatID = st.chatID
+					}
+					if chatID != "" {
+						_ = sup.Cancel(chatID)
+					}
+					if st != nil && st.cancel != nil {
+						st.cancel()
+					}
+
+				case "steer":
+					var p struct {
+						ChatID string `json:"chat_id"`
+						Text   string `json:"text"`
+					}
+					if err := json.Unmarshal(f.Payload, &p); err != nil {
+						return
+					}
+					chatID := strings.TrimSpace(p.ChatID)
+					if chatID == "" && st != nil {
+						chatID = st.chatID
+					}
+					if chatID != "" && strings.TrimSpace(p.Text) != "" {
+						if err := sup.Steer(chatID, p.Text); err != nil {
+							slog.Warn("harness steer failed", "chat_id", chatID, "err", err)
+						}
+					}
+
+				case "permission_response":
+					var p struct {
+						PermissionID string `json:"permission_id"`
+						ToolCallID   string `json:"tool_call_id"`
+						Approved     bool   `json:"approved"`
+						OptionID     string `json:"option_id"`
+						Reason       string `json:"reason"`
+					}
+					if err := json.Unmarshal(f.Payload, &p); err != nil || st == nil {
+						return
+					}
+					key := strings.TrimSpace(p.PermissionID)
+					if key == "" {
+						key = strings.TrimSpace(p.ToolCallID)
+					}
+					st.mu.Lock()
+					ch := st.permWaiters[key]
+					if ch == nil && p.ToolCallID != "" {
+						ch = st.permWaiters[p.ToolCallID]
+					}
+					st.mu.Unlock()
+					if ch != nil {
+						select {
+						case ch <- acp.PermissionDecision{
+							Approved: p.Approved,
+							OptionID: p.OptionID,
+							Reason:   p.Reason,
+						}:
+						default:
+						}
+					}
+
+				case "set_option":
+					var p struct {
+						ChatID   string `json:"chat_id"`
+						ConfigID string `json:"config_id"`
+						Value    string `json:"value"`
+					}
+					if err := json.Unmarshal(f.Payload, &p); err != nil {
+						return
+					}
+					chatID := strings.TrimSpace(p.ChatID)
+					if chatID == "" && st != nil {
+						chatID = st.chatID
+					}
+					if chatID == "" || p.ConfigID == "" {
+						return
+					}
+					opts, err := sup.SetOption(ctx, chatID, p.ConfigID, p.Value)
+					if err != nil {
+						slog.Warn("harness set_option failed", "chat_id", chatID, "config_id", p.ConfigID, "err", err)
+						return
+					}
+					if f.RequestID != "" {
+						emitHarnessEvent(f.RequestID, map[string]any{
+							"type": "acp_event",
+							"event": acp.Event{
+								Kind:    acp.EventOptionsUpdate,
+								Options: &opts,
+							},
+						})
+					}
 				}
 			}(frame)
 		case "tool_dispatch":

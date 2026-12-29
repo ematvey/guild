@@ -13,7 +13,7 @@ import {
   type UIEvent,
 } from "react";
 import Markdown from "react-markdown";
-import { ArrowDown02Icon, CornerUpLeftIcon, Folder01Icon, Layers01Icon } from "@hugeicons/core-free-icons";
+import { ArrowDown02Icon, ArrowRight01Icon, CornerUpLeftIcon, FlashIcon, Folder01Icon, Layers01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, chatUrlTransform, mdComponents, WRAP_ANYWHERE } from "../markdown";
@@ -30,6 +30,7 @@ import {
   ReasoningFrame,
   CompactionCard,
   MessageStamp,
+  prettyStamp,
   CHAT_COLUMN_CLASS,
 } from "./blocks";
 import { ToolFrame } from "./tool-blocks";
@@ -41,6 +42,149 @@ import { AttachmentImageThumb, AttachmentFileChip } from "./attachments";
 import { findInlineSpaceMentions, useMentionableSpaces, type MentionableSpace } from "./hooks/use-composer";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { Spinner } from "@guild/ui/components/spinner";
+
+const TRIGGER_SOURCE_LABELS: Record<string, string> = {
+  channel_task: "Task dispatch",
+  task_comment: "Task comment trigger",
+  channel_mention: "Channel mention",
+  channel_subscription: "Channel trigger",
+  routine: "Routine trigger",
+  cron: "Scheduled trigger",
+  board: "Board trigger",
+  webhook: "Webhook trigger",
+  system: "System trigger",
+  trigger: "Automated trigger",
+  automated: "Automated trigger",
+};
+
+/** Identifies user_message blocks injected automatically by triggers/dispatch
+ *  (task dispatch, channel/board triggers, routines, cron) so they render as
+ *  compact muted trigger blocks rather than human user chat bubbles. */
+export function detectAutomatedTrigger(
+  block: Pick<RenderBlock, "text" | "automated" | "triggerSource">,
+): { label: string } | null {
+  if (block.triggerSource) {
+    const key = block.triggerSource.toLowerCase();
+    if (key in TRIGGER_SOURCE_LABELS) {
+      return { label: TRIGGER_SOURCE_LABELS[key]! };
+    }
+    if (block.automated) {
+      return { label: `Automated trigger · ${block.triggerSource}` };
+    }
+  }
+  if (block.automated) {
+    return { label: "Automated trigger" };
+  }
+  const text = block.text.trimStart();
+  if (!text) return null;
+  const convMatch = /^\[conv:\s*channel:[^\]]*?(?:·\s*(#[^\]]+))?\]/.exec(text);
+  if (convMatch) {
+    return { label: convMatch[1] ? `Channel trigger · ${convMatch[1].trim()}` : "Channel trigger" };
+  }
+  if (/^You have been assigned a task\b/.test(text)) {
+    return { label: "Task dispatch" };
+  }
+  if (/^You were mentioned in channel #/.test(text)) {
+    return { label: "Channel mention" };
+  }
+  if (/^You were mentioned in a comment on task\b/.test(text)) {
+    return { label: "Task comment trigger" };
+  }
+  if (/^\[worker:[^\]]+\]/.test(text)) {
+    return { label: "Worker trigger" };
+  }
+  if (/^\[(Routine|Scheduled)\b/i.test(text) || /^Scheduled routine:/i.test(text)) {
+    return { label: "Routine trigger" };
+  }
+  if (/^\[(Automated|System|Board|Trigger)\b/i.test(text)) {
+    return { label: "Automated trigger" };
+  }
+  return null;
+}
+
+/** Compact, full-width muted trigger block for automatically-injected prompts
+ *  (task dispatches, channel/board triggers, routines) — visually distinct from
+ *  human-authored chat bubbles. */
+function AutomatedTriggerBlock({
+  block,
+  turnId,
+  label,
+  highlighted,
+  mentionableSpaces,
+}: {
+  block: RenderBlock;
+  turnId: string;
+  label: string;
+  highlighted: boolean;
+  mentionableSpaces: readonly MentionableSpace[];
+}) {
+  const lines = block.text.split("\n");
+  const isLong = lines.length > 4 || block.text.length > 280;
+  const [expanded, setExpanded] = useState(false);
+  const stamp = block.ts ? prettyStamp(block.ts) : "";
+
+  return (
+    <div
+      data-user-turn={turnId}
+      data-automated-trigger="true"
+      data-message-seq={block.seq}
+      className={highlighted ? "group w-full guild-message-highlight p-1.5" : "group w-full"}
+    >
+      <div className="w-full rounded-r-lg border-l-2 border-border/80 bg-muted/25 px-3.5 py-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
+            <Icon icon={FlashIcon} className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />
+            <FadeText className="min-w-0">{label}</FadeText>
+            {stamp && (
+              <span className="shrink-0 text-2xs font-normal text-muted-foreground/65">
+                · {stamp}
+              </span>
+            )}
+          </div>
+          {isLong && (
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              aria-expanded={expanded}
+              className="inline-flex shrink-0 items-center gap-1 text-2xs text-muted-foreground/80 transition-colors hover:text-foreground"
+            >
+              <Icon
+                icon={ArrowRight01Icon}
+                className={`size-3 transition-transform ${expanded ? "rotate-90" : ""}`}
+                aria-hidden="true"
+              />
+              <span>{expanded ? "Collapse" : "Show full"}</span>
+            </button>
+          )}
+        </div>
+        {block.text && (
+          <div
+            className={`mt-1.5 text-xs leading-relaxed text-muted-foreground ${WRAP_ANYWHERE} ${
+              isLong && !expanded ? "line-clamp-3" : ""
+            }`}
+          >
+            <UserMessageText text={block.text} items={mentionableSpaces} />
+          </div>
+        )}
+        {block.attachments && block.attachments.length > 0 && (
+          <div className="mt-2 flex max-w-full flex-wrap items-start gap-2">
+            {block.attachments
+              .filter((a) => a.modality === "image")
+              .map((a) => (
+                <AttachmentImageThumb key={a.id} att={a} />
+              ))}
+            {block.attachments
+              .filter((a) => a.modality !== "image")
+              .map((a) => (
+                <AttachmentFileChip key={a.id} att={a} />
+              ))}
+          </div>
+        )}
+      </div>
+      <MessageStamp ts={block.ts} copyText={block.text} />
+    </div>
+  );
+}
 
 /** Renders user message text with inline `@Space` / `@Project` mentions styled
  *  as plain inline links with an icon (no pill background or border). */
@@ -609,6 +753,19 @@ export function ThreadPane({
       if (e.b.kind === "user") {
         const isHighlighted = highlightedSeq !== null && e.b.seq === highlightedSeq;
         const turnId = userTurnId(e.b);
+        const automated = detectAutomatedTrigger(e.b);
+        if (automated) {
+          return (
+            <AutomatedTriggerBlock
+              key={turnId}
+              block={e.b}
+              turnId={turnId}
+              label={automated.label}
+              highlighted={isHighlighted}
+              mentionableSpaces={mentionableSpaces}
+            />
+          );
+        }
         return (
           <div
             key={turnId}

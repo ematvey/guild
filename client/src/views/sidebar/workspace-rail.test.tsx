@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { WorkspaceRail, WORKSPACE_RAIL_WIDTH } from "./workspace-rail";
+import { WorkspaceRail, WORKSPACE_RAIL_WIDTH, isDesktopShell, railShortcutModifier } from "./workspace-rail";
 import { ChatsPanel } from "./chats-panel";
 import { sidebarGrouping } from "../projects/projects";
 import type { ChannelSummary } from "../../lib/api/channels";
@@ -90,6 +90,22 @@ describe("WorkspaceRail", () => {
 
     expect(screen.getByRole("button", { name: "Chats" }).getAttribute("aria-pressed")).toBe("false");
     expect(screen.getByRole("button", { name: "Inbox" }).getAttribute("aria-current")).toBe("page");
+  });
+
+  it("uses Alt modifier on web and mod modifier inside the desktop shell", () => {
+    const win = window as unknown as Record<string, unknown>;
+    delete win.__TAURI_INTERNALS__;
+    delete win.electron;
+    expect(isDesktopShell()).toBe(false);
+    expect(railShortcutModifier()).toBe("Alt");
+
+    win.__TAURI_INTERNALS__ = {};
+    try {
+      expect(isDesktopShell()).toBe(true);
+      expect(railShortcutModifier()).toBe("mod");
+    } finally {
+      delete win.__TAURI_INTERNALS__;
+    }
   });
 });
 

@@ -21,20 +21,40 @@ export type SidebarSectionMode = "chats" | "channels" | "work" | "agents" | "kno
 
 export const WORKSPACE_RAIL_WIDTH = 52;
 
+/** True when running inside the Tauri or Electron desktop shell where
+ *  Cmd/Ctrl+1..6 belong to the app instead of browser tab switching. */
+export function isDesktopShell(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    ("__TAURI_INTERNALS__" in window || "electron" in window)
+  );
+}
+
+/** Modifier prefix for numbered rail shortcuts: `mod` on desktop, `Alt` on web. */
+export function railShortcutModifier(): "mod" | "Alt" {
+  return isDesktopShell() ? "mod" : "Alt";
+}
+
+function formatKeyPart(part: string): string {
+  if (part === "mod") return modKey();
+  if (part === "Alt") return modKey() === "⌘" ? "⌥" : "Alt";
+  return part;
+}
+
 interface RailModeItem {
   id: SidebarSectionMode;
   label: string;
   description: string;
-  hotkey: string;
+  digit: string;
   icon: IconData;
 }
 
 export const RAIL_MODES: readonly RailModeItem[] = [
-  { id: "chats", label: "Chats", description: "Direct threads & routines", hotkey: "mod+1", icon: Message01Icon },
-  { id: "channels", label: "Channels", description: "Team rooms & boards", hotkey: "mod+2", icon: HashtagIcon },
-  { id: "work", label: "Work", description: "Tasks & review", hotkey: "mod+3", icon: Task01Icon },
-  { id: "agents", label: "Agents", description: "Profiles, graph & runtime", hotkey: "mod+4", icon: Robot01Icon },
-  { id: "knowledge", label: "Knowledge", description: "Spaces, apps & skills", hotkey: "mod+5", icon: Layers01Icon },
+  { id: "chats", label: "Chats", description: "Direct threads & routines", digit: "1", icon: Message01Icon },
+  { id: "channels", label: "Channels", description: "Team rooms & boards", digit: "2", icon: HashtagIcon },
+  { id: "work", label: "Work", description: "Tasks & review", digit: "3", icon: Task01Icon },
+  { id: "agents", label: "Agents", description: "Profiles, graph & runtime", digit: "4", icon: Robot01Icon },
+  { id: "knowledge", label: "Knowledge", description: "Spaces, apps & skills", digit: "5", icon: Layers01Icon },
 ];
 
 function RailTooltip({
@@ -71,7 +91,7 @@ function RailTooltip({
                   key={part}
                   className="inline-flex min-w-[18px] items-center justify-center rounded-md bg-foreground/[0.08] px-1 py-0.5 font-sans text-2xs font-medium leading-none text-foreground/80 dark:bg-white/[0.12] dark:text-neutral-200"
                 >
-                  {part === "mod" ? modKey() : part}
+                  {formatKeyPart(part)}
                 </kbd>
               ))}
             </span>
@@ -118,6 +138,7 @@ export function WorkspaceRail({
   onOpenConnections,
   footer,
 }: WorkspaceRailProps) {
+  const railMod = railShortcutModifier();
   const modeButtonClass = (active: boolean) =>
     `relative inline-flex size-9 shrink-0 items-center justify-center rounded-lg outline-none transition-colors focus-visible:bg-sidebar-accent/70 ${
       active
@@ -175,7 +196,7 @@ export function WorkspaceRail({
                 label={item.label}
                 description={item.description}
                 hint={hint}
-                hotkey={item.hotkey}
+                hotkey={`${railMod}+${item.digit}`}
               >
                 <button
                   type="button"
@@ -208,7 +229,7 @@ export function WorkspaceRail({
             label="Inbox"
             description="Mentions, approvals & alerts"
             hint={attentionCount > 0 ? `${attentionCount} pending` : undefined}
-            hotkey="mod+6"
+            hotkey={`${railMod}+6`}
           >
             <button
               type="button"

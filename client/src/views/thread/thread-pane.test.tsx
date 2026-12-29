@@ -218,3 +218,39 @@ describe("ThreadPane routine origin link", () => {
     expect(html).not.toContain("Opened by the agent run");
   });
 });
+
+describe("ThreadPane automated trigger messages", () => {
+  it("renders automated trigger messages distinctly from human user chat bubbles", () => {
+    const autoBlocks: RenderBlock[] = [
+      {
+        kind: "user",
+        text: "You have been assigned a task on channel #ops.\n\nTitle: Audit GPU cluster",
+        key: "u-auto",
+        eventId: "00000000-0000-4000-8000-000000000010",
+        ts: "2026-10-15T12:00:00.000Z",
+      },
+      { kind: "text", text: "Completed audit.", key: "x-auto", ts: "2026-10-15T12:00:05.000Z" },
+    ];
+    const html = render(false, { blocks: autoBlocks });
+    expect(html).toContain('data-automated-trigger="true"');
+    expect(html).toContain("Task dispatch");
+    expect(html).not.toContain("ml-auto w-fit max-w-[80%]");
+  });
+
+  it("renders metadata-flagged automated messages with source label", () => {
+    const metaBlocks: RenderBlock[] = [
+      {
+        kind: "user",
+        text: "Run nightly health sweep",
+        key: "u-cron",
+        eventId: "00000000-0000-4000-8000-000000000011",
+        automated: true,
+        triggerSource: "routine",
+        ts: "2026-10-15T12:00:00.000Z",
+      },
+    ];
+    const html = render(false, { blocks: metaBlocks });
+    expect(html).toContain('data-automated-trigger="true"');
+    expect(html).toContain("Routine trigger");
+  });
+});

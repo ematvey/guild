@@ -1,0 +1,457 @@
+package acp
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"time"
+)
+
+// RunOptions configures one interactive ACP prompt turn managed by SessionManager.
+type RunOptions struct {
+	ChatID          string
+	Harness         string
+	WorkingDir      string
+	ResumeSessionID string
+	Model           string
+	Mode            string
+	ThoughtLevel    string
+	Prompt          string
+	MCPServers      []MCPServerConfig
+	Timeout         time.Duration
+}
+
+// RunResult is the settled output of one ACP prompt turn.
+type RunResult struct {
+	SessionID   string         `json:"session_id"`
+	Text        string         `json:"text"`
+	Thinking    string         `json:"thinking,omitempty"`
+	Model       string         `json:"model,omitempty"`
+	StopReason  string         `json:"stop_reason,omitempty"`
+	Interrupted bool           `json:"interrupted,omitempty"`
+	Usage       Usage          `json:"usage,omitempty"`
+	Options     SessionOptions `json:"options,omitempty"`
+}
+
+// CommandFactory resolves a harness name into an executable CommandSpec.
+// Defaults to ResolveAgentCommand; tests override this to spawn a fake ACP agent.
+type CommandFactory func(harness string) (CommandSpec, error)
+
+type managedSession struct {
+	mu           sync.Mutex
+	chatID       string
+	harness      string
+	cwd          string
+	client       *Client
+	sessionID    string
+	options      SessionOptions
+	lastUsed     time.Time
+	cancelPrompt context.CancelFunc
+	steerQueue   []string
+	steerMu      sync.Mutex
+}
+
+// SessionManager manages live, reusable ACP sessions keyed by chatID.
+type SessionManager struct {
+	factory CommandFactory
+
+	mu       sync.Mutex
+	sessions map[string]*managedSession
+}
+
+// NewSessionManager creates a SessionManager. If factory is nil, ResolveAgentCommand is used.
+func NewSessionManager(factory CommandFactory) *SessionManager {
+	if factory == nil {
+		factory = ResolveAgentCommand
+	}
+	return &SessionManager{
+		factory:  factory,
+		sessions: make(map[string]*managedSession),
+	}
+}
+
+// Run executes an interactive ACP prompt turn for opts.ChatID.
+// It reuses a live session if compatible, otherwise spawns an ACP agent and runs
+// initialize -> (session/load or session/new) -> session/set_config_option -> session/prompt.
+// If Steer is called while a prompt is running, it cancels the current prompt and
+// immediately sends the steering prompt on the same live ACP session.
+func (m *SessionManager) Run(
+	ctx context.Context,
+	opts RunOptions,
+	onEvent EventHandler,
+	onPermission PermissionHandler,
+) (RunResult, error) {
+	if strings.TrimSpace(opts.ChatID) == "" {
+		return RunResult{}, fmt.Errorf("acp: chat_id is required")
+	}
+	cwd := strings.TrimSpace(opts.WorkingDir)
+	if cwd == "" {
+		cwd, _ = os.UserHomeDir()
+	}
+
+	sess, err := m.acquireSession(ctx, opts, cwd)
+	if err != nil {
+		return RunResult{}, err
+	}
+
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	sess.lastUsed = time.Now()
+
+	// Re-apply requested model/mode/thought_level on BOTH fresh and resumed sessions
+	// so model selection is never dropped on resume.
+	if err := m.applyOptions(ctx, sess, opts.Model, opts.Mode, opts.ThoughtLevel); err != nil {
+		// Non-fatal if agent doesn't advertise a specific option, but record requested values.
+		_ = err
+	}
+
+	if onEvent != nil {
+		optsCopy := sess.options
+		onEvent(Event{
+			Kind:      EventSessionReady,
+			SessionID: sess.sessionID,
+			Options:   &optsCopy,
+		})
+	}
+
+	var (
+		textBuf     strings.Builder
+		thinkingBuf strings.Builder
+		usage       Usage
+		stopReason  string
+		interrupted bool
+	)
+
+	currentPrompt := opts.Prompt
+	for {
+		promptCtx := ctx
+		var cancel context.CancelFunc
+		if opts.Timeout > 0 {
+			promptCtx, cancel = context.WithTimeout(ctx, opts.Timeout)
+		} else {
+			promptCtx, cancel = context.WithCancel(ctx)
+		}
+		sess.steerMu.Lock()
+		sess.cancelPrompt = cancel
+		sess.steerMu.Unlock()
+
+		res, promptErr := sess.client.Prompt(promptCtx, sess.sessionID, currentPrompt, func(ev Event) {
+			switch ev.Kind {
+			case EventDelta:
+				textBuf.WriteString(ev.Text)
+			case EventThinkingDelta:
+				thinkingBuf.WriteString(ev.Thinking)
+			case EventUsage:
+				if ev.Usage != nil {
+					if ev.Usage.InputTokens > 0 {
+						usage.InputTokens = ev.Usage.InputTokens
+					}
+					if ev.Usage.OutputTokens > 0 {
+						usage.OutputTokens = ev.Usage.OutputTokens
+					}
+					if ev.Usage.CachedReadTokens > 0 {
+						usage.CachedReadTokens = ev.Usage.CachedReadTokens
+					}
+					if ev.Usage.CostUSD > 0 {
+						usage.CostUSD = ev.Usage.CostUSD
+					}
+				}
+			case EventOptionsUpdate:
+				if ev.Options != nil {
+					if ev.Options.Model != "" {
+						sess.options.Model = ev.Options.Model
+					}
+					if ev.Options.Mode != "" {
+						sess.options.Mode = ev.Options.Mode
+					}
+					if ev.Options.ThoughtLevel != "" {
+						sess.options.ThoughtLevel = ev.Options.ThoughtLevel
+					}
+					if len(ev.Options.ConfigOptions) > 0 {
+						sess.options.ConfigOptions = ev.Options.ConfigOptions
+					}
+				}
+			}
+			if onEvent != nil {
+				onEvent(ev)
+			}
+		}, onPermission)
+		cancel()
+		sess.steerMu.Lock()
+		sess.cancelPrompt = nil
+		sess.steerMu.Unlock()
+
+		if res.Usage != nil {
+			if res.Usage.InputTokens > 0 {
+				usage.InputTokens = res.Usage.InputTokens
+			}
+			if res.Usage.OutputTokens > 0 {
+				usage.OutputTokens = res.Usage.OutputTokens
+			}
+			if res.Usage.CachedReadTokens > 0 {
+				usage.CachedReadTokens = res.Usage.CachedReadTokens
+			}
+			if res.Usage.CostUSD > 0 {
+				usage.CostUSD = res.Usage.CostUSD
+			}
+		}
+		if res.StopReason != "" {
+			stopReason = res.StopReason
+		}
+
+		// Check if a steer arrived while we were prompting.
+		if nextSteer, ok := sess.popSteer(); ok && ctx.Err() == nil && sess.client.Alive() {
+			currentPrompt = nextSteer
+			continue
+		}
+
+		if promptErr != nil {
+			if ctx.Err() != nil || promptCtx.Err() != nil || strings.EqualFold(stopReason, "cancelled") {
+				interrupted = true
+				if stopReason == "" {
+					stopReason = "cancelled"
+				}
+				break
+			}
+			if !sess.client.Alive() {
+				m.dropSession(opts.ChatID, sess)
+			}
+			return RunResult{
+				SessionID:   sess.sessionID,
+				Text:        strings.TrimSpace(textBuf.String()),
+				Thinking:    strings.TrimSpace(thinkingBuf.String()),
+				Model:       firstNonEmpty(sess.options.Model, opts.Model),
+				StopReason:  stopReason,
+				Interrupted: interrupted,
+				Usage:       usage,
+				Options:     sess.options,
+			}, promptErr
+		}
+		if strings.EqualFold(stopReason, "cancelled") {
+			interrupted = true
+		}
+		break
+	}
+
+	return RunResult{
+		SessionID:   sess.sessionID,
+		Text:        strings.TrimSpace(textBuf.String()),
+		Thinking:    strings.TrimSpace(thinkingBuf.String()),
+		Model:       firstNonEmpty(sess.options.Model, opts.Model),
+		StopReason:  stopReason,
+		Interrupted: interrupted,
+		Usage:       usage,
+		Options:     sess.options,
+	}, nil
+}
+
+// Cancel sends session/cancel to the active ACP session for chatID.
+func (m *SessionManager) Cancel(chatID string) error {
+	m.mu.Lock()
+	sess := m.sessions[chatID]
+	m.mu.Unlock()
+	if sess == nil {
+		return nil
+	}
+	if sess.client != nil && sess.sessionID != "" {
+		_ = sess.client.Cancel(sess.sessionID)
+	}
+	sess.steerMu.Lock()
+	cancelFn := sess.cancelPrompt
+	sess.steerMu.Unlock()
+	if cancelFn != nil {
+		cancelFn()
+	}
+	return nil
+}
+
+// Steer queues a steering message on chatID's active ACP session and cancels
+// the in-flight prompt so the session immediately resumes with the steer text.
+func (m *SessionManager) Steer(chatID, text string) error {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil
+	}
+	m.mu.Lock()
+	sess := m.sessions[chatID]
+	m.mu.Unlock()
+	if sess == nil {
+		return fmt.Errorf("no active ACP session for chat %s", chatID)
+	}
+	sess.steerMu.Lock()
+	sess.steerQueue = append(sess.steerQueue, text)
+	sess.steerMu.Unlock()
+	if sess.client != nil && sess.sessionID != "" {
+		_ = sess.client.Cancel(sess.sessionID)
+	}
+	return nil
+}
+
+// SetOption updates a config option (model, mode, thought_level) on a live session.
+func (m *SessionManager) SetOption(ctx context.Context, chatID, configID, value string) (SessionOptions, error) {
+	m.mu.Lock()
+	sess := m.sessions[chatID]
+	m.mu.Unlock()
+	if sess == nil || sess.client == nil || !sess.client.Alive() {
+		return SessionOptions{}, fmt.Errorf("no active ACP session for chat %s", chatID)
+	}
+	cos, err := sess.client.SetConfigOption(ctx, sess.sessionID, configID, value)
+	if err != nil {
+		return sess.options, err
+	}
+	if len(cos) > 0 {
+		sess.options = SessionOptionsFromResult(SessionNewResult{ConfigOptions: cos})
+	}
+	return sess.options, nil
+}
+
+// CloseAll terminates all managed ACP subprocesses cleanly.
+func (m *SessionManager) CloseAll() {
+	m.mu.Lock()
+	all := make([]*managedSession, 0, len(m.sessions))
+	for id, s := range m.sessions {
+		all = append(all, s)
+		delete(m.sessions, id)
+	}
+	m.mu.Unlock()
+	for _, s := range all {
+		if s.client != nil {
+			_ = s.client.Close()
+		}
+	}
+}
+
+func (s *managedSession) popSteer() (string, bool) {
+	s.steerMu.Lock()
+	defer s.steerMu.Unlock()
+	if len(s.steerQueue) == 0 {
+		return "", false
+	}
+	next := s.steerQueue[0]
+	s.steerQueue = s.steerQueue[1:]
+	return next, true
+}
+
+func (m *SessionManager) acquireSession(ctx context.Context, opts RunOptions, cwd string) (*managedSession, error) {
+	m.mu.Lock()
+	existing := m.sessions[opts.ChatID]
+	if existing != nil && existing.client != nil && existing.client.Alive() &&
+		strings.EqualFold(existing.harness, opts.Harness) &&
+		(opts.ResumeSessionID == "" || existing.sessionID == opts.ResumeSessionID) {
+		m.mu.Unlock()
+		return existing, nil
+	}
+	if existing != nil {
+		delete(m.sessions, opts.ChatID)
+	}
+	m.mu.Unlock()
+	if existing != nil && existing.client != nil {
+		_ = existing.client.Close()
+	}
+
+	spec, err := m.factory(opts.Harness)
+	if err != nil {
+		return nil, err
+	}
+	client, err := Start(ctx, spec, cwd)
+	if err != nil {
+		return nil, err
+	}
+	initRes, err := client.Initialize(ctx)
+	if err != nil {
+		_ = client.Close()
+		return nil, fmt.Errorf("acp initialize (%s): %w", opts.Harness, err)
+	}
+
+	var sessionID string
+	var sessionOpts SessionOptions
+	if opts.ResumeSessionID != "" && initRes.AgentCapabilities.LoadSession {
+		loadedOpts, loadErr := client.LoadSession(ctx, opts.ResumeSessionID, cwd, opts.MCPServers)
+		if loadErr == nil {
+			sessionID = opts.ResumeSessionID
+			sessionOpts = loadedOpts
+		}
+	}
+	if sessionID == "" {
+		newID, newOpts, newErr := client.NewSession(ctx, cwd, opts.MCPServers)
+		if newErr != nil {
+			_ = client.Close()
+			return nil, fmt.Errorf("acp session/new (%s): %w", opts.Harness, newErr)
+		}
+		sessionID = newID
+		sessionOpts = newOpts
+	}
+
+	// Query session/options if advertised and not yet populated.
+	if len(sessionOpts.ConfigOptions) == 0 {
+		if queried, qErr := client.GetSessionOptions(ctx, sessionID); qErr == nil {
+			if queried.Model != "" {
+				sessionOpts.Model = queried.Model
+			}
+			if queried.Mode != "" {
+				sessionOpts.Mode = queried.Mode
+			}
+			if queried.ThoughtLevel != "" {
+				sessionOpts.ThoughtLevel = queried.ThoughtLevel
+			}
+			if len(queried.ConfigOptions) > 0 {
+				sessionOpts.ConfigOptions = queried.ConfigOptions
+			}
+		}
+	}
+
+	sess := &managedSession{
+		chatID:    opts.ChatID,
+		harness:   opts.Harness,
+		cwd:       cwd,
+		client:    client,
+		sessionID: sessionID,
+		options:   sessionOpts,
+		lastUsed:  time.Now(),
+	}
+	m.mu.Lock()
+	m.sessions[opts.ChatID] = sess
+	m.mu.Unlock()
+	return sess, nil
+}
+
+func (m *SessionManager) applyOptions(ctx context.Context, sess *managedSession, model, mode, thoughtLevel string) error {
+	applyOne := func(configID, value string, current *string) {
+		value = strings.TrimSpace(value)
+		if value == "" || strings.EqualFold(*current, value) {
+			return
+		}
+		if cos, err := sess.client.SetConfigOption(ctx, sess.sessionID, configID, value); err == nil {
+			if len(cos) > 0 {
+				sess.options = SessionOptionsFromResult(SessionNewResult{ConfigOptions: cos})
+			}
+			*current = value
+		}
+	}
+	applyOne("model", model, &sess.options.Model)
+	applyOne("mode", mode, &sess.options.Mode)
+	applyOne("thought_level", thoughtLevel, &sess.options.ThoughtLevel)
+	return nil
+}
+
+func (m *SessionManager) dropSession(chatID string, target *managedSession) {
+	m.mu.Lock()
+	if m.sessions[chatID] == target {
+		delete(m.sessions, chatID)
+	}
+	m.mu.Unlock()
+	if target != nil && target.client != nil {
+		_ = target.client.Close()
+	}
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}

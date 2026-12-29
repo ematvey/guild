@@ -474,6 +474,7 @@ var DeferredUntilSync = map[string]bool{
 	"auth_required":             false,
 	"tool_dispatch":             false,
 	"tool_cancel":               false,
+	"harness_control":           false,
 	"error":                     true,
 	"machine_request":           false,
 	"thread_list":               false,
@@ -565,6 +566,11 @@ func ParseClientFrame(data []byte) (*ClientFrame, error) {
 	case "machine_response":
 		if f.RequestID == "" || f.OK == nil {
 			return nil, fmt.Errorf("invalid machine_response")
+		}
+		return &f, nil
+	case "harness_event":
+		if f.RequestID == "" {
+			return nil, fmt.Errorf("invalid harness_event")
 		}
 		return &f, nil
 	case "tool_result":

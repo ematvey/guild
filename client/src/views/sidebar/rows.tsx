@@ -15,6 +15,7 @@ import {
   PinIcon,
   RepeatIcon,
   RotateCcwIcon,
+  Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Spinner } from "@guild/ui/components/spinner";
@@ -23,6 +24,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   PointerContextMenu,
@@ -71,6 +73,9 @@ const ROW_ACTIONS =
 
 type RowActionProps = {
   onMoveToProject?: () => void;
+  folders?: { id: string; name: string }[];
+  currentFolderId?: string | null;
+  onMoveToFolder?: (folderId: string | null) => void;
   onRename?: () => void;
   onArchive?: () => void;
   onDelete?: () => void;
@@ -81,6 +86,9 @@ type RowActionProps = {
 
 function RowActionItems({
   onMoveToProject,
+  folders,
+  currentFolderId,
+  onMoveToFolder,
   onRename,
   onArchive,
   onDelete,
@@ -101,6 +109,35 @@ function RowActionItems({
           <Icon icon={Folder01Icon} aria-hidden="true" className="size-4" />
           Move to project
         </DropdownMenuItem>
+      )}
+      {onMoveToFolder && folders && folders.length > 0 && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuLabel className="text-2xs font-normal text-muted-foreground">
+            Move to folder
+          </DropdownMenuLabel>
+          {folders.map((folder) => {
+            const inFolder = currentFolderId === folder.id;
+            return (
+              <DropdownMenuItem
+                key={folder.id}
+                onSelect={() => onMoveToFolder(inFolder ? null : folder.id)}
+              >
+                <Icon icon={Folder01Icon} aria-hidden="true" className="size-3.5 text-muted-foreground" />
+                <FadeText className="min-w-0 flex-1">{folder.name}</FadeText>
+                {inFolder && (
+                  <Icon icon={Tick02Icon} aria-hidden="true" className="size-3.5 text-muted-foreground" />
+                )}
+              </DropdownMenuItem>
+            );
+          })}
+          {currentFolderId && (
+            <DropdownMenuItem onSelect={() => onMoveToFolder(null)}>
+              <span className="text-muted-foreground">Remove from folder</span>
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuSeparator />
+        </>
       )}
       {onRename && (
         <DropdownMenuItem onSelect={() => onRename()}>
@@ -133,6 +170,9 @@ function RowActionItems({
 
 function RowActions({
   onMoveToProject,
+  folders,
+  currentFolderId,
+  onMoveToFolder,
   onRename,
   onArchive,
   onDelete,
@@ -145,7 +185,8 @@ function RowActions({
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }) {
-  if (!onMoveToProject && !onRename && !onArchive && !onDelete && !onPin) return null;
+  const hasFolderActions = Boolean(onMoveToFolder && folders && folders.length > 0);
+  if (!onMoveToProject && !hasFolderActions && !onRename && !onArchive && !onDelete && !onPin) return null;
   return (
     <DropdownMenu modal={false} open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>
@@ -156,6 +197,9 @@ function RowActions({
       <DropdownMenuContent align="end" className="min-w-36">
         <RowActionItems
           onMoveToProject={onMoveToProject}
+          folders={folders}
+          currentFolderId={currentFolderId}
+          onMoveToFolder={onMoveToFolder}
           onRename={onRename}
           onArchive={onArchive}
           onDelete={onDelete}
@@ -230,6 +274,9 @@ export function ChatListItem({
   onArchive,
   onDelete,
   onMoveToProject,
+  folders,
+  currentFolderId,
+  onMoveToFolder,
   pinned,
   dragProps,
   onPin,
@@ -262,6 +309,9 @@ export function ChatListItem({
   onArchive?: () => void;
   onDelete?: () => void;
   onMoveToProject?: () => void;
+  folders?: { id: string; name: string }[];
+  currentFolderId?: string | null;
+  onMoveToFolder?: (folderId: string | null) => void;
   pinned?: boolean;
   dragProps?: Pick<HTMLAttributes<HTMLButtonElement>, "draggable" | "onDragStart" | "onDragEnd">;
   onPin?: () => void;
@@ -275,7 +325,9 @@ export function ChatListItem({
   const [hoverPos, setHoverPos] = useState<{ top: number; left: number } | null>(null);
   const rowRef = useRef<HTMLDivElement | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
-  const hasActions = Boolean(onRename || onArchive || onDelete || onPin || onMoveToProject);
+  const hasActions = Boolean(
+    onRename || onArchive || onDelete || onPin || onMoveToProject || (onMoveToFolder && folders && folders.length > 0),
+  );
   const displayTitle = stripMarkdown(title);
   const previewText = lastMessagePreview ? stripMarkdown(lastMessagePreview) : "";
   const hoverStamp = formatHoverDateTime(hoverActivity ?? lastActivity);
@@ -396,6 +448,9 @@ export function ChatListItem({
               open={menuOpen}
               onOpenChange={setMenuOpen}
               onMoveToProject={onMoveToProject}
+              folders={folders}
+              currentFolderId={currentFolderId}
+              onMoveToFolder={onMoveToFolder}
               onRename={onRename ? () => setEditing(true) : undefined}
               onArchive={onArchive}
               onDelete={onDelete}
@@ -407,6 +462,9 @@ export function ChatListItem({
           <PointerContextMenu point={contextPoint} onClose={() => setContextPoint(null)} className="min-w-36">
             <RowActionItems
               onMoveToProject={onMoveToProject}
+              folders={folders}
+              currentFolderId={currentFolderId}
+              onMoveToFolder={onMoveToFolder}
               onRename={onRename ? () => setEditing(true) : undefined}
               onArchive={onArchive}
               onDelete={onDelete}

@@ -221,6 +221,11 @@ export interface RenderBlock {
   /// What a queued chip waits to deliver: a member's message (the only kind
   /// the member can stop-and-send or remove), a posted turn, or a child's result.
   queuedKind?: QueuedInput["kind"];
+  /// kind === "user": true when injected automatically by a trigger/dispatch
+  /// (task dispatch, routine/cron, channel/board trigger) rather than a human.
+  automated?: boolean;
+  /// Optional trigger source identifier carried by an automated user_message.
+  triggerSource?: string;
   /// kind === "reasoning": the accumulated thinking text.
   reasoningText?: string;
   /// kind === "text": the turn was stopped mid-stream; the text is the
@@ -449,12 +454,26 @@ export function foldEvent(acc: ThreadFold, row: ThreadEventRow): void {
       // seq while the input is still queued.
       const i = blocks.findIndex((b) => b.kind === "user" && b.eventId === row.id);
       if (i >= 0) blocks.splice(i, 1);
+      const meta = ev as typeof ev & {
+        automated?: boolean;
+        source?: string;
+        trigger?: string;
+        metadata?: { source?: string; automated?: boolean | string; trigger?: string };
+      };
+      const triggerSource = meta.source ?? meta.trigger ?? meta.metadata?.source ?? meta.metadata?.trigger;
+      const automated =
+        meta.automated === true ||
+        meta.metadata?.automated === true ||
+        meta.metadata?.automated === "true" ||
+        (typeof triggerSource === "string" && triggerSource.length > 0 && triggerSource !== "human" && triggerSource !== "user");
       append(blocks, {
         kind: "user",
         text: typedText(ev.content),
         attachments: ev.attachments,
         eventId: row.id,
         seq: row.seq,
+        ...(automated ? { automated: true } : {}),
+        ...(triggerSource ? { triggerSource } : {}),
         ...queuedFieldsOf(ev),
         ts: row.created_at,
         key: nextKey(),

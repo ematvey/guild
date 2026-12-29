@@ -697,6 +697,10 @@ func (h *Handler) readerLoop(
 			if machineID != "" && frame.OK != nil {
 				h.hub.ResolveMachineResponse(member, frame.RequestID, *frame.OK, frame.Payload, frame.Error)
 			}
+		case "harness_event":
+			if machineID != "" && frame.RequestID != "" {
+				h.hub.DeliverHarnessEvent(member, frame.RequestID, frame.Payload)
+			}
 		case "tool_result":
 			if machineID != "" && frame.ChatID != nil && frame.IsError != nil {
 				payload := ToolResultPayload{

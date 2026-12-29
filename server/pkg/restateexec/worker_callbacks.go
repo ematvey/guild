@@ -18,9 +18,12 @@ const (
 	GuildToolPath         = "/internal/guild-tool"
 	GuildToolApprovalPath = "/internal/guild-tool-approval"
 	GuildToolsPath        = "/internal/guild-tool-definitions"
-	PromptSectionsPath    = "/internal/worker/prompt-sections"
-	PersonalMCPPath       = "/internal/worker/personal-mcp"
-	TurnEndedPath         = "/internal/turn-ended"
+	PromptSectionsPath           = "/internal/worker/prompt-sections"
+	PersonalMCPPath              = "/internal/worker/personal-mcp"
+	TurnEndedPath                = "/internal/turn-ended"
+	ExternalHarnessRunPath       = "/internal/external-harness/run"
+	ExternalHarnessSteerPath     = "/internal/external-harness/steer"
+	ExternalHarnessSetOptionPath = "/internal/external-harness/set-option"
 )
 
 type GuildToolRequest struct {
@@ -77,6 +80,20 @@ func (c WorkerCallbacks) ToolDefinitions(ctx context.Context, turn SubmitRequest
 
 func (c WorkerCallbacks) OnTurnEnded(ctx context.Context, turn SubmitRequest, result TurnResult) {
 	_ = postInternal(ctx, c.URL+TurnEndedPath, c.InternalKey, TurnEndedRequest{Turn: turn, Status: result.Status}, nil)
+}
+
+func (c WorkerCallbacks) RunExternalHarness(ctx context.Context, req ExternalHarnessRequest) (ExternalHarnessResult, error) {
+	var result ExternalHarnessResult
+	err := postInternalWithTimeout(ctx, c.URL+ExternalHarnessRunPath, c.InternalKey, req, &result, 30*time.Minute)
+	return result, err
+}
+
+func (c WorkerCallbacks) SteerExternalHarness(ctx context.Context, req ExternalHarnessSteerRequest) error {
+	return postInternal(ctx, c.URL+ExternalHarnessSteerPath, c.InternalKey, req, nil)
+}
+
+func (c WorkerCallbacks) SetExternalHarnessOption(ctx context.Context, req ExternalHarnessSetOptionRequest) error {
+	return postInternal(ctx, c.URL+ExternalHarnessSetOptionPath, c.InternalKey, req, nil)
 }
 
 var defaultInternalHTTPClient = &http.Client{
@@ -141,11 +158,15 @@ func (c *IngressClient) ResolveMachineResult(ctx context.Context, id string, res
 }
 
 func postInternal(ctx context.Context, endpoint, key string, input, output any) error {
+	return postInternalWithTimeout(ctx, endpoint, key, input, output, 35*time.Second)
+}
+
+func postInternalWithTimeout(ctx context.Context, endpoint, key string, input, output any, timeout time.Duration) error {
 	payload, err := json.Marshal(input)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {

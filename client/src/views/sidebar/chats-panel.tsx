@@ -1,6 +1,24 @@
 import { memo, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { Add01Icon, ArrowRight01Icon, Delete02Icon, Folder01Icon, HashtagIcon, LockIcon } from "@hugeicons/core-free-icons";
+import {
+  Add01Icon,
+  ArrowRight01Icon,
+  Delete02Icon,
+  Folder01Icon,
+  HashtagIcon,
+  LockIcon,
+  MoreVerticalIcon,
+  PencilEdit01Icon,
+} from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
+import {
+  type ContextMenuPoint,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  PointerContextMenu,
+} from "@guild/ui/components/dropdown-menu";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@guild/ui/components/select";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import type { ChatSummary } from "../../lib/api/chats";
@@ -10,6 +28,7 @@ import {
   assignChatToFolder,
   createChatFolder,
   deleteChatFolder,
+  renameChatFolder,
   startNewChatInFolder,
   toggleChatFolderCollapsed,
   useWorkingFolders,
@@ -299,9 +318,19 @@ export const ChatsPanel = memo(function ChatsPanel({
   // sorted by recent activity; active project threads also remain grouped under "Projects",
   // and pinned items also appear as shortcuts under "Pinned".
   const recent = allLiveChats;
+  const { folders: userFolders } = useWorkingFolders();
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState("");
+  const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
+  const [renameFolderDraft, setRenameFolderDraft] = useState("");
+  const [folderContextMenu, setFolderContextMenu] = useState<{ folderId: string; point: ContextMenuPoint } | null>(null);
+  const [folderDropId, setFolderDropId] = useState<string | null>(null);
+  const [foldersOpen, setFoldersOpen] = useState(true);
+
   const renderChat = (chat: ChatSummary, { restricted = false, showChatIcon = false, showActivity = false } = {}) => {
     const sharedInbox = chat.shared_agent_inbox === true;
     const hideProjectMeta = orphanedProjectChatIds.has(chat.id);
+    const currentFolder = userFolders.find((f) => f.chatIds.includes(chat.id)) ?? null;
     return (
       <ChatListItem
         key={chat.id}
@@ -332,6 +361,13 @@ export const ChatsPanel = memo(function ChatsPanel({
         onMoveToProject={
           !chat.archived && !sharedInbox && onMoveChatToProject && projects && projects.length > 0
             ? () => setMoveTarget({ id: chat.id, title: chat.title ?? "", projectId: chat.project_id ?? null })
+            : undefined
+        }
+        folders={!chat.archived && !sharedInbox && userFolders.length > 0 ? userFolders : undefined}
+        currentFolderId={currentFolder?.id ?? null}
+        onMoveToFolder={
+          !chat.archived && !sharedInbox && userFolders.length > 0
+            ? (folderId) => assignChatToFolder(chat.id, folderId)
             : undefined
         }
         onClick={() => onOpenChat(chat.id)}
@@ -550,12 +586,6 @@ export const ChatsPanel = memo(function ChatsPanel({
     );
   };
 
-  const { folders: userFolders } = useWorkingFolders();
-  const [creatingFolder, setCreatingFolder] = useState(false);
-  const [newFolderName, setNewFolderName] = useState("");
-  const [folderDropId, setFolderDropId] = useState<string | null>(null);
-  const [foldersOpen, setFoldersOpen] = useState(true);
-
   if (mode === "channels") {
     return (
       <div className="flex min-h-0 w-full flex-1 flex-col text-sm">
@@ -679,6 +709,44 @@ export const ChatsPanel = memo(function ChatsPanel({
             {userFolders.map((folder) => {
               const folderChats = allLiveChats.filter((c) => folder.chatIds.includes(c.id));
               const isDrop = folderDropId === folder.id;
+              const isRenaming = renamingFolderId === folder.id;
+              const commitFolderRename = () => {
+                const trimmed = renameFolderDraft.trim();
+                if (trimmed && trimmed !== folder.name) {
+                  renameChatFolder(folder.id, trimmed);
+                }
+                setRenamingFolderId(null);
+              };
+              const openNewChatInThisFolder = () => {
+                startNewChatInFolder(folder.id);
+                window.history.pushState(null, "", "/chats/new");
+                window.dispatchEvent(new PopStateEvent("popstate"));
+              };
+              const folderMenuItems = (
+                <>
+                  <DropdownMenuItem onSelect={openNewChatInThisFolder}>
+                    <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
+                    New chat
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      setRenamingFolderId(folder.id);
+                      setRenameFolderDraft(folder.name);
+                    }}
+                  >
+                    <Icon icon={PencilEdit01Icon} className="size-3.5" aria-hidden="true" />
+                    Rename
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    className="text-destructive focus:text-destructive"
+                    onSelect={() => deleteChatFolder(folder.id)}
+                  >
+                    <Icon icon={Delete02Icon} className="size-3.5" aria-hidden="true" />
+                    Delete
+                  </DropdownMenuItem>
+                </>
+              );
               return (
                 <div
                   key={folder.id}
@@ -700,45 +768,86 @@ export const ChatsPanel = memo(function ChatsPanel({
                   }}
                   className={`rounded-md ${isDrop ? "ring-1 ring-inset ring-ring/60" : ""}`}
                 >
-                  <div className="group/cf flex h-8 items-center gap-1.5 rounded-md px-2 hover:bg-sidebar-accent/60">
-                    <button
-                      type="button"
-                      onClick={() => toggleChatFolderCollapsed(folder.id)}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left text-sm text-sidebar-foreground/90"
-                    >
-                      <Icon
-                        icon={ArrowRight01Icon}
-                        className={`size-3 shrink-0 text-muted-foreground transition-transform ${
-                          folder.collapsed ? "" : "rotate-90"
-                        }`}
-                        aria-hidden="true"
-                      />
+                  {isRenaming ? (
+                    <div className="flex h-8 items-center gap-1.5 rounded-md px-2">
                       <Icon icon={Folder01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                      <FadeText className="min-w-0 flex-1 text-sm">{folder.name}</FadeText>
-                    </button>
-                    <button
-                      type="button"
-                      title={`New chat in ${folder.name}`}
-                      aria-label={`New chat in ${folder.name}`}
-                      onClick={() => {
-                        startNewChatInFolder(folder.id);
-                        window.history.pushState(null, "", "/chats/new");
-                        window.dispatchEvent(new PopStateEvent("popstate"));
+                      <input
+                        type="text"
+                        autoFocus
+                        value={renameFolderDraft}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onChange={(e) => setRenameFolderDraft(e.target.value)}
+                        onBlur={commitFolderRename}
+                        onKeyDown={(e) => {
+                          e.stopPropagation();
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            commitFolderRename();
+                          } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            setRenamingFolderId(null);
+                          }
+                        }}
+                        aria-label={`Rename folder ${folder.name}`}
+                        className="min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground shadow-none outline-none"
+                      />
+                    </div>
+                  ) : (
+                    <div
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setFolderContextMenu({ folderId: folder.id, point: { x: e.clientX, y: e.clientY } });
                       }}
-                      className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:text-sidebar-foreground group-hover/cf:opacity-100"
+                      className="group/cf flex h-8 items-center gap-1 rounded-md px-2 hover:bg-sidebar-accent/60"
                     >
-                      <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      title={`Delete ${folder.name}`}
-                      aria-label={`Delete ${folder.name}`}
-                      onClick={() => deleteChatFolder(folder.id)}
-                      className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:text-destructive group-hover/cf:opacity-100"
-                    >
-                      <Icon icon={Delete02Icon} className="size-3" aria-hidden="true" />
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        onClick={() => toggleChatFolderCollapsed(folder.id)}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left text-sm text-sidebar-foreground/90"
+                      >
+                        <Icon
+                          icon={ArrowRight01Icon}
+                          className={`size-3 shrink-0 text-muted-foreground transition-transform ${
+                            folder.collapsed ? "" : "rotate-90"
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <Icon icon={Folder01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        <FadeText className="min-w-0 flex-1 text-sm">{folder.name}</FadeText>
+                      </button>
+                      <button
+                        type="button"
+                        title={`New chat in ${folder.name}`}
+                        aria-label={`New chat in ${folder.name}`}
+                        onClick={openNewChatInThisFolder}
+                        className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:text-sidebar-foreground focus-visible:opacity-100 group-hover/cf:opacity-100"
+                      >
+                        <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
+                      </button>
+                      <DropdownMenu modal={false}>
+                        <DropdownMenuTrigger asChild>
+                          <button
+                            type="button"
+                            title={`Folder actions for ${folder.name}`}
+                            aria-label={`Folder actions for ${folder.name}`}
+                            className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:text-sidebar-foreground focus-visible:opacity-100 data-[state=open]:opacity-100 group-hover/cf:opacity-100 pointer-coarse:opacity-100"
+                          >
+                            <Icon icon={MoreVerticalIcon} className="size-3.5" aria-hidden="true" />
+                          </button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="min-w-36">
+                          {folderMenuItems}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                      <PointerContextMenu
+                        point={folderContextMenu?.folderId === folder.id ? folderContextMenu.point : null}
+                        onClose={() => setFolderContextMenu(null)}
+                        className="min-w-36"
+                      >
+                        {folderMenuItems}
+                      </PointerContextMenu>
+                    </div>
+                  )}
                   {!folder.collapsed && folderChats.length > 0 && (
                     <div className="ml-3.5 mt-0.5 space-y-0.5 border-l border-foreground/[0.08] pl-2.5 pb-1">
                       {folderChats.map((chat) => renderChat(chat))}

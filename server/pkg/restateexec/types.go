@@ -207,6 +207,11 @@ type SubagentDelivery struct {
 	Result TurnResult    `json:"result"`
 	Parent SubmitRequest `json:"parent"`
 }
+const (
+	DefaultTurnMaxSteps   = 40
+	DefaultTurnMaxCostUSD = 5.0
+)
+
 type TurnSettings struct {
 	ApprovalPolicyPrompt string
 	EgressProfile        runtime.EgressProfileConfig
@@ -222,6 +227,8 @@ type TurnSettings struct {
 	ResolvedProfileID    string
 	CanInvoke            []string
 	MaxOutputTokens      int
+	MaxSteps             int
+	MaxCostUSD           float64
 	Model                string
 	Protocol             agentloop.LLMProtocol
 	ContextLimit         int64
@@ -232,6 +239,32 @@ type TurnSettings struct {
 	Tools                []agentloop.ToolDef
 	Policy               agentloop.ToolPolicy
 	Approval             agentloop.ApprovalModes
+}
+
+// EffectiveMaxSteps resolves the per-turn hard step cap for the internal Guild
+// loop: TurnSettings.MaxSteps if set, else cfgMaxSteps if set, else
+// DefaultTurnMaxSteps.
+func (s TurnSettings) EffectiveMaxSteps(cfgMaxSteps int) int {
+	if s.MaxSteps > 0 {
+		return s.MaxSteps
+	}
+	if cfgMaxSteps > 0 {
+		return cfgMaxSteps
+	}
+	return DefaultTurnMaxSteps
+}
+
+// EffectiveMaxCostUSD resolves the per-turn USD cost circuit breaker:
+// TurnSettings.MaxCostUSD if positive, 0 if negative (explicitly disabled),
+// else DefaultTurnMaxCostUSD.
+func (s TurnSettings) EffectiveMaxCostUSD() float64 {
+	if s.MaxCostUSD > 0 {
+		return s.MaxCostUSD
+	}
+	if s.MaxCostUSD < 0 {
+		return 0
+	}
+	return DefaultTurnMaxCostUSD
 }
 
 type Event struct {

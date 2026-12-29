@@ -390,7 +390,10 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 	result.Occupancy.ContextLimit = settings.ContextLimit
 	result.Occupancy.Model = settings.Model
 	stop := restate.Promise[bool](ctx, "stop")
-	for step := 1; w.cfg.MaxSteps <= 0 || step <= w.cfg.MaxSteps; step++ {
+	maxSteps := settings.EffectiveMaxSteps(w.cfg.MaxSteps)
+	maxCostUSD := settings.EffectiveMaxCostUSD()
+	stuckDetector := agentloop.NewStuckDetector()
+	for step := 1; step <= maxSteps; step++ {
 		drain, drainErr := restate.Object[DrainResult](ctx, chatService, in.ChatID, "DrainSteers").Request(in.MessageID)
 		if drainErr != nil {
 			return false, drainErr
@@ -461,9 +464,9 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 		result.Messages = append(result.Messages, agentloop.ModelMessage{Role: "assistant", Text: llm.Text, Thinking: llm.Thinking, ToolCalls: llm.ToolCalls})
 		if agentloop.ShouldStartAPECBackground(result.Occupancy, result.Messages) {
 			restate.ObjectSend(ctx, chatService, in.ChatID, "ScheduleAPECBackground").Send(APECBackgroundTrigger{
-				Turn:           in.SubmitRequest,
-				Messages:       result.Messages,
-				ContextLimit:   result.Occupancy.ContextLimit,
+				Turn:         in.SubmitRequest,
+				Messages:     result.Messages,
+				ContextLimit: result.Occupancy.ContextLimit,
 				Model:        settings.Model,
 				Protocol:     settings.Protocol,
 			})
@@ -483,7 +486,25 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 			result.Error = "output_truncated: model response reached maximum output token limit (truncated)"
 			return false, nil
 		}
+		if maxCostUSD > 0 {
+			if costUSD := computeModelCostUSD(settings, result.Usage); costUSD > maxCostUSD {
+				for _, call := range llm.ToolCalls {
+					result.Messages = append(result.Messages, agentloop.ModelMessage{
+						Role:       "tool",
+						ToolCallID: call.ID,
+						Name:       call.Name,
+						Text:       "Tool execution was skipped because the per-turn cost budget was exceeded.",
+						IsError:    true,
+					})
+				}
+				reason := fmt.Sprintf("turn cost ($%.4f) exceeded per-turn budget limit ($%.2f)", costUSD, maxCostUSD)
+				return w.terminateLoop(ctx, in, result, step, "budget_exceeded", reason)
+			}
+		}
 		if len(llm.ToolCalls) == 0 {
+			if stuck, reason := stuckDetector.Observe(step, nil, nil, llm.Text); stuck {
+				return w.terminateLoop(ctx, in, result, step, "stuck_loop", reason)
+			}
 			commit, err := restate.Object[CommitResult](ctx, chatService, in.ChatID, "CommitTurnResult").Request(*result)
 			if err != nil {
 				return false, err
@@ -505,6 +526,10 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 			fillMissingToolResults(result, llm.ToolCalls, err.Error())
 			return false, err
 		}
+		toolResults := extractStepToolResults(result.Messages, llm.ToolCalls)
+		if stuck, reason := stuckDetector.Observe(step, llm.ToolCalls, toolResults, llm.Text); stuck {
+			return w.terminateLoop(ctx, in, result, step, "stuck_loop", reason)
+		}
 		if call, count := agentloop.RepeatedToolCallStreak(result.Messages); count == 3 || count == 5 || count == 8 {
 			content := agentloop.RepeatToolReminder(call, count)
 			digest := agentloop.ContextDigest(content)
@@ -524,7 +549,55 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 			}
 		}
 	}
-	return false, badRequest("turn reached its model step limit", 422)
+	reason := fmt.Sprintf("turn reached its model step limit (%d steps)", maxSteps)
+	return w.terminateLoop(ctx, in, result, maxSteps, "max_steps_exceeded", reason)
+}
+
+func (w *TurnWorkflow) terminateLoop(ctx restate.WorkflowContext, in TurnInput, result *TurnResult, step int, code, reason string) (bool, error) {
+	explanation := fmt.Sprintf("Stopped early (%s): %s", code, reason)
+	payload := map[string]any{
+		"type":                 "assistant_message",
+		"step":                 step,
+		"blocks":               []map[string]any{{"type": "text", "text": explanation}},
+		"turn":                 in.Number,
+		"circuit_breaker":      code,
+		"circuit_breaker_note": reason,
+	}
+	event := Event{
+		ID:           eventID(in.MessageID, "circuit-breaker", step, code),
+		Type:         "assistant_message",
+		RunID:        in.MessageID,
+		AttachStaged: true,
+		Payload:      payload,
+	}
+	if err := w.deps.events(ctx, in.ChatID, "persist-circuit-breaker", event); err != nil {
+		return false, err
+	}
+	result.Messages = append(result.Messages, agentloop.ModelMessage{Role: "assistant", Text: explanation})
+	result.Text = explanation
+	result.Status = "failed"
+	result.Error = fmt.Sprintf("%s: %s", code, reason)
+	return false, nil
+}
+
+func extractStepToolResults(messages []agentloop.ModelMessage, calls []agentloop.ToolCall) []agentloop.ToolResult {
+	results := make([]agentloop.ToolResult, len(calls))
+	byID := make(map[string]agentloop.ToolResult, len(calls))
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role != "tool" {
+			break
+		}
+		if _, seen := byID[messages[i].ToolCallID]; !seen {
+			byID[messages[i].ToolCallID] = agentloop.ToolResult{
+				Content: messages[i].Text,
+				IsError: messages[i].IsError,
+			}
+		}
+	}
+	for i, call := range calls {
+		results[i] = byID[call.ID]
+	}
+	return results
 }
 
 func addUsage(total *agentloop.Usage, u agentloop.Usage) {

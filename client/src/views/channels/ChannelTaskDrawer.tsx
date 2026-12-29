@@ -13,14 +13,17 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import {
+  AlertCircleIcon,
   ArrowExpand01Icon,
   ArrowLeft02Icon,
+  ArrowRight02Icon,
   ArrowShrink01Icon,
   ArrowUp02Icon,
   AtIcon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
   Delete02Icon,
+  FlashIcon,
   Folder01Icon,
   HashtagIcon,
   LinkSquare01Icon,
@@ -57,9 +60,11 @@ import { toast } from "sonner";
 import {
   claimTask,
   deleteTask,
+  listBoardStatuses,
   listTaskComments,
   postTaskComment,
   updateTask,
+  type BoardStatus,
   type ChannelTask,
   type ChannelTaskStatus,
   type TaskComment,
@@ -108,6 +113,40 @@ function formatRelativeTime(iso: string): string {
   const diffDay = Math.floor(diffHr / 24);
   if (diffDay < 14) return `${diffDay}d`;
   return new Date(ts).toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+function classifyAgentRunEvent(item: TaskComment): "started" | "finished" | "failed" | null {
+  const lower = item.body.trim().toLowerCase();
+  if (!lower) return null;
+  if (
+    lower.includes("failed") ||
+    lower.includes("could not be completed") ||
+    lower.includes("run cancelled") ||
+    lower.includes("run canceled")
+  ) {
+    return item.author_profile_id || lower.includes("run") ? "failed" : null;
+  }
+  if (
+    lower.startsWith("started run") ||
+    lower.includes("started a run") ||
+    (item.author_profile_id && lower === "claimed this task")
+  ) {
+    return "started";
+  }
+  if (
+    lower.startsWith("finished run") ||
+    lower.includes("finished a run") ||
+    lower.startsWith("completed task") ||
+    lower.startsWith("completed run")
+  ) {
+    return "finished";
+  }
+  return null;
+}
+
+function commentChatId(item: TaskComment): string | null {
+  const raw = (item as TaskComment & { chat_id?: string | null; run_chat_id?: string | null });
+  return raw.chat_id || raw.run_chat_id || null;
 }
 
 export function ChannelTaskDrawer({
@@ -159,6 +198,7 @@ export function ChannelTaskDrawer({
 
   const [comments, setComments] = useState<TaskComment[]>([]);
   const [commentsLoaded, setCommentsLoaded] = useState(false);
+  const [boardStatuses, setBoardStatuses] = useState<BoardStatus[]>([]);
   const [commentDraft, setCommentDraft] = useState("");
   const [commentCursorPos, setCommentCursorPos] = useState(0);
   const [sendingComment, setSendingComment] = useState(false);
@@ -170,6 +210,50 @@ export function ChannelTaskDrawer({
   const commentStableKeysRef = useRef<Map<string, string>>(new Map());
 
   const effectiveChannelId = task?.channel_id ?? channelId ?? null;
+
+  // Load channel's custom board statuses so the Status dropdown matches the board columns.
+  useEffect(() => {
+    if (!effectiveChannelId) {
+      setBoardStatuses([]);
+      return;
+    }
+    let cancelled = false;
+    void listBoardStatuses(effectiveChannelId)
+      .then((list) => {
+        if (!cancelled) setBoardStatuses(list);
+      })
+      .catch(() => {
+        if (!cancelled) setBoardStatuses([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveChannelId]);
+
+  const statusOptions = useMemo(() => {
+    if (boardStatuses.length > 0) {
+      return boardStatuses.map((bs) => {
+        const base = getTaskStatusMeta(bs.slug);
+        return {
+          ...base,
+          status: bs.slug,
+          label: bs.label || base.label,
+        };
+      });
+    }
+    return CHANNEL_TASK_COLUMNS;
+  }, [boardStatuses]);
+
+  const openLinkedThread = useCallback(
+    (targetChatId: string) => {
+      if (onOpenChat) {
+        onOpenChat(targetChatId);
+      } else {
+        navigateInternalPath(`/thread/${encodeURIComponent(targetChatId)}`);
+      }
+    },
+    [onOpenChat],
+  );
   const mentions = useChannelMentions({
     channelId: effectiveChannelId,
     draft: commentDraft,
@@ -479,7 +563,11 @@ export function ChannelTaskDrawer({
     }
   };
 
-  const statusMeta = task ? getTaskStatusMeta(task.status) : null;
+  const statusMeta = useMemo(() => {
+    if (!task) return null;
+    const match = statusOptions.find((col) => col.status === task.status);
+    return match ?? getTaskStatusMeta(task.status);
+  }, [task, statusOptions]);
   const hasAssignee = Boolean(task?.assignee_id && task?.assignee_label);
   const isProfileAssignee = task?.assignee_type === "profile" && Boolean(task.assignee_id);
   const isExpanded = fullScreen || embedded;
@@ -574,7 +662,7 @@ export function ChannelTaskDrawer({
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="w-48">
-            {CHANNEL_TASK_COLUMNS.map((col) => (
+            {statusOptions.map((col) => (
               <DropdownMenuItem
                 key={col.status}
                 onSelect={() => void handleStatusChange(col.status)}
@@ -941,6 +1029,20 @@ export function ChannelTaskDrawer({
     </div>
   );
 
+  const hasInlineThreadLink = useMemo(
+    () =>
+      Boolean(
+        task?.chat_id &&
+          comments.some(
+            (item) =>
+              Boolean(commentChatId(item)) ||
+              Boolean(item.author_profile_id) ||
+              classifyAgentRunEvent(item) !== null,
+          ),
+      ),
+    [task?.chat_id, comments],
+  );
+
   const activitySection = task && (
     <section aria-label="Activity" className="border-t border-border/50 pt-4">
       <h3 className="text-xs font-medium text-muted-foreground">Activity</h3>
@@ -948,7 +1050,7 @@ export function ChannelTaskDrawer({
         <div className="flex items-center justify-center py-6 text-muted-foreground">
           <Spinner className="size-4" />
         </div>
-      ) : comments.length === 0 ? (
+      ) : comments.length === 0 && !task.chat_id ? (
         <p className="mt-2.5 text-xs text-muted-foreground/75">
           {task.created_by_label ? `Created by ${task.created_by_label}` : "Task created"}
           {task.created_at ? ` · ${formatRelativeTime(task.created_at)}` : ""}
@@ -957,14 +1059,35 @@ export function ChannelTaskDrawer({
         <div className="mt-3 space-y-3">
           {comments.map((item) => {
             const itemKey = commentStableKeysRef.current.get(item.id) ?? item.id;
+            const itemThreadId = commentChatId(item);
             if (item.kind === "event") {
+              const runKind = classifyAgentRunEvent(item);
+              const linkedThreadId = itemThreadId ?? (runKind ? task.chat_id : null);
               return (
                 <div
                   key={itemKey}
                   className="flex items-start gap-2 text-xs text-muted-foreground"
                 >
                   <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
-                    {item.author_profile_id ? (
+                    {runKind === "started" ? (
+                      <Icon
+                        icon={FlashIcon}
+                        className="size-3.5 text-blue-600 dark:text-blue-400"
+                        aria-hidden="true"
+                      />
+                    ) : runKind === "finished" ? (
+                      <Icon
+                        icon={CheckmarkCircle02Icon}
+                        className="size-3.5 text-emerald-600 dark:text-emerald-400"
+                        aria-hidden="true"
+                      />
+                    ) : runKind === "failed" ? (
+                      <Icon
+                        icon={AlertCircleIcon}
+                        className="size-3.5 text-destructive"
+                        aria-hidden="true"
+                      />
+                    ) : item.author_profile_id ? (
                       <Icon
                         icon={Robot01Icon}
                         className="size-3.5 text-blue-600 dark:text-blue-400"
@@ -1007,7 +1130,9 @@ export function ChannelTaskDrawer({
                         })()}
                       </>
                     ) : (
-                      <span>{item.body}</span>
+                      <span className={runKind === "failed" ? "text-destructive/90" : undefined}>
+                        {item.body}
+                      </span>
                     )}
                     {item.created_at && (
                       <span className="text-muted-foreground/75">
@@ -1020,11 +1145,25 @@ export function ChannelTaskDrawer({
                         </time>
                       </span>
                     )}
+                    {linkedThreadId && (
+                      <>
+                        <span className="text-muted-foreground/75">{" · "}</span>
+                        <button
+                          type="button"
+                          onClick={() => openLinkedThread(linkedThreadId)}
+                          className="inline-flex items-center gap-0.5 align-baseline font-medium text-blue-600 transition-colors hover:underline dark:text-blue-400"
+                        >
+                          <span>Open thread</span>
+                          <Icon icon={ArrowRight02Icon} className="size-3 shrink-0" aria-hidden="true" />
+                        </button>
+                      </>
+                    )}
                   </p>
                 </div>
               );
             }
 
+            const commentLinkedThreadId = itemThreadId ?? (item.author_profile_id ? task.chat_id : null);
             return (
               <article key={itemKey} className="space-y-1.5">
                 <div className="flex items-start gap-2 text-xs text-muted-foreground">
@@ -1053,7 +1192,7 @@ export function ChannelTaskDrawer({
                       onMention={mentions.insertMentionHandle}
                       className="text-xs font-medium text-foreground/80"
                     />{" "}
-                    <span>left a comment</span>
+                    <span>{item.author_profile_id ? "finished run" : "left a comment"}</span>
                     {item.created_at && (
                       <span className="text-muted-foreground/75">
                         {" · "}
@@ -1064,6 +1203,19 @@ export function ChannelTaskDrawer({
                           {formatRelativeTime(item.created_at)}
                         </time>
                       </span>
+                    )}
+                    {commentLinkedThreadId && (
+                      <>
+                        <span className="text-muted-foreground/75">{" · "}</span>
+                        <button
+                          type="button"
+                          onClick={() => openLinkedThread(commentLinkedThreadId)}
+                          className="inline-flex items-center gap-0.5 align-baseline font-medium text-blue-600 transition-colors hover:underline dark:text-blue-400"
+                        >
+                          <span>Open thread</span>
+                          <Icon icon={ArrowRight02Icon} className="size-3 shrink-0" aria-hidden="true" />
+                        </button>
+                      </>
                     )}
                   </p>
                 </div>
@@ -1079,6 +1231,55 @@ export function ChannelTaskDrawer({
               </article>
             );
           })}
+          {task.chat_id && !hasInlineThreadLink && (
+            <div className="flex items-start gap-2 text-xs text-muted-foreground">
+              <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
+                <Icon
+                  icon={task.status === "blocked" ? AlertCircleIcon : task.status === "in_progress" ? FlashIcon : CheckmarkCircle02Icon}
+                  className={`size-3.5 ${
+                    task.status === "blocked"
+                      ? "text-destructive"
+                      : task.status === "in_progress"
+                        ? "text-blue-600 dark:text-blue-400"
+                        : "text-emerald-600 dark:text-emerald-400"
+                  }`}
+                  aria-hidden="true"
+                />
+              </span>
+              <p className="min-w-0 flex-1 leading-relaxed">
+                <strong className="font-medium text-foreground/80">
+                  {task.assignee_label || "Agent"}
+                </strong>{" "}
+                <span>
+                  {task.status === "in_progress"
+                    ? "started run"
+                    : task.status === "blocked"
+                      ? "run failed"
+                      : "finished run"}
+                </span>
+                {task.updated_at && (
+                  <span className="text-muted-foreground/75">
+                    {" · "}
+                    <time
+                      dateTime={task.updated_at}
+                      title={formatShortDate(task.updated_at)}
+                    >
+                      {formatRelativeTime(task.updated_at)}
+                    </time>
+                  </span>
+                )}
+                <span className="text-muted-foreground/75">{" · "}</span>
+                <button
+                  type="button"
+                  onClick={() => openLinkedThread(task.chat_id!)}
+                  className="inline-flex items-center gap-0.5 align-baseline font-medium text-blue-600 transition-colors hover:underline dark:text-blue-400"
+                >
+                  <span>Open thread</span>
+                  <Icon icon={ArrowRight02Icon} className="size-3 shrink-0" aria-hidden="true" />
+                </button>
+              </p>
+            </div>
+          )}
         </div>
       )}
     </section>

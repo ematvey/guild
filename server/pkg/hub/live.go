@@ -304,6 +304,13 @@ type toolDispatchOutcome struct {
 	dropped bool
 }
 
+type pendingHarnessStream struct {
+	connID string
+	orgID  string
+	ch     chan json.RawMessage
+	closed bool
+}
+
 // LiveHub tracks active Member sockets and singleton paired-Machine sockets.
 type LiveHub struct {
 	liveApplyMu           [32]sync.Mutex
@@ -321,6 +328,7 @@ type LiveHub struct {
 	machineSubs           map[string][]*nats.Subscription   // machineID -> per-machine NATS RPC subs
 	machineRequests       map[string]*pendingMachineReq     // requestID -> waiter
 	pendingToolDispatches map[string]*pendingToolDispatch   // callID -> waiter (fallback when OnRemoteToolDispatch is nil)
+	harnessStreams        map[string]*pendingHarnessStream  // requestID -> live ACP stream waiter
 
 	bus             *bus.Bus
 	presenceSub     *nats.Subscription
@@ -353,6 +361,7 @@ func NewLiveHub() *LiveHub {
 		machineSubs:           make(map[string][]*nats.Subscription),
 		machineRequests:       make(map[string]*pendingMachineReq),
 		pendingToolDispatches: make(map[string]*pendingToolDispatch),
+		harnessStreams:        make(map[string]*pendingHarnessStream),
 	}
 }
 
@@ -937,6 +946,15 @@ func (h *LiveHub) drainPendingConnLocked(connID string) ([]*pendingMachineReq, [
 			droppedTools = append(droppedTools, pending)
 		}
 	}
+	for reqID, stream := range h.harnessStreams {
+		if stream.connID == connID {
+			delete(h.harnessStreams, reqID)
+			if !stream.closed {
+				stream.closed = true
+				close(stream.ch)
+			}
+		}
+	}
 	return dropped, droppedTools
 }
 
@@ -1482,6 +1500,95 @@ func (h *LiveHub) ResolveMachineResponse(m *LiveMember, requestID string, ok boo
 	case pending.ch <- machineRespOutcome{ok: ok, payload: payload, errMsg: errMsg}:
 	default:
 	}
+}
+
+// OpenHarnessStream registers a streaming waiter for harness_event frames from
+// machineID correlated by requestID. The returned channel closes when closeFn
+// is called or if the machine disconnects.
+func (h *LiveHub) OpenHarnessStream(machineID, orgID, requestID string) (<-chan json.RawMessage, func(), error) {
+	if h == nil || machineID == "" || requestID == "" {
+		return nil, nil, ErrMachineOffline
+	}
+	h.mu.Lock()
+	slot := h.machines[machineID]
+	if slot == nil || slot.holder == nil || (orgID != "" && slot.holder.OrgID != orgID) {
+		h.mu.Unlock()
+		return nil, nil, ErrMachineOffline
+	}
+	stream := &pendingHarnessStream{
+		connID: slot.holder.ConnID,
+		orgID:  slot.holder.OrgID,
+		ch:     make(chan json.RawMessage, 128),
+	}
+	if h.harnessStreams == nil {
+		h.harnessStreams = make(map[string]*pendingHarnessStream)
+	}
+	h.harnessStreams[requestID] = stream
+	h.mu.Unlock()
+
+	closeFn := func() {
+		h.mu.Lock()
+		if cur, ok := h.harnessStreams[requestID]; ok && cur == stream {
+			delete(h.harnessStreams, requestID)
+		}
+		if !stream.closed {
+			stream.closed = true
+			close(stream.ch)
+		}
+		h.mu.Unlock()
+	}
+	return stream.ch, closeFn, nil
+}
+
+// DeliverHarnessEvent delivers an inbound harness_event frame from a paired
+// Machine to the open harness stream waiter for requestID.
+func (h *LiveHub) DeliverHarnessEvent(m *LiveMember, requestID string, payload json.RawMessage) {
+	if h == nil || m == nil || requestID == "" {
+		return
+	}
+	h.mu.RLock()
+	stream := h.harnessStreams[requestID]
+	if stream == nil || stream.connID != m.ConnID || stream.orgID != m.OrgID || stream.closed {
+		h.mu.RUnlock()
+		return
+	}
+	cp := append(json.RawMessage(nil), payload...)
+	select {
+	case stream.ch <- cp:
+	default:
+	}
+	h.mu.RUnlock()
+}
+
+// SendHarnessControl sends a harness_control frame (cancel, steer,
+// permission_response, set_option) to the paired Machine socket.
+func (h *LiveHub) SendHarnessControl(machineID, orgID, requestID, op string, payload any) error {
+	if h == nil || machineID == "" || requestID == "" {
+		return ErrMachineOffline
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	h.mu.RLock()
+	slot := h.machines[machineID]
+	if slot == nil || slot.holder == nil || (orgID != "" && slot.holder.OrgID != orgID) {
+		h.mu.RUnlock()
+		return ErrMachineOffline
+	}
+	holder := slot.holder
+	h.mu.RUnlock()
+
+	frame := ServerFrame{
+		Type:      "harness_control",
+		RequestID: requestID,
+		Op:        op,
+		Payload:   raw,
+	}
+	if !holder.Sink.Send(frame) {
+		return ErrMachineOffline
+	}
+	return nil
 }
 
 // MemberSinksOfUser returns all browser Member sockets for userID.
