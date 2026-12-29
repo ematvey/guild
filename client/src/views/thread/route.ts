@@ -106,6 +106,8 @@ export interface ChatRoute {
   /** Global Tasks surface (`/tasks` and `/tasks/<task_id>`). */
   tasksPage?: boolean;
   tasksTaskId?: string | null;
+  agentsPage?: boolean;
+  agentsProfileId?: string | null;
   searchOpen?: boolean;
   historyFilter?: "chats" | "tasks";
   /** The skills page route, or null when the URL is not a skills one. */
@@ -192,7 +194,8 @@ export function isPersonalSettingsRoute(route: ChatRoute): boolean {
     !route.projectsPage &&
     !route.connectionsPage &&
     !route.attentionPage &&
-    !route.tasksPage
+    !route.tasksPage &&
+    !route.agentsPage
   );
 }
 
@@ -616,6 +619,26 @@ function parseTasksRoute(
   return { matched: true, taskId: null, invalid: true };
 }
 
+function parseWorkspaceAgentsRoute(
+  pathname: string,
+): { matched: false } | { matched: true; profileId: string | null; invalid?: true } {
+  if (hasOrgPrefix(pathname)) return { matched: false };
+  if (/^\/agents\/?$/.test(pathname)) {
+    return { matched: true, profileId: null };
+  }
+  if (!pathname.startsWith("/agents/")) {
+    return { matched: false };
+  }
+  const rest = pathname.slice("/agents/".length).replace(/\/+$/, "");
+  const parts = rest.split("/").filter(Boolean);
+  if (parts.length === 1) {
+    const profileId = decodeSegment(parts[0]!);
+    if (!profileId) return { matched: true, profileId: null, invalid: true };
+    return { matched: true, profileId };
+  }
+  return { matched: false };
+}
+
 export const parseChatRoute = (pathname: string, search = ""): ChatRoute => {
   const projRoute = parseProjectsRoute(pathname);
   const projectsPage = projRoute.matched;
@@ -624,8 +647,10 @@ export const parseChatRoute = (pathname: string, search = ""): ChatRoute => {
   const attentionPage = parseAttentionRoute(pathname);
   const tasksRoute = parseTasksRoute(pathname);
   const tasksPage = tasksRoute.matched;
+  const agentsRoute = parseWorkspaceAgentsRoute(pathname);
+  const agentsPage = agentsRoute.matched;
   const route = parseBaseChatRoute(
-    projectsPage || connectionsPage || attentionPage || tasksPage ? "/chats" : pathname,
+    projectsPage || connectionsPage || attentionPage || tasksPage || agentsPage ? "/chats" : pathname,
     search,
   );
   const query = new URLSearchParams(search);
@@ -642,6 +667,9 @@ export const parseChatRoute = (pathname: string, search = ""): ChatRoute => {
     ...(tasksPage ? { tasksPage: true } : {}),
     ...(tasksRoute.matched && tasksRoute.taskId ? { tasksTaskId: tasksRoute.taskId } : {}),
     ...(tasksRoute.matched && tasksRoute.invalid ? { invalid: true as const } : {}),
+    ...(agentsPage ? { agentsPage: true } : {}),
+    ...(agentsRoute.matched && agentsRoute.profileId ? { agentsProfileId: agentsRoute.profileId } : {}),
+    ...(agentsRoute.matched && agentsRoute.invalid ? { invalid: true as const } : {}),
     ...(query.get("search") === "1" ? { searchOpen: true } : {}),
     ...(filter === "chats" || filter === "tasks" ? { historyFilter: filter } : {}),
     ...(messageSeq !== undefined ? { messageSeq } : {}),
@@ -729,6 +757,8 @@ export interface RoutePatch {
   attentionPage?: boolean;
   tasksPage?: boolean;
   tasksTaskId?: string | null;
+  agentsPage?: boolean;
+  agentsProfileId?: string | null;
   searchOpen?: boolean;
   historyFilter?: ChatRoute["historyFilter"] | null;
   chatId?: string | null;
@@ -776,16 +806,26 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
   const opensChannels = next.channels !== undefined && next.channels !== null;
   const opensTasks =
     next.tasksPage === true || (next.tasksTaskId !== undefined && next.tasksTaskId !== null);
+  const opensAgentsPage =
+    next.agentsPage === true || (next.agentsProfileId !== undefined && next.agentsProfileId !== null);
   const chatId =
-    "chatId" in next ? (next.chatId as string | null) : opensSpaces || opensChannels || opensTasks ? null : route.chatId;
+    "chatId" in next
+      ? (next.chatId as string | null)
+      : opensSpaces || opensChannels || opensTasks || opensAgentsPage
+        ? null
+        : route.chatId;
   const projectId =
     "projectId" in next
       ? (next.projectId as string | null)
-      : opensSpaces || opensChannels || opensTasks
+      : opensSpaces || opensChannels || opensTasks || opensAgentsPage
         ? null
         : route.projectId;
   const ov =
-    "overlay" in next ? (next.overlay as ChatOverlay) : opensSpaces || opensChannels || opensTasks ? null : route.overlay;
+    "overlay" in next
+      ? (next.overlay as ChatOverlay)
+      : opensSpaces || opensChannels || opensTasks || opensAgentsPage
+        ? null
+        : route.overlay;
   // The skills page is replaced by anything that names a chat or opens a
   // dialog overlay — those are chat-context surfaces. An overlay close
   // (overlay: null) keeps it: the dialog was rendered over the skills page.
@@ -801,7 +841,8 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
           opensApps ||
           opensSpaces ||
           opensChannels ||
-          opensTasks
+          opensTasks ||
+          opensAgentsPage
         ? null
         : route.skills;
   // The agents surface is chat-independent too: naming an agents route
@@ -963,7 +1004,8 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
         ov !== null ||
         next.projectsPage === true ||
         next.connectionsPage === true ||
-        opensTasks
+        opensTasks ||
+        opensAgentsPage
       ));
   const tasksPage =
     next.tasksPage ??
@@ -979,7 +1021,8 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
           ov !== null ||
           next.projectsPage === true ||
           next.connectionsPage === true ||
-          next.attentionPage === true
+          next.attentionPage === true ||
+          opensAgentsPage
         ));
   const tasksTaskId = !tasksPage
     ? null
@@ -988,6 +1031,30 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
       : next.tasksPage === true && !route.tasksPage
         ? null
         : (route.tasksTaskId ?? null);
+  const agentsPage =
+    next.agentsPage ??
+    (opensAgentsPage
+      ? true
+      : route.agentsPage &&
+        !(
+          "chatId" in next ||
+          ("projectId" in next && next.projectId !== null) ||
+          "tab" in next ||
+          opensOther ||
+          onSurface ||
+          ov !== null ||
+          next.projectsPage === true ||
+          next.connectionsPage === true ||
+          next.attentionPage === true ||
+          opensTasks
+        ));
+  const agentsProfileId = !agentsPage
+    ? null
+    : "agentsProfileId" in next
+      ? (next.agentsProfileId ?? null)
+      : next.agentsPage === true && !route.agentsPage
+        ? null
+        : (route.agentsProfileId ?? null);
   const onProjectHome =
     projectId !== null &&
     chatId === null &&
@@ -998,7 +1065,8 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
     !projectsPage &&
     !connectionsPage &&
     !attentionPage &&
-    !tasksPage;
+    !tasksPage &&
+    !agentsPage;
   const switchedProject = "projectId" in next && next.projectId !== route.projectId;
   const projectView: "tasks" | undefined = !onProjectHome
     ? undefined
@@ -1031,7 +1099,8 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
     projectsPage ||
     connectionsPage ||
     attentionPage ||
-    tasksPage
+    tasksPage ||
+    agentsPage
       ? null
       : "messageSeq" in next
         ? typeof next.messageSeq === "number" && Number.isSafeInteger(next.messageSeq) && next.messageSeq >= 1
@@ -1052,6 +1121,8 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
     ...(attentionPage ? { attentionPage: true } : {}),
     ...(tasksPage ? { tasksPage: true } : {}),
     ...(tasksTaskId ? { tasksTaskId } : {}),
+    ...(agentsPage ? { agentsPage: true } : {}),
+    ...(agentsProfileId ? { agentsProfileId } : {}),
     ...(searchOpen ? { searchOpen: true } : {}),
     ...(historyFilter ? { historyFilter } : {}),
     ...(messageSeq !== null ? { messageSeq } : {}),

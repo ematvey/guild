@@ -31,6 +31,7 @@ import { ProjectsDirectoryView } from "../projects/ProjectsDirectoryView";
 import { ConnectionsPage } from "../connections/ConnectionsPage";
 import { OnboardingConnectionsDialog } from "../connections/OnboardingConnectionsDialog";
 import { AgentRoutinesPage } from "../agents/AgentRoutines";
+import { AgentsWorkspacePage } from "../agents/AgentsWorkspacePage";
 import { AgentsPage } from "../org/surfaces/agents-page";
 import { OrgSettings } from "../org/OrgSettings";
 import { DEFAULT_ORG_SECTION, isOrgSection } from "../settings/section-nav";
@@ -150,6 +151,7 @@ function ThreadView(props: ThreadProps) {
       !route.connectionsPage &&
       !route.attentionPage &&
       !route.tasksPage &&
+      !route.agentsPage &&
       route.overlay === null
     ) {
       lastChat.current = { chatId: route.chatId, projectId: route.projectId };
@@ -160,6 +162,7 @@ function ThreadView(props: ThreadProps) {
     route.connectionsPage,
     route.attentionPage,
     route.tasksPage,
+    route.agentsPage,
     route.chatId,
     route.projectId,
     route.overlay,
@@ -488,6 +491,20 @@ function ThreadView(props: ThreadProps) {
         onOpenChat={openChat}
       />
     </RoutePage>
+  ) : route.agentsPage ? (
+    <RoutePage title="Agents" onOpenDrawer={openDrawerFromContent}>
+      <AgentsWorkspacePage
+        profileId={route.agentsProfileId ?? null}
+        role={role}
+        onSelectAgent={(nextProfileId) => pushRoute({ agentsPage: true, agentsProfileId: nextProfileId })}
+        onOpenChat={openChat}
+        onOpenExecutors={
+          role === "admin"
+            ? () => pushRoute({ tab: "settings", settingsSection: "executors", settingsDetail: null })
+            : undefined
+        }
+      />
+    </RoutePage>
   ) : route.connectionsPage ? (
     <RoutePage title="Connections" onOpenDrawer={openDrawerFromContent}>
       <ConnectionsPage
@@ -754,6 +771,7 @@ function ThreadView(props: ThreadProps) {
           route.connectionsPage === true ||
           route.attentionPage === true ||
           route.tasksPage === true ||
+          route.agentsPage === true ||
           route.overlay !== null ||
           !onboarded ||
           createProjectOpen ||

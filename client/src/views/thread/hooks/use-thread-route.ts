@@ -39,7 +39,11 @@ export function routePath(resolved: ChatRoute): string {
         ? resolved.tasksTaskId
           ? `/tasks/${encodeURIComponent(resolved.tasksTaskId)}`
           : "/tasks"
-        : resolved.connectionsPage
+        : resolved.agentsPage
+          ? resolved.agentsProfileId
+            ? `/agents/${encodeURIComponent(resolved.agentsProfileId)}`
+            : "/agents"
+          : resolved.connectionsPage
       ? resolved.connectionDetail?.kind === "custom"
         ? `/connections/custom/${encodeURIComponent(resolved.connectionDetail.id)}`
         : resolved.connectionDetail?.kind === "integration"

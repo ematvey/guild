@@ -6,30 +6,82 @@ import {
   Message01Icon,
   PanelLeftIcon,
   PlugSocketIcon,
+  Robot01Icon,
   Search01Icon,
   SidebarLeftIcon,
   Task01Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon, type IconData } from "@guild/ui/components/icon";
-import { DesktopTooltip } from "../../components/desktop-tooltip";
+import { useIsMobile } from "@guild/ui/hooks/use-mobile";
+import { TooltipContent, TooltipProvider, TooltipRoot, TooltipTrigger } from "@guild/ui/components/tooltip";
+import { modKey } from "../../components/hotkey-hint";
 import { TITLE_BAR_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 
-export type SidebarSectionMode = "chats" | "channels" | "work" | "knowledge";
+export type SidebarSectionMode = "chats" | "channels" | "work" | "agents" | "knowledge";
 
 export const WORKSPACE_RAIL_WIDTH = 52;
 
 interface RailModeItem {
   id: SidebarSectionMode;
   label: string;
+  description: string;
+  hotkey: string;
   icon: IconData;
 }
 
-const RAIL_MODES: readonly RailModeItem[] = [
-  { id: "chats", label: "Chats", icon: Message01Icon },
-  { id: "channels", label: "Channels", icon: HashtagIcon },
-  { id: "work", label: "Work", icon: Task01Icon },
-  { id: "knowledge", label: "Knowledge", icon: Layers01Icon },
+export const RAIL_MODES: readonly RailModeItem[] = [
+  { id: "chats", label: "Chats", description: "Direct threads & routines", hotkey: "mod+1", icon: Message01Icon },
+  { id: "channels", label: "Channels", description: "Team rooms & boards", hotkey: "mod+2", icon: HashtagIcon },
+  { id: "work", label: "Work", description: "Tasks & projects", hotkey: "mod+3", icon: Task01Icon },
+  { id: "agents", label: "Agents", description: "Profiles, graph & runtime", hotkey: "mod+4", icon: Robot01Icon },
+  { id: "knowledge", label: "Knowledge", description: "Spaces, apps & skills", hotkey: "mod+5", icon: Layers01Icon },
 ];
+
+function RailTooltip({
+  label,
+  description,
+  hint,
+  hotkey,
+  children,
+}: {
+  label: string;
+  description?: string;
+  hint?: string;
+  hotkey?: string;
+  children: ReactNode;
+}) {
+  const isMobile = useIsMobile();
+  if (isMobile) return <>{children}</>;
+  const parts = hotkey ? hotkey.split("+") : null;
+  return (
+    <TooltipRoot>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent
+        side="right"
+        sideOffset={10}
+        className="z-50 flex flex-col gap-0.5 rounded-xl border border-foreground/[0.12] bg-popover/78 px-3 py-2 text-popover-foreground shadow-[0_12px_36px_rgba(0,0,0,0.22)] backdrop-blur-xl backdrop-saturate-150 dark:border-white/[0.14] dark:bg-neutral-900/75 dark:text-neutral-100 dark:shadow-[0_12px_36px_rgba(0,0,0,0.5)]"
+      >
+        <div className="flex items-center gap-2.5">
+          <span className="text-xs font-semibold tracking-tight">{label}</span>
+          {hint && <span className="text-2xs font-medium text-muted-foreground">{hint}</span>}
+          {parts && (
+            <span className="ml-auto inline-flex items-center gap-0.5 pl-1">
+              {parts.map((part) => (
+                <kbd
+                  key={part}
+                  className="inline-flex min-w-[18px] items-center justify-center rounded-md bg-foreground/[0.08] px-1 py-0.5 font-sans text-2xs font-medium leading-none text-foreground/80 dark:bg-white/[0.12] dark:text-neutral-200"
+                >
+                  {part === "mod" ? modKey() : part}
+                </kbd>
+              ))}
+            </span>
+          )}
+        </div>
+        {description && <span className="text-2xs text-muted-foreground">{description}</span>}
+      </TooltipContent>
+    </TooltipRoot>
+  );
+}
 
 export interface WorkspaceRailProps {
   activeMode: SidebarSectionMode;
@@ -38,6 +90,7 @@ export interface WorkspaceRailProps {
   sidebarExpanded?: boolean;
   hasUnreadChannels?: boolean;
   needsReviewCount?: number;
+  agentsCount?: number;
   attentionActive?: boolean;
   attentionCount?: number;
   onOpenAttention: () => void;
@@ -55,6 +108,7 @@ export function WorkspaceRail({
   sidebarExpanded = true,
   hasUnreadChannels = false,
   needsReviewCount = 0,
+  agentsCount = 0,
   attentionActive = false,
   attentionCount = 0,
   onOpenAttention,
@@ -72,124 +126,153 @@ export function WorkspaceRail({
     }`;
 
   return (
-    <nav
-      aria-label="Workspace sections"
-      className={`flex w-[52px] shrink-0 flex-col items-center border-r border-border/70 bg-sidebar pb-2 text-sidebar-foreground ${TITLE_BAR_INSET}`}
-    >
-      {onToggleSidebar && (
-        <div
-          {...titleBarDragDeep}
-          className={`flex w-full shrink-0 items-center justify-center border-b border-border/40 ${TOP_ROW}`}
-        >
-          <DesktopTooltip label="Toggle sidebar" hotkey="mod+B">
+    <TooltipProvider delayDuration={60} skipDelayDuration={0}>
+      <nav
+        aria-label="Workspace sections"
+        className={`flex w-[52px] shrink-0 flex-col items-center border-r border-border/70 bg-sidebar pb-2 text-sidebar-foreground ${TITLE_BAR_INSET}`}
+      >
+        {onToggleSidebar && (
+          <div
+            {...titleBarDragDeep}
+            className={`flex w-full shrink-0 items-center justify-center border-b border-border/40 ${TOP_ROW}`}
+          >
+            <RailTooltip label={sidebarExpanded ? "Hide sidebar" : "Show sidebar"} hotkey="mod+B">
+              <button
+                type="button"
+                aria-label="Toggle sidebar"
+                aria-expanded={sidebarExpanded}
+                aria-controls="work-sidebar"
+                onClick={onToggleSidebar}
+                className={modeButtonClass(false)}
+              >
+                <Icon
+                  icon={sidebarExpanded ? PanelLeftIcon : SidebarLeftIcon}
+                  className="size-4"
+                  aria-hidden="true"
+                />
+              </button>
+            </RailTooltip>
+          </div>
+        )}
+
+        <div className="flex w-full flex-1 flex-col items-center gap-1 pt-2">
+          {RAIL_MODES.map((item) => {
+            const isActive = !attentionActive && !connectionsActive && activeMode === item.id;
+            const showChannelDot = item.id === "channels" && hasUnreadChannels;
+            const showWorkDot = item.id === "work" && needsReviewCount > 0;
+            const hint =
+              item.id === "channels" && hasUnreadChannels
+                ? "Unread"
+                : item.id === "work" && needsReviewCount > 0
+                  ? `${needsReviewCount} in review`
+                  : item.id === "agents" && agentsCount > 0
+                    ? `${agentsCount}`
+                    : undefined;
+
+            return (
+              <RailTooltip
+                key={item.id}
+                label={item.label}
+                description={item.description}
+                hint={hint}
+                hotkey={item.hotkey}
+              >
+                <button
+                  type="button"
+                  aria-label={item.label}
+                  aria-pressed={isActive}
+                  onClick={() => onSelectMode(item.id)}
+                  className={modeButtonClass(isActive)}
+                >
+                  <Icon icon={item.icon} className="size-4" aria-hidden="true" />
+                  {showChannelDot && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-blue-500"
+                    />
+                  )}
+                  {showWorkDot && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-violet-500"
+                    />
+                  )}
+                </button>
+              </RailTooltip>
+            );
+          })}
+
+          <div aria-hidden="true" className="my-1 h-px w-5 shrink-0 bg-border/70" />
+
+          <RailTooltip
+            label="Inbox"
+            description="Mentions, approvals & alerts"
+            hint={attentionCount > 0 ? `${attentionCount} pending` : undefined}
+            hotkey="mod+6"
+          >
             <button
               type="button"
-              aria-label="Toggle sidebar"
-              aria-expanded={sidebarExpanded}
-              aria-controls="work-sidebar"
-              onClick={onToggleSidebar}
+              aria-label={attentionCount > 0 ? `Inbox (${attentionCount})` : "Inbox"}
+              aria-current={attentionActive ? "page" : undefined}
+              onClick={onOpenAttention}
+              className={modeButtonClass(attentionActive)}
+            >
+              <Icon icon={InboxIcon} className="size-4" aria-hidden="true" />
+              {attentionCount > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-amber-500"
+                />
+              )}
+            </button>
+          </RailTooltip>
+
+          <div className="flex-1" />
+
+          <RailTooltip label="Search" description="Jump to chats, channels & tasks" hotkey="mod+K">
+            <button
+              type="button"
+              aria-label="Search"
+              aria-haspopup="dialog"
+              onClick={onOpenSearch}
               className={modeButtonClass(false)}
             >
-              <Icon
-                icon={sidebarExpanded ? PanelLeftIcon : SidebarLeftIcon}
-                className="size-4"
-                aria-hidden="true"
-              />
+              <Icon icon={Search01Icon} className="size-4" aria-hidden="true" />
             </button>
-          </DesktopTooltip>
-        </div>
-      )}
+          </RailTooltip>
 
-      <div className="flex w-full flex-1 flex-col items-center gap-1 pt-2">
-      {RAIL_MODES.map((item) => {
-        const isActive = !attentionActive && !connectionsActive && activeMode === item.id;
-        const showChannelDot = item.id === "channels" && hasUnreadChannels;
-        const showWorkDot = item.id === "work" && needsReviewCount > 0;
-        return (
-          <button
-            key={item.id}
-            type="button"
-            title={item.label}
-            aria-label={item.label}
-            aria-pressed={isActive}
-            onClick={() => onSelectMode(item.id)}
-            className={modeButtonClass(isActive)}
+          <RailTooltip
+            label="Connections"
+            description="Connected apps & tools"
+            hint={requiredConnectionsCount > 0 ? `${requiredConnectionsCount} required` : undefined}
           >
-            <Icon icon={item.icon} className="size-4" aria-hidden="true" />
-            {showChannelDot && (
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-blue-500"
-              />
-            )}
-            {showWorkDot && (
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-violet-500"
-              />
-            )}
-          </button>
-        );
-      })}
+            <button
+              type="button"
+              aria-label={
+                requiredConnectionsCount > 0 ? `Connections (${requiredConnectionsCount} required)` : "Connections"
+              }
+              aria-current={connectionsActive ? "page" : undefined}
+              onClick={onOpenConnections}
+              className={modeButtonClass(connectionsActive)}
+            >
+              <Icon icon={PlugSocketIcon} className="size-4" aria-hidden="true" />
+              {requiredConnectionsCount > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-amber-500"
+                />
+              )}
+            </button>
+          </RailTooltip>
 
-      <div aria-hidden="true" className="my-1 h-px w-5 shrink-0 bg-border/70" />
-
-      <button
-        type="button"
-        title="Inbox"
-        aria-label={attentionCount > 0 ? `Inbox (${attentionCount})` : "Inbox"}
-        aria-current={attentionActive ? "page" : undefined}
-        onClick={onOpenAttention}
-        className={modeButtonClass(attentionActive)}
-      >
-        <Icon icon={InboxIcon} className="size-4" aria-hidden="true" />
-        {attentionCount > 0 && (
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-amber-500"
-          />
-        )}
-      </button>
-
-      <div className="flex-1" />
-
-      <button
-        type="button"
-        title="Search"
-        aria-label="Search"
-        aria-haspopup="dialog"
-        onClick={onOpenSearch}
-        className={modeButtonClass(false)}
-      >
-        <Icon icon={Search01Icon} className="size-4" aria-hidden="true" />
-      </button>
-
-      <button
-        type="button"
-        title="Connections"
-        aria-label={
-          requiredConnectionsCount > 0 ? `Connections (${requiredConnectionsCount} required)` : "Connections"
-        }
-        aria-current={connectionsActive ? "page" : undefined}
-        onClick={onOpenConnections}
-        className={modeButtonClass(connectionsActive)}
-      >
-        <Icon icon={PlugSocketIcon} className="size-4" aria-hidden="true" />
-        {requiredConnectionsCount > 0 && (
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-amber-500"
-          />
-        )}
-      </button>
-
-      {footer && (
-        <>
-          <div aria-hidden="true" className="my-1 h-px w-5 shrink-0 bg-border/70" />
-          <div className="flex flex-col items-center gap-1">{footer}</div>
-        </>
-      )}
-      </div>
-    </nav>
+          {footer && (
+            <>
+              <div aria-hidden="true" className="my-1 h-px w-5 shrink-0 bg-border/70" />
+              <div className="flex flex-col items-center gap-1">{footer}</div>
+            </>
+          )}
+        </div>
+      </nav>
+    </TooltipProvider>
   );
 }

@@ -1090,9 +1090,11 @@ export function ChannelBoardView({
                                   return (
                                     <span
                                       key={l.id}
-                                      className="flex size-5 items-center justify-center rounded-full bg-blue-500/15 text-3xs font-medium text-blue-600 ring-2 ring-background dark:bg-blue-400/20 dark:text-blue-300"
+                                      className="inline-flex rounded-full bg-background ring-2 ring-background"
                                     >
-                                      {initials || "A"}
+                                      <span className="flex size-5 items-center justify-center rounded-full bg-blue-500/15 text-3xs font-medium text-blue-600 dark:bg-blue-400/20 dark:text-blue-300">
+                                        {initials || "A"}
+                                      </span>
                                     </span>
                                   );
                                 })}

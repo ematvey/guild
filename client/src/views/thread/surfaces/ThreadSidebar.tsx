@@ -8,8 +8,10 @@ import {
   ArrowUp02Icon,
   Calendar03Icon,
   DashboardSquare01Icon,
+  LaptopPhoneSyncIcon,
   Layers01Icon,
   PackageIcon,
+  Robot01Icon,
   Task01Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
@@ -18,6 +20,8 @@ import { FadeText } from "@guild/ui/components/fade-text";
 import { Sheet, SheetContent, SheetTitle } from "@guild/ui/components/sheet";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { useAgentList } from "../../agents/agents-store";
+import { useAdminProfiles } from "../../org/runtime/profiles-store";
+import { useWorkProfiles } from "../work-profiles-store";
 import { useChannelList } from "../../channels/channels-store";
 import { useAllTasks } from "../../channels/channel-tasks-store";
 import { useMemberConnections } from "../../connections/connections-store";
@@ -41,6 +45,7 @@ const PANEL_TITLE: Record<SidebarSectionMode, string> = {
   chats: "Chats",
   channels: "Channels",
   work: "Work",
+  agents: "Agents",
   knowledge: "Knowledge",
 };
 
@@ -128,6 +133,14 @@ export const ThreadSidebar = memo(function ThreadSidebar({
   const channels = useChannelList();
   const { tasks } = useAllTasks();
   const { spaces, ready: spacesReady } = useSpaces();
+  const adminProfiles = useAdminProfiles();
+  const workProfiles = useWorkProfiles();
+  const sidebarAgents = useMemo(() => {
+    if (role === "admin" && adminProfiles.profiles.length > 0) {
+      return adminProfiles.profiles;
+    }
+    return workProfiles.profiles;
+  }, [role, adminProfiles.profiles, workProfiles.profiles]);
   const workspace = useWorkspaceIdentity();
 
   const blockedCount = useMemo(
@@ -158,11 +171,13 @@ export const ThreadSidebar = memo(function ThreadSidebar({
   const isProjectThread = route.chatId !== null && route.projectId !== null;
   const routeMode: SidebarSectionMode = route.channels
     ? "channels"
-    : route.tasksPage || projectsDestination || (route.projectId !== null && route.chatId === null)
-      ? "work"
-      : (route.spaces && !route.spaces.management) || route.apps || route.skills
-        ? "knowledge"
-        : "chats";
+    : route.agentsPage
+      ? "agents"
+      : route.tasksPage || projectsDestination || (route.projectId !== null && route.chatId === null)
+        ? "work"
+        : (route.spaces && !route.spaces.management) || route.apps || route.skills
+          ? "knowledge"
+          : "chats";
 
   const [panelMode, setPanelMode] = useState<SidebarSectionMode>(routeMode);
   const [utilityPanelOpen, setUtilityPanelOpen] = useState(false);
@@ -218,7 +233,23 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       },
     });
   };
+  const openAgents = useCallback(
+    (profileId: string | null = null) => {
+      closeMobile();
+      pushRoute({ ...CHAT_ROOT, tab: "chats", agents: null, agentsPage: true, agentsProfileId: profileId });
+    },
+    [pushRoute, isMobile, onMobileOpenChange],
+  );
   const handleSelectMode = (mode: SidebarSectionMode) => {
+    if (mode === "agents") {
+      setPanelMode("agents");
+      setUtilityPanelOpen(false);
+      if (!isMobile) sidebar.setCollapsed(false);
+      if (!route.agentsPage) {
+        pushRoute({ ...CHAT_ROOT, tab: "chats", agents: null, agentsPage: true, agentsProfileId: null });
+      }
+      return;
+    }
     if (isMobile) {
       setPanelMode(mode);
       return;
@@ -232,6 +263,79 @@ export const ThreadSidebar = memo(function ThreadSidebar({
     if (isUtilityRoute) setUtilityPanelOpen(true);
     sidebar.setCollapsed(false);
   };
+
+  // Numbered rail switching shortcuts: Cmd/Ctrl + 1..6.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
+      switch (e.code) {
+        case "Digit1":
+          e.preventDefault();
+          setPanelMode("chats");
+          setUtilityPanelOpen(false);
+          if (!isMobile) sidebar.setCollapsed(false);
+          if (route.channels || route.agentsPage || route.tasksPage || route.attentionPage || route.connectionsPage || route.spaces || route.apps || route.skills) {
+            pushRoute({ ...CHAT_ROOT, tab: "chats", agents: null });
+          }
+          break;
+        case "Digit2":
+          e.preventDefault();
+          setPanelMode("channels");
+          setUtilityPanelOpen(false);
+          if (!isMobile) sidebar.setCollapsed(false);
+          if (!route.channels) onOpenChannelsHome();
+          break;
+        case "Digit3":
+          e.preventDefault();
+          setPanelMode("work");
+          setUtilityPanelOpen(false);
+          if (!isMobile) sidebar.setCollapsed(false);
+          if (!route.tasksPage && !projectsDestination && route.projectId === null) onOpenTasks();
+          break;
+        case "Digit4":
+          e.preventDefault();
+          setPanelMode("agents");
+          setUtilityPanelOpen(false);
+          if (!isMobile) sidebar.setCollapsed(false);
+          if (!route.agentsPage) {
+            pushRoute({ ...CHAT_ROOT, tab: "chats", agents: null, agentsPage: true, agentsProfileId: null });
+          }
+          break;
+        case "Digit5":
+          e.preventDefault();
+          setPanelMode("knowledge");
+          setUtilityPanelOpen(false);
+          if (!isMobile) sidebar.setCollapsed(false);
+          if (!route.spaces && !route.apps && !route.skills) onTabChange("spaces");
+          break;
+        case "Digit6":
+          e.preventDefault();
+          setUtilityPanelOpen(false);
+          onOpenAttention();
+          break;
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    isMobile,
+    sidebar.setCollapsed,
+    route.channels,
+    route.agentsPage,
+    route.tasksPage,
+    route.attentionPage,
+    route.connectionsPage,
+    route.spaces,
+    route.apps,
+    route.skills,
+    route.projectId,
+    projectsDestination,
+    pushRoute,
+    onOpenChannelsHome,
+    onOpenTasks,
+    onTabChange,
+    onOpenAttention,
+  ]);
 
   const handleToggleDesktopSidebar = () => {
     if (isUtilityRoute) {
@@ -313,13 +417,18 @@ export const ThreadSidebar = memo(function ThreadSidebar({
                 onNewProject();
               },
             }
-          : {
-              label: "Spaces",
-              onClick: () => {
-                closeMobile();
-                onTabChange("spaces");
-              },
-            };
+          : panelMode === "agents"
+            ? {
+                label: role === "admin" ? "New agent" : "All agents",
+                onClick: () => openAgents(role === "admin" ? "new" : null),
+              }
+            : {
+                label: "Spaces",
+                onClick: () => {
+                  closeMobile();
+                  onTabChange("spaces");
+                },
+              };
 
   const contextualHeader = (
     <div
@@ -410,6 +519,77 @@ export const ThreadSidebar = memo(function ThreadSidebar({
         </div>
         <div aria-hidden="true" className="mx-2 my-1 h-px bg-border/50" />
         {renderSidebarSurface("projects")}
+      </div>
+    ) : panelMode === "agents" ? (
+      <div className="flex flex-col">
+        <div className="space-y-0.5 px-2 py-2">
+          <button
+            type="button"
+            aria-current={route.agentsPage && !route.agentsProfileId ? "page" : undefined}
+            onClick={() => openAgents(null)}
+            className={`flex h-7 w-full items-center rounded-md px-2 text-left text-xs font-medium transition-colors pointer-coarse:h-9 ${
+              route.agentsPage && !route.agentsProfileId
+                ? "bg-sidebar-accent text-sidebar-foreground"
+                : "text-muted-foreground hover:text-sidebar-foreground"
+            }`}
+          >
+            <FadeText className="whitespace-nowrap">All agents</FadeText>
+          </button>
+          {sidebarAgents.length === 0 ? (
+            <p className="px-2 py-1 text-sm text-muted-foreground">No agents yet.</p>
+          ) : (
+            sidebarAgents.map((agent) => {
+              const isActive =
+                route.agentsPage === true &&
+                (route.agentsProfileId === agent.id || route.agentsProfileId === agent.slug);
+              const isSingleton = (agent as { session_mode?: string }).session_mode === "singleton";
+              return (
+                <button
+                  key={agent.id}
+                  type="button"
+                  aria-current={isActive ? "page" : undefined}
+                  onClick={() => openAgents(agent.id)}
+                  className={`flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm transition-colors pointer-coarse:h-10 ${
+                    isActive
+                      ? "bg-sidebar-accent font-medium text-sidebar-foreground"
+                      : "text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-foreground"
+                  }`}
+                >
+                  <Icon icon={Robot01Icon} className="size-3.5 shrink-0 text-blue-500 dark:text-blue-400" aria-hidden="true" />
+                  <FadeText className="min-w-0 flex-1 whitespace-nowrap">{agent.label}</FadeText>
+                  {isSingleton && (
+                    <span
+                      title="Persistent unified brain"
+                      aria-hidden="true"
+                      className="size-1.5 shrink-0 rounded-full bg-emerald-500"
+                    />
+                  )}
+                </button>
+              );
+            })
+          )}
+        </div>
+        {role === "admin" && (
+          <>
+            <div aria-hidden="true" className="mx-2 my-1 h-px bg-border/50" />
+            <div className="space-y-0.5 px-2 py-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  closeMobile();
+                  pushRoute({ tab: "settings", settingsSection: "executors", settingsDetail: null });
+                }}
+                className="group h-8 w-full justify-start gap-2.5 px-2 text-sm font-normal text-sidebar-foreground/90 hover:text-sidebar-foreground pointer-coarse:h-10"
+              >
+                <span className="inline-flex w-4 shrink-0 items-center justify-center text-muted-foreground group-hover:text-sidebar-foreground">
+                  <Icon icon={LaptopPhoneSyncIcon} aria-hidden="true" className="size-4" />
+                </span>
+                <FadeText>Team Machines</FadeText>
+              </Button>
+            </div>
+          </>
+        )}
       </div>
     ) : (
       <div className="flex flex-col">
@@ -587,6 +767,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       sidebarExpanded={!effectiveCollapsed}
       hasUnreadChannels={hasUnreadChannels}
       needsReviewCount={needsReviewCount}
+      agentsCount={sidebarAgents.length}
       attentionActive={route.attentionPage === true}
       attentionCount={blockedCount + attentionTaskCount}
       onOpenAttention={() => {

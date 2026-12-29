@@ -12,6 +12,7 @@ export interface MCPPolicy {
   include_guild_history_tools?: boolean;
   include_machine_tools?: boolean;
   include_app_tools?: boolean;
+  include_space_tools?: boolean;
 }
 
 export interface EgressProfileConfig {
@@ -47,6 +48,14 @@ export interface ProfileRow {
   egress_profile: EgressProfileConfig;
   subagent_policy: SubagentPolicy;
   allowed_teams: string[];
+  default_space_ids?: string[];
+  runtime_kind?: "guild" | "external_harness" | string;
+  session_mode?: "per_task" | "singleton" | string;
+  singleton_chat_id?: string | null;
+  can_invoke?: string[];
+  external_harness?: string;
+  machine_pool?: string;
+  curator_space_id?: string | null;
   available_in_work: boolean;
   is_default_thread: boolean;
   is_default_routine: boolean;
@@ -66,6 +75,13 @@ export interface UpsertProfileInput {
   egress_profile?: EgressProfileConfig;
   subagent_policy: SubagentPolicy;
   allowed_teams: string[];
+  default_space_ids?: string[];
+  runtime_kind?: string;
+  session_mode?: string;
+  can_invoke?: string[];
+  external_harness?: string;
+  machine_pool?: string;
+  curator_space_id?: string | null;
   available_in_work: boolean;
   is_default_thread: boolean;
   is_default_routine: boolean;
