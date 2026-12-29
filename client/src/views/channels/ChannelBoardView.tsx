@@ -1058,22 +1058,51 @@ export function ChannelBoardView({
                     isDropTarget ? "bg-accent/30" : ""
                   }`}
                 >
-                  {/* Borderless column header + listening agents */}
-                  <div className="shrink-0 px-1.5 py-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <TaskStatusIcon status={col.status} className="size-3.5" />
-                        <FadeText className="text-xs font-medium text-foreground">
-                          {col.label}
-                        </FadeText>
-                        <span className="shrink-0 text-xs tabular-nums text-muted-foreground/70">
-                          {colTasks.length}
-                        </span>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-0.5">
-                        {channelId && (
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
+                  {/* Borderless single-line column header with inline stacked listener avatars */}
+                  <div className="flex shrink-0 items-center justify-between gap-2 px-1.5 py-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <TaskStatusIcon status={col.status} className="size-3.5" />
+                      <FadeText className="text-xs font-medium text-foreground">
+                        {col.label}
+                      </FadeText>
+                      <span className="shrink-0 text-xs tabular-nums text-muted-foreground/70">
+                        {colTasks.length}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {channelId ? (
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            {col.listeners.length > 0 ? (
+                              <button
+                                type="button"
+                                aria-label={`Listening agents on ${col.label}: ${col.listeners.map((l) => l.label).join(", ")}`}
+                                title={`Listening: ${col.listeners.map((l) => l.label).join(", ")}`}
+                                className="flex items-center -space-x-1.5 rounded-full py-0.5 pl-0.5 pr-1 transition-opacity hover:opacity-85"
+                              >
+                                {col.listeners.slice(0, 3).map((l) => {
+                                  const initials = (l.label || l.slug || "A")
+                                    .split(/[\s_-]+/)
+                                    .filter(Boolean)
+                                    .slice(0, 2)
+                                    .map((w) => w[0]?.toUpperCase() ?? "")
+                                    .join("");
+                                  return (
+                                    <span
+                                      key={l.id}
+                                      className="flex size-5 items-center justify-center rounded-full bg-blue-500/15 text-3xs font-medium text-blue-600 ring-2 ring-background dark:bg-blue-400/20 dark:text-blue-300"
+                                    >
+                                      {initials || "A"}
+                                    </span>
+                                  );
+                                })}
+                                {col.listeners.length > 3 && (
+                                  <span className="flex size-5 items-center justify-center rounded-full bg-muted text-3xs font-medium text-muted-foreground ring-2 ring-background">
+                                    +{col.listeners.length - 3}
+                                  </span>
+                                )}
+                              </button>
+                            ) : (
                               <Button
                                 type="button"
                                 variant="ghost"
@@ -1084,73 +1113,65 @@ export function ChannelBoardView({
                               >
                                 <Icon icon={MoreHorizontalIcon} className="size-3.5" aria-hidden="true" />
                               </Button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" className="w-52">
-                              <DropdownMenuLabel className="text-2xs font-medium text-muted-foreground">
-                                Listening agents
-                              </DropdownMenuLabel>
-                              {profiles.length === 0 ? (
-                                <DropdownMenuItem disabled>No agents available</DropdownMenuItem>
-                              ) : (
-                                profiles.map((p) => {
-                                  const active = col.listenerProfileIds.includes(p.id);
-                                  return (
-                                    <DropdownMenuItem
-                                      key={p.id}
-                                      onSelect={(e) => {
-                                        e.preventDefault();
-                                        void handleToggleColumnListener(col, p.id);
-                                      }}
-                                    >
-                                      <Icon
-                                        icon={Robot01Icon}
-                                        className="size-3.5 shrink-0 text-blue-500 dark:text-blue-400"
-                                        aria-hidden="true"
-                                      />
-                                      <FadeText className="flex-1 text-xs">{p.label}</FadeText>
-                                      {active && (
-                                        <Icon icon={Tick02Icon} className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
-                                      )}
-                                    </DropdownMenuItem>
-                                  );
-                                })
-                              )}
-                              {col.status !== "queued" && col.status !== "done" && (
-                                <>
-                                  <DropdownMenuSeparator />
+                            )}
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end" className="w-52">
+                            <DropdownMenuLabel className="text-2xs font-medium text-muted-foreground">
+                              Listening agents
+                            </DropdownMenuLabel>
+                            {profiles.length === 0 ? (
+                              <DropdownMenuItem disabled>No agents available</DropdownMenuItem>
+                            ) : (
+                              profiles.map((p) => {
+                                const active = col.listenerProfileIds.includes(p.id);
+                                return (
                                   <DropdownMenuItem
-                                    className="text-destructive focus:text-destructive"
-                                    onSelect={() => void handleDeleteColumn(col.status)}
+                                    key={p.id}
+                                    onSelect={(e) => {
+                                      e.preventDefault();
+                                      void handleToggleColumnListener(col, p.id);
+                                    }}
                                   >
-                                    <Icon icon={Delete02Icon} className="size-3.5" aria-hidden="true" />
-                                    Remove status
+                                    <Icon
+                                      icon={Robot01Icon}
+                                      className="size-3.5 shrink-0 text-blue-500 dark:text-blue-400"
+                                      aria-hidden="true"
+                                    />
+                                    <FadeText className="flex-1 text-xs">{p.label}</FadeText>
+                                    {active && (
+                                      <Icon icon={Tick02Icon} className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
+                                    )}
                                   </DropdownMenuItem>
-                                </>
-                              )}
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        )}
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          aria-label={`Add task to ${col.label}`}
-                          title={`Add task to ${col.label}`}
-                          onClick={() => (isAdding ? cancelQuickAdd() : openQuickAdd(col.status))}
-                          className="size-6 shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/col:opacity-100 focus-visible:opacity-100"
-                        >
-                          <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
-                        </Button>
-                      </div>
+                                );
+                              })
+                            )}
+                            {col.status !== "queued" && col.status !== "done" && (
+                              <>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem
+                                  className="text-destructive focus:text-destructive"
+                                  onSelect={() => void handleDeleteColumn(col.status)}
+                                >
+                                  <Icon icon={Delete02Icon} className="size-3.5" aria-hidden="true" />
+                                  Remove status
+                                </DropdownMenuItem>
+                              </>
+                            )}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      ) : null}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`Add task to ${col.label}`}
+                        title={`Add task to ${col.label}`}
+                        onClick={() => (isAdding ? cancelQuickAdd() : openQuickAdd(col.status))}
+                        className="size-6 shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/col:opacity-100 focus-visible:opacity-100"
+                      >
+                        <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
+                      </Button>
                     </div>
-                    {col.listeners.length > 0 && (
-                      <div className="mt-1 flex items-center gap-1.5 text-2xs text-muted-foreground">
-                        <Icon icon={Robot01Icon} className="size-3 shrink-0 text-blue-500/80 dark:text-blue-400/80" aria-hidden="true" />
-                        <FadeText className="min-w-0">
-                          {col.listeners.map((l) => l.label).join(" · ")}
-                        </FadeText>
-                      </div>
-                    )}
                   </div>
 
                   {/* Cards */}

@@ -22,11 +22,11 @@ const (
 
 // ProfileCandidate represents an active Work Profile eligible for @mention dispatch.
 type ProfileCandidate struct {
-	ID              string
-	Slug            string
-	Label           string
-	SessionMode     string // "per_task" (Model B) | "singleton" (Model A Unified Brain)
-	SingletonChatID string
+	ID              string `json:"id"`
+	Slug            string `json:"slug"`
+	Label           string `json:"label"`
+	SessionMode     string `json:"session_mode,omitempty"` // "per_task" (Model B) | "singleton" (Model A Unified Brain)
+	SingletonChatID string `json:"singleton_chat_id,omitempty"`
 }
 
 // PassiveEchoNotifier delivers a wake:false FYI event to a parent singleton
