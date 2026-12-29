@@ -500,7 +500,7 @@ export function ChannelMentionPopover({
     <div
       role="listbox"
       aria-label="Mention an agent, person, project, space, or channel"
-      className="absolute bottom-full left-0 z-50 mb-2 max-h-72 w-72 overflow-y-auto rounded-xl border border-border bg-popover py-1 text-popover-foreground shadow-lg"
+      className="absolute bottom-full left-0 z-50 mb-2 max-h-72 w-72 overflow-y-auto rounded-xl border border-border bg-card py-1 text-card-foreground shadow-lg"
     >
       {options.map((option, idx) => {
         const showHeader = idx === 0 || options[idx - 1]?.kind !== option.kind;
