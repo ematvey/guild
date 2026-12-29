@@ -436,36 +436,6 @@ export function ChannelBoardView({
     void handleMoveStatus(task, status);
   };
 
-  const renderStatusPicker = (task: ChannelTask) => (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          onClick={(e) => e.stopPropagation()}
-          aria-label={`Change status for ${task.title}`}
-          title={getTaskStatusMeta(task.status).label}
-          className="flex size-6 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-accent/70"
-        >
-          <TaskStatusIcon status={task.status} className="size-3.5" />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-44" onClick={(e) => e.stopPropagation()}>
-        {CHANNEL_TASK_COLUMNS.map((col) => (
-          <DropdownMenuItem
-            key={col.status}
-            onSelect={() => void handleMoveStatus(task, col.status)}
-          >
-            <TaskStatusIcon status={col.status} className="size-3.5" />
-            <span className="flex-1">{col.label}</span>
-            {col.status === task.status && (
-              <Icon icon={Tick02Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
-            )}
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-
   const renderAssigneePicker = (task: ChannelTask, compact = false) => {
     const hasAssignee = Boolean(task.assignee_id && task.assignee_label);
     return (
@@ -903,12 +873,10 @@ export function ChannelBoardView({
                               onSelectTask(task.id);
                             }
                           }}
-                          className={`group/row flex h-10 cursor-pointer items-center gap-2.5 border-b border-border/40 px-4 transition-colors ${
+                          className={`group/row flex h-10 cursor-pointer items-center gap-2.5 border-b border-border/40 px-4 pl-9 transition-colors ${
                             isSelected ? "bg-accent/50" : "hover:bg-accent/25"
                           }`}
                         >
-                          {renderStatusPicker(task)}
-
                           <div className="flex min-w-0 flex-1 items-baseline gap-2.5">
                             <FadeText
                               className={`min-w-0 text-sm font-medium ${
