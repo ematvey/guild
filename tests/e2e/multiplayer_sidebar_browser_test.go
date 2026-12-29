@@ -486,6 +486,29 @@ func TestMultiplayerSidebarAndTasksBrowserAudit(t *testing.T) {
 	s.assertClean("08-work-task-drawer")
 	s.maybeScreenshot("08-work-task-drawer")
 
+	// 8b. 08b-work-task-fullscreen.png (expand Task Detail Drawer to full-screen 2-column view)
+	s.resetAudit()
+	s.ab("find", "role", "button", "click", "--name", "Expand to full view")
+	time.Sleep(400 * time.Millisecond)
+	fullScreenCheck := s.evalString(`(() => {
+		const exitBtn = document.querySelector('button[aria-label="Exit full view"]');
+		const drawer = exitBtn ? exitBtn.closest('aside') : null;
+		return JSON.stringify({
+			hasExitBtn: Boolean(exitBtn),
+			width: drawer ? Math.round(drawer.getBoundingClientRect().width) : 0
+		});
+	})()`)
+	t.Logf("[audit 08b-work-task-fullscreen] %s", fullScreenCheck)
+	if !strings.Contains(fullScreenCheck, `"hasExitBtn":true`) {
+		t.Errorf("08b-work-task-fullscreen: expected full-screen task view: %s", fullScreenCheck)
+	}
+	assertLayoutAudit(t, s, "08b-work-task-fullscreen")
+	s.assertClean("08b-work-task-fullscreen")
+	s.maybeScreenshot("08b-work-task-fullscreen")
+	// Exit full view back to drawer before navigating to Project.
+	s.ab("find", "role", "button", "click", "--name", "Exit full view")
+	time.Sleep(250 * time.Millisecond)
+
 	// 9. 09-project-overview.png (click Guild Core in Work -> Projects)
 	s.resetAudit()
 	s.ab("eval", `(() => {
@@ -549,13 +572,32 @@ func TestMultiplayerSidebarAndTasksBrowserAudit(t *testing.T) {
 	s.assertClean("11-knowledge-spaces")
 	s.maybeScreenshot("11-knowledge-spaces")
 
-	// 12. 12-attention.png (click Attention rail icon)
+	// 12. 12-attention.png (click Inbox rail icon; verify secondary sidebar auto-collapses and Split Inbox renders list + detail)
 	s.resetAudit()
 	s.ab("eval", `(() => {
-		const btn = document.querySelector('nav[aria-label="Workspace sections"] button[title="Attention"]');
+		const btn = document.querySelector('nav[aria-label="Workspace sections"] button[title="Inbox"]');
 		if (btn) btn.click();
 	})()`)
+	s.waitForText("Review Q4 architecture RFC", 8*time.Second)
 	time.Sleep(500 * time.Millisecond)
+	inboxCheck := s.evalString(`(() => {
+		const sb = document.querySelector('#work-sidebar');
+		const sbWidth = sb ? Math.round(sb.getBoundingClientRect().width) : -1;
+		const text = document.body.innerText || '';
+		return JSON.stringify({
+			secondarySidebarCollapsed: sbWidth === 0,
+			hasInboxHeader: text.includes('Inbox'),
+			hasTaskInInbox: text.includes('Review Q4 architecture RFC'),
+			hasActivityInDetail: text.includes('Activity')
+		});
+	})()`)
+	t.Logf("[audit 12-attention] %s", inboxCheck)
+	if !strings.Contains(inboxCheck, `"secondarySidebarCollapsed":true`) ||
+		!strings.Contains(inboxCheck, `"hasInboxHeader":true`) ||
+		!strings.Contains(inboxCheck, `"hasTaskInInbox":true`) ||
+		!strings.Contains(inboxCheck, `"hasActivityInDetail":true`) {
+		t.Errorf("12-attention: failed split inbox assertions: %s", inboxCheck)
+	}
 	assertLayoutAudit(t, s, "12-attention")
 	s.assertClean("12-attention")
 	s.maybeScreenshot("12-attention")

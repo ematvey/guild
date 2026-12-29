@@ -211,6 +211,11 @@ export function ChannelView({
   const [editBusy, setEditBusy] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [taskFullScreen, setTaskFullScreen] = useState(false);
+
+  useEffect(() => {
+    if (!taskId || view !== "board") setTaskFullScreen(false);
+  }, [taskId, view]);
 
   const scrollerRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -520,8 +525,12 @@ export function ChannelView({
 
   return (
     <div className="guild-chat-surface flex min-h-0 flex-1 overflow-hidden bg-background text-foreground">
-      {/* Main channel pane (hidden on < md when a right-hand drawer is open) */}
-      <div className={`min-h-0 min-w-0 flex-1 flex-col ${drawerOpen ? "hidden md:flex" : "flex"}`}>
+      {/* Main channel pane (hidden on < md when a right-hand drawer is open, or always when taskFullScreen) */}
+      <div
+        className={`min-h-0 min-w-0 flex-1 flex-col ${
+          drawerOpen ? (taskDrawerOpen && taskFullScreen ? "hidden" : "hidden md:flex") : "flex"
+        }`}
+      >
         {/* 44px shared toolbar row */}
         <header
           {...titleBarDragDeep}
@@ -967,6 +976,8 @@ export function ChannelView({
           channelId={channelId}
           taskId={taskId}
           tasks={tasks}
+          fullScreen={taskFullScreen}
+          onToggleFullScreen={() => setTaskFullScreen((v) => !v)}
           onClose={() => onCloseTask?.()}
           onOpenChat={onOpenChat}
           onOpenSourceMessage={(messageId) => onOpenThread?.(messageId)}

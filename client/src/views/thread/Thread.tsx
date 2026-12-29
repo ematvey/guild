@@ -476,7 +476,7 @@ function ThreadView(props: ThreadProps) {
       />
     </RoutePage>
   ) : route.attentionPage ? (
-    <RoutePage title="Attention" onOpenDrawer={openDrawerFromContent}>
+    <RoutePage title="Inbox" onOpenDrawer={openDrawerFromContent}>
       <AttentionPage onOpenChat={openChat} onOpenChannel={openChannel} />
     </RoutePage>
   ) : route.tasksPage ? (

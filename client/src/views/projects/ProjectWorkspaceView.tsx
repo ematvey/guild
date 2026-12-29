@@ -336,6 +336,11 @@ export function ProjectWorkspaceView({
   const archivedProjects = archivedProjectsStore.use();
   const { tasks: projectTasks, loaded: projectTasksLoaded } = useProjectTasks(projectId);
   const [taskPeople, setTaskPeople] = useState<TaskAssigneePerson[]>([]);
+  const [taskFullScreen, setTaskFullScreen] = useState(false);
+
+  useEffect(() => {
+    if (!taskId || view !== "tasks") setTaskFullScreen(false);
+  }, [taskId, view]);
 
   useEffect(() => {
     if (projectTasksLoaded) return;
@@ -1035,7 +1040,11 @@ export function ProjectWorkspaceView({
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background">
-      <div className={`min-h-0 min-w-0 flex-1 flex-col ${taskDrawerOpen ? "hidden md:flex" : "flex"}`}>
+      <div
+        className={`min-h-0 min-w-0 flex-1 flex-col ${
+          taskDrawerOpen ? (taskFullScreen ? "hidden" : "hidden md:flex") : "flex"
+        }`}
+      >
       {/* Unified top bar on Project Home (liquid-glass overlay on Overview, in-flow bar on Tasks) */}
       <div
         {...titleBarDragDeep}
@@ -1925,6 +1934,8 @@ export function ProjectWorkspaceView({
         <ChannelTaskDrawer
           taskId={taskId}
           tasks={projectTasks}
+          fullScreen={taskFullScreen}
+          onToggleFullScreen={() => setTaskFullScreen((v) => !v)}
           onClose={() => onCloseTask?.()}
           onOpenChat={onOpenChat}
         />

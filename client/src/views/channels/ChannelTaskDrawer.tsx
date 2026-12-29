@@ -13,7 +13,9 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import {
+  ArrowExpand01Icon,
   ArrowLeft02Icon,
+  ArrowShrink01Icon,
   ArrowUp02Icon,
   AtIcon,
   Cancel01Icon,
@@ -114,6 +116,9 @@ export function ChannelTaskDrawer({
   channelId = null,
   taskId,
   tasks,
+  fullScreen = false,
+  onToggleFullScreen,
+  embedded = false,
   onClose,
   onOpenChat,
   onOpenSourceMessage,
@@ -121,6 +126,9 @@ export function ChannelTaskDrawer({
   channelId?: string | null;
   taskId: string;
   tasks: ChannelTask[];
+  fullScreen?: boolean;
+  onToggleFullScreen?: () => void;
+  embedded?: boolean;
   onClose: () => void;
   onOpenChat?: (chatId: string) => void;
   onOpenSourceMessage?: (messageId: string) => void;
@@ -226,8 +234,9 @@ export function ChannelTaskDrawer({
     el.style.height = `${Math.max(el.scrollHeight, 84)}px`;
   }, [description, task?.id]);
 
-  // Escape closes the drawer when not editing a field.
+  // Escape closes the drawer when not editing a field (disabled when embedded in Inbox).
   useEffect(() => {
+    if (embedded) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || deleteOpen || event.defaultPrevented) return;
       const target = event.target as HTMLElement | null;
@@ -239,7 +248,7 @@ export function ChannelTaskDrawer({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose, deleteOpen]);
+  }, [onClose, deleteOpen, embedded]);
 
   // Reset activity state when switching tasks.
   useEffect(() => {
@@ -487,21 +496,701 @@ export function ChannelTaskDrawer({
   const statusMeta = task ? getTaskStatusMeta(task.status) : null;
   const hasAssignee = Boolean(task?.assignee_id && task?.assignee_label);
   const isProfileAssignee = task?.assignee_type === "profile" && Boolean(task.assignee_id);
+  const isExpanded = fullScreen || embedded;
+
+  const titleAndDescription = task && (
+    <div className="space-y-2.5">
+      <input
+        type="text"
+        value={title}
+        onChange={(e) => setTitle(e.target.value)}
+        onBlur={() => void saveTextChanges()}
+        onKeyDown={handleTitleKeyDown}
+        placeholder="Task title"
+        aria-label="Task title"
+        className={`w-full border-0 bg-transparent font-semibold leading-snug text-foreground placeholder:text-muted-foreground/60 shadow-none outline-none ${
+          isExpanded ? "text-xl" : "text-lg"
+        }`}
+      />
+      <textarea
+        ref={descRef}
+        rows={3}
+        value={description}
+        onChange={(e) => setDescription(e.target.value)}
+        onBlur={() => void saveTextChanges()}
+        onKeyDown={handleDescKeyDown}
+        placeholder="Add description…"
+        aria-label="Task description"
+        className="w-full resize-none border-0 bg-transparent p-0 text-sm leading-relaxed text-foreground/90 placeholder:text-muted-foreground/60 shadow-none outline-none"
+      />
+      {(textDirty || savingText) && (
+        <div className="flex items-center justify-end gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={savingText || !title.trim()}
+            onClick={() => void saveTextChanges()}
+            className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
+          >
+            {savingText ? "Saving…" : "Save changes"}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+
+  const agentCallout = task && isProfileAssignee && (
+    <div className="flex items-center justify-between gap-3 rounded-lg border border-border/50 bg-muted/20 px-3 py-2.5">
+      <div className="flex min-w-0 items-center gap-2">
+        <Icon
+          icon={Robot01Icon}
+          className="size-4 shrink-0 text-blue-600 dark:text-blue-400"
+          aria-hidden="true"
+        />
+        <div className="min-w-0">
+          <FadeText className="text-sm font-medium text-foreground">
+            {task.assignee_label}
+          </FadeText>
+          <p className="text-xs text-muted-foreground">
+            {task.chat_id ? "Linked execution thread ready" : "Assigned agent"}
+          </p>
+        </div>
+      </div>
+      <Button
+        type="button"
+        size="sm"
+        disabled={running}
+        onClick={() => void handleRunAgent()}
+        className="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
+      >
+        {running ? (
+          <Spinner className="size-3.5" />
+        ) : (
+          <Icon icon={PlayIcon} className="size-3.5" aria-hidden="true" />
+        )}
+        <span>{running ? "Starting…" : "Run"}</span>
+      </Button>
+    </div>
+  );
+
+  const propertyGrid = task && (
+    <div className="grid grid-cols-[96px_1fr] items-center gap-y-1.5 text-sm">
+      {/* Status */}
+      <span className="text-xs text-muted-foreground">Status</span>
+      <div>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex h-7 max-w-full items-center gap-2 rounded-md px-2 -ml-2 text-sm text-foreground transition-colors hover:bg-accent/50"
+            >
+              <TaskStatusIcon status={task.status} className="size-3.5" />
+              <span>{statusMeta?.label}</span>
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-48">
+            {CHANNEL_TASK_COLUMNS.map((col) => (
+              <DropdownMenuItem
+                key={col.status}
+                onSelect={() => void handleStatusChange(col.status)}
+              >
+                <TaskStatusIcon status={col.status} className="size-3.5" />
+                <span className="flex-1">{col.label}</span>
+                {col.status === task.status && (
+                  <Icon
+                    icon={Tick02Icon}
+                    className="size-3.5 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                )}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+
+      {/* Assignee */}
+      <span className="text-xs text-muted-foreground">Assignee</span>
+      <div className="min-w-0">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex h-7 max-w-full items-center gap-2 rounded-md px-2 -ml-2 text-sm transition-colors hover:bg-accent/50"
+            >
+              {hasAssignee ? (
+                <>
+                  {task.assignee_type === "profile" ? (
+                    <Icon
+                      icon={Robot01Icon}
+                      className="size-3.5 shrink-0 text-blue-600 dark:text-blue-400"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Avatar
+                      name={task.assignee_label}
+                      className="size-4 shrink-0 rounded-full text-3xs"
+                    />
+                  )}
+                  <FadeText className="min-w-0 text-foreground">
+                    {task.assignee_label}
+                  </FadeText>
+                </>
+              ) : (
+                <span className="text-muted-foreground">Unassigned</span>
+              )}
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="max-h-72 w-56 overflow-y-auto">
+            <DropdownMenuItem
+              onSelect={() => void handleAssigneeChange(null, null, "")}
+            >
+              <span className="flex-1 text-muted-foreground">Unassigned</span>
+              {!hasAssignee && (
+                <Icon
+                  icon={Tick02Icon}
+                  className="size-3.5 text-muted-foreground"
+                  aria-hidden="true"
+                />
+              )}
+            </DropdownMenuItem>
+            {profiles.length > 0 && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+                  Agents
+                </DropdownMenuLabel>
+                {profiles.map((p) => {
+                  const selected =
+                    task.assignee_type === "profile" && task.assignee_id === p.id;
+                  return (
+                    <DropdownMenuItem
+                      key={p.id}
+                      onSelect={() =>
+                        void handleAssigneeChange("profile", p.id, p.label)
+                      }
+                    >
+                      <Icon
+                        icon={Robot01Icon}
+                        className="size-3.5 shrink-0 text-blue-600 dark:text-blue-400"
+                        aria-hidden="true"
+                      />
+                      <FadeText className="min-w-0 flex-1">{p.label}</FadeText>
+                      {selected && (
+                        <Icon
+                          icon={Tick02Icon}
+                          className="size-3.5 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </DropdownMenuItem>
+                  );
+                })}
+              </>
+            )}
+            {members.length > 0 && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+                  People
+                </DropdownMenuLabel>
+                {members.map((m) => {
+                  const label = m.label || m.email || m.id;
+                  const selected =
+                    task.assignee_type === "member" && task.assignee_id === m.id;
+                  return (
+                    <DropdownMenuItem
+                      key={m.id}
+                      onSelect={() => void handleAssigneeChange("member", m.id, label)}
+                    >
+                      <Avatar
+                        src={m.avatar_url ?? undefined}
+                        name={label}
+                        className="size-4 shrink-0 rounded-full text-3xs"
+                      />
+                      <FadeText className="min-w-0 flex-1">{label}</FadeText>
+                      {selected && (
+                        <Icon
+                          icon={Tick02Icon}
+                          className="size-3.5 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </DropdownMenuItem>
+                  );
+                })}
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+
+      {/* Project */}
+      <span className="text-xs text-muted-foreground">Project</span>
+      <div className="min-w-0">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex h-7 max-w-full items-center gap-2 rounded-md px-2 -ml-2 text-sm transition-colors hover:bg-accent/50"
+            >
+              {selectedProject ? (
+                <>
+                  <Icon
+                    icon={Folder01Icon}
+                    className="size-3.5 shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <FadeText className="min-w-0 text-foreground">
+                    {selectedProject.name}
+                  </FadeText>
+                </>
+              ) : (
+                <span className="text-muted-foreground">None</span>
+              )}
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="max-h-64 w-60 overflow-y-auto">
+            <DropdownMenuItem onSelect={() => void handleProjectChange(null)}>
+              <span className="flex-1 text-muted-foreground">None</span>
+              {!task.project_id && (
+                <Icon
+                  icon={Tick02Icon}
+                  className="size-3.5 text-muted-foreground"
+                  aria-hidden="true"
+                />
+              )}
+            </DropdownMenuItem>
+            {projects.length > 0 && <DropdownMenuSeparator />}
+            {projects.map((proj) => (
+              <DropdownMenuItem
+                key={proj.id}
+                onSelect={() => void handleProjectChange(proj.id)}
+              >
+                <Icon
+                  icon={Folder01Icon}
+                  className="size-3.5 shrink-0 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <FadeText className="min-w-0 flex-1">{proj.name}</FadeText>
+                {task.project_id === proj.id && (
+                  <Icon
+                    icon={Tick02Icon}
+                    className="size-3.5 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                )}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+
+      {/* Channel */}
+      <span className="text-xs text-muted-foreground">Channel</span>
+      <div className="min-w-0">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex h-7 max-w-full items-center gap-2 rounded-md px-2 -ml-2 text-sm transition-colors hover:bg-accent/50"
+            >
+              {selectedChannel ? (
+                <>
+                  <Icon
+                    icon={selectedChannel.visibility === "private" ? LockIcon : HashtagIcon}
+                    className="size-3.5 shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <FadeText className="min-w-0 text-foreground">
+                    {selectedChannel.name}
+                  </FadeText>
+                </>
+              ) : (
+                <span className="text-muted-foreground">None</span>
+              )}
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="max-h-64 w-60 overflow-y-auto">
+            <DropdownMenuItem onSelect={() => void handleChannelChange(null)}>
+              <span className="flex-1 text-muted-foreground">None</span>
+              {!task.channel_id && (
+                <Icon
+                  icon={Tick02Icon}
+                  className="size-3.5 text-muted-foreground"
+                  aria-hidden="true"
+                />
+              )}
+            </DropdownMenuItem>
+            {channels.length > 0 && <DropdownMenuSeparator />}
+            {channels.map((ch) => (
+              <DropdownMenuItem
+                key={ch.id}
+                onSelect={() => void handleChannelChange(ch.id)}
+              >
+                <Icon
+                  icon={ch.visibility === "private" ? LockIcon : HashtagIcon}
+                  className="size-3.5 shrink-0 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <FadeText className="min-w-0 flex-1">{ch.name}</FadeText>
+                {task.channel_id === ch.id && (
+                  <Icon
+                    icon={Tick02Icon}
+                    className="size-3.5 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                )}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+
+      {/* Blocked by */}
+      <span className="text-xs text-muted-foreground">Blocked by</span>
+      <div className="min-w-0">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex h-7 max-w-full items-center gap-2 rounded-md px-2 -ml-2 text-sm transition-colors hover:bg-accent/50"
+            >
+              {blockedByTask ? (
+                <>
+                  <TaskStatusIcon status={blockedByTask.status} className="size-3.5" />
+                  <FadeText className="min-w-0 text-foreground">
+                    {blockedByTask.title}
+                  </FadeText>
+                </>
+              ) : (
+                <span className="text-muted-foreground">None</span>
+              )}
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="max-h-64 w-60 overflow-y-auto">
+            <DropdownMenuItem onSelect={() => void handleDependencyChange(null)}>
+              <span className="flex-1 text-muted-foreground">None</span>
+              {!task.blocked_by_task_id && (
+                <Icon
+                  icon={Tick02Icon}
+                  className="size-3.5 text-muted-foreground"
+                  aria-hidden="true"
+                />
+              )}
+            </DropdownMenuItem>
+            {otherTasks.length > 0 && <DropdownMenuSeparator />}
+            {otherTasks.map((other) => (
+              <DropdownMenuItem
+                key={other.id}
+                onSelect={() => void handleDependencyChange(other.id)}
+              >
+                <TaskStatusIcon status={other.status} className="size-3.5" />
+                <FadeText className="min-w-0 flex-1">{other.title}</FadeText>
+                {task.blocked_by_task_id === other.id && (
+                  <Icon
+                    icon={Tick02Icon}
+                    className="size-3.5 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                )}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+
+      {/* Claimed / Claim */}
+      <span className="text-xs text-muted-foreground">Claimed</span>
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="text-sm text-foreground">
+          {task.claimed_by_label || (
+            <span className="text-muted-foreground">Unclaimed</span>
+          )}
+        </span>
+        {task.status === "queued" && (
+          <button
+            type="button"
+            disabled={claiming}
+            onClick={() => void handleClaim()}
+            className="text-xs font-medium text-blue-600 transition-opacity hover:underline disabled:opacity-50 dark:text-blue-400"
+          >
+            {claiming ? "Claiming…" : "Claim"}
+          </button>
+        )}
+      </div>
+
+      {/* Linked execution thread */}
+      {task.chat_id && onOpenChat && (
+        <>
+          <span className="text-xs text-muted-foreground">Thread</span>
+          <div>
+            <button
+              type="button"
+              onClick={() => onOpenChat(task.chat_id!)}
+              className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 -ml-2 text-sm text-blue-600 transition-colors hover:bg-accent/50 dark:text-blue-400"
+            >
+              <Icon icon={Message01Icon} className="size-3.5" aria-hidden="true" />
+              <span>Open execution thread</span>
+            </button>
+          </div>
+        </>
+      )}
+
+      {/* Source message */}
+      {task.source_message_id && onOpenSourceMessage && (
+        <>
+          <span className="text-xs text-muted-foreground">Source</span>
+          <div>
+            <button
+              type="button"
+              onClick={() => onOpenSourceMessage(task.source_message_id!)}
+              className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 -ml-2 text-sm text-blue-600 transition-colors hover:bg-accent/50 dark:text-blue-400"
+            >
+              <Icon icon={LinkSquare01Icon} className="size-3.5" aria-hidden="true" />
+              <span>View channel message</span>
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+
+  const activitySection = task && (
+    <section aria-label="Activity" className="border-t border-border/50 pt-4">
+      <h3 className="text-xs font-medium text-muted-foreground">Activity</h3>
+      {!commentsLoaded && comments.length === 0 ? (
+        <div className="flex items-center justify-center py-6 text-muted-foreground">
+          <Spinner className="size-4" />
+        </div>
+      ) : comments.length === 0 ? (
+        <p className="mt-2.5 text-xs text-muted-foreground/75">
+          {task.created_by_label ? `Created by ${task.created_by_label}` : "Task created"}
+          {task.created_at ? ` · ${formatRelativeTime(task.created_at)}` : ""}
+        </p>
+      ) : (
+        <div className="mt-3 space-y-3">
+          {comments.map((item) => {
+            const itemKey = commentStableKeysRef.current.get(item.id) ?? item.id;
+            if (item.kind === "event") {
+              return (
+                <div
+                  key={itemKey}
+                  className="flex items-start gap-2 text-xs text-muted-foreground"
+                >
+                  <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
+                    {item.author_profile_id ? (
+                      <Icon
+                        icon={Robot01Icon}
+                        className="size-3.5 text-blue-600 dark:text-blue-400"
+                        aria-hidden="true"
+                      />
+                    ) : item.author_avatar_url || item.author_label ? (
+                      <Avatar
+                        src={item.author_avatar_url}
+                        name={item.author_label}
+                        className="size-4 rounded-full text-3xs"
+                      />
+                    ) : (
+                      <span
+                        aria-hidden="true"
+                        className="size-1.5 rounded-full bg-muted-foreground/50"
+                      />
+                    )}
+                  </span>
+                  <p className="min-w-0 flex-1 leading-relaxed">
+                    {item.author_label && (
+                      <strong className="font-medium text-foreground/80">
+                        {item.author_label}
+                      </strong>
+                    )}{" "}
+                    <span>{item.body}</span>
+                    {item.created_at && (
+                      <span className="text-muted-foreground/75">
+                        {" · "}
+                        <time
+                          dateTime={item.created_at}
+                          title={formatShortDate(item.created_at)}
+                        >
+                          {formatRelativeTime(item.created_at)}
+                        </time>
+                      </span>
+                    )}
+                  </p>
+                </div>
+              );
+            }
+
+            return (
+              <article key={itemKey} className="flex gap-2.5">
+                <div className="pt-0.5">
+                  {item.author_profile_id ? (
+                    <span
+                      aria-hidden="true"
+                      className="flex size-6 shrink-0 items-center justify-center rounded-md bg-blue-500/10 text-blue-600 dark:bg-blue-400/15 dark:text-blue-400"
+                    >
+                      <Icon icon={Robot01Icon} className="size-3.5" aria-hidden="true" />
+                    </span>
+                  ) : (
+                    <Avatar
+                      src={item.author_avatar_url}
+                      name={item.author_label}
+                      className="size-6 rounded-md text-2xs"
+                    />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline gap-1.5">
+                    <ChannelAuthorTrigger
+                      authorLabel={item.author_label}
+                      authorUserId={item.author_user_id}
+                      authorProfileId={item.author_profile_id}
+                      authorAvatarUrl={item.author_avatar_url}
+                      members={members}
+                      onMention={mentions.insertMentionHandle}
+                    />
+                    {item.author_profile_id ? (
+                      <span className="text-xs text-muted-foreground">
+                        Agent ·{" "}
+                        <time
+                          dateTime={item.created_at}
+                          title={formatShortDate(item.created_at)}
+                        >
+                          {formatRelativeTime(item.created_at)}
+                        </time>
+                      </span>
+                    ) : (
+                      <time
+                        dateTime={item.created_at}
+                        title={formatShortDate(item.created_at)}
+                        className="text-xs text-muted-foreground"
+                      >
+                        {formatRelativeTime(item.created_at)}
+                      </time>
+                    )}
+                  </div>
+                  <ChannelMessageBody
+                    body={item.body}
+                    className="mt-0.5"
+                    members={members}
+                    onNavigatePath={navigateInternalPath}
+                    onMention={mentions.insertMentionHandle}
+                  />
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+
+  const commentComposer = task && (
+    <div className="relative">
+      <ChannelMentionPopover
+        open={mentions.isOpen}
+        options={mentions.options}
+        activeIndex={mentions.activeIndex}
+        onHoverIndex={mentions.setActiveIndex}
+        onSelect={mentions.selectOption}
+      />
+      <div className="rounded-2xl bg-[var(--chat-composer-background,var(--secondary))] p-2">
+        <div className="relative">
+          <ChannelComposerBackdrop
+            draft={commentDraft}
+            members={members}
+            backdropRef={commentBackdropRef}
+            className="px-2 pb-1 pt-1 font-sans text-sm leading-5"
+          />
+          <textarea
+            ref={commentInputRef}
+            rows={1}
+            value={commentDraft}
+            onChange={(e) => {
+              setCommentDraft(e.target.value);
+              setCommentCursorPos(e.target.selectionStart ?? e.target.value.length);
+              mentions.resetDismissed();
+              autoResizeCommentInput();
+              if (commentBackdropRef.current) {
+                commentBackdropRef.current.scrollTop = e.currentTarget.scrollTop;
+              }
+            }}
+            onScroll={(e) => {
+              if (commentBackdropRef.current) {
+                commentBackdropRef.current.scrollTop = e.currentTarget.scrollTop;
+              }
+            }}
+            onSelect={(e) => {
+              setCommentCursorPos(e.currentTarget.selectionStart ?? commentDraft.length);
+            }}
+            onKeyDown={handleCommentKeyDown}
+            placeholder="Comment or @mention an agent…"
+            aria-label="Add task comment"
+            className="relative z-10 min-h-7 max-h-36 w-full resize-none border-0 bg-transparent px-2 pb-1 pt-1 font-sans text-sm leading-5 text-foreground placeholder:text-muted-foreground shadow-none outline-none"
+          />
+        </div>
+        <div className="flex items-center justify-between px-1 pt-1">
+          <div className="flex items-center gap-0.5">
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              aria-label="Mention person, agent, project, or space"
+              title="Mention"
+              onClick={() => mentions.triggerMention()}
+              className="size-7 shrink-0 rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+            >
+              <Icon icon={AtIcon} className="size-3.5" aria-hidden="true" />
+            </Button>
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              aria-label="Reference channel"
+              title="Reference channel"
+              onClick={() => mentions.triggerChannelReference()}
+              className="size-7 shrink-0 rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+            >
+              <Icon icon={HashtagIcon} className="size-3.5" aria-hidden="true" />
+            </Button>
+          </div>
+          <Button
+            type="button"
+            size="icon"
+            disabled={!commentDraft.trim() || sendingComment}
+            aria-label="Post comment"
+            title="Post comment"
+            onClick={() => void handleSendComment()}
+            className="size-7 shrink-0 rounded-full bg-foreground text-background hover:bg-foreground/90 disabled:opacity-35"
+          >
+            <Icon icon={ArrowUp02Icon} className="size-3.5" aria-hidden="true" />
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
 
   return (
     <aside
       aria-label="Task details"
-      style={{ "--task-drawer-w": `${drawerWidth}px` } as CSSProperties}
-      className="relative flex min-h-0 w-full shrink-0 flex-col border-border/60 bg-background md:w-[var(--task-drawer-w)] md:border-l"
+      style={isExpanded ? undefined : ({ "--task-drawer-w": `${drawerWidth}px` } as CSSProperties)}
+      className={
+        isExpanded
+          ? "relative flex min-h-0 min-w-0 w-full flex-1 flex-col bg-background"
+          : "relative flex min-h-0 w-full shrink-0 flex-col border-border/60 bg-background md:w-[var(--task-drawer-w)] md:border-l"
+      }
     >
       {/* Left-edge drag resize handle */}
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize task drawer"
-        onMouseDown={startResize}
-        className="absolute inset-y-0 -left-1 z-20 hidden w-2 cursor-col-resize transition-colors hover:bg-ring/40 active:bg-ring/60 md:block"
-      />
+      {!isExpanded && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize task drawer"
+          onMouseDown={startResize}
+          className="absolute inset-y-0 -left-1 z-20 hidden w-2 cursor-col-resize transition-colors hover:bg-ring/40 active:bg-ring/60 md:block"
+        />
+      )}
 
       {/* 44px minimal header */}
       <header
@@ -513,8 +1202,8 @@ export function ChannelTaskDrawer({
             type="button"
             variant="ghost"
             size="icon"
-            aria-label="Back to tasks"
-            title="Back to tasks"
+            aria-label={embedded ? "Back to inbox" : "Back to tasks"}
+            title={embedded ? "Back to inbox" : "Back to tasks"}
             onClick={onClose}
             className="size-7 text-muted-foreground hover:text-foreground md:hidden"
           >
@@ -531,6 +1220,23 @@ export function ChannelTaskDrawer({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {onToggleFullScreen && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={fullScreen ? "Exit full view" : "Expand to full view"}
+              title={fullScreen ? "Exit full view" : "Expand to full view"}
+              onClick={onToggleFullScreen}
+              className="size-7 text-muted-foreground hover:text-foreground"
+            >
+              <Icon
+                icon={fullScreen ? ArrowShrink01Icon : ArrowExpand01Icon}
+                className="size-4"
+                aria-hidden="true"
+              />
+            </Button>
+          )}
           {task && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -581,705 +1287,86 @@ export function ChannelTaskDrawer({
               </DropdownMenuContent>
             </DropdownMenu>
           )}
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label="Close task"
-            title="Close task"
-            onClick={onClose}
-            className="size-7 text-muted-foreground hover:text-foreground"
-          >
-            <Icon icon={Cancel01Icon} className="size-4" aria-hidden="true" />
-          </Button>
+          {!embedded && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="Close task"
+              title="Close task"
+              onClick={onClose}
+              className="size-7 text-muted-foreground hover:text-foreground"
+            >
+              <Icon icon={Cancel01Icon} className="size-4" aria-hidden="true" />
+            </Button>
+          )}
         </div>
       </header>
 
       {/* Body */}
-      <div
-        ref={bodyScrollerRef}
-        data-scrollable
-        className="min-h-0 flex-1 overflow-y-auto overscroll-none px-5 py-5"
-      >
-        {task === null ? (
-          <div className="py-8 text-sm text-muted-foreground">Task not found.</div>
-        ) : (
-          <div className="space-y-6">
-            {/* Borderless document canvas */}
-            <div className="space-y-2.5">
-              <input
-                type="text"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                onBlur={() => void saveTextChanges()}
-                onKeyDown={handleTitleKeyDown}
-                placeholder="Task title"
-                aria-label="Task title"
-                className="w-full border-0 bg-transparent text-lg font-semibold leading-snug text-foreground placeholder:text-muted-foreground/60 shadow-none outline-none"
-              />
-              <textarea
-                ref={descRef}
-                rows={3}
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                onBlur={() => void saveTextChanges()}
-                onKeyDown={handleDescKeyDown}
-                placeholder="Add description…"
-                aria-label="Task description"
-                className="w-full resize-none border-0 bg-transparent p-0 text-sm leading-relaxed text-foreground/90 placeholder:text-muted-foreground/60 shadow-none outline-none"
-              />
-              {(textDirty || savingText) && (
-                <div className="flex items-center justify-end gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    disabled={savingText || !title.trim()}
-                    onClick={() => void saveTextChanges()}
-                    className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
-                  >
-                    {savingText ? "Saving…" : "Save changes"}
-                  </Button>
-                </div>
-              )}
-            </div>
-
-            {/* Agent run callout when assigned to a Profile */}
-            {isProfileAssignee && (
-              <div className="flex items-center justify-between gap-3 rounded-lg border border-border/50 bg-muted/20 px-3 py-2.5">
-                <div className="flex min-w-0 items-center gap-2">
-                  <Icon
-                    icon={Robot01Icon}
-                    className="size-4 shrink-0 text-blue-600 dark:text-blue-400"
-                    aria-hidden="true"
-                  />
-                  <div className="min-w-0">
-                    <FadeText className="text-sm font-medium text-foreground">
-                      {task.assignee_label}
-                    </FadeText>
-                    <p className="text-xs text-muted-foreground">
-                      {task.chat_id ? "Linked execution thread ready" : "Assigned agent"}
-                    </p>
-                  </div>
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={running}
-                  onClick={() => void handleRunAgent()}
-                  className="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
-                >
-                  {running ? (
-                    <Spinner className="size-3.5" />
-                  ) : (
-                    <Icon icon={PlayIcon} className="size-3.5" aria-hidden="true" />
-                  )}
-                  <span>{running ? "Starting…" : "Run"}</span>
-                </Button>
-              </div>
-            )}
-
-            {/* Linear-style key-value property grid */}
-            <div className="border-t border-border/50 pt-4">
-              <div className="grid grid-cols-[96px_1fr] items-center gap-y-1.5 text-sm">
-                {/* Status */}
-                <span className="text-xs text-muted-foreground">Status</span>
-                <div>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <button
-                        type="button"
-                        className="inline-flex h-7 max-w-full items-center gap-2 rounded-md px-2 -ml-2 text-sm text-foreground transition-colors hover:bg-accent/50"
-                      >
-                        <TaskStatusIcon status={task.status} className="size-3.5" />
-                        <span>{statusMeta?.label}</span>
-                      </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" className="w-48">
-                      {CHANNEL_TASK_COLUMNS.map((col) => (
-                        <DropdownMenuItem
-                          key={col.status}
-                          onSelect={() => void handleStatusChange(col.status)}
-                        >
-                          <TaskStatusIcon status={col.status} className="size-3.5" />
-                          <span className="flex-1">{col.label}</span>
-                          {col.status === task.status && (
-                            <Icon
-                              icon={Tick02Icon}
-                              className="size-3.5 text-muted-foreground"
-                              aria-hidden="true"
-                            />
-                          )}
-                        </DropdownMenuItem>
-                      ))}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </div>
-
-                {/* Assignee */}
-                <span className="text-xs text-muted-foreground">Assignee</span>
-                <div className="min-w-0">
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <button
-                        type="button"
-                        className="inline-flex h-7 max-w-full items-center gap-2 rounded-md px-2 -ml-2 text-sm transition-colors hover:bg-accent/50"
-                      >
-                        {hasAssignee ? (
-                          <>
-                            {task.assignee_type === "profile" ? (
-                              <Icon
-                                icon={Robot01Icon}
-                                className="size-3.5 shrink-0 text-blue-600 dark:text-blue-400"
-                                aria-hidden="true"
-                              />
-                            ) : (
-                              <Avatar
-                                name={task.assignee_label}
-                                className="size-4 shrink-0 rounded-full text-3xs"
-                              />
-                            )}
-                            <FadeText className="min-w-0 text-foreground">
-                              {task.assignee_label}
-                            </FadeText>
-                          </>
-                        ) : (
-                          <span className="text-muted-foreground">Unassigned</span>
-                        )}
-                      </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" className="max-h-72 w-56 overflow-y-auto">
-                      <DropdownMenuItem
-                        onSelect={() => void handleAssigneeChange(null, null, "")}
-                      >
-                        <span className="flex-1 text-muted-foreground">Unassigned</span>
-                        {!hasAssignee && (
-                          <Icon
-                            icon={Tick02Icon}
-                            className="size-3.5 text-muted-foreground"
-                            aria-hidden="true"
-                          />
-                        )}
-                      </DropdownMenuItem>
-                      {profiles.length > 0 && (
-                        <>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
-                            Agents
-                          </DropdownMenuLabel>
-                          {profiles.map((p) => {
-                            const selected =
-                              task.assignee_type === "profile" && task.assignee_id === p.id;
-                            return (
-                              <DropdownMenuItem
-                                key={p.id}
-                                onSelect={() =>
-                                  void handleAssigneeChange("profile", p.id, p.label)
-                                }
-                              >
-                                <Icon
-                                  icon={Robot01Icon}
-                                  className="size-3.5 shrink-0 text-blue-600 dark:text-blue-400"
-                                  aria-hidden="true"
-                                />
-                                <FadeText className="min-w-0 flex-1">{p.label}</FadeText>
-                                {selected && (
-                                  <Icon
-                                    icon={Tick02Icon}
-                                    className="size-3.5 text-muted-foreground"
-                                    aria-hidden="true"
-                                  />
-                                )}
-                              </DropdownMenuItem>
-                            );
-                          })}
-                        </>
-                      )}
-                      {members.length > 0 && (
-                        <>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
-                            People
-                          </DropdownMenuLabel>
-                          {members.map((m) => {
-                            const label = m.label || m.email || m.id;
-                            const selected =
-                              task.assignee_type === "member" && task.assignee_id === m.id;
-                            return (
-                              <DropdownMenuItem
-                                key={m.id}
-                                onSelect={() => void handleAssigneeChange("member", m.id, label)}
-                              >
-                                <Avatar
-                                  src={m.avatar_url ?? undefined}
-                                  name={label}
-                                  className="size-4 shrink-0 rounded-full text-3xs"
-                                />
-                                <FadeText className="min-w-0 flex-1">{label}</FadeText>
-                                {selected && (
-                                  <Icon
-                                    icon={Tick02Icon}
-                                    className="size-3.5 text-muted-foreground"
-                                    aria-hidden="true"
-                                  />
-                                )}
-                              </DropdownMenuItem>
-                            );
-                          })}
-                        </>
-                      )}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </div>
-
-                {/* Project */}
-                <span className="text-xs text-muted-foreground">Project</span>
-                <div className="min-w-0">
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <button
-                        type="button"
-                        className="inline-flex h-7 max-w-full items-center gap-2 rounded-md px-2 -ml-2 text-sm transition-colors hover:bg-accent/50"
-                      >
-                        {selectedProject ? (
-                          <>
-                            <Icon
-                              icon={Folder01Icon}
-                              className="size-3.5 shrink-0 text-muted-foreground"
-                              aria-hidden="true"
-                            />
-                            <FadeText className="min-w-0 text-foreground">
-                              {selectedProject.name}
-                            </FadeText>
-                          </>
-                        ) : (
-                          <span className="text-muted-foreground">None</span>
-                        )}
-                      </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" className="max-h-64 w-60 overflow-y-auto">
-                      <DropdownMenuItem onSelect={() => void handleProjectChange(null)}>
-                        <span className="flex-1 text-muted-foreground">None</span>
-                        {!task.project_id && (
-                          <Icon
-                            icon={Tick02Icon}
-                            className="size-3.5 text-muted-foreground"
-                            aria-hidden="true"
-                          />
-                        )}
-                      </DropdownMenuItem>
-                      {projects.length > 0 && <DropdownMenuSeparator />}
-                      {projects.map((proj) => (
-                        <DropdownMenuItem
-                          key={proj.id}
-                          onSelect={() => void handleProjectChange(proj.id)}
-                        >
-                          <Icon
-                            icon={Folder01Icon}
-                            className="size-3.5 shrink-0 text-muted-foreground"
-                            aria-hidden="true"
-                          />
-                          <FadeText className="min-w-0 flex-1">{proj.name}</FadeText>
-                          {task.project_id === proj.id && (
-                            <Icon
-                              icon={Tick02Icon}
-                              className="size-3.5 text-muted-foreground"
-                              aria-hidden="true"
-                            />
-                          )}
-                        </DropdownMenuItem>
-                      ))}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </div>
-
-                {/* Channel */}
-                <span className="text-xs text-muted-foreground">Channel</span>
-                <div className="min-w-0">
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <button
-                        type="button"
-                        className="inline-flex h-7 max-w-full items-center gap-2 rounded-md px-2 -ml-2 text-sm transition-colors hover:bg-accent/50"
-                      >
-                        {selectedChannel ? (
-                          <>
-                            <Icon
-                              icon={selectedChannel.visibility === "private" ? LockIcon : HashtagIcon}
-                              className="size-3.5 shrink-0 text-muted-foreground"
-                              aria-hidden="true"
-                            />
-                            <FadeText className="min-w-0 text-foreground">
-                              {selectedChannel.name}
-                            </FadeText>
-                          </>
-                        ) : (
-                          <span className="text-muted-foreground">None</span>
-                        )}
-                      </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" className="max-h-64 w-60 overflow-y-auto">
-                      <DropdownMenuItem onSelect={() => void handleChannelChange(null)}>
-                        <span className="flex-1 text-muted-foreground">None</span>
-                        {!task.channel_id && (
-                          <Icon
-                            icon={Tick02Icon}
-                            className="size-3.5 text-muted-foreground"
-                            aria-hidden="true"
-                          />
-                        )}
-                      </DropdownMenuItem>
-                      {channels.length > 0 && <DropdownMenuSeparator />}
-                      {channels.map((ch) => (
-                        <DropdownMenuItem
-                          key={ch.id}
-                          onSelect={() => void handleChannelChange(ch.id)}
-                        >
-                          <Icon
-                            icon={ch.visibility === "private" ? LockIcon : HashtagIcon}
-                            className="size-3.5 shrink-0 text-muted-foreground"
-                            aria-hidden="true"
-                          />
-                          <FadeText className="min-w-0 flex-1">{ch.name}</FadeText>
-                          {task.channel_id === ch.id && (
-                            <Icon
-                              icon={Tick02Icon}
-                              className="size-3.5 text-muted-foreground"
-                              aria-hidden="true"
-                            />
-                          )}
-                        </DropdownMenuItem>
-                      ))}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </div>
-
-                {/* Blocked by */}
-                <span className="text-xs text-muted-foreground">Blocked by</span>
-                <div className="min-w-0">
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <button
-                        type="button"
-                        className="inline-flex h-7 max-w-full items-center gap-2 rounded-md px-2 -ml-2 text-sm transition-colors hover:bg-accent/50"
-                      >
-                        {blockedByTask ? (
-                          <>
-                            <TaskStatusIcon status={blockedByTask.status} className="size-3.5" />
-                            <FadeText className="min-w-0 text-foreground">
-                              {blockedByTask.title}
-                            </FadeText>
-                          </>
-                        ) : (
-                          <span className="text-muted-foreground">None</span>
-                        )}
-                      </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" className="max-h-64 w-60 overflow-y-auto">
-                      <DropdownMenuItem onSelect={() => void handleDependencyChange(null)}>
-                        <span className="flex-1 text-muted-foreground">None</span>
-                        {!task.blocked_by_task_id && (
-                          <Icon
-                            icon={Tick02Icon}
-                            className="size-3.5 text-muted-foreground"
-                            aria-hidden="true"
-                          />
-                        )}
-                      </DropdownMenuItem>
-                      {otherTasks.length > 0 && <DropdownMenuSeparator />}
-                      {otherTasks.map((other) => (
-                        <DropdownMenuItem
-                          key={other.id}
-                          onSelect={() => void handleDependencyChange(other.id)}
-                        >
-                          <TaskStatusIcon status={other.status} className="size-3.5" />
-                          <FadeText className="min-w-0 flex-1">{other.title}</FadeText>
-                          {task.blocked_by_task_id === other.id && (
-                            <Icon
-                              icon={Tick02Icon}
-                              className="size-3.5 text-muted-foreground"
-                              aria-hidden="true"
-                            />
-                          )}
-                        </DropdownMenuItem>
-                      ))}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </div>
-
-                {/* Claimed / Claim */}
-                <span className="text-xs text-muted-foreground">Claimed</span>
-                <div className="flex min-w-0 items-center gap-2">
-                  <span className="text-sm text-foreground">
-                    {task.claimed_by_label || (
-                      <span className="text-muted-foreground">Unclaimed</span>
-                    )}
-                  </span>
-                  {task.status === "queued" && (
-                    <button
-                      type="button"
-                      disabled={claiming}
-                      onClick={() => void handleClaim()}
-                      className="text-xs font-medium text-blue-600 transition-opacity hover:underline disabled:opacity-50 dark:text-blue-400"
-                    >
-                      {claiming ? "Claiming…" : "Claim"}
-                    </button>
-                  )}
-                </div>
-
-                {/* Linked execution thread */}
-                {task.chat_id && onOpenChat && (
-                  <>
-                    <span className="text-xs text-muted-foreground">Thread</span>
-                    <div>
-                      <button
-                        type="button"
-                        onClick={() => onOpenChat(task.chat_id!)}
-                        className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 -ml-2 text-sm text-blue-600 transition-colors hover:bg-accent/50 dark:text-blue-400"
-                      >
-                        <Icon icon={Message01Icon} className="size-3.5" aria-hidden="true" />
-                        <span>Open execution thread</span>
-                      </button>
-                    </div>
-                  </>
-                )}
-
-                {/* Source message */}
-                {task.source_message_id && onOpenSourceMessage && (
-                  <>
-                    <span className="text-xs text-muted-foreground">Source</span>
-                    <div>
-                      <button
-                        type="button"
-                        onClick={() => onOpenSourceMessage(task.source_message_id!)}
-                        className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 -ml-2 text-sm text-blue-600 transition-colors hover:bg-accent/50 dark:text-blue-400"
-                      >
-                        <Icon icon={LinkSquare01Icon} className="size-3.5" aria-hidden="true" />
-                        <span>View channel message</span>
-                      </button>
-                    </div>
-                  </>
-                )}
+      {task === null ? (
+        <div
+          ref={bodyScrollerRef}
+          data-scrollable
+          className="min-h-0 flex-1 overflow-y-auto overscroll-none px-5 py-8 text-sm text-muted-foreground"
+        >
+          Task not found.
+        </div>
+      ) : isExpanded ? (
+        <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+          {/* Left main column: Title, Description, Activity & Sticky Comment Composer */}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <div
+              ref={bodyScrollerRef}
+              data-scrollable
+              className="min-h-0 flex-1 overflow-y-auto overscroll-none"
+            >
+              <div className="mx-auto w-full max-w-3xl space-y-6 px-6 py-6">
+                {titleAndDescription}
+                {activitySection}
               </div>
             </div>
-
-            {/* Activity & Comments */}
-            <section aria-label="Activity" className="border-t border-border/50 pt-4">
-              <h3 className="text-xs font-medium text-muted-foreground">Activity</h3>
-              {!commentsLoaded && comments.length === 0 ? (
-                <div className="flex items-center justify-center py-6 text-muted-foreground">
-                  <Spinner className="size-4" />
-                </div>
-              ) : comments.length === 0 ? (
-                <p className="mt-2.5 text-xs text-muted-foreground/75">
-                  {task.created_by_label ? `Created by ${task.created_by_label}` : "Task created"}
-                  {task.created_at ? ` · ${formatRelativeTime(task.created_at)}` : ""}
-                </p>
-              ) : (
-                <div className="mt-3 space-y-3">
-                  {comments.map((item) => {
-                    const itemKey = commentStableKeysRef.current.get(item.id) ?? item.id;
-                    if (item.kind === "event") {
-                      return (
-                        <div
-                          key={itemKey}
-                          className="flex items-start gap-2 text-xs text-muted-foreground"
-                        >
-                          <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
-                            {item.author_profile_id ? (
-                              <Icon
-                                icon={Robot01Icon}
-                                className="size-3.5 text-blue-600 dark:text-blue-400"
-                                aria-hidden="true"
-                              />
-                            ) : item.author_avatar_url || item.author_label ? (
-                              <Avatar
-                                src={item.author_avatar_url}
-                                name={item.author_label}
-                                className="size-4 rounded-full text-3xs"
-                              />
-                            ) : (
-                              <span
-                                aria-hidden="true"
-                                className="size-1.5 rounded-full bg-muted-foreground/50"
-                              />
-                            )}
-                          </span>
-                          <p className="min-w-0 flex-1 leading-relaxed">
-                            {item.author_label && (
-                              <strong className="font-medium text-foreground/80">
-                                {item.author_label}
-                              </strong>
-                            )}{" "}
-                            <span>{item.body}</span>
-                            {item.created_at && (
-                              <span className="text-muted-foreground/75">
-                                {" · "}
-                                <time
-                                  dateTime={item.created_at}
-                                  title={formatShortDate(item.created_at)}
-                                >
-                                  {formatRelativeTime(item.created_at)}
-                                </time>
-                              </span>
-                            )}
-                          </p>
-                        </div>
-                      );
-                    }
-
-                    return (
-                      <article key={itemKey} className="flex gap-2.5">
-                        <div className="pt-0.5">
-                          {item.author_profile_id ? (
-                            <span
-                              aria-hidden="true"
-                              className="flex size-6 shrink-0 items-center justify-center rounded-md bg-blue-500/10 text-blue-600 dark:bg-blue-400/15 dark:text-blue-400"
-                            >
-                              <Icon icon={Robot01Icon} className="size-3.5" aria-hidden="true" />
-                            </span>
-                          ) : (
-                            <Avatar
-                              src={item.author_avatar_url}
-                              name={item.author_label}
-                              className="size-6 rounded-md text-2xs"
-                            />
-                          )}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-baseline gap-1.5">
-                            <ChannelAuthorTrigger
-                              authorLabel={item.author_label}
-                              authorUserId={item.author_user_id}
-                              authorProfileId={item.author_profile_id}
-                              authorAvatarUrl={item.author_avatar_url}
-                              members={members}
-                              onMention={mentions.insertMentionHandle}
-                            />
-                            {item.author_profile_id ? (
-                              <span className="text-xs text-muted-foreground">
-                                Agent ·{" "}
-                                <time
-                                  dateTime={item.created_at}
-                                  title={formatShortDate(item.created_at)}
-                                >
-                                  {formatRelativeTime(item.created_at)}
-                                </time>
-                              </span>
-                            ) : (
-                              <time
-                                dateTime={item.created_at}
-                                title={formatShortDate(item.created_at)}
-                                className="text-xs text-muted-foreground"
-                              >
-                                {formatRelativeTime(item.created_at)}
-                              </time>
-                            )}
-                          </div>
-                          <ChannelMessageBody
-                            body={item.body}
-                            className="mt-0.5"
-                            members={members}
-                            onNavigatePath={navigateInternalPath}
-                            onMention={mentions.insertMentionHandle}
-                          />
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
+            <div className="shrink-0 border-t border-border/50 px-6 py-3">
+              <div className="mx-auto w-full max-w-3xl">{commentComposer}</div>
+            </div>
           </div>
-        )}
-      </div>
 
-      {/* Sticky minimal Comment Composer */}
-      {task !== null && (
-        <div className="shrink-0 border-t border-border/50 px-4 py-3">
-          <div className="relative">
-            <ChannelMentionPopover
-              open={mentions.isOpen}
-              options={mentions.options}
-              activeIndex={mentions.activeIndex}
-              onHoverIndex={mentions.setActiveIndex}
-              onSelect={mentions.selectOption}
-            />
-            <div className="rounded-2xl bg-[var(--chat-composer-background,var(--secondary))] p-2">
-              <div className="relative">
-                <ChannelComposerBackdrop
-                  draft={commentDraft}
-                  members={members}
-                  backdropRef={commentBackdropRef}
-                  className="px-2 pb-1 pt-1 font-sans text-sm leading-5"
-                />
-                <textarea
-                  ref={commentInputRef}
-                  rows={1}
-                  value={commentDraft}
-                  onChange={(e) => {
-                    setCommentDraft(e.target.value);
-                    setCommentCursorPos(e.target.selectionStart ?? e.target.value.length);
-                    mentions.resetDismissed();
-                    autoResizeCommentInput();
-                    if (commentBackdropRef.current) {
-                      commentBackdropRef.current.scrollTop = e.currentTarget.scrollTop;
-                    }
-                  }}
-                  onScroll={(e) => {
-                    if (commentBackdropRef.current) {
-                      commentBackdropRef.current.scrollTop = e.currentTarget.scrollTop;
-                    }
-                  }}
-                  onSelect={(e) => {
-                    setCommentCursorPos(e.currentTarget.selectionStart ?? commentDraft.length);
-                  }}
-                  onKeyDown={handleCommentKeyDown}
-                  placeholder="Comment or @mention an agent…"
-                  aria-label="Add task comment"
-                  className="relative z-10 min-h-7 max-h-36 w-full resize-none border-0 bg-transparent px-2 pb-1 pt-1 font-sans text-sm leading-5 text-foreground placeholder:text-muted-foreground shadow-none outline-none"
-                />
-              </div>
-              <div className="flex items-center justify-between px-1 pt-1">
-                <div className="flex items-center gap-0.5">
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    aria-label="Mention person, agent, project, or space"
-                    title="Mention"
-                    onClick={() => mentions.triggerMention()}
-                    className="size-7 shrink-0 rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
-                  >
-                    <Icon icon={AtIcon} className="size-3.5" aria-hidden="true" />
-                  </Button>
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    aria-label="Reference channel"
-                    title="Reference channel"
-                    onClick={() => mentions.triggerChannelReference()}
-                    className="size-7 shrink-0 rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
-                  >
-                    <Icon icon={HashtagIcon} className="size-3.5" aria-hidden="true" />
-                  </Button>
-                </div>
-                <Button
-                  type="button"
-                  size="icon"
-                  disabled={!commentDraft.trim() || sendingComment}
-                  aria-label="Post comment"
-                  title="Post comment"
-                  onClick={() => void handleSendComment()}
-                  className="size-7 shrink-0 rounded-full bg-foreground text-background hover:bg-foreground/90 disabled:opacity-35"
-                >
-                  <Icon icon={ArrowUp02Icon} className="size-3.5" aria-hidden="true" />
-                </Button>
+          {/* Right properties rail */}
+          <div
+            data-scrollable
+            className="w-full shrink-0 border-t border-border/50 px-5 py-5 lg:w-72 lg:overflow-y-auto lg:border-l lg:border-t-0"
+          >
+            <div className="space-y-5">
+              {agentCallout}
+              {propertyGrid}
+              <div className="space-y-1 border-t border-border/50 pt-4 text-xs text-muted-foreground">
+                {task.created_at && (
+                  <p>
+                    Created {formatShortDate(task.created_at)}
+                    {task.created_by_label ? ` by ${task.created_by_label}` : ""}
+                  </p>
+                )}
+                {task.updated_at && <p>Updated {formatRelativeTime(task.updated_at)}</p>}
               </div>
             </div>
           </div>
         </div>
+      ) : (
+        <>
+          <div
+            ref={bodyScrollerRef}
+            data-scrollable
+            className="min-h-0 flex-1 overflow-y-auto overscroll-none px-5 py-5"
+          >
+            <div className="space-y-6">
+              {titleAndDescription}
+              {agentCallout}
+              <div className="border-t border-border/50 pt-4">{propertyGrid}</div>
+              {activitySection}
+            </div>
+          </div>
+          <div className="shrink-0 border-t border-border/50 px-4 py-3">{commentComposer}</div>
+        </>
       )}
 
       {/* Delete confirmation */}

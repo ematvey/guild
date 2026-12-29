@@ -64,7 +64,7 @@ describe("WorkspaceRail", () => {
     fireEvent.click(screen.getByRole("button", { name: "Work" }));
     expect(onSelectMode).toHaveBeenCalledWith("work");
 
-    fireEvent.click(screen.getByRole("button", { name: "Attention (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Inbox (1)" }));
     expect(onOpenAttention).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
@@ -89,7 +89,7 @@ describe("WorkspaceRail", () => {
     );
 
     expect(screen.getByRole("button", { name: "Chats" }).getAttribute("aria-pressed")).toBe("false");
-    expect(screen.getByRole("button", { name: "Attention" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("button", { name: "Inbox" }).getAttribute("aria-current")).toBe("page");
   });
 });
 

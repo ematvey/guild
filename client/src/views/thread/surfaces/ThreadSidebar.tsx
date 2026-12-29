@@ -138,14 +138,20 @@ export const ThreadSidebar = memo(function ThreadSidebar({
     () => (channels ?? []).some((c) => !c.archived && c.unread_count > 0 && c.id !== route.channels?.channelId),
     [channels, route.channels?.channelId],
   );
-  const { activeTasksCount, needsReviewCount } = useMemo(() => {
+  const { activeTasksCount, needsReviewCount, attentionTaskCount } = useMemo(() => {
     let active = 0;
     let needsReview = 0;
+    let attentionTasks = 0;
     for (const task of tasks) {
       if (task.status !== "done") active += 1;
       if (task.status === "needs_review") needsReview += 1;
+      if (task.status === "needs_review" || task.status === "blocked") attentionTasks += 1;
     }
-    return { activeTasksCount: active, needsReviewCount: needsReview };
+    return {
+      activeTasksCount: active,
+      needsReviewCount: needsReview,
+      attentionTaskCount: attentionTasks,
+    };
   }, [tasks]);
 
   const isUtilityRoute = Boolean(route.attentionPage || route.connectionsPage);
@@ -576,7 +582,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       hasUnreadChannels={hasUnreadChannels}
       needsReviewCount={needsReviewCount}
       attentionActive={route.attentionPage === true}
-      attentionCount={blockedCount}
+      attentionCount={blockedCount + attentionTaskCount}
       onOpenAttention={() => {
         closeMobile();
         setUtilityPanelOpen(false);

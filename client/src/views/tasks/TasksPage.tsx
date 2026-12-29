@@ -23,6 +23,11 @@ export function TasksPage({
 }) {
   const { tasks, loaded } = useAllTasks();
   const [people, setPeople] = useState<TaskAssigneePerson[]>([]);
+  const [fullScreen, setFullScreen] = useState(false);
+
+  useEffect(() => {
+    if (!taskId) setFullScreen(false);
+  }, [taskId]);
 
   useEffect(() => {
     if (loaded) return;
@@ -61,8 +66,12 @@ export function TasksPage({
 
   return (
     <div className="guild-chat-surface flex min-h-0 flex-1 overflow-hidden bg-background text-foreground">
-      {/* Main tasks pane (hidden on < md when task detail drawer is open) */}
-      <div className={`min-h-0 min-w-0 flex-1 flex-col ${drawerOpen ? "hidden md:flex" : "flex"}`}>
+      {/* Main tasks pane (hidden on < md when task detail drawer is open, or always when fullScreen) */}
+      <div
+        className={`min-h-0 min-w-0 flex-1 flex-col ${
+          drawerOpen ? (fullScreen ? "hidden" : "hidden md:flex") : "flex"
+        }`}
+      >
         <header
           {...titleBarDragDeep}
           className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-4 ${TOP_ROW} ${drawerOpen ? "" : CAPTION_BUTTONS_INSET}`}
@@ -90,6 +99,8 @@ export function TasksPage({
         <ChannelTaskDrawer
           taskId={taskId}
           tasks={tasks}
+          fullScreen={fullScreen}
+          onToggleFullScreen={() => setFullScreen((v) => !v)}
           onClose={onCloseTask}
           onOpenChat={onOpenChat}
         />

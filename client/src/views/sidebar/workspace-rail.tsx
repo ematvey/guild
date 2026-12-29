@@ -136,8 +136,8 @@ export function WorkspaceRail({
 
       <button
         type="button"
-        title="Attention"
-        aria-label={attentionCount > 0 ? `Attention (${attentionCount})` : "Attention"}
+        title="Inbox"
+        aria-label={attentionCount > 0 ? `Inbox (${attentionCount})` : "Inbox"}
         aria-current={attentionActive ? "page" : undefined}
         onClick={onOpenAttention}
         className={modeButtonClass(attentionActive)}
