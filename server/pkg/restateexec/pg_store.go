@@ -1275,7 +1275,7 @@ func (s *PGStore) ReserveChild(ctx context.Context, parent TurnInput, call agent
 		if projectID != nil {
 			childProject = *projectID
 		}
-		childTitle := deterministicAgentThreadTitle(profile.Slug, childChat)
+		childTitle := nextAgentThreadTitle(ctx, tx, profile.ID, profile.Slug, childChat)
 		if _, err := tx.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,title,profile_id,project_id,parent_chat_id,subagent_run_id,type,internal)
     VALUES($1,$2,$3,$4,$5,NULLIF($6,'')::uuid,$7,$8,'subagent',true) ON CONFLICT(id) DO NOTHING`, childChat, parent.OrgID, parent.UserID, childTitle, profile.ID, childProject, parent.ChatID, id); err != nil {
 			return err

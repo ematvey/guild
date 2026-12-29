@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/runtime"
@@ -60,8 +62,30 @@ func (a *TurnRuntimeAdapter) AppendPassiveEvent(ctx context.Context, chatID stri
 	return apiError(objectCommand(ctx, a.Ingress, chatService, chatID, "AppendPassiveEvent", ev))
 }
 
-// deterministicAgentThreadTitle generates a stable, readable thread name such
-// as "fm-implementer-1458" from the agent profile slug and thread UUID.
+type queryRower interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// nextAgentThreadTitle atomically allocates the next monotonic thread number
+// for profileID and formats it as "<slug>-<n>" (e.g. "fm-implementer-1").
+func nextAgentThreadTitle(ctx context.Context, q queryRower, profileID, slug, fallbackChatID string) string {
+	base := strings.TrimSpace(strings.ToLower(slug))
+	if base == "" {
+		base = "agent"
+	}
+	if q != nil && crypto.IsUUID(profileID) {
+		var seq int64
+		if err := q.QueryRow(ctx,
+			`UPDATE profiles SET next_thread_seq = next_thread_seq + 1 WHERE id = $1::uuid RETURNING next_thread_seq - 1`,
+			profileID,
+		).Scan(&seq); err == nil && seq > 0 {
+			return fmt.Sprintf("%s-%d", base, seq)
+		}
+	}
+	return deterministicAgentThreadTitle(base, fallbackChatID)
+}
+
+// deterministicAgentThreadTitle is a fallback when no profile sequence is available.
 func deterministicAgentThreadTitle(slug, chatID string) string {
 	base := strings.TrimSpace(strings.ToLower(slug))
 	if base == "" {
@@ -114,7 +138,7 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 			return nil, nil, err
 		}
 		chat = row.ID
-		title := deterministicAgentThreadTitle(profile.Slug, chat)
+		title := nextAgentThreadTitle(ctx, a.Store.Pool, profile.ID, profile.Slug, chat)
 		isInternal := metadata["source"] == "channel" || metadata["internal"] == "true"
 		if isInternal {
 			if _, err := a.Store.Pool.Exec(ctx, `UPDATE chats SET internal = TRUE, title = $2 WHERE id = $1`, chat, title); err != nil {
