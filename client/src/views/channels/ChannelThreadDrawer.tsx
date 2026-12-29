@@ -3,7 +3,6 @@
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import {
-  Add01Icon,
   ArrowLeft02Icon,
   ArrowUp02Icon,
   AtIcon,
@@ -16,12 +15,6 @@ import { Icon } from "@guild/ui/components/icon";
 import { Avatar } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
 import { Spinner } from "@guild/ui/components/spinner";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@guild/ui/components/dropdown-menu";
 import { toast } from "sonner";
 import { listChannelMessages, postChannelMessage, type ChannelMessage } from "../../lib/api/channels";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
@@ -277,7 +270,7 @@ export function ChannelThreadDrawer({
       {/* 44px thread drawer header */}
       <header
         {...titleBarDragDeep}
-        className={`flex shrink-0 items-center justify-between gap-2 px-3 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
+        className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
       >
         <div className="flex min-w-0 items-center gap-1.5">
           <Button
@@ -464,8 +457,8 @@ export function ChannelThreadDrawer({
         )}
       </div>
 
-      {/* Guild-native thread composer */}
-      <div className="shrink-0 px-3 pb-3 pt-2">
+      {/* Slack-style hairline thread composer */}
+      <div className="shrink-0 px-3 pb-3 pt-1">
         <div className="relative">
           <ChannelMentionPopover
             open={mentions.isOpen}
@@ -476,8 +469,8 @@ export function ChannelThreadDrawer({
           />
           <div
             {...attachments.dragHandlers}
-            className={`rounded-2xl bg-[var(--chat-composer-background,var(--secondary))] p-2 transition-colors ${
-              attachments.isDragging ? "border border-dashed border-foreground/40 bg-accent/40" : ""
+            className={`rounded-xl border border-border/70 bg-card/50 transition-colors ${
+              attachments.isDragging ? "border-dashed border-foreground/40 bg-accent/40" : ""
             }`}
           >
             <input
@@ -498,7 +491,7 @@ export function ChannelThreadDrawer({
                 draft={draft}
                 members={mentions.people}
                 backdropRef={backdropRef}
-                className="px-2.5 pb-1 pt-1.5 font-sans text-base leading-6"
+                className="px-3 pb-1 pt-2 font-sans text-base leading-6"
               />
               <textarea
                 ref={composerRef}
@@ -521,38 +514,45 @@ export function ChannelThreadDrawer({
                 onKeyDown={handleKeyDown}
                 placeholder="Reply in thread…"
                 aria-label="Reply in thread"
-                className="relative z-10 min-h-8 max-h-36 w-full resize-none border-0 bg-transparent px-2.5 pb-1 pt-1.5 font-sans text-base leading-6 text-foreground placeholder:text-muted-foreground shadow-none outline-none"
+                className="relative z-10 min-h-9 max-h-36 w-full resize-none border-0 bg-transparent px-3 pb-1 pt-2 font-sans text-base leading-6 text-foreground placeholder:text-muted-foreground shadow-none outline-none"
               />
             </div>
-            <div className="flex items-center justify-between px-1 pt-1">
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    aria-label="Add attachment or mention"
-                    title="Add attachment or mention"
-                    className="size-8 shrink-0 rounded-full text-foreground/80 hover:bg-foreground/10 hover:text-foreground pointer-coarse:size-10"
-                  >
-                    <Icon icon={Add01Icon} className="size-4" aria-hidden="true" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" side="top" className="w-64">
-                  <DropdownMenuItem onSelect={() => attachments.openFilePicker()}>
-                    <Icon icon={Attachment01Icon} className="size-4" aria-hidden="true" />
-                    Attach files
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => mentions.triggerMention()}>
-                    <Icon icon={AtIcon} className="size-4" aria-hidden="true" />
-                    Mention person, agent, project, or space
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => mentions.triggerChannelReference()}>
-                    <Icon icon={HashtagIcon} className="size-4" aria-hidden="true" />
-                    Reference channel
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
+            <div className="flex items-center justify-between px-1.5 pb-1.5 pt-1">
+              <div className="flex items-center gap-0.5">
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  aria-label="Attach files"
+                  title="Attach files"
+                  onClick={() => attachments.openFilePicker()}
+                  className="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-foreground/10 hover:text-foreground pointer-coarse:size-9"
+                >
+                  <Icon icon={Attachment01Icon} className="size-4" aria-hidden="true" />
+                </Button>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  aria-label="Mention person, agent, project, or space"
+                  title="Mention (@)"
+                  onClick={() => mentions.triggerMention()}
+                  className="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-foreground/10 hover:text-foreground pointer-coarse:size-9"
+                >
+                  <Icon icon={AtIcon} className="size-4" aria-hidden="true" />
+                </Button>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  aria-label="Reference channel"
+                  title="Reference channel (#)"
+                  onClick={() => mentions.triggerChannelReference()}
+                  className="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-foreground/10 hover:text-foreground pointer-coarse:size-9"
+                >
+                  <Icon icon={HashtagIcon} className="size-4" aria-hidden="true" />
+                </Button>
+              </div>
               <Button
                 type="button"
                 size="icon"
@@ -564,7 +564,7 @@ export function ChannelThreadDrawer({
                 aria-label="Send reply"
                 title="Send reply"
                 onClick={() => void handleSend()}
-                className="size-8 shrink-0 rounded-full bg-foreground text-background hover:bg-foreground/90 disabled:opacity-35 pointer-coarse:size-10"
+                className="size-7 shrink-0 rounded-lg bg-foreground text-background hover:bg-foreground/90 disabled:opacity-35 pointer-coarse:size-9"
               >
                 <Icon icon={ArrowUp02Icon} className="size-4" aria-hidden="true" />
               </Button>

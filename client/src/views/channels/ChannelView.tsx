@@ -131,8 +131,31 @@ function formatShortTime(iso: string): string {
   return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
+function isSameCalendarDay(aIso: string, bIso: string): boolean {
+  const a = new Date(aIso);
+  const b = new Date(bIso);
+  if (Number.isNaN(a.getTime()) || Number.isNaN(b.getTime())) return true;
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  );
+}
+
+function formatDateDivider(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const now = new Date();
+  if (isSameCalendarDay(iso, now.toISOString())) return "Today";
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (isSameCalendarDay(iso, yesterday.toISOString())) return "Yesterday";
+  return date.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+}
+
 function isSameAuthorBurst(prev: ChannelMessage, curr: ChannelMessage): boolean {
   if ((prev.reply_count ?? 0) > 0) return false;
+  if (!isSameCalendarDay(prev.created_at, curr.created_at)) return false;
   const prevAuthor = prev.author_profile_id
     ? `profile:${prev.author_profile_id}`
     : (prev.author_user_id ?? `label:${prev.author_label}`);
@@ -534,7 +557,7 @@ export function ChannelView({
         {/* 44px shared toolbar row */}
         <header
           {...titleBarDragDeep}
-          className={`flex shrink-0 items-center justify-between gap-2 px-4 ${TOP_ROW} ${drawerOpen ? "" : CAPTION_BUTTONS_INSET}`}
+          className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-5 ${TOP_ROW} ${drawerOpen ? "" : CAPTION_BUTTONS_INSET}`}
         >
           <div className="flex min-w-0 items-center gap-1.5">
             <button
@@ -660,16 +683,16 @@ export function ChannelView({
           />
         ) : (
           <>
-        {/* Scrollable message stream */}
+        {/* Flush-left, bottom-anchored Slack-style message stream */}
         <div
           ref={scrollerRef}
           data-scrollable
           onScroll={handleScroll}
-          className="min-h-0 flex-1 overflow-y-auto overscroll-none px-4"
+          className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-none"
         >
-          <div className="mx-auto flex w-full max-w-3xl flex-col py-6">
+          <div className="mt-auto flex w-full flex-col pb-3 pt-6">
             {hasMore && (
-              <div className="mb-4 flex justify-center">
+              <div className="mb-4 flex justify-center px-5">
                 <Button
                   type="button"
                   variant="ghost"
@@ -694,159 +717,180 @@ export function ChannelView({
               <div className="flex items-center justify-center py-16 text-muted-foreground">
                 <Spinner className="size-5" />
               </div>
-            ) : messages.length === 0 ? (
-              <div className="py-12">
-                <div className="flex items-center gap-2 text-lg font-semibold text-foreground">
-                  <Icon
-                    icon={isPrivate ? LockIcon : HashtagIcon}
-                    className="size-5 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  <span>{channelName}</span>
-                </div>
-                <p className="mt-1.5 text-sm text-muted-foreground">
-                  {channel?.topic.trim()
-                    ? channel.topic
-                    : "This is the beginning of the channel. Say hello below."}
-                </p>
-              </div>
             ) : (
-              <div className="space-y-0.5">
-                {messages.map((msg, idx) => {
-                  const prev = idx > 0 ? messages[idx - 1] : undefined;
-                  const grouped = prev !== undefined && isSameAuthorBurst(prev, msg);
-                  const pending = msg.seq <= 0;
-                  const replyCount = msg.reply_count ?? 0;
-                  const isThreadSelected = threadRootId === msg.id;
-                  return (
-                    <article
-                      key={stableKeysRef.current.get(msg.id) ?? msg.id}
-                      className={`group/msg relative flex gap-3 rounded-md px-2.5 py-1 transition-colors hover:bg-muted/40 ${
-                        grouped ? "" : idx === 0 ? "pt-1.5" : "mt-3 pt-1.5"
-                      } ${isThreadSelected ? "bg-muted/50" : ""}`}
-                    >
-                      {grouped ? (
-                        <div className="flex w-7 shrink-0 items-start justify-end pt-1">
-                          <span className="select-none text-2xs text-muted-foreground opacity-0 transition-opacity group-hover/msg:opacity-100">
-                            {formatShortTime(msg.created_at)}
-                          </span>
-                        </div>
-                      ) : (
-                        <div className="pt-0.5">
-                          {msg.author_profile_id ? (
-                            <span
-                              aria-hidden="true"
-                              className="flex size-7 shrink-0 items-center justify-center rounded-md bg-blue-500/10 text-blue-600 dark:bg-blue-400/15 dark:text-blue-400"
-                            >
-                              <Icon icon={Robot01Icon} className="size-4" aria-hidden="true" />
-                            </span>
-                          ) : (
-                            <Avatar
-                              src={msg.author_avatar_url}
-                              name={msg.author_label}
-                              className="size-7 rounded-md text-xs"
-                            />
-                          )}
-                        </div>
-                      )}
-                      <div className="min-w-0 flex-1">
-                        {!grouped && (
-                          <div className="flex items-baseline gap-2">
-                            <ChannelAuthorTrigger
-                              authorLabel={msg.author_label}
-                              authorUserId={msg.author_user_id}
-                              authorProfileId={msg.author_profile_id}
-                              authorAvatarUrl={msg.author_avatar_url}
-                              members={mentions.people}
-                              onMention={mentions.insertMentionHandle}
-                            />
-                            {msg.author_profile_id ? (
-                              <span className="text-xs text-muted-foreground">
-                                Agent ·{" "}
-                                <time dateTime={msg.created_at}>{formatMessageTime(msg.created_at)}</time>
-                              </span>
-                            ) : (
-                              <time
-                                dateTime={msg.created_at}
-                                className="text-xs text-muted-foreground"
-                              >
-                                {formatMessageTime(msg.created_at)}
-                              </time>
-                            )}
-                          </div>
-                        )}
-                        <ChannelMessageBody
-                          body={msg.body}
-                          members={mentions.people}
-                          onNavigatePath={navigateInternalPath}
-                          onMention={mentions.insertMentionHandle}
-                        />
-                        <ChannelAttachments attachments={msg.attachments} />
-                        {replyCount > 0 && onOpenThread && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenThread(msg.id)}
-                            className="mt-1.5 inline-flex items-center gap-1.5 text-xs transition-opacity hover:opacity-80"
-                          >
-                            <Icon
-                              icon={Message01Icon}
-                              className="size-3.5 text-blue-600 dark:text-blue-400"
-                              aria-hidden="true"
-                            />
-                            <span className="font-medium text-blue-600 dark:text-blue-400">
-                              {replyCount === 1 ? "1 reply" : `${replyCount} replies`}
-                            </span>
-                            {msg.last_reply_at && (
-                              <span className="text-muted-foreground">
-                                · Last reply {formatMessageTime(msg.last_reply_at)}
-                              </span>
-                            )}
-                          </button>
-                        )}
-                      </div>
+              <>
+                {/* Channel intro header at top of history */}
+                {!hasMore && (
+                  <div className="mb-3 border-b border-border/40 px-5 pb-5">
+                    <div className="flex items-center gap-1.5 text-lg font-bold tracking-tight text-foreground">
+                      <Icon
+                        icon={isPrivate ? LockIcon : HashtagIcon}
+                        className="size-5 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                      <span>{channelName}</span>
+                    </div>
+                    <p className="mt-1 text-sm text-muted-foreground">
+                      {channel?.topic.trim()
+                        ? channel.topic
+                        : "This is the beginning of the channel. Say hello or @mention an agent below."}
+                    </p>
+                  </div>
+                )}
 
-                      {/* Subtle hover action bar */}
-                      {!pending && (onOpenThread || onOpenTask) && (
-                        <div className="pointer-events-none absolute -top-2.5 right-2 flex items-center gap-0.5 rounded-md border border-border/70 bg-background p-0.5 opacity-0 shadow-xs transition-opacity group-hover/msg:pointer-events-auto group-hover/msg:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
-                          {onOpenThread && (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              aria-label="Reply in thread"
-                              title="Reply in thread"
-                              onClick={() => onOpenThread(msg.id)}
-                              className="size-7 text-muted-foreground hover:text-foreground"
-                            >
-                              <Icon icon={Message01Icon} className="size-3.5" aria-hidden="true" />
-                            </Button>
+                {messages.length > 0 && (
+                  <div>
+                    {messages.map((msg, idx) => {
+                      const prev = idx > 0 ? messages[idx - 1] : undefined;
+                      const showDateDivider =
+                        idx === 0 || (prev !== undefined && !isSameCalendarDay(prev.created_at, msg.created_at));
+                      const grouped = !showDateDivider && prev !== undefined && isSameAuthorBurst(prev, msg);
+                      const pending = msg.seq <= 0;
+                      const replyCount = msg.reply_count ?? 0;
+                      const isThreadSelected = threadRootId === msg.id;
+                      const key = stableKeysRef.current.get(msg.id) ?? msg.id;
+                      return (
+                        <div key={key}>
+                          {showDateDivider && (
+                            <div className="flex items-center gap-3 px-5 pb-2 pt-3">
+                              <div className="h-px flex-1 bg-border/50" aria-hidden="true" />
+                              <span className="shrink-0 text-xs font-medium text-muted-foreground">
+                                {formatDateDivider(msg.created_at)}
+                              </span>
+                              <div className="h-px flex-1 bg-border/50" aria-hidden="true" />
+                            </div>
                           )}
-                          {onOpenTask && (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              aria-label="Create task"
-                              title="Create task"
-                              onClick={() => void handlePromoteMessageToTask(msg)}
-                              className="size-7 text-muted-foreground hover:text-foreground"
-                            >
-                              <Icon icon={TaskAdd01Icon} className="size-3.5" aria-hidden="true" />
-                            </Button>
-                          )}
+                          <article
+                            className={`group/msg relative flex gap-3 px-5 transition-colors hover:bg-foreground/[0.03] ${
+                              grouped ? "py-0.5" : idx === 0 || showDateDivider ? "py-1.5" : "mt-2 py-1.5"
+                            } ${isThreadSelected ? "bg-foreground/[0.04]" : ""}`}
+                          >
+                            {grouped ? (
+                              <div className="flex w-9 shrink-0 items-start justify-end pt-1">
+                                <span className="select-none text-2xs tabular-nums text-muted-foreground opacity-0 transition-opacity group-hover/msg:opacity-80">
+                                  {formatShortTime(msg.created_at)}
+                                </span>
+                              </div>
+                            ) : (
+                              <div className="pt-0.5">
+                                {msg.author_profile_id ? (
+                                  <span
+                                    aria-hidden="true"
+                                    className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-blue-500/20 bg-blue-500/10 text-blue-600 dark:bg-blue-400/15 dark:text-blue-400"
+                                  >
+                                    <Icon icon={Robot01Icon} className="size-4" aria-hidden="true" />
+                                  </span>
+                                ) : (
+                                  <Avatar
+                                    src={msg.author_avatar_url}
+                                    name={msg.author_label}
+                                    className="size-9 rounded-lg text-xs"
+                                  />
+                                )}
+                              </div>
+                            )}
+                            <div className="min-w-0 flex-1">
+                              {!grouped && (
+                                <div className="flex items-baseline gap-2">
+                                  <ChannelAuthorTrigger
+                                    authorLabel={msg.author_label}
+                                    authorUserId={msg.author_user_id}
+                                    authorProfileId={msg.author_profile_id}
+                                    authorAvatarUrl={msg.author_avatar_url}
+                                    members={mentions.people}
+                                    onMention={mentions.insertMentionHandle}
+                                  />
+                                  {msg.author_profile_id ? (
+                                    <span className="text-xs text-muted-foreground">
+                                      Agent ·{" "}
+                                      <time dateTime={msg.created_at}>{formatMessageTime(msg.created_at)}</time>
+                                    </span>
+                                  ) : (
+                                    <time
+                                      dateTime={msg.created_at}
+                                      className="text-xs text-muted-foreground"
+                                    >
+                                      {formatMessageTime(msg.created_at)}
+                                    </time>
+                                  )}
+                                </div>
+                              )}
+                              <ChannelMessageBody
+                                body={msg.body}
+                                className="max-w-[78ch] leading-[1.48] [&>p]:leading-[1.48]"
+                                members={mentions.people}
+                                onNavigatePath={navigateInternalPath}
+                                onMention={mentions.insertMentionHandle}
+                              />
+                              <ChannelAttachments attachments={msg.attachments} />
+                              {replyCount > 0 && onOpenThread && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenThread(msg.id)}
+                                  className="-ml-1.5 mt-1.5 inline-flex items-center gap-2 rounded-lg border border-transparent px-2 py-1 text-xs transition-colors hover:border-border/60 hover:bg-foreground/[0.03]"
+                                >
+                                  <Icon
+                                    icon={Message01Icon}
+                                    className="size-3.5 text-blue-600 dark:text-blue-400"
+                                    aria-hidden="true"
+                                  />
+                                  <span className="font-semibold text-blue-600 dark:text-blue-400">
+                                    {replyCount === 1 ? "1 reply" : `${replyCount} replies`}
+                                  </span>
+                                  {msg.last_reply_at && (
+                                    <span className="text-muted-foreground">
+                                      Last reply {formatMessageTime(msg.last_reply_at)}
+                                    </span>
+                                  )}
+                                </button>
+                              )}
+                            </div>
+
+                            {/* Floating hover action bar */}
+                            {!pending && (onOpenThread || onOpenTask) && (
+                              <div className="pointer-events-none absolute -top-3 right-5 flex items-center gap-0.5 rounded-lg border border-border/70 bg-card p-0.5 opacity-0 shadow-xs transition-opacity group-hover/msg:pointer-events-auto group-hover/msg:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
+                                {onOpenThread && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    aria-label="Reply in thread"
+                                    title="Reply in thread"
+                                    onClick={() => onOpenThread(msg.id)}
+                                    className="size-7 text-muted-foreground hover:text-foreground"
+                                  >
+                                    <Icon icon={Message01Icon} className="size-3.5" aria-hidden="true" />
+                                  </Button>
+                                )}
+                                {onOpenTask && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    aria-label="Create task"
+                                    title="Create task"
+                                    onClick={() => void handlePromoteMessageToTask(msg)}
+                                    className="size-7 text-muted-foreground hover:text-foreground"
+                                  >
+                                    <Icon icon={TaskAdd01Icon} className="size-3.5" aria-hidden="true" />
+                                  </Button>
+                                )}
+                              </div>
+                            )}
+                          </article>
                         </div>
-                      )}
-                    </article>
-                  );
-                })}
-              </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
             )}
           </div>
         </div>
 
-        {/* Minimal neutral composer with @ mention popover */}
-        <div className="shrink-0 px-4 pb-4 pt-2">
-          <div className="relative mx-auto w-full max-w-3xl">
+        {/* Full-width hairline-bordered Slack editor composer */}
+        <div className="relative z-30 shrink-0 px-5 pb-4 pt-1">
+          <div className="relative w-full">
             <ChannelMentionPopover
               open={mentions.isOpen}
               options={mentions.options}
@@ -857,8 +901,8 @@ export function ChannelView({
 
             <div
               {...attachments.dragHandlers}
-              className={`rounded-3xl bg-[var(--chat-composer-background,var(--secondary))] p-2 transition-colors ${
-                attachments.isDragging ? "border border-dashed border-foreground/40 bg-accent/40" : ""
+              className={`rounded-xl border border-border/70 bg-card/50 transition-colors ${
+                attachments.isDragging ? "border-dashed border-foreground/40 bg-accent/40" : ""
               }`}
             >
               <input
@@ -879,7 +923,7 @@ export function ChannelView({
                   draft={draft}
                   members={mentions.people}
                   backdropRef={backdropRef}
-                  className="px-3 pb-1 pt-2 font-sans text-base leading-6"
+                  className="px-3.5 pb-1.5 pt-2.5 font-sans text-base leading-6"
                 />
                 <textarea
                   ref={composerRef}
@@ -902,39 +946,44 @@ export function ChannelView({
                   onKeyDown={handleComposerKeyDown}
                   placeholder={`Message #${channelName}`}
                   aria-label={`Message #${channelName}`}
-                  className="relative z-10 min-h-9 max-h-40 w-full resize-none border-0 bg-transparent px-3 pb-1 pt-2 font-sans text-base leading-6 text-foreground placeholder:text-muted-foreground shadow-none outline-none"
+                  className="relative z-10 min-h-10 max-h-40 w-full resize-none border-0 bg-transparent px-3.5 pb-1.5 pt-2.5 font-sans text-base leading-6 text-foreground placeholder:text-muted-foreground shadow-none outline-none"
                 />
               </div>
-              <div className="flex flex-nowrap items-center justify-between gap-x-2 px-1 pb-0.5 pt-2">
+              <div className="flex flex-nowrap items-center justify-between gap-x-2 px-2 pb-1.5 pt-1">
                 <div className="flex items-center gap-0.5">
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <Button
-                        type="button"
-                        size="icon"
-                        variant="ghost"
-                        aria-label="Add attachment or mention"
-                        title="Add attachment or mention"
-                        className="size-8 shrink-0 rounded-full text-foreground/80 hover:bg-foreground/10 hover:text-foreground pointer-coarse:size-10"
-                      >
-                        <Icon icon={Add01Icon} className="size-4" aria-hidden="true" />
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" side="top" className="w-64">
-                      <DropdownMenuItem onSelect={() => attachments.openFilePicker()}>
-                        <Icon icon={Attachment01Icon} className="size-4" aria-hidden="true" />
-                        Attach files
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onSelect={() => mentions.triggerMention()}>
-                        <Icon icon={AtIcon} className="size-4" aria-hidden="true" />
-                        Mention person, agent, project, or space
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onSelect={() => mentions.triggerChannelReference()}>
-                        <Icon icon={HashtagIcon} className="size-4" aria-hidden="true" />
-                        Reference channel
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    aria-label="Attach files"
+                    title="Attach files"
+                    onClick={() => attachments.openFilePicker()}
+                    className="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-foreground/10 hover:text-foreground pointer-coarse:size-9"
+                  >
+                    <Icon icon={Attachment01Icon} className="size-4" aria-hidden="true" />
+                  </Button>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    aria-label="Mention person, agent, project, or space"
+                    title="Mention (@)"
+                    onClick={() => mentions.triggerMention()}
+                    className="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-foreground/10 hover:text-foreground pointer-coarse:size-9"
+                  >
+                    <Icon icon={AtIcon} className="size-4" aria-hidden="true" />
+                  </Button>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    aria-label="Reference channel"
+                    title="Reference channel (#)"
+                    onClick={() => mentions.triggerChannelReference()}
+                    className="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-foreground/10 hover:text-foreground pointer-coarse:size-9"
+                  >
+                    <Icon icon={HashtagIcon} className="size-4" aria-hidden="true" />
+                  </Button>
                 </div>
                 <Button
                   type="button"
@@ -947,7 +996,7 @@ export function ChannelView({
                   aria-label="Send message"
                   title="Send message"
                   onClick={() => void handleSend()}
-                  className="size-8 shrink-0 rounded-full bg-foreground text-background hover:bg-foreground/90 disabled:opacity-35 pointer-coarse:size-10"
+                  className="size-7 shrink-0 rounded-lg bg-foreground text-background hover:bg-foreground/90 disabled:opacity-35 pointer-coarse:size-9"
                 >
                   <Icon icon={ArrowUp02Icon} className="size-4" aria-hidden="true" />
                 </Button>
