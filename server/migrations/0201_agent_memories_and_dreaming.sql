@@ -12,7 +12,7 @@ ALTER TABLE profiles
 
 CREATE TABLE IF NOT EXISTS agent_memory_files (
   id UUID PRIMARY KEY,
-  org_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  org_id UUID NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   profile_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
   path TEXT NOT NULL,
   title TEXT NOT NULL DEFAULT '',
@@ -28,7 +28,7 @@ CREATE INDEX IF NOT EXISTS idx_agent_memory_files_profile
 
 CREATE TABLE IF NOT EXISTS agent_dream_runs (
   id UUID PRIMARY KEY,
-  org_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  org_id UUID NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   profile_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
   status TEXT NOT NULL,
   trigger TEXT NOT NULL DEFAULT 'auto',
