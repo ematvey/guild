@@ -366,7 +366,8 @@ export function ChannelView({
 
   const handleSend = useCallback(async () => {
     if (!channelId || sending || attachments.hasUploading) return;
-    const body = draft.trim();
+    const rawBody = draft.trim();
+    const body = mentions.resolveOutgoingBody(rawBody);
     const uploaded = attachments.uploadedAttachments;
     if (body === "" && uploaded.length === 0) return;
     const taken = attachments.takeForSend();

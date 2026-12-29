@@ -1029,6 +1029,16 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 	if err != nil {
 		return nil, err
 	}
+	if existing.Title != updated.Title {
+		s.RecordTaskEvent(ctx, orgID, updated.ID, &userID, nil, "", fmt.Sprintf("renamed to %q", updated.Title))
+	}
+	if existing.Description != updated.Description {
+		if strings.TrimSpace(updated.Description) == "" {
+			s.RecordTaskEvent(ctx, orgID, updated.ID, &userID, nil, "", "cleared description")
+		} else {
+			s.RecordTaskEvent(ctx, orgID, updated.ID, &userID, nil, "", "updated description")
+		}
+	}
 	if existing.Status != updated.Status {
 		s.RecordTaskEvent(ctx, orgID, updated.ID, &userID, nil, "", fmt.Sprintf("moved to %s", taskStatusDisplayLabel(updated.Status)))
 	}
@@ -1041,6 +1051,53 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			s.RecordTaskEvent(ctx, orgID, updated.ID, &userID, nil, "", fmt.Sprintf("assigned to %s", assigneeName))
 		} else {
 			s.RecordTaskEvent(ctx, orgID, updated.ID, &userID, nil, "", "unassigned")
+		}
+	}
+	if derefStr(existing.ProjectID) != derefStr(updated.ProjectID) {
+		if updated.ProjectID != nil && *updated.ProjectID != "" {
+			var projectName string
+			_ = s.pool.QueryRow(ctx, `SELECT name FROM projects WHERE id = $1 AND org_id = $2`, *updated.ProjectID, orgID).Scan(&projectName)
+			if strings.TrimSpace(projectName) != "" {
+				s.RecordTaskEvent(ctx, orgID, updated.ID, &userID, nil, "", fmt.Sprintf("moved to project %s", strings.TrimSpace(projectName)))
+			} else {
+				s.RecordTaskEvent(ctx, orgID, updated.ID, &userID, nil, "", "moved to a project")
+			}
+		} else {
+			s.RecordTaskEvent(ctx, orgID, updated.ID, &userID, nil, "", "removed from project")
+		}
+	}
+	if derefStr(existing.ChannelID) != derefStr(updated.ChannelID) {
+		if updated.ChannelID != nil && *updated.ChannelID != "" {
+			var channelName string
+			_ = s.pool.QueryRow(ctx, `SELECT name FROM channels WHERE id = $1 AND org_id = $2`, *updated.ChannelID, orgID).Scan(&channelName)
+			if strings.TrimSpace(channelName) != "" {
+				s.RecordTaskEvent(ctx, orgID, updated.ID, &userID, nil, "", fmt.Sprintf("linked to #%s", strings.TrimSpace(channelName)))
+			} else {
+				s.RecordTaskEvent(ctx, orgID, updated.ID, &userID, nil, "", "linked to a channel")
+			}
+		} else {
+			s.RecordTaskEvent(ctx, orgID, updated.ID, &userID, nil, "", "unlinked from channel")
+		}
+	}
+	if derefStr(existing.ParentTaskID) != derefStr(updated.ParentTaskID) {
+		if updated.ParentTaskID != nil && *updated.ParentTaskID != "" {
+			s.RecordTaskEvent(ctx, orgID, updated.ID, &userID, nil, "", "linked parent task")
+		} else {
+			s.RecordTaskEvent(ctx, orgID, updated.ID, &userID, nil, "", "unlinked parent task")
+		}
+	}
+	if derefStr(existing.BlockedByTaskID) != derefStr(updated.BlockedByTaskID) {
+		if updated.BlockedByTaskID != nil && *updated.BlockedByTaskID != "" {
+			s.RecordTaskEvent(ctx, orgID, updated.ID, &userID, nil, "", "marked blocked by another task")
+		} else {
+			s.RecordTaskEvent(ctx, orgID, updated.ID, &userID, nil, "", "cleared blocker")
+		}
+	}
+	if derefStr(existing.ChatID) != derefStr(updated.ChatID) {
+		if updated.ChatID != nil && *updated.ChatID != "" {
+			s.RecordTaskEvent(ctx, orgID, updated.ID, &userID, nil, "", "linked execution thread")
+		} else {
+			s.RecordTaskEvent(ctx, orgID, updated.ID, &userID, nil, "", "unlinked execution thread")
 		}
 	}
 	return &updated, nil

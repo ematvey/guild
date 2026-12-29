@@ -4,7 +4,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render } from "@testing-library/react";
 import { applyWorkProfiles, resetWorkProfiles } from "../thread/work-profiles-store";
 import { applyChannelList, resetChannelsStore } from "./channels-store";
-import { ChannelMessageBody, findMentionTrigger, parseInternalGuildLink } from "./ChannelMentions";
+import {
+  ChannelMessageBody,
+  findMentionTrigger,
+  parseInternalGuildLink,
+  resolveComposerEntityTags,
+} from "./ChannelMentions";
 
 afterEach(() => {
   resetWorkProfiles();
@@ -193,8 +198,9 @@ describe("ChannelMessageBody", () => {
 
     expect(projectLink?.textContent).toContain("Roadmap");
     expect(projectLink?.getAttribute("href")).toBe("/project/proj-42");
-    expect(projectLink?.className).toContain("text-blue-600");
-    expect(projectLink?.className).not.toContain("bg-");
+    expect(projectLink?.className).toContain("inline-flex");
+    expect(projectLink?.className).toContain("underline");
+    expect(projectLink?.className).toContain("hover:bg-muted/60");
 
     expect(spaceLink?.textContent).toContain("Handbook");
     expect(spaceLink?.getAttribute("href")).toBe("/spaces/sp-7");
@@ -209,5 +215,20 @@ describe("ChannelMessageBody", () => {
     expect(onNavigatePath).toHaveBeenNthCalledWith(1, "/project/proj-42");
     expect(onNavigatePath).toHaveBeenNthCalledWith(2, "/spaces/sp-7");
     expect(onNavigatePath).toHaveBeenNthCalledWith(3, "/spaces/sp-7/doc/doc-3");
+  });
+});
+
+describe("resolveComposerEntityTags", () => {
+  it("converts @Project and @Space tags to canonical Markdown links while preserving mentions and code", () => {
+    const out = resolveComposerEntityTags(
+      "Ask @alice about @Research and `@Research` plus @Q4 Roadmap.\n```\n@Research\n```",
+      [
+        { label: "Research", path: "/project/proj-1" },
+        { label: "Q4 Roadmap", path: "/spaces/sp-2" },
+      ],
+    );
+    expect(out).toBe(
+      "Ask @alice about [Research](/project/proj-1) and `@Research` plus [Q4 Roadmap](/spaces/sp-2).\n```\n@Research\n```",
+    );
   });
 });

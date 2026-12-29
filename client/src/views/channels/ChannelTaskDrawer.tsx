@@ -286,7 +286,8 @@ export function ChannelTaskDrawer({
 
   const handleSendComment = useCallback(async () => {
     if (!task || sendingComment) return;
-    const body = commentDraft.trim();
+    const rawBody = commentDraft.trim();
+    const body = mentions.resolveOutgoingBody(rawBody);
     if (!body) return;
     const tempId =
       typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"

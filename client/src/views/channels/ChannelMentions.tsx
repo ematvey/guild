@@ -42,7 +42,7 @@ import { isImeEnter, writeAddress } from "../thread/route";
 import { useWorkProfiles } from "../thread/work-profiles-store";
 import { useChannelList } from "./channels-store";
 
-export type ChannelMentionKind = "agent" | "person" | "project" | "space" | "channel";
+export type ChannelMentionKind = "agent" | "person" | "broadcast" | "project" | "space" | "channel";
 
 export interface ChannelMentionOption {
   id: string;
@@ -50,10 +50,60 @@ export interface ChannelMentionOption {
   label: string;
   /** Exact text inserted when selected (including trailing space). */
   insertText: string;
+  /** Canonical internal Guild path for project/space tags (resolved to a Markdown link on send). */
+  entityPath?: string;
   handle?: string;
   secondary?: string;
   avatarUrl?: string | null;
   isPrivate?: boolean;
+}
+
+export interface EntityTagTarget {
+  label: string;
+  path: string;
+}
+
+/**
+ * Replaces inline `@Project` / `@Space` tags in outgoing composer text with
+ * canonical Markdown links `[Label](/project/...)` while leaving code blocks,
+ * inline code, emails, and `@agent`/`@person` mentions untouched.
+ */
+export function resolveComposerEntityTags(text: string, entities: EntityTagTarget[]): string {
+  if (!text || entities.length === 0) return text;
+
+  const unique = new Map<string, EntityTagTarget>();
+  for (const entity of entities) {
+    const label = entity.label.trim();
+    if (!label || !entity.path) continue;
+    const key = label.toLowerCase();
+    if (!unique.has(key)) unique.set(key, { label, path: entity.path });
+  }
+  const sorted = Array.from(unique.values()).sort((a, b) => b.label.length - a.label.length);
+  if (sorted.length === 0) return text;
+
+  const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const namesPattern = sorted.map((e) => escapeRe(e.label)).join("|");
+  const tagRe = new RegExp(`(^|[\\s(])@(${namesPattern})(?=$|[\\s.,!?:;)\\]])`, "gi");
+
+  const replacePlain = (segment: string) =>
+    segment.replace(tagRe, (full, leading: string, matched: string) => {
+      const target = unique.get(matched.toLowerCase());
+      if (!target) return full;
+      return `${leading}[${escapeMarkdownLabel(target.label)}](${target.path})`;
+    });
+
+  // Skip fenced code blocks (```...```) and inline code (`...`).
+  const codeRe = /```[\s\S]*?```|`[^`\n]+`/g;
+  let out = "";
+  let cursor = 0;
+  let m: RegExpExecArray | null;
+  while ((m = codeRe.exec(text)) !== null) {
+    if (m.index > cursor) out += replacePlain(text.slice(cursor, m.index));
+    out += m[0];
+    cursor = m.index + m[0].length;
+  }
+  if (cursor < text.length) out += replacePlain(text.slice(cursor));
+  return out;
 }
 
 export interface MentionTrigger {
@@ -186,6 +236,7 @@ export function useChannelMentions({
   const channels = useChannelList();
   const [activeIndex, setActiveIndex] = useState(0);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
+  const pickedEntitiesRef = useRef<Map<string, EntityTagTarget>>(new Map());
 
   useEffect(() => {
     setDismissedAt(null);
@@ -285,7 +336,8 @@ export function useChannelMentions({
           id: `project:${proj.id}`,
           kind: "project",
           label: proj.name,
-          insertText: `[${escapeMarkdownLabel(proj.name)}](/project/${encodeURIComponent(proj.id)}) `,
+          insertText: `@${proj.name} `,
+          entityPath: `/project/${encodeURIComponent(proj.id)}`,
           secondary: desc || undefined,
         });
       }
@@ -303,10 +355,35 @@ export function useChannelMentions({
           id: `space:${space.id}`,
           kind: "space",
           label: space.name,
-          insertText: `[${escapeMarkdownLabel(space.name)}](/spaces/${encodeURIComponent(space.id)}) `,
+          insertText: `@${space.name} `,
+          entityPath: `/spaces/${encodeURIComponent(space.id)}`,
           secondary:
             desc ||
             `${space.document_count} ${space.document_count === 1 ? "document" : "documents"}`,
+        });
+      }
+    }
+
+    const broadcastOpts: ChannelMentionOption[] = [];
+    if (channelId) {
+      if (q === "" || "channel".includes(q) || "everyone".includes(q)) {
+        broadcastOpts.push({
+          id: "broadcast:channel",
+          kind: "broadcast",
+          label: "@channel",
+          handle: "channel",
+          insertText: "@channel ",
+          secondary: "Notify everyone in this channel",
+        });
+      }
+      if (q === "" || "here".includes(q) || "active".includes(q)) {
+        broadcastOpts.push({
+          id: "broadcast:here",
+          kind: "broadcast",
+          label: "@here",
+          handle: "here",
+          insertText: "@here ",
+          secondary: "Notify active members in this channel",
         });
       }
     }
@@ -315,6 +392,7 @@ export function useChannelMentions({
       return [
         ...agents.slice(0, 4),
         ...members.slice(0, 4),
+        ...broadcastOpts,
         ...projectOpts.slice(0, 3),
         ...spaceOpts.slice(0, 3),
       ];
@@ -322,10 +400,11 @@ export function useChannelMentions({
     return [
       ...agents.slice(0, 4),
       ...members.slice(0, 4),
+      ...broadcastOpts,
       ...projectOpts.slice(0, 4),
       ...spaceOpts.slice(0, 4),
     ].slice(0, 12);
-  }, [trigger, profiles, people, projects, spaces, channels]);
+  }, [trigger, channelId, profiles, people, projects, spaces, channels]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -348,6 +427,12 @@ export function useChannelMentions({
   const selectOption = useCallback(
     (option: ChannelMentionOption) => {
       if (!trigger) return;
+      if (option.entityPath) {
+        pickedEntitiesRef.current.set(option.label.toLowerCase(), {
+          label: option.label,
+          path: option.entityPath,
+        });
+      }
       const inserted = option.insertText;
       const nextDraft = draft.slice(0, trigger.start) + inserted + draft.slice(cursorPos);
       const nextCursor = trigger.start + inserted.length;
@@ -357,6 +442,24 @@ export function useChannelMentions({
       focusAndResize(nextCursor);
     },
     [trigger, draft, cursorPos, setDraft, setCursorPos, focusAndResize],
+  );
+
+  const resolveOutgoingBody = useCallback(
+    (text: string): string => {
+      const targets: EntityTagTarget[] = [
+        ...pickedEntitiesRef.current.values(),
+        ...(projects ?? []).map((p) => ({
+          label: p.name,
+          path: `/project/${encodeURIComponent(p.id)}`,
+        })),
+        ...spaces.map((s) => ({
+          label: s.name,
+          path: `/spaces/${encodeURIComponent(s.id)}`,
+        })),
+      ];
+      return resolveComposerEntityTags(text, targets);
+    },
+    [projects, spaces],
   );
 
   const insertMentionHandle = useCallback(
@@ -445,12 +548,14 @@ export function useChannelMentions({
     triggerChannelReference,
     handleKeyDown,
     resetDismissed,
+    resolveOutgoingBody,
   };
 }
 
 const SECTION_LABELS: Record<ChannelMentionKind, string> = {
   agent: "Agents",
   person: "People",
+  broadcast: "Notify",
   project: "Projects",
   space: "Spaces",
   channel: "Channels",
@@ -469,13 +574,15 @@ function OptionLeadingIcon({ option }: { option: ChannelMentionOption }) {
   const icon =
     option.kind === "agent"
       ? Robot01Icon
-      : option.kind === "project"
-        ? Folder01Icon
-        : option.kind === "space"
-          ? Layers01Icon
-          : option.isPrivate
-            ? LockIcon
-            : HashtagIcon;
+      : option.kind === "broadcast"
+        ? HashtagIcon
+        : option.kind === "project"
+          ? Folder01Icon
+          : option.kind === "space"
+            ? Layers01Icon
+            : option.isPrivate
+              ? LockIcon
+              : HashtagIcon;
   return (
     <span className="flex size-5 shrink-0 items-center justify-center rounded bg-muted text-muted-foreground">
       <Icon icon={icon} className="size-3" aria-hidden="true" />
@@ -997,9 +1104,9 @@ export function ChannelMessageBody({
                   navigate(internal.path);
                 }
               }}
-              className="inline-flex items-center gap-1 align-baseline font-medium text-blue-600 no-underline hover:underline dark:text-blue-400"
+              className="inline-flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 align-baseline text-sm font-medium text-foreground/90 underline decoration-border underline-offset-2 transition-colors hover:bg-muted/60 hover:text-foreground"
             >
-              <Icon icon={icon} className="size-3.5 shrink-0" aria-hidden="true" />
+              <Icon icon={icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
               <span>{children}</span>
             </a>
           );
@@ -1048,6 +1155,18 @@ export function ChannelMessageBody({
                 rawText={rawText}
                 onMention={onMention}
               />
+            );
+          }
+          const lower = mentionHandle.toLowerCase();
+          if (lower === "channel" || lower === "here") {
+            return (
+              <span
+                data-entity-kind="broadcast"
+                title={lower === "channel" ? "Notifies everyone in this channel" : "Notifies active members in this channel"}
+                className="font-medium text-blue-600 dark:text-blue-400"
+              >
+                {rawText}
+              </span>
             );
           }
           return (
@@ -1117,19 +1236,18 @@ export interface ComposerHighlightSegment {
 const COMPOSER_TOKEN_RE =
   /\[[^\]\n]+\]\((\/(?:project|projects|spaces|channels|thread|apps)\/[^\s)]+)\)|(^|[\s(])(@[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*|#[a-zA-Z0-9][a-zA-Z0-9_-]*)/gu;
 
-/** Splits composer draft text into plain and highlighted entity segments (`@mentions`, `#channels`, internal links). */
+/** Splits composer draft text into plain and highlighted entity segments (`@mentions`, `@projects`/`@spaces`, `#channels`, internal links). */
 export function buildChannelComposerSegments(
   draft: string,
   profiles: WorkProfile[],
   members: ChannelMember[],
   channels: ChannelSummary[] | null,
+  entityNames: string[] = [],
 ): ComposerHighlightSegment[] | null {
   if (!draft) return null;
-  const segments: ComposerHighlightSegment[] = [];
-  let cursor = 0;
-  let hasHighlight = false;
-  COMPOSER_TOKEN_RE.lastIndex = 0;
+  const spans: Array<{ start: number; end: number }> = [];
 
+  COMPOSER_TOKEN_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = COMPOSER_TOKEN_RE.exec(draft)) !== null) {
     const full = match[0];
@@ -1138,33 +1256,56 @@ export function buildChannelComposerSegments(
     const token = match[3];
 
     if (linkPath) {
-      const start = match.index;
-      if (start > cursor) {
-        segments.push({ key: `p-${cursor}`, text: draft.slice(cursor, start), highlighted: false });
-      }
-      segments.push({ key: `h-${start}`, text: full, highlighted: true });
-      hasHighlight = true;
-      cursor = start + full.length;
+      spans.push({ start: match.index, end: match.index + full.length });
       continue;
     }
 
     if (!token) continue;
     const tokenStart = match.index + leading.length;
+    const rawHandle = token.slice(1);
+    const lowerHandle = rawHandle.toLowerCase();
     const isRecognized = token.startsWith("@")
-      ? Boolean(findMatchingProfile(profiles, token.slice(1)) || findMatchingMember(members, token.slice(1)))
-      : Boolean(findMatchingChannel(channels, token.slice(1)));
+      ? lowerHandle === "channel" ||
+        lowerHandle === "here" ||
+        Boolean(findMatchingProfile(profiles, rawHandle) || findMatchingMember(members, rawHandle))
+      : Boolean(findMatchingChannel(channels, rawHandle));
 
     if (!isRecognized) continue;
-
-    if (tokenStart > cursor) {
-      segments.push({ key: `p-${cursor}`, text: draft.slice(cursor, tokenStart), highlighted: false });
-    }
-    segments.push({ key: `h-${tokenStart}`, text: token, highlighted: true });
-    hasHighlight = true;
-    cursor = tokenStart + token.length;
+    spans.push({ start: tokenStart, end: tokenStart + token.length });
   }
 
-  if (!hasHighlight) return null;
+  const cleanEntityNames = Array.from(
+    new Set(entityNames.map((n) => n.trim()).filter((n) => n.length > 0)),
+  ).sort((a, b) => b.length - a.length);
+
+  if (cleanEntityNames.length > 0) {
+    const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const entityRe = new RegExp(
+      `(^|[\\s(])(@(?:${cleanEntityNames.map(escapeRe).join("|")}))(?=$|[\\s.,!?:;)\\]])`,
+      "gi",
+    );
+    let em: RegExpExecArray | null;
+    while ((em = entityRe.exec(draft)) !== null) {
+      const start = em.index + (em[1]?.length ?? 0);
+      const end = start + (em[2]?.length ?? 0);
+      const overlaps = spans.some((s) => start < s.end && end > s.start);
+      if (!overlaps) spans.push({ start, end });
+    }
+  }
+
+  if (spans.length === 0) return null;
+  spans.sort((a, b) => a.start - b.start);
+
+  const segments: ComposerHighlightSegment[] = [];
+  let cursor = 0;
+  for (const span of spans) {
+    if (span.start < cursor) continue;
+    if (span.start > cursor) {
+      segments.push({ key: `p-${cursor}`, text: draft.slice(cursor, span.start), highlighted: false });
+    }
+    segments.push({ key: `h-${span.start}`, text: draft.slice(span.start, span.end), highlighted: true });
+    cursor = span.end;
+  }
   if (cursor < draft.length) {
     segments.push({ key: `p-${cursor}`, text: draft.slice(cursor), highlighted: false });
   }
@@ -1173,7 +1314,7 @@ export function buildChannelComposerSegments(
 
 /**
  * Transparent overlay backdrop rendered directly behind a channel composer `<textarea>`
- * to highlight recognized `@mentions`, `#channels`, and internal Guild links as you type.
+ * to highlight recognized `@mentions`, `@projects`/`@spaces`, `#channels`, and internal Guild links as you type.
  * Must share exact padding, font, and line-height classes with the `<textarea>`.
  */
 export function ChannelComposerBackdrop({
@@ -1189,10 +1330,17 @@ export function ChannelComposerBackdrop({
 }) {
   const { profiles } = useWorkProfiles();
   const channels = useChannelList();
+  const projects = projectsStore.use();
+  const { spaces } = useSpaces();
+
+  const entityNames = useMemo(
+    () => [...(projects ?? []).map((p) => p.name), ...spaces.map((s) => s.name)],
+    [projects, spaces],
+  );
 
   const segments = useMemo(
-    () => buildChannelComposerSegments(draft, profiles, members, channels),
-    [draft, profiles, members, channels],
+    () => buildChannelComposerSegments(draft, profiles, members, channels, entityNames),
+    [draft, profiles, members, channels, entityNames],
   );
 
   if (!segments) return null;
@@ -1207,7 +1355,7 @@ export function ChannelComposerBackdrop({
         seg.highlighted ? (
           <mark
             key={seg.key}
-            className="rounded bg-blue-500/15 text-transparent ring-1 ring-inset ring-blue-500/25 dark:bg-blue-400/20 dark:ring-blue-400/30"
+            className="rounded bg-primary/15 text-transparent ring-1 ring-inset ring-primary/25"
           >
             {seg.text}
           </mark>
