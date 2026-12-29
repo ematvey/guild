@@ -263,6 +263,70 @@ func (h *Handler) handleRunTaskByID(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, task)
 }
 
+func (h *Handler) handleListBoardStatuses(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	channelID := r.PathValue("id")
+	if !crypto.IsUUID(channelID) {
+		writeError(w, errBadRequest("invalid channel id"))
+		return
+	}
+	statuses, err := h.store.ListBoardStatuses(r.Context(), c.OrgID, channelID, "")
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"statuses": statuses})
+}
+
+func (h *Handler) handleUpsertBoardStatus(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	channelID := r.PathValue("id")
+	if !crypto.IsUUID(channelID) {
+		writeError(w, errBadRequest("invalid channel id"))
+		return
+	}
+	var in UpsertBoardStatusInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, err)
+		return
+	}
+	st, err := h.store.UpsertBoardStatus(r.Context(), c.OrgID, channelID, "", in)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	statuses, _ := h.store.ListBoardStatuses(r.Context(), c.OrgID, channelID, "")
+	writeJSON(w, http.StatusOK, map[string]any{"status": st, "statuses": statuses})
+}
+
+func (h *Handler) handleDeleteBoardStatus(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	channelID := r.PathValue("id")
+	slug := strings.TrimSpace(r.PathValue("slug"))
+	if !crypto.IsUUID(channelID) || slug == "" {
+		writeError(w, errBadRequest("invalid channel id or status slug"))
+		return
+	}
+	if err := h.store.DeleteBoardStatus(r.Context(), c.OrgID, channelID, "", slug); err != nil {
+		writeError(w, err)
+		return
+	}
+	statuses, _ := h.store.ListBoardStatuses(r.Context(), c.OrgID, channelID, "")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "statuses": statuses})
+}
+
 func (h *Handler) handleListTaskComments(w http.ResponseWriter, r *http.Request) {
 	c, ok := h.caller(r.Context())
 	if !ok {

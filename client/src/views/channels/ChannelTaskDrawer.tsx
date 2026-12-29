@@ -27,7 +27,6 @@ import {
   LockIcon,
   Message01Icon,
   MoreHorizontalIcon,
-  PlayIcon,
   Robot01Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
@@ -60,7 +59,6 @@ import {
   deleteTask,
   listTaskComments,
   postTaskComment,
-  runTask,
   updateTask,
   type ChannelTask,
   type ChannelTaskStatus,
@@ -156,7 +154,6 @@ export function ChannelTaskDrawer({
   const [description, setDescription] = useState(task?.description ?? "");
   const [savingText, setSavingText] = useState(false);
   const [claiming, setClaiming] = useState(false);
-  const [running, setRunning] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -467,20 +464,6 @@ export function ChannelTaskDrawer({
     }
   };
 
-  const handleRunAgent = async () => {
-    if (!task || running) return;
-    setRunning(true);
-    try {
-      const updated = await runTask(task.id);
-      upsertChannelTask(updated);
-      toast.success("Agent run started.");
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not start agent run.");
-    } finally {
-      setRunning(false);
-    }
-  };
-
   const handleDelete = async () => {
     if (!task || deleting) return;
     setDeleting(true);
@@ -556,24 +539,22 @@ export function ChannelTaskDrawer({
             {task.assignee_label}
           </FadeText>
           <p className="text-xs text-muted-foreground">
-            {task.chat_id ? "Linked execution thread ready" : "Assigned agent"}
+            {task.chat_id ? "Assigned agent · execution thread linked" : "Assigned agent"}
           </p>
         </div>
       </div>
-      <Button
-        type="button"
-        size="sm"
-        disabled={running}
-        onClick={() => void handleRunAgent()}
-        className="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
-      >
-        {running ? (
-          <Spinner className="size-3.5" />
-        ) : (
-          <Icon icon={PlayIcon} className="size-3.5" aria-hidden="true" />
-        )}
-        <span>{running ? "Starting…" : "Run"}</span>
-      </Button>
+      {task.chat_id && onOpenChat && (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          onClick={() => onOpenChat(task.chat_id!)}
+          className="h-7 shrink-0 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+        >
+          <Icon icon={Message01Icon} className="size-3.5" aria-hidden="true" />
+          <span>Thread</span>
+        </Button>
+      )}
     </div>
   );
 
@@ -1259,12 +1240,6 @@ export function ChannelTaskDrawer({
                   <DropdownMenuItem disabled={claiming} onSelect={() => void handleClaim()}>
                     <Icon icon={CheckmarkCircle02Icon} className="size-4" aria-hidden="true" />
                     Claim task
-                  </DropdownMenuItem>
-                )}
-                {isProfileAssignee && (
-                  <DropdownMenuItem disabled={running} onSelect={() => void handleRunAgent()}>
-                    <Icon icon={PlayIcon} className="size-4" aria-hidden="true" />
-                    Run {task.assignee_label}
                   </DropdownMenuItem>
                 )}
                 {task.chat_id && onOpenChat && (

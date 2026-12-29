@@ -93,6 +93,64 @@ export async function runTask(taskId: string): Promise<ChannelTask> {
   return request<ChannelTask>("POST", `/api/v1/tasks/${encodeURIComponent(taskId)}/run`);
 }
 
+export interface BoardStatusListener {
+  id: string;
+  slug: string;
+  label: string;
+}
+
+export interface BoardStatus {
+  id?: string;
+  slug: string;
+  label: string;
+  color: string;
+  position: number;
+  listener_profile_ids: string[];
+  listeners: BoardStatusListener[];
+}
+
+export interface UpsertBoardStatusRequest {
+  slug?: string;
+  label: string;
+  color?: string;
+  position?: number;
+  listener_profile_ids: string[];
+}
+
+/** Lists workflow statuses and attached listening agents for a channel board. */
+export async function listBoardStatuses(channelId: string): Promise<BoardStatus[]> {
+  const res = await request<{ statuses?: BoardStatus[] }>(
+    "GET",
+    `/api/v1/channels/${encodeURIComponent(channelId)}/board-statuses`,
+  );
+  return res?.statuses ?? [];
+}
+
+/** Creates or updates a board status column and its listening agent profiles. */
+export async function upsertBoardStatus(
+  channelId: string,
+  input: UpsertBoardStatusRequest,
+): Promise<BoardStatus[]> {
+  const res = await request<{ statuses?: BoardStatus[] }>(
+    "PUT",
+    `/api/v1/channels/${encodeURIComponent(channelId)}/board-statuses`,
+    input,
+  );
+  return res?.statuses ?? [];
+}
+
+/** Deletes a custom board status column (moving any cards in it back to Queued). */
+export async function deleteBoardStatus(
+  channelId: string,
+  slug: string,
+): Promise<BoardStatus[]> {
+  const res = await request<{ statuses?: BoardStatus[] }>(
+    "DELETE",
+    `/api/v1/channels/${encodeURIComponent(channelId)}/board-statuses/${encodeURIComponent(slug)}`,
+  );
+  return res?.statuses ?? [];
+}
+
 export interface TaskComment {
   id: string;
   task_id: string;

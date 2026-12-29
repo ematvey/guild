@@ -26,7 +26,6 @@ import {
   LeftToRightListBulletIcon,
   Message01Icon,
   MoreHorizontalIcon,
-  PlayIcon,
   Progress02Icon,
   Progress03Icon,
   Robot01Icon,
@@ -51,9 +50,12 @@ import {
 import { toast } from "sonner";
 import {
   createTask,
+  deleteBoardStatus,
   deleteTask,
-  runTask,
+  listBoardStatuses,
   updateTask,
+  upsertBoardStatus,
+  type BoardStatus,
   type ChannelTask,
   type ChannelTaskStatus,
 } from "../../lib/api/channel-tasks";
@@ -121,7 +123,19 @@ const STATUS_META_MAP: Record<ChannelTaskStatus, TaskStatusMeta> = Object.fromEn
 ) as Record<ChannelTaskStatus, TaskStatusMeta>;
 
 export function getTaskStatusMeta(status: ChannelTaskStatus): TaskStatusMeta {
-  return STATUS_META_MAP[status] ?? CHANNEL_TASK_COLUMNS[0];
+  if (STATUS_META_MAP[status]) return STATUS_META_MAP[status];
+  const label = status
+    .split(/[_-]+/)
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(" ");
+  return {
+    status,
+    label: label || status,
+    dotClass: "bg-blue-500",
+    iconClass: "text-blue-500 dark:text-blue-400",
+    icon: Progress02Icon,
+  };
 }
 
 export function TaskStatusIcon({
@@ -231,7 +245,117 @@ export function ChannelBoardView({
   const [draggingTaskId, setDraggingTaskId] = useState<string | null>(null);
   const [dragOverStatus, setDragOverStatus] = useState<ChannelTaskStatus | null>(null);
 
+  const [boardStatuses, setBoardStatuses] = useState<BoardStatus[]>([]);
+  const [addingColumn, setAddingColumn] = useState(false);
+  const [newColumnLabel, setNewColumnLabel] = useState("");
+  const [savingColumn, setSavingColumn] = useState(false);
+
   const quickInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!channelId) {
+      setBoardStatuses([]);
+      return;
+    }
+    let cancelled = false;
+    void listBoardStatuses(channelId)
+      .then((list) => {
+        if (!cancelled) setBoardStatuses(list);
+      })
+      .catch(() => {
+        /* fallback to default columns */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [channelId]);
+
+  const activeColumns = useMemo(() => {
+    if (boardStatuses.length > 0) {
+      return boardStatuses.map((bs) => {
+        const base = getTaskStatusMeta(bs.slug);
+        return {
+          ...base,
+          status: bs.slug,
+          label: bs.label || base.label,
+          color: bs.color || "muted",
+          position: bs.position,
+          listenerProfileIds: bs.listener_profile_ids ?? [],
+          listeners: bs.listeners ?? [],
+        };
+      });
+    }
+    return CHANNEL_TASK_COLUMNS.map((c, idx) => ({
+      ...c,
+      color: "muted",
+      position: (idx + 1) * 1000,
+      listenerProfileIds: [] as string[],
+      listeners: [] as { id: string; slug: string; label: string }[],
+    }));
+  }, [boardStatuses]);
+
+  const handleToggleColumnListener = useCallback(
+    async (
+      col: { status: string; label: string; color: string; position: number; listenerProfileIds: string[] },
+      profileId: string,
+    ) => {
+      if (!channelId) return;
+      const has = col.listenerProfileIds.includes(profileId);
+      const nextIds = has
+        ? col.listenerProfileIds.filter((id) => id !== profileId)
+        : [...col.listenerProfileIds, profileId];
+      try {
+        const updated = await upsertBoardStatus(channelId, {
+          slug: col.status,
+          label: col.label,
+          color: col.color,
+          position: col.position,
+          listener_profile_ids: nextIds,
+        });
+        setBoardStatuses(updated);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Could not update column listeners.");
+      }
+    },
+    [channelId],
+  );
+
+  const handleAddColumnSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!channelId || savingColumn) return;
+    const label = newColumnLabel.trim();
+    if (!label) return;
+    setSavingColumn(true);
+    try {
+      const maxPos = activeColumns.reduce((acc, c) => Math.max(acc, c.position), 0);
+      const updated = await upsertBoardStatus(channelId, {
+        label,
+        color: "blue",
+        position: maxPos + 500,
+        listener_profile_ids: [],
+      });
+      setBoardStatuses(updated);
+      setNewColumnLabel("");
+      setAddingColumn(false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not add status.");
+    } finally {
+      setSavingColumn(false);
+    }
+  };
+
+  const handleDeleteColumn = useCallback(
+    async (slug: string) => {
+      if (!channelId) return;
+      try {
+        const updated = await deleteBoardStatus(channelId, slug);
+        setBoardStatuses(updated);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Could not remove status.");
+      }
+    },
+    [channelId],
+  );
 
   const switchLayout = (next: LayoutMode) => {
     setLayout(next);
@@ -285,13 +409,11 @@ export function ChannelBoardView({
   }, [tasks, filter, searchQuery, getContextLabel]);
 
   const tasksByStatus = useMemo(() => {
-    const grouped: Record<ChannelTaskStatus, ChannelTask[]> = {
-      queued: [],
-      in_progress: [],
-      blocked: [],
-      needs_review: [],
-      done: [],
-    };
+    const grouped: Record<string, ChannelTask[]> = {};
+    for (const col of activeColumns) {
+      grouped[col.status] = [];
+    }
+    if (!grouped.queued) grouped.queued = [];
     for (const task of filteredTasks) {
       if (grouped[task.status]) {
         grouped[task.status].push(task);
@@ -300,7 +422,7 @@ export function ChannelBoardView({
       }
     }
     return grouped;
-  }, [filteredTasks]);
+  }, [filteredTasks, activeColumns]);
 
   const tasksById = useMemo(() => {
     const map = new Map<string, ChannelTask>();
@@ -372,19 +494,6 @@ export function ChannelBoardView({
       } catch (err) {
         upsertChannelTask(previous);
         toast.error(err instanceof Error ? err.message : "Could not update assignee.");
-      }
-    },
-    [],
-  );
-
-  const handleRunAgent = useCallback(
-    async (task: ChannelTask) => {
-      try {
-        const updated = await runTask(task.id);
-        upsertChannelTask(updated);
-        toast.success(`Started ${task.assignee_label || "agent"} run.`);
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : "Could not start agent run.");
       }
     },
     [],
@@ -553,16 +662,7 @@ export function ChannelBoardView({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-44" onClick={(e) => e.stopPropagation()}>
-        {task.assignee_type === "profile" && task.assignee_id && (
-          <>
-            <DropdownMenuItem onSelect={() => void handleRunAgent(task)}>
-              <Icon icon={PlayIcon} className="size-3.5" aria-hidden="true" />
-              Run {task.assignee_label || "agent"}
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-          </>
-        )}
-        {CHANNEL_TASK_COLUMNS.map((target) => (
+        {activeColumns.map((target) => (
           <DropdownMenuItem
             key={target.status}
             disabled={target.status === task.status}
@@ -942,8 +1042,8 @@ export function ChannelBoardView({
           className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden overscroll-none px-4 pb-4 pt-3"
         >
           <div className="flex h-full min-w-max gap-4">
-            {CHANNEL_TASK_COLUMNS.map((col) => {
-              const colTasks = tasksByStatus[col.status];
+            {activeColumns.map((col) => {
+              const colTasks = tasksByStatus[col.status] ?? [];
               const isDropTarget = dragOverStatus === col.status;
               const isAdding = addingStatus === col.status;
 
@@ -958,28 +1058,99 @@ export function ChannelBoardView({
                     isDropTarget ? "bg-accent/30" : ""
                   }`}
                 >
-                  {/* Borderless column header */}
-                  <div className="flex shrink-0 items-center justify-between gap-2 px-1.5 py-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <TaskStatusIcon status={col.status} className="size-3.5" />
-                      <FadeText className="text-xs font-medium text-foreground">
-                        {col.label}
-                      </FadeText>
-                      <span className="shrink-0 text-xs tabular-nums text-muted-foreground/70">
-                        {colTasks.length}
-                      </span>
+                  {/* Borderless column header + listening agents */}
+                  <div className="shrink-0 px-1.5 py-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <TaskStatusIcon status={col.status} className="size-3.5" />
+                        <FadeText className="text-xs font-medium text-foreground">
+                          {col.label}
+                        </FadeText>
+                        <span className="shrink-0 text-xs tabular-nums text-muted-foreground/70">
+                          {colTasks.length}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        {channelId && (
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                aria-label={`Configure ${col.label} listeners`}
+                                title="Column listeners & actions"
+                                className="size-6 shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/col:opacity-100 focus-visible:opacity-100"
+                              >
+                                <Icon icon={MoreHorizontalIcon} className="size-3.5" aria-hidden="true" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-52">
+                              <DropdownMenuLabel className="text-2xs font-medium text-muted-foreground">
+                                Listening agents
+                              </DropdownMenuLabel>
+                              {profiles.length === 0 ? (
+                                <DropdownMenuItem disabled>No agents available</DropdownMenuItem>
+                              ) : (
+                                profiles.map((p) => {
+                                  const active = col.listenerProfileIds.includes(p.id);
+                                  return (
+                                    <DropdownMenuItem
+                                      key={p.id}
+                                      onSelect={(e) => {
+                                        e.preventDefault();
+                                        void handleToggleColumnListener(col, p.id);
+                                      }}
+                                    >
+                                      <Icon
+                                        icon={Robot01Icon}
+                                        className="size-3.5 shrink-0 text-blue-500 dark:text-blue-400"
+                                        aria-hidden="true"
+                                      />
+                                      <FadeText className="flex-1 text-xs">{p.label}</FadeText>
+                                      {active && (
+                                        <Icon icon={Tick02Icon} className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
+                                      )}
+                                    </DropdownMenuItem>
+                                  );
+                                })
+                              )}
+                              {col.status !== "queued" && col.status !== "done" && (
+                                <>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem
+                                    className="text-destructive focus:text-destructive"
+                                    onSelect={() => void handleDeleteColumn(col.status)}
+                                  >
+                                    <Icon icon={Delete02Icon} className="size-3.5" aria-hidden="true" />
+                                    Remove status
+                                  </DropdownMenuItem>
+                                </>
+                              )}
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        )}
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          aria-label={`Add task to ${col.label}`}
+                          title={`Add task to ${col.label}`}
+                          onClick={() => (isAdding ? cancelQuickAdd() : openQuickAdd(col.status))}
+                          className="size-6 shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/col:opacity-100 focus-visible:opacity-100"
+                        >
+                          <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
+                        </Button>
+                      </div>
                     </div>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      aria-label={`Add task to ${col.label}`}
-                      title={`Add task to ${col.label}`}
-                      onClick={() => (isAdding ? cancelQuickAdd() : openQuickAdd(col.status))}
-                      className="size-6 shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/col:opacity-100 focus-visible:opacity-100"
-                    >
-                      <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
-                    </Button>
+                    {col.listeners.length > 0 && (
+                      <div className="mt-1 flex items-center gap-1.5 text-2xs text-muted-foreground">
+                        <Icon icon={Robot01Icon} className="size-3 shrink-0 text-blue-500/80 dark:text-blue-400/80" aria-hidden="true" />
+                        <FadeText className="min-w-0">
+                          {col.listeners.map((l) => l.label).join(" · ")}
+                        </FadeText>
+                      </div>
+                    )}
                   </div>
 
                   {/* Cards */}
@@ -1128,6 +1299,66 @@ export function ChannelBoardView({
                 </section>
               );
             })}
+
+            {channelId && (
+              <div className="w-[240px] shrink-0 px-1.5 pt-2">
+                {addingColumn ? (
+                  <form
+                    onSubmit={(e) => void handleAddColumnSubmit(e)}
+                    className="rounded-lg border border-border/70 bg-background p-3 shadow-xs"
+                  >
+                    <input
+                      autoFocus
+                      type="text"
+                      value={newColumnLabel}
+                      disabled={savingColumn}
+                      onChange={(e) => setNewColumnLabel(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") {
+                          setAddingColumn(false);
+                          setNewColumnLabel("");
+                        }
+                      }}
+                      placeholder="Status name (e.g. Needs Testing)…"
+                      aria-label="New status name"
+                      className="w-full border-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground shadow-none outline-none"
+                    />
+                    <div className="mt-2.5 flex items-center justify-end gap-1.5">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={savingColumn}
+                        onClick={() => {
+                          setAddingColumn(false);
+                          setNewColumnLabel("");
+                        }}
+                        className="h-6 px-2 text-xs text-muted-foreground"
+                      >
+                        Cancel
+                      </Button>
+                      <Button
+                        type="submit"
+                        size="sm"
+                        disabled={!newColumnLabel.trim() || savingColumn}
+                        className="h-6 px-2.5 text-xs"
+                      >
+                        {savingColumn ? "Adding…" : "Add"}
+                      </Button>
+                    </div>
+                  </form>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setAddingColumn(true)}
+                    className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs text-muted-foreground hover:bg-accent/40 hover:text-foreground"
+                  >
+                    <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
+                    <span>Add status</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}

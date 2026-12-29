@@ -720,6 +720,7 @@ func NewApp(
 		channelsHandler.WithAgentTrigger(dispatcher.Trigger())
 		channelsHandler.WithTaskRunner(dispatcher.TaskRunner())
 		channelsHandler.WithTaskCommentTrigger(dispatcher.TaskCommentTrigger())
+		channelsStore.SetTaskAutoDispatcher(dispatcher.AutoDispatcher())
 	}
 	machinesHandler.WithAlertPoster(&channelHarnessAlertPoster{store: channelsStore})
 

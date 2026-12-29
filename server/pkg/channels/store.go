@@ -128,9 +128,33 @@ type UpdatePatch struct {
 }
 
 // Store manages multiplayer Channels, messages, and per-member read markers in PostgreSQL.
+// TaskAutoDispatchEvent carries a newly created or updated task so board column
+// listeners and newly assigned agent profiles can react automatically.
+type TaskAutoDispatchEvent struct {
+	OrgID                  string
+	CallerUserID           string
+	CallerIsAdmin          bool
+	ActorProfileID         string
+	Task                   ChannelTask
+	StatusChanged          bool
+	NewlyAssignedProfileID string
+}
+
+// TaskAutoDispatcher is invoked asynchronously after task create/update mutations.
+type TaskAutoDispatcher func(ctx context.Context, ev TaskAutoDispatchEvent)
+
 type Store struct {
-	pool   *pgxpool.Pool
-	access *access.Store
+	pool             *pgxpool.Pool
+	access           *access.Store
+	taskAutoDispatch TaskAutoDispatcher
+}
+
+// SetTaskAutoDispatcher configures automatic dispatch to column listeners and
+// newly assigned Agent Profiles whenever tasks are created or updated.
+func (s *Store) SetTaskAutoDispatcher(fn TaskAutoDispatcher) {
+	if s != nil {
+		s.taskAutoDispatch = fn
+	}
 }
 
 // NewStore creates a channels Store.

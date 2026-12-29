@@ -1299,8 +1299,8 @@ export interface ChannelMessage {
   created_at: string;
 }
 
-/** Workflow status of one task on a Channel's shared task board. */
-export type ChannelTaskStatus = "queued" | "in_progress" | "blocked" | "needs_review" | "done";
+/** Workflow status slug of one task on a Channel's or Project's shared task board. */
+export type ChannelTaskStatus = string;
 
 /** One task on a Channel's or org's shared task board. */
 export interface ChannelTask {

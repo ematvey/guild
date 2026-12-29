@@ -206,12 +206,7 @@ func scanChannelTask(row pgx.Row) (ChannelTask, error) {
 }
 
 func isValidTaskStatus(status string) bool {
-	switch status {
-	case "queued", "in_progress", "blocked", "needs_review", "done":
-		return true
-	default:
-		return false
-	}
+	return boardStatusSlugRe.MatchString(strings.TrimSpace(status))
 }
 
 func isValidTaskActorType(actorType string) bool {
@@ -767,6 +762,22 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 	} else {
 		s.RecordTaskEvent(ctx, orgID, created.ID, &userID, nil, created.CreatedByLabel, "created this task")
 	}
+	if s.taskAutoDispatch != nil {
+		assignedProfID := ""
+		if created.AssigneeType != nil && *created.AssigneeType == "profile" && created.AssigneeID != nil {
+			assignedProfID = *created.AssigneeID
+		}
+		ev := TaskAutoDispatchEvent{
+			OrgID:                  orgID,
+			CallerUserID:           userID,
+			CallerIsAdmin:          isAdmin,
+			ActorProfileID:         strings.TrimSpace(in.ActorProfileID),
+			Task:                   created,
+			StatusChanged:          true,
+			NewlyAssignedProfileID: assignedProfID,
+		}
+		go s.taskAutoDispatch(context.Background(), ev)
+	}
 	return &created, nil
 }
 
@@ -1115,6 +1126,26 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			recordEvent("linked execution thread")
 		} else {
 			recordEvent("unlinked execution thread")
+		}
+	}
+	if s.taskAutoDispatch != nil {
+		statusChanged := existing.Status != updated.Status
+		newlyAssignedProfID := ""
+		if (derefStr(existing.AssigneeType) != derefStr(updated.AssigneeType) || derefStr(existing.AssigneeID) != derefStr(updated.AssigneeID)) &&
+			updated.AssigneeType != nil && *updated.AssigneeType == "profile" && updated.AssigneeID != nil {
+			newlyAssignedProfID = *updated.AssigneeID
+		}
+		if statusChanged || newlyAssignedProfID != "" {
+			ev := TaskAutoDispatchEvent{
+				OrgID:                  orgID,
+				CallerUserID:           userID,
+				CallerIsAdmin:          isAdmin,
+				ActorProfileID:         strings.TrimSpace(patch.ActorProfileID),
+				Task:                   updated,
+				StatusChanged:          statusChanged,
+				NewlyAssignedProfileID: newlyAssignedProfID,
+			}
+			go s.taskAutoDispatch(context.Background(), ev)
 		}
 	}
 	return &updated, nil

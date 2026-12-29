@@ -76,6 +76,14 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 			if err != nil {
 				return nil, nil, err
 			}
+			// Singleton agent threads are internal operational logs — never pollute a human's personal Chats sidebar.
+			title := strings.TrimSpace(profile.Label)
+			if title == "" {
+				title = profile.Slug
+			}
+			if _, err := a.Store.Pool.Exec(ctx, `UPDATE chats SET internal = TRUE, title = $2 WHERE id = $1`, row.ID, title); err != nil {
+				return nil, nil, err
+			}
 			bound, err := a.Store.Runtime.SetProfileSingletonChatID(ctx, org, profile.ID, row.ID)
 			if err != nil {
 				return nil, nil, err

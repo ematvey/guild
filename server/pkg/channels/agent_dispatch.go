@@ -124,6 +124,72 @@ func (d *AgentDispatcher) TaskCommentTrigger() TaskCommentTrigger {
 	}
 }
 
+// AutoDispatcher returns a TaskAutoDispatcher callback for Store.SetTaskAutoDispatcher.
+func (d *AgentDispatcher) AutoDispatcher() TaskAutoDispatcher {
+	return func(ctx context.Context, ev TaskAutoDispatchEvent) {
+		d.HandleTaskAutoDispatch(ctx, ev)
+	}
+}
+
+// HandleTaskAutoDispatch routes task creation/status transitions to any Agent
+// Profile listening on the board column, and routes direct profile assignments
+// straight into that agent's inbox — with self-trigger loop prevention.
+func (d *AgentDispatcher) HandleTaskAutoDispatch(ctx context.Context, ev TaskAutoDispatchEvent) {
+	if d == nil || d.store == nil || d.runner == nil {
+		return
+	}
+	channelID := ""
+	if ev.Task.ChannelID != nil {
+		channelID = strings.TrimSpace(*ev.Task.ChannelID)
+	}
+	projectID := ""
+	if ev.Task.ProjectID != nil {
+		projectID = strings.TrimSpace(*ev.Task.ProjectID)
+	}
+
+	targets := make([]ProfileCandidate, 0, 2)
+	seen := make(map[string]struct{})
+	addTarget := func(p ProfileCandidate) {
+		if p.ID == "" {
+			return
+		}
+		// Prevent self-trigger loops when an agent updates a task itself.
+		if ev.ActorProfileID != "" && p.ID == ev.ActorProfileID {
+			return
+		}
+		if _, dup := seen[p.ID]; dup {
+			return
+		}
+		seen[p.ID] = struct{}{}
+		targets = append(targets, p)
+	}
+
+	if ev.StatusChanged && (channelID != "" || projectID != "") {
+		if listeners, err := d.store.ListenersForStatus(ctx, ev.OrgID, channelID, projectID, ev.Task.Status); err == nil {
+			for _, p := range listeners {
+				addTarget(p)
+			}
+		}
+	}
+	if ev.NewlyAssignedProfileID != "" {
+		if prof, err := d.store.LookupProfile(ctx, ev.OrgID, ev.NewlyAssignedProfileID, ""); err == nil && prof != nil {
+			addTarget(*prof)
+		}
+	}
+
+	for _, prof := range targets {
+		runEv := TaskRunEvent{
+			OrgID:         ev.OrgID,
+			ChannelID:     channelID,
+			CallerUserID:  ev.CallerUserID,
+			CallerIsAdmin: ev.CallerIsAdmin,
+			Profile:       prof,
+			Task:          ev.Task,
+		}
+		go d.HandleTaskRun(context.Background(), runEv)
+	}
+}
+
 // HandleTaskRun executes a claimed task using the assigned Work Profile,
 // posts the summary to the linked channel when present, attaches the run's chat_id,
 // and transitions the task from in_progress to needs_review (or blocked on failure)
