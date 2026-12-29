@@ -307,12 +307,14 @@ export function ChannelTaskDrawer({
     setCommentDraft("");
     setCommentCursorPos(0);
     mentions.resetDismissed();
+    if (commentInputRef.current) {
+      commentInputRef.current.style.height = "auto";
+    }
+    setComments((prev) => [...prev, optimistic]);
     requestAnimationFrame(() => {
-      if (commentInputRef.current) commentInputRef.current.style.height = "auto";
       const scroller = bodyScrollerRef.current;
       if (scroller) scroller.scrollTop = scroller.scrollHeight;
     });
-    setComments((prev) => [...prev, optimistic]);
     setSendingComment(true);
     try {
       const confirmed = await postTaskComment(task.id, body);
@@ -1073,7 +1075,7 @@ export function ChannelTaskDrawer({
                   </div>
                   <ChannelMessageBody
                     body={item.body}
-                    className="mt-0.5"
+                    className="mt-0.5 text-sm leading-6 [&_p]:text-sm [&_li]:text-sm [&_td]:text-xs [&_th]:text-xs"
                     members={members}
                     onNavigatePath={navigateInternalPath}
                     onMention={mentions.insertMentionHandle}
