@@ -17,6 +17,10 @@ type ChannelTasksStore interface {
 	ClaimTaskByID(ctx context.Context, orgID, userID string, isAdmin bool, taskID string, in channels.ClaimTaskInput) (*channels.ChannelTask, error)
 	UpdateTask(ctx context.Context, orgID, userID string, isAdmin bool, channelID, taskID string, patch channels.UpdateTaskPatch) (*channels.ChannelTask, error)
 	UpdateTaskByID(ctx context.Context, orgID, userID string, isAdmin bool, taskID string, patch channels.UpdateTaskPatch) (*channels.ChannelTask, error)
+	ListRecentTopLevelMessages(ctx context.Context, channelID string, limit int) ([]channels.ChannelMessage, error)
+	ListAllThreadReplies(ctx context.Context, channelID, parentMessageID string, limit int) ([]channels.ChannelMessage, error)
+	PostAgentMessage(ctx context.Context, orgID, channelID, parentMessageID, profileID, profileName, body string) (*channels.ChannelMessage, error)
+	PostAgentTaskComment(ctx context.Context, orgID, taskID, profileID, profileLabel, body string) (channels.TaskComment, error)
 }
 
 func channelTaskToolDefinitions() []toolDefinition {
@@ -190,6 +194,68 @@ func channelTaskToolDefinitions() []toolDefinition {
 					"expected_claim_version": map[string]any{
 						"type":        "integer",
 						"description": "Optional optimistic concurrency check against claim_version.",
+					},
+				},
+			},
+		},
+		{
+			Name:        "channel_read_messages",
+			Description: "Read recent messages from a Channel or a specific Channel reply thread.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"channel_id"},
+				"properties": map[string]any{
+					"channel_id": map[string]any{
+						"type":        "string",
+						"description": "UUID of the Channel.",
+					},
+					"parent_message_id": map[string]any{
+						"type":        "string",
+						"description": "Optional root message UUID to read replies in a specific thread.",
+					},
+					"limit": map[string]any{
+						"type":        "integer",
+						"description": "Maximum messages to return (default 30, max 100).",
+					},
+				},
+			},
+		},
+		{
+			Name:        "channel_post_message",
+			Description: "Post a message or thread reply into a Channel. Required when delivering async subagent outcomes or proactive updates to a team channel.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"channel_id", "body"},
+				"properties": map[string]any{
+					"channel_id": map[string]any{
+						"type":        "string",
+						"description": "UUID of the target Channel.",
+					},
+					"parent_message_id": map[string]any{
+						"type":        "string",
+						"description": "Optional root message UUID to reply inside a specific thread.",
+					},
+					"body": map[string]any{
+						"type":        "string",
+						"description": "Plain Markdown message body to post.",
+					},
+				},
+			},
+		},
+		{
+			Name:        "task_comment_post",
+			Description: "Post a comment or progress update onto a Task Board card.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"task_id", "body"},
+				"properties": map[string]any{
+					"task_id": map[string]any{
+						"type":        "string",
+						"description": "UUID of the Task.",
+					},
+					"body": map[string]any{
+						"type":        "string",
+						"description": "Plain Markdown comment body.",
 					},
 				},
 			},
@@ -408,4 +474,85 @@ func boolArgVal(args map[string]any, key string) bool {
 	}
 	b, _ := v.(bool)
 	return b
+}
+
+func (h *Handler) callChannelReadMessages(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
+	if h.deps.ChannelTasks == nil {
+		return toolError("channels store is not configured")
+	}
+	channelID := strings.TrimSpace(strArg(args, "channel_id"))
+	if !crypto.IsUUID(channelID) {
+		return toolError("valid channel_id UUID is required")
+	}
+	parentID := strings.TrimSpace(strArg(args, "parent_message_id"))
+	if parentID != "" && !crypto.IsUUID(parentID) {
+		return toolError("invalid parent_message_id UUID")
+	}
+	limit := 30
+	if v, ok := int64Arg(args, "limit"); ok && v > 0 {
+		limit = int(min(v, 100))
+	}
+	var (
+		msgs []channels.ChannelMessage
+		err  error
+	)
+	if parentID != "" {
+		msgs, err = h.deps.ChannelTasks.ListAllThreadReplies(ctx, channelID, parentID, limit)
+	} else {
+		msgs, err = h.deps.ChannelTasks.ListRecentTopLevelMessages(ctx, channelID, limit)
+	}
+	if err != nil {
+		return toolError(err.Error())
+	}
+	return toolJSON(map[string]any{"messages": msgs})
+}
+
+func (h *Handler) callChannelPostMessage(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
+	if h.deps.ChannelTasks == nil {
+		return toolError("channels store is not configured")
+	}
+	channelID := strings.TrimSpace(strArg(args, "channel_id"))
+	if !crypto.IsUUID(channelID) {
+		return toolError("valid channel_id UUID is required")
+	}
+	parentID := strings.TrimSpace(strArg(args, "parent_message_id"))
+	if parentID != "" && !crypto.IsUUID(parentID) {
+		return toolError("invalid parent_message_id UUID")
+	}
+	body := strings.TrimSpace(strArg(args, "body"))
+	if body == "" {
+		return toolError("body is required")
+	}
+	label := strings.TrimSpace(actor.Email)
+	if label == "" {
+		label = "Agent"
+	}
+	msg, err := h.deps.ChannelTasks.PostAgentMessage(ctx, actor.OrgID, channelID, parentID, "", label, body)
+	if err != nil {
+		return toolError(err.Error())
+	}
+	return toolJSON(msg)
+}
+
+func (h *Handler) callTaskCommentPost(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
+	if h.deps.ChannelTasks == nil {
+		return toolError("channel tasks store is not configured")
+	}
+	taskID := strings.TrimSpace(strArg(args, "task_id"))
+	if !crypto.IsUUID(taskID) {
+		return toolError("valid task_id UUID is required")
+	}
+	body := strings.TrimSpace(strArg(args, "body"))
+	if body == "" {
+		return toolError("body is required")
+	}
+	label := strings.TrimSpace(actor.Email)
+	if label == "" {
+		label = "Agent"
+	}
+	comment, err := h.deps.ChannelTasks.PostAgentTaskComment(ctx, actor.OrgID, taskID, "", label, body)
+	if err != nil {
+		return toolError(err.Error())
+	}
+	return toolJSON(comment)
 }

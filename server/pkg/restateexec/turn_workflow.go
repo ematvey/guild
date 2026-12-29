@@ -618,6 +618,47 @@ func dynamicContextBlocks(in TurnInput, settings TurnSettings, catalog agentloop
 	return blocks
 }
 
+func isAutonomousAgentTurn(in TurnInput, settings TurnSettings) bool {
+	if settings.SessionMode == "singleton" || in.SubagentID != "" || in.Unattended {
+		return true
+	}
+	switch in.Kind {
+	case "subagent_result", "headless_run", "async_subagent":
+		return true
+	}
+	if in.Metadata != nil {
+		switch in.Metadata["source"] {
+		case "channel_mention", "channel_subscription", "channel_task", "task_comment":
+			return true
+		}
+	}
+	return false
+}
+
+func buildTurnSystemPromptForTurn(in TurnInput, settings TurnSettings, hasSandbox bool, tools []agentloop.ToolDef) string {
+	if !isAutonomousAgentTurn(in, settings) {
+		return buildTurnSystemPrompt(settings, hasSandbox, tools)
+	}
+	sections := settings.Sections
+	sections.SkillsCatalog = ""
+	sections.SpacesCatalog = ""
+	sections.MachineInstructions = ""
+	sections.RoutineGuidance = ""
+	sections.DeferredTools = ""
+	sections.OpenUIGuidance = ""
+	sections.CommunicationGuidance = ""
+	sections.HistoryGuidance = ""
+	sections.ToolGuidance = agentloop.ToolGuidance(tools)
+	if hasSandbox {
+		sections.SandboxGuidance = "A cloud sandbox at `/data/workspace` is available via `exec`, `read`, `write`, `edit`. For GPU/host tasks on a connected Team Machine, prefer `machine_list` / `machine_read` / `machine_exec` over the cloud sandbox."
+	}
+	base := agentloop.AutonomousAgentPrompt
+	if p := strings.TrimSpace(settings.SystemPrompt); p != "" {
+		base = base + "\n\n## Profile Role\n" + p
+	}
+	return agentloop.AssembleSystemPrompt(base, sections)
+}
+
 func buildTurnSystemPrompt(settings TurnSettings, hasSandbox bool, tools []agentloop.ToolDef) string {
 	sections := settings.Sections
 	if sections.CommunicationGuidance == "" {
@@ -705,7 +746,7 @@ func (d Deps) turnTools(in TurnInput, settings TurnSettings, catalog agentloop.T
 
 func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, messages []agentloop.ModelMessage, startedAt time.Time, step int, suffix string) (modelStep, error) {
 	tools := w.deps.turnTools(in, settings, catalog)
-	prompt := buildTurnSystemPrompt(settings, w.deps.Sandbox != nil, tools)
+	prompt := buildTurnSystemPromptForTurn(in, settings, w.deps.Sandbox != nil, tools)
 	if prompt != "" {
 		messages = append([]agentloop.ModelMessage{{Role: "system", Text: prompt}}, messages...)
 	}

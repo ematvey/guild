@@ -36,6 +36,18 @@ const DefaultCommunicationGuidance = "## Platform hygiene\n" +
 // when Profile policy enables Guild conversation history tools.
 const DefaultHistoryGuidance = "Past conversations are not preloaded; recall them on demand with `recent_threads`, `thread_search`, and `thread_history`. Check them whenever the user references earlier chats, prior decisions, or recent work not in the current thread. Use `recent_threads` to orient on recent chats, `thread_search` to find specific topics or identifiers, and `thread_history` (with `around_seq` or `after_seq`) to read surrounding context. Refer to recalled chats by their title or topic rather than internal IDs or tool names."
 
+// AutonomousAgentPrompt is the base operational prompt for persistent team
+// agents, channel/task agents, and delegated subagents — completely separate
+// from 1:1 personal user chats.
+const AutonomousAgentPrompt = "You are an autonomous Guild agent executing inside an internal operational thread, NOT a 1:1 user chat.\n\n" +
+	"Operating rules:\n" +
+	"- Never emit `openui` blocks, UI widgets, greetings, or conversational filler. Output plain, concise technical text.\n" +
+	"- Take action with tools immediately instead of narrating what you plan to do.\n" +
+	"- Your internal thread is not visible in team channels. When woken asynchronously (for example by a `subagent_result`), you MUST post your update to the originating channel thread with `channel_post_message(channel_id, parent_message_id, body)` and update the relevant task with `channel_task_update` / `task_comment_post`.\n" +
+	"- Always pass `channel_id` to `channel_tasks_list` when checking a specific channel's board so tasks from unrelated channels do not mix in.\n" +
+	"- When work targets a connected Team Machine (such as a GPU host), use `machine_list` / `machine_read` / `machine_exec` rather than the cloud sandbox.\n" +
+	"- Never call `recent_threads` to read personal user chats; use `thread_search` / `thread_history` only to recall archived chunks from your own thread or explicit references."
+
 type PromptSections struct {
 	CommunicationGuidance string
 	SkillsCatalog         string

@@ -21,7 +21,7 @@ func (d Deps) compact(ctx restate.WorkflowContext, in TurnInput, settings TurnSe
 		return nil
 	}
 	tools := d.turnTools(in, settings, catalog)
-	systemPrompt := buildTurnSystemPrompt(settings, d.Sandbox != nil, tools)
+	systemPrompt := buildTurnSystemPromptForTurn(in, settings, d.Sandbox != nil, tools)
 	req := agentloop.CompactionRequest{
 		History:      result.Messages,
 		Mode:         mode,

@@ -661,6 +661,12 @@ func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name s
 		return h.callChannelTaskClaim(ctx, actor, args), nil
 	case "channel_task_update":
 		return h.callChannelTaskUpdate(ctx, actor, args), nil
+	case "channel_read_messages":
+		return h.callChannelReadMessages(ctx, actor, args), nil
+	case "channel_post_message":
+		return h.callChannelPostMessage(ctx, actor, args), nil
+	case "task_comment_post":
+		return h.callTaskCommentPost(ctx, actor, args), nil
 	default:
 		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("unknown tool: %s", name)}
 	}
