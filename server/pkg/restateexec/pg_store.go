@@ -340,7 +340,7 @@ func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings,
 	case strings.Contains(lp, "responses"):
 		out.Protocol = agentloop.OpenAIResponses
 	}
-	if profile.SubagentPolicy.Enabled {
+	if profile != nil && profile.SubagentPolicy.Enabled {
 		out.Tools = append(out.Tools, subagentTools...)
 	}
 	if !in.Unattended {
@@ -421,18 +421,19 @@ func (s *PGStore) prepareAdmit(ctx context.Context, in SubmitRequest) (runtime.R
 	if err != nil {
 		return runtime.RuntimeTurnInput{}, in, pgTerminal(err)
 	}
-	if profile == nil {
-		return runtime.RuntimeTurnInput{}, in, badRequest("thread profile is unavailable", 422)
+	if profile != nil {
+		principal, err := s.GatewayCaller(ctx, in)
+		if err != nil {
+			return runtime.RuntimeTurnInput{}, in, err
+		}
+		if !teamAllowed(profile.AllowedTeams, principal) ||
+			(!in.Unattended && in.Kind != "headless_run" && in.Kind != "compaction" && in.Kind != "subagent_result" && in.SubagentID == "" && !profile.AvailableInWork) {
+			return runtime.RuntimeTurnInput{}, in, badRequest("profile access denied", 403)
+		}
+		in.ProfileID = &profile.ID
+	} else {
+		in.ProfileID = nil
 	}
-	principal, err := s.GatewayCaller(ctx, in)
-	if err != nil {
-		return runtime.RuntimeTurnInput{}, in, err
-	}
-	if !teamAllowed(profile.AllowedTeams, principal) ||
-		(!in.Unattended && in.Kind != "headless_run" && in.Kind != "compaction" && in.Kind != "subagent_result" && in.SubagentID == "" && !profile.AvailableInWork) {
-		return runtime.RuntimeTurnInput{}, in, badRequest("profile access denied", 403)
-	}
-	in.ProfileID = &profile.ID
 	if err := s.Threads.ValidateThreadAttachments(ctx, in.OrgID, in.ChatID, in.AttachmentIDs); err != nil {
 		return runtime.RuntimeTurnInput{}, in, pgTerminal(err)
 	}
