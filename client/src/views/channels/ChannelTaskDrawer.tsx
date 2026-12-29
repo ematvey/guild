@@ -14,6 +14,8 @@ import {
 } from "react";
 import {
   ArrowLeft02Icon,
+  ArrowUp02Icon,
+  AtIcon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
   Delete02Icon,
@@ -51,17 +53,18 @@ import {
   AlertDialogTitle,
 } from "@guild/ui/components/alert-dialog";
 import { toast } from "sonner";
-import { listChannelMembers } from "../../lib/api/channels";
 import {
   claimTask,
   deleteTask,
+  listTaskComments,
+  postTaskComment,
   runTask,
   updateTask,
   type ChannelTask,
   type ChannelTaskStatus,
+  type TaskComment,
 } from "../../lib/api/channel-tasks";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
-import { listAccessPeople } from "../access/access-api";
 import { projectsStore } from "../thread/chat-stores";
 import { isImeEnter } from "../thread/route";
 import { useWorkProfiles } from "../thread/work-profiles-store";
@@ -69,8 +72,15 @@ import {
   CHANNEL_TASK_COLUMNS,
   TaskStatusIcon,
   getTaskStatusMeta,
-  type TaskAssigneePerson,
 } from "./ChannelBoardView";
+import {
+  ChannelAuthorTrigger,
+  ChannelComposerBackdrop,
+  ChannelMentionPopover,
+  ChannelMessageBody,
+  navigateInternalPath,
+  useChannelMentions,
+} from "./ChannelMentions";
 import { useChannelList } from "./channels-store";
 import { removeChannelTask, upsertChannelTask } from "./channel-tasks-store";
 
@@ -84,6 +94,20 @@ function formatShortDate(iso: string): string {
     " " +
     date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
   );
+}
+
+function formatRelativeTime(iso: string): string {
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return "now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 14) return `${diffDay}d`;
+  return new Date(ts).toLocaleDateString([], { month: "short", day: "numeric" });
 }
 
 export function ChannelTaskDrawer({
@@ -120,7 +144,6 @@ export function ChannelTaskDrawer({
     [channels, task?.channel_id],
   );
 
-  const [members, setMembers] = useState<TaskAssigneePerson[]>([]);
   const [title, setTitle] = useState(task?.title ?? "");
   const [description, setDescription] = useState(task?.description ?? "");
   const [savingText, setSavingText] = useState(false);
@@ -129,7 +152,29 @@ export function ChannelTaskDrawer({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
+  const [comments, setComments] = useState<TaskComment[]>([]);
+  const [commentsLoaded, setCommentsLoaded] = useState(false);
+  const [commentDraft, setCommentDraft] = useState("");
+  const [commentCursorPos, setCommentCursorPos] = useState(0);
+  const [sendingComment, setSendingComment] = useState(false);
+
   const descRef = useRef<HTMLTextAreaElement>(null);
+  const bodyScrollerRef = useRef<HTMLDivElement>(null);
+  const commentInputRef = useRef<HTMLTextAreaElement>(null);
+  const commentBackdropRef = useRef<HTMLDivElement>(null);
+  const commentStableKeysRef = useRef<Map<string, string>>(new Map());
+
+  const effectiveChannelId = task?.channel_id ?? channelId ?? null;
+  const mentions = useChannelMentions({
+    channelId: effectiveChannelId,
+    draft: commentDraft,
+    cursorPos: commentCursorPos,
+    setDraft: setCommentDraft,
+    setCursorPos: setCommentCursorPos,
+    textareaRef: commentInputRef,
+    maxHeight: 140,
+  });
+  const members = mentions.people;
 
   const [drawerWidth, setDrawerWidth] = useState<number>(() => {
     try {
@@ -184,7 +229,7 @@ export function ChannelTaskDrawer({
   // Escape closes the drawer when not editing a field.
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || deleteOpen) return;
+      if (event.key !== "Escape" || deleteOpen || event.defaultPrevented) return;
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
         target.blur();
@@ -196,24 +241,95 @@ export function ChannelTaskDrawer({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose, deleteOpen]);
 
-  const effectiveChannelId = task?.channel_id ?? channelId ?? null;
-
+  // Reset activity state when switching tasks.
   useEffect(() => {
+    setComments([]);
+    setCommentsLoaded(false);
+    setCommentDraft("");
+    setCommentCursorPos(0);
+    commentStableKeysRef.current.clear();
+  }, [task?.id]);
+
+  // Fetch activity events & comments on mount and whenever task updates arrive over WS.
+  useEffect(() => {
+    if (!task?.id) return;
     let cancelled = false;
-    const loadPeople = effectiveChannelId
-      ? listChannelMembers(effectiveChannelId).catch(() => listAccessPeople())
-      : listAccessPeople();
-    void loadPeople
+    void listTaskComments(task.id)
       .then((list) => {
-        if (!cancelled) setMembers(list);
+        if (cancelled) return;
+        setComments(list);
+        setCommentsLoaded(true);
       })
       .catch(() => {
-        /* ignore member fetch failure */
+        if (!cancelled) setCommentsLoaded(true);
       });
     return () => {
       cancelled = true;
     };
-  }, [effectiveChannelId]);
+  }, [task?.id, task?.updated_at]);
+
+  const autoResizeCommentInput = useCallback(() => {
+    const el = commentInputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+  }, []);
+
+  const handleSendComment = useCallback(async () => {
+    if (!task || sendingComment) return;
+    const body = commentDraft.trim();
+    if (!body) return;
+    const tempId =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? `tmp-comment-${crypto.randomUUID()}`
+        : `tmp-comment-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const optimistic: TaskComment = {
+      id: tempId,
+      task_id: task.id,
+      kind: "comment",
+      author_user_id: null,
+      author_profile_id: null,
+      author_label: "You",
+      author_avatar_url: null,
+      body,
+      created_at: new Date().toISOString(),
+    };
+    setCommentDraft("");
+    setCommentCursorPos(0);
+    mentions.resetDismissed();
+    requestAnimationFrame(() => {
+      if (commentInputRef.current) commentInputRef.current.style.height = "auto";
+      const scroller = bodyScrollerRef.current;
+      if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    });
+    setComments((prev) => [...prev, optimistic]);
+    setSendingComment(true);
+    try {
+      const confirmed = await postTaskComment(task.id, body);
+      commentStableKeysRef.current.set(confirmed.id, tempId);
+      setComments((prev) => {
+        const hasConfirmed = prev.some((c) => c.id === confirmed.id);
+        if (hasConfirmed) {
+          return prev.filter((c) => c.id !== tempId);
+        }
+        return prev.map((c) => (c.id === tempId ? confirmed : c));
+      });
+    } catch (err) {
+      setComments((prev) => prev.filter((c) => c.id !== tempId));
+      setCommentDraft(body);
+      toast.error(err instanceof Error ? err.message : "Could not post comment.");
+    } finally {
+      setSendingComment(false);
+    }
+  }, [task, sendingComment, commentDraft, mentions]);
+
+  const handleCommentKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mentions.handleKeyDown(event)) return;
+    if (event.key === "Enter" && !event.shiftKey && !isImeEnter(event)) {
+      event.preventDefault();
+      void handleSendComment();
+    }
+  };
 
   const textDirty =
     task !== null && (title.trim() !== task.title || description !== task.description);
@@ -480,7 +596,11 @@ export function ChannelTaskDrawer({
       </header>
 
       {/* Body */}
-      <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none px-5 py-5">
+      <div
+        ref={bodyScrollerRef}
+        data-scrollable
+        className="min-h-0 flex-1 overflow-y-auto overscroll-none px-5 py-5"
+      >
         {task === null ? (
           <div className="py-8 text-sm text-muted-foreground">Task not found.</div>
         ) : (
@@ -943,14 +1063,224 @@ export function ChannelTaskDrawer({
               </div>
             </div>
 
-            {/* Quiet footer metadata */}
-            <p className="border-t border-border/50 pt-4 text-xs text-muted-foreground/75">
-              {task.created_by_label ? `Created by ${task.created_by_label}` : "Task"}
-              {task.updated_at ? ` · Updated ${formatShortDate(task.updated_at)}` : ""}
-            </p>
+            {/* Activity & Comments */}
+            <section aria-label="Activity" className="border-t border-border/50 pt-4">
+              <h3 className="text-xs font-medium text-muted-foreground">Activity</h3>
+              {!commentsLoaded && comments.length === 0 ? (
+                <div className="flex items-center justify-center py-6 text-muted-foreground">
+                  <Spinner className="size-4" />
+                </div>
+              ) : comments.length === 0 ? (
+                <p className="mt-2.5 text-xs text-muted-foreground/75">
+                  {task.created_by_label ? `Created by ${task.created_by_label}` : "Task created"}
+                  {task.created_at ? ` · ${formatRelativeTime(task.created_at)}` : ""}
+                </p>
+              ) : (
+                <div className="mt-3 space-y-3">
+                  {comments.map((item) => {
+                    const itemKey = commentStableKeysRef.current.get(item.id) ?? item.id;
+                    if (item.kind === "event") {
+                      return (
+                        <div
+                          key={itemKey}
+                          className="flex items-start gap-2 text-xs text-muted-foreground"
+                        >
+                          <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
+                            {item.author_profile_id ? (
+                              <Icon
+                                icon={Robot01Icon}
+                                className="size-3.5 text-blue-600 dark:text-blue-400"
+                                aria-hidden="true"
+                              />
+                            ) : item.author_avatar_url || item.author_label ? (
+                              <Avatar
+                                src={item.author_avatar_url}
+                                name={item.author_label}
+                                className="size-4 rounded-full text-3xs"
+                              />
+                            ) : (
+                              <span
+                                aria-hidden="true"
+                                className="size-1.5 rounded-full bg-muted-foreground/50"
+                              />
+                            )}
+                          </span>
+                          <p className="min-w-0 flex-1 leading-relaxed">
+                            {item.author_label && (
+                              <strong className="font-medium text-foreground/80">
+                                {item.author_label}
+                              </strong>
+                            )}{" "}
+                            <span>{item.body}</span>
+                            {item.created_at && (
+                              <span className="text-muted-foreground/75">
+                                {" · "}
+                                <time
+                                  dateTime={item.created_at}
+                                  title={formatShortDate(item.created_at)}
+                                >
+                                  {formatRelativeTime(item.created_at)}
+                                </time>
+                              </span>
+                            )}
+                          </p>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <article key={itemKey} className="flex gap-2.5">
+                        <div className="pt-0.5">
+                          {item.author_profile_id ? (
+                            <span
+                              aria-hidden="true"
+                              className="flex size-6 shrink-0 items-center justify-center rounded-md bg-blue-500/10 text-blue-600 dark:bg-blue-400/15 dark:text-blue-400"
+                            >
+                              <Icon icon={Robot01Icon} className="size-3.5" aria-hidden="true" />
+                            </span>
+                          ) : (
+                            <Avatar
+                              src={item.author_avatar_url}
+                              name={item.author_label}
+                              className="size-6 rounded-md text-2xs"
+                            />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-baseline gap-1.5">
+                            <ChannelAuthorTrigger
+                              authorLabel={item.author_label}
+                              authorUserId={item.author_user_id}
+                              authorProfileId={item.author_profile_id}
+                              authorAvatarUrl={item.author_avatar_url}
+                              members={members}
+                              onMention={mentions.insertMentionHandle}
+                            />
+                            {item.author_profile_id ? (
+                              <span className="text-xs text-muted-foreground">
+                                Agent ·{" "}
+                                <time
+                                  dateTime={item.created_at}
+                                  title={formatShortDate(item.created_at)}
+                                >
+                                  {formatRelativeTime(item.created_at)}
+                                </time>
+                              </span>
+                            ) : (
+                              <time
+                                dateTime={item.created_at}
+                                title={formatShortDate(item.created_at)}
+                                className="text-xs text-muted-foreground"
+                              >
+                                {formatRelativeTime(item.created_at)}
+                              </time>
+                            )}
+                          </div>
+                          <ChannelMessageBody
+                            body={item.body}
+                            className="mt-0.5"
+                            members={members}
+                            onNavigatePath={navigateInternalPath}
+                            onMention={mentions.insertMentionHandle}
+                          />
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
           </div>
         )}
       </div>
+
+      {/* Sticky minimal Comment Composer */}
+      {task !== null && (
+        <div className="shrink-0 border-t border-border/50 px-4 py-3">
+          <div className="relative">
+            <ChannelMentionPopover
+              open={mentions.isOpen}
+              options={mentions.options}
+              activeIndex={mentions.activeIndex}
+              onHoverIndex={mentions.setActiveIndex}
+              onSelect={mentions.selectOption}
+            />
+            <div className="rounded-2xl bg-[var(--chat-composer-background,var(--secondary))] p-2">
+              <div className="relative">
+                <ChannelComposerBackdrop
+                  draft={commentDraft}
+                  members={members}
+                  backdropRef={commentBackdropRef}
+                  className="px-2 pb-1 pt-1 font-sans text-sm leading-5"
+                />
+                <textarea
+                  ref={commentInputRef}
+                  rows={1}
+                  value={commentDraft}
+                  onChange={(e) => {
+                    setCommentDraft(e.target.value);
+                    setCommentCursorPos(e.target.selectionStart ?? e.target.value.length);
+                    mentions.resetDismissed();
+                    autoResizeCommentInput();
+                    if (commentBackdropRef.current) {
+                      commentBackdropRef.current.scrollTop = e.currentTarget.scrollTop;
+                    }
+                  }}
+                  onScroll={(e) => {
+                    if (commentBackdropRef.current) {
+                      commentBackdropRef.current.scrollTop = e.currentTarget.scrollTop;
+                    }
+                  }}
+                  onSelect={(e) => {
+                    setCommentCursorPos(e.currentTarget.selectionStart ?? commentDraft.length);
+                  }}
+                  onKeyDown={handleCommentKeyDown}
+                  placeholder="Comment or @mention an agent…"
+                  aria-label="Add task comment"
+                  className="relative z-10 min-h-7 max-h-36 w-full resize-none border-0 bg-transparent px-2 pb-1 pt-1 font-sans text-sm leading-5 text-foreground placeholder:text-muted-foreground shadow-none outline-none"
+                />
+              </div>
+              <div className="flex items-center justify-between px-1 pt-1">
+                <div className="flex items-center gap-0.5">
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    aria-label="Mention person, agent, project, or space"
+                    title="Mention"
+                    onClick={() => mentions.triggerMention()}
+                    className="size-7 shrink-0 rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+                  >
+                    <Icon icon={AtIcon} className="size-3.5" aria-hidden="true" />
+                  </Button>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    aria-label="Reference channel"
+                    title="Reference channel"
+                    onClick={() => mentions.triggerChannelReference()}
+                    className="size-7 shrink-0 rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+                  >
+                    <Icon icon={HashtagIcon} className="size-3.5" aria-hidden="true" />
+                  </Button>
+                </div>
+                <Button
+                  type="button"
+                  size="icon"
+                  disabled={!commentDraft.trim() || sendingComment}
+                  aria-label="Post comment"
+                  title="Post comment"
+                  onClick={() => void handleSendComment()}
+                  className="size-7 shrink-0 rounded-full bg-foreground text-background hover:bg-foreground/90 disabled:opacity-35"
+                >
+                  <Icon icon={ArrowUp02Icon} className="size-3.5" aria-hidden="true" />
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Delete confirmation */}
       <AlertDialog open={deleteOpen} onOpenChange={(open) => !deleting && setDeleteOpen(open)}>

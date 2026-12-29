@@ -696,6 +696,7 @@ func NewApp(
 		dispatcher := channels.NewAgentDispatcher(channelsStore, profileLister, channelRunner, logger)
 		channelsHandler.WithAgentTrigger(dispatcher.Trigger())
 		channelsHandler.WithTaskRunner(dispatcher.TaskRunner())
+		channelsHandler.WithTaskCommentTrigger(dispatcher.TaskCommentTrigger())
 	}
 
 	// 13. Threads HTTP handler wired to Restate and the Substrate Actor authenticator.

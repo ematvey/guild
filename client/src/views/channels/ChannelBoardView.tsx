@@ -632,9 +632,9 @@ export function ChannelBoardView({
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Compact 36px Linear-style sub-toolbar */}
       <div className="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-border/50 px-4">
-        <div className="flex min-w-0 items-center gap-3">
+        <div className="flex min-w-0 flex-1 items-center gap-3">
           {/* Inline search */}
-          <div className="flex w-44 items-center gap-1.5 sm:w-56">
+          <div className="flex min-w-[110px] max-w-[200px] flex-1 items-center gap-1.5">
             <Icon
               icon={Search01Icon}
               className="size-3.5 shrink-0 text-muted-foreground/70"
@@ -660,10 +660,14 @@ export function ChannelBoardView({
             )}
           </div>
 
-          <span className="hidden h-3.5 w-px bg-border/60 sm:block" aria-hidden="true" />
+          <span className="hidden h-3.5 w-px shrink-0 bg-border/60 sm:block" aria-hidden="true" />
 
           {/* Quiet text filter tabs */}
-          <div role="tablist" aria-label="Filter tasks by scope" className="hidden items-center gap-1 sm:flex">
+          <div
+            role="tablist"
+            aria-label="Filter tasks by scope"
+            className="hidden min-w-0 items-center gap-1 overflow-x-auto sm:flex"
+          >
             {(
               [
                 { id: "all", label: "All" },
@@ -679,7 +683,7 @@ export function ChannelBoardView({
                 role="tab"
                 aria-selected={filter === item.id}
                 onClick={() => setFilter(item.id)}
-                className={`rounded-md px-2 py-1 text-xs transition-colors ${
+                className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-xs transition-colors ${
                   filter === item.id
                     ? "bg-accent/60 font-medium text-foreground"
                     : "text-muted-foreground hover:text-foreground"

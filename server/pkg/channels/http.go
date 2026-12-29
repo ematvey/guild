@@ -54,9 +54,10 @@ type Handler struct {
 	objects         s3.Store
 	requireUser     func(http.Handler) http.Handler
 	caller          CallerLookup
-	agentTrigger    AgentTrigger
-	taskRunner      TaskRunner
-	mentionNotifier MentionNotifier
+	agentTrigger       AgentTrigger
+	taskRunner         TaskRunner
+	taskCommentTrigger TaskCommentTrigger
+	mentionNotifier    MentionNotifier
 }
 
 // NewHandler creates a channels Handler.
@@ -83,6 +84,12 @@ func (h *Handler) WithAgentTrigger(fn AgentTrigger) *Handler {
 // WithTaskRunner registers a callback invoked asynchronously when a Channel task run is triggered.
 func (h *Handler) WithTaskRunner(fn TaskRunner) *Handler {
 	h.taskRunner = fn
+	return h
+}
+
+// WithTaskCommentTrigger registers a callback invoked asynchronously when new task comments are posted.
+func (h *Handler) WithTaskCommentTrigger(fn TaskCommentTrigger) *Handler {
+	h.taskCommentTrigger = fn
 	return h
 }
 
@@ -120,6 +127,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("DELETE /api/v1/tasks/{task_id}", h.requireUser(http.HandlerFunc(h.handleDeleteTaskByID)))
 	mux.Handle("POST /api/v1/tasks/{task_id}/claim", h.requireUser(http.HandlerFunc(h.handleClaimTaskByID)))
 	mux.Handle("POST /api/v1/tasks/{task_id}/run", h.requireUser(http.HandlerFunc(h.handleRunTaskByID)))
+	mux.Handle("GET /api/v1/tasks/{task_id}/comments", h.requireUser(http.HandlerFunc(h.handleListTaskComments)))
+	mux.Handle("POST /api/v1/tasks/{task_id}/comments", h.requireUser(http.HandlerFunc(h.handlePostTaskComment)))
 }
 
 func (h *Handler) handleListMentions(w http.ResponseWriter, r *http.Request) {

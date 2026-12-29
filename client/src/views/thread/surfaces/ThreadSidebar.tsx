@@ -577,6 +577,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
           <SheetContent
             id="work-sidebar"
             side="left"
+            onOpenAutoFocus={(e) => e.preventDefault()}
             className={`guild-sidebar-theme gap-0 bg-sidebar p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] ${
               sidebarMode === "main" ? "w-80 max-w-[90vw]" : "w-72 max-w-[85vw]"
             }`}

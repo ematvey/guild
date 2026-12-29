@@ -24,6 +24,18 @@ type TaskRunEvent struct {
 // TaskRunner is invoked asynchronously to execute a claimed task using a Work Profile.
 type TaskRunner func(ctx context.Context, ev TaskRunEvent)
 
+// TaskCommentTriggerEvent describes a newly posted human comment on a Task that may mention an org Work Profile.
+type TaskCommentTriggerEvent struct {
+	OrgID         string
+	TaskID        string
+	CallerUserID  string
+	CallerIsAdmin bool
+	Comment       TaskComment
+}
+
+// TaskCommentTrigger is invoked asynchronously after a new human task comment is persisted.
+type TaskCommentTrigger func(ctx context.Context, ev TaskCommentTriggerEvent)
+
 func parseQueryBool(raw string) bool {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "1", "true", "yes":
@@ -249,6 +261,65 @@ func (h *Handler) handleRunTaskByID(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	writeJSON(w, http.StatusAccepted, task)
+}
+
+func (h *Handler) handleListTaskComments(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	taskID := r.PathValue("task_id")
+	if !crypto.IsUUID(taskID) {
+		writeError(w, errBadRequest("invalid task id"))
+		return
+	}
+	comments, err := h.store.ListTaskComments(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"comments": comments})
+}
+
+func (h *Handler) handlePostTaskComment(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	taskID := r.PathValue("task_id")
+	if !crypto.IsUUID(taskID) {
+		writeError(w, errBadRequest("invalid task id"))
+		return
+	}
+	var body struct {
+		Body string `json:"body"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, err)
+		return
+	}
+	comment, err := h.store.PostTaskComment(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID, body.Body)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if h.taskCommentTrigger != nil && strings.Contains(comment.Body, "@") {
+		ev := TaskCommentTriggerEvent{
+			OrgID:         c.OrgID,
+			TaskID:        taskID,
+			CallerUserID:  c.UserID,
+			CallerIsAdmin: c.IsAdmin,
+			Comment:       comment,
+		}
+		go func() {
+			triggerCtx, cancel := context.WithTimeout(context.Background(), DefaultAgentRunTimeout)
+			defer cancel()
+			h.taskCommentTrigger(triggerCtx, ev)
+		}()
+	}
+	writeJSON(w, http.StatusCreated, comment)
 }
 
 func (h *Handler) handleListTasks(w http.ResponseWriter, r *http.Request) {

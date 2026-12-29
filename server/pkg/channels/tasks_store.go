@@ -757,6 +757,7 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 	if err != nil {
 		return nil, err
 	}
+	s.RecordTaskEvent(ctx, orgID, created.ID, &userID, nil, created.CreatedByLabel, "created this task")
 	return &created, nil
 }
 
@@ -1028,6 +1029,20 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 	if err != nil {
 		return nil, err
 	}
+	if existing.Status != updated.Status {
+		s.RecordTaskEvent(ctx, orgID, updated.ID, &userID, nil, "", fmt.Sprintf("moved to %s", taskStatusDisplayLabel(updated.Status)))
+	}
+	if derefStr(existing.AssigneeType) != derefStr(updated.AssigneeType) || derefStr(existing.AssigneeID) != derefStr(updated.AssigneeID) {
+		if updated.AssigneeID != nil && *updated.AssigneeID != "" {
+			assigneeName := strings.TrimSpace(updated.AssigneeLabel)
+			if assigneeName == "" {
+				assigneeName = *updated.AssigneeID
+			}
+			s.RecordTaskEvent(ctx, orgID, updated.ID, &userID, nil, "", fmt.Sprintf("assigned to %s", assigneeName))
+		} else {
+			s.RecordTaskEvent(ctx, orgID, updated.ID, &userID, nil, "", "unassigned")
+		}
+	}
 	return &updated, nil
 }
 
@@ -1205,6 +1220,15 @@ func (s *Store) claimTaskInternal(ctx context.Context, orgID, userID string, isA
 	})
 	if err != nil {
 		return nil, err
+	}
+	if claimed.ClaimedByType != nil && *claimed.ClaimedByType == "profile" {
+		s.RecordTaskEvent(ctx, orgID, claimed.ID, nil, claimed.ClaimedByID, claimed.ClaimedByLabel, "claimed this task")
+	} else {
+		actorUID := claimed.ClaimedByID
+		if actorUID == nil {
+			actorUID = &userID
+		}
+		s.RecordTaskEvent(ctx, orgID, claimed.ID, actorUID, nil, claimed.ClaimedByLabel, "claimed this task")
 	}
 	return &claimed, nil
 }

@@ -93,6 +93,37 @@ export async function runTask(taskId: string): Promise<ChannelTask> {
   return request<ChannelTask>("POST", `/api/v1/tasks/${encodeURIComponent(taskId)}/run`);
 }
 
+export interface TaskComment {
+  id: string;
+  task_id: string;
+  kind: "comment" | "event";
+  author_user_id: string | null;
+  author_profile_id: string | null;
+  author_label: string;
+  author_avatar_url: string | null;
+  body: string;
+  created_at: string;
+}
+
+/** Lists activity events and comments for a task. */
+export async function listTaskComments(taskId: string): Promise<TaskComment[]> {
+  const res = await request<{ comments?: TaskComment[] } | TaskComment[]>(
+    "GET",
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/comments`,
+  );
+  if (Array.isArray(res)) return res;
+  return res?.comments ?? [];
+}
+
+/** Posts a new comment on a task. */
+export async function postTaskComment(taskId: string, body: string): Promise<TaskComment> {
+  return request<TaskComment>(
+    "POST",
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/comments`,
+    { body },
+  );
+}
+
 /** Lists all tasks for a channel. */
 export async function listChannelTasks(channelId: string): Promise<ChannelTask[]> {
   const res = await request<{ tasks?: ChannelTask[] }>(

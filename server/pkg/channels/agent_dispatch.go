@@ -81,6 +81,13 @@ func (d *AgentDispatcher) TaskRunner() TaskRunner {
 	}
 }
 
+// TaskCommentTrigger returns a TaskCommentTrigger callback suitable for Handler.WithTaskCommentTrigger.
+func (d *AgentDispatcher) TaskCommentTrigger() TaskCommentTrigger {
+	return func(ctx context.Context, ev TaskCommentTriggerEvent) {
+		d.HandleTaskCommentMention(ctx, ev)
+	}
+}
+
 // HandleTaskRun executes a claimed task using the assigned Work Profile,
 // posts the summary to the linked channel when present, attaches the run's chat_id,
 // and transitions the task from in_progress to needs_review (or blocked on failure)
@@ -179,6 +186,14 @@ func (d *AgentDispatcher) HandleTaskRun(ctx context.Context, ev TaskRunEvent) {
 		}
 	}
 
+	if failed {
+		d.store.RecordTaskEvent(postCtx, ev.OrgID, ev.Task.ID, nil, &ev.Profile.ID, profileName, replyBody)
+	} else {
+		if _, postErr := d.store.PostAgentTaskComment(postCtx, ev.OrgID, ev.Task.ID, ev.Profile.ID, profileName, replyBody); postErr != nil {
+			d.logger.Warn("task post agent comment failed", "task_id", ev.Task.ID, "profile", ev.Profile.Slug, "err", postErr)
+		}
+	}
+
 	if current, getErr := d.store.GetTaskByID(postCtx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin, ev.Task.ID); getErr == nil && current != nil {
 		var patch UpdateTaskPatch
 		shouldUpdate := false
@@ -199,6 +214,130 @@ func (d *AgentDispatcher) HandleTaskRun(ctx context.Context, ev TaskRunEvent) {
 				d.logger.Warn("task status update failed", "channel_id", channelID, "task_id", ev.Task.ID, "err", updErr)
 			}
 		}
+	}
+}
+
+// HandleTaskCommentMention checks ev.Comment.Body for @Profile mentions, runs each matched Profile
+// headless with the task and recent comment timeline as context, and posts the reply back as a task comment.
+func (d *AgentDispatcher) HandleTaskCommentMention(ctx context.Context, ev TaskCommentTriggerEvent) {
+	if d == nil || d.store == nil || d.listProfiles == nil || d.runner == nil {
+		return
+	}
+	if !strings.Contains(ev.Comment.Body, "@") {
+		return
+	}
+
+	profiles, err := d.listProfiles(ctx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin)
+	if err != nil {
+		d.logger.Warn("task comment agent dispatch: list profiles failed", "task_id", ev.TaskID, "err", err)
+		return
+	}
+	matched := MatchMentionedProfiles(ev.Comment.Body, profiles)
+	if len(matched) == 0 {
+		return
+	}
+
+	task, err := d.store.GetTaskByID(ctx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin, ev.TaskID)
+	if err != nil || task == nil {
+		d.logger.Warn("task comment agent dispatch: get task failed", "task_id", ev.TaskID, "err", err)
+		return
+	}
+
+	comments, err := d.store.ListTaskComments(ctx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin, ev.TaskID)
+	if err != nil {
+		comments = []TaskComment{ev.Comment}
+	} else if len(comments) > defaultThreadContextLimit {
+		comments = comments[len(comments)-defaultThreadContextLimit:]
+	}
+
+	for _, prof := range matched {
+		d.runOneTaskComment(ctx, ev, task, prof, comments)
+	}
+}
+
+func (d *AgentDispatcher) runOneTaskComment(
+	ctx context.Context,
+	ev TaskCommentTriggerEvent,
+	task *ChannelTask,
+	prof ProfileCandidate,
+	comments []TaskComment,
+) {
+	runTimeout := d.timeout
+	if runTimeout <= 0 {
+		runTimeout = DefaultAgentRunTimeout
+	}
+	runCtx, cancel := context.WithTimeout(ctx, runTimeout)
+	defer cancel()
+
+	profileName := strings.TrimSpace(prof.Label)
+	if profileName == "" {
+		profileName = prof.Slug
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "You were mentioned in a comment on task \"%s\".\n\n", task.Title)
+	fmt.Fprintf(&b, "Task ID: %s\n", task.ID)
+	fmt.Fprintf(&b, "Status: %s\n", taskStatusDisplayLabel(task.Status))
+	if desc := strings.TrimSpace(task.Description); desc != "" {
+		fmt.Fprintf(&b, "Description:\n%s\n", desc)
+	}
+	if len(comments) > 0 {
+		b.WriteString("\nRecent task activity and comments:\n")
+		for _, c := range comments {
+			speaker := strings.TrimSpace(c.AuthorLabel)
+			if speaker == "" {
+				speaker = "Member"
+			}
+			if c.Kind == "event" {
+				fmt.Fprintf(&b, "* %s %s\n", speaker, strings.TrimSpace(c.Body))
+			} else {
+				fmt.Fprintf(&b, "[%s]: %s\n", speaker, strings.TrimSpace(c.Body))
+			}
+		}
+	}
+	latestSpeaker := strings.TrimSpace(ev.Comment.AuthorLabel)
+	if latestSpeaker == "" {
+		latestSpeaker = "Member"
+	}
+	fmt.Fprintf(&b, "\nLatest comment from %s:\n%s\n", latestSpeaker, strings.TrimSpace(ev.Comment.Body))
+	fmt.Fprintf(&b, "\nRespond concisely and helpfully as %s to the latest comment.", profileName)
+
+	metadata := map[string]string{
+		"source":     "task_comment",
+		"internal":   "true",
+		"task_id":    task.ID,
+		"comment_id": ev.Comment.ID,
+	}
+	if task.ChannelID != nil && *task.ChannelID != "" {
+		metadata["channel_id"] = *task.ChannelID
+	}
+	if task.ProjectID != nil && *task.ProjectID != "" {
+		metadata["project_id"] = *task.ProjectID
+	}
+
+	res, err := d.runner.RunProfile(runCtx, ev.OrgID, ev.CallerUserID, prof.Slug, b.String(), metadata)
+
+	var replyBody string
+	if err != nil {
+		d.logger.Warn("task comment agent run failed", "task_id", task.ID, "profile", prof.Slug, "err", err)
+		replyBody = fmt.Sprintf("I couldn't complete this request: %s", conciseErr(err.Error()))
+	} else if res.Status == "failed" || res.Status == "cancelled" {
+		msg := strings.TrimSpace(res.ErrorMessage)
+		if msg == "" {
+			msg = "the run " + res.Status
+		}
+		replyBody = fmt.Sprintf("I couldn't complete this request: %s", conciseErr(msg))
+	} else {
+		replyBody = strings.TrimSpace(res.FinalText)
+		if replyBody == "" {
+			replyBody = "Done."
+		}
+	}
+
+	postCtx, postCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer postCancel()
+	if _, postErr := d.store.PostAgentTaskComment(postCtx, ev.OrgID, task.ID, prof.ID, profileName, replyBody); postErr != nil {
+		d.logger.Warn("task comment agent post reply failed", "task_id", task.ID, "profile", prof.Slug, "err", postErr)
 	}
 }
 

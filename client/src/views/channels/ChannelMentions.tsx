@@ -97,11 +97,32 @@ export function useChannelMentionPeople(channelId: string | null): ChannelMember
   const [members, setMembers] = useState<ChannelMember[]>([]);
 
   useEffect(() => {
-    if (!channelId) {
-      setMembers([]);
-      return;
-    }
     let cancelled = false;
+    const loadFallback = async () => {
+      try {
+        const fallback = await listAccessPeople();
+        if (cancelled) return;
+        setMembers(
+          fallback.map((p) => ({
+            id: p.id,
+            label: p.label,
+            email: p.email ?? "",
+            avatar_url: p.avatar_url ?? null,
+            access_level: "read" as const,
+          })),
+        );
+      } catch {
+        if (!cancelled) setMembers([]);
+      }
+    };
+
+    if (!channelId) {
+      void loadFallback();
+      return () => {
+        cancelled = true;
+      };
+    }
+
     void listChannelMembers(channelId)
       .then(async (list) => {
         if (cancelled) return;
@@ -109,39 +130,11 @@ export function useChannelMentionPeople(channelId: string | null): ChannelMember
           setMembers(list);
           return;
         }
-        try {
-          const fallback = await listAccessPeople();
-          if (cancelled) return;
-          setMembers(
-            fallback.map((p) => ({
-              id: p.id,
-              label: p.label,
-              email: p.email ?? "",
-              avatar_url: p.avatar_url ?? null,
-              access_level: "read" as const,
-            })),
-          );
-        } catch {
-          if (!cancelled) setMembers([]);
-        }
+        await loadFallback();
       })
       .catch(async () => {
         if (cancelled) return;
-        try {
-          const fallback = await listAccessPeople();
-          if (cancelled) return;
-          setMembers(
-            fallback.map((p) => ({
-              id: p.id,
-              label: p.label,
-              email: p.email ?? "",
-              avatar_url: p.avatar_url ?? null,
-              access_level: "read" as const,
-            })),
-          );
-        } catch {
-          if (!cancelled) setMembers([]);
-        }
+        await loadFallback();
       });
     return () => {
       cancelled = true;

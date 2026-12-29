@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -621,5 +622,297 @@ func TestFirstClassTasksScopesAccessAndTopLevelHTTP(t *testing.T) {
 	rr = doJSON(http.MethodDelete, "/api/v1/tasks/"+topCreated.ID, nil)
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("DELETE /api/v1/tasks/{id} status=%d body=%s, want 204", rr.Code, rr.Body.String())
+	}
+}
+
+func TestTaskActivityEventsCommentsACLsAndProfileMentions(t *testing.T) {
+	store, orgID, aliceID, bobID, carolID, profileID, channelID, _ := setupTasksFixture(t)
+	ctx := context.Background()
+
+	// 1. Automatic activity events on create, claim, status change, and assignee change.
+	task, err := store.CreateTask(ctx, orgID, aliceID, false, channelID, channels.CreateTaskInput{
+		Title:       "Investigate billing webhook",
+		Description: "Check retry delays on 502 responses",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	// Claim task (Alice claims it -> status moves to in_progress).
+	if _, err := store.ClaimTaskByID(ctx, orgID, aliceID, false, task.ID, channels.ClaimTaskInput{}); err != nil {
+		t.Fatalf("ClaimTaskByID: %v", err)
+	}
+
+	// Change status to blocked and assign to Carol.
+	statusBlocked := "blocked"
+	memberType := "member"
+	if _, err := store.UpdateTaskByID(ctx, orgID, aliceID, false, task.ID, channels.UpdateTaskPatch{
+		Status:       &statusBlocked,
+		AssigneeType: &memberType,
+		AssigneeID:   &carolID,
+	}); err != nil {
+		t.Fatalf("UpdateTaskByID blocked+assign: %v", err)
+	}
+
+	// Unassign and move to needs_review.
+	statusReview := "needs_review"
+	if _, err := store.UpdateTaskByID(ctx, orgID, carolID, false, task.ID, channels.UpdateTaskPatch{
+		Status:        &statusReview,
+		ClearAssignee: true,
+	}); err != nil {
+		t.Fatalf("UpdateTaskByID review+unassign: %v", err)
+	}
+
+	// Move to done.
+	statusDone := "done"
+	if _, err := store.UpdateTaskByID(ctx, orgID, carolID, false, task.ID, channels.UpdateTaskPatch{
+		Status: &statusDone,
+	}); err != nil {
+		t.Fatalf("UpdateTaskByID done: %v", err)
+	}
+
+	timeline, err := store.ListTaskComments(ctx, orgID, aliceID, false, task.ID)
+	if err != nil {
+		t.Fatalf("ListTaskComments: %v", err)
+	}
+	wantEvents := []string{
+		"created this task",
+		"claimed this task",
+		"moved to Blocked",
+		"assigned to Carol",
+		"moved to Needs Review",
+		"unassigned",
+		"moved to Done",
+	}
+	if len(timeline) != len(wantEvents) {
+		t.Fatalf("expected %d activity events, got %d: %+v", len(wantEvents), len(timeline), timeline)
+	}
+	for i, want := range wantEvents {
+		if timeline[i].Kind != "event" || timeline[i].Body != want {
+			t.Fatalf("event[%d] = (kind=%q, body=%q), want (event, %q)", i, timeline[i].Kind, timeline[i].Body, want)
+		}
+	}
+
+	// 2. HTTP GET/POST /api/v1/tasks/{task_id}/comments, ACLs, and @Profile mention dispatch.
+	runner := &fakeHeadlessRunner{
+		result: channels.HeadlessRunResult{
+			Status:    "completed",
+			FinalText: "Retry backoff should be capped at 30 seconds.",
+		},
+		invoked: make(chan struct{}, 4),
+	}
+	dispatcher := channels.NewAgentDispatcher(
+		store,
+		func(_ context.Context, _, _ string, _ bool) ([]channels.ProfileCandidate, error) {
+			return []channels.ProfileCandidate{
+				{ID: profileID, Slug: "research-agent", Label: "Research Agent"},
+			}, nil
+		},
+		runner,
+		nil,
+	)
+
+	commentDispatchDone := make(chan struct{}, 2)
+	handler := channels.NewHandler(
+		store,
+		func(next http.Handler) http.Handler { return next },
+		func(ctx context.Context) (channels.Caller, bool) {
+			c, ok := ctx.Value(testCallerKey{}).(channels.Caller)
+			return c, ok
+		},
+	).WithTaskCommentTrigger(func(ctx context.Context, ev channels.TaskCommentTriggerEvent) {
+		dispatcher.HandleTaskCommentMention(ctx, ev)
+		commentDispatchDone <- struct{}{}
+	})
+
+	mux := http.NewServeMux()
+	handler.RegisterRoutes(mux)
+
+	doAs := func(caller channels.Caller, method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		var buf bytes.Buffer
+		if body != nil {
+			if err := json.NewEncoder(&buf).Encode(body); err != nil {
+				t.Fatalf("encode body: %v", err)
+			}
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(context.WithValue(req.Context(), testCallerKey{}, caller))
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, req)
+		return rr
+	}
+
+	aliceCaller := channels.Caller{OrgID: orgID, UserID: aliceID, IsAdmin: false}
+	bobCaller := channels.Caller{OrgID: orgID, UserID: bobID, IsAdmin: false}
+
+	// Bob (read-only on channel) can GET comments -> 200.
+	rr := doAs(bobCaller, http.MethodGet, "/api/v1/tasks/"+task.ID+"/comments", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("bob GET comments status=%d body=%s", rr.Code, rr.Body.String())
+	}
+
+	// Bob (read-only on channel) cannot POST comments -> 403.
+	rr = doAs(bobCaller, http.MethodPost, "/api/v1/tasks/"+task.ID+"/comments", map[string]any{
+		"body": "Read-only should fail",
+	})
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("bob POST comment status=%d body=%s, want 403", rr.Code, rr.Body.String())
+	}
+
+	// Standalone private task created by Alice: Bob gets 404 on GET and POST comments.
+	privateTask, err := store.CreateTask(ctx, orgID, aliceID, false, "", channels.CreateTaskInput{
+		Title: "Private standalone task",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask private: %v", err)
+	}
+	if rr := doAs(bobCaller, http.MethodGet, "/api/v1/tasks/"+privateTask.ID+"/comments", nil); rr.Code != http.StatusNotFound {
+		t.Fatalf("bob GET private task comments status=%d, want 404", rr.Code)
+	}
+	if rr := doAs(bobCaller, http.MethodPost, "/api/v1/tasks/"+privateTask.ID+"/comments", map[string]any{"body": "nope"}); rr.Code != http.StatusNotFound {
+		t.Fatalf("bob POST private task comment status=%d, want 404", rr.Code)
+	}
+
+	// Empty comment body -> 400.
+	rr = doAs(aliceCaller, http.MethodPost, "/api/v1/tasks/"+task.ID+"/comments", map[string]any{
+		"body": "   ",
+	})
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("empty POST comment status=%d body=%s, want 400", rr.Code, rr.Body.String())
+	}
+
+	// Alice posts a comment mentioning @Research Agent -> 201 bare TaskComment + async agent reply.
+	rr = doAs(aliceCaller, http.MethodPost, "/api/v1/tasks/"+task.ID+"/comments", map[string]any{
+		"body": "Hey @Research Agent, what retry cap do you recommend?",
+	})
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("alice POST comment status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var posted channels.TaskComment
+	if err := json.Unmarshal(rr.Body.Bytes(), &posted); err != nil {
+		t.Fatalf("decode posted comment: %v", err)
+	}
+	if posted.Kind != "comment" || posted.AuthorUserID == nil || *posted.AuthorUserID != aliceID || posted.AuthorLabel != "Alice" {
+		t.Fatalf("unexpected posted comment: %+v", posted)
+	}
+
+	select {
+	case <-commentDispatchDone:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for task comment @Profile dispatch")
+	}
+
+	runner.mu.Lock()
+	if len(runner.calls) != 1 {
+		runner.mu.Unlock()
+		t.Fatalf("expected 1 runner call, got %d", len(runner.calls))
+	}
+	call := runner.calls[0]
+	runner.mu.Unlock()
+
+	if call.ProfileSlug != "research-agent" {
+		t.Fatalf("expected profile slug research-agent, got %q", call.ProfileSlug)
+	}
+	if call.Metadata["source"] != "task_comment" || call.Metadata["internal"] != "true" || call.Metadata["task_id"] != task.ID {
+		t.Fatalf("unexpected metadata: %+v", call.Metadata)
+	}
+	if !strings.Contains(call.Prompt, "Investigate billing webhook") || !strings.Contains(call.Prompt, "Check retry delays on 502 responses") || !strings.Contains(call.Prompt, "what retry cap do you recommend?") {
+		t.Fatalf("expected task context and latest comment in prompt, got:\n%s", call.Prompt)
+	}
+
+	// GET comments now includes Alice's comment followed by the agent's reply comment.
+	rr = doAs(aliceCaller, http.MethodGet, "/api/v1/tasks/"+task.ID+"/comments", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET comments after mention status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var listResp struct {
+		Comments []channels.TaskComment `json:"comments"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode comments: %v", err)
+	}
+	if len(listResp.Comments) != len(wantEvents)+2 {
+		t.Fatalf("expected %d timeline entries, got %d", len(wantEvents)+2, len(listResp.Comments))
+	}
+	agentReply := listResp.Comments[len(listResp.Comments)-1]
+	if agentReply.Kind != "comment" || agentReply.AuthorUserID != nil || agentReply.AuthorProfileID == nil || *agentReply.AuthorProfileID != profileID {
+		t.Fatalf("unexpected agent reply comment: %+v", agentReply)
+	}
+	if agentReply.AuthorLabel != "Research Agent" || !strings.Contains(agentReply.Body, "capped at 30 seconds") {
+		t.Fatalf("unexpected agent reply content: %+v", agentReply)
+	}
+
+	// 3. HandleTaskRun posts summary comment on success and records failure event on error.
+	runTask, err := store.CreateTask(ctx, orgID, aliceID, false, "", channels.CreateTaskInput{
+		Title: "Run summary test",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask runTask: %v", err)
+	}
+	claimedRunTask, err := store.ClaimTaskByID(ctx, orgID, aliceID, false, runTask.ID, channels.ClaimTaskInput{
+		ClaimedByType: "profile",
+		ClaimedByID:   profileID,
+	})
+	if err != nil {
+		t.Fatalf("ClaimTaskByID runTask: %v", err)
+	}
+	dispatcher.HandleTaskRun(ctx, channels.TaskRunEvent{
+		OrgID:        orgID,
+		CallerUserID: aliceID,
+		Profile:      channels.ProfileCandidate{ID: profileID, Slug: "research-agent", Label: "Research Agent"},
+		Task:         *claimedRunTask,
+	})
+	runComments, err := store.ListTaskComments(ctx, orgID, aliceID, false, runTask.ID)
+	if err != nil {
+		t.Fatalf("ListTaskComments runTask: %v", err)
+	}
+	foundSummary := false
+	for _, c := range runComments {
+		if c.Kind == "comment" && c.AuthorProfileID != nil && *c.AuthorProfileID == profileID && strings.Contains(c.Body, "capped at 30 seconds") {
+			foundSummary = true
+		}
+	}
+	if !foundSummary {
+		t.Fatalf("expected agent summary comment from HandleTaskRun, got %+v", runComments)
+	}
+
+	// Failure case records a failure event.
+	runner.mu.Lock()
+	runner.err = errors.New("sandbox unavailable")
+	runner.mu.Unlock()
+
+	failTask, err := store.CreateTask(ctx, orgID, aliceID, false, "", channels.CreateTaskInput{
+		Title: "Run failure test",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask failTask: %v", err)
+	}
+	claimedFailTask, err := store.ClaimTaskByID(ctx, orgID, aliceID, false, failTask.ID, channels.ClaimTaskInput{
+		ClaimedByType: "profile",
+		ClaimedByID:   profileID,
+	})
+	if err != nil {
+		t.Fatalf("ClaimTaskByID failTask: %v", err)
+	}
+	dispatcher.HandleTaskRun(ctx, channels.TaskRunEvent{
+		OrgID:        orgID,
+		CallerUserID: aliceID,
+		Profile:      channels.ProfileCandidate{ID: profileID, Slug: "research-agent", Label: "Research Agent"},
+		Task:         *claimedFailTask,
+	})
+	failComments, err := store.ListTaskComments(ctx, orgID, aliceID, false, failTask.ID)
+	if err != nil {
+		t.Fatalf("ListTaskComments failTask: %v", err)
+	}
+	foundFailEvent := false
+	for _, c := range failComments {
+		if c.Kind == "event" && c.AuthorProfileID != nil && *c.AuthorProfileID == profileID && strings.Contains(c.Body, "sandbox unavailable") {
+			foundFailEvent = true
+		}
+	}
+	if !foundFailEvent {
+		t.Fatalf("expected failure event from HandleTaskRun, got %+v", failComments)
 	}
 }
