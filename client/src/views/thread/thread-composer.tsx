@@ -417,11 +417,25 @@ export function ThreadComposer({
       className={
         showCentered
           ? "pointer-events-none absolute inset-0 z-10 flex flex-col justify-center px-3 pb-[12vh] sm:px-4 md:pl-10 md:pr-4 lg:px-10"
-          : "pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-background via-background/70 to-transparent px-3 pb-[max(1rem,calc(env(safe-area-inset-bottom)-0.25rem))] pt-3 sm:px-4 md:pl-10 md:pr-4 lg:px-10"
+          : "pointer-events-none absolute inset-x-0 bottom-0 z-10 px-3 pb-[max(1rem,calc(env(safe-area-inset-bottom)-0.25rem))] sm:px-4 md:pl-10 md:pr-4 lg:px-10"
       }
     >
       {showCentered && (
         <h1 className="mb-5 text-center text-2xl font-medium tracking-tight text-foreground/95">{centeredHeading}</h1>
+      )}
+      {!showCentered && (
+        // Fade strip in flow above the composer surface: fully opaque at the
+        // surface top edge, transparent 56px higher, so scrolling content
+        // dissolves instead of cutting sharply at the composer.
+        <div
+          aria-hidden="true"
+          data-composer-fade
+          className="h-14"
+          style={{
+            background:
+              "linear-gradient(to top, var(--chat-background, var(--background)) 0%, color-mix(in srgb, var(--chat-background, var(--background)) 55%, transparent) 55%, transparent 100%)",
+          }}
+        />
       )}
       {access.readOnly ? (
         <div className={`${COMPOSER_SURFACE} flex items-center gap-3 px-5 py-4 text-sm text-muted-foreground`}>
