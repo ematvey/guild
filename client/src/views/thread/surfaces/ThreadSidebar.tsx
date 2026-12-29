@@ -155,9 +155,10 @@ export const ThreadSidebar = memo(function ThreadSidebar({
   }, [tasks]);
 
   const isUtilityRoute = Boolean(route.attentionPage || route.connectionsPage);
+  const isProjectThread = route.chatId !== null && route.projectId !== null;
   const routeMode: SidebarSectionMode = route.channels
     ? "channels"
-    : route.tasksPage || projectsDestination || route.projectId
+    : route.tasksPage || projectsDestination || (route.projectId !== null && route.chatId === null)
       ? "work"
       : (route.spaces && !route.spaces.management) || route.apps || route.skills
         ? "knowledge"
@@ -172,11 +173,16 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       return;
     }
     setUtilityPanelOpen(false);
+    // Opening a project's chat from Chats stays in Chats; opening it from Work stays in Work.
+    if (isProjectThread && (panelMode === "chats" || panelMode === "work")) {
+      prevRouteModeRef.current = panelMode;
+      return;
+    }
     if (prevRouteModeRef.current !== routeMode) {
       prevRouteModeRef.current = routeMode;
       setPanelMode(routeMode);
     }
-  }, [isUtilityRoute, routeMode, route.attentionPage, route.connectionsPage]);
+  }, [isUtilityRoute, isProjectThread, panelMode, routeMode, route.attentionPage, route.connectionsPage]);
 
   const effectiveCollapsed = sidebar.collapsed || (isUtilityRoute && !utilityPanelOpen);
 
