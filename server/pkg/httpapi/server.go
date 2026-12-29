@@ -658,11 +658,16 @@ func NewApp(
 	rtHandler := runtime.NewHandler(execution, rtStore, threadsStore).WithSkipGetRunRoute()
 
 	// Wire channel @mention Web Push notifications and asynchronous @Profile agent dispatch.
-	channelsHandler.WithMentionNotifier(func(ctx context.Context, mentionedUserIDs []string, channelID, channelName string, msg channels.ChannelMessage) {
-		for _, uid := range mentionedUserIDs {
-			pushNotifier.NotifyMention(ctx, uid, channelID, channelName, msg.AuthorLabel, msg.Body)
+	mentionNotifyFn := func(ctx context.Context, mentionedUserIDs []string, channelID, channelName string, msg channels.ChannelMessage) {
+		parentID := ""
+		if msg.ParentMessageID != nil {
+			parentID = *msg.ParentMessageID
 		}
-	})
+		for _, uid := range mentionedUserIDs {
+			pushNotifier.NotifyMention(ctx, uid, channelID, parentID, channelName, msg.AuthorLabel, msg.Body)
+		}
+	}
+	channelsHandler.WithMentionNotifier(mentionNotifyFn)
 	if execution != nil {
 		profileLister := func(ctx context.Context, orgID, callerUserID string, callerIsAdmin bool) ([]channels.ProfileCandidate, error) {
 			rows, err := rtStore.ListProfiles(ctx, orgID, true)
@@ -693,7 +698,8 @@ func NewApp(
 			authStore: authStore,
 			rtStore:   rtStore,
 		}
-		dispatcher := channels.NewAgentDispatcher(channelsStore, profileLister, channelRunner, logger)
+		dispatcher := channels.NewAgentDispatcher(channelsStore, profileLister, channelRunner, logger).
+			WithMentionNotifier(mentionNotifyFn)
 		channelsHandler.WithAgentTrigger(dispatcher.Trigger())
 		channelsHandler.WithTaskRunner(dispatcher.TaskRunner())
 		channelsHandler.WithTaskCommentTrigger(dispatcher.TaskCommentTrigger())

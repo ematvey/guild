@@ -246,7 +246,7 @@ func (n *Notifier) Test(ctx context.Context, userID string) (int, error) {
 }
 
 // NotifyMention sends a Web Push notification to userID when they are @mentioned in a Channel.
-func (n *Notifier) NotifyMention(ctx context.Context, userID, channelID, channelName, authorLabel, excerpt string) {
+func (n *Notifier) NotifyMention(ctx context.Context, userID, channelID, parentMessageID, channelName, authorLabel, excerpt string) {
 	if n == nil || userID == "" {
 		return
 	}
@@ -261,10 +261,14 @@ func (n *Notifier) NotifyMention(ctx context.Context, userID, channelID, channel
 	if len(body) > 200 {
 		body = body[:200]
 	}
+	targetURL := "/channels/" + channelID
+	if strings.TrimSpace(parentMessageID) != "" {
+		targetURL = "/channels/" + channelID + "/t/" + strings.TrimSpace(parentMessageID)
+	}
 	payload := Payload{
 		Title: title,
 		Body:  body,
-		URL:   "/channels/" + channelID,
+		URL:   targetURL,
 		Tag:   "channel-mention-" + channelID,
 	}
 	if err := n.notify(ctx, userID, "channel:"+channelID, payload, PushTopic("channel:"+channelID)); err != nil {

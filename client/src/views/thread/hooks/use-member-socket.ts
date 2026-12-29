@@ -113,6 +113,7 @@ export function useMemberSocket(deps: MemberSocketDeps) {
   openChannelIdRef.current = openChannelId;
   const roleRef = useRef<string>(role);
   roleRef.current = role;
+  const memberProfileRef = useRef<{ id?: string; email?: string; display_name?: string | null } | null>(null);
   const { store, retireSendPending, openChatIdRef, onThreadStateApplied, applyChatTree, cancelPending } = thread;
   const { outgoingRef, observedUserIdsRef, settleOutgoing } = outgoing;
   const socketRef = useRef<ReturnType<typeof startSocket> | null>(null);
@@ -307,6 +308,7 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       onMemberProfile: (user) => {
         if (roleRef.current !== user.role) applyActivityList(null);
         roleRef.current = user.role;
+        memberProfileRef.current = user;
         applyMemberProfile(user);
       },
       onAgentList: applyAgentList,
@@ -324,7 +326,41 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       onSpaceEvent: applySpaceEvent,
       onChannelList: applyChannelList,
       onChannelState: applyChannelState,
-      onChannelMessages: applyChannelMessages,
+      onChannelMessages: (frame) => {
+        applyChannelMessages(frame);
+        const me = memberProfileRef.current;
+        if (!me || !frame.messages?.length) return;
+        const tokens = new Set<string>();
+        const dn = me.display_name?.trim().toLowerCase();
+        if (dn) {
+          tokens.add(dn);
+          const first = dn.split(/\s+/)[0];
+          if (first && first.length >= 2) tokens.add(first);
+        }
+        const emailLocal = me.email?.split("@")[0]?.trim().toLowerCase();
+        if (emailLocal) tokens.add(emailLocal);
+        if (tokens.size === 0) return;
+        for (const msg of frame.messages) {
+          if (!msg.body || !msg.body.includes("@")) continue;
+          if (me.id && msg.author_user_id === me.id) continue;
+          const lower = msg.body.toLowerCase();
+          let matched = false;
+          for (const tok of tokens) {
+            if (lower.includes(`@${tok}`)) {
+              matched = true;
+              break;
+            }
+          }
+          if (matched) {
+            void dispatchDesktopNotification({
+              kind: "channel_mention",
+              title: `${msg.author_label || "Someone"} mentioned you`,
+              body: msg.body,
+            });
+            break;
+          }
+        }
+      },
       onChannelTasks: ({ channel_id, tasks }) => {
         if (channel_id == null) {
           applyGlobalTasks(tasks);

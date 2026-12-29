@@ -46,11 +46,33 @@ type HeadlessRunner interface {
 // AgentDispatcher resolves @Profile mentions in channel messages, builds speaker-attributed
 // channel/thread context, executes hosted Profile runs, and posts replies back in-thread.
 type AgentDispatcher struct {
-	store        *Store
-	listProfiles ProfileLister
-	runner       HeadlessRunner
-	logger       *slog.Logger
-	timeout      time.Duration
+	store           *Store
+	listProfiles    ProfileLister
+	runner          HeadlessRunner
+	mentionNotifier MentionNotifier
+	logger          *slog.Logger
+	timeout         time.Duration
+}
+
+// WithMentionNotifier configures a callback invoked when an agent reply in a channel @mentions human members.
+func (d *AgentDispatcher) WithMentionNotifier(fn MentionNotifier) *AgentDispatcher {
+	d.mentionNotifier = fn
+	return d
+}
+
+func (d *AgentDispatcher) notifyAgentMessageMentions(ctx context.Context, orgID, channelID string, msg *ChannelMessage) {
+	if msg == nil || !strings.Contains(msg.Body, "@") {
+		return
+	}
+	mentionedIDs, err := d.store.RecordMentions(ctx, orgID, channelID, msg.ID, "", msg.Body)
+	if err != nil {
+		d.logger.Warn("channel agent record mentions failed", "channel_id", channelID, "message_id", msg.ID, "err", err)
+		return
+	}
+	if len(mentionedIDs) > 0 && d.mentionNotifier != nil {
+		chName, _, _ := d.store.GetChannelMeta(ctx, orgID, channelID)
+		d.mentionNotifier(ctx, mentionedIDs, channelID, chName, *msg)
+	}
 }
 
 // NewAgentDispatcher creates an AgentDispatcher for channel @Profile mentions.
@@ -181,8 +203,10 @@ func (d *AgentDispatcher) HandleTaskRun(ctx context.Context, ev TaskRunEvent) {
 		if ev.Task.SourceMessageID != nil {
 			parentMsgID = *ev.Task.SourceMessageID
 		}
-		if _, postErr := d.store.PostAgentMessage(postCtx, ev.OrgID, channelID, parentMsgID, ev.Profile.ID, profileName, replyBody); postErr != nil {
+		if posted, postErr := d.store.PostAgentMessage(postCtx, ev.OrgID, channelID, parentMsgID, ev.Profile.ID, profileName, replyBody); postErr != nil {
 			d.logger.Warn("channel task post reply failed", "channel_id", channelID, "task_id", ev.Task.ID, "profile", ev.Profile.Slug, "err", postErr)
+		} else {
+			d.notifyAgentMessageMentions(postCtx, ev.OrgID, channelID, posted)
 		}
 	}
 
@@ -440,8 +464,10 @@ func (d *AgentDispatcher) runOne(
 
 	postCtx, postCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer postCancel()
-	if _, postErr := d.store.PostAgentMessage(postCtx, ev.OrgID, ev.ChannelID, rootMessageID, prof.ID, profileName, replyBody); postErr != nil {
+	if posted, postErr := d.store.PostAgentMessage(postCtx, ev.OrgID, ev.ChannelID, rootMessageID, prof.ID, profileName, replyBody); postErr != nil {
 		d.logger.Warn("channel agent post reply failed", "channel_id", ev.ChannelID, "profile", prof.Slug, "err", postErr)
+	} else {
+		d.notifyAgentMessageMentions(postCtx, ev.OrgID, ev.ChannelID, posted)
 	}
 }
 

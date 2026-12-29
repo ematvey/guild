@@ -19,13 +19,14 @@ export interface DesktopNotificationPrefs {
 
 export type DesktopNotificationPermission = "granted" | "denied" | "default";
 
-export type DesktopNotificationKind = "run_finished" | "run_blocked" | "test";
+export type DesktopNotificationKind = "run_finished" | "run_blocked" | "channel_mention" | "test";
 
 export interface DesktopNotificationEvent {
   kind: DesktopNotificationKind;
   chatId?: string | null;
   scope?: string | null;
   title?: string | null;
+  body?: string | null;
 }
 
 export interface TrackedChatRow {
@@ -131,6 +132,11 @@ export function buildDesktopNotificationPayload(event: DesktopNotificationEvent)
       title: "Guild notifications are on",
       body: "This is a test notification.",
     };
+  }
+  if (event.kind === "channel_mention") {
+    const title = event.title?.trim() ? event.title.trim() : "Mentioned in a channel";
+    const body = event.body?.trim() ? event.body.trim().slice(0, 200) : "Open channel to view message.";
+    return { title, body };
   }
   const title = event.title?.trim() ? event.title.trim() : "Guild";
   const body = event.kind === "run_blocked" ? "Waiting for your approval or answer." : "The answer is ready.";
