@@ -65,7 +65,7 @@ export function WorkspaceRail({
   footer,
 }: WorkspaceRailProps) {
   const modeButtonClass = (active: boolean) =>
-    `relative inline-flex size-9 shrink-0 items-center justify-center rounded-lg outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring ${
+    `relative inline-flex size-9 shrink-0 items-center justify-center rounded-lg outline-none transition-colors focus-visible:bg-sidebar-accent/70 ${
       active
         ? "bg-sidebar-accent text-sidebar-foreground"
         : "text-muted-foreground hover:bg-sidebar-accent/70 hover:text-sidebar-foreground"

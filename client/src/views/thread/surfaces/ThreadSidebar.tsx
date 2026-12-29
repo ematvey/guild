@@ -158,14 +158,21 @@ export const ThreadSidebar = memo(function ThreadSidebar({
         : "chats";
 
   const [panelMode, setPanelMode] = useState<SidebarSectionMode>(routeMode);
+  const [utilityPanelOpen, setUtilityPanelOpen] = useState(false);
   const prevRouteModeRef = useRef<SidebarSectionMode>(routeMode);
   useEffect(() => {
-    if (isUtilityRoute) return;
+    if (isUtilityRoute) {
+      setUtilityPanelOpen(false);
+      return;
+    }
+    setUtilityPanelOpen(false);
     if (prevRouteModeRef.current !== routeMode) {
       prevRouteModeRef.current = routeMode;
       setPanelMode(routeMode);
     }
-  }, [isUtilityRoute, routeMode]);
+  }, [isUtilityRoute, routeMode, route.attentionPage, route.connectionsPage]);
+
+  const effectiveCollapsed = sidebar.collapsed || (isUtilityRoute && !utilityPanelOpen);
 
   const scroller = useRef<HTMLDivElement | null>(null);
   const syncSidebarScroll = useCallback(
@@ -204,12 +211,27 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       setPanelMode(mode);
       return;
     }
-    if (panelMode === mode && !sidebar.collapsed && !isUtilityRoute) {
-      sidebar.toggleCollapsed();
+    if (panelMode === mode && !effectiveCollapsed) {
+      if (isUtilityRoute) setUtilityPanelOpen(false);
+      else sidebar.toggleCollapsed();
       return;
     }
     setPanelMode(mode);
+    if (isUtilityRoute) setUtilityPanelOpen(true);
     sidebar.setCollapsed(false);
+  };
+
+  const handleToggleDesktopSidebar = () => {
+    if (isUtilityRoute) {
+      if (effectiveCollapsed) {
+        setUtilityPanelOpen(true);
+        sidebar.setCollapsed(false);
+      } else {
+        setUtilityPanelOpen(false);
+      }
+      return;
+    }
+    sidebar.toggleCollapsed();
   };
 
   const renderSidebarSurface = (mode: "chats" | "channels" | "projects") => (
@@ -549,14 +571,15 @@ export const ThreadSidebar = memo(function ThreadSidebar({
     <WorkspaceRail
       activeMode={panelMode}
       onSelectMode={handleSelectMode}
-      onToggleSidebar={!isMobile ? sidebar.toggleCollapsed : undefined}
-      sidebarExpanded={!sidebar.collapsed}
+      onToggleSidebar={!isMobile ? handleToggleDesktopSidebar : undefined}
+      sidebarExpanded={!effectiveCollapsed}
       hasUnreadChannels={hasUnreadChannels}
       needsReviewCount={needsReviewCount}
       attentionActive={route.attentionPage === true}
       attentionCount={blockedCount}
       onOpenAttention={() => {
         closeMobile();
+        setUtilityPanelOpen(false);
         onOpenAttention();
       }}
       onOpenSearch={openSearch}
@@ -564,9 +587,10 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       requiredConnectionsCount={requiredMissingCount}
       onOpenConnections={() => {
         closeMobile();
+        setUtilityPanelOpen(false);
         onOpenConnections();
       }}
-      footer={!isMobile && sidebar.collapsed ? compactMenu : undefined}
+      footer={!isMobile && effectiveCollapsed ? compactMenu : undefined}
     />
   );
 
@@ -605,7 +629,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
         <div className="flex min-h-0 shrink-0">
           {workspaceRail}
           <Sidebar
-            collapsed={sidebar.collapsed}
+            collapsed={effectiveCollapsed}
             width={sidebar.width}
             resizing={sidebar.resizing}
             startDrag={sidebar.startDrag}
