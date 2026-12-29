@@ -4,11 +4,15 @@ import {
   InboxIcon,
   Layers01Icon,
   Message01Icon,
+  PanelLeftIcon,
   PlugSocketIcon,
   Search01Icon,
+  SidebarLeftIcon,
   Task01Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon, type IconData } from "@guild/ui/components/icon";
+import { DesktopTooltip } from "../../components/desktop-tooltip";
+import { TITLE_BAR_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 
 export type SidebarSectionMode = "chats" | "channels" | "work" | "knowledge";
 
@@ -30,6 +34,8 @@ const RAIL_MODES: readonly RailModeItem[] = [
 export interface WorkspaceRailProps {
   activeMode: SidebarSectionMode;
   onSelectMode: (mode: SidebarSectionMode) => void;
+  onToggleSidebar?: () => void;
+  sidebarExpanded?: boolean;
   hasUnreadChannels?: boolean;
   needsReviewCount?: number;
   attentionActive?: boolean;
@@ -45,6 +51,8 @@ export interface WorkspaceRailProps {
 export function WorkspaceRail({
   activeMode,
   onSelectMode,
+  onToggleSidebar,
+  sidebarExpanded = true,
   hasUnreadChannels = false,
   needsReviewCount = 0,
   attentionActive = false,
@@ -57,7 +65,7 @@ export function WorkspaceRail({
   footer,
 }: WorkspaceRailProps) {
   const modeButtonClass = (active: boolean) =>
-    `relative inline-flex size-9 shrink-0 items-center justify-center rounded-lg transition-colors focus-visible:ring-1 focus-visible:ring-ring ${
+    `relative inline-flex size-9 shrink-0 items-center justify-center rounded-lg outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring ${
       active
         ? "bg-sidebar-accent text-sidebar-foreground"
         : "text-muted-foreground hover:bg-sidebar-accent/70 hover:text-sidebar-foreground"
@@ -66,8 +74,33 @@ export function WorkspaceRail({
   return (
     <nav
       aria-label="Workspace sections"
-      className="flex w-[52px] shrink-0 flex-col items-center gap-1 border-r border-border/70 bg-sidebar py-2 text-sidebar-foreground"
+      className={`flex w-[52px] shrink-0 flex-col items-center border-r border-border/70 bg-sidebar pb-2 text-sidebar-foreground ${TITLE_BAR_INSET}`}
     >
+      {onToggleSidebar && (
+        <div
+          {...titleBarDragDeep}
+          className={`flex w-full shrink-0 items-center justify-center border-b border-border/40 ${TOP_ROW}`}
+        >
+          <DesktopTooltip label="Toggle sidebar" hotkey="mod+B">
+            <button
+              type="button"
+              aria-label="Toggle sidebar"
+              aria-expanded={sidebarExpanded}
+              aria-controls="work-sidebar"
+              onClick={onToggleSidebar}
+              className={modeButtonClass(false)}
+            >
+              <Icon
+                icon={sidebarExpanded ? PanelLeftIcon : SidebarLeftIcon}
+                className="size-4"
+                aria-hidden="true"
+              />
+            </button>
+          </DesktopTooltip>
+        </div>
+      )}
+
+      <div className="flex w-full flex-1 flex-col items-center gap-1 pt-2">
       {RAIL_MODES.map((item) => {
         const isActive = !attentionActive && !connectionsActive && activeMode === item.id;
         const showChannelDot = item.id === "channels" && hasUnreadChannels;
@@ -156,6 +189,7 @@ export function WorkspaceRail({
           <div className="flex flex-col items-center gap-1">{footer}</div>
         </>
       )}
+      </div>
     </nav>
   );
 }

@@ -26,7 +26,9 @@ import { useWorkspaceIdentity } from "../../../lib/workspace-store";
 import { Sidebar, type useSidebar } from "../../sidebar/sidebar";
 import { OrgSettingsPanel, SettingsPanel } from "../../sidebar/settings-panel";
 import { WorkspaceRail, type SidebarSectionMode } from "../../sidebar/workspace-rail";
-import { SidebarMenu, WorkSidebarHeader, type RailTab } from "../../sidebar-rail";
+import { SidebarMenu, type RailTab } from "../../sidebar-rail";
+import { CloseSidebarButton } from "../../sidebar/chrome";
+import { TITLE_BAR_INSET, TOP_ROW, titleBarDragDeep } from "../../../lib/titlebar";
 import type { PickedProject } from "../../projects/projects";
 import { GlobalSearchDialog } from "../../search/GlobalSearchDialog";
 import { SidebarSurface } from "./sidebar-surface";
@@ -286,18 +288,24 @@ export const ThreadSidebar = memo(function ThreadSidebar({
             };
 
   const contextualHeader = (
-    <div className="flex h-10 shrink-0 items-center justify-between border-b border-border/40 px-3">
+    <div
+      {...titleBarDragDeep}
+      className={`flex shrink-0 items-center justify-between border-b border-border/40 px-3 ${TOP_ROW}`}
+    >
       <span className="text-sm font-semibold text-sidebar-foreground">{PANEL_TITLE[panelMode]}</span>
-      <Button
-        variant="ghost"
-        size="icon"
-        aria-label={headerAction.label}
-        title={headerAction.label}
-        onClick={headerAction.onClick}
-        className="size-7 rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
-      >
-        <Icon icon={Add01Icon} className="size-4" aria-hidden="true" />
-      </Button>
+      <div className="flex items-center gap-0.5">
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label={headerAction.label}
+          title={headerAction.label}
+          onClick={headerAction.onClick}
+          className="size-7 rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
+        >
+          <Icon icon={Add01Icon} className="size-4" aria-hidden="true" />
+        </Button>
+        {isMobile && <CloseSidebarButton onClose={() => onMobileOpenChange(false)} />}
+      </div>
     </div>
   );
 
@@ -541,6 +549,8 @@ export const ThreadSidebar = memo(function ThreadSidebar({
     <WorkspaceRail
       activeMode={panelMode}
       onSelectMode={handleSelectMode}
+      onToggleSidebar={!isMobile ? sidebar.toggleCollapsed : undefined}
+      sidebarExpanded={!sidebar.collapsed}
       hasUnreadChannels={hasUnreadChannels}
       needsReviewCount={needsReviewCount}
       attentionActive={route.attentionPage === true}
@@ -577,7 +587,6 @@ export const ThreadSidebar = memo(function ThreadSidebar({
               <div className="flex min-h-0 flex-1">
                 {workspaceRail}
                 <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-                  <WorkSidebarHeader onClose={() => onMobileOpenChange(false)} showDivider={sidebarScrolled} />
                   {contextualHeader}
                   {sidebarBody}
                   {menu}
@@ -600,9 +609,11 @@ export const ThreadSidebar = memo(function ThreadSidebar({
             resizing={sidebar.resizing}
             startDrag={sidebar.startDrag}
           >
-            {contextualHeader}
-            {sidebarBody}
-            {menu}
+            <div className={`flex min-h-0 flex-1 flex-col ${TITLE_BAR_INSET}`}>
+              {contextualHeader}
+              {sidebarBody}
+              {menu}
+            </div>
           </Sidebar>
         </div>
       ) : (
