@@ -1315,27 +1315,40 @@ export function ChannelTaskDrawer({
         </div>
       ) : isExpanded ? (
         <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-          {/* Left main column: Title, Description, Activity & Sticky Comment Composer */}
+          {/* Left main column: Title, Description, (mobile Properties), Activity & Sticky Comment Composer */}
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div
               ref={bodyScrollerRef}
               data-scrollable
               className="min-h-0 flex-1 overflow-y-auto overscroll-none"
             >
-              <div className="mx-auto w-full max-w-3xl space-y-6 px-6 py-6">
+              <div className="mx-auto w-full max-w-3xl space-y-6 px-5 py-5 sm:px-6 sm:py-6">
                 {titleAndDescription}
+                <div className="space-y-4 border-t border-border/50 pt-4 lg:hidden">
+                  {agentCallout}
+                  {propertyGrid}
+                  <div className="space-y-1 border-t border-border/50 pt-3 text-xs text-muted-foreground">
+                    {task.created_at && (
+                      <p>
+                        Created {formatShortDate(task.created_at)}
+                        {task.created_by_label ? ` by ${task.created_by_label}` : ""}
+                      </p>
+                    )}
+                    {task.updated_at && <p>Updated {formatRelativeTime(task.updated_at)}</p>}
+                  </div>
+                </div>
                 {activitySection}
               </div>
             </div>
-            <div className="shrink-0 border-t border-border/50 px-6 py-3">
+            <div className="shrink-0 border-t border-border/50 px-4 py-3 sm:px-6">
               <div className="mx-auto w-full max-w-3xl">{commentComposer}</div>
             </div>
           </div>
 
-          {/* Right properties rail */}
+          {/* Right properties rail (desktop only; stacked inline above activity on mobile so composer stays bottom-docked) */}
           <div
             data-scrollable
-            className="w-full shrink-0 border-t border-border/50 px-5 py-5 lg:w-72 lg:overflow-y-auto lg:border-l lg:border-t-0"
+            className="hidden shrink-0 border-l border-border/50 px-5 py-5 lg:block lg:w-72 lg:overflow-y-auto"
           >
             <div className="space-y-5">
               {agentCallout}
