@@ -72,18 +72,21 @@ export function ChannelMembersPopover({
           className="flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted-foreground outline-none transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-0"
         >
           {previewMembers.length > 0 ? (
-            <span className="flex items-center gap-1" aria-hidden="true">
-              {previewMembers.map((member) => (
-                <span key={member.id} className="inline-flex rounded-full bg-background">
-                  <Avatar
-                    src={member.avatar_url}
-                    name={member.label}
-                    email={member.email}
-                    className="size-5 text-3xs"
-                  />
-                </span>
-              ))}
-            </span>
+            <>
+              <span className="hidden items-center gap-1 sm:flex" aria-hidden="true">
+                {previewMembers.map((member) => (
+                  <span key={member.id} className="inline-flex rounded-full bg-background">
+                    <Avatar
+                      src={member.avatar_url}
+                      name={member.label}
+                      email={member.email}
+                      className="size-5 text-3xs"
+                    />
+                  </span>
+                ))}
+              </span>
+              <Icon icon={UserMultiple02Icon} className="size-3.5 text-muted-foreground sm:hidden" aria-hidden="true" />
+            </>
           ) : (
             <Icon icon={UserMultiple02Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
           )}

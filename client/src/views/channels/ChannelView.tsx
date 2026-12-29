@@ -557,17 +557,17 @@ export function ChannelView({
         {/* 44px shared toolbar row */}
         <header
           {...titleBarDragDeep}
-          className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-5 ${TOP_ROW} ${drawerOpen ? "" : CAPTION_BUTTONS_INSET}`}
+          className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3 sm:px-5 ${TOP_ROW} ${drawerOpen ? "" : CAPTION_BUTTONS_INSET}`}
         >
-          <div className="flex min-w-0 items-center gap-1.5">
+          <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-1.5">
             <button
               type="button"
               onClick={onNavigateChannelsHome}
-              className="shrink-0 text-sm text-muted-foreground transition-colors hover:text-foreground"
+              className="hidden shrink-0 text-sm text-muted-foreground transition-colors hover:text-foreground sm:inline"
             >
               Channels
             </button>
-            <span className="shrink-0 text-muted-foreground/60" aria-hidden="true">
+            <span className="hidden shrink-0 text-muted-foreground/60 sm:inline" aria-hidden="true">
               /
             </span>
             <DropdownMenu>
@@ -575,14 +575,14 @@ export function ChannelView({
                 <button
                   type="button"
                   aria-label={`Channel menu for ${channelName}`}
-                  className="flex min-w-0 items-center gap-1 rounded-md px-1.5 py-1 text-sm font-semibold text-foreground transition-colors hover:bg-accent/60"
+                  className="flex min-w-0 items-center gap-1 rounded-md px-1 py-1 text-sm font-semibold text-foreground transition-colors hover:bg-accent/60 sm:px-1.5"
                 >
                   <Icon
                     icon={isPrivate ? LockIcon : HashtagIcon}
                     className="size-3.5 shrink-0 text-muted-foreground"
                     aria-hidden="true"
                   />
-                  <FadeText className="min-w-0 max-w-[32ch] whitespace-nowrap">{channelName}</FadeText>
+                  <FadeText className="min-w-0 max-w-[14ch] whitespace-nowrap sm:max-w-[32ch]">{channelName}</FadeText>
                   <Icon
                     icon={ArrowDown01Icon}
                     className="size-3.5 shrink-0 text-muted-foreground"
@@ -630,14 +630,14 @@ export function ChannelView({
             </DropdownMenu>
 
             {/* Messages / Board view tabs */}
-            <nav aria-label="Channel views" className="ml-2 flex shrink-0 items-center gap-1">
+            <nav aria-label="Channel views" className="ml-1 flex shrink-0 items-center gap-0.5 sm:ml-2 sm:gap-1">
               <button
                 type="button"
                 aria-current={view === "messages" ? "page" : undefined}
                 onClick={() => onChangeView?.("messages")}
-                className={`relative px-2 py-1 text-sm transition-colors ${
+                className={`relative whitespace-nowrap px-1.5 py-1 text-sm transition-colors sm:px-2 ${
                   view === "messages"
-                    ? "font-medium text-foreground after:absolute after:inset-x-2 after:-bottom-[7px] after:h-[2px] after:bg-foreground"
+                    ? "font-medium text-foreground after:absolute after:inset-x-1.5 after:-bottom-[7px] after:h-[2px] after:bg-foreground sm:after:inset-x-2"
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
@@ -647,9 +647,9 @@ export function ChannelView({
                 type="button"
                 aria-current={view === "board" ? "page" : undefined}
                 onClick={() => onChangeView?.("board")}
-                className={`relative inline-flex items-baseline gap-1 px-2 py-1 text-sm transition-colors ${
+                className={`relative inline-flex items-baseline gap-1 whitespace-nowrap px-1.5 py-1 text-sm transition-colors sm:px-2 ${
                   view === "board"
-                    ? "font-medium text-foreground after:absolute after:inset-x-2 after:-bottom-[7px] after:h-[2px] after:bg-foreground"
+                    ? "font-medium text-foreground after:absolute after:inset-x-1.5 after:-bottom-[7px] after:h-[2px] after:bg-foreground sm:after:inset-x-2"
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
