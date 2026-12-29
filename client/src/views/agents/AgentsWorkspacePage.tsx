@@ -1,12 +1,12 @@
 // Top-level Agents workspace surface (`/agents`, `/agents/new`, `/agents/<id>`).
-// Built to Guild's modern Work UI standard (`docs/work-ui.md`):
+// Built to Guild's modern Work UI standard (`DESIGN.md` / `docs/work-ui.md`):
 // - Shared 44px TOP_ROW toolbar with breadcrumb + chevron action menu
 // - Borderless document-style main canvas (inline title, @slug, role summary,
 //   auto-growing instructions editor, and clean delegation rows)
-// - Right-hand Linear-style Properties inspector rail with ghost dropdown pickers
-//   and immediate auto-save on property changes + blur / Cmd+S for text edits.
+// - Drag-resizable right-hand Properties inspector rail with ghost dropdown
+//   pickers, concrete MCP/tool configuration, and instant auto-save.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import {
   Add01Icon,
   ArrowDown01Icon,
@@ -17,6 +17,7 @@ import {
   LaptopPhoneSyncIcon,
   Layers01Icon,
   Message01Icon,
+  PlugSocketIcon,
   Robot01Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
@@ -34,8 +35,10 @@ import { FadeText } from "@guild/ui/components/fade-text";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { Spinner } from "@guild/ui/components/spinner";
 import { toast } from "sonner";
+import { trackDrag } from "../../lib/drag";
 import { useMachines } from "../../lib/machines-store";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
+import { listIntegrations, type IntegrationRow } from "../org/integrations/gateway-api";
 import { useAdminLLMConfig } from "../org/integrations/llm-config-store";
 import { useAdminProfiles } from "../org/runtime/profiles-store";
 import {
@@ -55,6 +58,30 @@ const EXTERNAL_HARNESSES = [
   { id: "pi", label: "Pi Agent" },
 ] as const;
 
+const MCP_MODES = [
+  { id: "all_allowed", label: "All allowed", hint: "Access all workspace MCP integrations" },
+  { id: "selected", label: "Selected only", hint: "Only integrations checked below" },
+  { id: "denylist", label: "All except blocked", hint: "Block integrations checked below" },
+  { id: "none", label: "No MCP tools", hint: "Built-in tools only" },
+] as const;
+
+const INSPECTOR_WIDTH_KEY = "guild:agents-inspector-width";
+const DEFAULT_INSPECTOR_WIDTH = 312;
+const MIN_INSPECTOR_WIDTH = 248;
+const MAX_INSPECTOR_WIDTH = 460;
+
+function readInspectorWidth(): number {
+  try {
+    const raw = Number(localStorage.getItem(INSPECTOR_WIDTH_KEY));
+    if (Number.isFinite(raw) && raw >= MIN_INSPECTOR_WIDTH && raw <= MAX_INSPECTOR_WIDTH) {
+      return raw;
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+  return DEFAULT_INSPECTOR_WIDTH;
+}
+
 interface AgentDraft {
   label: string;
   slug: string;
@@ -68,13 +95,16 @@ interface AgentDraft {
   can_invoke: string[];
   curator_space_id: string;
   default_space_ids: string[];
+  mcp_mode: string;
+  mcp_integrations: string[];
+  tool_allowlist_csv: string;
+  tool_denylist_csv: string;
   include_machine_tools: boolean;
   include_space_tools: boolean;
   include_guild_history_tools: boolean;
   available_in_work: boolean;
   is_default_thread: boolean;
   is_default_routine: boolean;
-  subagents_enabled: boolean;
   subagents_max_depth: number;
   subagents_max_concurrent: number;
   subagents_timeout_seconds: number;
@@ -87,6 +117,13 @@ function slugify(input: string): string {
     .replace(/[^a-z0-9_-]+/g, "-")
     .replace(/^[^a-z0-9]+|-+$/g, "")
     .slice(0, 64);
+}
+
+function parseList(csv: string): string[] {
+  return csv
+    .split(/[\n,]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
 }
 
 function emptyDraft(): AgentDraft {
@@ -103,13 +140,16 @@ function emptyDraft(): AgentDraft {
     can_invoke: [],
     curator_space_id: "",
     default_space_ids: [],
+    mcp_mode: "all_allowed",
+    mcp_integrations: [],
+    tool_allowlist_csv: "",
+    tool_denylist_csv: "",
     include_machine_tools: true,
     include_space_tools: true,
     include_guild_history_tools: true,
     available_in_work: true,
     is_default_thread: false,
     is_default_routine: false,
-    subagents_enabled: true,
     subagents_max_depth: 2,
     subagents_max_concurrent: 4,
     subagents_timeout_seconds: 300,
@@ -118,6 +158,9 @@ function emptyDraft(): AgentDraft {
 }
 
 function draftFromProfile(p: ProfileRow): AgentDraft {
+  const rawMode = (p.mcp_policy?.mode || "all_allowed").toLowerCase();
+  const normalizedMode =
+    rawMode === "allowlist" ? "selected" : rawMode === "all" || rawMode === "" ? "all_allowed" : rawMode;
   return {
     label: p.label ?? "",
     slug: p.slug ?? "",
@@ -131,13 +174,16 @@ function draftFromProfile(p: ProfileRow): AgentDraft {
     can_invoke: Array.isArray(p.can_invoke) ? p.can_invoke : [],
     curator_space_id: p.curator_space_id ?? "",
     default_space_ids: Array.isArray(p.default_space_ids) ? p.default_space_ids : [],
+    mcp_mode: normalizedMode,
+    mcp_integrations: Array.isArray(p.mcp_policy?.integrations) ? p.mcp_policy.integrations : [],
+    tool_allowlist_csv: (p.mcp_policy?.tool_allowlist ?? []).join(", "),
+    tool_denylist_csv: (p.mcp_policy?.tool_denylist ?? []).join(", "),
     include_machine_tools: p.mcp_policy?.include_machine_tools ?? false,
     include_space_tools: p.mcp_policy?.include_space_tools ?? true,
     include_guild_history_tools: p.mcp_policy?.include_guild_history_tools ?? true,
     available_in_work: Boolean(p.available_in_work),
     is_default_thread: Boolean(p.is_default_thread),
     is_default_routine: Boolean(p.is_default_routine),
-    subagents_enabled: Boolean(p.subagent_policy?.enabled),
     subagents_max_depth: p.subagent_policy?.max_depth ?? 2,
     subagents_max_concurrent: p.subagent_policy?.max_concurrent ?? 4,
     subagents_timeout_seconds: p.subagent_policy?.default_timeout_seconds ?? 300,
@@ -148,6 +194,8 @@ function draftFromProfile(p: ProfileRow): AgentDraft {
 function buildPayload(draft: AgentDraft, base: ProfileRow | null): UpsertProfileInput {
   const label = draft.label.trim();
   const slug = (draft.slug.trim() || slugify(label)).trim();
+  const toolAllowlist = parseList(draft.tool_allowlist_csv);
+  const toolDenylist = parseList(draft.tool_denylist_csv);
   return {
     slug,
     label,
@@ -157,6 +205,10 @@ function buildPayload(draft: AgentDraft, base: ProfileRow | null): UpsertProfile
     system_prompt: draft.system_prompt,
     mcp_policy: {
       ...(base?.mcp_policy ?? {}),
+      mode: draft.mcp_mode || "all_allowed",
+      integrations: draft.mcp_integrations,
+      tool_allowlist: toolAllowlist,
+      tool_denylist: toolDenylist,
       include_machine_tools: draft.include_machine_tools,
       include_space_tools: draft.include_space_tools,
       include_guild_history_tools: draft.include_guild_history_tools,
@@ -164,7 +216,7 @@ function buildPayload(draft: AgentDraft, base: ProfileRow | null): UpsertProfile
     egress_profile: base?.egress_profile,
     subagent_policy: {
       ...(base?.subagent_policy ?? {}),
-      enabled: draft.subagents_enabled,
+      enabled: draft.can_invoke.length > 0,
       max_depth: draft.subagents_max_depth,
       max_concurrent: draft.subagents_max_concurrent,
       default_timeout_seconds: draft.subagents_timeout_seconds,
@@ -186,26 +238,32 @@ function buildPayload(draft: AgentDraft, base: ProfileRow | null): UpsertProfile
 
 function PropertyRow({
   label,
+  title,
   children,
 }: {
   label: string;
+  title?: string;
   children: React.ReactNode;
 }) {
   return (
-    <div className="grid grid-cols-[100px_1fr] items-center gap-2 py-1 text-sm">
-      <span className="text-xs text-muted-foreground">{label}</span>
+    <div className="grid grid-cols-[104px_1fr] items-center gap-2 py-1 text-sm">
+      <span title={title} className="text-xs text-muted-foreground">
+        {label}
+      </span>
       <div className="min-w-0">{children}</div>
     </div>
   );
 }
 
-function CapabilitySwitch({
+function ToolSwitchRow({
   label,
+  hint,
   checked,
   disabled,
   onChange,
 }: {
   label: string;
+  hint?: string;
   checked: boolean;
   disabled?: boolean;
   onChange: (next: boolean) => void;
@@ -216,12 +274,13 @@ function CapabilitySwitch({
       role="switch"
       aria-checked={checked}
       disabled={disabled}
+      title={hint}
       onClick={() => onChange(!checked)}
       className={`flex w-full items-center justify-between gap-3 rounded-md px-1.5 py-1.5 text-left text-xs transition-colors ${
         disabled ? "cursor-default opacity-60" : "hover:bg-accent/50"
       }`}
     >
-      <span className="text-foreground/90">{label}</span>
+      <span className="min-w-0 flex-1 text-foreground/90">{label}</span>
       <span
         className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
           checked ? "bg-foreground" : "bg-muted-foreground/30"
@@ -256,6 +315,52 @@ export function AgentsWorkspacePage({
   const llmConfig = useAdminLLMConfig();
   const { spaces } = useSpaces();
   const machines = useMachines() ?? [];
+
+  const [integrations, setIntegrations] = useState<IntegrationRow[]>([]);
+  useEffect(() => {
+    if (!isAdmin) return;
+    let cancelled = false;
+    void listIntegrations()
+      .then((res) => {
+        if (!cancelled) setIntegrations(res.integrations ?? []);
+      })
+      .catch(() => {
+        /* ignore if gateway integrations endpoint is unavailable */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin]);
+
+  // Resizable right-hand properties inspector rail.
+  const [inspectorWidth, setInspectorWidth] = useState<number>(readInspectorWidth);
+  const [resizingInspector, setResizingInspector] = useState(false);
+  const startInspectorResize = useCallback(
+    (e: ReactMouseEvent) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startW = inspectorWidth;
+      setResizingInspector(true);
+      trackDrag(
+        (x) => {
+          const next = Math.max(MIN_INSPECTOR_WIDTH, Math.min(MAX_INSPECTOR_WIDTH, startW - (x - startX)));
+          setInspectorWidth(next);
+        },
+        () => {
+          setResizingInspector(false);
+          setInspectorWidth((w) => {
+            try {
+              localStorage.setItem(INSPECTOR_WIDTH_KEY, String(Math.round(w)));
+            } catch {
+              /* ignore */
+            }
+            return w;
+          });
+        },
+      );
+    },
+    [inspectorWidth],
+  );
 
   const profiles: ProfileRow[] = useMemo(() => {
     if (isAdmin && adminStore.profiles.length > 0) {
@@ -321,7 +426,6 @@ export function AgentsWorkspacePage({
     }
   }, [isCreating, selectedProfile?.id, selectedProfile?.revision]);
 
-  // Auto-size the borderless instructions editor so it reads like a document.
   useLayoutEffect(() => {
     const el = promptRef.current;
     if (!el) return;
@@ -377,7 +481,6 @@ export function AgentsWorkspacePage({
     [isAdmin, isCreating, selectedProfile, onSelectAgent],
   );
 
-  // Immediately persist discrete property changes on existing agents.
   const patchProperty = useCallback(
     (updater: (prev: AgentDraft) => AgentDraft) => {
       setDraft((prev) => {
@@ -391,7 +494,6 @@ export function AgentsWorkspacePage({
     [isCreating, selectedProfile, isAdmin, persistDraft],
   );
 
-  // Cmd/Ctrl+S shortcut for saving text edits.
   useEffect(() => {
     if (!profileId || !isAdmin) return;
     const onKey = (e: KeyboardEvent) => {
@@ -526,13 +628,13 @@ export function AgentsWorkspacePage({
                               isSingleton ? "bg-emerald-500" : "bg-muted-foreground/45"
                             }`}
                           />
-                          {isSingleton ? "Unified brain" : "Per-task"}
+                          {isSingleton ? "Persistent" : "Per-task"}
                         </span>
                         <span aria-hidden="true">·</span>
                         <span>
                           {isExternal
                             ? `Harness ${p.external_harness || "external"}`
-                            : p.model_route || "Default model"}
+                            : p.model_route || "Auto model"}
                         </span>
                         {p.machine_pool && (
                           <>
@@ -552,7 +654,7 @@ export function AgentsWorkspacePage({
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
-                      {p.singleton_chat_id && (
+                      {isSingleton && p.singleton_chat_id && (
                         <Button
                           type="button"
                           variant="ghost"
@@ -597,16 +699,19 @@ export function AgentsWorkspacePage({
     );
   }
 
+  const isPersistent = draft.session_mode === "singleton";
+  const showPersistentThread = isPersistent && Boolean(selectedProfile?.singleton_chat_id);
   const curatorSpace = spaces.find((s) => s.id === draft.curator_space_id) ?? null;
   const linkedSpaces = spaces.filter((s) => draft.default_space_ids.includes(s.id));
   const selectedModelLabel =
     modelChoices.find((c) => c.value === draft.model_route)?.label ||
     draft.model_route ||
-    "Workspace default";
+    "Auto (Workspace default)";
   const selectedHarnessLabel =
     EXTERNAL_HARNESSES.find((h) => h.id === draft.external_harness)?.label ||
     draft.external_harness ||
     "Claude Code";
+  const currentMcpMode = MCP_MODES.find((m) => m.id === draft.mcp_mode) ?? MCP_MODES[0];
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
@@ -635,8 +740,8 @@ export function AgentsWorkspacePage({
                   <Icon icon={ArrowDown01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 </button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="w-48">
-                {selectedProfile.singleton_chat_id && (
+              <DropdownMenuContent align="start" className="w-52">
+                {showPersistentThread && (
                   <DropdownMenuItem onSelect={() => onOpenChat(selectedProfile.singleton_chat_id!)}>
                     <Icon icon={Message01Icon} className="size-3.5" aria-hidden="true" />
                     Open persistent thread
@@ -700,7 +805,7 @@ export function AgentsWorkspacePage({
         </div>
       </header>
 
-      {/* Two-column Linear/Guild workspace layout */}
+      {/* Two-column document + drag-resizable properties inspector */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
         {/* Left: borderless document canvas */}
         <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none px-6 py-7 lg:px-10">
@@ -799,7 +904,7 @@ export function AgentsWorkspacePage({
                 </span>
                 <span className="text-xs text-muted-foreground/60">
                   {draft.can_invoke.length === 0
-                    ? "No subagents"
+                    ? "Cannot spawn subagents"
                     : `Can invoke ${draft.can_invoke.length}`}
                 </span>
               </div>
@@ -847,15 +952,27 @@ export function AgentsWorkspacePage({
           </div>
         </div>
 
-        {/* Right: Linear-style Properties inspector rail */}
+        {/* Right: Drag-resizable Properties inspector rail */}
         <aside
           data-scrollable
-          className="shrink-0 overflow-y-auto overscroll-none border-t border-border/50 px-5 py-5 lg:w-76 lg:border-l lg:border-t-0"
+          style={{ width: undefined }}
+          className={`relative shrink-0 overflow-y-auto overscroll-none border-t border-border/50 px-5 py-5 lg:border-l lg:border-t-0 ${
+            resizingInspector ? "select-none" : ""
+          }`}
         >
-          <div className="space-y-5">
-            {/* Core properties */}
+          {/* Left-edge drag handle on desktop */}
+          <div
+            onMouseDown={startInspectorResize}
+            title="Drag to resize"
+            className="hidden lg:block absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize after:absolute after:inset-y-0 after:left-1 after:w-px hover:after:bg-ring"
+          />
+          <div
+            className="space-y-5 lg:w-[var(--inspector-w)]"
+            style={{ "--inspector-w": `${inspectorWidth - 40}px` } as React.CSSProperties}
+          >
+            {/* Persistence & Runtime */}
             <div className="space-y-0.5">
-              <PropertyRow label="Session">
+              <PropertyRow label="Persistence" title="Whether this agent keeps one infinite thread or starts fresh per task">
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <button
@@ -865,38 +982,51 @@ export function AgentsWorkspacePage({
                     >
                       <span
                         className={`size-1.5 shrink-0 rounded-full ${
-                          draft.session_mode === "singleton" ? "bg-emerald-500" : "bg-muted-foreground/50"
+                          isPersistent ? "bg-emerald-500" : "bg-muted-foreground/50"
                         }`}
                       />
                       <FadeText className="flex-1">
-                        {draft.session_mode === "singleton" ? "Unified brain" : "Per-task worker"}
+                        {isPersistent ? "Persistent (Unified brain)" : "Per-task (Fresh per job)"}
                       </FadeText>
                     </button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="w-56">
+                  <DropdownMenuContent align="start" className="w-60">
                     <DropdownMenuItem
                       onSelect={() => patchProperty((prev) => ({ ...prev, session_mode: "singleton" }))}
                     >
                       <span className="size-1.5 rounded-full bg-emerald-500" />
                       <div className="flex-1">
-                        <div className="text-xs font-medium">Unified brain</div>
-                        <div className="text-2xs text-muted-foreground">One infinite persistent thread</div>
+                        <div className="text-xs font-medium">Persistent (Unified brain)</div>
+                        <div className="text-2xs text-muted-foreground">One infinite APEC thread across channels</div>
                       </div>
-                      {draft.session_mode === "singleton" && <Icon icon={Tick02Icon} className="size-3.5" />}
+                      {isPersistent && <Icon icon={Tick02Icon} className="size-3.5" />}
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       onSelect={() => patchProperty((prev) => ({ ...prev, session_mode: "per_task" }))}
                     >
                       <span className="size-1.5 rounded-full bg-muted-foreground/50" />
                       <div className="flex-1">
-                        <div className="text-xs font-medium">Per-task worker</div>
-                        <div className="text-2xs text-muted-foreground">Isolated thread per task</div>
+                        <div className="text-xs font-medium">Per-task (Fresh per job)</div>
+                        <div className="text-2xs text-muted-foreground">Isolated thread spawned for each task</div>
                       </div>
-                      {draft.session_mode === "per_task" && <Icon icon={Tick02Icon} className="size-3.5" />}
+                      {!isPersistent && <Icon icon={Tick02Icon} className="size-3.5" />}
                     </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
               </PropertyRow>
+
+              {showPersistentThread && (
+                <PropertyRow label="Brain thread">
+                  <button
+                    type="button"
+                    onClick={() => onOpenChat(selectedProfile!.singleton_chat_id!)}
+                    className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-blue-500 transition-colors hover:bg-accent/50 dark:text-blue-400"
+                  >
+                    <Icon icon={Message01Icon} className="size-3.5" aria-hidden="true" />
+                    Open persistent thread
+                  </button>
+                </PropertyRow>
+              )}
 
               <PropertyRow label="Runtime">
                 <DropdownMenu>
@@ -979,7 +1109,7 @@ export function AgentsWorkspacePage({
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start" className="w-60">
                     <DropdownMenuItem onSelect={() => patchProperty((prev) => ({ ...prev, model_route: "" }))}>
-                      <span className="flex-1 text-xs">Workspace default</span>
+                      <span className="flex-1 text-xs">Auto (Workspace default)</span>
                       {!draft.model_route && <Icon icon={Tick02Icon} className="size-3.5" />}
                     </DropdownMenuItem>
                     {modelChoices.map((c) => (
@@ -1004,7 +1134,7 @@ export function AgentsWorkspacePage({
                         value={customModelInput}
                         onChange={(e) => setCustomModelInput(e.target.value)}
                         onKeyDown={(e) => e.stopPropagation()}
-                        placeholder="Custom route…"
+                        placeholder="Custom model route…"
                         className="min-w-0 flex-1 border-0 bg-transparent text-xs text-foreground placeholder:text-muted-foreground/60 shadow-none outline-none"
                       />
                       <button
@@ -1053,8 +1183,17 @@ export function AgentsWorkspacePage({
                   </DropdownMenuContent>
                 </DropdownMenu>
               </PropertyRow>
+            </div>
 
-              <PropertyRow label="Curator">
+            <div className="h-px bg-border/40" />
+
+            {/* Memory & Spaces */}
+            <div className="space-y-0.5">
+              <div className="px-1.5 pb-1 text-xs font-medium text-muted-foreground">Memory & Spaces</div>
+              <PropertyRow
+                label="Auto-curate"
+                title="Space where background compaction automatically promotes durable findings from this agent"
+              >
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <button
@@ -1063,15 +1202,16 @@ export function AgentsWorkspacePage({
                       className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50 disabled:opacity-70"
                     >
                       <Icon icon={Layers01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                      <FadeText className="flex-1">{curatorSpace?.name ?? "None"}</FadeText>
+                      <FadeText className="flex-1">{curatorSpace?.name ?? "Off"}</FadeText>
                     </button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="w-52">
-                    <DropdownMenuLabel className="text-2xs text-muted-foreground">
-                      APEC Curator Space
+                  <DropdownMenuContent align="start" className="w-60">
+                    <DropdownMenuLabel className="text-2xs font-normal text-muted-foreground">
+                      Promotes durable findings into this Space during background compaction
                     </DropdownMenuLabel>
+                    <DropdownMenuSeparator />
                     <DropdownMenuItem onSelect={() => patchProperty((prev) => ({ ...prev, curator_space_id: "" }))}>
-                      <span className="flex-1 text-xs">None</span>
+                      <span className="flex-1 text-xs">Off</span>
                       {!draft.curator_space_id && <Icon icon={Tick02Icon} className="size-3.5" />}
                     </DropdownMenuItem>
                     {spaces.map((s) => (
@@ -1087,7 +1227,7 @@ export function AgentsWorkspacePage({
                 </DropdownMenu>
               </PropertyRow>
 
-              <PropertyRow label="Spaces">
+              <PropertyRow label="Linked Spaces">
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <button
@@ -1133,58 +1273,168 @@ export function AgentsWorkspacePage({
                   </DropdownMenuContent>
                 </DropdownMenu>
               </PropertyRow>
-
-              {selectedProfile?.singleton_chat_id && (
-                <PropertyRow label="Thread">
-                  <button
-                    type="button"
-                    onClick={() => onOpenChat(selectedProfile.singleton_chat_id!)}
-                    className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-blue-500 transition-colors hover:bg-accent/50 dark:text-blue-400"
-                  >
-                    <Icon icon={Message01Icon} className="size-3.5" aria-hidden="true" />
-                    Open persistent thread
-                  </button>
-                </PropertyRow>
-              )}
             </div>
 
             <div className="h-px bg-border/40" />
 
-            {/* Capabilities */}
-            <div className="space-y-1">
-              <div className="px-1.5 text-xs font-medium text-muted-foreground">Capabilities</div>
-              <CapabilitySwitch
-                label="Team Machine tools"
-                checked={draft.include_machine_tools}
-                disabled={!isAdmin}
-                onChange={(v) => patchProperty((prev) => ({ ...prev, include_machine_tools: v }))}
-              />
-              <CapabilitySwitch
-                label="Spaces knowledge"
-                checked={draft.include_space_tools}
-                disabled={!isAdmin}
-                onChange={(v) => patchProperty((prev) => ({ ...prev, include_space_tools: v }))}
-              />
-              <CapabilitySwitch
-                label="Subagent spawning"
-                checked={draft.subagents_enabled}
-                disabled={!isAdmin}
-                onChange={(v) => patchProperty((prev) => ({ ...prev, subagents_enabled: v }))}
-              />
-              <CapabilitySwitch
-                label="Available in Channels"
-                checked={draft.available_in_work}
-                disabled={!isAdmin}
-                onChange={(v) => patchProperty((prev) => ({ ...prev, available_in_work: v }))}
-              />
+            {/* Concrete Tools & MCP Integrations */}
+            <div className="space-y-2">
+              <div className="px-1.5 text-xs font-medium text-muted-foreground">Tools & Integrations</div>
+
+              <div className="space-y-0.5">
+                <PropertyRow label="MCP policy">
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        disabled={!isAdmin}
+                        className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50 disabled:opacity-70"
+                      >
+                        <Icon icon={PlugSocketIcon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        <FadeText className="flex-1">{currentMcpMode.label}</FadeText>
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start" className="w-56">
+                      {MCP_MODES.map((m) => (
+                        <DropdownMenuItem
+                          key={m.id}
+                          onSelect={() => patchProperty((prev) => ({ ...prev, mcp_mode: m.id }))}
+                        >
+                          <div className="flex-1">
+                            <div className="text-xs font-medium">{m.label}</div>
+                            <div className="text-2xs text-muted-foreground">{m.hint}</div>
+                          </div>
+                          {draft.mcp_mode === m.id && <Icon icon={Tick02Icon} className="size-3.5" />}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </PropertyRow>
+
+                {(draft.mcp_mode === "selected" || draft.mcp_mode === "denylist") && (
+                  <PropertyRow label={draft.mcp_mode === "denylist" ? "Blocked" : "Integrations"}>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <button
+                          type="button"
+                          disabled={!isAdmin}
+                          className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50 disabled:opacity-70"
+                        >
+                          <FadeText className="flex-1">
+                            {draft.mcp_integrations.length === 0
+                              ? "Select integrations…"
+                              : draft.mcp_integrations.join(", ")}
+                          </FadeText>
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="start" className="max-h-64 w-56 overflow-y-auto">
+                        {integrations.length === 0 ? (
+                          <DropdownMenuItem disabled>No workspace integrations</DropdownMenuItem>
+                        ) : (
+                          integrations.map((intg) => {
+                            const key = intg.name;
+                            const active = draft.mcp_integrations.includes(key);
+                            return (
+                              <DropdownMenuItem
+                                key={key}
+                                onSelect={(e) => {
+                                  e.preventDefault();
+                                  patchProperty((prev) => ({
+                                    ...prev,
+                                    mcp_integrations: prev.mcp_integrations.includes(key)
+                                      ? prev.mcp_integrations.filter((k) => k !== key)
+                                      : [...prev.mcp_integrations, key],
+                                  }));
+                                }}
+                              >
+                                <FadeText className="flex-1 text-xs">{intg.label || key}</FadeText>
+                                {active && <Icon icon={Tick02Icon} className="size-3.5" />}
+                              </DropdownMenuItem>
+                            );
+                          })
+                        )}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </PropertyRow>
+                )}
+
+                {draft.mcp_mode !== "none" && (
+                  <>
+                    <PropertyRow label="Allow tools" title="Comma-separated tool patterns (e.g. gitlab:*, channel_task_*)">
+                      <input
+                        type="text"
+                        value={draft.tool_allowlist_csv}
+                        disabled={!isAdmin}
+                        onChange={(e) => {
+                          setDirtyText(true);
+                          setDraft((prev) => ({ ...prev, tool_allowlist_csv: e.target.value }));
+                        }}
+                        onBlur={() => {
+                          if (!isCreating && dirtyText) void persistDraft(draft, { silent: true });
+                        }}
+                        placeholder="All (*)"
+                        className="w-full rounded-md border-0 bg-transparent px-1.5 py-1 font-mono text-2xs text-foreground placeholder:text-muted-foreground/50 shadow-none outline-none hover:bg-accent/30"
+                      />
+                    </PropertyRow>
+                    <PropertyRow label="Deny tools" title="Comma-separated tool patterns to block">
+                      <input
+                        type="text"
+                        value={draft.tool_denylist_csv}
+                        disabled={!isAdmin}
+                        onChange={(e) => {
+                          setDirtyText(true);
+                          setDraft((prev) => ({ ...prev, tool_denylist_csv: e.target.value }));
+                        }}
+                        onBlur={() => {
+                          if (!isCreating && dirtyText) void persistDraft(draft, { silent: true });
+                        }}
+                        placeholder="None"
+                        className="w-full rounded-md border-0 bg-transparent px-1.5 py-1 font-mono text-2xs text-foreground placeholder:text-muted-foreground/50 shadow-none outline-none hover:bg-accent/30"
+                      />
+                    </PropertyRow>
+                  </>
+                )}
+              </div>
+
+              <div className="space-y-0.5 pt-1">
+                <div className="px-1.5 pb-0.5 text-2xs text-muted-foreground/80">Built-in tool groups</div>
+                <ToolSwitchRow
+                  label="Machine shell & files"
+                  hint="machine_exec, machine_read, machine_write on connected Team Machines"
+                  checked={draft.include_machine_tools}
+                  disabled={!isAdmin}
+                  onChange={(v) => patchProperty((prev) => ({ ...prev, include_machine_tools: v }))}
+                />
+                <ToolSwitchRow
+                  label="Spaces read & write"
+                  hint="Search, read, and update documents in linked Team Spaces"
+                  checked={draft.include_space_tools}
+                  disabled={!isAdmin}
+                  onChange={(v) => patchProperty((prev) => ({ ...prev, include_space_tools: v }))}
+                />
+                <ToolSwitchRow
+                  label="Thread history search"
+                  hint="Search and recall archived turns from immutable thread history"
+                  checked={draft.include_guild_history_tools}
+                  disabled={!isAdmin}
+                  onChange={(v) => patchProperty((prev) => ({ ...prev, include_guild_history_tools: v }))}
+                />
+                <ToolSwitchRow
+                  label="Show in @mentions & boards"
+                  hint="Allow teammates to @mention this agent in channels and attach it to board columns"
+                  checked={draft.available_in_work}
+                  disabled={!isAdmin}
+                  onChange={(v) => patchProperty((prev) => ({ ...prev, available_in_work: v }))}
+                />
+              </div>
             </div>
 
             {machines.length > 0 && (
               <>
                 <div className="h-px bg-border/40" />
-                <div className="space-y-1.5">
+                <div className="space-y-1">
                   <div className="flex items-center justify-between px-1.5">
-                    <span className="text-xs font-medium text-muted-foreground">Machines</span>
+                    <span className="text-xs font-medium text-muted-foreground">Connected machines</span>
                     {isAdmin && onOpenExecutors && (
                       <button
                         type="button"
