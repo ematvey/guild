@@ -156,7 +156,7 @@ func (h *ToolHandler) HasDynamicRoots(ctx context.Context, orgID, userID string)
 		   JOIN machines m ON m.machine_id = r.machine_id AND m.org_id = r.org_id
 		   WHERE r.org_id = $1 AND (
 		     (m.owner_kind = 'member' AND m.user_id = $2 AND r.user_id = $2)
-		     OR (m.owner_kind = 'org' AND r.user_id IS NULL AND (
+		     OR (m.owner_kind = 'org' AND (
 		         cardinality(m.allowed_teams) = 0 OR EXISTS (
 		           SELECT 1 FROM team_members tm
 		           JOIN teams t ON t.id = tm.team_id
@@ -190,7 +190,7 @@ func (h *ToolHandler) loadMemberMachinesWithRoots(ctx context.Context, orgID, us
 		 JOIN machines m ON m.machine_id = r.machine_id AND m.org_id = r.org_id
 		 WHERE r.org_id = $1 AND (
 		   (m.owner_kind = 'member' AND m.user_id = $2 AND r.user_id = $2)
-		   OR (m.owner_kind = 'org' AND r.user_id IS NULL AND (
+		   OR (m.owner_kind = 'org' AND (
 		       cardinality(m.allowed_teams) = 0 OR EXISTS (
 		         SELECT 1 FROM team_members tm
 		         JOIN teams t ON t.id = tm.team_id
@@ -373,7 +373,7 @@ func (h *ToolHandler) resolveApprovedRoot(ctx context.Context, orgID, userID, ro
 		 JOIN machines m ON m.machine_id = r.machine_id AND m.org_id = r.org_id
 		 WHERE r.id = $1::uuid AND r.org_id = $2 AND (
 		   (m.owner_kind = 'member' AND m.user_id = $3 AND r.user_id = $3)
-		   OR (m.owner_kind = 'org' AND r.user_id IS NULL AND (
+		   OR (m.owner_kind = 'org' AND (
 		       cardinality(m.allowed_teams) = 0 OR EXISTS (
 		         SELECT 1 FROM team_members tm
 		         JOIN teams t ON t.id = tm.team_id

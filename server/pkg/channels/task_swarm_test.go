@@ -360,15 +360,19 @@ func TestWakeSwarmPeersIgnoresCodeMentionsAndClosedTasks(t *testing.T) {
 		t.Fatalf("expected unquoted @worker-2 to wake worker-2, got %q", got)
 	}
 
-	// Wait briefly for worker-2's state to return to idle after completing its turn.
+	// Wait briefly for worker-2's state to return to idle and Lead's follow-up wakeup to settle.
+	waitForCount(t, runner, 2)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		m, lerr := store.LookupSwarmMemberByID(ctx, orgID, task.ID, w2.ID)
-		if lerr == nil && m != nil && m.Status == channels.SwarmStatusIdle {
+		lm, lerr2 := store.LookupSwarmMemberByID(ctx, orgID, task.ID, lead.ID)
+		if lerr == nil && m != nil && m.Status == channels.SwarmStatusIdle &&
+			lerr2 == nil && lm != nil && lm.Status == channels.SwarmStatusIdle {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
+	beforeClosed := runner.count()
 
 	// 3. Messages posted on a blocked or done task must NOT wake swarm members.
 	for _, closedStatus := range []string{"blocked", "done"} {
@@ -402,8 +406,8 @@ func TestWakeSwarmPeersIgnoresCodeMentionsAndClosedTasks(t *testing.T) {
 		dispatcher.WakeSwarmPeersForMessage(ctx, orgID, task.ID, aliceID, false, dmMsg)
 
 		time.Sleep(100 * time.Millisecond)
-		if got := runner.count(); got != 1 {
-			t.Fatalf("expected no wakeups when task status=%s, got %d total runs", closedStatus, got)
+		if got := runner.count(); got != beforeClosed {
+			t.Fatalf("expected no wakeups when task status=%s, got %d total runs (beforeClosed=%d)", closedStatus, got, beforeClosed)
 		}
 	}
 }

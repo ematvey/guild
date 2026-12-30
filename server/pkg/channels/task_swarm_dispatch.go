@@ -310,25 +310,31 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	// notifies the Swarm Lead (even if the worker posted via task_swarm_post) unless
 	// the worker already woke the Lead during this turn.
 	var postedMsg *TaskComment
-	if ev.PostFinalText && replyBody != "" && !d.store.HasAgentCommentSince(postCtx, ev.OrgID, task.ID, member.ProfileID, member.ID, runStartedAt) {
-		posted, postErr := d.store.PostSwarmMessage(postCtx, ev.OrgID, task.ID, PostSwarmMessageInput{
-			ProfileID:      member.ProfileID,
-			ProfileLabel:   member.ProfileLabel,
-			SenderMemberID: member.ID,
-			SenderHandle:   member.Handle,
-			ParentCommentID: func() string {
-				if ev.TriggerMessage != nil && ev.TriggerMessage.ParentCommentID != nil {
-					return *ev.TriggerMessage.ParentCommentID
-				}
-				return ""
-			}(),
-			Body: replyBody,
-		})
-		if postErr != nil {
-			d.logger.Warn("swarm member post reply failed", "task_id", task.ID, "handle", member.Handle, "err", postErr)
-		} else {
-			postedMsg = &posted
-			d.WakeSwarmPeersForMessage(context.Background(), ev.OrgID, task.ID, ev.CallerUserID, ev.CallerIsAdmin, posted)
+	if ev.PostFinalText && !d.store.HasAgentCommentSince(postCtx, ev.OrgID, task.ID, member.ProfileID, member.ID, runStartedAt) {
+		bodyToPost := replyBody
+		if bodyToPost == "" && member.Role != SwarmRoleLead {
+			bodyToPost = fmt.Sprintf("@%s finished its turn without posting a text summary.", member.Handle)
+		}
+		if bodyToPost != "" {
+			posted, postErr := d.store.PostSwarmMessage(postCtx, ev.OrgID, task.ID, PostSwarmMessageInput{
+				ProfileID:      member.ProfileID,
+				ProfileLabel:   member.ProfileLabel,
+				SenderMemberID: member.ID,
+				SenderHandle:   member.Handle,
+				ParentCommentID: func() string {
+					if ev.TriggerMessage != nil && ev.TriggerMessage.ParentCommentID != nil {
+						return *ev.TriggerMessage.ParentCommentID
+					}
+					return ""
+				}(),
+				Body: bodyToPost,
+			})
+			if postErr != nil {
+				d.logger.Warn("swarm member post reply failed", "task_id", task.ID, "handle", member.Handle, "err", postErr)
+			} else {
+				postedMsg = &posted
+				d.WakeSwarmPeersForMessage(context.Background(), ev.OrgID, task.ID, ev.CallerUserID, ev.CallerIsAdmin, posted)
+			}
 		}
 	}
 
@@ -340,35 +346,45 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		}
 	}
 
-	if member.Role != SwarmRoleLead && ev.TriggerMessage == nil && !latestTaskClosed {
+	// Always notify the Swarm Lead when a worker finishes an initial spawn turn
+	// or a follow-up turn delegated by the Lead, unless the worker already woke
+	// the Lead or the task is closed / at max turns.
+	if member.Role != SwarmRoleLead && !latestTaskClosed {
 		if latestSwarm, serr := d.store.GetTaskSwarmInternal(postCtx, ev.OrgID, task.ID); serr == nil && !latestSwarm.Paused {
-			for _, m := range latestSwarm.Members {
-				if m.Role != SwarmRoleLead || m.ID == member.ID {
-					continue
-				}
-				if m.Status == SwarmStatusPaused || m.Status == SwarmStatusDone {
+			if latestSwarm.MaxTurns <= 0 || latestSwarm.TotalTurns < latestSwarm.MaxTurns {
+				for _, m := range latestSwarm.Members {
+					if m.Role != SwarmRoleLead || m.ID == member.ID {
+						continue
+					}
+					wokeByLead := ev.TriggerMessage == nil ||
+						(ev.TriggerMessage.SenderMemberID != nil && *ev.TriggerMessage.SenderMemberID == m.ID)
+					if !wokeByLead {
+						break
+					}
+					if m.Status == SwarmStatusPaused || m.Status == SwarmStatusDone {
+						break
+					}
+					if d.store.HasMemberWokenPeerSince(postCtx, ev.OrgID, task.ID, member.ID, m.ID, m.Handle, runStartedAt) {
+						break // Already woken via @mention or DM in this turn.
+					}
+					leadID := m.ID
+					trigger := fmt.Sprintf("Worker @%s completed its turn. Review its findings on the Task Message Board, delegate verification if needed, or update task status (blocked / needs_review / done).", member.Handle)
+					msgCopy := postedMsg
+					if msgCopy == nil {
+						msgCopy = d.store.LatestMemberCommentSince(postCtx, ev.OrgID, task.ID, member.ID, runStartedAt)
+					}
+					go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
+						OrgID:          ev.OrgID,
+						TaskID:         task.ID,
+						MemberID:       leadID,
+						CallerUserID:   ev.CallerUserID,
+						CallerIsAdmin:  ev.CallerIsAdmin,
+						TriggerSummary: trigger,
+						TriggerMessage: msgCopy,
+						PostFinalText:  false,
+					})
 					break
 				}
-				if d.store.HasMemberWokenPeerSince(postCtx, ev.OrgID, task.ID, member.ID, m.ID, m.Handle, runStartedAt) {
-					break // Already woken via @mention or DM in this turn.
-				}
-				leadID := m.ID
-				trigger := fmt.Sprintf("Worker @%s completed its turn. Review its findings on the Task Message Board, delegate verification if needed, or update task status (blocked / needs_review / done).", member.Handle)
-				msgCopy := postedMsg
-				if msgCopy == nil {
-					msgCopy = d.store.LatestMemberCommentSince(postCtx, ev.OrgID, task.ID, member.ID, runStartedAt)
-				}
-				go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
-					OrgID:          ev.OrgID,
-					TaskID:         task.ID,
-					MemberID:       leadID,
-					CallerUserID:   ev.CallerUserID,
-					CallerIsAdmin:  ev.CallerIsAdmin,
-					TriggerSummary: trigger,
-					TriggerMessage: msgCopy,
-					PostFinalText:  false,
-				})
-				break
 			}
 		}
 	}
