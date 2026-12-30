@@ -11,8 +11,11 @@ from typing import Any
 
 from common import (
     DEFAULT_BOARD_KEY,
+    DEFAULT_CHANNEL_NAME,
+    DEFAULT_GUILD_COORDINATOR_PROFILE,
     DEFAULT_GUILD_SINGLE_PROFILE,
     DEFAULT_GUILD_SWARM_SLUG,
+    DEFAULT_PI_COORDINATOR_PROFILE,
     DEFAULT_SWARM_SLUG,
     REQUIRED_MODEL,
     GuildClient,
@@ -40,6 +43,55 @@ def _profile_specs(general_harness_id: str, machine_pool: str) -> list[dict[str,
         "Never use the cloud sandbox for task files, never modify host files, and never stop the container."
     )
     return [
+        # --- Channel Coordinators (Pi + Guild Harness, deepseek-v4.1-flash) ---
+        {
+            "slug": DEFAULT_PI_COORDINATOR_PROFILE,
+            "label": "Eval Coordinator (Pi)",
+            "description": "DeepSeek-only Pi channel coordinator that creates EVAL board tasks assigned to eval-swarm.",
+            "harness_id": general_harness_id,
+            "runtime_kind": "external_harness",
+            "external_harness": "pi",
+            "machine_pool": machine_pool,
+            "model_route": REQUIRED_MODEL,
+            "available_in_work": True,
+            "session_mode": "per_task",
+            "system_prompt": (
+                "You are the Eval Coordinator for the #evals channel (Pi harness). "
+                "When tagged with a Terminal-Bench evaluation request, DO NOT solve the task yourself. "
+                "Immediately call `channel_task_create` with: "
+                "board_id='EVAL', source_channel_id=<the channel_id from context>, "
+                "source_message_id=<the root_message_id from context>, "
+                "title=<the requested task title>, "
+                "description=<the COMPLETE verbatim container environment and task instruction from the message>, "
+                "assignee_type='swarm', assignee_id='eval-swarm'. "
+                "After creating the task, reply concisely in the channel thread with the inline task link "
+                "[<task_key> <title>](/task/<task_id>) and end your turn immediately."
+            ),
+        },
+        {
+            "slug": DEFAULT_GUILD_COORDINATOR_PROFILE,
+            "label": "Eval Coordinator (Guild Harness)",
+            "description": "DeepSeek-only Guild General channel coordinator that creates EVAL board tasks assigned to eval-guild-swarm.",
+            "harness_id": general_harness_id,
+            "runtime_kind": "guild",
+            "external_harness": "",
+            "machine_pool": machine_pool,
+            "model_route": REQUIRED_MODEL,
+            "available_in_work": True,
+            "session_mode": "per_task",
+            "system_prompt": (
+                "You are the Eval Coordinator for the #evals channel (Guild harness). "
+                "When tagged with a Terminal-Bench evaluation request, DO NOT solve the task yourself. "
+                "Immediately call `channel_task_create` with: "
+                "board_id='EVAL', source_channel_id=<the channel_id from context>, "
+                "source_message_id=<the root_message_id from context>, "
+                "title=<the requested task title>, "
+                "description=<the COMPLETE verbatim container environment and task instruction from the message>, "
+                "assignee_type='swarm', assignee_id='eval-guild-swarm'. "
+                "After creating the task, reply concisely in the channel thread with the inline task link "
+                "[<task_key> <title>](/task/<task_id>) and end your turn immediately."
+            ),
+        },
         # --- Pi external-harness Swarm profiles (all deepseek-v4.1-flash) ---
         {
             "slug": "eval-lead",
@@ -263,6 +315,18 @@ def provision(
     else:
         board = client.create_board(board_payload)
 
+    # Ensure dedicated #evals channel exists for end-to-end channel-initiated evals.
+    existing_channels = {c["name"].lower(): c for c in client.list_channels()}
+    if DEFAULT_CHANNEL_NAME in existing_channels:
+        eval_channel = existing_channels[DEFAULT_CHANNEL_NAME]
+    else:
+        eval_channel = client.create_channel(
+            {
+                "name": DEFAULT_CHANNEL_NAME,
+                "topic": "Terminal-Bench 4.1 automated evaluations (local DeepSeek only)",
+            }
+        )
+
     root_info = None
     if machine_pool and machine_root_folder:
         try:
@@ -275,6 +339,7 @@ def provision(
         "pi_swarm": {"id": pi_swarm["id"], "slug": pi_swarm["slug"], "label": pi_swarm["label"]},
         "guild_swarm": {"id": guild_swarm["id"], "slug": guild_swarm["slug"], "label": guild_swarm["label"]},
         "board": {"id": board["id"], "board_key": board["board_key"], "name": board["name"]},
+        "channel": {"id": eval_channel["id"], "name": eval_channel["name"]},
         "machine_root": root_info,
         "model": REQUIRED_MODEL,
         "machine_pool": machine_pool,

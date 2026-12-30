@@ -1,10 +1,11 @@
-"""Harbor custom BaseAgent delegating Terminal-Bench tasks to a Guild Swarm on guild-dev."""
+"""Harbor custom BaseAgent delegating Terminal-Bench tasks end-to-end via #evals channel Coordinator -> Swarm."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -15,20 +16,25 @@ from harbor.models.agent.context import AgentContext
 
 from common import (
     DEFAULT_BOARD_KEY,
+    DEFAULT_CHANNEL_NAME,
+    DEFAULT_GUILD_COORDINATOR_PROFILE,
+    DEFAULT_PI_COORDINATOR_PROFILE,
     DEFAULT_SWARM_SLUG,
     REQUIRED_MODEL,
     GuildClient,
     build_container_prompt,
     enforce_local_deepseek,
+    format_agent_mention,
     load_token_from_env_or_file,
     resolve_container_id,
 )
 
 TERMINAL_TASK_STATUSES = {"done", "blocked", "cancelled"}
+TASK_LINK_RE = re.compile(r"/task/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})")
 
 
 class GuildSwarmAgent(BaseAgent):
-    """Creates a task on the Guild EVAL board assigned to Eval Swarm and waits for completion."""
+    """Tags the Eval Coordinator in #evals so it creates an EVAL board task assigned to the Swarm, then waits for completion."""
 
     def __init__(
         self,
@@ -36,8 +42,10 @@ class GuildSwarmAgent(BaseAgent):
         model_name: str | None = None,
         *args: Any,
         api_url: str | None = None,
+        channel_name: str | None = None,
         board_key: str | None = None,
         swarm_slug: str | None = None,
+        coordinator_slug: str | None = None,
         harness: str = "pi",
         machine_id: str | None = None,
         poll_interval_sec: float = 5.0,
@@ -47,9 +55,14 @@ class GuildSwarmAgent(BaseAgent):
         super().__init__(logs_dir=logs_dir, model_name=model_name or REQUIRED_MODEL, *args, **kwargs)
         self._model_id = enforce_local_deepseek(model_name or REQUIRED_MODEL)
         self._api_url = (api_url or os.environ.get("GUILD_API_URL", "")).rstrip("/")
+        self._channel_name = channel_name or os.environ.get("GUILD_EVAL_CHANNEL", DEFAULT_CHANNEL_NAME)
         self._board_key = board_key or os.environ.get("GUILD_EVAL_BOARD", DEFAULT_BOARD_KEY)
         self._swarm_slug = swarm_slug or os.environ.get("GUILD_EVAL_SWARM", DEFAULT_SWARM_SLUG)
         self._harness = harness
+        default_coord = (
+            DEFAULT_GUILD_COORDINATOR_PROFILE if harness == "guild" else DEFAULT_PI_COORDINATOR_PROFILE
+        )
+        self._coordinator_slug = coordinator_slug or default_coord
         self._machine_id = machine_id or os.environ.get("GUILD_MACHINE_ID", "")
         self._poll_interval_sec = float(poll_interval_sec)
         self._timeout_sec = int(timeout_sec)
@@ -60,7 +73,7 @@ class GuildSwarmAgent(BaseAgent):
         return "guild-swarm-deepseek"
 
     def version(self) -> str | None:
-        return "0.1.0"
+        return "0.2.0"
 
     async def setup(self, environment: BaseEnvironment) -> None:
         return None
@@ -88,60 +101,114 @@ class GuildSwarmAgent(BaseAgent):
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         (self.logs_dir / "prompt.txt").write_text(prompt, encoding="utf-8")
 
+        channels = await asyncio.to_thread(client.list_channels)
+        channel = next((c for c in channels if (c.get("name") or "").lower() == self._channel_name.lower()), None)
+        if not channel:
+            raise RuntimeError(f"Channel #{self._channel_name} not found; run setup_eval_swarm.py first")
+        channel_id = channel["id"]
+
+        profiles = await asyncio.to_thread(client.list_profiles)
+        coord = next((p for p in profiles if (p.get("slug") or "") == self._coordinator_slug), None)
+        if not coord:
+            raise RuntimeError(f"Coordinator profile {self._coordinator_slug!r} not found; run setup_eval_swarm.py first")
+        coord_id = coord["id"]
+        coord_label = coord.get("label") or self._coordinator_slug
+
+        boards = await asyncio.to_thread(client.list_boards)
+        board = next((b for b in boards if (b.get("board_key") or "").upper() == self._board_key.upper()), None)
+        if not board:
+            raise RuntimeError(f"Board {self._board_key!r} not found; run setup_eval_swarm.py first")
+        board_id = board["id"]
+
         task_label = self.session_id or f"tb-{container_id}"
         title = f"[TB-Eval] {task_label}"[:180]
-
-        created = await asyncio.to_thread(
-            client.create_board_task,
-            self._board_key,
-            {
-                "title": title,
-                "description": prompt,
-                "assignee_type": "swarm",
-                "assignee_id": self._swarm_slug,
-            },
+        mention = format_agent_mention(coord_label, coord_id)
+        channel_body = (
+            f"{mention} Create a task on board `{self._board_key}` assigned to swarm `{self._swarm_slug}` "
+            f"with title `{title}` and copy the FULL instructions below verbatim into the task description:\n\n"
+            f"{prompt}"
         )
-        task_id = created["id"]
-        task_key = created.get("task_key") or task_id[:8]
-        self.logger.info("Created Guild task %s (%s) for container %s", task_key, task_id, container_id)
 
-        final_task = created
-        final_swarm: dict[str, Any] = {}
-        timed_out = False
-        needs_review_idle_ticks = 0
+        posted = await asyncio.to_thread(client.post_channel_message, channel_id, channel_body)
+        root_msg_id = posted["id"]
+        self.logger.info(
+            "Posted #%s message %s tagging coordinator %s for %s (container %s)",
+            self._channel_name,
+            root_msg_id,
+            self._coordinator_slug,
+            title,
+            container_id,
+        )
 
         deadline = started + self._timeout_sec
-        while True:
+        timed_out = False
+        task_id: str | None = None
+        channel_replies: list[dict[str, Any]] = []
+
+        # Phase 1: Wait for Coordinator to create the board task linked to this channel thread.
+        while task_id is None:
             await asyncio.sleep(self._poll_interval_sec)
-            final_task = await asyncio.to_thread(client.get_task, task_id)
-            try:
-                final_swarm = await asyncio.to_thread(client.get_task_swarm, task_id)
-            except Exception:
-                final_swarm = {}
-
-            status = (final_task.get("status") or "").lower()
-            members = final_swarm.get("members") or []
-            working = sum(1 for m in members if (m.get("status") or "").lower() == "working")
-
-            if status in TERMINAL_TASK_STATUSES and working == 0:
-                break
-            if status == "needs_review" and working == 0:
-                needs_review_idle_ticks += 1
-                if needs_review_idle_ticks >= 2:
+            channel_replies = await asyncio.to_thread(
+                client.list_channel_messages,
+                channel_id,
+                parent_message_id=root_msg_id,
+                limit=50,
+            )
+            for msg in channel_replies:
+                m = TASK_LINK_RE.search(str(msg.get("body") or ""))
+                if m:
+                    task_id = m.group(1)
                     break
-            else:
-                needs_review_idle_ticks = 0
-
+            if task_id is None:
+                tasks = await asyncio.to_thread(client.list_board_tasks, board_id)
+                for t in tasks:
+                    if t.get("source_message_id") == root_msg_id or container_id in (t.get("description") or "") or task_label in (t.get("title") or ""):
+                        task_id = t["id"]
+                        break
+            if task_id is not None:
+                break
             if time.monotonic() >= deadline:
                 timed_out = True
                 break
 
-        elapsed_sec = round(time.monotonic() - started, 2)
-        try:
-            comments = await asyncio.to_thread(client.get_task_comments, task_id)
-        except Exception:
-            comments = []
+        final_task: dict[str, Any] = {}
+        final_swarm: dict[str, Any] = {}
+        comments: list[dict[str, Any]] = []
 
+        if task_id is not None:
+            self.logger.info("Coordinator created task %s for container %s", task_id, container_id)
+            needs_review_idle_ticks = 0
+            while True:
+                final_task = await asyncio.to_thread(client.get_task, task_id)
+                try:
+                    final_swarm = await asyncio.to_thread(client.get_task_swarm, task_id)
+                except Exception:
+                    final_swarm = {}
+
+                status = (final_task.get("status") or "").lower()
+                members = final_swarm.get("members") or []
+                working = sum(1 for m in members if (m.get("status") or "").lower() == "working")
+
+                if status in TERMINAL_TASK_STATUSES and working == 0:
+                    break
+                if status == "needs_review" and working == 0:
+                    needs_review_idle_ticks += 1
+                    if needs_review_idle_ticks >= 2:
+                        break
+                else:
+                    needs_review_idle_ticks = 0
+
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    break
+                await asyncio.sleep(self._poll_interval_sec)
+
+            try:
+                comments = await asyncio.to_thread(client.get_task_comments, task_id)
+            except Exception:
+                comments = []
+
+        elapsed_sec = round(time.monotonic() - started, 2)
         members = final_swarm.get("members") or []
         member_breakdown = []
         thread_links = []
@@ -166,24 +233,32 @@ class GuildSwarmAgent(BaseAgent):
             )
 
         if total_turns == 0:
-            # Fallback to task comments count if turn_count is not tracked per member.
             total_turns = int(final_swarm.get("turn_count") or len(comments))
 
-        task_url = f"{self._api_url}/boards/{self._board_key}?task={task_id}"
+        task_key = final_task.get("task_key") or (task_id[:8] if task_id else "no-task")
+        task_url = (
+            f"{self._api_url}/boards/{self._board_key}?task={task_id}"
+            if task_id
+            else f"{self._api_url}/channels/{channel_id}?thread={root_msg_id}"
+        )
         langfuse_link = (
-            f"{self._langfuse_url}/traces?search={task_id}" if self._langfuse_url else None
+            f"{self._langfuse_url}/traces?search={task_id}" if (self._langfuse_url and task_id) else None
         )
 
         summary = {
             "mode": "swarm",
             "model": self._model_id,
+            "channel_name": self._channel_name,
+            "channel_id": channel_id,
+            "root_message_id": root_msg_id,
+            "coordinator_slug": self._coordinator_slug,
             "board_key": self._board_key,
             "swarm_slug": self._swarm_slug,
             "swarm_instance_slug": final_task.get("swarm_instance_slug"),
             "task_id": task_id,
             "task_key": task_key,
             "task_url": task_url,
-            "task_status": final_task.get("status"),
+            "task_status": final_task.get("status") or ("coordinator_timeout" if timed_out else "no_task"),
             "container_id": container_id,
             "elapsed_sec": elapsed_sec,
             "timed_out": timed_out,
@@ -199,6 +274,9 @@ class GuildSwarmAgent(BaseAgent):
         )
         (self.logs_dir / "swarm_comments.json").write_text(
             json.dumps(comments, indent=2), encoding="utf-8"
+        )
+        (self.logs_dir / "channel_replies.json").write_text(
+            json.dumps(channel_replies, indent=2), encoding="utf-8"
         )
 
         context.cost_usd = 0.0

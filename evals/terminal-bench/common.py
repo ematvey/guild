@@ -14,9 +14,17 @@ from typing import Any
 REQUIRED_MODEL = "deepseek-v4.1-flash"
 REQUIRED_PROVIDER = "llm.gateway"
 DEFAULT_BOARD_KEY = "EVAL"
+DEFAULT_CHANNEL_NAME = "evals"
 DEFAULT_SWARM_SLUG = "eval-swarm"
 DEFAULT_GUILD_SWARM_SLUG = "eval-guild-swarm"
 DEFAULT_GUILD_SINGLE_PROFILE = "eval-guild-single"
+DEFAULT_PI_COORDINATOR_PROFILE = "eval-pi-coordinator"
+DEFAULT_GUILD_COORDINATOR_PROFILE = "eval-guild-coordinator"
+
+
+def format_agent_mention(label: str, profile_id: str) -> str:
+    """Format a structured Guild channel @mention for an agent profile."""
+    return f"[@{label}](/mention/agent/{profile_id})"
 
 
 def enforce_local_deepseek(model_name: str | None) -> str:
@@ -209,10 +217,49 @@ class GuildClient:
         res = self.request("PATCH", f"/api/v1/swarms/{swarm_id}", body=payload)
         return res.get("swarm", res)
 
+    # --- Channels ---
+    def list_channels(self) -> list[dict[str, Any]]:
+        res = self.request("GET", "/api/v1/channels")
+        return res.get("channels", []) if isinstance(res, dict) else []
+
+    def create_channel(self, payload: dict[str, Any]) -> dict[str, Any]:
+        res = self.request("POST", "/api/v1/channels", body=payload)
+        return res.get("channel", res)
+
+    def post_channel_message(
+        self,
+        channel_id: str,
+        body: str,
+        *,
+        parent_message_id: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"body": body}
+        if parent_message_id:
+            payload["parent_message_id"] = parent_message_id
+        res = self.request("POST", f"/api/v1/channels/{channel_id}/messages", body=payload)
+        return res.get("message", res)
+
+    def list_channel_messages(
+        self,
+        channel_id: str,
+        *,
+        parent_message_id: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        params: dict[str, str] = {"limit": str(limit)}
+        if parent_message_id:
+            params["parent_message_id"] = parent_message_id
+        res = self.request("GET", f"/api/v1/channels/{channel_id}/messages", params=params)
+        return res.get("messages", []) if isinstance(res, dict) else []
+
     # --- Boards & Tasks ---
     def list_boards(self) -> list[dict[str, Any]]:
         res = self.request("GET", "/api/v1/boards")
         return res.get("boards", []) if isinstance(res, dict) else []
+
+    def list_board_tasks(self, board_id_or_key: str) -> list[dict[str, Any]]:
+        res = self.request("GET", f"/api/v1/boards/{board_id_or_key}/tasks")
+        return res.get("tasks", []) if isinstance(res, dict) else []
 
     def create_board(self, payload: dict[str, Any]) -> dict[str, Any]:
         res = self.request("POST", "/api/v1/boards", body=payload)
