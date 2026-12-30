@@ -556,13 +556,19 @@ disabling a personal MCP connection removes it from discovery and dispatch
 immediately.
 
 **SRS-46a — Harness resilience and zero arbitrary limiters.**
-Hosted Turns and Task Swarms impose no default model step limit, no default
-swarm turn cap, no `machine_exec` command-length cap, and no hard `stuck_loop`
-run abort. Tool validation errors, command failures, and interactive
-approval-judge refusals (including the judge's reason) are always delivered to
-the model as `is_error: true` tool results so runs complete whenever possible.
-Background/unattended agents skip the LLM approval judge and enforce static
-exec policy plus explicit `deny`/`never` rules.
+Hosted Turns and Task Swarms impose no artificial limiters anywhere: no default
+model step limit, no default per-turn USD cost circuit breaker, no default
+swarm turn cap, no `machine_exec` command-length cap, no arbitrary wall-clock
+run guillotine while a member is actively working, and no hard `stuck_loop` run
+abort. Tool validation errors, command failures, output truncation, overflow,
+and interactive approval-judge refusals (including the judge's reason) are
+always delivered to the model as `is_error: true` tool results so runs complete
+whenever possible. Background/unattended agents skip the LLM approval judge and
+enforce static exec policy plus explicit `deny`/`never` rules. Unattended
+headless runs create internal threads (`internal = true`) and never clutter a
+Member's personal Chats sidebar. Evaluations and automated workflows initiate
+work end-to-end through Guild channels by tagging the coordinator or target
+agent in a channel message rather than creating artificial personal threads.
 
 **SRS-47 — Audit.**
 App function calls, Skill publications/installs, and Member events record

@@ -1,6 +1,13 @@
 # Terminal-Bench Evaluation Harness (Single Agent vs Guild Swarm)
 
-Harbor-based evaluation harness comparing a **Single Agent** baseline against a **Guild Swarm** (Lead + Operator + Verifier) on **Terminal-Bench 4.1** (`terminal-bench/terminal-bench@latest`), strictly constrained to local DeepSeek (`deepseek-v4.1-flash`).
+Harbor-based evaluation harness comparing **Single Agent** baselines (`pi-single`, `guild-single`) against **Guild Swarms** (`pi-swarm`, `guild-swarm`) on **Terminal-Bench 4.1** (`terminal-bench/terminal-bench@latest`), strictly constrained to local DeepSeek (`deepseek-v4.1-flash`).
+
+## Rules & Invariants
+
+- **End-to-end channel initiation**: Guild-backed evals (`guild-single`, `pi-swarm`, `guild-swarm`) MUST initiate tasks end-to-end by posting in a dedicated `#evals` channel tagging the coordinator or target agent (`[@Eval Coordinator](/mention/agent/<id>)` / `[@Eval Guild Single](/mention/agent/<id>)`), NEVER by calling `POST /api/v1/runs` directly or creating artificial personal Chats.
+- **Clean slate before reruns**: Before starting a fresh eval run after harness/topology changes, wipe prior eval tasks, eval channels, eval threads, eval swarms, and eval profiles on `guild-dev` and re-provision cleanly.
+- **Local DeepSeek only**: Every mode and every swarm member (Coordinator, Lead, Operator, Verifier) MUST run `deepseek-v4.1-flash`.
+- **Zero artificial limiters**: Follow `SRS-46a` (no default step caps, turn caps, cost caps, command-length caps, or `stuck_loop` aborts).
 
 ## Components
 

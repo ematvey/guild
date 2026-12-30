@@ -197,13 +197,25 @@ only what the repo cannot tell you.
   own CRM) ships from its repository, and the product only carries the
   mechanism that runs it.
 - **Harness design: no artificial limiters; always deliver tool/judge errors to the model.**
-  Never add arbitrary model step limits, swarm turn caps, `machine_exec`
-  command-length limits, or hard `stuck_loop` run aborts. Tool validation
-  failures, execution errors, and approval-judge refusals (including the
-  judge's reason) must be delivered to the model as `is_error: true` tool
-  results rather than terminating the run — runs should complete if at all
-  possible. Background/unattended agents skip the LLM approval judge and rely
-  on static exec policy and explicit `deny`/`never` rules (`docs/domain/003-execution.md`).
+  Never add arbitrary limiters anywhere — no default model step limits, no
+  default per-turn USD cost circuit breakers, no default swarm turn caps, no
+  `machine_exec` command-length limits, no arbitrary wall-clock run guillotines,
+  and no hard `stuck_loop` run aborts. Tool validation failures, execution
+  errors, output truncation, and approval-judge refusals (including the judge's
+  reason) must be delivered to the model as `is_error: true` tool results
+  rather than terminating the run — runs must complete if at all possible.
+  Background/unattended agents skip the LLM approval judge and rely on static
+  exec policy and explicit `deny`/`never` rules (`docs/domain/003-execution.md`,
+  `docs/SRS.md` `SRS-46a`). Unattended headless runs must be internal threads
+  and never pollute a user's personal Chats sidebar.
+- **Run evaluations end-to-end through channels and coordinators.**
+  Never initiate eval tasks by calling `POST /api/v1/runs` directly (creating
+  artificial personal threads) or bypassing the channel/coordinator workflow.
+  Initiate eval tasks end-to-end by posting in a dedicated channel tagging the
+  coordinator (or target agent) so the real channel -> coordinator -> board
+  task -> swarm/agent -> reply path is exercised. Before rerunning after a
+  harness or topology change, wipe prior eval data on `guild-dev` and
+  re-provision cleanly.
 - **Documents and comments describe the present.** A document states what
   the system is and does now. It does not narrate a migration, name a
   retired component, explain why an earlier design was dropped, or carry a
