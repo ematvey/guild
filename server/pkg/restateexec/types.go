@@ -208,7 +208,7 @@ type SubagentDelivery struct {
 	Parent SubmitRequest `json:"parent"`
 }
 const (
-	DefaultTurnMaxSteps   = 40
+	DefaultTurnMaxSteps   = 200
 	DefaultTurnMaxCostUSD = 5.0
 )
 
