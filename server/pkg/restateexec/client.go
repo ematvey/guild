@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/restatedev/sdk-go"
 	"github.com/restatedev/sdk-go/ingress"
@@ -32,11 +33,72 @@ func NewIngressClient(url string, opts ...ingress.ClientOption) *IngressClient {
 	allOpts := append([]ingress.ClientOption{ingress.WithHttpClient(shared)}, opts...)
 	return &IngressClient{client: ingress.NewClient(url, allOpts...), url: url, HTTPClient: shared, Headers: http.Header{}}
 }
+// isTransientIngressError reports whether a Restate ingress error is a transient
+// transport/availability blip (e.g. Restate pod restart or brief 503) safe to retry.
+func isTransientIngressError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"connection refused",
+		"connection reset",
+		"broken pipe",
+		"unexpected eof",
+		"eof",
+		"502 bad gateway",
+		"503 service unavailable",
+		"504 gateway timeout",
+		"status code 502",
+		"status code 503",
+		"status code 504",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// retryTransientIngress retries an idempotent Restate ingress call across brief
+// Restate restarts or transient transport errors (up to ~30s total).
+func retryTransientIngress[T any](ctx context.Context, fn func() (T, error)) (T, error) {
+	var zero T
+	backoff := 250 * time.Millisecond
+	const maxBackoff = 5 * time.Second
+	const maxAttempts = 10
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		val, err := fn()
+		if err == nil {
+			return val, nil
+		}
+		lastErr = err
+		if !isTransientIngressError(err) || attempt == maxAttempts-1 {
+			return zero, err
+		}
+		select {
+		case <-ctx.Done():
+			return zero, ctx.Err()
+		case <-time.After(backoff):
+		}
+		backoff *= 2
+		if backoff > maxBackoff {
+			backoff = maxBackoff
+		}
+	}
+	return zero, lastErr
+}
+
 func (c *IngressClient) Submit(ctx context.Context, chat string, in SubmitRequest) (threads.TurnCommand, error) {
-	return ingress.Object[SubmitRequest, threads.TurnCommand](c.client, chatService, chat, "Submit").Request(ctx, in)
+	return retryTransientIngress(ctx, func() (threads.TurnCommand, error) {
+		return ingress.Object[SubmitRequest, threads.TurnCommand](c.client, chatService, chat, "Submit").Request(ctx, in)
+	})
 }
 func (c *IngressClient) State(ctx context.Context, chat string) (ChatState, error) {
-	return ingress.Object[restate.Void, ChatState](c.client, chatService, chat, "GetState").Request(ctx, restate.Void{})
+	return retryTransientIngress(ctx, func() (ChatState, error) {
+		return ingress.Object[restate.Void, ChatState](c.client, chatService, chat, "GetState").Request(ctx, restate.Void{})
+	})
 }
 func (c *IngressClient) WithdrawQueued(ctx context.Context, chat, id string) error {
 	return objectCommand(ctx, c, chatService, chat, "WithdrawQueued", id)
@@ -55,10 +117,14 @@ type TurnRuntimeAdapter struct {
 }
 
 func (c *IngressClient) TurnStatus(ctx context.Context, turn string) (TurnStatus, error) {
-	return ingress.Workflow[restate.Void, TurnStatus](c.client, turnService, turn, "GetStatus").Request(ctx, restate.Void{})
+	return retryTransientIngress(ctx, func() (TurnStatus, error) {
+		return ingress.Workflow[restate.Void, TurnStatus](c.client, turnService, turn, "GetStatus").Request(ctx, restate.Void{})
+	})
 }
 func (c *IngressClient) TurnResult(ctx context.Context, turn string) (TurnResult, error) {
-	return ingress.WorkflowHandle[TurnResult](c.client, turnService, turn).Attach(ctx)
+	return retryTransientIngress(ctx, func() (TurnResult, error) {
+		return ingress.WorkflowHandle[TurnResult](c.client, turnService, turn).Attach(ctx)
+	})
 }
 
 func (c *IngressClient) DispatchIngest(ctx context.Context, job spaces.IngestJob) error {
