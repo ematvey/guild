@@ -62,6 +62,7 @@ import {
 import { projectsStore } from "../thread/chat-stores";
 import { isImeEnter } from "../thread/route";
 import { useWorkProfiles } from "../thread/work-profiles-store";
+import { chatsStore } from "../thread/chat-stores";
 import { useChannelList } from "./channels-store";
 import { removeChannelTask, upsertChannelTask } from "./channel-tasks-store";
 
@@ -192,6 +193,14 @@ export function ChannelBoardView({
   onSelectTask: (taskId: string) => void;
 }) {
   const { profiles } = useWorkProfiles();
+  const chats = chatsStore.use();
+  const activeWorkingChatIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of chats ?? []) {
+      if (c.generating || c.working) set.add(c.id);
+    }
+    return set;
+  }, [chats]);
   const channels = useChannelList();
   const projects = projectsStore.use();
   const isGlobalMode = !channelId && !projectId;
@@ -564,11 +573,19 @@ export function ChannelBoardView({
             {hasAssignee ? (
               <>
                 {task.assignee_type === "profile" ? (
-                  <Icon
-                    icon={Robot01Icon}
-                    className="size-3.5 shrink-0 text-blue-600 dark:text-blue-400"
-                    aria-hidden="true"
-                  />
+                  <span className="relative flex shrink-0 items-center justify-center">
+                    <Icon
+                      icon={Robot01Icon}
+                      className="size-3.5 shrink-0 text-blue-600 dark:text-blue-400"
+                      aria-hidden="true"
+                    />
+                    {task.chat_id && activeWorkingChatIds.has(task.chat_id) && (
+                      <span
+                        title="Agent is working"
+                        className="absolute -right-0.5 -top-0.5 size-1.5 animate-pulse rounded-full bg-blue-500 ring-1 ring-background"
+                      />
+                    )}
+                  </span>
                 ) : (
                   <Avatar
                     name={task.assignee_label}
@@ -979,7 +996,7 @@ export function ChannelBoardView({
                         >
                           <div className="flex min-w-0 flex-1 items-baseline gap-2.5">
                             <FadeText
-                              className={`min-w-0 text-sm font-medium ${
+                              className={`min-w-0 flex-1 text-sm font-medium ${
                                 isDone
                                   ? "text-muted-foreground line-through"
                                   : "text-foreground"
@@ -987,11 +1004,6 @@ export function ChannelBoardView({
                             >
                               {task.title}
                             </FadeText>
-                            {task.description.trim() && (
-                              <FadeText className="hidden min-w-0 max-w-[36ch] text-xs text-muted-foreground/70 lg:block">
-                                {task.description.trim().replace(/\s+/g, " ")}
-                              </FadeText>
-                            )}
                           </div>
 
                           <div className="flex shrink-0 items-center gap-2.5 text-xs text-muted-foreground">

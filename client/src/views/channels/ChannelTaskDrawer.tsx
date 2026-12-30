@@ -60,6 +60,7 @@ import { toast } from "sonner";
 import {
   claimTask,
   deleteTask,
+  getTaskSwarm,
   listBoardStatuses,
   listTaskComments,
   postTaskComment,
@@ -68,11 +69,14 @@ import {
   type ChannelTask,
   type ChannelTaskStatus,
   type TaskComment,
+  type TaskSwarmState,
 } from "../../lib/api/channel-tasks";
+import { TaskReviewBar, TaskSwarmRoster } from "./TaskSwarmPanel";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { projectsStore } from "../thread/chat-stores";
 import { isImeEnter } from "../thread/route";
 import { useWorkProfiles } from "../thread/work-profiles-store";
+import { chatsStore } from "../thread/chat-stores";
 import {
   CHANNEL_TASK_COLUMNS,
   TaskStatusIcon,
@@ -177,6 +181,22 @@ export function ChannelTaskDrawer({
     [tasks, task?.blocked_by_task_id],
   );
   const { profiles } = useWorkProfiles();
+  const chats = chatsStore.use();
+  const linkedChat = useMemo(
+    () => (task?.chat_id ? (chats ?? []).find((c) => c.id === task.chat_id) ?? null : null),
+    [chats, task?.chat_id],
+  );
+  const isAgentWorking = Boolean(linkedChat?.generating || linkedChat?.working);
+  const [highlightedCommentId, setHighlightedCommentId] = useState<string | null>(null);
+  const jumpToComment = useCallback((commentId: string) => {
+    const el = document.getElementById(`task-comment-${commentId}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    setHighlightedCommentId(commentId);
+    window.setTimeout(() => {
+      setHighlightedCommentId((cur) => (cur === commentId ? null : cur));
+    }, 1800);
+  }, []);
   const projects = projectsStore.use() ?? [];
   const channels = useChannelList() ?? [];
 
@@ -202,6 +222,10 @@ export function ChannelTaskDrawer({
   const [commentDraft, setCommentDraft] = useState("");
   const [commentCursorPos, setCommentCursorPos] = useState(0);
   const [sendingComment, setSendingComment] = useState(false);
+  const [swarm, setSwarm] = useState<TaskSwarmState | null>(null);
+  const [swarmReloadTick, setSwarmReloadTick] = useState(0);
+  const [showDMs, setShowDMs] = useState(false);
+  const [replyingTo, setReplyingTo] = useState<TaskComment | null>(null);
 
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const descRef = useRef<HTMLTextAreaElement>(null);
@@ -346,14 +370,33 @@ export function ChannelTaskDrawer({
     setCommentsLoaded(false);
     setCommentDraft("");
     setCommentCursorPos(0);
+    setSwarm(null);
+    setShowDMs(false);
+    setReplyingTo(null);
     commentStableKeysRef.current.clear();
   }, [task?.id]);
+
+  // Fetch Design A Swarm Roster on mount and whenever task updates arrive over WS.
+  useEffect(() => {
+    if (!task?.id) return;
+    let cancelled = false;
+    void getTaskSwarm(task.id)
+      .then((state) => {
+        if (!cancelled) setSwarm(state);
+      })
+      .catch(() => {
+        /* ignore swarm fetch error on older servers */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [task?.id, task?.updated_at, swarmReloadTick]);
 
   // Fetch activity events & comments on mount and whenever task updates arrive over WS.
   useEffect(() => {
     if (!task?.id) return;
     let cancelled = false;
-    void listTaskComments(task.id)
+    void listTaskComments(task.id, showDMs)
       .then((list) => {
         if (cancelled) return;
         setComments(list);
@@ -365,7 +408,7 @@ export function ChannelTaskDrawer({
     return () => {
       cancelled = true;
     };
-  }, [task?.id, task?.updated_at]);
+  }, [task?.id, task?.updated_at, showDMs, swarmReloadTick]);
 
   const autoResizeCommentInput = useCallback(() => {
     const el = commentInputRef.current;
@@ -383,6 +426,7 @@ export function ChannelTaskDrawer({
       typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
         ? `tmp-comment-${crypto.randomUUID()}`
         : `tmp-comment-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const parentId = replyingTo?.id ?? null;
     const optimistic: TaskComment = {
       id: tempId,
       task_id: task.id,
@@ -391,11 +435,13 @@ export function ChannelTaskDrawer({
       author_profile_id: null,
       author_label: "You",
       author_avatar_url: null,
+      parent_comment_id: parentId,
       body,
       created_at: new Date().toISOString(),
     };
     setCommentDraft("");
     setCommentCursorPos(0);
+    setReplyingTo(null);
     mentions.resetDismissed();
     if (commentInputRef.current) {
       commentInputRef.current.style.height = "auto";
@@ -407,7 +453,7 @@ export function ChannelTaskDrawer({
     });
     setSendingComment(true);
     try {
-      const confirmed = await postTaskComment(task.id, body);
+      const confirmed = await postTaskComment(task.id, body, parentId);
       commentStableKeysRef.current.set(confirmed.id, tempId);
       setComments((prev) => {
         const hasConfirmed = prev.some((c) => c.id === confirmed.id);
@@ -627,15 +673,39 @@ export function ChannelTaskDrawer({
   const agentCallout = task && isProfileAssignee && (
     <div className="flex items-center justify-between gap-3 rounded-lg border border-border/50 bg-muted/20 px-3 py-2.5">
       <div className="flex min-w-0 items-center gap-2">
-        <Icon
-          icon={Robot01Icon}
-          className="size-4 shrink-0 text-blue-600 dark:text-blue-400"
-          aria-hidden="true"
-        />
+        <span className="relative flex shrink-0 items-center justify-center">
+          <Icon
+            icon={Robot01Icon}
+            className="size-4 shrink-0 text-blue-600 dark:text-blue-400"
+            aria-hidden="true"
+          />
+          {isAgentWorking && (
+            <span
+              aria-hidden="true"
+              className="absolute -right-0.5 -top-0.5 size-2 animate-pulse rounded-full bg-blue-500 ring-2 ring-background"
+            />
+          )}
+        </span>
         <div className="min-w-0">
-          <FadeText className="text-sm font-medium text-foreground">
-            {task.assignee_label}
-          </FadeText>
+          <div className="flex items-center gap-2">
+            <FadeText className="text-sm font-medium text-foreground">
+              {task.assignee_label}
+            </FadeText>
+            <span
+              className={`inline-flex shrink-0 items-center gap-1 text-xs font-medium ${
+                isAgentWorking
+                  ? "text-blue-600 dark:text-blue-400"
+                  : "text-muted-foreground/75"
+              }`}
+            >
+              <span
+                className={`size-1.5 rounded-full ${
+                  isAgentWorking ? "animate-pulse bg-blue-500" : "bg-muted-foreground/45"
+                }`}
+              />
+              {isAgentWorking ? "Working…" : "Idle"}
+            </span>
+          </div>
           <p className="text-xs text-muted-foreground">
             {task.chat_id ? "Assigned agent · execution thread linked" : "Assigned agent"}
           </p>
@@ -1053,9 +1123,53 @@ export function ChannelTaskDrawer({
     [task?.chat_id, comments],
   );
 
+  const handleSteerSwarmHandle = useCallback((handle: string) => {
+    const token = `@${handle} `;
+    setCommentDraft((prev) => (prev.startsWith(token) ? prev : `${token}${prev}`));
+    requestAnimationFrame(() => {
+      const el = commentInputRef.current;
+      if (el) {
+        el.focus();
+        const pos = el.value.length;
+        el.setSelectionRange(pos, pos);
+        setCommentCursorPos(pos);
+      }
+    });
+  }, []);
+
+  const swarmSection = task && (
+    <>
+      <TaskReviewBar
+        task={task}
+        onReviewed={() => setSwarmReloadTick((n) => n + 1)}
+      />
+      <TaskSwarmRoster
+        taskId={task.id}
+        swarm={swarm}
+        profiles={profiles}
+        onReload={() => setSwarmReloadTick((n) => n + 1)}
+        onOpenChat={openLinkedThread}
+        onSteerHandle={handleSteerSwarmHandle}
+      />
+    </>
+  );
+
   const activitySection = task && (
     <section aria-label="Activity" className="border-t border-border/50 pt-4">
-      <h3 className="text-xs font-medium text-muted-foreground">Activity</h3>
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-xs font-medium text-muted-foreground">
+          {swarm && swarm.members.length > 0 ? "Message Board" : "Activity"}
+        </h3>
+        {swarm && swarm.dm_count > 0 && (
+          <button
+            type="button"
+            onClick={() => setShowDMs((v) => !v)}
+            className="text-xs text-muted-foreground transition-colors hover:text-foreground"
+          >
+            {showDMs ? `Hide DMs (${swarm.dm_count})` : `Show DMs (${swarm.dm_count})`}
+          </button>
+        )}
+      </div>
       {!commentsLoaded && comments.length === 0 ? (
         <div className="flex items-center justify-center py-6 text-muted-foreground">
           <Spinner className="size-4" />
@@ -1174,8 +1288,21 @@ export function ChannelTaskDrawer({
             }
 
             const commentLinkedThreadId = itemThreadId ?? (item.author_profile_id ? task.chat_id : null);
+            const isReply = Boolean(item.parent_comment_id);
+            const parentComment = item.parent_comment_id
+              ? comments.find((c) => c.id === item.parent_comment_id) ?? null
+              : null;
+            const parentSnippet = parentComment
+              ? parentComment.body.replace(/\s+/g, " ").trim().slice(0, 48)
+              : "";
+            const isDM = Boolean(item.recipient_handle);
+            const isHighlighted = highlightedCommentId === item.id;
             return (
-              <article key={itemKey} className="space-y-1.5">
+              <article
+                key={itemKey}
+                id={`task-comment-${item.id}`}
+                className={`space-y-1.5 rounded-md transition-colors ${isReply ? "ml-6 border-l border-border/50 pl-3" : ""} ${isHighlighted ? "bg-blue-500/10 ring-1 ring-blue-500/30 p-1.5 -m-1.5" : ""}`}
+              >
                 <div className="flex items-start gap-2 text-xs text-muted-foreground">
                   <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
                     {item.author_profile_id ? (
@@ -1193,16 +1320,46 @@ export function ChannelTaskDrawer({
                     )}
                   </span>
                   <p className="min-w-0 flex-1 leading-relaxed">
-                    <ChannelAuthorTrigger
-                      authorLabel={item.author_label}
-                      authorUserId={item.author_user_id}
-                      authorProfileId={item.author_profile_id}
-                      authorAvatarUrl={item.author_avatar_url}
-                      members={members}
-                      onMention={mentions.insertMentionHandle}
-                      className="text-xs font-medium text-foreground/80"
-                    />{" "}
-                    <span>{item.author_profile_id ? "finished run" : "left a comment"}</span>
+                    {item.sender_handle ? (
+                      <button
+                        type="button"
+                        onClick={() => handleSteerSwarmHandle(item.sender_handle!)}
+                        className="text-xs font-medium text-foreground/85 hover:underline"
+                      >
+                        @{item.sender_handle}
+                      </button>
+                    ) : (
+                      <ChannelAuthorTrigger
+                        authorLabel={item.author_label}
+                        authorUserId={item.author_user_id}
+                        authorProfileId={item.author_profile_id}
+                        authorAvatarUrl={item.author_avatar_url}
+                        members={members}
+                        onMention={mentions.insertMentionHandle}
+                        className="text-xs font-medium text-foreground/80"
+                      />
+                    )}{" "}
+                    <span>
+                      {isDM
+                        ? `DM → @${item.recipient_handle}`
+                        : isReply
+                          ? "replied to "
+                          : item.author_profile_id
+                            ? "posted"
+                            : "commented"}
+                    </span>
+                    {isReply && item.parent_comment_id && (
+                      <button
+                        type="button"
+                        onClick={() => jumpToComment(item.parent_comment_id!)}
+                        title="Jump to original message"
+                        className="inline font-medium text-blue-600 transition-colors hover:underline dark:text-blue-400"
+                      >
+                        {parentComment
+                          ? `${parentComment.author_label}${parentSnippet ? `: “${parentSnippet}${parentComment.body.trim().length > 48 ? "…" : ""}”` : ""}`
+                          : "original message"}
+                      </button>
+                    )}
                     {item.created_at && (
                       <span className="text-muted-foreground/75">
                         {" · "}
@@ -1213,6 +1370,21 @@ export function ChannelTaskDrawer({
                           {formatRelativeTime(item.created_at)}
                         </time>
                       </span>
+                    )}
+                    {!isReply && !isDM && (
+                      <>
+                        <span className="text-muted-foreground/75">{" · "}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReplyingTo(item);
+                            requestAnimationFrame(() => commentInputRef.current?.focus());
+                          }}
+                          className="text-xs text-muted-foreground transition-colors hover:text-foreground"
+                        >
+                          Reply
+                        </button>
+                      </>
                     )}
                     {commentLinkedThreadId && (
                       <>
@@ -1297,6 +1469,21 @@ export function ChannelTaskDrawer({
 
   const commentComposer = task && (
     <div className="relative">
+      {replyingTo && (
+        <div className="mb-1.5 flex items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
+          <FadeText className="min-w-0 flex-1">
+            Replying to {replyingTo.sender_handle ? `@${replyingTo.sender_handle}` : replyingTo.author_label}
+          </FadeText>
+          <button
+            type="button"
+            onClick={() => setReplyingTo(null)}
+            aria-label="Cancel reply"
+            className="text-muted-foreground hover:text-foreground"
+          >
+            <Icon icon={Cancel01Icon} className="size-3" aria-hidden="true" />
+          </button>
+        </div>
+      )}
       <ChannelMentionPopover
         open={mentions.isOpen}
         options={mentions.options}
@@ -1539,6 +1726,7 @@ export function ChannelTaskDrawer({
                     {task.updated_at && <p>Updated {formatRelativeTime(task.updated_at)}</p>}
                   </div>
                 </div>
+                {swarmSection}
                 {activitySection}
               </div>
             </div>
@@ -1578,6 +1766,7 @@ export function ChannelTaskDrawer({
               {titleAndDescription}
               {agentCallout}
               <div className="border-t border-border/50 pt-4">{propertyGrid}</div>
+              {swarmSection}
               {activitySection}
             </div>
           </div>
