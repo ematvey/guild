@@ -193,7 +193,7 @@ export const mdComponents: Components = {
 /// Markdown body class shared by text blocks, tool-card excerpts and the
 /// skill editor's preview.
 export const MD_CLASS =
-  "text-base [overflow-wrap:anywhere] " +
+  "text-sm [overflow-wrap:anywhere] " +
   "[&_a:not([data-space-citation])]:underline [&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-3 [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.875em] [&_h1,&_h2,&_h3]:pt-1 [&_h1,&_h2,&_h3]:font-semibold [&_hr]:my-4 [&_hr]:border-border [&_li]:ml-0 [&_ol]:list-decimal [&_ol]:space-y-1.5 [&_ol]:pl-7 [&_ul]:space-y-1.5 [&_ul]:pl-7 [&_pre]:my-4 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3 [&_pre]:text-[0.875em] [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_pre_code]:text-[1em] [&_ul]:list-disc";
 // Long unbreakable tokens (inline code, URLs) must wrap inside the message
 // column, never widen it into a horizontal page scroll. overflow-wrap

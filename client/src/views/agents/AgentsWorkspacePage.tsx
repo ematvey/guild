@@ -612,7 +612,7 @@ export function AgentsWorkspacePage({
   }, [executors, draft.machine_pool]);
 
   const detectedHarnesses: HarnessHealthInfo[] = useMemo(() => {
-    const raw = selectedExecutor?.harness_status ?? [];
+    const raw = selectedExecutor?.harnesses ?? selectedExecutor?.harness_status ?? [];
     return raw.filter((h) => h.installed === true || (h.installed === undefined && h.status !== "unavailable"));
   }, [selectedExecutor]);
 

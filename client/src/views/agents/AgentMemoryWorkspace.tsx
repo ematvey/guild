@@ -535,7 +535,7 @@ export function AgentMemoryWorkspace({
                   >
                     {draftContent.trim() ? (
                       <div
-                        className={`max-w-none space-y-3 text-xs leading-relaxed text-foreground/90 ${MD_CLASS} ${MD_TABLE_CLASS}`}
+                        className={`${MD_CLASS} ${MD_TABLE_CLASS} max-w-none space-y-3 text-sm leading-relaxed text-foreground/90`}
                       >
                         <Markdown
                           remarkPlugins={CHAT_MD_PLUGINS}
@@ -574,7 +574,7 @@ export function AgentMemoryWorkspace({
                     >
                       {draftContent.trim() ? (
                         <div
-                          className={`max-w-none space-y-2.5 text-xs leading-relaxed text-foreground/90 ${MD_CLASS} ${MD_TABLE_CLASS}`}
+                          className={`${MD_CLASS} ${MD_TABLE_CLASS} max-w-none space-y-2.5 text-sm leading-relaxed text-foreground/90`}
                         >
                           <Markdown
                             remarkPlugins={CHAT_MD_PLUGINS}

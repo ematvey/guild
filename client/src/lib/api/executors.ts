@@ -44,6 +44,7 @@ export interface TeamExecutor {
   last_seen_at: string;
   online: boolean;
   roots: ExecutorRoot[];
+  harnesses?: HarnessHealthInfo[];
   harness_status?: HarnessHealthInfo[];
   telemetry_updated_at?: string | null;
 }
