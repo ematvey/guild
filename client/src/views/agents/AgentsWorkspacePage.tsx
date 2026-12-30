@@ -537,9 +537,21 @@ export function AgentsWorkspacePage({
       const run = await triggerProfileDream(selectedProfile.id);
       await refreshMemory(selectedProfile.id);
       if (run.status === "failed") {
-        toast.error(run.error || "Memory consolidation failed.");
+        toast.error("Dream failed", {
+          description: run.error || "Memory consolidation failed.",
+        });
       } else {
-        toast.success(run.summary || "Memory consolidated.");
+        const changed = run.files_changed?.length ?? 0;
+        if (run.status === "skipped" || changed === 0) {
+          toast.success("Memory is up to date", {
+            description: "No new durable facts found since the last dream.",
+          });
+        } else {
+          toast.success(
+            `Memory updated (${changed} ${changed === 1 ? "note" : "notes"})`,
+            { description: run.summary || undefined },
+          );
+        }
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not consolidate memory.");
