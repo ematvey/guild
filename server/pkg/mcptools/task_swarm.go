@@ -42,7 +42,7 @@ func taskSwarmToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "task_swarm_spawn_worker",
-			Description: "Spawn a new worker agent into a Task's Swarm Roster and start it asynchronously with a brief. Use this when coordinating parallel or multi-model exploration on a task.",
+			Description: "Spawn a new worker agent into a Task's Swarm Roster and start it asynchronously with a brief. IMPORTANT: After spawning worker(s), end your turn immediately without sleeping or polling — Guild will automatically wake you when the worker finishes or posts.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"task_id", "brief"},
@@ -252,8 +252,9 @@ func (h *Handler) callTaskSwarmSpawnWorker(ctx context.Context, actor *ActorIden
 		})
 	}
 	return toolJSON(map[string]any{
-		"member":  member,
-		"started": h.deps.SwarmDispatch != nil,
+		"member":     member,
+		"started":    h.deps.SwarmDispatch != nil,
+		"async_hint": "Worker started asynchronously. End your turn now without polling or sleeping; Guild will automatically wake you when the worker reports back.",
 	})
 }
 

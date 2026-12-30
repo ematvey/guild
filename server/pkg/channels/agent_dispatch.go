@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -15,7 +16,9 @@ import (
 
 const (
 	// DefaultAgentRunTimeout bounds asynchronous @Profile execution in channels.
-	DefaultAgentRunTimeout = 6 * time.Minute
+	// SwarmMonitor independently reaps dead/crashed processes via live runner probes,
+	// so this ceiling should accommodate real multi-step engineering turns.
+	DefaultAgentRunTimeout = 20 * time.Minute
 
 	defaultChannelContextLimit = 15
 	defaultThreadContextLimit  = 50
@@ -99,12 +102,18 @@ func NewAgentDispatcher(store *Store, listProfiles ProfileLister, runner Headles
 	if logger == nil {
 		logger = slog.Default()
 	}
+	timeout := DefaultAgentRunTimeout
+	if raw := strings.TrimSpace(os.Getenv("GUILD_AGENT_RUN_TIMEOUT")); raw != "" {
+		if parsed, err := time.ParseDuration(raw); err == nil && parsed > 0 {
+			timeout = parsed
+		}
+	}
 	return &AgentDispatcher{
 		store:        store,
 		listProfiles: listProfiles,
 		runner:       runner,
 		logger:       logger,
-		timeout:      DefaultAgentRunTimeout,
+		timeout:      timeout,
 	}
 }
 
@@ -273,6 +282,9 @@ func FormatSwarmLeadPromptSection(swarm *AgentSwarm, instanceSlug string, leadHa
 	}
 	b.WriteString("\nAs the task-specific Swarm Lead, keep your own thread focused on coordination, planning, and synthesis. Delegate any heavy work — implementation, coding, training, benchmarking, or independent verification — into specialist participant threads via `task_swarm_spawn_worker` rather than performing heavy execution directly in your own thread.\n")
 	b.WriteString("Never use native harness subagent tools; all delegation must go through Guild's `task_swarm_spawn_worker` so every participant is tracked in the task's Swarm roster.\n")
+	b.WriteString("\nAsynchronous turn discipline (CRITICAL):\n")
+	b.WriteString("- `task_swarm_spawn_worker` starts workers asynchronously. After spawning worker(s), **end your turn immediately** with a brief status note — NEVER run `sleep` or poll `task_swarm_read`/`task_swarm_roster` in a loop waiting for workers. Guild will automatically wake you as soon as a worker finishes or posts a report.\n")
+	b.WriteString("- To transition the Task itself (`done`, `blocked`, `needs_review`), call `channel_task_update(task_id, status=...)` (`task_swarm_set_status` only updates an individual swarm member's status).\n")
 	b.WriteString("\nSwarm sizing and judgement:\n")
 	b.WriteString("- Match swarm size to the task's complexity and risk; do not spawn workers or verifiers unnecessarily.\n")
 	b.WriteString("- For obvious missing-hardware or missing-resource refusals (for example, when `list_machines` already shows no compatible machine) or simple read-only checks, resolve the task or mark it `blocked` directly without spawning a Verifier.\n")

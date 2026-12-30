@@ -98,6 +98,119 @@ func buildWSURL(serverURL, ticket, machineID, machineLabel string) (string, erro
 	return u.String(), nil
 }
 
+type activeACPStream struct {
+	mu          sync.Mutex
+	chatID      string
+	cancel      context.CancelFunc
+	permWaiters map[string]chan acp.PermissionDecision
+}
+
+// wsConnHub holds the currently active WebSocket connection across reconnects
+// so long-running ACP streams survive transient proxy/network drops and deliver
+// their completion events once reconnected.
+type wsConnHub struct {
+	mu        sync.Mutex
+	conn      *websocket.Conn
+	writeMu   sync.Mutex
+	reconnCh  chan struct{}
+	streamsMu sync.Mutex
+	streams   map[string]*activeACPStream
+}
+
+func newWSConnHub() *wsConnHub {
+	return &wsConnHub{
+		reconnCh: make(chan struct{}),
+		streams:  make(map[string]*activeACPStream),
+	}
+}
+
+func (h *wsConnHub) setConn(c *websocket.Conn) {
+	h.mu.Lock()
+	h.conn = c
+	if c != nil {
+		close(h.reconnCh)
+		h.reconnCh = make(chan struct{})
+	}
+	h.mu.Unlock()
+}
+
+func (h *wsConnHub) clearConn(c *websocket.Conn) {
+	h.mu.Lock()
+	if h.conn == c {
+		h.conn = nil
+	}
+	h.mu.Unlock()
+}
+
+func (h *wsConnHub) writeJSON(v any) error {
+	h.mu.Lock()
+	c := h.conn
+	h.mu.Unlock()
+	if c == nil {
+		return fmt.Errorf("machine websocket disconnected")
+	}
+	h.writeMu.Lock()
+	defer h.writeMu.Unlock()
+	_ = c.SetWriteDeadline(time.Now().Add(15 * time.Second))
+	return c.WriteJSON(v)
+}
+
+func (h *wsConnHub) writePing() error {
+	h.mu.Lock()
+	c := h.conn
+	h.mu.Unlock()
+	if c == nil {
+		return fmt.Errorf("machine websocket disconnected")
+	}
+	h.writeMu.Lock()
+	defer h.writeMu.Unlock()
+	_ = c.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	if err := c.WriteMessage(websocket.PingMessage, nil); err != nil {
+		return err
+	}
+	return c.WriteJSON(map[string]string{"type": "ping"})
+}
+
+// writeJSONWithReconnect retries delivery across a brief WebSocket reconnect
+// window (used for terminal completed/error harness events).
+func (h *wsConnHub) writeJSONWithReconnect(ctx context.Context, v any, maxWait time.Duration) error {
+	if err := h.writeJSON(v); err == nil {
+		return nil
+	}
+	deadline := time.NewTimer(maxWait)
+	defer deadline.Stop()
+	for {
+		h.mu.Lock()
+		c := h.conn
+		ch := h.reconnCh
+		h.mu.Unlock()
+		if c != nil {
+			if err := h.writeJSON(v); err == nil {
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return fmt.Errorf("machine websocket reconnect wait timed out")
+		case <-ch:
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+func (h *wsConnHub) cancelAllStreams() {
+	h.streamsMu.Lock()
+	for id, st := range h.streams {
+		if st.cancel != nil {
+			st.cancel()
+		}
+		delete(h.streams, id)
+	}
+	h.streamsMu.Unlock()
+}
+
 // runMachineWSLoop maintains an outbound WebSocket connection to guild-server
 // (/api/v1/ws) so the Team Machine shows Online and serves live machine RPCs
 // (fs_home, fs_list, project_read, project_write, project_exec, execute, harness_run).
@@ -105,14 +218,20 @@ func runMachineWSLoop(ctx context.Context, client *http.Client, cfg runnerConfig
 	if cfg.ServerURL == "" || cfg.MachineID == "" {
 		return
 	}
+	hub := newWSConnHub()
+	defer hub.cancelAllStreams()
 	backoff := 2 * time.Second
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		err := runMachineWSSession(ctx, client, cfg, sup)
+		started := time.Now()
+		err := runMachineWSSession(ctx, client, cfg, sup, hub)
 		if ctx.Err() != nil {
 			return
+		}
+		if time.Since(started) > 10*time.Second {
+			backoff = 2 * time.Second
 		}
 		slog.Warn("machine websocket disconnected, reconnecting", "machine_id", cfg.MachineID, "err", err, "backoff", backoff)
 		select {
@@ -126,7 +245,7 @@ func runMachineWSLoop(ctx context.Context, client *http.Client, cfg runnerConfig
 	}
 }
 
-func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerConfig, sup *HarnessSupervisor) error {
+func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerConfig, sup *HarnessSupervisor, hub *wsConnHub) error {
 	ticket, err := mintWSTicket(ctx, client, cfg.ServerURL, cfg.Token)
 	if err != nil {
 		return err
@@ -139,46 +258,32 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	defer func() {
+		hub.clearConn(conn)
+		_ = conn.Close()
+	}()
+	hub.setConn(conn)
 	slog.Info("machine websocket connected", "machine_id", cfg.MachineID)
 
-	var writeMu sync.Mutex
-	writeJSON := func(v any) error {
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
-		return conn.WriteJSON(v)
-	}
+	writeJSON := hub.writeJSON
 
-	type activeACPStream struct {
-		mu          sync.Mutex
-		chatID      string
-		cancel      context.CancelFunc
-		permWaiters map[string]chan acp.PermissionDecision
-	}
-	var streamsMu sync.Mutex
-	activeStreams := make(map[string]*activeACPStream)
-	defer func() {
-		streamsMu.Lock()
-		for id, st := range activeStreams {
-			if st.cancel != nil {
-				st.cancel()
-			}
-			delete(activeStreams, id)
-		}
-		streamsMu.Unlock()
-	}()
-
-	emitHarnessEvent := func(requestID string, payload any) {
+	emitHarnessEvent := func(requestID string, payload any, reliable bool) {
 		raw, err := json.Marshal(payload)
 		if err != nil {
 			return
 		}
-		if wErr := writeJSON(wsMachineFrame{
+		frame := wsMachineFrame{
 			Type:      "harness_event",
 			RequestID: requestID,
 			Payload:   raw,
-		}); wErr != nil {
+		}
+		var wErr error
+		if reliable {
+			wErr = hub.writeJSONWithReconnect(ctx, frame, 20*time.Second)
+		} else {
+			wErr = hub.writeJSON(frame)
+		}
+		if wErr != nil {
 			slog.Warn("machine ws send harness_event failed", "req_id", requestID, "err", wErr)
 		}
 	}
@@ -186,7 +291,7 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 	pingDone := make(chan struct{})
 	defer close(pingDone)
 	go func() {
-		ticker := time.NewTicker(25 * time.Second)
+		ticker := time.NewTicker(20 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
@@ -195,7 +300,7 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 			case <-pingDone:
 				return
 			case <-ticker.C:
-				if err := writeJSON(map[string]string{"type": "ping"}); err != nil {
+				if err := hub.writePing(); err != nil {
 					return
 				}
 			}
@@ -251,9 +356,9 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 					cancel:      cancelRun,
 					permWaiters: make(map[string]chan acp.PermissionDecision),
 				}
-				streamsMu.Lock()
-				activeStreams[streamID] = st
-				streamsMu.Unlock()
+				hub.streamsMu.Lock()
+				hub.streams[streamID] = st
+				hub.streamsMu.Unlock()
 
 				ok := true
 				ackPayload, _ := json.Marshal(map[string]any{"started": true, "stream_id": streamID})
@@ -268,18 +373,18 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 					slog.Info("harness acp stream starting", "stream_id", requestID, "chat_id", runReq.ChatID, "harness", runReq.Harness, "model", runReq.Model)
 					defer func() {
 						stream.cancel()
-						streamsMu.Lock()
-						if cur, exists := activeStreams[requestID]; exists && cur == stream {
-							delete(activeStreams, requestID)
+						hub.streamsMu.Lock()
+						if cur, exists := hub.streams[requestID]; exists && cur == stream {
+							delete(hub.streams, requestID)
 						}
-						streamsMu.Unlock()
+						hub.streamsMu.Unlock()
 					}()
 
 					onEvent := func(ev acp.Event) {
 						emitHarnessEvent(requestID, map[string]any{
 							"type":  "acp_event",
 							"event": ev,
-						})
+						}, false)
 					}
 					onPerm := func(permCtx context.Context, permReq acp.PermissionRequest) (acp.PermissionDecision, error) {
 						permID := strings.TrimSpace(permReq.ToolCall.ToolCallID)
@@ -300,7 +405,7 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 							"type":          "permission_request",
 							"permission_id": permID,
 							"request":       permReq,
-						})
+						}, true)
 
 						select {
 						case dec := <-waitCh:
@@ -319,14 +424,14 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 							"type":   "error",
 							"error":  runErr.Error(),
 							"result": res,
-						})
+						}, true)
 						return
 					}
 					slog.Info("harness acp stream completed", "stream_id", requestID, "chat_id", runReq.ChatID, "session_id", res.SessionID, "text_len", len(res.Text))
 					emitHarnessEvent(requestID, map[string]any{
 						"type":   "completed",
 						"result": res,
-					})
+					}, true)
 				}(streamID, req, st)
 				continue
 			}
@@ -350,9 +455,9 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 			}(frame, op)
 		case "harness_control":
 			go func(f wsMachineFrame) {
-				streamsMu.Lock()
-				st := activeStreams[f.RequestID]
-				streamsMu.Unlock()
+				hub.streamsMu.Lock()
+				st := hub.streams[f.RequestID]
+				hub.streamsMu.Unlock()
 
 				switch f.Op {
 				case "cancel":
@@ -449,7 +554,7 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 								Kind:    acp.EventOptionsUpdate,
 								Options: &opts,
 							},
-						})
+						}, false)
 					}
 				}
 			}(frame)

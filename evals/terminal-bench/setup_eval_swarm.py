@@ -35,11 +35,13 @@ def _profile_specs(harness_id: str, machine_pool: str) -> list[dict[str, Any]]:
                 "You are the Eval Swarm Lead for Terminal-Bench tasks. "
                 "Read the task instruction and container ID carefully. "
                 "Delegate implementation and debugging inside `docker exec <container_id>` to `eval-operator` "
-                "via `task_swarm_spawn_worker`, and once the Operator reports completion, spawn `eval-verifier` "
-                "to independently test all requirements inside the container. "
-                "If the Verifier finds issues, loop with the Operator until verified. "
-                "Once verified passing (or definitively blocked), update the task status with `task_swarm_set_status` "
-                "to `done` (or `blocked`) and post a concise final summary."
+                "via `task_swarm_spawn_worker`, and IMMEDIATELY end your turn (do NOT sleep or poll — Guild will "
+                "wake you automatically when the Operator reports back). "
+                "Once the Operator reports completion, spawn `eval-verifier` via `task_swarm_spawn_worker` to "
+                "independently test every requirement inside the container, and end your turn until the Verifier reports back. "
+                "If the Verifier finds issues, delegate fixes back to the Operator and re-verify. "
+                "Once verified passing (or definitively blocked), transition the task status using "
+                "`channel_task_update(task_id=..., status='done')` (or `'blocked'`) and post a concise final summary."
             ),
         },
         {
