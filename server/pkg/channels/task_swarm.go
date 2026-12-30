@@ -25,7 +25,7 @@ const (
 	SwarmStatusDone    = "done"
 	SwarmStatusFailed  = "failed"
 
-	defaultSwarmMaxTurns      = 40
+	defaultSwarmMaxTurns      = 0 // 0 = unbounded unless explicitly configured
 	maxSwarmThreadTitleRunes  = 160
 	swarmThreadTitleSeparator = " · "
 )

@@ -73,8 +73,8 @@ func TestAgentSwarmsCRUDHydrationAndSlugUniqueness(t *testing.T) {
 	if created.MachinePool != "gpu-box-1" {
 		t.Fatalf("expected machine_pool 'gpu-box-1', got %q", created.MachinePool)
 	}
-	if created.MaxTurns != 30 {
-		t.Fatalf("expected default max_turns=30, got %d", created.MaxTurns)
+	if created.MaxTurns != 0 {
+		t.Fatalf("expected default unbounded max_turns=0, got %d", created.MaxTurns)
 	}
 	if created.NextInstanceSeq != 0 {
 		t.Fatalf("expected next_instance_seq=0, got %d", created.NextInstanceSeq)

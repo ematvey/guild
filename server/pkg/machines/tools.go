@@ -21,7 +21,6 @@ import (
 const (
 	maxMachineReadBytes  = 2 * 1024 * 1024 // 2 MiB exact binary read cap
 	maxMachineWriteBytes = 2 * 1024 * 1024 // 2 MiB exact binary write cap
-	maxExecCommandLen    = 4096
 	maxExecOutputBytes   = 32 * 1024
 
 	// Desktop daemon WebSocket RPC command names. Kept compatible with
@@ -872,8 +871,8 @@ func (h *ToolHandler) execMachineExec(ctx context.Context, scope *MachineCallSco
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return "Invalid machine_exec arguments.", true
 	}
-	if strings.TrimSpace(args.Command) == "" || len(args.Command) > maxExecCommandLen || strings.ContainsRune(args.Command, 0) {
-		return "Expected a non-empty command (max 4096 bytes, no NUL).", true
+	if strings.TrimSpace(args.Command) == "" || strings.ContainsRune(args.Command, 0) {
+		return "Expected a non-empty command without NUL bytes.", true
 	}
 	workdir, err := joinMachineWorkdir(scope.Folder, args.Cwd)
 	if err != nil {
@@ -881,13 +880,13 @@ func (h *ToolHandler) execMachineExec(ctx context.Context, scope *MachineCallSco
 	}
 	timeoutMs := args.TimeoutMs
 	if timeoutMs <= 0 {
-		timeoutMs = 10_000
+		timeoutMs = 120_000
 	}
 	if timeoutMs < 1_000 {
 		timeoutMs = 1_000
 	}
-	if timeoutMs > 30_000 {
-		timeoutMs = 30_000
+	if timeoutMs > 1_800_000 {
+		timeoutMs = 1_800_000
 	}
 
 	policyAllowed := false

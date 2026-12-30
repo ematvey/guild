@@ -41,7 +41,13 @@ exposes Run state and events through HTTP and SSE.
 - **`TurnWorkflow`** is keyed by Turn and runs the multi-step model and tool
   loop. Restate journals completed work so the invocation resumes across
   process restarts. Model and tool operations run outside the Thread's
-  exclusive Virtual Object handlers.
+  exclusive Virtual Object handlers. Turns have no default model step limit,
+  no command-length cap on `machine_exec`, and no hard `stuck_loop` abort:
+  tool validation errors, execution failures, and approval-judge refusals (with
+  the judge's reason) are always delivered back to the model as `is_error: true`
+  tool results so the run completes if at all possible. Background/unattended
+  runs skip the LLM approval judge and rely on static exec policy and explicit
+  `deny`/`never` rules.
 - **`CompactWorkflow`** runs manual compaction. The agent loop also compacts
   proactively before a model step when reported usage or the current
   message estimate reaches 80% of the context limit. It also retries after

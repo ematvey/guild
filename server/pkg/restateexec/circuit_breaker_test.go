@@ -186,7 +186,11 @@ func TestTurnCircuitBreakers(t *testing.T) {
 			})
 			tool(fmt.Sprintf("budget-%d", attempt), "cb_ok", fmt.Sprintf(`{"step":%d}`, attempt))
 		case "cb-stuck-fail":
-			tool(fmt.Sprintf("fail-%d", attempt), "cb_fail", `{"path":"missing.txt"}`)
+			if attempt <= 3 {
+				tool(fmt.Sprintf("fail-%d", attempt), "cb_fail", `{"path":"missing.txt"}`)
+			} else {
+				send(map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": "recovered after tool errors"}}}})
+			}
 		case "cb-stuck-osc":
 			if attempt%2 == 1 {
 				tool(fmt.Sprintf("read-%d", attempt), "cb_read", `{"file":"app.go"}`)
@@ -263,34 +267,17 @@ func TestTurnCircuitBreakers(t *testing.T) {
 		}))
 	})
 
-	t.Run("stuck_loop terminates on repeated identical failing call", func(t *testing.T) {
+	t.Run("repeated failing tool calls are delivered to model without hard abort", func(t *testing.T) {
 		res := runTurn(t, "cb-chat-stuck-fail", "cb-stuck-fail")
-		require.Equal(t, "failed", res.Status)
-		require.Contains(t, res.Error, "stuck_loop")
-		require.Contains(t, res.Error, "cb_fail")
-		require.Contains(t, res.Text, "Stopped early (stuck_loop)")
+		require.Equal(t, "completed", res.Status)
+		require.Empty(t, res.Error)
+		require.Contains(t, res.Text, "recovered after tool errors")
 
 		mu.Lock()
-		require.Equal(t, 3, seen["cb-stuck-fail"])
+		require.Equal(t, 4, seen["cb-stuck-fail"])
 		mu.Unlock()
 
 		state, err := client.State(t.Context(), "cb-chat-stuck-fail")
-		require.NoError(t, err)
-		require.Empty(t, state.ActiveTurnID)
-	})
-
-	t.Run("stuck_loop terminates on alternating oscillation loop", func(t *testing.T) {
-		res := runTurn(t, "cb-chat-stuck-osc", "cb-stuck-osc")
-		require.Equal(t, "failed", res.Status)
-		require.Contains(t, res.Error, "stuck_loop")
-		require.Contains(t, res.Error, "oscillation")
-		require.Contains(t, res.Text, "Stopped early (stuck_loop)")
-
-		mu.Lock()
-		require.Equal(t, 4, seen["cb-stuck-osc"])
-		mu.Unlock()
-
-		state, err := client.State(t.Context(), "cb-chat-stuck-osc")
 		require.NoError(t, err)
 		require.Empty(t, state.ActiveTurnID)
 	})

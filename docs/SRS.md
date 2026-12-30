@@ -555,6 +555,15 @@ the bound Org, Thread, Profile, and owning Member before executing. Revoking or
 disabling a personal MCP connection removes it from discovery and dispatch
 immediately.
 
+**SRS-46a — Harness resilience and zero arbitrary limiters.**
+Hosted Turns and Task Swarms impose no default model step limit, no default
+swarm turn cap, no `machine_exec` command-length cap, and no hard `stuck_loop`
+run abort. Tool validation errors, command failures, and interactive
+approval-judge refusals (including the judge's reason) are always delivered to
+the model as `is_error: true` tool results so runs complete whenever possible.
+Background/unattended agents skip the LLM approval judge and enforce static
+exec policy plus explicit `deny`/`never` rules.
+
 **SRS-47 — Audit.**
 App function calls, Skill publications/installs, and Member events record
 audit entries in PostgreSQL (`events`) and fan out over Core NATS

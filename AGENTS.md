@@ -196,6 +196,14 @@ only what the repo cannot tell you.
   runs itself (an MCP server in front of its data sources, a plugin for its
   own CRM) ships from its repository, and the product only carries the
   mechanism that runs it.
+- **Harness design: no artificial limiters; always deliver tool/judge errors to the model.**
+  Never add arbitrary model step limits, swarm turn caps, `machine_exec`
+  command-length limits, or hard `stuck_loop` run aborts. Tool validation
+  failures, execution errors, and approval-judge refusals (including the
+  judge's reason) must be delivered to the model as `is_error: true` tool
+  results rather than terminating the run — runs should complete if at all
+  possible. Background/unattended agents skip the LLM approval judge and rely
+  on static exec policy and explicit `deny`/`never` rules (`docs/domain/003-execution.md`).
 - **Documents and comments describe the present.** A document states what
   the system is and does now. It does not narrate a migration, name a
   retired component, explain why an earlier design was dropped, or carry a

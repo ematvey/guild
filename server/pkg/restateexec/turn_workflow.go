@@ -403,8 +403,7 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 	stop := restate.Promise[bool](ctx, "stop")
 	maxSteps := settings.EffectiveMaxSteps(w.cfg.MaxSteps)
 	maxCostUSD := settings.EffectiveMaxCostUSD()
-	stuckDetector := agentloop.NewStuckDetector()
-	for step := 1; step <= maxSteps; step++ {
+	for step := 1; maxSteps <= 0 || step <= maxSteps; step++ {
 		drain, drainErr := restate.Object[DrainResult](ctx, chatService, in.ChatID, "DrainSteers").Request(in.MessageID)
 		if drainErr != nil {
 			return false, drainErr
@@ -513,9 +512,6 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 			}
 		}
 		if len(llm.ToolCalls) == 0 {
-			if stuck, reason := stuckDetector.Observe(step, nil, nil, llm.Text); stuck {
-				return w.terminateLoop(ctx, in, result, step, "stuck_loop", reason)
-			}
 			commit, err := restate.Object[CommitResult](ctx, chatService, in.ChatID, "CommitTurnResult").Request(*result)
 			if err != nil {
 				return false, err
@@ -536,10 +532,6 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 		if err := w.runTools(ctx, in, settings, catalog, result, step, llm.ToolCalls, stop, children); err != nil {
 			fillMissingToolResults(result, llm.ToolCalls, err.Error())
 			return false, err
-		}
-		toolResults := extractStepToolResults(result.Messages, llm.ToolCalls)
-		if stuck, reason := stuckDetector.Observe(step, llm.ToolCalls, toolResults, llm.Text); stuck {
-			return w.terminateLoop(ctx, in, result, step, "stuck_loop", reason)
 		}
 		if call, count := agentloop.RepeatedToolCallStreak(result.Messages); count == 3 || count == 5 || count == 8 {
 			content := agentloop.RepeatToolReminder(call, count)

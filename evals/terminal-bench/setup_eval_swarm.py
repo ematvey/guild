@@ -225,7 +225,7 @@ def provision(
                 "IMMEDIATELY ends its turn (no sleep/polling). When Operator finishes, Lead spawns `eval-verifier` "
                 "to independently test all requirements before calling `channel_task_update(task_id, status='done')`."
             ),
-            "max_turns": 25,
+            "max_turns": 0,
             "machine_pool": machine_pool,
         },
     )
@@ -245,7 +245,7 @@ def provision(
                 "IMMEDIATELY ends its turn (no sleep/polling). When Operator finishes, Lead spawns `eval-guild-verifier` "
                 "to independently verify all requirements before calling `channel_task_update(task_id, status='done')`."
             ),
-            "max_turns": 25,
+            "max_turns": 0,
             "machine_pool": machine_pool,
         },
     )

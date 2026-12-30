@@ -208,7 +208,9 @@ type SubagentDelivery struct {
 	Parent SubmitRequest `json:"parent"`
 }
 const (
-	DefaultTurnMaxSteps   = 200
+	// DefaultTurnMaxSteps is 0 (unbounded): turns are not terminated by an
+	// arbitrary model step limit unless a Profile or Config explicitly sets one.
+	DefaultTurnMaxSteps   = 0
 	DefaultTurnMaxCostUSD = 5.0
 )
 

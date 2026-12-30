@@ -407,7 +407,11 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 			return empty, nil, "", err
 		}
 		if !approved {
-			return toolError("tool approval denied. Do not repeat the same call; change the request or ask the user."), nil, "", nil
+			msg := "tool approval denied. Do not repeat the same call; change the request or ask the user."
+			if strings.TrimSpace(note) != "" {
+				msg = fmt.Sprintf("tool approval denied (%s). Do not repeat the same call; adjust your approach or ask the user.", strings.TrimSpace(note))
+			}
+			return toolError(msg), nil, "", nil
 		}
 		approvalNote = note
 	}
@@ -688,13 +692,12 @@ func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settin
 	}
 	mode := settings.Approval.EffectiveMode(lookupName)
 	if in.Unattended {
-		switch in.SubagentApprovalMode {
-		case "auto_deny":
+		if in.SubagentApprovalMode == "auto_deny" {
 			mode = "deny"
-		case "judge_or_deny":
-			if mode != "deny" && mode != "never" {
-				mode = "approve_for_me"
-			}
+		} else if mode != "deny" && mode != "never" {
+			// Background/unattended agents do not run the LLM approval judge;
+			// static exec policy and explicit deny/never rules govern safety.
+			mode = "allow"
 		}
 	}
 	waitForMember := !in.Unattended && mode != "deny" && mode != "never" &&
@@ -709,7 +712,7 @@ func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settin
 		judgeProtocol = agentloop.OpenAIChat
 	}
 	var verdict *agentloop.JudgeVerdict
-	if !forceHuman && mode == "approve_for_me" && strings.TrimSpace(settings.Model) != "" && w.deps.LLM != nil {
+	if !in.Unattended && !forceHuman && mode == "approve_for_me" && strings.TrimSpace(settings.Model) != "" && w.deps.LLM != nil {
 		toolSpanID := eventID(in.MessageID, step, call.ID, "tool")
 		judgeSpanID := eventID(in.MessageID, step, call.ID, "judge")
 		verdict, _ = restate.Run(ctx, func(rc restate.RunContext) (*agentloop.JudgeVerdict, error) {
@@ -874,6 +877,8 @@ func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settin
 		case verdict != nil && verdict.Approve:
 			note = "[Auto-approved by approval judge]"
 		}
+	} else if verdict != nil && strings.TrimSpace(verdict.Reason) != "" {
+		note = strings.TrimSpace(verdict.Reason)
 	}
 	return decision.Approved, note, nil
 }

@@ -14,8 +14,7 @@ import (
 )
 
 const (
-	defaultAgentSwarmMaxTurns = 30
-	maxAgentSwarmMaxTurns     = 200
+	defaultAgentSwarmMaxTurns = 0 // 0 = unbounded unless explicitly configured
 	maxAgentSwarmLabelRunes   = 120
 	maxAgentSwarmSlugLen      = 64
 )
@@ -156,10 +155,7 @@ func normalizeSwarmSlug(raw, fallbackLabel string) (string, error) {
 
 func clampSwarmMaxTurns(n int) int {
 	if n <= 0 {
-		return defaultAgentSwarmMaxTurns
-	}
-	if n > maxAgentSwarmMaxTurns {
-		return maxAgentSwarmMaxTurns
+		return 0
 	}
 	return n
 }

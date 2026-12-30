@@ -359,7 +359,7 @@ func NewApp(
 	machineAdapter := &hubMachineAdapter{liveHub: liveHub, machinesStore: machinesStore}
 	toolTimeout := time.Duration(cfg.ClientToolTimeoutMs) * time.Millisecond
 	if toolTimeout <= 0 {
-		toolTimeout = 30 * time.Second
+		toolTimeout = 10 * time.Minute
 	}
 	dispatcher := machines.NewDispatcher(machineAdapter, toolTimeout)
 	machineAdapter.setDispatcher(dispatcher)
