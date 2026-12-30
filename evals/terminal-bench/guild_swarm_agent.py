@@ -38,6 +38,8 @@ class GuildSwarmAgent(BaseAgent):
         api_url: str | None = None,
         board_key: str | None = None,
         swarm_slug: str | None = None,
+        harness: str = "pi",
+        machine_id: str | None = None,
         poll_interval_sec: float = 5.0,
         timeout_sec: int = 900,
         **kwargs: Any,
@@ -47,6 +49,8 @@ class GuildSwarmAgent(BaseAgent):
         self._api_url = (api_url or os.environ.get("GUILD_API_URL", "")).rstrip("/")
         self._board_key = board_key or os.environ.get("GUILD_EVAL_BOARD", DEFAULT_BOARD_KEY)
         self._swarm_slug = swarm_slug or os.environ.get("GUILD_EVAL_SWARM", DEFAULT_SWARM_SLUG)
+        self._harness = harness
+        self._machine_id = machine_id or os.environ.get("GUILD_MACHINE_ID", "")
         self._poll_interval_sec = float(poll_interval_sec)
         self._timeout_sec = int(timeout_sec)
         self._langfuse_url = os.environ.get("LANGFUSE_BASE_URL", "").rstrip("/")
@@ -72,7 +76,14 @@ class GuildSwarmAgent(BaseAgent):
 
         started = time.monotonic()
         container_id, workdir = await resolve_container_id(environment)
-        prompt = build_container_prompt(instruction, container_id, workdir, mode="swarm")
+        prompt = build_container_prompt(
+            instruction,
+            container_id,
+            workdir,
+            mode="swarm",
+            harness=self._harness,
+            machine_id=self._machine_id,
+        )
 
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         (self.logs_dir / "prompt.txt").write_text(prompt, encoding="utf-8")

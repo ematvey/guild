@@ -15,6 +15,8 @@ REQUIRED_MODEL = "deepseek-v4.1-flash"
 REQUIRED_PROVIDER = "llm.gateway"
 DEFAULT_BOARD_KEY = "EVAL"
 DEFAULT_SWARM_SLUG = "eval-swarm"
+DEFAULT_GUILD_SWARM_SLUG = "eval-guild-swarm"
+DEFAULT_GUILD_SINGLE_PROFILE = "eval-guild-single"
 
 
 def enforce_local_deepseek(model_name: str | None) -> str:
@@ -63,25 +65,51 @@ async def resolve_container_id(environment: Any) -> tuple[str, str]:
     return raw_host, workdir
 
 
-def build_container_prompt(instruction: str, container_id: str, workdir: str, *, mode: str) -> str:
+def build_container_prompt(
+    instruction: str,
+    container_id: str,
+    workdir: str,
+    *,
+    mode: str,
+    harness: str = "pi",
+    machine_id: str = "",
+) -> str:
     """Construct the task prompt directing execution into the live Harbor Docker container."""
     role_note = (
         "You are solving a Terminal-Bench task as a single autonomous agent."
         if mode == "single"
         else (
             "You are solving a Terminal-Bench task as a Guild Swarm (Lead + Operator + Verifier). "
-            "The Lead should coordinate: delegate implementation/execution to the Operator and "
-            "have the Verifier independently run checks inside the container before marking the task `done`."
+            "The Lead should coordinate: delegate implementation/execution to the Operator via "
+            "`task_swarm_spawn_worker` and immediately end its turn (Guild wakes the Lead when the Operator finishes), "
+            "then spawn the Verifier to independently run checks inside the container before calling "
+            "`channel_task_update(task_id=..., status='done')`."
         )
     )
+    if harness == "guild":
+        target_machine = f" on machine `{machine_id}`" if machine_id else ""
+        exec_guidance = (
+            f"- The task runs inside a live Docker container{target_machine}.\n"
+            f"- Container ID: `{container_id}`\n"
+            f"- Default working directory inside the container: `{workdir}`\n"
+            "- First call `machine_list` to get the `root_id` of the connected Team Machine, then run ALL "
+            "inspection, file edits, builds, and tests inside the container via `machine_exec` with:\n"
+            f"  `docker exec {container_id} bash -lc '<command>'`\n"
+            "- Do NOT use the cloud sandbox (`/data/workspace`) for task files — the verifier grades the live "
+            f"Docker container `{container_id}` on the Team Machine.\n"
+        )
+    else:
+        exec_guidance = (
+            "- The task runs inside a live Docker container on this host.\n"
+            f"- Container ID: `{container_id}`\n"
+            f"- Default working directory inside the container: `{workdir}`\n"
+            "- ALL inspection, file edits, builds, and tests MUST be executed inside the container via:\n"
+            f"  `docker exec {container_id} bash -lc '<command>'`\n"
+        )
     return (
         f"{role_note}\n\n"
         "## Execution Environment (CRITICAL)\n"
-        f"- The task runs inside a live Docker container on this host.\n"
-        f"- Container ID: `{container_id}`\n"
-        f"- Default working directory inside the container: `{workdir}`\n"
-        f"- ALL inspection, file edits, builds, and tests MUST be executed inside the container via:\n"
-        f"  `docker exec {container_id} bash -lc '<command>'`\n"
+        f"{exec_guidance}"
         f"- To write files cleanly into the container, use `docker exec -i {container_id} tee /path/to/file <<'EOF'` "
         f"or `docker cp`.\n"
         "- Do NOT modify files on the host machine and do NOT stop, remove, or restart the container.\n"
@@ -207,6 +235,24 @@ class GuildClient:
     def get_task_comments(self, task_id: str) -> list[dict[str, Any]]:
         res = self.request("GET", f"/api/v1/tasks/{task_id}/comments")
         return res.get("comments", res) if isinstance(res, dict) else (res or [])
+
+    # --- Headless Runs & Machines ---
+    def create_run(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.request("POST", "/api/v1/runs", body=payload)
+
+    def get_run(self, run_id: str) -> dict[str, Any]:
+        return self.request("GET", f"/api/v1/runs/{run_id}")
+
+    def list_machines(self) -> list[dict[str, Any]]:
+        res = self.request("GET", "/api/v1/machines")
+        return res.get("machines", []) if isinstance(res, dict) else []
+
+    def add_machine_root(self, machine_id: str, folder: str, label: str) -> dict[str, Any]:
+        return self.request(
+            "POST",
+            f"/api/v1/machines/{machine_id}/roots",
+            body={"folder": folder, "label": label},
+        )
 
 
 def load_token_from_env_or_file(

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a Terminal-Bench side-by-side comparison of Single Agent vs Guild Swarm (local DeepSeek only)."""
+"""Run a Terminal-Bench 4-way comparison: Pi Single, Pi Swarm, Guild Single, Guild Swarm (local DeepSeek only)."""
 
 from __future__ import annotations
 
@@ -12,14 +12,41 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from common import DEFAULT_BOARD_KEY, DEFAULT_SWARM_SLUG, REQUIRED_MODEL
+from common import (
+    DEFAULT_BOARD_KEY,
+    DEFAULT_GUILD_SINGLE_PROFILE,
+    DEFAULT_GUILD_SWARM_SLUG,
+    DEFAULT_SWARM_SLUG,
+    REQUIRED_MODEL,
+)
 
 DEFAULT_DATASET = "terminal-bench/terminal-bench@latest"
-DEFAULT_SMOKE_TASKS = [
-    "html-js-filter",
-    "session-window-debug",
-    "data-anonymization",
-]
+
+SUITES: dict[str, list[str]] = {
+    "smoke": [
+        "bun-sourcemap-leak",
+        "mvcc-lsm-compaction",
+        "session-window-debug",
+    ],
+    "extended": [
+        "photonic-waveguide-routing",
+        "bun-sourcemap-leak",
+        "interleaved-vigenere",
+        "pretrain-shard-corruption",
+        "mvcc-lsm-compaction",
+        "kv-live-surgery",
+        "sound-change-cascade",
+        "wal-recovery-ordering",
+        "session-window-debug",
+        "data-anonymization",
+    ],
+}
+
+MODE_ALIASES = {
+    "single": "pi-single",
+    "swarm": "pi-swarm",
+}
+ALL_MODES = ("pi-single", "pi-swarm", "guild-single", "guild-swarm")
 
 
 def _find_harbor_bin() -> str:
@@ -43,25 +70,48 @@ def _run_harbor_mode(
     timeout_sec: int,
     api_url: str,
     board_key: str,
-    swarm_slug: str,
+    pi_swarm_slug: str,
+    guild_swarm_slug: str,
+    guild_single_profile: str,
+    machine_id: str,
     thinking: str,
 ) -> Path:
     eval_dir = Path(__file__).resolve().parent
     harbor_bin = _find_harbor_bin()
 
-    if mode == "single":
+    if mode == "pi-single":
         agent_path = "guild_single_agent:GuildSingleAgent"
         agent_kwargs = [
             f"timeout_sec={timeout_sec}",
             f"thinking={thinking}",
         ]
-    elif mode == "swarm":
+    elif mode == "pi-swarm":
         agent_path = "guild_swarm_agent:GuildSwarmAgent"
         agent_kwargs = [
             f"timeout_sec={timeout_sec}",
             f"api_url={api_url}",
             f"board_key={board_key}",
-            f"swarm_slug={swarm_slug}",
+            f"swarm_slug={pi_swarm_slug}",
+            "harness=pi",
+            f"machine_id={machine_id}",
+        ]
+    elif mode == "guild-single":
+        agent_path = "guild_harness_single_agent:GuildHarnessSingleAgent"
+        agent_kwargs = [
+            f"timeout_sec={timeout_sec}",
+            f"api_url={api_url}",
+            f"profile_slug={guild_single_profile}",
+            f"machine_id={machine_id}",
+        ]
+    elif mode == "guild-swarm":
+        agent_path = "guild_swarm_agent:GuildSwarmAgent"
+        agent_kwargs = [
+            f"timeout_sec={timeout_sec}",
+            f"api_url={api_url}",
+            f"board_key={board_key}",
+            f"swarm_slug={guild_swarm_slug}",
+            "harness=guild",
+            f"machine_id={machine_id}",
         ]
     else:
         raise ValueError(f"Unsupported mode: {mode}")
@@ -117,7 +167,6 @@ def _extract_reward(trial_data: dict[str, Any]) -> float | None:
 
 
 def _parse_job_results(job_dir: Path) -> dict[str, dict[str, Any]]:
-    """Parse Harbor trial result.json files and agent summary JSONs from a job directory."""
     records: dict[str, dict[str, Any]] = {}
     if not job_dir.is_dir():
         return records
@@ -139,8 +188,7 @@ def _parse_job_results(job_dir: Path) -> dict[str, dict[str, Any]]:
         agent_res = data.get("agent_result") or {}
         meta = agent_res.get("metadata") or {}
 
-        # Also check on-disk agent summary files in case Harbor omitted metadata on timeout/error.
-        for fname in ("single_agent_summary.json", "swarm_summary.json"):
+        for fname in ("single_agent_summary.json", "swarm_summary.json", "guild_single_summary.json"):
             summary_path = trial_dir / "agent" / fname
             if summary_path.is_file():
                 try:
@@ -172,13 +220,11 @@ def _parse_job_results(job_dir: Path) -> dict[str, dict[str, Any]]:
             "input_tokens": agent_res.get("n_input_tokens") or meta.get("input_tokens"),
             "output_tokens": agent_res.get("n_output_tokens") or meta.get("output_tokens"),
             "task_key": meta.get("task_key"),
-            "task_status": meta.get("task_status"),
+            "task_status": meta.get("task_status") or meta.get("run_status"),
             "task_url": meta.get("task_url"),
             "members": meta.get("members") or [],
-            "thread_links": meta.get("thread_links") or [],
-            "langfuse_url": meta.get("langfuse_url"),
             "timed_out": bool(meta.get("timed_out")),
-            "error": (exc_info or {}).get("exception_message") if isinstance(exc_info, dict) else None,
+            "error": (exc_info or {}).get("exception_message") if isinstance(exc_info, dict) else meta.get("error"),
         }
         prev = records.get(task_name)
         if prev is None or (prev.get("reward") is None and rec.get("reward") is not None):
@@ -186,112 +232,65 @@ def _parse_job_results(job_dir: Path) -> dict[str, dict[str, Any]]:
     return records
 
 
-def _fmt_members(members: list[dict[str, Any]]) -> str:
-    if not members:
-        return "-"
-    parts = []
-    for m in members:
-        handle = m.get("handle") or m.get("profile_slug") or "?"
-        turns = m.get("turns")
-        status = m.get("status") or ""
-        parts.append(f"@{handle}({turns if turns is not None else '?'}t,{status})")
-    return ", ".join(parts)
-
-
-def _fmt_result(rec: dict[str, Any] | None) -> str:
+def _fmt_cell(rec: dict[str, Any] | None) -> str:
     if not rec:
         return "-"
     if rec.get("reward") is None:
-        return "ERR" if rec.get("error") else "N/A"
-    return f"PASS ({rec['reward']:.1f})" if rec["passed"] else f"FAIL ({rec['reward']:.1f})"
+        status = "ERR" if rec.get("error") else "N/A"
+    else:
+        status = f"**PASS**" if rec["passed"] else "FAIL"
+    dur = f"{rec['elapsed_sec']:.0f}s" if rec.get("elapsed_sec") is not None else "?"
+    turns = f"{rec['turns']}t" if rec.get("turns") is not None else ""
+    extra = f" ({dur}" + (f", {turns}" if turns else "") + ")"
+    if rec.get("task_key") and rec.get("task_url"):
+        return f"{status}{extra} [{rec['task_key']}]({rec['task_url']})"
+    return f"{status}{extra}"
 
 
 def render_markdown_report(
     *,
     dataset: str,
     tasks: list[str],
-    single: dict[str, dict[str, Any]],
-    swarm: dict[str, dict[str, Any]],
+    results_by_mode: dict[str, dict[str, dict[str, Any]]],
+    modes: list[str],
 ) -> str:
+    header_cols = ["Task"] + [f"`{m}`" for m in modes]
     lines = [
-        "# Terminal-Bench Comparison: Single Agent vs Guild Swarm (Local DeepSeek Only)",
+        "# Terminal-Bench Evaluation Matrix (Local DeepSeek Only)",
         "",
         f"- **Dataset**: `{dataset}`",
-        f"- **Model**: `{REQUIRED_MODEL}` (Single Agent & all Swarm members)",
-        f"- **Tasks**: {', '.join(f'`{t}`' for t in tasks)}",
+        f"- **Model**: `{REQUIRED_MODEL}` (all modes & all Swarm members)",
+        f"- **Tasks ({len(tasks)})**: {', '.join(f'`{t}`' for t in tasks)}",
         "",
-        "| Task | Single Result | Single Time | Single Turns | Swarm Result | Swarm Time | Swarm Turns | Swarm Members | Links |",
-        "| --- | --- | ---: | ---: | --- | ---: | ---: | --- | --- |",
+        "| " + " | ".join(header_cols) + " |",
+        "| " + " | ".join(["---"] * len(header_cols)) + " |",
     ]
 
-    s_pass = 0
-    w_pass = 0
-    s_time_total = 0.0
-    w_time_total = 0.0
-    s_count = 0
-    w_count = 0
-
     for t in tasks:
-        sr = single.get(t)
-        wr = swarm.get(t)
-        if sr:
-            s_count += 1
-            if sr["passed"]:
-                s_pass += 1
-            if sr.get("elapsed_sec") is not None:
-                s_time_total += float(sr["elapsed_sec"])
-        if wr:
-            w_count += 1
-            if wr["passed"]:
-                w_pass += 1
-            if wr.get("elapsed_sec") is not None:
-                w_time_total += float(wr["elapsed_sec"])
-
-        s_dur = f"{sr['elapsed_sec']:.1f}s" if sr and sr.get("elapsed_sec") is not None else "-"
-        w_dur = f"{wr['elapsed_sec']:.1f}s" if wr and wr.get("elapsed_sec") is not None else "-"
-        s_turns = str(sr["turns"]) if sr and sr.get("turns") is not None else "-"
-        w_turns = str(wr["turns"]) if wr and wr.get("turns") is not None else "-"
-        members_str = _fmt_members(wr.get("members") or []) if wr else "-"
-
-        links = []
-        if wr and wr.get("task_url"):
-            links.append(f"[{wr.get('task_key') or 'Task'}]({wr['task_url']})")
-        if wr and wr.get("langfuse_url"):
-            links.append(f"[Langfuse]({wr['langfuse_url']})")
-        links_str = " · ".join(links) if links else "-"
-
-        lines.append(
-            f"| `{t}` | {_fmt_result(sr)} | {s_dur} | {s_turns} | "
-            f"{_fmt_result(wr)} | {w_dur} | {w_turns} | {members_str} | {links_str} |"
-        )
+        row = [f"`{t}`"] + [_fmt_cell(results_by_mode.get(m, {}).get(t)) for m in modes]
+        lines.append("| " + " | ".join(row) + " |")
 
     lines.append("")
     lines.append("## Summary")
-    if s_count:
-        lines.append(
-            f"- **Single Agent (`{REQUIRED_MODEL}`)**: {s_pass}/{s_count} passed "
-            f"({100.0 * s_pass / s_count:.1f}%), total {s_time_total:.1f}s"
-        )
-    if w_count:
-        lines.append(
-            f"- **Guild Swarm (`{REQUIRED_MODEL}`)**: {w_pass}/{w_count} passed "
-            f"({100.0 * w_pass / w_count:.1f}%), total {w_time_total:.1f}s"
-        )
+    for m in modes:
+        recs = results_by_mode.get(m, {})
+        graded = [recs[t] for t in tasks if t in recs and recs[t].get("reward") is not None]
+        passed = sum(1 for r in graded if r["passed"])
+        total_t = sum(float(r["elapsed_sec"]) for r in graded if r.get("elapsed_sec") is not None)
+        pct = (100.0 * passed / len(graded)) if graded else 0.0
+        lines.append(f"- **`{m}`**: {passed}/{len(graded)} passed ({pct:.1f}%), total {total_t:.1f}s")
     return "\n".join(lines) + "\n"
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", default=DEFAULT_DATASET)
-    parser.add_argument(
-        "--tasks",
-        default=",".join(DEFAULT_SMOKE_TASKS),
-        help="Comma-separated Terminal-Bench task names",
-    )
+    parser.add_argument("--suite", choices=sorted(SUITES.keys()), default="smoke")
+    parser.add_argument("--tasks", default="", help="Optional comma-separated override of --suite")
     parser.add_argument(
         "--modes",
-        default="single,swarm",
-        help="Comma-separated modes to run: single, swarm",
+        default=",".join(ALL_MODES),
+        help="Comma-separated modes: pi-single, pi-swarm, guild-single, guild-swarm",
     )
     parser.add_argument("--jobs-dir", default="jobs/terminal-bench-compare")
     parser.add_argument("--run-id", default=datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S"))
@@ -301,65 +300,53 @@ def main() -> int:
     parser.add_argument("--api-url", default=os.environ.get("GUILD_API_URL", ""))
     parser.add_argument("--board-key", default=os.environ.get("GUILD_EVAL_BOARD", DEFAULT_BOARD_KEY))
     parser.add_argument("--swarm-slug", default=os.environ.get("GUILD_EVAL_SWARM", DEFAULT_SWARM_SLUG))
-    parser.add_argument("--report-only", action="store_true", help="Skip harbor runs and render from existing jobs-dir")
+    parser.add_argument("--guild-swarm-slug", default=os.environ.get("GUILD_EVAL_GUILD_SWARM", DEFAULT_GUILD_SWARM_SLUG))
+    parser.add_argument("--guild-single-profile", default=os.environ.get("GUILD_SINGLE_PROFILE", DEFAULT_GUILD_SINGLE_PROFILE))
+    parser.add_argument("--machine-id", default=os.environ.get("GUILD_MACHINE_ID", ""))
+    parser.add_argument("--report-only", action="store_true")
     args = parser.parse_args()
 
-    tasks = [t.strip() for t in args.tasks.split(",") if t.strip()]
-    modes = [m.strip() for m in args.modes.split(",") if m.strip()]
+    tasks = [t.strip() for t in args.tasks.split(",") if t.strip()] if args.tasks else list(SUITES[args.suite])
+    modes = [MODE_ALIASES.get(m.strip(), m.strip()) for m in args.modes.split(",") if m.strip()]
     jobs_dir = Path(args.jobs_dir).resolve()
     jobs_dir.mkdir(parents=True, exist_ok=True)
 
-    single_job_dir = jobs_dir / f"{args.run_id}-single"
-    swarm_job_dir = jobs_dir / f"{args.run_id}-swarm"
-
-    if not args.report_only:
-        if "single" in modes:
+    results_by_mode: dict[str, dict[str, dict[str, Any]]] = {}
+    for m in modes:
+        job_dir = jobs_dir / f"{args.run_id}-{m}"
+        if not args.report_only:
             _run_harbor_mode(
-                mode="single",
+                mode=m,
                 dataset=args.dataset,
                 tasks=tasks,
                 jobs_dir=jobs_dir,
-                job_name=single_job_dir.name,
+                job_name=job_dir.name,
                 concurrency=args.concurrency,
                 timeout_sec=args.timeout_sec,
                 api_url=args.api_url,
                 board_key=args.board_key,
-                swarm_slug=args.swarm_slug,
+                pi_swarm_slug=args.swarm_slug,
+                guild_swarm_slug=args.guild_swarm_slug,
+                guild_single_profile=args.guild_single_profile,
+                machine_id=args.machine_id,
                 thinking=args.thinking,
             )
-        if "swarm" in modes:
-            _run_harbor_mode(
-                mode="swarm",
-                dataset=args.dataset,
-                tasks=tasks,
-                jobs_dir=jobs_dir,
-                job_name=swarm_job_dir.name,
-                concurrency=args.concurrency,
-                timeout_sec=args.timeout_sec,
-                api_url=args.api_url,
-                board_key=args.board_key,
-                swarm_slug=args.swarm_slug,
-                thinking=args.thinking,
-            )
-
-    single_results = _parse_job_results(single_job_dir)
-    swarm_results = _parse_job_results(swarm_job_dir)
+        results_by_mode[m] = _parse_job_results(job_dir)
 
     report_md = render_markdown_report(
         dataset=args.dataset,
         tasks=tasks,
-        single=single_results,
-        swarm=swarm_results,
+        results_by_mode=results_by_mode,
+        modes=modes,
     )
     report_json = {
         "run_id": args.run_id,
         "dataset": args.dataset,
         "model": REQUIRED_MODEL,
         "tasks": tasks,
-        "single": single_results,
-        "swarm": swarm_results,
+        "modes": modes,
+        "results": results_by_mode,
     }
-
     (jobs_dir / f"{args.run_id}-report.json").write_text(json.dumps(report_json, indent=2), encoding="utf-8")
     (jobs_dir / f"{args.run_id}-report.md").write_text(report_md, encoding="utf-8")
     print("\n" + report_md)
