@@ -40,7 +40,7 @@ import (
 	"guild.dev/server/pkg/threads"
 )
 
-const defaultClientToolTimeout = 300 * time.Second
+const defaultClientToolTimeout = 30 * time.Minute
 
 func workerCallback[T any](mux *http.ServeMux, path, key string, fn func(http.ResponseWriter, *http.Request, T)) {
 	mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
@@ -572,7 +572,7 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 				actor.ToolAllowlist, actor.ToolDenylist,
 			)
 			result := agentloop.ToolResult{Content: content, IsError: failed}
-			resolveCtx, resolveCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			resolveCtx, resolveCancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer resolveCancel()
 			if err := ingress.ResolveMachineResult(resolveCtx, req.AwakeableID, result); err != nil {
 				logger.Warn("paired Machine result could not be delivered", "error", err)
@@ -1314,7 +1314,7 @@ func registerExternalHarnessCallbacks(
 			"working_dir":       req.WorkingDir,
 		}
 		if trimmedAPIURL := strings.TrimRight(strings.TrimSpace(apiURL), "/"); trimmedAPIURL != "" && key != "" {
-			if mcpTok, tokErr := mintExternalHarnessMCPToken(key, req.OrgID, req.UserID, req.ChatID, req.ProfileID, 30*time.Minute); tokErr == nil {
+			if mcpTok, tokErr := mintExternalHarnessMCPToken(key, req.OrgID, req.UserID, req.ChatID, req.ProfileID, 4*time.Hour); tokErr == nil {
 				startPayload["mcp_servers"] = []acp.MCPServerConfig{{
 					Name: "guild",
 					Type: "http",

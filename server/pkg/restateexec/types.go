@@ -210,8 +210,10 @@ type SubagentDelivery struct {
 const (
 	// DefaultTurnMaxSteps is 0 (unbounded): turns are not terminated by an
 	// arbitrary model step limit unless a Profile or Config explicitly sets one.
-	DefaultTurnMaxSteps   = 0
-	DefaultTurnMaxCostUSD = 5.0
+	DefaultTurnMaxSteps = 0
+	// DefaultTurnMaxCostUSD is 0 (unbounded): per-turn USD circuit breaking is
+	// opt-in per Profile/Route; Guild Gateway monthly budgets are authoritative.
+	DefaultTurnMaxCostUSD = 0
 )
 
 type TurnSettings struct {
@@ -471,8 +473,18 @@ func computeModelCostUSD(settings TurnSettings, usage agentloop.Usage) float64 {
 	if settings.PricePerMTokInUSD <= 0 && settings.PricePerMTokOutUSD <= 0 {
 		return 0
 	}
-	return (float64(usage.InputTokens)/1_000_000.0)*settings.PricePerMTokInUSD +
-		(float64(usage.OutputTokens)/1_000_000.0)*settings.PricePerMTokOutUSD
+	nonCachedIn := usage.InputTokens - usage.CachedTokens
+	if nonCachedIn < 0 {
+		nonCachedIn = 0
+	}
+	cachedIn := usage.CachedTokens
+	if cachedIn < 0 {
+		cachedIn = 0
+	}
+	// Discount cached input tokens (standard 0.1x rate when separate cached pricing is not configured).
+	inCost := (float64(nonCachedIn)/1_000_000.0)*settings.PricePerMTokInUSD +
+		(float64(cachedIn)/1_000_000.0)*(settings.PricePerMTokInUSD*0.1)
+	return inCost + (float64(usage.OutputTokens)/1_000_000.0)*settings.PricePerMTokOutUSD
 }
 
 type PushNotifier interface {

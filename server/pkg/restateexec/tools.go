@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -316,7 +317,7 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 	if prepareErr == nil {
 		server, name = prepared.Route.ServerName, prepared.Route.RawToolName
 	}
-	if prepared.Immediate != nil && catalog.Deferred {
+	if prepared.Immediate != nil {
 		return *prepared.Immediate, nil, "", nil
 	}
 	builtin := isBuiltinTool(call.Name)
@@ -326,6 +327,9 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 	}
 	if prepareErr != nil && !builtin && !slices.ContainsFunc(settings.Tools, func(tool agentloop.ToolDef) bool { return tool.Name == call.Name }) {
 		return toolError(prepareErr.Error()), nil, "", nil
+	}
+	if strings.TrimSpace(call.Arguments) == "" {
+		call.Arguments = "{}"
 	}
 	if !json.Valid([]byte(call.Arguments)) {
 		return toolError("invalid tool arguments. Supply a JSON object that matches the tool schema."), nil, "", nil
@@ -1011,18 +1015,21 @@ func (w *TurnWorkflow) boundOutput(ctx context.Context, in TurnInput, step int, 
 		return toolExecution{Result: out, Sandbox: sandbox}, err
 	}
 	var workspacePath string
+	// Spilling large tool outputs to the sandbox workspace is best-effort: never
+	// discard a succeeded tool result if sandbox Ensure or workspace write fails.
 	if len(out.Content) > maxToolOutputHistoryBytes && w.deps.Sandbox != nil {
 		if writer, ok := w.deps.Sandbox.(SandboxWorkspaceWriter); ok {
-			ensured, ensureErr := w.deps.Sandbox.Ensure(ctx, in, sandbox)
-			if ensureErr != nil {
-				return toolExecution{}, ensureErr
+			if ensured, ensureErr := w.deps.Sandbox.Ensure(ctx, in, sandbox); ensureErr != nil {
+				slog.Warn("tool output spill skipped: sandbox ensure failed", "chat_id", in.ChatID, "tool", call.Name, "err", ensureErr)
+			} else {
+				sandbox = ensured
+				path, id := toolOutputWorkspacePath(in, step, call)
+				if writeErr := writer.WriteWorkspaceFile(ctx, sandbox, path, out.Content, id); writeErr != nil {
+					slog.Warn("tool output spill skipped: workspace write failed", "chat_id", in.ChatID, "tool", call.Name, "err", writeErr)
+				} else {
+					workspacePath = path
+				}
 			}
-			sandbox = ensured
-			path, id := toolOutputWorkspacePath(in, step, call)
-			if writeErr := writer.WriteWorkspaceFile(ctx, sandbox, path, out.Content, id); writeErr != nil {
-				return toolExecution{}, writeErr
-			}
-			workspacePath = path
 		}
 	}
 	out.Content = agentloop.BoundToolResultWithFile(out.Content, workspacePath)

@@ -171,7 +171,7 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 		if metadata != nil {
 			src = strings.TrimSpace(metadata["source"])
 		}
-		isInternal := metadata != nil && (strings.EqualFold(strings.TrimSpace(metadata["internal"]), "true") || isInternalRunSource(src))
+		isInternal := unattended || (metadata != nil && (strings.EqualFold(strings.TrimSpace(metadata["internal"]), "true") || isInternalRunSource(src)))
 		if isInternal {
 			title := ""
 			if metadata != nil && (src == "task_swarm_lead" || src == "channel_task") {
@@ -243,9 +243,13 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 			}
 		}
 	}
+	modelOverride := ""
+	if metadata != nil {
+		modelOverride = strings.TrimSpace(metadata["model"])
+	}
 	command, err := a.Ingress.Submit(ctx, chat, SubmitRequest{
 		MessageID: crypto.UUIDv7(), OrgID: org, UserID: user, ChatID: chat, Kind: "headless_run",
-		Text: text, Principal: principal, ProfileID: &profile.ID, AttachmentIDs: attachments, Unattended: unattended, Metadata: metadata,
+		Text: text, Principal: principal, ProfileID: &profile.ID, ModelOverride: modelOverride, AttachmentIDs: attachments, Unattended: unattended, Metadata: metadata,
 	})
 	if err != nil {
 		return nil, nil, apiError(err)

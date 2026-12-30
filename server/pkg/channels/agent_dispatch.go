@@ -864,7 +864,7 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 		replyBody = fmt.Sprintf("Task \"%s\" could not be completed: %s", ev.Task.Title, conciseErr(msg))
 	} else {
 		replyBody = strings.TrimSpace(res.FinalText)
-		if replyBody == "" {
+		if replyBody == "" && leadMember == nil {
 			replyBody = fmt.Sprintf("Completed task \"%s\".", ev.Task.Title)
 		}
 	}

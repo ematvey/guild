@@ -347,16 +347,23 @@ func isContextOverflowError(err error) bool {
 		"context_window_exceeded",
 		"maximum context",
 		"prompt is too long",
+		"prompt too long",
 		"input is too long",
 		"too many tokens",
+		"too many input tokens",
+		"input token count",
 		"exceeds the context window",
 		"exceeds context window",
 		"context window",
 		"max_tokens_exceeded",
+		"tokens_limit_reached",
 		"token limit",
 		"maximum token",
+		"maximum number of tokens",
+		"reduce the length",
 		"request too large",
 		"payload too large",
+		"body size limit",
 	} {
 		if strings.Contains(combined, needle) {
 			return true

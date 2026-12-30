@@ -630,8 +630,8 @@ func (s *Store) ClaimSwarmMemberForTurn(ctx context.Context, orgID, taskID, memb
 // and marked pending, or false if it is no longer working.
 func (s *Store) MarkSwarmMemberPendingWakeup(ctx context.Context, orgID, taskID, memberID, note string) (bool, error) {
 	trimmed := strings.TrimSpace(note)
-	if len(trimmed) > 500 {
-		trimmed = trimmed[:500]
+	if runes := []rune(trimmed); len(runes) > 500 {
+		trimmed = string(runes[:500])
 	}
 	tag, err := s.pool.Exec(ctx,
 		`UPDATE task_swarm_members

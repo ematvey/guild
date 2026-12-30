@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"mime"
+	"net/http"
 	"strings"
 )
 
@@ -159,7 +159,7 @@ func (c *LLMClient) buildRequest(ctx context.Context, req LLMStepRequest) ([]byt
 		return nil, &PermanentError{err}
 	}
 	if len(raw) > 16<<20 {
-		return nil, &PermanentError{errors.New("model request exceeds gateway body size limit")}
+		return nil, &LLMError{StatusCode: http.StatusRequestEntityTooLarge, Code: "request_too_large", Message: "model request exceeds gateway body size limit"}
 	}
 	return raw, nil
 }
@@ -210,7 +210,9 @@ func wireMessages(protocol LLMProtocol, m ModelMessage, blocks []wireObject) ([]
 		for _, call := range m.ToolCalls {
 			args, err := decodeToolArguments(call.Arguments)
 			if err != nil {
-				return nil, fmt.Errorf("encode tool %q: %w", call.Name, err)
+				// Sanitize historical malformed tool arguments so a recoverable
+				// model syntax error never bricks subsequent steps on Anthropic.
+				args = map[string]any{}
 			}
 			blocks = append(blocks, wireObject{"type": "tool_use", "id": call.ID, "name": call.Name, "input": args})
 		}

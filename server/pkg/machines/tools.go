@@ -338,7 +338,7 @@ func (h *ToolHandler) ToolDefinitions(allow, deny []string) []map[string]any {
 					"root_id":    map[string]any{"type": "string"},
 					"command":    map[string]any{"type": "string"},
 					"cwd":        map[string]any{"type": "string"},
-					"timeout_ms": map[string]any{"type": "integer", "minimum": 1000, "maximum": 30000},
+					"timeout_ms": map[string]any{"type": "integer", "minimum": 1000, "maximum": 1800000},
 				},
 			},
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false},
@@ -926,20 +926,43 @@ func (h *ToolHandler) execMachineExec(ctx context.Context, scope *MachineCallSco
 		return h.dispatchErrorText(err), true
 	}
 	if out.IsError {
-		msg := out.Error
-		if msg == "" {
-			msg = out.Content
+		msg := strings.TrimSpace(out.Error)
+		content := strings.TrimSpace(out.Content)
+		if msg != "" && content != "" && !strings.Contains(msg, content) {
+			msg = msg + "\n" + content
+		} else if msg == "" {
+			msg = content
 		}
 		if msg == "" {
 			msg = "The paired Machine could not execute this command."
 		}
-		return msg, true
+		return truncateExecOutputHeadTail(msg, maxExecOutputBytes), true
 	}
-	text := out.Content
-	if len(text) > maxExecOutputBytes {
-		text = text[:maxExecOutputBytes]
+	return truncateExecOutputHeadTail(out.Content, maxExecOutputBytes), false
+}
+
+// truncateExecOutputHeadTail bounds command output using UTF-8-safe head+tail
+// retention with an explicit omission marker so trailing errors/stack traces are preserved.
+func truncateExecOutputHeadTail(s string, maxBytes int) string {
+	if len(s) <= maxBytes || maxBytes <= 0 {
+		return s
 	}
-	return text, false
+	headBudget := maxBytes / 3
+	tailBudget := maxBytes - headBudget
+	head := s[:headBudget]
+	for len(head) > 0 && !utf8.ValidString(head) {
+		head = head[:len(head)-1]
+	}
+	tailStart := len(s) - tailBudget
+	for tailStart < len(s) && !utf8.RuneStart(s[tailStart]) {
+		tailStart++
+	}
+	tail := s[tailStart:]
+	omitted := len(s) - len(head) - len(tail)
+	if omitted <= 0 {
+		return s
+	}
+	return fmt.Sprintf("%s\n\n... [%d bytes of command output omitted; showing head and tail] ...\n\n%s", head, omitted, tail)
 }
 
 func (h *ToolHandler) claimTurnApproval(ctx context.Context, scope *MachineCallScope, tool string, canonicalArgs any) (bool, error) {

@@ -141,7 +141,7 @@ func (p *LLMProxy) HandleProxy(w http.ResponseWriter, r *http.Request, caller *C
 
 	defaultsApplied := applyRouteDefaults(payload, endpointPath, route)
 	if endpointPath == "/messages" && proto == "anthropic" && caller.internalRunID != "" && payload["max_tokens"] == nil {
-		payload["max_tokens"] = 4096
+		payload["max_tokens"] = 16384
 		defaultsApplied = true
 	}
 

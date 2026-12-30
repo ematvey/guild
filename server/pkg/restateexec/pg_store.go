@@ -275,8 +275,10 @@ func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings,
 	if profile != nil {
 		model = profile.ModelRoute
 	}
-	if in.SubagentID != "" && in.ModelOverride != "" {
-		model = in.ModelOverride
+	if strings.TrimSpace(in.ModelOverride) != "" {
+		model = strings.TrimSpace(in.ModelOverride)
+	} else if in.Metadata != nil && strings.TrimSpace(in.Metadata["model"]) != "" {
+		model = strings.TrimSpace(in.Metadata["model"])
 	}
 	if model == "" || model == "default" {
 		model, err = s.Runtime.ResolveOrgDefaultModelRoute(ctx, in.OrgID)
@@ -304,10 +306,14 @@ func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings,
 			strings.EqualFold(strings.TrimSpace(in.Metadata["session_mode"]), "per_task")) {
 			sessionMode = "per_task"
 		}
+		machinePool := profile.MachinePool
+		if in.Metadata != nil && strings.TrimSpace(in.Metadata["machine_pool"]) != "" {
+			machinePool = strings.TrimSpace(in.Metadata["machine_pool"])
+		}
 		out = TurnSettings{Model: model, Protocol: agentloop.OpenAIChat, SystemPrompt: profile.SystemPrompt, EgressProfile: profile.EgressProfile,
 			Principal: resolvedPrincipal, ProfileID: profile.ID, ProfileSlug: profile.Slug, SubagentRole: subagentRole,
 			RuntimeKind: profile.RuntimeKind, SessionMode: sessionMode,
-			ExternalHarness: profile.ExternalHarness, MachinePool: profile.MachinePool,
+			ExternalHarness: profile.ExternalHarness, MachinePool: machinePool,
 			CanInvoke: profile.CanInvoke,
 			PricePerMTokInUSD: pricePerMTokInUSD, PricePerMTokOutUSD: pricePerMTokOutUSD,
 			Policy: profileToolPolicy(profile.MCPPolicy, in)}
@@ -422,7 +428,7 @@ func teamAllowed(allowedTeams []string, principal gateway.CallerIdentity) bool {
 func (s *PGStore) prepareAdmit(ctx context.Context, in SubmitRequest) (runtime.RuntimeTurnInput, SubmitRequest, error) {
 	var owns bool
 	if err := s.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM chats c JOIN users u ON u.id=$2 AND u.org_id=c.org_id AND u.active
-  WHERE c.id=$1 AND c.org_id=$3 AND c.user_id=u.id AND c.deleted_at IS NULL)`, in.ChatID, in.UserID, in.OrgID).Scan(&owns); err != nil {
+  WHERE c.id=$1 AND c.org_id=$3 AND (c.user_id=u.id OR c.internal = TRUE) AND c.deleted_at IS NULL)`, in.ChatID, in.UserID, in.OrgID).Scan(&owns); err != nil {
 		return runtime.RuntimeTurnInput{}, in, err
 	}
 	if !owns {

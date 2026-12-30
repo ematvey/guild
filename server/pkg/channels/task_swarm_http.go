@@ -200,6 +200,9 @@ func (h *Handler) handleReviewTask(w http.ResponseWriter, r *http.Request) {
 		// Wake the Swarm Lead (if present) or fall back to task runner / comment trigger.
 		if h.swarmDispatcher != nil {
 			if lead, lerr := h.store.LookupSwarmLead(r.Context(), c.OrgID, taskID); lerr == nil && lead != nil {
+				if lead.Status == SwarmStatusDone || lead.Status == SwarmStatusPaused {
+					_, _ = h.store.UpdateSwarmMemberState(r.Context(), c.OrgID, taskID, lead.ID, SwarmStatusIdle, "", false)
+				}
 				msgCopy := comment
 				go h.swarmDispatcher.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
 					OrgID:          c.OrgID,

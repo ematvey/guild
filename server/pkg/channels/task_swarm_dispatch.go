@@ -81,8 +81,8 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 			sender = "@" + ev.TriggerMessage.SenderHandle
 		}
 		body := strings.TrimSpace(ev.TriggerMessage.Body)
-		if len(body) > 200 {
-			body = body[:200] + "..."
+		if runes := []rune(body); len(runes) > 200 {
+			body = string(runes[:200]) + "..."
 		}
 		if sender != "" {
 			triggerNote = fmt.Sprintf("Message from %s: %s", sender, body)
@@ -303,6 +303,43 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 
 	if failed {
 		d.store.RecordTaskEvent(postCtx, ev.OrgID, task.ID, nil, &member.ProfileID, member.Handle, replyBody)
+		// Wake the Swarm Lead on worker failure so recoverable worker errors never
+		// silently deadlock the swarm (SRS-46a).
+		if member.Role != SwarmRoleLead {
+			latestClosed := false
+			if d.store.pool != nil {
+				var curStatus string
+				if qerr := d.store.pool.QueryRow(postCtx, `SELECT status FROM channel_tasks WHERE id = $1::uuid AND org_id = $2::uuid`, task.ID, ev.OrgID).Scan(&curStatus); qerr == nil {
+					latestClosed = isClosedTaskStatus(curStatus)
+				}
+			}
+			if !latestClosed {
+				if latestSwarm, serr := d.store.GetTaskSwarmInternal(postCtx, ev.OrgID, task.ID); serr == nil && !latestSwarm.Paused {
+					if latestSwarm.MaxTurns <= 0 || latestSwarm.TotalTurns < latestSwarm.MaxTurns {
+						for _, m := range latestSwarm.Members {
+							if m.Role != SwarmRoleLead || m.ID == member.ID {
+								continue
+							}
+							if m.Status == SwarmStatusPaused || m.Status == SwarmStatusDone {
+								break
+							}
+							leadID := m.ID
+							trigger := fmt.Sprintf("Worker @%s failed (%s). Inspect the error, retry or delegate to another worker, or mark the task blocked if unrecoverable.", member.Handle, replyBody)
+							go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
+								OrgID:          ev.OrgID,
+								TaskID:         task.ID,
+								MemberID:       leadID,
+								CallerUserID:   ev.CallerUserID,
+								CallerIsAdmin:  ev.CallerIsAdmin,
+								TriggerSummary: trigger,
+								PostFinalText:  false,
+							})
+							break
+						}
+					}
+				}
+			}
+		}
 		return
 	}
 
@@ -316,6 +353,11 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 			bodyToPost = fmt.Sprintf("@%s finished its turn without posting a text summary.", member.Handle)
 		}
 		if bodyToPost != "" {
+			if runes := []rune(bodyToPost); len(runes) > maxTaskCommentRunes-128 {
+				head := string(runes[:(maxTaskCommentRunes-128)/3])
+				tail := string(runes[len(runes)-(maxTaskCommentRunes-128)*2/3:])
+				bodyToPost = fmt.Sprintf("%s\n\n... [%d chars omitted] ...\n\n%s", head, len(runes)-(maxTaskCommentRunes-128), tail)
+			}
 			posted, postErr := d.store.PostSwarmMessage(postCtx, ev.OrgID, task.ID, PostSwarmMessageInput{
 				ProfileID:      member.ProfileID,
 				ProfileLabel:   member.ProfileLabel,
@@ -330,7 +372,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 				Body: bodyToPost,
 			})
 			if postErr != nil {
-				d.logger.Warn("swarm member post reply failed", "task_id", task.ID, "handle", member.Handle, "err", postErr)
+				d.logger.Warn("swarm member post reply failed; continuing to Lead wakeup", "task_id", task.ID, "handle", member.Handle, "err", postErr)
 			} else {
 				postedMsg = &posted
 				d.WakeSwarmPeersForMessage(context.Background(), ev.OrgID, task.ID, ev.CallerUserID, ev.CallerIsAdmin, posted)
@@ -405,7 +447,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 					CallerUserID:   ev.CallerUserID,
 					CallerIsAdmin:  ev.CallerIsAdmin,
 					TriggerSummary: summary,
-					PostFinalText:  false,
+					PostFinalText:  member.Role != SwarmRoleLead,
 				})
 			}
 		}
@@ -531,6 +573,13 @@ func (d *AgentDispatcher) WakeSwarmPeersForMessage(ctx context.Context, orgID, t
 		if targetID == senderID {
 			return
 		}
+		targetPostFinal := true
+		for _, m := range swarm.Members {
+			if m.ID == targetID && m.Role == SwarmRoleLead {
+				targetPostFinal = false
+				break
+			}
+		}
 		msgCopy := msg
 		go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
 			OrgID:          orgID,
@@ -539,7 +588,7 @@ func (d *AgentDispatcher) WakeSwarmPeersForMessage(ctx context.Context, orgID, t
 			CallerUserID:   callerUserID,
 			CallerIsAdmin:  callerIsAdmin,
 			TriggerMessage: &msgCopy,
-			PostFinalText:  false,
+			PostFinalText:  targetPostFinal,
 		})
 		return
 	}
@@ -569,7 +618,7 @@ func (d *AgentDispatcher) WakeSwarmPeersForMessage(ctx context.Context, orgID, t
 				CallerUserID:   callerUserID,
 				CallerIsAdmin:  callerIsAdmin,
 				TriggerMessage: &msgCopy,
-				PostFinalText:  false,
+				PostFinalText:  m.Role != SwarmRoleLead,
 			})
 		}
 	}

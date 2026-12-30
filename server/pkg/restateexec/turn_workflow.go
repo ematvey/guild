@@ -394,9 +394,10 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 			return result, terminal(err)
 		}, restate.WithName("discover-mcp-tools"), restate.WithMaxRetryAttempts(3))
 		if err != nil {
-			return false, err
+			slog.Warn("mcp tool discovery failed; continuing without discovered MCP tools", "chat_id", in.ChatID, "err", err)
+		} else {
+			catalog = found
 		}
-		catalog = found
 	}
 	result.Occupancy.ContextLimit = settings.ContextLimit
 	result.Occupancy.Model = settings.Model
@@ -428,13 +429,13 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 			} else if agentloop.ShouldCompact(result.Occupancy, result.Messages) {
 				w.phaseStep(ctx, in, step, "compacting")
 				if err := w.deps.compact(ctx, in, settings, catalog, result, step, agentloop.CompactProactive); err != nil {
-					return false, err
+					slog.Warn("proactive compaction failed; proceeding without compaction", "chat_id", in.ChatID, "step", step, "err", err)
 				}
 			}
 		} else if agentloop.ShouldCompact(result.Occupancy, result.Messages) {
 			w.phaseStep(ctx, in, step, "compacting")
 			if err := w.deps.compact(ctx, in, settings, catalog, result, step, agentloop.CompactProactive); err != nil {
-				return false, err
+				slog.Warn("proactive compaction failed; proceeding without compaction", "chat_id", in.ChatID, "step", step, "err", err)
 			}
 		}
 		if err := w.ensureContextMessages(ctx, in, settings, catalog, result, step); err != nil {
@@ -489,12 +490,25 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 			return false, nil
 		}
 		if llm.Truncated {
-			for _, call := range llm.ToolCalls {
-				result.Messages = append(result.Messages, agentloop.ModelMessage{Role: "tool", ToolCallID: call.ID, Name: call.Name, Text: "Tool execution was skipped because the model response was truncated.", IsError: true})
+			if len(llm.ToolCalls) > 0 {
+				for _, call := range llm.ToolCalls {
+					result.Messages = append(result.Messages, agentloop.ModelMessage{
+						Role:       "tool",
+						ToolCallID: call.ID,
+						Name:       call.Name,
+						Text:       "Error: your response hit the maximum output token limit and was truncated before tool arguments completed. Split large edits, files, or commands into smaller incremental steps and continue.",
+						IsError:    true,
+					})
+				}
+				continue
 			}
-			result.Status = "failed"
-			result.Error = "output_truncated: model response reached maximum output token limit (truncated)"
-			return false, nil
+			// Pure text was truncated without tool calls; nudge the model to continue
+			// rather than aborting the turn.
+			result.Messages = append(result.Messages, agentloop.ModelMessage{
+				Role: "user",
+				Text: "Your previous response was truncated at the output token limit. Continue directly from where you left off and finish the task.",
+			})
+			continue
 		}
 		if maxCostUSD > 0 {
 			if costUSD := computeModelCostUSD(settings, result.Usage); costUSD > maxCostUSD {
@@ -890,7 +904,7 @@ func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, sett
 		Traceparent:     w.deps.traceparent(RootTraceID(in.SubmitRequest), llmSpanID),
 	}
 	return restate.Run(ctx, func(rc restate.RunContext) (modelStep, error) {
-		bounded, cancel := context.WithTimeout(rc, 5*time.Minute)
+		bounded, cancel := context.WithTimeout(rc, 15*time.Minute)
 		defer cancel()
 		batch, flush := newStepPublisher(w.deps.Live, in.ChatID, in.MessageID, step)
 		defer flush()
@@ -945,7 +959,10 @@ func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, sett
 			})
 		}
 		return modelStep{LLMStepResult: result, CompletedAt: finished}, terminal(err)
-	}, restate.WithName(fmt.Sprintf("llm-step-%d%s", step, suffix)), restate.WithMaxRetryAttempts(3))
+	}, restate.WithName(fmt.Sprintf("llm-step-%d%s", step, suffix)),
+		restate.WithInitialRetryInterval(1*time.Second),
+		restate.WithMaxRetryInterval(30*time.Second),
+		restate.WithMaxRetryAttempts(8))
 }
 
 func (w *TurnWorkflow) commitStep(ctx restate.WorkflowContext, in TurnInput, step int, llm agentloop.LLMStepResult) error {
