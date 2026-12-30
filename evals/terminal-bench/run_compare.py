@@ -24,21 +24,21 @@ DEFAULT_DATASET = "terminal-bench/terminal-bench@latest"
 
 SUITES: dict[str, list[str]] = {
     "smoke": [
-        "bun-sourcemap-leak",
-        "mvcc-lsm-compaction",
+        "photonic-waveguide-routing",
+        "pretrain-shard-corruption",
         "session-window-debug",
     ],
     "extended": [
         "photonic-waveguide-routing",
-        "bun-sourcemap-leak",
-        "interleaved-vigenere",
+        "payments-pipeline-fix",
         "pretrain-shard-corruption",
-        "mvcc-lsm-compaction",
         "kv-live-surgery",
         "sound-change-cascade",
-        "wal-recovery-ordering",
+        "production-planning",
+        "mp-checkpoint-consolidation",
         "session-window-debug",
-        "data-anonymization",
+        "fin-saccr-rwa",
+        "telecom-entity-resolution",
     ],
 }
 

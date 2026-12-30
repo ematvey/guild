@@ -23,7 +23,7 @@ from common import (
     resolve_container_id,
 )
 
-TERMINAL_RUN_STATUSES = {"completed", "failed", "cancelled", "stopped", "error"}
+TERMINAL_RUN_STATUSES = {"succeeded", "completed", "failed", "cancelled", "stopped", "error"}
 
 
 class GuildHarnessSingleAgent(BaseAgent):
@@ -85,13 +85,18 @@ class GuildHarnessSingleAgent(BaseAgent):
         created = await asyncio.to_thread(
             client.create_run,
             {
-                "profile_slug": self._profile_slug,
+                "profile": self._profile_slug,
                 "text": prompt,
                 "unattended": True,
             },
         )
-        run_id = created.get("id") or created.get("run_id") or ""
-        chat_id = created.get("chat_id") or created.get("thread_id") or ""
+        run_id = created.get("run_id") or created.get("id") or ""
+        chat_id = created.get("thread_id") or created.get("chat_id") or ""
+        actual_profile = created.get("profile") or ""
+        if actual_profile and actual_profile != self._profile_slug:
+            raise RuntimeError(
+                f"Refusing mismatched profile: requested {self._profile_slug!r}, server resolved {actual_profile!r}"
+            )
         if not run_id:
             raise RuntimeError(f"POST /api/v1/runs did not return a run id: {created}")
         self.logger.info("Started Guild harness run %s (chat=%s) for container %s", run_id, chat_id, container_id)
