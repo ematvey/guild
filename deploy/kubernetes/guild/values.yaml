@@ -44,18 +44,18 @@ restate:
   storageClassName: ""
   partitions: 4
   memory:
-    rocksdbTotal: "256 MiB"
-    recordCache: "16 MiB"
-    invokerLimit: "128 MiB"
-    dataServiceLimit: "32 MiB"
-    queryEngineSize: "64 MiB"
+    rocksdbTotal: "2 GiB"
+    recordCache: "256 MiB"
+    invokerLimit: "1.5 GiB"
+    dataServiceLimit: "256 MiB"
+    queryEngineSize: "1 GiB"
   resources:
     requests:
-      cpu: "100m"
-      memory: "256Mi"
+      cpu: "500m"
+      memory: "2Gi"
     limits:
-      cpu: "1000m"
-      memory: "1Gi"
+      cpu: "4000m"
+      memory: "8Gi"
   retention:
     journal: "1h"
     idempotency: "1h"
