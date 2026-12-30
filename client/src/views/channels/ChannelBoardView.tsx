@@ -1265,7 +1265,7 @@ export function ChannelBoardView({
                         >
                           <div className="flex items-start justify-between gap-2">
                             <p
-                              className={`line-clamp-2 min-w-0 flex-1 text-sm font-medium leading-snug ${
+                              className={`min-w-0 flex-1 text-sm font-medium leading-snug [overflow-wrap:anywhere] ${
                                 isDone
                                   ? "text-muted-foreground line-through"
                                   : "text-foreground"
@@ -1277,12 +1277,6 @@ export function ChannelBoardView({
                               {renderTaskOverflowMenu(task)}
                             </div>
                           </div>
-
-                          {task.description.trim() && (
-                            <p className="mt-1 line-clamp-1 text-xs text-muted-foreground/75">
-                              {task.description.trim().replace(/\s+/g, " ")}
-                            </p>
-                          )}
 
                           {contextLabel && (
                             <FadeText className="mt-1.5 text-xs text-muted-foreground/75">
