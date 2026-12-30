@@ -234,9 +234,9 @@ export function AgentMemoryWorkspace({
         </span>
       </div>
 
-      <div className="flex min-h-[420px] flex-col overflow-hidden rounded-lg border border-border/50 bg-background md:h-[480px] md:flex-row">
+      <div className="flex min-h-[480px] flex-col overflow-hidden rounded-lg border border-border/50 bg-background md:h-[580px] md:flex-row">
         {/* Left pane: File tree, filter, inline creator, Dreaming status */}
-        <div className="flex w-full shrink-0 flex-col border-b border-border/50 md:w-56 md:border-b-0 md:border-r">
+        <div className="flex w-full shrink-0 flex-col border-b border-border/50 md:w-60 md:border-b-0 md:border-r">
           {/* Filter + New note */}
           <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-border/40 px-2.5">
             <Icon icon={Search01Icon} className="size-3.5 shrink-0 text-muted-foreground/65" aria-hidden="true" />

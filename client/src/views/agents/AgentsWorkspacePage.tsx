@@ -988,7 +988,7 @@ export function AgentsWorkspacePage({
           data-scrollable
           className="px-6 py-7 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:overscroll-none lg:px-10"
         >
-          <div className="mx-auto max-w-2xl space-y-6">
+          <div className="mx-auto max-w-3xl space-y-6">
             {/* Inline borderless title + @handle + summary */}
             <div className="space-y-1.5">
               <input
@@ -1128,25 +1128,25 @@ export function AgentsWorkspacePage({
                 </div>
               )}
             </section>
-
-            {/* Built-in per-agent Memory & Dreaming workspace */}
-            {!isCreating && selectedProfile && (
-              <>
-                <div className="h-px bg-border/40" />
-                <AgentMemoryWorkspace
-                  files={memoryFiles}
-                  dreamRuns={dreamRuns}
-                  lastDreamAt={lastDreamAt}
-                  loading={loadingMemory}
-                  dreaming={dreaming}
-                  isAdmin={isAdmin}
-                  onSaveFile={handleSaveMemoryFile}
-                  onDeleteFile={handleDeleteMemoryFile}
-                  onDreamNow={handleDreamNow}
-                />
-              </>
-            )}
           </div>
+
+          {/* Built-in per-agent Memory & Dreaming workspace — full canvas width for split file tree + editor */}
+          {!isCreating && selectedProfile && (
+            <div className="mx-auto mt-8 max-w-5xl space-y-6">
+              <div className="h-px bg-border/40" />
+              <AgentMemoryWorkspace
+                files={memoryFiles}
+                dreamRuns={dreamRuns}
+                lastDreamAt={lastDreamAt}
+                loading={loadingMemory}
+                dreaming={dreaming}
+                isAdmin={isAdmin}
+                onSaveFile={handleSaveMemoryFile}
+                onDeleteFile={handleDeleteMemoryFile}
+                onDreamNow={handleDreamNow}
+              />
+            </div>
+          )}
         </div>
 
         {/* Right: Drag-resizable Properties inspector rail */}
