@@ -175,8 +175,7 @@ function ThreadView(props: ThreadProps) {
   const personalSettingsRoute = isPersonalSettingsRoute(route);
   const inSettingsMode = personalSettingsRoute || (orgRoute && role === "admin");
   const openDrawerFromContent = isMobile ? openDrawer : undefined;
-  const collapsedTrafficInset =
-    !isMobile && !inSettingsMode && sidebarEffectiveCollapsed && OVERLAY_TITLE_BAR;
+  const collapsedTrafficInset = !isMobile && !inSettingsMode && sidebarEffectiveCollapsed && OVERLAY_TITLE_BAR;
   const mobileShellValue = useMemo(
     () => ({
       openDrawer: isMobile ? openDrawer : undefined,
@@ -914,103 +913,103 @@ function ThreadView(props: ThreadProps) {
         className="guild-sidebar-theme fixed inset-0 flex flex-col bg-background text-foreground"
       >
         <div className="flex min-h-0 flex-1">
-        <ThreadSidebar
-          route={route}
-          pushRoute={pushRoute}
-          isMobile={isMobile}
-          mobileOpen={open}
-          onMobileOpenChange={setOpen}
-          sidebar={sidebarState}
-          sidebarScrolled={sidebarScrolled}
-          setSidebarScrolled={setSidebarScrolled}
-          historyFilter={route.historyFilter}
-          chatId={route.chatId}
-          projectId={route.projectId}
-          projectsDestination={projectsDestination}
-          onOpenChannel={openChannel}
-          onOpenChannelsHome={openChannelsHome}
-          onNewChannel={openCreateChannel}
-          onNewChat={newChat}
-          onNewChatInProject={newChatInProject}
-          onOpenProject={openProject}
-          onHistoryFilter={selectHistoryFilter}
-          onOpenChat={openChat}
-          onOpenChatDeleted={leaveDeletedChat}
-          onNewProject={openCreateProject}
-          onTabChange={isMobile ? mobileSwitchTab : switchTab}
-          onOpenSettings={openSettingsSection}
-          onOpenOrgSettings={role === "admin" ? openOrgSettings : undefined}
-          onBackToApp={backToApp}
+          <ThreadSidebar
+            route={route}
+            pushRoute={pushRoute}
+            isMobile={isMobile}
+            mobileOpen={open}
+            onMobileOpenChange={setOpen}
+            sidebar={sidebarState}
+            sidebarScrolled={sidebarScrolled}
+            setSidebarScrolled={setSidebarScrolled}
+            historyFilter={route.historyFilter}
+            chatId={route.chatId}
+            projectId={route.projectId}
+            projectsDestination={projectsDestination}
+            onOpenChannel={openChannel}
+            onOpenChannelsHome={openChannelsHome}
+            onNewChannel={openCreateChannel}
+            onNewChat={newChat}
+            onNewChatInProject={newChatInProject}
+            onOpenProject={openProject}
+            onHistoryFilter={selectHistoryFilter}
+            onOpenChat={openChat}
+            onOpenChatDeleted={leaveDeletedChat}
+            onNewProject={openCreateProject}
+            onTabChange={isMobile ? mobileSwitchTab : switchTab}
+            onOpenSettings={openSettingsSection}
+            onOpenOrgSettings={role === "admin" ? openOrgSettings : undefined}
+            onBackToApp={backToApp}
+            onOpenConnections={openConnections}
+            onOpenAttention={openAttention}
+            onOpenTasks={openTasks}
+            onNewBoard={() => {
+              setOpen(false);
+              pushRoute({
+                ...CHAT_ROOT,
+                tasksPage: true,
+                tasksBoardId: null,
+                tasksBoardNew: true,
+                tasksTaskId: null,
+                tasksBoardSettings: false,
+                tasksBoardSettingsColumn: null,
+              });
+            }}
+            onEffectiveCollapsedChange={setSidebarEffectiveCollapsed}
+            email={email}
+            displayName={displayName}
+            avatarUrl={avatarUrl}
+            role={role}
+            memberId={pushed?.id ?? null}
+            onSignOut={onSignOut}
+            onAddWorkspace={onAddWorkspace}
+          />
+          <ChatPanel
+            email={email}
+            role={role}
+            onSignOut={onSignOut}
+            route={route}
+            pushRoute={pushRoute}
+            routePage={routePage}
+            hasTopHeader={false}
+            sidebarCollapsed={sidebarState.collapsed}
+            isMobile={isMobile}
+            openDrawerFromContent={openDrawerFromContent}
+            onOpenSettingsSection={openSettingsSection}
+            onOpenChat={openChat}
+            onOpenSpaceDoc={openSpaceDoc}
+            onNewChat={newChat}
+            onExpandSidebar={expandSidebar}
+            onCloseCreateProject={onCloseCreateProject}
+            createProjectOpen={createProjectOpen}
+            onboarded={onboarded}
+            onOnboarded={onOnboarded}
+            bridgeRef={chatBridgeRef}
+          />
+        </div>
+
+        <CreateChannelDialog
+          open={createChannelOpen}
+          onOpenChange={setCreateChannelOpen}
+          onCreated={(channel) => openChannel(channel.id)}
+        />
+
+        <OnboardingConnectionsDialog
+          accountKey={email}
           onOpenConnections={openConnections}
-          onOpenAttention={openAttention}
-          onOpenTasks={openTasks}
-          onNewBoard={() => {
-            setOpen(false);
-            pushRoute({
-              ...CHAT_ROOT,
-              tasksPage: true,
-              tasksBoardId: null,
-              tasksBoardNew: true,
-              tasksTaskId: null,
-              tasksBoardSettings: false,
-              tasksBoardSettingsColumn: null,
-            });
-          }}
-          onEffectiveCollapsedChange={setSidebarEffectiveCollapsed}
-          email={email}
-          displayName={displayName}
-          avatarUrl={avatarUrl}
-          role={role}
-          memberId={pushed?.id ?? null}
-          onSignOut={onSignOut}
-          onAddWorkspace={onAddWorkspace}
+          suppress={
+            route.connectionsPage === true ||
+            route.attentionPage === true ||
+            route.tasksPage === true ||
+            route.agentsPage === true ||
+            route.overlay !== null ||
+            !onboarded ||
+            createProjectOpen ||
+            route.searchOpen === true ||
+            route.settingsSection !== null ||
+            orgRoute
+          }
         />
-        <ChatPanel
-          email={email}
-          role={role}
-          onSignOut={onSignOut}
-          route={route}
-          pushRoute={pushRoute}
-          routePage={routePage}
-          hasTopHeader={false}
-          sidebarCollapsed={sidebarState.collapsed}
-          isMobile={isMobile}
-          openDrawerFromContent={openDrawerFromContent}
-          onOpenSettingsSection={openSettingsSection}
-          onOpenChat={openChat}
-          onOpenSpaceDoc={openSpaceDoc}
-          onNewChat={newChat}
-          onExpandSidebar={expandSidebar}
-          onCloseCreateProject={onCloseCreateProject}
-          createProjectOpen={createProjectOpen}
-          onboarded={onboarded}
-          onOnboarded={onOnboarded}
-          bridgeRef={chatBridgeRef}
-        />
-      </div>
-
-      <CreateChannelDialog
-        open={createChannelOpen}
-        onOpenChange={setCreateChannelOpen}
-        onCreated={(channel) => openChannel(channel.id)}
-      />
-
-      <OnboardingConnectionsDialog
-        accountKey={email}
-        onOpenConnections={openConnections}
-        suppress={
-          route.connectionsPage === true ||
-          route.attentionPage === true ||
-          route.tasksPage === true ||
-          route.agentsPage === true ||
-          route.overlay !== null ||
-          !onboarded ||
-          createProjectOpen ||
-          route.searchOpen === true ||
-          route.settingsSection !== null ||
-          orgRoute
-        }
-      />
       </div>
     </MobileShellContext.Provider>
   );

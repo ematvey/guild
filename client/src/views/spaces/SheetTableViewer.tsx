@@ -295,7 +295,10 @@ export function SheetTableViewer({
 
       {/* Multi-sheet tabs for Excel / ODS */}
       {!isDelimited && sheets.length > 1 && (
-        <div data-scrollable className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border/70 bg-background px-4 py-1.5 sm:px-8">
+        <div
+          data-scrollable
+          className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border/70 bg-background px-4 py-1.5 sm:px-8"
+        >
           {sheets.map((sheet, idx) => {
             const active = idx === activeSheetIdx;
             return (
@@ -321,7 +324,10 @@ export function SheetTableViewer({
         {isDelimited ? (
           showRaw ? (
             rawText !== null ? (
-              <pre data-scrollable className="overflow-x-auto rounded-xl border border-border bg-muted/25 p-4 font-mono text-sm leading-relaxed text-foreground">
+              <pre
+                data-scrollable
+                className="overflow-x-auto rounded-xl border border-border bg-muted/25 p-4 font-mono text-sm leading-relaxed text-foreground"
+              >
                 {rawText}
               </pre>
             ) : (

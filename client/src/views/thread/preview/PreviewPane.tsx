@@ -129,7 +129,10 @@ export function PreviewBody({ source }: { source: PreviewSource | null }) {
   }
   if (view === "text") {
     return (
-      <pre data-scrollable className="h-full overflow-auto whitespace-pre-wrap break-words px-5 pb-6 pt-20 text-sm text-foreground">
+      <pre
+        data-scrollable
+        className="h-full overflow-auto whitespace-pre-wrap break-words px-5 pb-6 pt-20 text-sm text-foreground"
+      >
         {text ?? "Opening…"}
       </pre>
     );

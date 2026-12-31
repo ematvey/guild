@@ -3,51 +3,18 @@
 // an explicit Save / Revert configuration modal and a reusable rule editor
 // shared with BoardSettingsPage.
 
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type TextareaHTMLAttributes,
-} from "react";
-import {
-  Add01Icon,
-  ArrowRight01Icon,
-  Delete02Icon,
-  Robot01Icon,
-  Tick02Icon,
-} from "@hugeicons/core-free-icons";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type TextareaHTMLAttributes } from "react";
+import { Add01Icon, ArrowRight01Icon, Delete02Icon, Robot01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import type { WorkProfile } from "@guild/wire/rest";
 import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@guild/ui/components/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
 import { FadeText } from "@guild/ui/components/fade-text";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@guild/ui/components/select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import { Spinner } from "@guild/ui/components/spinner";
 import { toast } from "sonner";
-import {
-  listBoardStatusesByBoard,
-  upsertBoardStatusByBoard,
-} from "../../lib/api/boards";
-import {
-  upsertBoardStatus,
-  type BoardStatus,
-  type UpsertBoardStatusRequest,
-} from "../../lib/api/channel-tasks";
+import { listBoardStatusesByBoard, upsertBoardStatusByBoard } from "../../lib/api/boards";
+import { upsertBoardStatus, type BoardStatus, type UpsertBoardStatusRequest } from "../../lib/api/channel-tasks";
 import { CompactMarkdownEditor } from "../spaces/editor/CompactMarkdownEditor";
 
 export interface ColumnWorkflowRule {
@@ -143,9 +110,7 @@ export function createDefaultWorkflowRule(defaultProfileId = ""): ColumnWorkflow
   };
 }
 
-export function initialRulesFromBoardStatus(
-  status: BoardStatusWithWorkflow,
-): ColumnWorkflowRule[] {
+export function initialRulesFromBoardStatus(status: BoardStatusWithWorkflow): ColumnWorkflowRule[] {
   if (Array.isArray(status.workflow_rules) && status.workflow_rules.length > 0) {
     return status.workflow_rules.map((r) => ({
       id: r.id,
@@ -176,11 +141,7 @@ export function initialRulesFromBoardStatus(
   }));
 }
 
-export function AutoGrowTextarea({
-  value,
-  className = "",
-  ...props
-}: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+export function AutoGrowTextarea({ value, className = "", ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
   const ref = useRef<HTMLTextAreaElement>(null);
 
   useLayoutEffect(() => {
@@ -232,9 +193,7 @@ export function ColumnColorPicker({
           >
             <span className={`size-2 shrink-0 rounded-full ${color.dotClass}`} aria-hidden="true" />
             <span>{color.label}</span>
-            {selected && (
-              <Icon icon={Tick02Icon} className="size-3 shrink-0 text-foreground" aria-hidden="true" />
-            )}
+            {selected && <Icon icon={Tick02Icon} className="size-3 shrink-0 text-foreground" aria-hidden="true" />}
           </button>
         );
       })}
@@ -303,9 +262,7 @@ export function ColumnWorkflowRulesEditor({
 
       {rules.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border/60 px-4 py-5 text-center">
-          <p className="text-xs text-muted-foreground">
-            No workflow rules configured for this column yet.
-          </p>
+          <p className="text-xs text-muted-foreground">No workflow rules configured for this column yet.</p>
           <p className="mt-1 text-xs text-muted-foreground/75">
             Add a rule so an agent automatically claims tasks, spawns a swarm worker, or gets notified.
           </p>
@@ -315,10 +272,7 @@ export function ColumnWorkflowRulesEditor({
           {rules.map((rule, index) => {
             const selectedProfile = profiles.find((p) => p.id === rule.profile_id);
             return (
-              <div
-                key={rule.id}
-                className="space-y-3 rounded-lg border border-border/50 bg-muted/10 p-3.5"
-              >
+              <div key={rule.id} className="space-y-3 rounded-lg border border-border/50 bg-muted/10 p-3.5">
                 {/* Rule header: agent selector, enabled switch, remove */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -451,9 +405,7 @@ export function ColumnWorkflowRulesEditor({
                   </div>
 
                   <div className="space-y-1">
-                    <label className="block text-xs text-muted-foreground">
-                      Only when moved from
-                    </label>
+                    <label className="block text-xs text-muted-foreground">Only when moved from</label>
                     <Select
                       disabled={disabled}
                       value={rule.condition_source_status || ANY_SOURCE_VALUE}
@@ -480,9 +432,7 @@ export function ColumnWorkflowRulesEditor({
                   </div>
 
                   <div className="space-y-1">
-                    <label className="block text-xs text-muted-foreground">
-                      Target column on completion
-                    </label>
+                    <label className="block text-xs text-muted-foreground">Target column on completion</label>
                     <Select
                       disabled={disabled}
                       value={rule.auto_move_to_status || SELF_DIRECTED_TARGET_VALUE}
@@ -527,9 +477,7 @@ export function ColumnWorkflowRulesEditor({
                   </label>
 
                   <div className="space-y-1">
-                    <label className="block text-xs text-muted-foreground">
-                      Title contains (optional)
-                    </label>
+                    <label className="block text-xs text-muted-foreground">Title contains (optional)</label>
                     <input
                       type="text"
                       disabled={disabled}
@@ -547,9 +495,7 @@ export function ColumnWorkflowRulesEditor({
 
                 {/* Custom instructions */}
                 <div className="space-y-1">
-                  <label className="block text-xs text-muted-foreground">
-                    Custom instructions (optional)
-                  </label>
+                  <label className="block text-xs text-muted-foreground">Custom instructions (optional)</label>
                   <CompactMarkdownEditor
                     docKey={`workflow-rule:${currentColumnSlug ?? "col"}:${rule.id}`}
                     value={rule.instructions}
@@ -614,17 +560,12 @@ export function ColumnWorkflowDialog({
   onOpenBoardSettings: (columnSlug?: string) => void;
 }) {
   const [draft, setDraft] = useState<ColumnDialogDraft>(() =>
-    column
-      ? buildDraftFromColumn(column)
-      : { label: "", color: "muted", description: "", rules: [] },
+    column ? buildDraftFromColumn(column) : { label: "", color: "muted", description: "", rules: [] },
   );
   const [savedDraft, setSavedDraft] = useState<ColumnDialogDraft>(draft);
   const [saving, setSaving] = useState(false);
 
-  const isDirty = useMemo(
-    () => JSON.stringify(draft) !== JSON.stringify(savedDraft),
-    [draft, savedDraft],
-  );
+  const isDirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(savedDraft), [draft, savedDraft]);
   const isDirtyRef = useRef(false);
   isDirtyRef.current = isDirty;
   const lastHydratedKeyRef = useRef<string | null>(null);
@@ -677,17 +618,10 @@ export function ColumnWorkflowDialog({
       };
       let updated: BoardStatus[];
       if (boardId) {
-        await upsertBoardStatusByBoard(
-          boardId,
-          column.slug,
-          payload as UpsertBoardStatusRequest,
-        );
+        await upsertBoardStatusByBoard(boardId, column.slug, payload as UpsertBoardStatusRequest);
         updated = await listBoardStatusesByBoard(boardId);
       } else if (channelId) {
-        updated = await upsertBoardStatus(
-          channelId,
-          payload as UpsertBoardStatusRequest,
-        );
+        updated = await upsertBoardStatus(channelId, payload as UpsertBoardStatusRequest);
       } else {
         return;
       }
@@ -722,19 +656,14 @@ export function ColumnWorkflowDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[85dvh] max-w-2xl flex-col gap-0 overflow-hidden p-0">
         <DialogHeader className="shrink-0 border-b border-border/50 px-6 py-4 pr-12">
-          <DialogTitle className="text-base font-semibold text-foreground">
-            Column Workflow
-          </DialogTitle>
+          <DialogTitle className="text-base font-semibold text-foreground">Column Workflow</DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
             Configure column details and automated agent rules for{" "}
             <span className="font-medium text-foreground">{column.label}</span>.
           </DialogDescription>
         </DialogHeader>
 
-        <div
-          data-scrollable
-          className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-none px-6 py-5"
-        >
+        <div data-scrollable className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-none px-6 py-5">
           {/* Column name */}
           <div className="space-y-1.5">
             <label className="block text-xs text-muted-foreground">Column name</label>
@@ -769,16 +698,12 @@ export function ColumnWorkflowDialog({
 
           {/* Description */}
           <div className="space-y-1.5">
-            <label className="block text-xs text-muted-foreground">
-              Description (optional)
-            </label>
+            <label className="block text-xs text-muted-foreground">Description (optional)</label>
             <AutoGrowTextarea
               rows={2}
               value={draft.description}
               disabled={saving}
-              onChange={(e) =>
-                setDraft((prev) => ({ ...prev, description: e.target.value }))
-              }
+              onChange={(e) => setDraft((prev) => ({ ...prev, description: e.target.value }))}
               placeholder="Describe what belongs in this column or when tasks should move here…"
               aria-label="Column description"
               className="min-h-[52px] rounded-md border border-border/60 bg-background px-2.5 py-2 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground/60"

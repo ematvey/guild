@@ -669,13 +669,11 @@ export function GlobalSearchPalette({
     [closeAnd, onNavigate, onOpenChat, onOpenProject, openRoutine],
   );
 
-  const activeChannels = useMemo(
-    () => (channels ?? []).filter((ch) => !ch.archived),
-    [channels],
-  );
+  const activeChannels = useMemo(() => (channels ?? []).filter((ch) => !ch.archived), [channels]);
 
   const matchedChannels = useMemo(
-    () => (normalizedQuery === "" ? activeChannels : activeChannels.filter((ch) => matchesChannel(ch, normalizedQuery))),
+    () =>
+      normalizedQuery === "" ? activeChannels : activeChannels.filter((ch) => matchesChannel(ch, normalizedQuery)),
     [activeChannels, normalizedQuery],
   );
 
@@ -945,21 +943,13 @@ export function GlobalSearchPalette({
       pushSection(
         "channels",
         "Channels",
-        matchedChannels
-          .slice(0, tab === "all" ? 5 : matchedChannels.length)
-          .map(channelToItem),
+        matchedChannels.slice(0, tab === "all" ? 5 : matchedChannels.length).map(channelToItem),
       );
     }
 
     // 1c. Tasks (instant local match from channelTasksStore).
     if (includeTab("tasks")) {
-      pushSection(
-        "tasks",
-        "Tasks",
-        matchedTasks
-          .slice(0, tab === "all" ? 5 : matchedTasks.length)
-          .map(taskToItem),
-      );
+      pushSection("tasks", "Tasks", matchedTasks.slice(0, tab === "all" ? 5 : matchedTasks.length).map(taskToItem));
     }
 
     // 1d. Boards (instant local match from listBoards).
@@ -967,23 +957,14 @@ export function GlobalSearchPalette({
       pushSection(
         "boards",
         "Boards",
-        matchedBoards
-          .slice(0, tab === "all" ? 5 : matchedBoards.length)
-          .map(boardToItem),
+        matchedBoards.slice(0, tab === "all" ? 5 : matchedBoards.length).map(boardToItem),
       );
     }
 
     // 1e. Agents & Swarms (instant local match from workProfilesStore + listSwarms).
     if (includeTab("agents")) {
-      const combinedAgents = [
-        ...matchedProfiles.map(profileToItem),
-        ...matchedSwarms.map(swarmToItem),
-      ];
-      pushSection(
-        "agents",
-        "Agents & swarms",
-        combinedAgents.slice(0, tab === "all" ? 5 : combinedAgents.length),
-      );
+      const combinedAgents = [...matchedProfiles.map(profileToItem), ...matchedSwarms.map(swarmToItem)];
+      pushSection("agents", "Agents & swarms", combinedAgents.slice(0, tab === "all" ? 5 : combinedAgents.length));
     }
 
     // 2. Chats & messages (authoritative backend results reconciled against live socket renames/deletes).
@@ -1431,7 +1412,8 @@ export function GlobalSearchPalette({
 
           {!searching && normalizedQuery === "" && flatItems.length === 0 && (
             <div className="px-4 py-10 text-center text-sm text-muted-foreground">
-              Type to search across chats, channels, tasks, boards, agents, spaces, projects, apps, routines, skills, and connections.
+              Type to search across chats, channels, tasks, boards, agents, spaces, projects, apps, routines, skills,
+              and connections.
             </div>
           )}
         </div>

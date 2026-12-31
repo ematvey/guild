@@ -13,9 +13,7 @@ const mockGetBoard = vi.fn().mockResolvedValue(null);
 const mockListSwarms = vi.fn().mockResolvedValue([]);
 
 vi.mock("../../lib/api/channel-tasks", async () => {
-  const actual = await vi.importActual<typeof import("../../lib/api/channel-tasks")>(
-    "../../lib/api/channel-tasks",
-  );
+  const actual = await vi.importActual<typeof import("../../lib/api/channel-tasks")>("../../lib/api/channel-tasks");
   return {
     ...actual,
     getTaskSwarm: (...args: unknown[]) => mockGetTaskSwarm(...args),
@@ -25,9 +23,7 @@ vi.mock("../../lib/api/channel-tasks", async () => {
 });
 
 vi.mock("../../lib/api/boards", async () => {
-  const actual = await vi.importActual<typeof import("../../lib/api/boards")>(
-    "../../lib/api/boards",
-  );
+  const actual = await vi.importActual<typeof import("../../lib/api/boards")>("../../lib/api/boards");
   return {
     ...actual,
     getBoard: (...args: unknown[]) => mockGetBoard(...args),
@@ -36,9 +32,7 @@ vi.mock("../../lib/api/boards", async () => {
 });
 
 vi.mock("../../lib/api/swarms", async () => {
-  const actual = await vi.importActual<typeof import("../../lib/api/swarms")>(
-    "../../lib/api/swarms",
-  );
+  const actual = await vi.importActual<typeof import("../../lib/api/swarms")>("../../lib/api/swarms");
   return {
     ...actual,
     listSwarms: (...args: unknown[]) => mockListSwarms(...args),
@@ -46,9 +40,7 @@ vi.mock("../../lib/api/swarms", async () => {
 });
 
 vi.mock("../../lib/api/channels", async () => {
-  const actual = await vi.importActual<typeof import("../../lib/api/channels")>(
-    "../../lib/api/channels",
-  );
+  const actual = await vi.importActual<typeof import("../../lib/api/channels")>("../../lib/api/channels");
   return {
     ...actual,
     listChannelMembers: vi.fn().mockResolvedValue([]),
@@ -61,11 +53,7 @@ vi.mock("../access/access-api", () => ({
 
 vi.mock("../spaces/editor/CompactMarkdownEditor", () => ({
   CompactMarkdownEditor: ({ value, onChange }: { value: string; onChange: (md: string) => void }) => (
-    <textarea
-      data-testid="task-desc-editor"
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-    />
+    <textarea data-testid="task-desc-editor" value={value} onChange={(e) => onChange(e.target.value)} />
   ),
 }));
 
@@ -158,7 +146,14 @@ afterEach(() => {
   mockListTaskComments.mockReset();
   mockGetBoard.mockReset().mockResolvedValue(null);
   mockListSwarms.mockReset().mockResolvedValue([]);
-  workspaceSyncStore.set({ boards: null, swarms: null, teamExecutors: null, profileMemory: {}, taskDetails: {}, boardStatuses: {} });
+  workspaceSyncStore.set({
+    boards: null,
+    swarms: null,
+    teamExecutors: null,
+    profileMemory: {},
+    taskDetails: {},
+    boardStatuses: {},
+  });
   window.localStorage?.clear?.();
   window.history.replaceState(null, "", "/");
 });
@@ -166,30 +161,25 @@ afterEach(() => {
 describe("ChannelTaskDrawer", () => {
   it("shows a loading spinner instead of 'Task not found.' while loaded is false", () => {
     const { queryByText } = render(
-      <ChannelTaskDrawer
-        taskId="task-missing"
-        tasks={[]}
-        loaded={false}
-        onClose={() => {}}
-      />,
+      <ChannelTaskDrawer taskId="task-missing" tasks={[]} loaded={false} onClose={() => {}} />,
     );
     expect(queryByText("Task not found.")).toBeNull();
   });
 
   it("applies live task_detail swarm roster and comments over WS without refetching on tasksRevision", async () => {
-    workspaceSyncStore.set({ boards: null, swarms: null, teamExecutors: null, profileMemory: {}, taskDetails: {}, boardStatuses: {} });
+    workspaceSyncStore.set({
+      boards: null,
+      swarms: null,
+      teamExecutors: null,
+      profileMemory: {},
+      taskDetails: {},
+      boardStatuses: {},
+    });
     const task = makeTask();
     mockGetTaskSwarm.mockResolvedValue(SWARM_STATE);
     mockListTaskComments.mockResolvedValue([]);
 
-    const { getByText } = render(
-      <ChannelTaskDrawer
-        taskId={task.id}
-        tasks={[task]}
-        loaded
-        onClose={() => {}}
-      />,
-    );
+    const { getByText } = render(<ChannelTaskDrawer taskId={task.id} tasks={[task]} loaded onClose={() => {}} />);
 
     await waitFor(() => {
       expect(mockGetTaskSwarm).toHaveBeenCalledTimes(1);
@@ -244,13 +234,7 @@ describe("ChannelTaskDrawer", () => {
     mockListTaskComments.mockResolvedValue([workerComment]);
 
     const { getAllByRole } = render(
-      <ChannelTaskDrawer
-        taskId={task.id}
-        tasks={[task]}
-        loaded
-        onClose={() => {}}
-        onOpenChat={onOpenChat}
-      />,
+      <ChannelTaskDrawer taskId={task.id} tasks={[task]} loaded onClose={() => {}} onOpenChat={onOpenChat} />,
     );
 
     await waitFor(() => {
@@ -349,7 +333,14 @@ describe("ChannelTaskDrawer", () => {
   });
 
   it("dispatches hashchange on permalink click and applies board/swarms snapshots on workspace_sync without refetching", async () => {
-    workspaceSyncStore.set({ boards: null, swarms: null, teamExecutors: null, profileMemory: {}, taskDetails: {}, boardStatuses: {} });
+    workspaceSyncStore.set({
+      boards: null,
+      swarms: null,
+      teamExecutors: null,
+      profileMemory: {},
+      taskDetails: {},
+      boardStatuses: {},
+    });
     const task = makeTask();
     mockGetTaskSwarm.mockResolvedValue(SWARM_STATE);
     const comment: TaskComment = {
@@ -371,14 +362,7 @@ describe("ChannelTaskDrawer", () => {
     const hashChanges = vi.fn();
     window.addEventListener("hashchange", hashChanges);
 
-    const { container } = render(
-      <ChannelTaskDrawer
-        taskId={task.id}
-        tasks={[task]}
-        loaded
-        onClose={() => {}}
-      />,
-    );
+    const { container } = render(<ChannelTaskDrawer taskId={task.id} tasks={[task]} loaded onClose={() => {}} />);
 
     try {
       await waitFor(() => {

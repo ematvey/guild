@@ -212,7 +212,10 @@ export function CreateProjectDialog({
           if (!next && !busy) onOpenChange(false);
         }}
       >
-        <DialogContent data-scrollable className="max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-xl">
+        <DialogContent
+          data-scrollable
+          className="max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-xl"
+        >
           <DialogHeader>
             <DialogTitle>New project</DialogTitle>
             <DialogDescription>
@@ -368,7 +371,10 @@ export function CreateProjectDialog({
           if (!next) closePicker();
         }}
       >
-        <DialogContent data-scrollable className="min-w-0 max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-lg">
+        <DialogContent
+          data-scrollable
+          className="min-w-0 max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-lg"
+        >
           {picker === "space" && (
             <>
               <DialogHeader className="min-w-0">

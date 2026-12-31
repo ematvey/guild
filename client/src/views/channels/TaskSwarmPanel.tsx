@@ -72,13 +72,7 @@ function swarmStatusLabel(status: TaskSwarmStatus): string {
   }
 }
 
-export function TaskReviewBar({
-  task,
-  onReviewed,
-}: {
-  task: ChannelTask;
-  onReviewed?: () => void;
-}) {
+export function TaskReviewBar({ task, onReviewed }: { task: ChannelTask; onReviewed?: () => void }) {
   const [busy, setBusy] = useState(false);
   const [requesting, setRequesting] = useState(false);
   const [feedback, setFeedback] = useState("");
@@ -119,16 +113,10 @@ export function TaskReviewBar({
   };
 
   return (
-    <section
-      aria-label="Review sign-off"
-      className="space-y-2.5 border-y border-border/50 py-3"
-    >
+    <section aria-label="Review sign-off" className="space-y-2.5 border-y border-border/50 py-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs">
-          <span
-            aria-hidden="true"
-            className="size-1.5 shrink-0 rounded-full bg-violet-500"
-          />
+          <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-violet-500" />
           <span className="font-medium text-foreground">Ready for review</span>
         </div>
         <div className="flex items-center gap-1.5">
@@ -224,9 +212,7 @@ export function TaskSwarmRoster({
   const [workerBrief, setWorkerBrief] = useState("");
 
   const members = swarm?.members ?? [];
-  const activeCount = members.filter(
-    (m) => m.status === "working" || m.status === "idle",
-  ).length;
+  const activeCount = members.filter((m) => m.status === "working" || m.status === "idle").length;
 
   const handleToggleSwarmPause = async () => {
     if (!swarm || busy) return;
@@ -296,9 +282,7 @@ export function TaskSwarmRoster({
             <span className="shrink-0 tabular-nums text-muted-foreground/75">
               {" · "}
               {swarm?.paused ? "paused" : `${activeCount} active`}
-              {swarm && swarm.max_turns > 0
-                ? ` · ${swarm.total_turns}/${swarm.max_turns} turns`
-                : ""}
+              {swarm && swarm.max_turns > 0 ? ` · ${swarm.total_turns}/${swarm.max_turns} turns` : ""}
             </span>
           ) : assignedAgentLabel ? (
             <span className="shrink-0 tabular-nums text-muted-foreground/75">
@@ -318,11 +302,7 @@ export function TaskSwarmRoster({
               onClick={() => void handleToggleSwarmPause()}
               className="h-6 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
             >
-              <Icon
-                icon={swarm.paused ? PlayIcon : PauseIcon}
-                className="size-3"
-                aria-hidden="true"
-              />
+              <Icon icon={swarm.paused ? PlayIcon : PauseIcon} className="size-3" aria-hidden="true" />
               <span>{swarm.paused ? "Resume" : "Pause"}</span>
             </Button>
           )}
@@ -370,9 +350,7 @@ export function TaskSwarmRoster({
       {addingProfile && (
         <div className="mt-2.5 space-y-2 rounded-lg bg-[var(--chat-composer-background,var(--secondary))] p-2.5">
           <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="font-medium text-foreground">
-              Add {addingProfile.label}
-            </span>
+            <span className="font-medium text-foreground">Add {addingProfile.label}</span>
             <button
               type="button"
               onClick={() => setAddingProfile(null)}
@@ -422,12 +400,8 @@ export function TaskSwarmRoster({
                   isAssignedWorking ? "animate-pulse bg-blue-500" : "bg-muted-foreground/50"
                 }`}
               />
-              <FadeText className="min-w-0 font-medium text-foreground">
-                {assignedAgentLabel}
-              </FadeText>
-              <span className="shrink-0 text-muted-foreground">
-                {isAssignedWorking ? "Working…" : "Idle"}
-              </span>
+              <FadeText className="min-w-0 font-medium text-foreground">{assignedAgentLabel}</FadeText>
+              <span className="shrink-0 text-muted-foreground">{isAssignedWorking ? "Working…" : "Idle"}</span>
             </div>
 
             {assignedChatId && (
@@ -455,28 +429,18 @@ export function TaskSwarmRoster({
       {members.length > 0 && (
         <ul className="mt-2 divide-y divide-border/40">
           {members.map((m) => {
-            const metaParts = [
-              m.role,
-              m.model_override || m.model_route,
-              m.harness,
-              swarmStatusLabel(m.status),
-            ].filter(Boolean);
+            const metaParts = [m.role, m.model_override || m.model_route, m.harness, swarmStatusLabel(m.status)].filter(
+              Boolean,
+            );
             return (
-              <li
-                key={m.id}
-                className="group flex items-center justify-between gap-2 py-1.5 text-xs"
-              >
+              <li key={m.id} className="group flex items-center justify-between gap-2 py-1.5 text-xs">
                 <div className="flex min-w-0 flex-1 items-center gap-2">
                   <span
                     aria-hidden="true"
                     className={`size-1.5 shrink-0 rounded-full ${swarmStatusDotClass(m.status)}`}
                   />
-                  <span className="shrink-0 font-medium text-foreground">
-                    @{m.handle}
-                  </span>
-                  <FadeText className="min-w-0 flex-1 text-muted-foreground">
-                    {metaParts.join(" · ")}
-                  </FadeText>
+                  <span className="shrink-0 font-medium text-foreground">@{m.handle}</span>
+                  <FadeText className="min-w-0 flex-1 text-muted-foreground">{metaParts.join(" · ")}</FadeText>
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1">
@@ -498,11 +462,7 @@ export function TaskSwarmRoster({
                       onClick={() => void handleToggleMemberPause(m)}
                       className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
                     >
-                      <Icon
-                        icon={m.status === "paused" ? PlayIcon : PauseIcon}
-                        className="size-3"
-                        aria-hidden="true"
-                      />
+                      <Icon icon={m.status === "paused" ? PlayIcon : PauseIcon} className="size-3" aria-hidden="true" />
                     </button>
                   )}
                   {m.chat_id && (

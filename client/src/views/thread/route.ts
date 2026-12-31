@@ -56,11 +56,7 @@ import {
   parseSpacesRoute,
   type SpacesRoute,
 } from "../spaces/spaces-route";
-import {
-  channelsRoutePath,
-  parseChannelsRoute,
-  type ChannelsRoute,
-} from "../channels/channels-route";
+import { channelsRoutePath, parseChannelsRoute, type ChannelsRoute } from "../channels/channels-route";
 import { DEFAULT_USAGE, parseUsageQuery, usageQueryString, type UsageQuery } from "../settings/usage-route";
 import type { GuildOAuthAuthorizeRequest } from "../../lib/api/settings";
 
@@ -624,11 +620,7 @@ function parseAttentionRoute(
   if (/^\/(?:attention|inbox)\/?$/.test(pathname)) {
     return { matched: true, itemKey: null };
   }
-  const prefix = pathname.startsWith("/attention/")
-    ? "/attention/"
-    : pathname.startsWith("/inbox/")
-      ? "/inbox/"
-      : null;
+  const prefix = pathname.startsWith("/attention/") ? "/attention/" : pathname.startsWith("/inbox/") ? "/inbox/" : null;
   if (!prefix) {
     return { matched: false };
   }
@@ -659,10 +651,24 @@ function parseTasksRoute(
   const queryBoard = new URLSearchParams(search).get("board");
   const legacyBoardId = queryBoard && queryBoard.trim() !== "" ? queryBoard.trim() : null;
   if (/^\/work\/?$/.test(pathname)) {
-    return { matched: true, boardId: legacyBoardId, boardNew: false, taskId: null, settings: false, settingsColumn: null };
+    return {
+      matched: true,
+      boardId: legacyBoardId,
+      boardNew: false,
+      taskId: null,
+      settings: false,
+      settingsColumn: null,
+    };
   }
   if (/^\/tasks\/?$/.test(pathname)) {
-    return { matched: true, boardId: legacyBoardId, boardNew: false, taskId: null, settings: false, settingsColumn: null };
+    return {
+      matched: true,
+      boardId: legacyBoardId,
+      boardNew: false,
+      taskId: null,
+      settings: false,
+      settingsColumn: null,
+    };
   }
   if (pathname.startsWith("/tasks/") || pathname.startsWith("/task/")) {
     const prefix = pathname.startsWith("/tasks/") ? "/tasks/" : "/task/";
@@ -671,11 +677,27 @@ function parseTasksRoute(
     if (parts.length === 1) {
       const taskId = decodeSegment(parts[0]!);
       if (!taskId) {
-        return { matched: true, boardId: null, boardNew: false, taskId: null, settings: false, settingsColumn: null, invalid: true };
+        return {
+          matched: true,
+          boardId: null,
+          boardNew: false,
+          taskId: null,
+          settings: false,
+          settingsColumn: null,
+          invalid: true,
+        };
       }
       return { matched: true, boardId: legacyBoardId, boardNew: false, taskId, settings: false, settingsColumn: null };
     }
-    return { matched: true, boardId: null, boardNew: false, taskId: null, settings: false, settingsColumn: null, invalid: true };
+    return {
+      matched: true,
+      boardId: null,
+      boardNew: false,
+      taskId: null,
+      settings: false,
+      settingsColumn: null,
+      invalid: true,
+    };
   }
   if (/^\/boards\/?$/.test(pathname)) {
     return { matched: true, boardId: null, boardNew: false, taskId: null, settings: false, settingsColumn: null };
@@ -685,7 +707,15 @@ function parseTasksRoute(
     const parts = rest.split("/").filter(Boolean);
     const boardId = parts[0] ? decodeSegment(parts[0]) : null;
     if (!boardId) {
-      return { matched: true, boardId: null, boardNew: false, taskId: null, settings: false, settingsColumn: null, invalid: true };
+      return {
+        matched: true,
+        boardId: null,
+        boardNew: false,
+        taskId: null,
+        settings: false,
+        settingsColumn: null,
+        invalid: true,
+      };
     }
     if (boardId === "new") {
       return {
@@ -708,11 +738,27 @@ function parseTasksRoute(
       if (parts.length === 3) {
         const taskId = decodeSegment(parts[2]!);
         if (!taskId) {
-          return { matched: true, boardId, boardNew: false, taskId: null, settings: false, settingsColumn: null, invalid: true };
+          return {
+            matched: true,
+            boardId,
+            boardNew: false,
+            taskId: null,
+            settings: false,
+            settingsColumn: null,
+            invalid: true,
+          };
         }
         return { matched: true, boardId, boardNew: false, taskId, settings: false, settingsColumn: null };
       }
-      return { matched: true, boardId, boardNew: false, taskId: null, settings: false, settingsColumn: null, invalid: true };
+      return {
+        matched: true,
+        boardId,
+        boardNew: false,
+        taskId: null,
+        settings: false,
+        settingsColumn: null,
+        invalid: true,
+      };
     }
     if (parts[1] === "settings") {
       if (parts.length === 2) {
@@ -721,13 +767,37 @@ function parseTasksRoute(
       if (parts.length === 3) {
         const col = decodeSegment(parts[2]!);
         if (!col) {
-          return { matched: true, boardId, boardNew: false, taskId: null, settings: true, settingsColumn: null, invalid: true };
+          return {
+            matched: true,
+            boardId,
+            boardNew: false,
+            taskId: null,
+            settings: true,
+            settingsColumn: null,
+            invalid: true,
+          };
         }
         return { matched: true, boardId, boardNew: false, taskId: null, settings: true, settingsColumn: col };
       }
-      return { matched: true, boardId, boardNew: false, taskId: null, settings: true, settingsColumn: null, invalid: true };
+      return {
+        matched: true,
+        boardId,
+        boardNew: false,
+        taskId: null,
+        settings: true,
+        settingsColumn: null,
+        invalid: true,
+      };
     }
-    return { matched: true, boardId, boardNew: false, taskId: null, settings: false, settingsColumn: null, invalid: true };
+    return {
+      matched: true,
+      boardId,
+      boardNew: false,
+      taskId: null,
+      settings: false,
+      settingsColumn: null,
+      invalid: true,
+    };
   }
   return { matched: false };
 }
@@ -827,9 +897,7 @@ export const parseChatRoute = (pathname: string, search = "", hash = ""): ChatRo
     ...(tasksRoute.matched && tasksRoute.boardNew ? { tasksBoardNew: true } : {}),
     ...(tasksRoute.matched && tasksRoute.taskId ? { tasksTaskId: tasksRoute.taskId } : {}),
     ...(tasksRoute.matched && tasksRoute.settings ? { tasksBoardSettings: true } : {}),
-    ...(tasksRoute.matched && tasksRoute.settingsColumn
-      ? { tasksBoardSettingsColumn: tasksRoute.settingsColumn }
-      : {}),
+    ...(tasksRoute.matched && tasksRoute.settingsColumn ? { tasksBoardSettingsColumn: tasksRoute.settingsColumn } : {}),
     ...(tasksView ? { tasksView } : {}),
     ...(tasksFilter ? { tasksFilter } : {}),
     ...(tasksRoute.matched && tasksRoute.invalid ? { invalid: true as const } : {}),
@@ -980,8 +1048,7 @@ export const CHAT_ROOT = {
 export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute => {
   const opensSpaces = next.spaces !== undefined && next.spaces !== null;
   const opensChannels = next.channels !== undefined && next.channels !== null;
-  const opensProjectsPage =
-    next.projectsPage === true || (next.projectsTab !== undefined && next.projectsTab !== null);
+  const opensProjectsPage = next.projectsPage === true || (next.projectsTab !== undefined && next.projectsTab !== null);
   const opensConnectionsPage =
     next.connectionsPage === true || (next.connectionDetail !== undefined && next.connectionDetail !== null);
   const opensAttentionPage =

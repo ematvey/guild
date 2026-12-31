@@ -50,12 +50,7 @@ import {
   DropdownMenuTrigger,
 } from "@guild/ui/components/dropdown-menu";
 import { toast } from "sonner";
-import {
-  createBoardTask,
-  listBoardStatusesByBoard,
-  upsertBoardStatusByBoard,
-  type Board,
-} from "../../lib/api/boards";
+import { createBoardTask, listBoardStatusesByBoard, upsertBoardStatusByBoard, type Board } from "../../lib/api/boards";
 import {
   createTask,
   deleteTask,
@@ -81,10 +76,7 @@ import { useWorkProfiles } from "../thread/work-profiles-store";
 import { useChannelList } from "./channels-store";
 import { removeChannelTask, upsertChannelTask } from "./channel-tasks-store";
 import { BoardSettingsPage } from "./BoardSettingsPage";
-import {
-  ColumnWorkflowDialog,
-  type BoardStatusWithWorkflow,
-} from "./ColumnWorkflowDialog";
+import { ColumnWorkflowDialog, type BoardStatusWithWorkflow } from "./ColumnWorkflowDialog";
 
 export interface TaskAssigneePerson {
   id: string;
@@ -165,13 +157,7 @@ export function formatTaskIdentifier(task: Pick<ChannelTask, "task_key" | "task_
   return "";
 }
 
-export function TaskStatusIcon({
-  status,
-  className = "size-3.5",
-}: {
-  status: ChannelTaskStatus;
-  className?: string;
-}) {
+export function TaskStatusIcon({ status, className = "size-3.5" }: { status: ChannelTaskStatus; className?: string }) {
   const meta = getTaskStatusMeta(status);
   return <Icon icon={meta.icon} className={`shrink-0 ${meta.iconClass} ${className}`} aria-hidden="true" />;
 }
@@ -206,8 +192,7 @@ function formatSwarmSummary(swarm: AgentSwarm): string {
   if (swarm.lead_profile?.label) {
     parts.push(swarm.lead_profile.label);
   }
-  const participantCount =
-    swarm.participants?.length || swarm.participant_profile_ids?.length || 0;
+  const participantCount = swarm.participants?.length || swarm.participant_profile_ids?.length || 0;
   if (participantCount > 0) {
     parts.push(`${participantCount} ${participantCount === 1 ? "participant" : "participants"}`);
   }
@@ -346,7 +331,7 @@ export function ChannelBoardView({
   const [dragOverStatus, setDragOverStatus] = useState<ChannelTaskStatus | null>(null);
 
   const [boardStatuses, setBoardStatuses] = useState<BoardStatus[]>(() =>
-    statusCacheKey ? boardStatusesCache.get(statusCacheKey) ?? [] : [],
+    statusCacheKey ? (boardStatusesCache.get(statusCacheKey) ?? []) : [],
   );
   const [swarms, setSwarms] = useState<AgentSwarm[]>([]);
   const [addingColumn, setAddingColumn] = useState(false);
@@ -568,11 +553,12 @@ export function ChannelBoardView({
       };
       let updated: BoardStatus[];
       if (saveBoardId) {
-        const slug = label
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, "_")
-          .replace(/^_+|_+$/g, "")
-          .slice(0, 48) || `col_${Date.now()}`;
+        const slug =
+          label
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "_")
+            .replace(/^_+|_+$/g, "")
+            .slice(0, 48) || `col_${Date.now()}`;
         await upsertBoardStatusByBoard(saveBoardId, slug, { ...payload, slug });
         updated = await listBoardStatusesByBoard(saveBoardId);
       } else {
@@ -642,18 +628,15 @@ export function ChannelBoardView({
     return tasks.filter((task) => {
       if (filter === "active" && task.status === "done") return false;
       if (filter === "needs_review" && task.status !== "needs_review") return false;
-      if (
-        filter === "agents" &&
-        task.assignee_type !== "profile" &&
-        task.assignee_type !== "swarm"
-      ) {
+      if (filter === "agents" && task.assignee_type !== "profile" && task.assignee_type !== "swarm") {
         return false;
       }
       if (filter === "unassigned" && task.assignee_id !== null) return false;
       if (q) {
         const ctx = getContextLabel(task) ?? "";
         const taskIdent = formatTaskIdentifier(task);
-        const hay = `${taskIdent} ${task.title} ${task.description} ${task.assignee_label} ${task.swarm_instance_slug ?? ""} ${ctx}`.toLowerCase();
+        const hay =
+          `${taskIdent} ${task.title} ${task.description} ${task.assignee_label} ${task.swarm_instance_slug ?? ""} ${ctx}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -719,21 +702,18 @@ export function ChannelBoardView({
     }
   };
 
-  const handleMoveStatus = useCallback(
-    async (task: ChannelTask, nextStatus: ChannelTaskStatus) => {
-      if (task.status === nextStatus) return;
-      const previous = task;
-      upsertChannelTask({ ...task, status: nextStatus });
-      try {
-        const updated = await updateTask(task.id, { status: nextStatus });
-        upsertChannelTask(updated);
-      } catch (err) {
-        upsertChannelTask(previous);
-        toast.error(err instanceof Error ? err.message : "Could not move task.");
-      }
-    },
-    [],
-  );
+  const handleMoveStatus = useCallback(async (task: ChannelTask, nextStatus: ChannelTaskStatus) => {
+    if (task.status === nextStatus) return;
+    const previous = task;
+    upsertChannelTask({ ...task, status: nextStatus });
+    try {
+      const updated = await updateTask(task.id, { status: nextStatus });
+      upsertChannelTask(updated);
+    } catch (err) {
+      upsertChannelTask(previous);
+      toast.error(err instanceof Error ? err.message : "Could not move task.");
+    }
+  }, []);
 
   const handleAssign = useCallback(
     async (
@@ -762,17 +742,14 @@ export function ChannelBoardView({
     [],
   );
 
-  const handleDeleteTask = useCallback(
-    async (task: ChannelTask) => {
-      try {
-        await deleteTask(task.id);
-        removeChannelTask(task.id);
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : "Could not delete task.");
-      }
-    },
-    [],
-  );
+  const handleDeleteTask = useCallback(async (task: ChannelTask) => {
+    try {
+      await deleteTask(task.id);
+      removeChannelTask(task.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not delete task.");
+    }
+  }, []);
 
   const handleCardDragStart = (event: DragEvent<HTMLDivElement>, taskId: string) => {
     event.dataTransfer.setData("text/plain", taskId);
@@ -842,10 +819,7 @@ export function ChannelBoardView({
           : "Agent is idle";
 
     return (
-      <span
-        title={tooltip}
-        className={`inline-flex shrink-0 items-center gap-1 text-xs font-medium ${textClass}`}
-      >
+      <span title={tooltip} className={`inline-flex shrink-0 items-center gap-1 text-xs font-medium ${textClass}`}>
         <span className={`size-1.5 rounded-full ${dotClass}`} />
         <span>{label}</span>
       </span>
@@ -860,9 +834,7 @@ export function ChannelBoardView({
     const inlineStatus = opts?.inlineStatus ?? false;
     const fullWidth = opts?.fullWidth ?? false;
     const isSwarmAssignee = task.assignee_type === "swarm";
-    const displayLabel = isSwarmAssignee
-      ? task.swarm_instance_slug || task.assignee_label
-      : task.assignee_label;
+    const displayLabel = isSwarmAssignee ? task.swarm_instance_slug || task.assignee_label : task.assignee_label;
     const hasAssignee = Boolean(task.assignee_id && displayLabel);
     const working = task.swarm_working ?? 0;
     const paused = task.swarm_paused ?? 0;
@@ -879,9 +851,7 @@ export function ChannelBoardView({
         >
           <Spinner className="size-3 shrink-0 text-blue-500" />
           {working > 1 && (
-            <span className="tabular-nums text-xs font-medium text-blue-600 dark:text-blue-400">
-              {working}
-            </span>
+            <span className="tabular-nums text-xs font-medium text-blue-600 dark:text-blue-400">{working}</span>
           )}
         </span>
       ) : failed > 0 ? (
@@ -928,15 +898,10 @@ export function ChannelBoardView({
             )}
           </span>
         ) : (
-          <Avatar
-            name={task.assignee_label}
-            className="size-4 shrink-0 rounded-full text-3xs"
-          />
+          <Avatar name={task.assignee_label} className="size-4 shrink-0 rounded-full text-3xs" />
         )}
         {!compact && (
-          <FadeText className={fullWidth ? "min-w-0" : "hidden min-w-0 max-w-[18ch] sm:block"}>
-            {displayLabel}
-          </FadeText>
+          <FadeText className={fullWidth ? "min-w-0" : "hidden min-w-0 max-w-[18ch] sm:block"}>{displayLabel}</FadeText>
         )}
         {inlineStatusIndicator}
       </>
@@ -982,16 +947,12 @@ export function ChannelBoardView({
         <DropdownMenuContent align="end" className="max-h-72 w-60 overflow-y-auto" onClick={(e) => e.stopPropagation()}>
           <DropdownMenuItem onSelect={() => void handleAssign(task, null, null, "")}>
             <span className="flex-1 text-muted-foreground">Unassigned</span>
-            {!hasAssignee && (
-              <Icon icon={Tick02Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
-            )}
+            {!hasAssignee && <Icon icon={Tick02Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />}
           </DropdownMenuItem>
           {swarms.length > 0 && (
             <>
               <DropdownMenuSeparator />
-              <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
-                Swarms
-              </DropdownMenuLabel>
+              <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Swarms</DropdownMenuLabel>
               {swarms.map((s) => {
                 const selected = task.assignee_type === "swarm" && task.assignee_id === s.id;
                 const summary = formatSwarmSummary(s);
@@ -1007,14 +968,8 @@ export function ChannelBoardView({
                       aria-hidden="true"
                     />
                     <div className="flex min-w-0 flex-1 flex-col">
-                      <FadeText className="min-w-0 text-xs font-medium text-foreground">
-                        {s.label}
-                      </FadeText>
-                      {summary && (
-                        <FadeText className="min-w-0 text-2xs text-muted-foreground">
-                          {summary}
-                        </FadeText>
-                      )}
+                      <FadeText className="min-w-0 text-xs font-medium text-foreground">{s.label}</FadeText>
+                      {summary && <FadeText className="min-w-0 text-2xs text-muted-foreground">{summary}</FadeText>}
                     </div>
                     {selected && (
                       <Icon
@@ -1031,16 +986,11 @@ export function ChannelBoardView({
           {profiles.length > 0 && (
             <>
               <DropdownMenuSeparator />
-              <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
-                Agents
-              </DropdownMenuLabel>
+              <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Agents</DropdownMenuLabel>
               {profiles.map((p) => {
                 const selected = task.assignee_type === "profile" && task.assignee_id === p.id;
                 return (
-                  <DropdownMenuItem
-                    key={p.id}
-                    onSelect={() => void handleAssign(task, "profile", p.id, p.label)}
-                  >
+                  <DropdownMenuItem key={p.id} onSelect={() => void handleAssign(task, "profile", p.id, p.label)}>
                     <Icon
                       icon={Robot01Icon}
                       className="size-3.5 shrink-0 text-blue-600 dark:text-blue-400"
@@ -1058,18 +1008,17 @@ export function ChannelBoardView({
           {members.length > 0 && (
             <>
               <DropdownMenuSeparator />
-              <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
-                People
-              </DropdownMenuLabel>
+              <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">People</DropdownMenuLabel>
               {members.map((m) => {
                 const label = m.label || m.email || m.id;
                 const selected = task.assignee_type === "member" && task.assignee_id === m.id;
                 return (
-                  <DropdownMenuItem
-                    key={m.id}
-                    onSelect={() => void handleAssign(task, "member", m.id, label)}
-                  >
-                    <Avatar src={m.avatar_url ?? undefined} name={label} className="size-4 shrink-0 rounded-full text-3xs" />
+                  <DropdownMenuItem key={m.id} onSelect={() => void handleAssign(task, "member", m.id, label)}>
+                    <Avatar
+                      src={m.avatar_url ?? undefined}
+                      name={label}
+                      className="size-4 shrink-0 rounded-full text-3xs"
+                    />
                     <FadeText className="min-w-0 flex-1">{label}</FadeText>
                     {selected && (
                       <Icon icon={Tick02Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
@@ -1158,9 +1107,7 @@ export function ChannelBoardView({
     );
   }
 
-  const listGroups = activeColumns.filter(
-    (col) => tasksByStatus[col.status].length > 0 || addingStatus === col.status,
-  );
+  const listGroups = activeColumns.filter((col) => tasksByStatus[col.status].length > 0 || addingStatus === col.status);
   const showEmptyCanvas = tasks.length === 0 && addingStatus === null;
   const showNoFilterMatches = tasks.length > 0 && filteredTasks.length === 0 && addingStatus === null;
 
@@ -1170,11 +1117,7 @@ export function ChannelBoardView({
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border/50 px-4 py-1.5 sm:h-10 sm:flex-nowrap sm:py-0">
         {/* Inline search */}
         <div className="flex min-w-[110px] max-w-[200px] flex-1 items-center gap-1.5 sm:w-[180px] sm:flex-initial">
-          <Icon
-            icon={Search01Icon}
-            className="size-3.5 shrink-0 text-muted-foreground/70"
-            aria-hidden="true"
-          />
+          <Icon icon={Search01Icon} className="size-3.5 shrink-0 text-muted-foreground/70" aria-hidden="true" />
           <input
             type="text"
             value={searchQuery}
@@ -1232,11 +1175,7 @@ export function ChannelBoardView({
 
         <div className="flex shrink-0 items-center gap-2">
           {/* List / Board view toggle */}
-          <div
-            role="group"
-            aria-label="Task layout"
-            className="flex items-center rounded-md bg-muted/40 p-0.5"
-          >
+          <div role="group" aria-label="Task layout" className="flex items-center rounded-md bg-muted/40 p-0.5">
             <button
               type="button"
               aria-label="List view"
@@ -1323,12 +1262,7 @@ export function ChannelBoardView({
               aria-label="New task in Queued"
               className="min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground shadow-none outline-none"
             />
-            <Button
-              type="submit"
-              size="sm"
-              disabled={!quickTitle.trim() || creating}
-              className="h-7 px-2.5 text-xs"
-            >
+            <Button type="submit" size="sm" disabled={!quickTitle.trim() || creating} className="h-7 px-2.5 text-xs">
               {creating ? "Adding…" : "Add"}
             </Button>
           </form>
@@ -1363,9 +1297,7 @@ export function ChannelBoardView({
                 <div className="group/hdr sticky top-0 z-10 flex h-9 items-center justify-between gap-2 border-b border-border/50 bg-background/95 px-4 backdrop-blur-xs">
                   <button
                     type="button"
-                    onClick={() =>
-                      setCollapsed((prev) => ({ ...prev, [col.status]: !prev[col.status] }))
-                    }
+                    onClick={() => setCollapsed((prev) => ({ ...prev, [col.status]: !prev[col.status] }))}
                     className="flex min-w-0 items-center gap-2 text-left"
                   >
                     <Icon
@@ -1375,9 +1307,7 @@ export function ChannelBoardView({
                     />
                     <TaskStatusIcon status={col.status} className="size-3.5" />
                     <span className="text-xs font-medium text-foreground">{col.label}</span>
-                    <span className="text-xs tabular-nums text-muted-foreground/70">
-                      {colTasks.length}
-                    </span>
+                    <span className="text-xs tabular-nums text-muted-foreground/70">{colTasks.length}</span>
                   </button>
                   <Button
                     type="button"
@@ -1468,9 +1398,7 @@ export function ChannelBoardView({
                             )}
                             <FadeText
                               className={`min-w-0 flex-1 text-sm font-medium ${
-                                isDone
-                                  ? "text-muted-foreground line-through"
-                                  : "text-foreground"
+                                isDone ? "text-muted-foreground line-through" : "text-foreground"
                               }`}
                             >
                               {task.title}
@@ -1546,12 +1474,8 @@ export function ChannelBoardView({
                   <div className="flex shrink-0 items-center justify-between gap-2 px-1.5 py-2">
                     <div className="flex min-w-0 items-center gap-2">
                       <TaskStatusIcon status={col.status} className="size-3.5" />
-                      <FadeText className="text-xs font-medium text-foreground">
-                        {col.label}
-                      </FadeText>
-                      <span className="shrink-0 text-xs tabular-nums text-muted-foreground/70">
-                        {colTasks.length}
-                      </span>
+                      <FadeText className="text-xs font-medium text-foreground">{col.label}</FadeText>
+                      <span className="shrink-0 text-xs tabular-nums text-muted-foreground/70">{colTasks.length}</span>
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
                       {hasBoardConfig ? (
@@ -1616,10 +1540,7 @@ export function ChannelBoardView({
                   </div>
 
                   {/* Cards */}
-                  <div
-                    data-scrollable
-                    className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-none pb-3"
-                  >
+                  <div data-scrollable className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-none pb-3">
                     {isAdding && (
                       <form
                         onSubmit={(e) => void handleQuickAddSubmit(col.status, e)}
@@ -1694,9 +1615,7 @@ export function ChannelBoardView({
                           <div className="mb-1 flex items-center justify-between gap-2 text-xs text-muted-foreground/75">
                             <div className="flex min-w-0 items-center gap-1.5">
                               {taskIdent && (
-                                <span className="shrink-0 font-mono text-xs tabular-nums">
-                                  {taskIdent}
-                                </span>
+                                <span className="shrink-0 font-mono text-xs tabular-nums">{taskIdent}</span>
                               )}
                               {contextLabel && (
                                 <>
@@ -1725,11 +1644,7 @@ export function ChannelBoardView({
                                   aria-hidden="true"
                                 />
                               )}
-                              {relTime && (
-                                <span className="tabular-nums text-muted-foreground/65">
-                                  {relTime}
-                                </span>
-                              )}
+                              {relTime && <span className="tabular-nums text-muted-foreground/65">{relTime}</span>}
                               <div className="opacity-0 transition-opacity group-hover/card:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
                                 {renderTaskOverflowMenu(task)}
                               </div>
@@ -1738,9 +1653,7 @@ export function ChannelBoardView({
 
                           <p
                             className={`text-sm font-medium leading-snug [overflow-wrap:anywhere] ${
-                              isDone
-                                ? "text-muted-foreground line-through"
-                                : "text-foreground"
+                              isDone ? "text-muted-foreground line-through" : "text-foreground"
                             }`}
                           >
                             {task.title}

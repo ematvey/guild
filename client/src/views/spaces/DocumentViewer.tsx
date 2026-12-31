@@ -235,13 +235,19 @@ function HighlightedCodePre({ text, cited }: { text: string; cited: string | nul
 
   if (!match) {
     return (
-      <pre data-scrollable className="overflow-x-auto overscroll-none p-4 font-mono text-sm leading-relaxed text-foreground">
+      <pre
+        data-scrollable
+        className="overflow-x-auto overscroll-none p-4 font-mono text-sm leading-relaxed text-foreground"
+      >
         {text}
       </pre>
     );
   }
   return (
-    <pre data-scrollable className="overflow-x-auto overscroll-none p-4 font-mono text-sm leading-relaxed text-foreground">
+    <pre
+      data-scrollable
+      className="overflow-x-auto overscroll-none p-4 font-mono text-sm leading-relaxed text-foreground"
+    >
       {text.slice(0, match.start)}
       <mark ref={markRef} className="rounded-xs bg-amber-400/25 text-inherit ring-1 ring-amber-500/50">
         {text.slice(match.start, match.end)}
@@ -2716,7 +2722,8 @@ export function DocumentViewer({
                           }
                         } else if (e.key === "Escape") {
                           e.preventDefault();
-                          const revertTitle = titleBeforeFocusRef.current ?? lastSavedDraftTitleRef.current ?? doc.title;
+                          const revertTitle =
+                            titleBeforeFocusRef.current ?? lastSavedDraftTitleRef.current ?? doc.title;
                           if (revertTitle !== titleDraft) {
                             handleMarkdownTitleChange(revertTitle);
                           }

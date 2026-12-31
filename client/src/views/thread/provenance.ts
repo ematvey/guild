@@ -4,12 +4,7 @@
 
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import type { ChannelTask } from "../../lib/api/channel-tasks";
-import type {
-  ChatProvenanceResponse,
-  ChatSubagentNode,
-  ChatSummary,
-  ChatTree,
-} from "../../lib/api/chats";
+import type { ChatProvenanceResponse, ChatSubagentNode, ChatSummary, ChatTree } from "../../lib/api/chats";
 
 export interface ThreadLinkedBoard {
   id: string;
@@ -236,7 +231,8 @@ function findLinkedTask(
 /** Builds the hierarchical provenance for an open thread, or null when the
  *  thread has neither a parent chain nor a linked task. */
 export function buildThreadProvenance(input: BuildThreadProvenanceInput): ThreadProvenance | null {
-  const { chatId, title, threadTitle, childTree, childTrees, subagentTrees, chats, archivedChats, tasks, boards } = input;
+  const { chatId, title, threadTitle, childTree, childTrees, subagentTrees, chats, archivedChats, tasks, boards } =
+    input;
   if (!chatId) return null;
 
   let ancestors = ancestorsFromSubagentTrees(chatId, childTree, childTrees, subagentTrees, chats, archivedChats);
@@ -291,8 +287,7 @@ export function buildThreadProvenance(input: BuildThreadProvenanceInput): Thread
       subtitle = parsedRaw.subtitle;
     }
   } else {
-    currentLabel =
-      rawTitle || (childTree?.type === "routine" ? "Scheduled task run" : "Subagent thread");
+    currentLabel = rawTitle || (childTree?.type === "routine" ? "Scheduled task run" : "Subagent thread");
     if (
       treeTitle &&
       directTitle &&

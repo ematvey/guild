@@ -431,7 +431,10 @@ export function OnboardingGuide({
         if (!o) onDone(null);
       }}
     >
-      <DialogContent data-scrollable className="guild-sidebar-theme max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto p-0 sm:max-w-3xl">
+      <DialogContent
+        data-scrollable
+        className="guild-sidebar-theme max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto p-0 sm:max-w-3xl"
+      >
         <DialogTitle className="sr-only">Guild guide</DialogTitle>
         <div className="grid grid-cols-1 sm:min-h-[26rem] sm:grid-cols-[13rem_minmax(0,1fr)]">
           {/* selected section */}
@@ -462,7 +465,10 @@ export function OnboardingGuide({
             </div>
           </div>
           {/* section list */}
-          <div data-scrollable className="order-1 flex flex-row gap-1 overflow-x-auto border-b border-border bg-sidebar p-2 sm:flex-col sm:overflow-visible sm:border-b-0 sm:border-r sm:p-3">
+          <div
+            data-scrollable
+            className="order-1 flex flex-row gap-1 overflow-x-auto border-b border-border bg-sidebar p-2 sm:flex-col sm:overflow-visible sm:border-b-0 sm:border-r sm:p-3"
+          >
             {sections.map((s, i) => (
               <button
                 key={s.id}

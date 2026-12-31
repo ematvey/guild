@@ -67,10 +67,7 @@ export async function createTask(input: CreateChannelTaskRequest): Promise<Chann
 }
 
 /** Updates fields on an existing task. */
-export async function updateTask(
-  taskId: string,
-  patch: UpdateChannelTaskRequest,
-): Promise<ChannelTask> {
+export async function updateTask(taskId: string, patch: UpdateChannelTaskRequest): Promise<ChannelTask> {
   return request<ChannelTask>("PATCH", `/api/v1/tasks/${encodeURIComponent(taskId)}`, patch);
 }
 
@@ -80,19 +77,9 @@ export async function deleteTask(taskId: string): Promise<void> {
 }
 
 /** Atomically claims a queued task (throws 409 ApiError if already claimed). */
-export async function claimTask(
-  taskId: string,
-  expectedClaimVersion?: number,
-): Promise<ChannelTask> {
-  const body =
-    expectedClaimVersion !== undefined
-      ? { expected_claim_version: expectedClaimVersion }
-      : undefined;
-  return request<ChannelTask>(
-    "POST",
-    `/api/v1/tasks/${encodeURIComponent(taskId)}/claim`,
-    body,
-  );
+export async function claimTask(taskId: string, expectedClaimVersion?: number): Promise<ChannelTask> {
+  const body = expectedClaimVersion !== undefined ? { expected_claim_version: expectedClaimVersion } : undefined;
+  return request<ChannelTask>("POST", `/api/v1/tasks/${encodeURIComponent(taskId)}/claim`, body);
 }
 
 /** Triggers a run for a task assigned to an Execution Profile. */
@@ -106,16 +93,9 @@ export interface BoardStatusListener {
   label: string;
 }
 
-export type ColumnWorkflowTrigger =
-  | "on_enter"
-  | "on_create"
-  | "on_enter_or_create"
-  | "on_comment";
+export type ColumnWorkflowTrigger = "on_enter" | "on_create" | "on_enter_or_create" | "on_comment";
 
-export type ColumnWorkflowExecutionMode =
-  | "auto_claim"
-  | "spawn_swarm_worker"
-  | "notify_only";
+export type ColumnWorkflowExecutionMode = "auto_claim" | "spawn_swarm_worker" | "notify_only";
 
 export interface ColumnWorkflowRule {
   id: string;
@@ -162,10 +142,7 @@ export async function listBoardStatuses(channelId: string): Promise<BoardStatus[
 }
 
 /** Creates or updates a board status column and its listening agent profiles. */
-export async function upsertBoardStatus(
-  channelId: string,
-  input: UpsertBoardStatusRequest,
-): Promise<BoardStatus[]> {
+export async function upsertBoardStatus(channelId: string, input: UpsertBoardStatusRequest): Promise<BoardStatus[]> {
   const res = await request<{ statuses?: BoardStatus[] }>(
     "PUT",
     `/api/v1/channels/${encodeURIComponent(channelId)}/board-statuses`,
@@ -175,10 +152,7 @@ export async function upsertBoardStatus(
 }
 
 /** Deletes a custom board status column (moving any cards in it back to Queued). */
-export async function deleteBoardStatus(
-  channelId: string,
-  slug: string,
-): Promise<BoardStatus[]> {
+export async function deleteBoardStatus(channelId: string, slug: string): Promise<BoardStatus[]> {
   const res = await request<{ statuses?: BoardStatus[] }>(
     "DELETE",
     `/api/v1/channels/${encodeURIComponent(channelId)}/board-statuses/${encodeURIComponent(slug)}`,
@@ -268,11 +242,7 @@ export async function postTaskComment(
 ): Promise<TaskComment> {
   const payload: { body: string; parent_comment_id?: string } = { body };
   if (parentCommentId) payload.parent_comment_id = parentCommentId;
-  return request<TaskComment>(
-    "POST",
-    `/api/v1/tasks/${encodeURIComponent(taskId)}/comments`,
-    payload,
-  );
+  return request<TaskComment>("POST", `/api/v1/tasks/${encodeURIComponent(taskId)}/comments`, payload);
 }
 
 /** Loads the Design A Swarm Roster and controls state for a task. */
@@ -281,15 +251,8 @@ export async function getTaskSwarm(taskId: string): Promise<TaskSwarmState> {
 }
 
 /** Adds/spawns a new worker into a task's Swarm Roster. */
-export async function addTaskSwarmMember(
-  taskId: string,
-  input: AddTaskSwarmMemberRequest,
-): Promise<TaskSwarmMember> {
-  return request<TaskSwarmMember>(
-    "POST",
-    `/api/v1/tasks/${encodeURIComponent(taskId)}/swarm/members`,
-    input,
-  );
+export async function addTaskSwarmMember(taskId: string, input: AddTaskSwarmMemberRequest): Promise<TaskSwarmMember> {
+  return request<TaskSwarmMember>("POST", `/api/v1/tasks/${encodeURIComponent(taskId)}/swarm/members`, input);
 }
 
 /** Updates a single swarm member's status (e.g. 'paused' | 'idle' | 'done'). */
@@ -308,10 +271,7 @@ export async function updateTaskSwarmMember(
 /** Pauses or resumes the entire swarm on a task. */
 export async function setTaskSwarmPaused(taskId: string, paused: boolean): Promise<TaskSwarmState> {
   const action = paused ? "pause" : "resume";
-  return request<TaskSwarmState>(
-    "POST",
-    `/api/v1/tasks/${encodeURIComponent(taskId)}/swarm/${action}`,
-  );
+  return request<TaskSwarmState>("POST", `/api/v1/tasks/${encodeURIComponent(taskId)}/swarm/${action}`);
 }
 
 /** Explicit review sign-off: Approve & Complete or Request Changes (waking the Lead). */
@@ -320,11 +280,10 @@ export async function reviewTask(
   action: "approve" | "request_changes",
   feedback?: string,
 ): Promise<ChannelTask> {
-  return request<ChannelTask>(
-    "POST",
-    `/api/v1/tasks/${encodeURIComponent(taskId)}/review`,
-    { action, feedback: feedback ?? "" },
-  );
+  return request<ChannelTask>("POST", `/api/v1/tasks/${encodeURIComponent(taskId)}/review`, {
+    action,
+    feedback: feedback ?? "",
+  });
 }
 
 /** Lists all tasks for a channel. */
@@ -337,15 +296,8 @@ export async function listChannelTasks(channelId: string): Promise<ChannelTask[]
 }
 
 /** Creates a new task in a channel. */
-export async function createChannelTask(
-  channelId: string,
-  req: CreateChannelTaskRequest,
-): Promise<ChannelTask> {
-  return request<ChannelTask>(
-    "POST",
-    `/api/v1/channels/${encodeURIComponent(channelId)}/tasks`,
-    req,
-  );
+export async function createChannelTask(channelId: string, req: CreateChannelTaskRequest): Promise<ChannelTask> {
+  return request<ChannelTask>("POST", `/api/v1/channels/${encodeURIComponent(channelId)}/tasks`, req);
 }
 
 /** Updates fields on an existing channel task. */
@@ -393,21 +345,13 @@ export interface ChannelBoardSummary {
 
 /** Fetches the current Jira-style board code (e.g. "RES", "FAC") for a channel. */
 export async function getChannelBoardKey(channelId: string): Promise<string> {
-  const ch = await request<ChannelBoardSummary>(
-    "GET",
-    `/api/v1/channels/${encodeURIComponent(channelId)}`,
-  );
+  const ch = await request<ChannelBoardSummary>("GET", `/api/v1/channels/${encodeURIComponent(channelId)}`);
   return ch?.board_key ?? "";
 }
 
 /** Updates a channel's Jira-style board code (uppercase alphanumeric, 2–10 chars). */
-export async function updateChannelBoardKey(
-  channelId: string,
-  boardKey: string,
-): Promise<ChannelBoardSummary> {
-  return request<ChannelBoardSummary>(
-    "PATCH",
-    `/api/v1/channels/${encodeURIComponent(channelId)}`,
-    { board_key: boardKey },
-  );
+export async function updateChannelBoardKey(channelId: string, boardKey: string): Promise<ChannelBoardSummary> {
+  return request<ChannelBoardSummary>("PATCH", `/api/v1/channels/${encodeURIComponent(channelId)}`, {
+    board_key: boardKey,
+  });
 }

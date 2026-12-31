@@ -111,9 +111,7 @@ describe("channels route", () => {
       taskId: null,
     });
     expect(channelsRoutePath({ channelId: "ch-123" })).toBe("/channels/ch-123");
-    expect(channelsRoutePath({ channelId: "ch-123", view: "messages", threadRootId: null })).toBe(
-      "/channels/ch-123",
-    );
+    expect(channelsRoutePath({ channelId: "ch-123", view: "messages", threadRootId: null })).toBe("/channels/ch-123");
 
     expect(parseChannelsRoute(["ch-123", "t", "msg-9"])).toEqual({
       channelId: "ch-123",
@@ -130,9 +128,7 @@ describe("channels route", () => {
       taskId: null,
     });
     expect(channelsRoutePath({ channelId: "ch-123", view: "board" })).toBe("/channels/ch-123/board");
-    expect(channelsRoutePath({ channelId: "ch-123", view: "board", taskId: null })).toBe(
-      "/channels/ch-123/board",
-    );
+    expect(channelsRoutePath({ channelId: "ch-123", view: "board", taskId: null })).toBe("/channels/ch-123/board");
 
     expect(parseChannelsRoute(["ch-123", "board", "task-7"])).toEqual({
       channelId: "ch-123",
@@ -145,9 +141,7 @@ describe("channels route", () => {
     );
 
     expect(channelsRoutePath({ channelId: "a/b", threadRootId: "m/1" })).toBe("/channels/a%2Fb/t/m%2F1");
-    expect(channelsRoutePath({ channelId: "a/b", view: "board", taskId: "t/1" })).toBe(
-      "/channels/a%2Fb/board/t%2F1",
-    );
+    expect(channelsRoutePath({ channelId: "a/b", view: "board", taskId: "t/1" })).toBe("/channels/a%2Fb/board/t%2F1");
 
     expect(parseChannelsRoute(["ch-123", "board", "settings"])).toEqual({
       channelId: "ch-123",

@@ -2553,7 +2553,9 @@ export function SpaceWorkspace({
             onToggleCollapsed={() => setSidebarCollapsed((c) => !c)}
             expandedFolders={expandedFolders}
             onToggleFolderExpanded={(fid) => setExpandedFolders((prev) => ({ ...prev, [fid]: !prev[fid] }))}
-            onEnsureFolderExpanded={(fid) => setExpandedFolders((prev) => (prev[fid] ? prev : { ...prev, [fid]: true }))}
+            onEnsureFolderExpanded={(fid) =>
+              setExpandedFolders((prev) => (prev[fid] ? prev : { ...prev, [fid]: true }))
+            }
             onSetAllFoldersExpanded={handleSetAllFoldersExpanded}
             filterText={filterText}
             onFilterTextChange={setFilterText}
@@ -2818,7 +2820,10 @@ export function SpaceWorkspace({
               {trashedSpaceBanner}
 
               {/* Folder Overview / Auto-Displayed README */}
-              <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none px-6 py-8 sm:px-10 sm:py-10">
+              <div
+                data-scrollable
+                className="min-h-0 flex-1 overflow-y-auto overscroll-none px-6 py-8 sm:px-10 sm:py-10"
+              >
                 <div className="mx-auto max-w-[var(--work-column-width,56rem)] space-y-8">
                   {/* Calm Folder Title & Quick Actions */}
                   <div className="flex flex-wrap items-start justify-between gap-4">
@@ -3397,10 +3402,7 @@ export function ActiveSpaceSidebarPanel({
   const me = useMemberProfile();
   const isAdmin = me?.role === "admin";
   const { spaces } = useSpaces();
-  const fallbackSpaceName = useMemo(
-    () => spaces.find((s) => s.id === spaceId)?.name ?? "Space",
-    [spaces, spaceId],
-  );
+  const fallbackSpaceName = useMemo(() => spaces.find((s) => s.id === spaceId)?.name ?? "Space", [spaces, spaceId]);
 
   const [detail, setDetail] = useState<SpaceDetail | null>(() => getCachedSpaceWorkspace(spaceId, showDeleted));
   const [loadFailed, setLoadFailed] = useState(false);
@@ -3543,10 +3545,7 @@ export function ActiveSpaceSidebarPanel({
     return map;
   }, [folders]);
 
-  const activeDoc = useMemo(
-    () => (docId ? (documents.find((d) => d.id === docId) ?? null) : null),
-    [documents, docId],
-  );
+  const activeDoc = useMemo(() => (docId ? (documents.find((d) => d.id === docId) ?? null) : null), [documents, docId]);
   const activeFolderId = folderId ?? activeDoc?.folder_id ?? null;
 
   useEffect(() => {

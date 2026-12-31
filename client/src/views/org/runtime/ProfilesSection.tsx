@@ -322,9 +322,7 @@ export function ProfilesSection({
                   >
                     {profile.label || profile.slug}
                   </FadeText>
-                  <code className="font-mono text-sm text-muted-foreground">
-                    {profile.slug}
-                  </code>
+                  <code className="font-mono text-sm text-muted-foreground">{profile.slug}</code>
                   <span className="font-mono text-sm text-muted-foreground">rev {profile.revision}</span>
                   {profile.is_default_thread && (
                     <span className="text-sm font-medium text-primary">· Default Thread</span>

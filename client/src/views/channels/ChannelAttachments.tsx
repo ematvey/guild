@@ -18,11 +18,7 @@ import { Icon } from "@guild/ui/components/icon";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { Spinner } from "@guild/ui/components/spinner";
 import { toast } from "sonner";
-import {
-  fetchChannelAttachmentBlobUrl,
-  uploadChannelAttachment,
-  type ChannelAttachment,
-} from "../../lib/api/channels";
+import { fetchChannelAttachmentBlobUrl, uploadChannelAttachment, type ChannelAttachment } from "../../lib/api/channels";
 import { formatBytes } from "../../lib/format";
 import { openExternal } from "../../lib/open-external";
 import { HAS_SHELL } from "../../lib/session";
@@ -37,12 +33,7 @@ export function isInlineImageType(contentType: string): boolean {
 }
 
 function isDirectUrl(url: string): boolean {
-  return (
-    url.startsWith("http://") ||
-    url.startsWith("https://") ||
-    url.startsWith("blob:") ||
-    url.startsWith("data:")
-  );
+  return url.startsWith("http://") || url.startsWith("https://") || url.startsWith("blob:") || url.startsWith("data:");
 }
 
 // Small LRU cache for authenticated relative attachment URLs so re-renders and
@@ -289,11 +280,7 @@ export function ChannelComposerAttachments({
           className="flex max-w-[240px] items-center gap-2 rounded-lg border border-border/60 bg-background/80 px-2 py-1 text-xs"
         >
           {item.previewUrl ? (
-            <img
-              src={item.previewUrl}
-              alt={item.file.name}
-              className="size-7 shrink-0 rounded object-cover"
-            />
+            <img src={item.previewUrl} alt={item.file.name} className="size-7 shrink-0 rounded object-cover" />
           ) : (
             <FileTypeIcon filename={item.file.name} contentType={item.file.type} className="size-4" />
           )}
@@ -303,9 +290,7 @@ export function ChannelComposerAttachments({
               {item.status === "uploading" ? "Uploading…" : formatBytes(item.file.size)}
             </span>
           </div>
-          {item.status === "uploading" && (
-            <Spinner className="size-3.5 shrink-0 text-muted-foreground" />
-          )}
+          {item.status === "uploading" && <Spinner className="size-3.5 shrink-0 text-muted-foreground" />}
           <button
             type="button"
             aria-label={`Remove ${item.file.name}`}
@@ -375,21 +360,13 @@ export function useChannelComposerAttachments(channelId: string | null, scopeKey
         void uploadChannelAttachment(channelId, entry.file)
           .then((uploaded) => {
             setStaged((prev) =>
-              prev.map((item) =>
-                item.localId === entry.localId
-                  ? { ...item, status: "uploaded", uploaded }
-                  : item,
-              ),
+              prev.map((item) => (item.localId === entry.localId ? { ...item, status: "uploaded", uploaded } : item)),
             );
           })
           .catch((err) => {
             if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
             setStaged((prev) => prev.filter((item) => item.localId !== entry.localId));
-            toast.error(
-              err instanceof Error
-                ? err.message
-                : `Could not upload ${entry.file.name}.`,
-            );
+            toast.error(err instanceof Error ? err.message : `Could not upload ${entry.file.name}.`);
           });
       }
     },
@@ -490,15 +467,15 @@ export function useChannelComposerAttachments(channelId: string | null, scopeKey
     setStaged((prev) => [...items, ...prev]);
   }, []);
 
-  const hasUploading = useMemo(
-    () => staged.some((item) => item.status === "uploading"),
-    [staged],
-  );
+  const hasUploading = useMemo(() => staged.some((item) => item.status === "uploading"), [staged]);
 
   const uploadedAttachments = useMemo(
     () =>
       staged
-        .filter((item): item is StagedChannelAttachment & { uploaded: ChannelAttachment } => item.status === "uploaded" && item.uploaded !== undefined)
+        .filter(
+          (item): item is StagedChannelAttachment & { uploaded: ChannelAttachment } =>
+            item.status === "uploaded" && item.uploaded !== undefined,
+        )
         .map((item) => item.uploaded),
     [staged],
   );

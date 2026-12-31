@@ -472,7 +472,10 @@ export function foldEvent(acc: ThreadFold, row: ThreadEventRow): void {
         meta.automated === true ||
         meta.metadata?.automated === true ||
         meta.metadata?.automated === "true" ||
-        (typeof triggerSource === "string" && triggerSource.length > 0 && triggerSource !== "human" && triggerSource !== "user");
+        (typeof triggerSource === "string" &&
+          triggerSource.length > 0 &&
+          triggerSource !== "human" &&
+          triggerSource !== "user");
       append(blocks, {
         kind: "user",
         text: typedText(ev.content),

@@ -1,19 +1,8 @@
 // Channel reply thread drawer (`/channels/<id>/t/<msg_id>`): 44px header,
 // pinned root message, live reply stream, and shared EntityComposer.
 
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-} from "react";
-import {
-  AlertCircleIcon,
-  Cancel01Icon,
-  Robot01Icon,
-} from "@hugeicons/core-free-icons";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { AlertCircleIcon, Cancel01Icon, Robot01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Avatar } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
@@ -36,16 +25,8 @@ import {
 } from "./channels-store";
 import type { ChannelViewViewer } from "./ChannelView";
 import { ChannelAttachments } from "./ChannelAttachments";
-import {
-  ChannelAuthorTrigger,
-  ChannelMessageBody,
-  navigateInternalPath,
-} from "./ChannelMentions";
-import {
-  EntityComposer,
-  type EntityComposerHandle,
-  type EntityComposerSendPayload,
-} from "./EntityComposer";
+import { ChannelAuthorTrigger, ChannelMessageBody, navigateInternalPath } from "./ChannelMentions";
+import { EntityComposer, type EntityComposerHandle, type EntityComposerSendPayload } from "./EntityComposer";
 
 export interface DeepLinkHashTarget {
   kind: "msg" | "comment" | "event";
@@ -61,9 +42,7 @@ function formatMessageTime(iso: string): string {
   if (Number.isNaN(date.getTime())) return "";
   const now = new Date();
   const sameDay =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate();
+    date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
   if (sameDay) {
     return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   }
@@ -205,8 +184,7 @@ export function ChannelThreadDrawer({
     (target: string): boolean => {
       const container = scrollerRef.current;
       if (!container) return false;
-      let el: HTMLElement | null =
-        container.querySelector<HTMLElement>(`[id="msg-${CSS.escape(target)}"]`);
+      let el: HTMLElement | null = container.querySelector<HTMLElement>(`[id="msg-${CSS.escape(target)}"]`);
       let matchedId = target;
       if (!el && /^\d+$/.test(target)) {
         el = container.querySelector<HTMLElement>(`[data-msg-seq="${target}"]`);
@@ -399,9 +377,7 @@ export function ChannelThreadDrawer({
             id={`msg-${rootMessage.id}`}
             data-msg-seq={rootMessage.seq}
             className={`rounded-md px-1 py-1 transition-colors ${
-              highlightedMsgId === rootMessage.id
-                ? "bg-blue-500/10 ring-1 ring-inset ring-blue-500/30"
-                : ""
+              highlightedMsgId === rootMessage.id ? "bg-blue-500/10 ring-1 ring-inset ring-blue-500/30" : ""
             }`}
           >
             <div className="flex gap-2.5">
@@ -447,16 +423,10 @@ export function ChannelThreadDrawer({
                   )}
                   {rootMessage.author_profile_id ? (
                     <span className="text-xs text-muted-foreground">
-                      Agent ·{" "}
-                      <time dateTime={rootMessage.created_at}>
-                        {formatMessageTime(rootMessage.created_at)}
-                      </time>
+                      Agent · <time dateTime={rootMessage.created_at}>{formatMessageTime(rootMessage.created_at)}</time>
                     </span>
                   ) : (
-                    <time
-                      dateTime={rootMessage.created_at}
-                      className="text-xs text-muted-foreground"
-                    >
+                    <time dateTime={rootMessage.created_at} className="text-xs text-muted-foreground">
                       {formatMessageTime(rootMessage.created_at)}
                     </time>
                   )}
@@ -474,19 +444,13 @@ export function ChannelThreadDrawer({
             </div>
           </article>
         ) : (
-          <div className="pb-1 text-sm text-muted-foreground">
-            Loading original message…
-          </div>
+          <div className="pb-1 text-sm text-muted-foreground">Loading original message…</div>
         )}
 
         {/* Reply count separator */}
         <div className="flex items-center gap-3 py-3">
           <span className="text-xs text-muted-foreground">
-            {replyCount === 0
-              ? "No replies yet"
-              : replyCount === 1
-                ? "1 reply"
-                : `${replyCount} replies`}
+            {replyCount === 0 ? "No replies yet" : replyCount === 1 ? "1 reply" : `${replyCount} replies`}
           </span>
           <div className="h-px flex-1 bg-border/60" aria-hidden="true" />
         </div>
@@ -559,9 +523,7 @@ export function ChannelThreadDrawer({
                       {systemAuthor ? (
                         <span className="inline-flex items-baseline gap-1.5 text-sm font-medium text-muted-foreground">
                           <span>{reply.author_label}</span>
-                          <span className="text-xs font-normal text-muted-foreground/75">
-                            · System
-                          </span>
+                          <span className="text-xs font-normal text-muted-foreground/75">· System</span>
                         </span>
                       ) : (
                         <ChannelAuthorTrigger
@@ -575,16 +537,10 @@ export function ChannelThreadDrawer({
                       )}
                       {reply.author_profile_id ? (
                         <span className="text-xs text-muted-foreground">
-                          Agent ·{" "}
-                          <time dateTime={reply.created_at}>
-                            {formatMessageTime(reply.created_at)}
-                          </time>
+                          Agent · <time dateTime={reply.created_at}>{formatMessageTime(reply.created_at)}</time>
                         </span>
                       ) : (
-                        <time
-                          dateTime={reply.created_at}
-                          className="text-xs text-muted-foreground"
-                        >
+                        <time dateTime={reply.created_at} className="text-xs text-muted-foreground">
                           {formatMessageTime(reply.created_at)}
                         </time>
                       )}

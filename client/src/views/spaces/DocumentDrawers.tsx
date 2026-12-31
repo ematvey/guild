@@ -295,9 +295,7 @@ export function RagDetailsDrawer({
               <Icon icon={InformationCircleIcon} className="size-3.5" />
               Backlinks &amp; Info
               {backlinks.length > 0 && (
-                <span className="text-xs tabular-nums text-muted-foreground">
-                  {backlinks.length}
-                </span>
+                <span className="text-xs tabular-nums text-muted-foreground">{backlinks.length}</span>
               )}
             </button>
           </div>

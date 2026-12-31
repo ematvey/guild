@@ -146,10 +146,7 @@ export function mergeChannelMessages(
   });
 }
 
-function upsertChannelInList(
-  channels: ChannelSummary[] | null,
-  incoming: ChannelSummary,
-): ChannelSummary[] {
+function upsertChannelInList(channels: ChannelSummary[] | null, incoming: ChannelSummary): ChannelSummary[] {
   if (channels === null) return [incoming];
   const idx = channels.findIndex((c) => c.id === incoming.id);
   if (idx === -1) return [...channels, incoming];
@@ -187,10 +184,7 @@ function updateChannelLastActivity(
 }
 
 /** Counts how many incoming confirmed replies are genuinely new compared to `existing`. */
-function countNewConfirmedReplies(
-  existing: readonly ChannelMessage[],
-  incoming: readonly ChannelMessage[],
-): number {
+function countNewConfirmedReplies(existing: readonly ChannelMessage[], incoming: readonly ChannelMessage[]): number {
   const existingIds = new Set(existing.map((m) => m.id));
   const existingSeqs = new Set(existing.filter((m) => m.seq > 0).map((m) => m.seq));
   let added = 0;
@@ -259,9 +253,7 @@ export function applyChannelState(payload: ChannelStatePayload): void {
     const existing = prev.messagesByChannel[channel.id] ?? EMPTY_MESSAGES;
     // Preserve only fresh local optimistic messages (seq <= 0, <= 30s old) not yet echoed.
     const confirmedIds = new Set(topLevelIncoming.map((m) => m.id));
-    const pendingOptimistic = existing.filter(
-      (m) => isFreshOptimisticMessage(m, nowMs) && !confirmedIds.has(m.id),
-    );
+    const pendingOptimistic = existing.filter((m) => isFreshOptimisticMessage(m, nowMs) && !confirmedIds.has(m.id));
     const merged = mergeChannelMessages(pendingOptimistic, topLevelIncoming);
 
     let nextRepliesByRoot = prev.repliesByRoot;
@@ -284,10 +276,7 @@ export function applyChannelState(payload: ChannelStatePayload): void {
 
     let nextLoadedRepliesByRoot = prev.loadedRepliesByRoot;
     for (const msg of topLevelIncoming) {
-      if (
-        prev.loadedRepliesByRoot[msg.id] &&
-        (msg.reply_count ?? 0) > (nextRepliesByRoot[msg.id]?.length ?? 0)
-      ) {
+      if (prev.loadedRepliesByRoot[msg.id] && (msg.reply_count ?? 0) > (nextRepliesByRoot[msg.id]?.length ?? 0)) {
         if (nextLoadedRepliesByRoot === prev.loadedRepliesByRoot) {
           nextLoadedRepliesByRoot = { ...prev.loadedRepliesByRoot };
         }
@@ -322,16 +311,11 @@ export interface ApplyChannelMessagesOptions {
 }
 
 /** Applies a live `channel_messages` server frame, separating top-level messages from thread replies. */
-export function applyChannelMessages(
-  payload: ChannelMessagesPayload,
-  options?: ApplyChannelMessagesOptions,
-): void {
+export function applyChannelMessages(payload: ChannelMessagesPayload, options?: ApplyChannelMessagesOptions): void {
   const { channel_id, messages } = payload;
   if (messages.length === 0) return;
-  const effectiveActiveId =
-    options?.activeChannelId !== undefined ? options.activeChannelId : activeChannelId;
-  const effectiveViewerId =
-    options?.viewerUserId !== undefined ? options.viewerUserId : viewerUserId;
+  const effectiveActiveId = options?.activeChannelId !== undefined ? options.activeChannelId : activeChannelId;
+  const effectiveViewerId = options?.viewerUserId !== undefined ? options.viewerUserId : viewerUserId;
   const isActive = effectiveActiveId === channel_id;
 
   channelsStore.update((prev) => {
@@ -381,8 +365,7 @@ export function applyChannelMessages(
       }
     }
 
-    let nextTop =
-      topLevelIncoming.length > 0 ? mergeChannelMessages(existingTop, topLevelIncoming) : existingTop;
+    let nextTop = topLevelIncoming.length > 0 ? mergeChannelMessages(existingTop, topLevelIncoming) : existingTop;
 
     let nextRepliesByRoot = prev.repliesByRoot;
     if (repliesByParent.size > 0) {
@@ -422,11 +405,7 @@ export function applyChannelMessages(
 }
 
 /** Prepends an older page of top-level messages loaded via REST pagination. */
-export function prependChannelMessages(
-  channelId: string,
-  older: ChannelMessage[],
-  hasMore: boolean,
-): void {
+export function prependChannelMessages(channelId: string, older: ChannelMessage[], hasMore: boolean): void {
   const topLevelOlder = older.filter((m) => !m.parent_message_id);
   channelsStore.update((prev) => {
     const existing = prev.messagesByChannel[channelId] ?? EMPTY_MESSAGES;
@@ -467,11 +446,7 @@ export function addOptimisticChannelMessage(channelId: string, msg: ChannelMessa
 }
 
 /** Replaces an optimistic message with the server-confirmed message. */
-export function settleOptimisticChannelMessage(
-  channelId: string,
-  tempId: string,
-  confirmed: ChannelMessage,
-): void {
+export function settleOptimisticChannelMessage(channelId: string, tempId: string, confirmed: ChannelMessage): void {
   if (confirmed.parent_message_id) {
     settleOptimisticThreadReply(channelId, confirmed.parent_message_id, tempId, confirmed);
     return;
@@ -507,11 +482,7 @@ export function removeOptimisticChannelMessage(channelId: string, tempId: string
 }
 
 /** Stores a loaded page of thread replies for `rootId` (initial load or older page). */
-export function applyChannelThreadReplies(
-  rootId: string,
-  replies: ChannelMessage[],
-  hasMore: boolean,
-): void {
+export function applyChannelThreadReplies(rootId: string, replies: ChannelMessage[], hasMore: boolean): void {
   channelsStore.update((prev) => {
     const existing = prev.repliesByRoot[rootId] ?? EMPTY_MESSAGES;
     return {
@@ -656,10 +627,7 @@ export function markChannelReadLocal(channelId: string, seq?: number): void {
 /** Marks cached channel and thread-reply views stale so reconnects re-fetch without wiping rendered messages. */
 export function invalidateChannelLoadFlags(): void {
   channelsStore.update((prev) => {
-    if (
-      Object.keys(prev.loadedByChannel).length === 0 &&
-      Object.keys(prev.loadedRepliesByRoot).length === 0
-    ) {
+    if (Object.keys(prev.loadedByChannel).length === 0 && Object.keys(prev.loadedRepliesByRoot).length === 0) {
       return prev;
     }
     return {

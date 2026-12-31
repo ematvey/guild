@@ -46,8 +46,7 @@ export function parseChannelsRoute(segments: string[]): ChannelsRoute {
     const taskId = segments[2] !== undefined && segments[2] !== "" ? segments[2] : null;
     return { channelId: id, view: "board", threadRootId: null, taskId };
   }
-  const threadRootId =
-    segments[1] === "t" && segments[2] !== undefined && segments[2] !== "" ? segments[2] : null;
+  const threadRootId = segments[1] === "t" && segments[2] !== undefined && segments[2] !== "" ? segments[2] : null;
   return { channelId: id, view: "messages", threadRootId, taskId: null };
 }
 

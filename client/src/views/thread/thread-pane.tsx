@@ -13,7 +13,14 @@ import {
   type UIEvent,
 } from "react";
 import Markdown from "react-markdown";
-import { ArrowDown02Icon, ArrowRight01Icon, CornerUpLeftIcon, FlashIcon, Folder01Icon, Layers01Icon } from "@hugeicons/core-free-icons";
+import {
+  ArrowDown02Icon,
+  ArrowRight01Icon,
+  CornerUpLeftIcon,
+  FlashIcon,
+  Folder01Icon,
+  Layers01Icon,
+} from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { cn } from "@guild/ui/lib/utils";
@@ -159,11 +166,7 @@ function AutomatedTriggerBlock({
           <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
             <Icon icon={FlashIcon} className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />
             <FadeText className="min-w-0">{label}</FadeText>
-            {stamp && (
-              <span className="shrink-0 text-2xs font-normal text-muted-foreground/65">
-                · {stamp}
-              </span>
-            )}
+            {stamp && <span className="shrink-0 text-2xs font-normal text-muted-foreground/65">· {stamp}</span>}
           </div>
           {isLong && (
             <button
@@ -830,7 +833,9 @@ export function ThreadPane({
             <div
               className={`rounded-2xl bg-[var(--chat-user-message,var(--secondary))] px-4 py-2.5 text-base leading-[1.85] ${WRAP_ANYWHERE}`}
             >
-              {e.b.text && <UserMessageText text={e.b.text} items={mentionableSpaces} onNavigatePath={onNavigatePath} />}
+              {e.b.text && (
+                <UserMessageText text={e.b.text} items={mentionableSpaces} onNavigatePath={onNavigatePath} />
+              )}
               {e.b.attachments && e.b.attachments.length > 0 && (
                 <div className="mt-1 flex max-w-full flex-wrap items-start justify-end gap-2">
                   {e.b.attachments

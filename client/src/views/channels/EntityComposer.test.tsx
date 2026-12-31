@@ -5,9 +5,7 @@ import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { EntityComposer } from "./EntityComposer";
 
 vi.mock("../../lib/api/channels", async () => {
-  const actual = await vi.importActual<typeof import("../../lib/api/channels")>(
-    "../../lib/api/channels",
-  );
+  const actual = await vi.importActual<typeof import("../../lib/api/channels")>("../../lib/api/channels");
   return {
     ...actual,
     listChannelMembers: vi.fn().mockResolvedValue([

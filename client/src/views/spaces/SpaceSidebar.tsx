@@ -56,12 +56,7 @@ import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { Spinner } from "@guild/ui/components/spinner";
-import {
-  CAPTION_BUTTONS_INSET_MOBILE,
-  RAIL_TRAFFIC_LIGHTS_INSET,
-  TOP_ROW,
-  titleBarDragDeep,
-} from "../../lib/titlebar";
+import { CAPTION_BUTTONS_INSET_MOBILE, RAIL_TRAFFIC_LIGHTS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import {
   Dialog,
   DialogContent,

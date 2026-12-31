@@ -68,7 +68,10 @@ function Snippet({ label, code }: { label: string; code: string }) {
           <Icon icon={Copy01Icon} className="size-3" /> Copy
         </Button>
       </div>
-      <pre data-scrollable className="overflow-x-auto rounded-lg border border-border bg-muted p-3 text-sm leading-relaxed">
+      <pre
+        data-scrollable
+        className="overflow-x-auto rounded-lg border border-border bg-muted p-3 text-sm leading-relaxed"
+      >
         <code>{code}</code>
       </pre>
     </div>

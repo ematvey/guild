@@ -393,10 +393,7 @@ export function ProjectWorkspaceView({
     };
   }, [view]);
 
-  const activeProjectTaskCount = useMemo(
-    () => projectTasks.filter((t) => t.status !== "done").length,
-    [projectTasks],
-  );
+  const activeProjectTaskCount = useMemo(() => projectTasks.filter((t) => t.status !== "done").length, [projectTasks]);
   const { chats, grouping, archivedRows } = useSidebarRows();
   const pagination = chatPaginationStore.use();
   const projectPagination = pagination.projects[projectId];
@@ -1085,899 +1082,916 @@ export function ProjectWorkspaceView({
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background">
-      <div
-        className={`min-h-0 min-w-0 flex-1 flex-col ${
-          taskDrawerOpen ? "hidden" : "flex"
-        }`}
-      >
-      {/* Unified top bar on Project Home (liquid-glass overlay on Overview, in-flow bar on Tasks) */}
-      <div
-        {...titleBarDragDeep}
-        onContextMenu={(event) => {
-          event.preventDefault();
-          setHeaderContextPoint({ x: event.clientX, y: event.clientY });
-        }}
-        className={`${
-          view === "tasks" ? "border-b border-border/50 bg-background" : "guild-liquid-glass-header"
-        } flex ${TOP_ROW} shrink-0 items-center justify-between gap-2 px-3 sm:gap-3 sm:px-4 ${taskDrawerOpen ? "" : CAPTION_BUTTONS_INSET}`}
-      >
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
-          <MobileShellHeaderLeading />
-          <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-sm">
-            {onBackToProjects && (
-              <>
-                <button
-                  type="button"
-                  onClick={onBackToProjects}
-                  className="hidden shrink-0 text-muted-foreground transition-colors hover:text-foreground sm:inline"
-                >
-                  Projects
-                </button>
-                <span aria-hidden="true" className="hidden shrink-0 text-muted-foreground/50 sm:inline">
-                  /
-                </span>
-              </>
-            )}
-            <FadeText as="span" className="min-w-0 max-w-64 font-semibold text-foreground" fadeWidth={16}>
-              {project.name}
-            </FadeText>
-          </nav>
-
-          {/* Overview / Tasks view tabs */}
-          <nav aria-label="Project views" className="ml-2 flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              aria-current={view === "overview" ? "page" : undefined}
-              onClick={() => onChangeView?.("overview")}
-              className={`relative px-2 py-1 text-sm transition-colors ${
-                view === "overview"
-                  ? "font-medium text-foreground after:absolute after:inset-x-2 after:-bottom-[7px] after:h-[2px] after:bg-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              Overview
-            </button>
-            <button
-              type="button"
-              aria-current={view === "tasks" ? "page" : undefined}
-              onClick={() => onChangeView?.("tasks")}
-              className={`relative inline-flex items-baseline gap-1 px-2 py-1 text-sm transition-colors ${
-                view === "tasks"
-                  ? "font-medium text-foreground after:absolute after:inset-x-2 after:-bottom-[7px] after:h-[2px] after:bg-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <span>Tasks</span>
-              {activeProjectTaskCount > 0 && (
-                <span className="text-xs tabular-nums text-muted-foreground">
-                  {activeProjectTaskCount}
-                </span>
+      <div className={`min-h-0 min-w-0 flex-1 flex-col ${taskDrawerOpen ? "hidden" : "flex"}`}>
+        {/* Unified top bar on Project Home (liquid-glass overlay on Overview, in-flow bar on Tasks) */}
+        <div
+          {...titleBarDragDeep}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            setHeaderContextPoint({ x: event.clientX, y: event.clientY });
+          }}
+          className={`${
+            view === "tasks" ? "border-b border-border/50 bg-background" : "guild-liquid-glass-header"
+          } flex ${TOP_ROW} shrink-0 items-center justify-between gap-2 px-3 sm:gap-3 sm:px-4 ${taskDrawerOpen ? "" : CAPTION_BUTTONS_INSET}`}
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
+            <MobileShellHeaderLeading />
+            <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-sm">
+              {onBackToProjects && (
+                <>
+                  <button
+                    type="button"
+                    onClick={onBackToProjects}
+                    className="hidden shrink-0 text-muted-foreground transition-colors hover:text-foreground sm:inline"
+                  >
+                    Projects
+                  </button>
+                  <span aria-hidden="true" className="hidden shrink-0 text-muted-foreground/50 sm:inline">
+                    /
+                  </span>
+                </>
               )}
-            </button>
-          </nav>
-        </div>
+              <FadeText as="span" className="min-w-0 max-w-64 font-semibold text-foreground" fadeWidth={16}>
+                {project.name}
+              </FadeText>
+            </nav>
 
-        <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
-          {!isArchived && (
-            <button
-              type="button"
-              onClick={() => setShareOpen(true)}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-sm text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground sm:h-7"
-              title="Project sharing"
-            >
-              <Icon icon={UserMultiple02Icon} className="size-4 shrink-0" aria-hidden="true" />
-              <span className="hidden sm:inline">{sharingButtonLabel}</span>
-            </button>
-          )}
-
-          {projectOptionsMenu}
-        </div>
-        <PointerContextMenu point={headerContextPoint} onClose={() => setHeaderContextPoint(null)} className="min-w-44">
-          {projectMenuItems}
-        </PointerContextMenu>
-      </div>
-
-      {view === "tasks" ? (
-        <ChannelBoardView
-          projectId={projectId}
-          tasks={projectTasks}
-          loaded={projectTasksLoaded}
-          members={taskPeople}
-          selectedTaskId={taskId}
-          onSelectTask={(nextTaskId) => onOpenTask?.(nextTaskId)}
-          layout={tasksView}
-          onLayoutChange={onTasksViewChange}
-          filter={tasksFilter}
-          onFilterChange={onTasksFilterChange}
-        />
-      ) : (
-      /* Main full-width content surface */
-      <div ref={scrollRef} data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
-        <div className="work-page-content pb-12 pt-20 sm:pb-16 sm:pt-24">
-          {/* Project title, description & quiet metadata */}
-          <div>
-            <h1 className="text-lg font-bold tracking-tight text-foreground">{project.name}</h1>
-            {project.description ? (
-              <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">{project.description}</p>
-            ) : canEdit && !isArchived ? (
+            {/* Overview / Tasks view tabs */}
+            <nav aria-label="Project views" className="ml-2 flex shrink-0 items-center gap-1">
               <button
                 type="button"
-                onClick={openDetailsModal}
-                className="mt-1.5 text-sm text-muted-foreground/60 transition-colors hover:text-muted-foreground"
+                aria-current={view === "overview" ? "page" : undefined}
+                onClick={() => onChangeView?.("overview")}
+                className={`relative px-2 py-1 text-sm transition-colors ${
+                  view === "overview"
+                    ? "font-medium text-foreground after:absolute after:inset-x-2 after:-bottom-[7px] after:h-[2px] after:bg-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
               >
-                Add a short description…
+                Overview
               </button>
-            ) : null}
+              <button
+                type="button"
+                aria-current={view === "tasks" ? "page" : undefined}
+                onClick={() => onChangeView?.("tasks")}
+                className={`relative inline-flex items-baseline gap-1 px-2 py-1 text-sm transition-colors ${
+                  view === "tasks"
+                    ? "font-medium text-foreground after:absolute after:inset-x-2 after:-bottom-[7px] after:h-[2px] after:bg-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <span>Tasks</span>
+                {activeProjectTaskCount > 0 && (
+                  <span className="text-xs tabular-nums text-muted-foreground">{activeProjectTaskCount}</span>
+                )}
+              </button>
+            </nav>
+          </div>
 
-            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-sm text-muted-foreground">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
+            {!isArchived && (
               <button
                 type="button"
                 onClick={() => setShareOpen(true)}
-                className="transition-colors hover:text-foreground"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-sm text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground sm:h-7"
+                title="Project sharing"
               >
-                {project.shared ? `Shared with ${project.share_summary}` : "Private project"}
+                <Icon icon={UserMultiple02Icon} className="size-4 shrink-0" aria-hidden="true" />
+                <span className="hidden sm:inline">{sharingButtonLabel}</span>
               </button>
-              <button
-                type="button"
-                onClick={openInstructionsModal}
-                className="text-muted-foreground transition-colors hover:text-foreground"
-              >
-                {project.instructions
-                  ? canEdit
-                    ? "Edit instructions"
-                    : "View instructions"
-                  : canEdit
-                    ? "Add instructions"
-                    : "No instructions"}
-              </button>
-            </div>
+            )}
+
+            {projectOptionsMenu}
           </div>
+          <PointerContextMenu
+            point={headerContextPoint}
+            onClose={() => setHeaderContextPoint(null)}
+            className="min-w-44"
+          >
+            {projectMenuItems}
+          </PointerContextMenu>
+        </div>
 
-          {/* Embedded compact auto-resizing composer (full in-place attachments, @ mentions, approval mode) */}
-          {!isArchived && (
-            <div className="mt-5">
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                className="hidden"
-                onChange={(e) => {
-                  const files = Array.from(e.target.files ?? []);
-                  if (files.length > 0) addHomeFiles(files);
-                  e.target.value = "";
-                }}
-              />
-              <div
-                onDragOver={(e) => {
-                  if (![...e.dataTransfer.types].includes("Files")) return;
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setComposerDragOver(true);
-                }}
-                onDragLeave={(e) => {
-                  e.stopPropagation();
-                  if (!e.currentTarget.contains(e.relatedTarget as Node)) setComposerDragOver(false);
-                }}
-                onDrop={(e) => {
-                  const files = Array.from(e.dataTransfer.files ?? []);
-                  setComposerDragOver(false);
-                  if (files.length === 0) return;
-                  e.preventDefault();
-                  e.stopPropagation();
-                  addHomeFiles(files);
-                }}
-                className={`rounded-3xl bg-[var(--chat-composer-background,var(--secondary))] p-2 text-sm transition-shadow ${
-                  composerDragOver ? "ring-1 ring-primary/40" : ""
-                }`}
-              >
-                {pendingFiles.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-2 px-1 pb-2">
-                    {pendingFiles
-                      .filter((a) => a.modality === "image")
-                      .map((a) => (
-                        <AttachmentImageThumb key={a.id} att={a} onRemove={() => removeHomeFile(a.id)} />
-                      ))}
-                    {pendingFiles
-                      .filter((a) => a.modality !== "image")
-                      .map((a) => (
-                        <AttachmentFileChip key={a.id} att={a} onRemove={() => removeHomeFile(a.id)} />
-                      ))}
-                  </div>
-                )}
-
-                {spaceMentionMatches.length > 0 && (
-                  <div data-scrollable className="mb-1 max-h-52 overflow-y-auto rounded-xl bg-card p-1 shadow-md">
-                    {spaceMentionMatches.map((item, i) => {
-                      const picked = selectedSpaceIds.has(item.id);
-                      const subtitle =
-                        item.kind === "project"
-                          ? item.description && item.description !== "Project workspace"
-                            ? item.description
-                            : undefined
-                          : item.description ||
-                            (typeof item.documentCount === "number"
-                              ? `${item.documentCount} ${item.documentCount === 1 ? "doc" : "docs"}`
-                              : undefined);
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            acceptHomeSpaceMention(item);
-                          }}
-                          onMouseEnter={() => setMentionIndex(i)}
-                          className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left ${
-                            i === Math.min(mentionIndex, spaceMentionMatches.length - 1) ? "bg-accent" : ""
-                          }`}
-                        >
-                          {item.kind === "project" ? (
-                            <Icon
-                              icon={Folder01Icon}
-                              className="size-3.5 shrink-0 text-muted-foreground"
-                              aria-hidden="true"
-                            />
-                          ) : (
-                            <Icon
-                              icon={Layers01Icon}
-                              className="size-3.5 shrink-0 text-muted-foreground"
-                              aria-hidden="true"
-                            />
-                          )}
-                          <FadeText className="max-w-[55%] shrink-0 text-sm font-medium text-foreground" fadeWidth={14}>
-                            {item.name}
-                          </FadeText>
-                          {item.kind === "project" && (
-                            <span className="shrink-0 text-sm text-muted-foreground/80">Project</span>
-                          )}
-                          {subtitle && (
-                            <FadeText className="flex-1 text-sm text-muted-foreground" fadeWidth={16}>
-                              {subtitle}
-                            </FadeText>
-                          )}
-                          {picked && (
-                            <Icon
-                              icon={Tick02Icon}
-                              className="ml-auto size-3.5 shrink-0 text-muted-foreground"
-                              aria-hidden="true"
-                            />
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                <div className="relative">
-                  {highlightedSegments && (
-                    <div
-                      ref={backdropRef}
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap [overflow-wrap:break-word] px-3 pb-1 pt-2 font-sans text-base leading-6 text-transparent"
-                    >
-                      {highlightedSegments.map((seg) =>
-                        seg.highlighted ? (
-                          <mark
-                            key={seg.key}
-                            className="rounded bg-primary/15 text-transparent ring-1 ring-inset ring-primary/25"
-                          >
-                            {seg.text}
-                          </mark>
-                        ) : (
-                          <span key={seg.key}>{seg.text}</span>
-                        ),
-                      )}
-                      {homePrompt.endsWith("\n") ? "\u200b" : null}
-                    </div>
-                  )}
-                  <Textarea
-                    ref={composerRef}
-                    data-scrollable
-                    rows={1}
-                    value={homePrompt}
-                    onChange={(e) => {
-                      updateHomePrompt(e.target.value);
-                      setHomeCaret(e.target.selectionStart ?? e.target.value.length);
-                      autoGrowHomeComposer();
-                      if (backdropRef.current) backdropRef.current.scrollTop = e.currentTarget.scrollTop;
-                    }}
-                    onScroll={(e) => {
-                      if (backdropRef.current) backdropRef.current.scrollTop = e.currentTarget.scrollTop;
-                    }}
-                    onSelect={(e) => setHomeCaret(e.currentTarget.selectionStart ?? 0)}
-                    onPaste={(e) => {
-                      const files = Array.from(e.clipboardData?.files ?? []);
-                      if (files.length > 0) {
-                        e.preventDefault();
-                        addHomeFiles(files);
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (spaceMentionMatches.length > 0) {
-                        if (e.key === "ArrowDown") {
-                          e.preventDefault();
-                          setMentionIndex((i) => (i + 1) % spaceMentionMatches.length);
-                          return;
-                        }
-                        if (e.key === "ArrowUp") {
-                          e.preventDefault();
-                          setMentionIndex((i) => (i - 1 + spaceMentionMatches.length) % spaceMentionMatches.length);
-                          return;
-                        }
-                        if (e.key === "Enter" || e.key === "Tab") {
-                          e.preventDefault();
-                          acceptHomeSpaceMention(
-                            spaceMentionMatches[Math.min(mentionIndex, spaceMentionMatches.length - 1)]!,
-                          );
-                          return;
-                        }
-                        if (e.key === "Escape") {
-                          e.preventDefault();
-                          setMentionDismissed(true);
-                          return;
-                        }
-                      }
-                      if (e.key === "Enter" && !e.shiftKey && !isImeEnter(e)) {
-                        e.preventDefault();
-                        submitHomePrompt();
-                      }
-                    }}
-                    placeholder={`Start a chat in ${project.name}…`}
-                    aria-label={`Start a chat in ${project.name}`}
-                    className="relative z-10 min-h-9 max-h-40 resize-none border-0 bg-transparent px-3 pb-1 pt-2 font-sans text-base leading-6 text-foreground shadow-none"
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-2 px-1 pb-0.5 pt-2">
-                  <div className="flex items-center gap-1">
-                    <DropdownMenu
-                      open={plusMenuOpen}
-                      onOpenChange={(open) => {
-                        setPlusMenuOpen(open);
-                        if (!open) {
-                          setPlusSubmenu("root");
-                          setSpacePickerQuery("");
-                        }
-                      }}
-                    >
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          type="button"
-                          size="icon"
-                          variant="ghost"
-                          className="size-8 rounded-full text-foreground/85 hover:bg-foreground/10 hover:text-foreground"
-                          title="Add files or reference spaces"
-                          aria-label="Add files or reference spaces"
-                        >
-                          <Icon icon={Add01Icon} className="size-4" />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent
-                        align="start"
-                        className={plusSubmenu === "spaces" ? "w-72" : "w-60"}
-                        onCloseAutoFocus={(e) => {
-                          e.preventDefault();
-                          composerRef.current?.focus();
-                        }}
-                      >
-                        {plusSubmenu === "root" ? (
-                          <>
-                            <DropdownMenuItem
-                              onSelect={() => {
-                                setPlusMenuOpen(false);
-                                fileInputRef.current?.click();
-                              }}
-                            >
-                              <Icon icon={Attachment01Icon} className="size-4" />
-                              Attach files
-                            </DropdownMenuItem>
-                            {mentionableSpaces.length > 0 && (
-                              <DropdownMenuItem
-                                onSelect={(e) => {
-                                  e.preventDefault();
-                                  setPlusSubmenu("spaces");
-                                }}
-                              >
-                                <Icon icon={Layers01Icon} className="size-4" />
-                                <span className="flex-1">Reference space or project</span>
-                                {selectedSpaceIds.size > 0 && (
-                                  <span className="text-sm text-muted-foreground">{selectedSpaceIds.size}</span>
-                                )}
-                                <Icon icon={ArrowRight01Icon} className="size-3.5 text-muted-foreground" />
-                              </DropdownMenuItem>
-                            )}
-                          </>
-                        ) : (
-                          <div className="p-1">
-                            <div className="mb-1 flex items-center gap-1 px-1">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setPlusSubmenu("root");
-                                  setSpacePickerQuery("");
-                                }}
-                                className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-                                aria-label="Back"
-                              >
-                                <Icon icon={ArrowLeft01Icon} className="size-3.5" />
-                              </button>
-                              <span className="text-sm font-medium text-muted-foreground">Spaces &amp; Projects</span>
-                            </div>
-                            <div className="relative mb-1.5 px-1">
-                              <Icon
-                                icon={Search01Icon}
-                                className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
-                                aria-hidden="true"
-                              />
-                              <Input
-                                autoFocus
-                                value={spacePickerQuery}
-                                onChange={(e) => setSpacePickerQuery(e.target.value)}
-                                onKeyDown={(e) => e.stopPropagation()}
-                                placeholder="Filter spaces & projects…"
-                                className="h-8 border-border/60 bg-background/60 pl-8 text-sm"
-                              />
-                            </div>
-                            <div data-scrollable className="max-h-56 overflow-y-auto">
-                              {filteredPlusSpaces.length === 0 ? (
-                                <div className="px-2 py-3 text-center text-sm text-muted-foreground">No matches</div>
-                              ) : (
-                                filteredPlusSpaces.map((item) => {
-                                  const checked = selectedSpaceIds.has(item.id);
-                                  return (
-                                    <button
-                                      key={item.id}
-                                      type="button"
-                                      onClick={() => toggleHomeSpaceRef(item)}
-                                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-accent"
-                                    >
-                                      {item.kind === "project" ? (
-                                        <Icon
-                                          icon={Folder01Icon}
-                                          className="size-3.5 shrink-0 text-muted-foreground"
-                                          aria-hidden="true"
-                                        />
-                                      ) : (
-                                        <Icon
-                                          icon={Layers01Icon}
-                                          className="size-3.5 shrink-0 text-muted-foreground"
-                                          aria-hidden="true"
-                                        />
-                                      )}
-                                      <FadeText className="min-w-0 flex-1 text-foreground" fadeWidth={12}>
-                                        {item.name}
-                                      </FadeText>
-                                      {checked && (
-                                        <Icon
-                                          icon={Tick02Icon}
-                                          className="size-3.5 shrink-0 text-muted-foreground"
-                                          aria-hidden="true"
-                                        />
-                                      )}
-                                    </button>
-                                  );
-                                })
-                              )}
-                            </div>
-                          </div>
-                        )}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          className={`h-8 shrink-0 rounded-full px-2.5 text-sm font-normal hover:bg-foreground/10 ${
-                            approval.approvalMode === "full_access"
-                              ? "text-amber-500 hover:text-amber-400"
-                              : "text-muted-foreground hover:text-foreground"
-                          }`}
-                          title="How tool actions are approved in this chat"
-                        >
-                          <span>{approvalFullLabel}</span>
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start" className="w-72">
-                        <DropdownMenuLabel>Approval mode</DropdownMenuLabel>
-                        {(Object.keys(APPROVAL_MODES) as (keyof typeof APPROVAL_MODES)[]).map((k) => {
-                          const m = APPROVAL_MODES[k];
-                          const selected = approval.approvalMode === k;
-                          return (
-                            <DropdownMenuItem
-                              key={k}
-                              onSelect={() => approval.pickApprovalMode(k as ChatApprovalMode)}
-                              className={`flex flex-col items-start gap-0.5 py-2 ${selected ? "bg-foreground/[0.06]" : ""}`}
-                            >
-                              <div className="flex w-full items-center justify-between gap-2">
-                                <span
-                                  className={`text-sm font-medium ${k === "full_access" ? "text-amber-500" : "text-foreground"}`}
-                                >
-                                  {m.label}
-                                </span>
-                                {selected && <Icon icon={Tick02Icon} className="size-3.5 shrink-0 text-foreground" />}
-                              </div>
-                              <span className="text-sm leading-snug text-muted-foreground">{m.hint}</span>
-                            </DropdownMenuItem>
-                          );
-                        })}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </div>
-                  <Button
+        {view === "tasks" ? (
+          <ChannelBoardView
+            projectId={projectId}
+            tasks={projectTasks}
+            loaded={projectTasksLoaded}
+            members={taskPeople}
+            selectedTaskId={taskId}
+            onSelectTask={(nextTaskId) => onOpenTask?.(nextTaskId)}
+            layout={tasksView}
+            onLayoutChange={onTasksViewChange}
+            filter={tasksFilter}
+            onFilterChange={onTasksFilterChange}
+          />
+        ) : (
+          /* Main full-width content surface */
+          <div ref={scrollRef} data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
+            <div className="work-page-content pb-12 pt-20 sm:pb-16 sm:pt-24">
+              {/* Project title, description & quiet metadata */}
+              <div>
+                <h1 className="text-lg font-bold tracking-tight text-foreground">{project.name}</h1>
+                {project.description ? (
+                  <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">{project.description}</p>
+                ) : canEdit && !isArchived ? (
+                  <button
                     type="button"
-                    size="icon"
-                    className="size-8 shrink-0 rounded-full"
-                    disabled={!homePrompt.trim() && pendingFiles.length === 0}
-                    title="Send"
-                    aria-label="Send"
-                    onClick={submitHomePrompt}
+                    onClick={openDetailsModal}
+                    className="mt-1.5 text-sm text-muted-foreground/60 transition-colors hover:text-muted-foreground"
                   >
-                    <Icon icon={ArrowUp02Icon} />
-                  </Button>
+                    Add a short description…
+                  </button>
+                ) : null}
+
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-sm text-muted-foreground">
+                  <button
+                    type="button"
+                    onClick={() => setShareOpen(true)}
+                    className="transition-colors hover:text-foreground"
+                  >
+                    {project.shared ? `Shared with ${project.share_summary}` : "Private project"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openInstructionsModal}
+                    className="text-muted-foreground transition-colors hover:text-foreground"
+                  >
+                    {project.instructions
+                      ? canEdit
+                        ? "Edit instructions"
+                        : "View instructions"
+                      : canEdit
+                        ? "Add instructions"
+                        : "No instructions"}
+                  </button>
                 </div>
               </div>
-              {project.shared && (
-                <div className="mt-2.5 flex items-center justify-end px-2 text-sm text-muted-foreground/75">
-                  <span>Your chats here are private</span>
-                </div>
-              )}
-            </div>
-          )}
 
-          {/* Linked spaces section (Option A: Projects link to 0..N standalone Spaces with strict ACL) */}
-          <section className="mt-9" aria-label="Linked spaces and folders">
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <h2 className="text-sm font-medium text-muted-foreground">Linked spaces and folders</h2>
+              {/* Embedded compact auto-resizing composer (full in-place attachments, @ mentions, approval mode) */}
               {!isArchived && (
-                <div className="flex items-center gap-3">
-                  <DropdownMenu
-                    open={linkFolderMenuOpen}
-                    onOpenChange={(open) => {
-                      setLinkFolderMenuOpen(open);
-                      if (!open) setLinkFolderQuery("");
+                <div className="mt-5">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      const files = Array.from(e.target.files ?? []);
+                      if (files.length > 0) addHomeFiles(files);
+                      e.target.value = "";
                     }}
+                  />
+                  <div
+                    onDragOver={(e) => {
+                      if (![...e.dataTransfer.types].includes("Files")) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setComposerDragOver(true);
+                    }}
+                    onDragLeave={(e) => {
+                      e.stopPropagation();
+                      if (!e.currentTarget.contains(e.relatedTarget as Node)) setComposerDragOver(false);
+                    }}
+                    onDrop={(e) => {
+                      const files = Array.from(e.dataTransfer.files ?? []);
+                      setComposerDragOver(false);
+                      if (files.length === 0) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      addHomeFiles(files);
+                    }}
+                    className={`rounded-3xl bg-[var(--chat-composer-background,var(--secondary))] p-2 text-sm transition-shadow ${
+                      composerDragOver ? "ring-1 ring-primary/40" : ""
+                    }`}
                   >
-                    <DropdownMenuTrigger asChild>
-                      <button
-                        type="button"
-                        className="inline-flex items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
-                      >
-                        <Icon icon={Add01Icon} className="size-3" aria-hidden="true" />
-                        <span>Link folder</span>
-                      </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-80 p-1.5">
-                      <LinkPickerList
-                        inMenu
-                        options={linkableRoots.map((root) => ({
-                          id: root.rootId,
-                          label: root.label,
-                          meta: root.machineName,
-                          kind: "folder" as const,
-                          searchText: `${root.label} ${root.machineName} ${root.folder}`,
-                        }))}
-                        query={linkFolderQuery}
-                        onQueryChange={setLinkFolderQuery}
-                        placeholder="Filter folders…"
-                        searchLabel="Filter folders to link"
-                        autoFocusSearch
-                        onPick={(rootId) => {
-                          const root = linkableRoots.find((r) => r.rootId === rootId);
-                          if (root) void handleLinkLocalFolder(root.rootId, root.label);
-                        }}
-                        emptyText="No approved local folders yet."
-                        noMatchText="No matching folders."
-                        noun="folders"
-                        newLabel="New folder"
-                        onNew={() => {
-                          setLinkFolderMenuOpen(false);
-                          setLinkFolderQuery("");
-                          setAddFolderMachineId(addableMachines[0]?.machine_id ?? "");
-                          setAddFolderOpen(true);
-                        }}
-                        newDisabled={addableMachines.length === 0}
-                        newHint={addableMachines.length === 0 ? "No connected device" : undefined}
-                      />
-                    </DropdownMenuContent>
-                  </DropdownMenu>
+                    {pendingFiles.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 px-1 pb-2">
+                        {pendingFiles
+                          .filter((a) => a.modality === "image")
+                          .map((a) => (
+                            <AttachmentImageThumb key={a.id} att={a} onRemove={() => removeHomeFile(a.id)} />
+                          ))}
+                        {pendingFiles
+                          .filter((a) => a.modality !== "image")
+                          .map((a) => (
+                            <AttachmentFileChip key={a.id} att={a} onRemove={() => removeHomeFile(a.id)} />
+                          ))}
+                      </div>
+                    )}
 
-                  {canEdit && (
-                    <DropdownMenu
-                      open={linkMenuOpen}
-                      onOpenChange={(open) => {
-                        setLinkMenuOpen(open);
-                        if (!open) setLinkMenuQuery("");
-                      }}
-                    >
-                      <DropdownMenuTrigger asChild>
-                        <button
-                          type="button"
-                          className="inline-flex items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
+                    {spaceMentionMatches.length > 0 && (
+                      <div data-scrollable className="mb-1 max-h-52 overflow-y-auto rounded-xl bg-card p-1 shadow-md">
+                        {spaceMentionMatches.map((item, i) => {
+                          const picked = selectedSpaceIds.has(item.id);
+                          const subtitle =
+                            item.kind === "project"
+                              ? item.description && item.description !== "Project workspace"
+                                ? item.description
+                                : undefined
+                              : item.description ||
+                                (typeof item.documentCount === "number"
+                                  ? `${item.documentCount} ${item.documentCount === 1 ? "doc" : "docs"}`
+                                  : undefined);
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                acceptHomeSpaceMention(item);
+                              }}
+                              onMouseEnter={() => setMentionIndex(i)}
+                              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left ${
+                                i === Math.min(mentionIndex, spaceMentionMatches.length - 1) ? "bg-accent" : ""
+                              }`}
+                            >
+                              {item.kind === "project" ? (
+                                <Icon
+                                  icon={Folder01Icon}
+                                  className="size-3.5 shrink-0 text-muted-foreground"
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <Icon
+                                  icon={Layers01Icon}
+                                  className="size-3.5 shrink-0 text-muted-foreground"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <FadeText
+                                className="max-w-[55%] shrink-0 text-sm font-medium text-foreground"
+                                fadeWidth={14}
+                              >
+                                {item.name}
+                              </FadeText>
+                              {item.kind === "project" && (
+                                <span className="shrink-0 text-sm text-muted-foreground/80">Project</span>
+                              )}
+                              {subtitle && (
+                                <FadeText className="flex-1 text-sm text-muted-foreground" fadeWidth={16}>
+                                  {subtitle}
+                                </FadeText>
+                              )}
+                              {picked && (
+                                <Icon
+                                  icon={Tick02Icon}
+                                  className="ml-auto size-3.5 shrink-0 text-muted-foreground"
+                                  aria-hidden="true"
+                                />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <div className="relative">
+                      {highlightedSegments && (
+                        <div
+                          ref={backdropRef}
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap [overflow-wrap:break-word] px-3 pb-1 pt-2 font-sans text-base leading-6 text-transparent"
                         >
-                          <Icon icon={Add01Icon} className="size-3" aria-hidden="true" />
-                          <span>Link space</span>
-                        </button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" className="w-80 p-1.5">
-                        <LinkPickerList
-                          inMenu
-                          options={linkableSpaces.map((sp) => ({
-                            id: sp.id,
-                            label: sp.name,
-                            meta: `${sp.document_count} ${sp.document_count === 1 ? "doc" : "docs"}`,
-                            kind: "space" as const,
-                            searchText: `${sp.name} ${sp.description ?? ""}`,
-                          }))}
-                          query={linkMenuQuery}
-                          onQueryChange={setLinkMenuQuery}
-                          placeholder="Filter spaces…"
-                          searchLabel="Filter spaces to link"
-                          autoFocusSearch
-                          loading={!spacesReady && liveSpaces.length === 0}
-                          onPick={(spaceId) => {
-                            const space = linkableSpaces.find((s) => s.id === spaceId);
-                            if (space) void handleLinkSpace(space);
+                          {highlightedSegments.map((seg) =>
+                            seg.highlighted ? (
+                              <mark
+                                key={seg.key}
+                                className="rounded bg-primary/15 text-transparent ring-1 ring-inset ring-primary/25"
+                              >
+                                {seg.text}
+                              </mark>
+                            ) : (
+                              <span key={seg.key}>{seg.text}</span>
+                            ),
+                          )}
+                          {homePrompt.endsWith("\n") ? "\u200b" : null}
+                        </div>
+                      )}
+                      <Textarea
+                        ref={composerRef}
+                        data-scrollable
+                        rows={1}
+                        value={homePrompt}
+                        onChange={(e) => {
+                          updateHomePrompt(e.target.value);
+                          setHomeCaret(e.target.selectionStart ?? e.target.value.length);
+                          autoGrowHomeComposer();
+                          if (backdropRef.current) backdropRef.current.scrollTop = e.currentTarget.scrollTop;
+                        }}
+                        onScroll={(e) => {
+                          if (backdropRef.current) backdropRef.current.scrollTop = e.currentTarget.scrollTop;
+                        }}
+                        onSelect={(e) => setHomeCaret(e.currentTarget.selectionStart ?? 0)}
+                        onPaste={(e) => {
+                          const files = Array.from(e.clipboardData?.files ?? []);
+                          if (files.length > 0) {
+                            e.preventDefault();
+                            addHomeFiles(files);
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (spaceMentionMatches.length > 0) {
+                            if (e.key === "ArrowDown") {
+                              e.preventDefault();
+                              setMentionIndex((i) => (i + 1) % spaceMentionMatches.length);
+                              return;
+                            }
+                            if (e.key === "ArrowUp") {
+                              e.preventDefault();
+                              setMentionIndex((i) => (i - 1 + spaceMentionMatches.length) % spaceMentionMatches.length);
+                              return;
+                            }
+                            if (e.key === "Enter" || e.key === "Tab") {
+                              e.preventDefault();
+                              acceptHomeSpaceMention(
+                                spaceMentionMatches[Math.min(mentionIndex, spaceMentionMatches.length - 1)]!,
+                              );
+                              return;
+                            }
+                            if (e.key === "Escape") {
+                              e.preventDefault();
+                              setMentionDismissed(true);
+                              return;
+                            }
+                          }
+                          if (e.key === "Enter" && !e.shiftKey && !isImeEnter(e)) {
+                            e.preventDefault();
+                            submitHomePrompt();
+                          }
+                        }}
+                        placeholder={`Start a chat in ${project.name}…`}
+                        aria-label={`Start a chat in ${project.name}`}
+                        className="relative z-10 min-h-9 max-h-40 resize-none border-0 bg-transparent px-3 pb-1 pt-2 font-sans text-base leading-6 text-foreground shadow-none"
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 px-1 pb-0.5 pt-2">
+                      <div className="flex items-center gap-1">
+                        <DropdownMenu
+                          open={plusMenuOpen}
+                          onOpenChange={(open) => {
+                            setPlusMenuOpen(open);
+                            if (!open) {
+                              setPlusSubmenu("root");
+                              setSpacePickerQuery("");
+                            }
                           }}
-                          emptyText="All your spaces are already linked."
-                          noMatchText="No matching spaces."
-                          noun="spaces"
-                          newLabel="New space"
-                          onNew={() => {
-                            setLinkMenuOpen(false);
-                            setLinkMenuQuery("");
-                            setCreateSpaceOpen(true);
-                          }}
-                          newDisabled={spacesReady && !canCreateSpace}
-                          newHint={spacesReady && !canCreateSpace ? "Not available" : undefined}
-                        />
-                      </DropdownMenuContent>
-                    </DropdownMenu>
+                        >
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              className="size-8 rounded-full text-foreground/85 hover:bg-foreground/10 hover:text-foreground"
+                              title="Add files or reference spaces"
+                              aria-label="Add files or reference spaces"
+                            >
+                              <Icon icon={Add01Icon} className="size-4" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent
+                            align="start"
+                            className={plusSubmenu === "spaces" ? "w-72" : "w-60"}
+                            onCloseAutoFocus={(e) => {
+                              e.preventDefault();
+                              composerRef.current?.focus();
+                            }}
+                          >
+                            {plusSubmenu === "root" ? (
+                              <>
+                                <DropdownMenuItem
+                                  onSelect={() => {
+                                    setPlusMenuOpen(false);
+                                    fileInputRef.current?.click();
+                                  }}
+                                >
+                                  <Icon icon={Attachment01Icon} className="size-4" />
+                                  Attach files
+                                </DropdownMenuItem>
+                                {mentionableSpaces.length > 0 && (
+                                  <DropdownMenuItem
+                                    onSelect={(e) => {
+                                      e.preventDefault();
+                                      setPlusSubmenu("spaces");
+                                    }}
+                                  >
+                                    <Icon icon={Layers01Icon} className="size-4" />
+                                    <span className="flex-1">Reference space or project</span>
+                                    {selectedSpaceIds.size > 0 && (
+                                      <span className="text-sm text-muted-foreground">{selectedSpaceIds.size}</span>
+                                    )}
+                                    <Icon icon={ArrowRight01Icon} className="size-3.5 text-muted-foreground" />
+                                  </DropdownMenuItem>
+                                )}
+                              </>
+                            ) : (
+                              <div className="p-1">
+                                <div className="mb-1 flex items-center gap-1 px-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPlusSubmenu("root");
+                                      setSpacePickerQuery("");
+                                    }}
+                                    className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+                                    aria-label="Back"
+                                  >
+                                    <Icon icon={ArrowLeft01Icon} className="size-3.5" />
+                                  </button>
+                                  <span className="text-sm font-medium text-muted-foreground">
+                                    Spaces &amp; Projects
+                                  </span>
+                                </div>
+                                <div className="relative mb-1.5 px-1">
+                                  <Icon
+                                    icon={Search01Icon}
+                                    className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+                                    aria-hidden="true"
+                                  />
+                                  <Input
+                                    autoFocus
+                                    value={spacePickerQuery}
+                                    onChange={(e) => setSpacePickerQuery(e.target.value)}
+                                    onKeyDown={(e) => e.stopPropagation()}
+                                    placeholder="Filter spaces & projects…"
+                                    className="h-8 border-border/60 bg-background/60 pl-8 text-sm"
+                                  />
+                                </div>
+                                <div data-scrollable className="max-h-56 overflow-y-auto">
+                                  {filteredPlusSpaces.length === 0 ? (
+                                    <div className="px-2 py-3 text-center text-sm text-muted-foreground">
+                                      No matches
+                                    </div>
+                                  ) : (
+                                    filteredPlusSpaces.map((item) => {
+                                      const checked = selectedSpaceIds.has(item.id);
+                                      return (
+                                        <button
+                                          key={item.id}
+                                          type="button"
+                                          onClick={() => toggleHomeSpaceRef(item)}
+                                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-accent"
+                                        >
+                                          {item.kind === "project" ? (
+                                            <Icon
+                                              icon={Folder01Icon}
+                                              className="size-3.5 shrink-0 text-muted-foreground"
+                                              aria-hidden="true"
+                                            />
+                                          ) : (
+                                            <Icon
+                                              icon={Layers01Icon}
+                                              className="size-3.5 shrink-0 text-muted-foreground"
+                                              aria-hidden="true"
+                                            />
+                                          )}
+                                          <FadeText className="min-w-0 flex-1 text-foreground" fadeWidth={12}>
+                                            {item.name}
+                                          </FadeText>
+                                          {checked && (
+                                            <Icon
+                                              icon={Tick02Icon}
+                                              className="size-3.5 shrink-0 text-muted-foreground"
+                                              aria-hidden="true"
+                                            />
+                                          )}
+                                        </button>
+                                      );
+                                    })
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className={`h-8 shrink-0 rounded-full px-2.5 text-sm font-normal hover:bg-foreground/10 ${
+                                approval.approvalMode === "full_access"
+                                  ? "text-amber-500 hover:text-amber-400"
+                                  : "text-muted-foreground hover:text-foreground"
+                              }`}
+                              title="How tool actions are approved in this chat"
+                            >
+                              <span>{approvalFullLabel}</span>
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="start" className="w-72">
+                            <DropdownMenuLabel>Approval mode</DropdownMenuLabel>
+                            {(Object.keys(APPROVAL_MODES) as (keyof typeof APPROVAL_MODES)[]).map((k) => {
+                              const m = APPROVAL_MODES[k];
+                              const selected = approval.approvalMode === k;
+                              return (
+                                <DropdownMenuItem
+                                  key={k}
+                                  onSelect={() => approval.pickApprovalMode(k as ChatApprovalMode)}
+                                  className={`flex flex-col items-start gap-0.5 py-2 ${selected ? "bg-foreground/[0.06]" : ""}`}
+                                >
+                                  <div className="flex w-full items-center justify-between gap-2">
+                                    <span
+                                      className={`text-sm font-medium ${k === "full_access" ? "text-amber-500" : "text-foreground"}`}
+                                    >
+                                      {m.label}
+                                    </span>
+                                    {selected && (
+                                      <Icon icon={Tick02Icon} className="size-3.5 shrink-0 text-foreground" />
+                                    )}
+                                  </div>
+                                  <span className="text-sm leading-snug text-muted-foreground">{m.hint}</span>
+                                </DropdownMenuItem>
+                              );
+                            })}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </div>
+                      <Button
+                        type="button"
+                        size="icon"
+                        className="size-8 shrink-0 rounded-full"
+                        disabled={!homePrompt.trim() && pendingFiles.length === 0}
+                        title="Send"
+                        aria-label="Send"
+                        onClick={submitHomePrompt}
+                      >
+                        <Icon icon={ArrowUp02Icon} />
+                      </Button>
+                    </div>
+                  </div>
+                  {project.shared && (
+                    <div className="mt-2.5 flex items-center justify-end px-2 text-sm text-muted-foreground/75">
+                      <span>Your chats here are private</span>
+                    </div>
                   )}
                 </div>
               )}
-            </div>
 
-            {linkedSpaces.length > 0 || localFolders.length > 0 ? (
-              <div className="divide-y divide-foreground/[0.06] rounded-xl border border-foreground/[0.08] bg-card/35">
-                {linkedSpaces.map((sp) => {
-                  const hasAccessGap = Boolean(sp.missing_org_wide || (sp.missing_members_count ?? 0) > 0);
-                  const gapLabel = sp.missing_org_wide
-                    ? "Not shared with everyone in org"
-                    : `${sp.missing_members_count} project ${sp.missing_members_count === 1 ? "member" : "members"} can't access`;
-                  return (
-                    <div key={sp.space_id} className="group flex flex-col gap-1.5 px-3.5 py-2.5">
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <button
-                          type="button"
-                          onClick={() => openLinkedSpace(sp.space_id)}
-                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                        >
-                          <Icon
-                            icon={Layers01Icon}
-                            className="size-4 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground"
-                            aria-hidden="true"
-                          />
-                          <FadeText
-                            className="min-w-0 flex-1 text-sm font-medium text-foreground group-hover:underline"
-                            fadeWidth={14}
-                          >
-                            {sp.name}
-                          </FadeText>
-                          <span className="shrink-0 text-sm text-muted-foreground">
-                            {sp.document_count === 0
-                              ? "Empty"
-                              : `${sp.document_count} ${sp.document_count === 1 ? "doc" : "docs"}`}
-                          </span>
-                        </button>
-                        {canEdit && !isArchived && (
+              {/* Linked spaces section (Option A: Projects link to 0..N standalone Spaces with strict ACL) */}
+              <section className="mt-9" aria-label="Linked spaces and folders">
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-medium text-muted-foreground">Linked spaces and folders</h2>
+                  {!isArchived && (
+                    <div className="flex items-center gap-3">
+                      <DropdownMenu
+                        open={linkFolderMenuOpen}
+                        onOpenChange={(open) => {
+                          setLinkFolderMenuOpen(open);
+                          if (!open) setLinkFolderQuery("");
+                        }}
+                      >
+                        <DropdownMenuTrigger asChild>
                           <button
                             type="button"
-                            onClick={() => void handleUnlinkSpace(sp)}
-                            title={`Unlink ${sp.name}`}
-                            aria-label={`Unlink ${sp.name}`}
+                            className="inline-flex items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
+                          >
+                            <Icon icon={Add01Icon} className="size-3" aria-hidden="true" />
+                            <span>Link folder</span>
+                          </button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-80 p-1.5">
+                          <LinkPickerList
+                            inMenu
+                            options={linkableRoots.map((root) => ({
+                              id: root.rootId,
+                              label: root.label,
+                              meta: root.machineName,
+                              kind: "folder" as const,
+                              searchText: `${root.label} ${root.machineName} ${root.folder}`,
+                            }))}
+                            query={linkFolderQuery}
+                            onQueryChange={setLinkFolderQuery}
+                            placeholder="Filter folders…"
+                            searchLabel="Filter folders to link"
+                            autoFocusSearch
+                            onPick={(rootId) => {
+                              const root = linkableRoots.find((r) => r.rootId === rootId);
+                              if (root) void handleLinkLocalFolder(root.rootId, root.label);
+                            }}
+                            emptyText="No approved local folders yet."
+                            noMatchText="No matching folders."
+                            noun="folders"
+                            newLabel="New folder"
+                            onNew={() => {
+                              setLinkFolderMenuOpen(false);
+                              setLinkFolderQuery("");
+                              setAddFolderMachineId(addableMachines[0]?.machine_id ?? "");
+                              setAddFolderOpen(true);
+                            }}
+                            newDisabled={addableMachines.length === 0}
+                            newHint={addableMachines.length === 0 ? "No connected device" : undefined}
+                          />
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+
+                      {canEdit && (
+                        <DropdownMenu
+                          open={linkMenuOpen}
+                          onOpenChange={(open) => {
+                            setLinkMenuOpen(open);
+                            if (!open) setLinkMenuQuery("");
+                          }}
+                        >
+                          <DropdownMenuTrigger asChild>
+                            <button
+                              type="button"
+                              className="inline-flex items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
+                            >
+                              <Icon icon={Add01Icon} className="size-3" aria-hidden="true" />
+                              <span>Link space</span>
+                            </button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end" className="w-80 p-1.5">
+                            <LinkPickerList
+                              inMenu
+                              options={linkableSpaces.map((sp) => ({
+                                id: sp.id,
+                                label: sp.name,
+                                meta: `${sp.document_count} ${sp.document_count === 1 ? "doc" : "docs"}`,
+                                kind: "space" as const,
+                                searchText: `${sp.name} ${sp.description ?? ""}`,
+                              }))}
+                              query={linkMenuQuery}
+                              onQueryChange={setLinkMenuQuery}
+                              placeholder="Filter spaces…"
+                              searchLabel="Filter spaces to link"
+                              autoFocusSearch
+                              loading={!spacesReady && liveSpaces.length === 0}
+                              onPick={(spaceId) => {
+                                const space = linkableSpaces.find((s) => s.id === spaceId);
+                                if (space) void handleLinkSpace(space);
+                              }}
+                              emptyText="All your spaces are already linked."
+                              noMatchText="No matching spaces."
+                              noun="spaces"
+                              newLabel="New space"
+                              onNew={() => {
+                                setLinkMenuOpen(false);
+                                setLinkMenuQuery("");
+                                setCreateSpaceOpen(true);
+                              }}
+                              newDisabled={spacesReady && !canCreateSpace}
+                              newHint={spacesReady && !canCreateSpace ? "Not available" : undefined}
+                            />
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {linkedSpaces.length > 0 || localFolders.length > 0 ? (
+                  <div className="divide-y divide-foreground/[0.06] rounded-xl border border-foreground/[0.08] bg-card/35">
+                    {linkedSpaces.map((sp) => {
+                      const hasAccessGap = Boolean(sp.missing_org_wide || (sp.missing_members_count ?? 0) > 0);
+                      const gapLabel = sp.missing_org_wide
+                        ? "Not shared with everyone in org"
+                        : `${sp.missing_members_count} project ${sp.missing_members_count === 1 ? "member" : "members"} can't access`;
+                      return (
+                        <div key={sp.space_id} className="group flex flex-col gap-1.5 px-3.5 py-2.5">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <button
+                              type="button"
+                              onClick={() => openLinkedSpace(sp.space_id)}
+                              className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                            >
+                              <Icon
+                                icon={Layers01Icon}
+                                className="size-4 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground"
+                                aria-hidden="true"
+                              />
+                              <FadeText
+                                className="min-w-0 flex-1 text-sm font-medium text-foreground group-hover:underline"
+                                fadeWidth={14}
+                              >
+                                {sp.name}
+                              </FadeText>
+                              <span className="shrink-0 text-sm text-muted-foreground">
+                                {sp.document_count === 0
+                                  ? "Empty"
+                                  : `${sp.document_count} ${sp.document_count === 1 ? "doc" : "docs"}`}
+                              </span>
+                            </button>
+                            {canEdit && !isArchived && (
+                              <button
+                                type="button"
+                                onClick={() => void handleUnlinkSpace(sp)}
+                                title={`Unlink ${sp.name}`}
+                                aria-label={`Unlink ${sp.name}`}
+                                className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 opacity-100 transition-opacity hover:bg-foreground/[0.06] hover:text-foreground sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 pointer-coarse:size-8 pointer-coarse:opacity-100"
+                              >
+                                <Icon icon={Cancel01Icon} className="size-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
+                          {hasAccessGap && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 pl-6 text-sm">
+                              <span className="text-amber-600/90 dark:text-amber-400/90">{gapLabel}</span>
+                              {sp.can_share_space && (
+                                <button
+                                  type="button"
+                                  disabled={sharingSpaceId === sp.space_id}
+                                  onClick={() => void handleShareSpaceWithProject(sp)}
+                                  className="font-medium text-foreground/85 underline decoration-foreground/30 underline-offset-2 transition-colors hover:text-foreground hover:decoration-foreground disabled:opacity-50"
+                                >
+                                  {sharingSpaceId === sp.space_id ? "Sharing…" : "Share with project"}
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {localFolders.map((folder) => (
+                      <div key={folder.root_id} className="group flex items-center gap-2.5 px-3.5 py-2.5">
+                        <Icon
+                          icon={Folder01Icon}
+                          className="size-4 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <FadeText className="text-sm font-medium text-foreground" fadeWidth={14}>
+                            {folder.label}
+                          </FadeText>
+                          {folder.mine && (
+                            <FadeText className="text-sm text-muted-foreground" fadeWidth={14}>
+                              {folder.machine_name} · {folder.folder}
+                            </FadeText>
+                          )}
+                        </div>
+                        {!folder.mine && (
+                          <span className="shrink-0 text-sm text-muted-foreground">
+                            On {folder.owner_label}'s machine
+                          </span>
+                        )}
+                        {(folder.mine || canManage) && (
+                          <button
+                            type="button"
+                            onClick={() => void handleUnlinkLocalFolder(folder)}
+                            title={`Unlink ${folder.label}`}
+                            aria-label={`Unlink ${folder.label}`}
                             className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 opacity-100 transition-opacity hover:bg-foreground/[0.06] hover:text-foreground sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 pointer-coarse:size-8 pointer-coarse:opacity-100"
                           >
                             <Icon icon={Cancel01Icon} className="size-3.5" aria-hidden="true" />
                           </button>
                         )}
                       </div>
-                      {hasAccessGap && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 pl-6 text-sm">
-                          <span className="text-amber-600/90 dark:text-amber-400/90">{gapLabel}</span>
-                          {sp.can_share_space && (
-                            <button
-                              type="button"
-                              disabled={sharingSpaceId === sp.space_id}
-                              onClick={() => void handleShareSpaceWithProject(sp)}
-                              className="font-medium text-foreground/85 underline decoration-foreground/30 underline-offset-2 transition-colors hover:text-foreground hover:decoration-foreground disabled:opacity-50"
-                            >
-                              {sharingSpaceId === sp.space_id ? "Sharing…" : "Share with project"}
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-                {localFolders.map((folder) => (
-                  <div key={folder.root_id} className="group flex items-center gap-2.5 px-3.5 py-2.5">
-                    <Icon icon={Folder01Icon} className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                    <div className="min-w-0 flex-1">
-                      <FadeText className="text-sm font-medium text-foreground" fadeWidth={14}>
-                        {folder.label}
-                      </FadeText>
-                      {folder.mine && (
-                        <FadeText className="text-sm text-muted-foreground" fadeWidth={14}>
-                          {folder.machine_name} · {folder.folder}
-                        </FadeText>
-                      )}
-                    </div>
-                    {!folder.mine && (
-                      <span className="shrink-0 text-sm text-muted-foreground">On {folder.owner_label}'s machine</span>
-                    )}
-                    {(folder.mine || canManage) && (
+                    ))}
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-foreground/[0.07] bg-card/25 px-4 py-3 text-sm text-muted-foreground">
+                    No spaces or local folders linked yet. Link a Space for shared knowledge, or a local folder for
+                    files on your device.
+                  </div>
+                )}
+              </section>
+
+              {/* Your chats section */}
+              <section className="mt-9" aria-label="Your chats">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-medium text-muted-foreground">Your chats</h2>
+                  {projectChats.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFilterOpen((v) => !v);
+                        if (filterOpen) setChatQuery("");
+                      }}
+                      aria-label="Filter chats"
+                      title="Filter chats"
+                      className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+                    >
+                      <Icon icon={Search01Icon} className="size-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+
+                {filterOpen && projectChats.length > 0 && (
+                  <div className="mb-3 flex items-center gap-2 border-b border-foreground/[0.08] pb-1.5">
+                    <Icon
+                      icon={Search01Icon}
+                      className="size-3.5 shrink-0 text-muted-foreground/70"
+                      aria-hidden="true"
+                    />
+                    <input
+                      autoFocus
+                      type="text"
+                      value={chatQuery}
+                      onChange={(e) => setChatQuery(e.target.value)}
+                      placeholder="Filter chats…"
+                      aria-label="Filter project chats"
+                      className="guild-plain-input min-w-0 flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground/60"
+                    />
+                    {chatQuery && (
                       <button
                         type="button"
-                        onClick={() => void handleUnlinkLocalFolder(folder)}
-                        title={`Unlink ${folder.label}`}
-                        aria-label={`Unlink ${folder.label}`}
-                        className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 opacity-100 transition-opacity hover:bg-foreground/[0.06] hover:text-foreground sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 pointer-coarse:size-8 pointer-coarse:opacity-100"
+                        onClick={() => setChatQuery("")}
+                        aria-label="Clear filter"
+                        className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
                       >
-                        <Icon icon={Cancel01Icon} className="size-3.5" aria-hidden="true" />
+                        <Icon icon={Cancel01Icon} className="size-3.5" />
                       </button>
                     )}
                   </div>
-                ))}
-              </div>
-            ) : (
-              <div className="rounded-xl border border-foreground/[0.07] bg-card/25 px-4 py-3 text-sm text-muted-foreground">
-                No spaces or local folders linked yet. Link a Space for shared knowledge, or a local folder for files on
-                your device.
-              </div>
-            )}
-          </section>
-
-          {/* Your chats section */}
-          <section className="mt-9" aria-label="Your chats">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <h2 className="text-sm font-medium text-muted-foreground">Your chats</h2>
-              {projectChats.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFilterOpen((v) => !v);
-                    if (filterOpen) setChatQuery("");
-                  }}
-                  aria-label="Filter chats"
-                  title="Filter chats"
-                  className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
-                >
-                  <Icon icon={Search01Icon} className="size-3.5" aria-hidden="true" />
-                </button>
-              )}
-            </div>
-
-            {filterOpen && projectChats.length > 0 && (
-              <div className="mb-3 flex items-center gap-2 border-b border-foreground/[0.08] pb-1.5">
-                <Icon icon={Search01Icon} className="size-3.5 shrink-0 text-muted-foreground/70" aria-hidden="true" />
-                <input
-                  autoFocus
-                  type="text"
-                  value={chatQuery}
-                  onChange={(e) => setChatQuery(e.target.value)}
-                  placeholder="Filter chats…"
-                  aria-label="Filter project chats"
-                  className="guild-plain-input min-w-0 flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground/60"
-                />
-                {chatQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setChatQuery("")}
-                    aria-label="Clear filter"
-                    className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-                  >
-                    <Icon icon={Cancel01Icon} className="size-3.5" />
-                  </button>
                 )}
-              </div>
-            )}
 
-            {chats === null ? (
-              <SkeletonRows rows={4} className="[&>div]:h-10 [&>div]:px-2" />
-            ) : filteredChats.length > 0 ? (
-              <div className="divide-y divide-foreground/[0.06]">
-                {filteredChats.map((chat) => {
-                  const sharedInbox = chat.shared_agent_inbox === true;
-                  return (
-                    <div key={chat.id} className="py-0.5">
-                      <ProjectChatRow
-                        title={chat.title ?? ""}
-                        routine={chat.routine?.name}
-                        scheduledTask={chat.type === "routine"}
-                        lastActivity={chat.last_activity_at ?? chat.created_at}
-                        active={chat.id === chatId}
-                        status={{
-                          generating: !!chat.generating,
-                          working: !!chat.working,
-                          unread: !!chat.unread && !chat.archived,
-                          blocked: !!chat.blocked,
-                        }}
-                        pinned={!!chat.pinned_at}
-                        onPin={
-                          !isArchived && !chat.archived && !sharedInbox
-                            ? () => pinChat(chat.id, !chat.pinned_at)
-                            : undefined
-                        }
-                        onClick={() => onOpenChat(chat.id)}
-                        onRename={
-                          !chat.archived && !sharedInbox ? (title) => void renameChat(chat.id, title) : undefined
-                        }
-                        archiveLabel={chat.archived ? "Unarchive" : undefined}
-                        onArchive={
-                          sharedInbox
-                            ? undefined
-                            : chat.archived
-                              ? () => void unarchiveChat(chat.id)
-                              : () => void archiveChat(chat.id)
-                        }
-                        onDelete={
-                          !sharedInbox ? () => setDeleteTarget({ id: chat.id, title: chat.title ?? "" }) : undefined
-                        }
-                      />
-                    </div>
-                  );
-                })}
-                {(projectPagination?.hasMore || hasMoreProjectArchived) && (
-                  <div className="pt-2">
-                    <button
-                      type="button"
-                      disabled={Boolean(projectPagination?.loading) || loadingMoreProjectArchived}
-                      onClick={() => {
-                        if (projectPagination?.hasMore) {
-                          void loadMoreProjectChats(projectId);
-                        } else if (hasMoreProjectArchived) {
-                          void loadMoreProjectArchivedChats(projectId);
-                        }
-                      }}
-                      className="rounded-md px-2 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
-                    >
-                      {projectPagination?.loading || loadingMoreProjectArchived
-                        ? "Loading…"
-                        : projectPagination?.hasMore
-                          ? "Show more"
-                          : "Load archived chats"}
-                    </button>
+                {chats === null ? (
+                  <SkeletonRows rows={4} className="[&>div]:h-10 [&>div]:px-2" />
+                ) : filteredChats.length > 0 ? (
+                  <div className="divide-y divide-foreground/[0.06]">
+                    {filteredChats.map((chat) => {
+                      const sharedInbox = chat.shared_agent_inbox === true;
+                      return (
+                        <div key={chat.id} className="py-0.5">
+                          <ProjectChatRow
+                            title={chat.title ?? ""}
+                            routine={chat.routine?.name}
+                            scheduledTask={chat.type === "routine"}
+                            lastActivity={chat.last_activity_at ?? chat.created_at}
+                            active={chat.id === chatId}
+                            status={{
+                              generating: !!chat.generating,
+                              working: !!chat.working,
+                              unread: !!chat.unread && !chat.archived,
+                              blocked: !!chat.blocked,
+                            }}
+                            pinned={!!chat.pinned_at}
+                            onPin={
+                              !isArchived && !chat.archived && !sharedInbox
+                                ? () => pinChat(chat.id, !chat.pinned_at)
+                                : undefined
+                            }
+                            onClick={() => onOpenChat(chat.id)}
+                            onRename={
+                              !chat.archived && !sharedInbox ? (title) => void renameChat(chat.id, title) : undefined
+                            }
+                            archiveLabel={chat.archived ? "Unarchive" : undefined}
+                            onArchive={
+                              sharedInbox
+                                ? undefined
+                                : chat.archived
+                                  ? () => void unarchiveChat(chat.id)
+                                  : () => void archiveChat(chat.id)
+                            }
+                            onDelete={
+                              !sharedInbox ? () => setDeleteTarget({ id: chat.id, title: chat.title ?? "" }) : undefined
+                            }
+                          />
+                        </div>
+                      );
+                    })}
+                    {(projectPagination?.hasMore || hasMoreProjectArchived) && (
+                      <div className="pt-2">
+                        <button
+                          type="button"
+                          disabled={Boolean(projectPagination?.loading) || loadingMoreProjectArchived}
+                          onClick={() => {
+                            if (projectPagination?.hasMore) {
+                              void loadMoreProjectChats(projectId);
+                            } else if (hasMoreProjectArchived) {
+                              void loadMoreProjectArchivedChats(projectId);
+                            }
+                          }}
+                          className="rounded-md px-2 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+                        >
+                          {projectPagination?.loading || loadingMoreProjectArchived
+                            ? "Loading…"
+                            : projectPagination?.hasMore
+                              ? "Show more"
+                              : "Load archived chats"}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : projectChats.length > 0 ? (
+                  <p className="py-10 text-center text-sm text-muted-foreground">No chats matching “{chatQuery}”.</p>
+                ) : (
+                  <div className="py-6 text-sm text-muted-foreground">
+                    <p>
+                      {isArchived
+                        ? "No chats in this archived project."
+                        : "No chats in this project yet — start one above."}
+                    </p>
+                    {hasMoreProjectArchived && (
+                      <button
+                        type="button"
+                        disabled={loadingMoreProjectArchived}
+                        onClick={() => void loadMoreProjectArchivedChats(projectId)}
+                        className="mt-2 rounded-md px-2 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+                      >
+                        {loadingMoreProjectArchived ? "Loading…" : "Load archived chats"}
+                      </button>
+                    )}
                   </div>
                 )}
-              </div>
-            ) : projectChats.length > 0 ? (
-              <p className="py-10 text-center text-sm text-muted-foreground">No chats matching “{chatQuery}”.</p>
-            ) : (
-              <div className="py-6 text-sm text-muted-foreground">
-                <p>
-                  {isArchived
-                    ? "No chats in this archived project."
-                    : "No chats in this project yet — start one above."}
-                </p>
-                {hasMoreProjectArchived && (
-                  <button
-                    type="button"
-                    disabled={loadingMoreProjectArchived}
-                    onClick={() => void loadMoreProjectArchivedChats(projectId)}
-                    className="mt-2 rounded-md px-2 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
-                  >
-                    {loadingMoreProjectArchived ? "Loading…" : "Load archived chats"}
-                  </button>
-                )}
-              </div>
-            )}
-          </section>
-        </div>
-      </div>
-      )}
+              </section>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Right-hand task detail drawer */}
@@ -2119,13 +2133,14 @@ export function ProjectWorkspaceView({
               </div>
             </>
           ) : (
-            <div data-scrollable className="max-h-72 overflow-y-auto overscroll-none rounded-lg border border-border/70 bg-muted/20 p-3">
+            <div
+              data-scrollable
+              className="max-h-72 overflow-y-auto overscroll-none rounded-lg border border-border/70 bg-muted/20 p-3"
+            >
               {project.instructions?.trim() ? (
                 <MessageMarkdown>{project.instructions}</MessageMarkdown>
               ) : (
-                <p className="text-sm text-muted-foreground">
-                  No instructions have been added to this project yet.
-                </p>
+                <p className="text-sm text-muted-foreground">No instructions have been added to this project yet.</p>
               )}
             </div>
           )}

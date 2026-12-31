@@ -46,11 +46,7 @@ registerSessionReset(() => {
 });
 
 /** Applies a live `workspace_sync` server frame directly into the store without HTTP refetching. */
-export function applyWorkspaceSync(
-  resource: WorkspaceSyncResource,
-  entityId?: string,
-  data?: unknown,
-): void {
+export function applyWorkspaceSync(resource: WorkspaceSyncResource, entityId?: string, data?: unknown): void {
   if (data === undefined || data === null) {
     return;
   }

@@ -33,16 +33,8 @@ function readStoredWidth(storageKey: string, defaultWidth: number, min: number, 
   return clampWidth(defaultWidth, min, max);
 }
 
-export function useResizableWidth({
-  storageKey,
-  defaultWidth,
-  min,
-  max,
-  edge = "left",
-}: UseResizableWidthOptions) {
-  const [width, setWidth] = useState<number>(() =>
-    readStoredWidth(storageKey, defaultWidth, min, max),
-  );
+export function useResizableWidth({ storageKey, defaultWidth, min, max, edge = "left" }: UseResizableWidthOptions) {
+  const [width, setWidth] = useState<number>(() => readStoredWidth(storageKey, defaultWidth, min, max));
   const [isResizing, setIsResizing] = useState(false);
   const widthRef = useRef(width);
   widthRef.current = width;
@@ -127,9 +119,7 @@ export function ResizeHandle({
       <span
         aria-hidden="true"
         className={`pointer-events-none mx-auto block h-full w-px transition-colors ${
-          isResizing
-            ? "bg-ring/70"
-            : "bg-transparent group-hover/resize:bg-ring/50 group-active/resize:bg-ring/70"
+          isResizing ? "bg-ring/70" : "bg-transparent group-hover/resize:bg-ring/50 group-active/resize:bg-ring/70"
         }`}
       />
     </div>

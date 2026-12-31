@@ -64,11 +64,7 @@ import {
   invalidateChannelLoadFlags,
   setChannelsViewerUserId,
 } from "../../channels/channels-store";
-import {
-  applyChannelTasks,
-  applyGlobalTasks,
-  invalidateTaskLoadFlags,
-} from "../../channels/channel-tasks-store";
+import { applyChannelTasks, applyGlobalTasks, invalidateTaskLoadFlags } from "../../channels/channel-tasks-store";
 import { applyInboxMentions } from "../../attention/inbox-mentions-store";
 import { applyMemberConnections } from "../../connections/connections-store";
 import { applyGuildMcpServerClients } from "../../settings/mcp-server-store";

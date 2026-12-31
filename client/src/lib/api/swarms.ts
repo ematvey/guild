@@ -60,10 +60,7 @@ export async function listSwarms(): Promise<AgentSwarm[]> {
 
 /** Fetches a single Agent Swarm by ID (or slug). */
 export async function getSwarm(swarmId: string): Promise<AgentSwarm> {
-  const res = await request<{ swarm: AgentSwarm }>(
-    "GET",
-    `/api/v1/swarms/${encodeURIComponent(swarmId)}`,
-  );
+  const res = await request<{ swarm: AgentSwarm }>("GET", `/api/v1/swarms/${encodeURIComponent(swarmId)}`);
   return res.swarm;
 }
 
@@ -74,15 +71,8 @@ export async function createSwarm(input: CreateAgentSwarmInput): Promise<AgentSw
 }
 
 /** Updates an existing Agent Swarm. */
-export async function updateSwarm(
-  swarmId: string,
-  patch: UpdateAgentSwarmInput,
-): Promise<AgentSwarm> {
-  const res = await request<{ swarm: AgentSwarm }>(
-    "PATCH",
-    `/api/v1/swarms/${encodeURIComponent(swarmId)}`,
-    patch,
-  );
+export async function updateSwarm(swarmId: string, patch: UpdateAgentSwarmInput): Promise<AgentSwarm> {
+  const res = await request<{ swarm: AgentSwarm }>("PATCH", `/api/v1/swarms/${encodeURIComponent(swarmId)}`, patch);
   return res.swarm;
 }
 

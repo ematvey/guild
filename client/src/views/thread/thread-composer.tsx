@@ -118,9 +118,7 @@ function WorkingFolderPicker({ disabled }: { disabled?: boolean }) {
     }
   };
 
-  const buttonLabel = active
-    ? `${active.machineName} · ${shortFolderName(active.folder)}`
-    : "Folder";
+  const buttonLabel = active ? `${active.machineName} · ${shortFolderName(active.folder)}` : "Folder";
 
   return (
     <DropdownMenu
@@ -192,7 +190,9 @@ function WorkingFolderPicker({ disabled }: { disabled?: boolean }) {
         {machines.some((m) => (m.roots?.length ?? 0) > 0) && (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuLabel className="text-2xs font-normal text-muted-foreground">Machine folders</DropdownMenuLabel>
+            <DropdownMenuLabel className="text-2xs font-normal text-muted-foreground">
+              Machine folders
+            </DropdownMenuLabel>
             <div data-scrollable className="max-h-44 overflow-y-auto overscroll-none">
               {machines.flatMap((m) =>
                 (m.roots ?? []).map((root) => {

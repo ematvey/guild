@@ -770,7 +770,12 @@ export const ChatPanel = memo(function ChatPanel({
         {...titleBarDrag}
         className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${hasTopHeader && !isMobile && !sidebarCollapsed ? "-mt-[44px]" : ""}`}
         onDragOver={(e) => {
-          if (routePage || access === "readonly" || access === "unknown" || ![...e.dataTransfer.types].includes("Files"))
+          if (
+            routePage ||
+            access === "readonly" ||
+            access === "unknown" ||
+            ![...e.dataTransfer.types].includes("Files")
+          )
             return;
           e.preventDefault();
           setDragOver(true);

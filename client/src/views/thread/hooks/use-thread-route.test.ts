@@ -287,9 +287,9 @@ it("round-trips matched message #msg-<seq> hash on thread routes, falls back to 
   expect(routePath(fromHash)).toBe("/thread/c1#msg-42");
   expect(parseChatRoute("/thread/c1", "", "#7").messageSeq).toBe(7);
 
-  const fromLegacyQuery = parseChatRoute("/thread/c1", "?seq=42");
-  expect(fromLegacyQuery.messageSeq).toBe(42);
-  expect(routePath(fromLegacyQuery)).toBe("/thread/c1#msg-42");
+  const fromSequenceQuery = parseChatRoute("/thread/c1", "?seq=42");
+  expect(fromSequenceQuery.messageSeq).toBe(42);
+  expect(routePath(fromSequenceQuery)).toBe("/thread/c1#msg-42");
   expect(parseChatRoute("/thread/c1", "?seq=12", "#msg-42").messageSeq).toBe(42);
 
   expect(routePath(applyRoutePatch(fromHash, { chatId: "c2" }))).toBe("/thread/c2");

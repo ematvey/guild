@@ -5,13 +5,7 @@
 // summary.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Add01Icon,
-  Delete02Icon,
-  Robot01Icon,
-  Tick02Icon,
-  UserGroupIcon,
-} from "@hugeicons/core-free-icons";
+import { Add01Icon, Delete02Icon, Robot01Icon, Tick02Icon, UserGroupIcon } from "@hugeicons/core-free-icons";
 import type { WorkProfile } from "@guild/wire/rest";
 import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
@@ -188,7 +182,7 @@ export function BoardSettingsPage({
   const [slugTouched, setSlugTouched] = useState(false);
 
   const selectedColumn = useMemo(
-    () => (isCreating ? null : columns.find((c) => c.slug === selectedSlug) ?? columns[0] ?? null),
+    () => (isCreating ? null : (columns.find((c) => c.slug === selectedSlug) ?? columns[0] ?? null)),
     [columns, isCreating, selectedSlug],
   );
 
@@ -315,12 +309,8 @@ export function BoardSettingsPage({
   };
 
   // Editable Jira-style board code (e.g. RES, FAC, ENG) for legacy channel boards.
-  const [savedBoardCode, setSavedBoardCode] = useState(() =>
-    (initialBoardKey ?? "").trim().toUpperCase(),
-  );
-  const [boardCodeDraft, setBoardCodeDraft] = useState(() =>
-    (initialBoardKey ?? "").trim().toUpperCase(),
-  );
+  const [savedBoardCode, setSavedBoardCode] = useState(() => (initialBoardKey ?? "").trim().toUpperCase());
+  const [boardCodeDraft, setBoardCodeDraft] = useState(() => (initialBoardKey ?? "").trim().toUpperCase());
   const [boardCodeLoading, setBoardCodeLoading] = useState(
     !boardId && Boolean(channelId) && initialBoardKey === undefined,
   );
@@ -380,8 +370,7 @@ export function BoardSettingsPage({
       setBoardCodeDraft(next);
       toast.success(`Updated board code to ${next}.`);
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Could not update board code.";
+      const message = err instanceof Error ? err.message : "Could not update board code.";
       setBoardCodeError(message);
       toast.error(message);
     } finally {
@@ -389,10 +378,7 @@ export function BoardSettingsPage({
     }
   }, [boardCodeDraft, boardCodeSaving, channelId]);
 
-  const isDirty = useMemo(
-    () => JSON.stringify(draft) !== JSON.stringify(savedDraft),
-    [draft, savedDraft],
-  );
+  const isDirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(savedDraft), [draft, savedDraft]);
   const lastColumnSlugRef = useRef<string | null>(
     selectedColumn ? `${boardId ?? ""}:${channelId ?? ""}:${selectedColumn.slug}` : null,
   );
@@ -450,9 +436,7 @@ export function BoardSettingsPage({
     }
     setSaving(true);
     try {
-      const targetSlug = isCreating
-        ? (draft.slug.trim() || slugifyColumn(trimmedLabel)).trim()
-        : selectedColumn?.slug;
+      const targetSlug = isCreating ? (draft.slug.trim() || slugifyColumn(trimmedLabel)).trim() : selectedColumn?.slug;
       const maxPos = columns.reduce((acc, c) => Math.max(acc, c.position), 0);
       const payload: UpsertBoardStatusWithWorkflow = {
         ...(targetSlug ? { slug: targetSlug } : {}),
@@ -466,11 +450,7 @@ export function BoardSettingsPage({
       let updated: BoardStatus[];
       if (boardId) {
         const slugForApi = targetSlug || slugifyColumn(trimmedLabel);
-        await upsertBoardStatusByBoard(
-          boardId,
-          slugForApi,
-          payload as UpsertBoardStatusRequest,
-        );
+        await upsertBoardStatusByBoard(boardId, slugForApi, payload as UpsertBoardStatusRequest);
         updated = await listBoardStatusesByBoard(boardId);
       } else if (channelId) {
         updated = await upsertBoardStatus(channelId, payload as UpsertBoardStatusRequest);
@@ -504,22 +484,10 @@ export function BoardSettingsPage({
         if ((isCreating || isDirty) && !saving && draft.label.trim()) {
           void handleSave();
         }
-        if (
-          boardId &&
-          boardDirty &&
-          !boardSaving &&
-          boardDraft.name.trim() &&
-          boardDraft.board_key.length >= 2
-        ) {
+        if (boardId && boardDirty && !boardSaving && boardDraft.name.trim() && boardDraft.board_key.length >= 2) {
           void handleSaveBoard();
         }
-        if (
-          !boardId &&
-          channelId &&
-          boardCodeDirty &&
-          !boardCodeSaving &&
-          boardCodeDraft.length >= 2
-        ) {
+        if (!boardId && channelId && boardCodeDirty && !boardCodeSaving && boardCodeDraft.length >= 2) {
           void handleSaveBoardCode();
         }
       }
@@ -569,10 +537,7 @@ export function BoardSettingsPage({
     }
   };
 
-  const columnOptions = useMemo(
-    () => columns.map((c) => ({ slug: c.slug, label: c.label || c.slug })),
-    [columns],
-  );
+  const columnOptions = useMemo(() => columns.map((c) => ({ slug: c.slug, label: c.label || c.slug })), [columns]);
 
   const profilesById = useMemo(() => {
     const map = new Map<string, WorkProfile>();
@@ -614,9 +579,7 @@ export function BoardSettingsPage({
     return items;
   }, [columns, profilesById, columnsBySlug]);
 
-  const canDeleteSelected = Boolean(
-    !isCreating && selectedColumn && !DEFAULT_PROTECTED_SLUGS.has(selectedColumn.slug),
-  );
+  const canDeleteSelected = Boolean(!isCreating && selectedColumn && !DEFAULT_PROTECTED_SLUGS.has(selectedColumn.slug));
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
@@ -632,9 +595,7 @@ export function BoardSettingsPage({
             onClick={onBack}
             className="min-w-0 max-w-[18ch] text-muted-foreground transition-colors hover:text-foreground"
           >
-            <FadeText className="min-w-0">
-              {board?.name || (channelName ? `#${channelName}` : "Board")}
-            </FadeText>
+            <FadeText className="min-w-0">{board?.name || (channelName ? `#${channelName}` : "Board")}</FadeText>
           </button>
           <span className="text-muted-foreground/50">/</span>
           <span className="font-semibold text-foreground">Board Settings</span>
@@ -699,558 +660,525 @@ export function BoardSettingsPage({
       </header>
 
       {/* Single-column main workspace (no duplicate left sidebar) */}
-      <div
-        data-scrollable
-        className="min-h-0 flex-1 overflow-y-auto overscroll-none px-6 py-7 lg:px-10"
-      >
+      <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none px-6 py-7 lg:px-10">
         <div className="mx-auto max-w-3xl space-y-6">
-            {boardId ? (
-              <section aria-label="Board details and collective" className="space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="space-y-0.5">
-                    <h2 className="text-sm font-semibold text-foreground">Board Details</h2>
-                    <p className="text-xs text-muted-foreground">
-                      Configure the board name, task key prefix, and participating agents and swarms.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {boardDirty && (
-                      <>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={boardSaving}
-                          onClick={handleRevertBoard}
-                          className="h-7 px-2.5 text-xs text-muted-foreground hover:text-foreground"
-                        >
-                          Revert
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={boardSaving || !boardDraft.name.trim() || boardDraft.board_key.length < 2}
-                          onClick={() => void handleSaveBoard()}
-                          className="h-7 px-3 text-xs"
-                        >
-                          {boardSaving ? "Saving…" : "Save board"}
-                        </Button>
-                      </>
-                    )}
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      disabled={deletingBoard || boardSaving}
-                      onClick={() => setDeleteBoardDialogOpen(true)}
-                      className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-destructive"
-                    >
-                      <Icon icon={Delete02Icon} className="size-3.5" aria-hidden="true" />
-                      <span>Delete board</span>
-                    </Button>
-                  </div>
+          {boardId ? (
+            <section aria-label="Board details and collective" className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <h2 className="text-sm font-semibold text-foreground">Board Details</h2>
+                  <p className="text-xs text-muted-foreground">
+                    Configure the board name, task key prefix, and participating agents and swarms.
+                  </p>
                 </div>
-
-                {/* Borderless Name, Code & Description */}
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-baseline gap-3">
-                    <AutoGrowTextarea
-                      rows={1}
-                      value={boardDraft.name}
-                      disabled={boardSaving}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") e.preventDefault();
-                      }}
-                      onChange={(e) => {
-                        const val = e.target.value.replace(/\r?\n/g, " ");
-                        setBoardDraft((prev) => ({ ...prev, name: val }));
-                        if (boardError) setBoardError(null);
-                      }}
-                      placeholder="Board name"
-                      aria-label="Board name"
-                      className="min-w-[180px] flex-1 border-0 bg-transparent text-lg font-semibold leading-snug text-foreground placeholder:text-muted-foreground/50"
-                    />
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <span className="text-xs text-muted-foreground">Code</span>
-                      <input
-                        type="text"
-                        value={boardDraft.board_key}
+                <div className="flex items-center gap-2">
+                  {boardDirty && (
+                    <>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
                         disabled={boardSaving}
-                        maxLength={10}
-                        onChange={(e) => {
-                          const sanitized = e.target.value
-                            .toUpperCase()
-                            .replace(/[^A-Z0-9]/g, "")
-                            .slice(0, 10);
-                          setBoardDraft((prev) => ({ ...prev, board_key: sanitized }));
-                          if (boardError) setBoardError(null);
-                        }}
-                        placeholder="RES"
-                        aria-label="Board code"
-                        className="h-7 w-24 rounded-md border border-border/60 bg-transparent px-2 font-mono text-xs uppercase tracking-wider text-foreground placeholder:text-muted-foreground/45 shadow-none outline-none"
-                      />
-                    </div>
-                  </div>
-
-                  <CompactMarkdownEditor
-                    docKey={`board:${boardId}`}
-                    value={boardDraft.description}
-                    editable={!boardSaving}
-                    onChange={(md) =>
-                      setBoardDraft((prev) => ({ ...prev, description: md }))
-                    }
-                    onSaveImmediate={(md) => {
-                      const nextDraft = { ...boardDraft, description: md };
-                      setBoardDraft(nextDraft);
-                      if (JSON.stringify(nextDraft) !== JSON.stringify(savedBoardDraft)) {
-                        void handleSaveBoard(md);
-                      }
-                    }}
-                    placeholder="Add a description of what this board tracks… (type '/' for formatting)"
-                    ariaLabel="Board description"
-                    minHeightClassName="min-h-[3.5rem]"
-                  />
-
-                  {boardError && (
-                    <p className="text-xs text-destructive" role="alert">
-                      {boardError}
-                    </p>
+                        onClick={handleRevertBoard}
+                        className="h-7 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                      >
+                        Revert
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={boardSaving || !boardDraft.name.trim() || boardDraft.board_key.length < 2}
+                        onClick={() => void handleSaveBoard()}
+                        className="h-7 px-3 text-xs"
+                      >
+                        {boardSaving ? "Saving…" : "Save board"}
+                      </Button>
+                    </>
                   )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={deletingBoard || boardSaving}
+                    onClick={() => setDeleteBoardDialogOpen(true)}
+                    className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-destructive"
+                  >
+                    <Icon icon={Delete02Icon} className="size-3.5" aria-hidden="true" />
+                    <span>Delete board</span>
+                  </Button>
                 </div>
+              </div>
 
-                {/* Board Collective: Agents / Coordinators & Swarms */}
-                <div className="space-y-4 pt-1">
-                  <div className="space-y-0.5">
-                    <h3 className="text-sm font-medium text-foreground">Board Collective</h3>
-                    <p className="text-xs text-muted-foreground">
-                      Choose which Agents, Coordinators, and Swarms participate on this board.
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
-                    {/* Agents / Coordinators */}
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-medium text-muted-foreground">
-                          Agents &amp; Coordinators
-                        </span>
-                        <span className="text-xs tabular-nums text-muted-foreground/70">
-                          {boardDraft.member_profile_ids.length}
-                        </span>
-                      </div>
-                      {profiles.length === 0 ? (
-                        <p className="py-1.5 text-xs text-muted-foreground/75">
-                          No agents available.
-                        </p>
-                      ) : (
-                        <div className="divide-y divide-border/35 border-t border-border/40">
-                          {profiles.map((p) => {
-                            const selected = boardDraft.member_profile_ids.includes(p.id);
-                            return (
-                              <button
-                                key={p.id}
-                                type="button"
-                                disabled={boardSaving}
-                                onClick={() =>
-                                  setBoardDraft((prev) => ({
-                                    ...prev,
-                                    member_profile_ids: prev.member_profile_ids.includes(p.id)
-                                      ? prev.member_profile_ids.filter((id) => id !== p.id)
-                                      : [...prev.member_profile_ids, p.id],
-                                  }))
-                                }
-                                className="flex w-full items-center gap-2 py-2 text-left text-xs transition-colors hover:bg-accent/25"
-                              >
-                                <Icon
-                                  icon={Robot01Icon}
-                                  className={`size-3.5 shrink-0 ${
-                                    selected
-                                      ? "text-blue-600 dark:text-blue-400"
-                                      : "text-muted-foreground/50"
-                                  }`}
-                                  aria-hidden="true"
-                                />
-                                <FadeText
-                                  className={`min-w-0 flex-1 ${
-                                    selected ? "font-medium text-foreground" : "text-muted-foreground"
-                                  }`}
-                                >
-                                  {p.label}
-                                </FadeText>
-                                <span className="shrink-0 font-mono text-2xs text-muted-foreground/65">
-                                  @{p.slug}
-                                </span>
-                                <span className="w-4 shrink-0 text-right">
-                                  {selected && (
-                                    <Icon
-                                      icon={Tick02Icon}
-                                      className="inline size-3.5 text-foreground"
-                                      aria-hidden="true"
-                                    />
-                                  )}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Swarms */}
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-medium text-muted-foreground">Swarms</span>
-                        <span className="text-xs tabular-nums text-muted-foreground/70">
-                          {boardDraft.member_swarm_ids.length}
-                        </span>
-                      </div>
-                      {swarms.length === 0 ? (
-                        <p className="py-1.5 text-xs text-muted-foreground/75">
-                          No swarms configured yet.
-                        </p>
-                      ) : (
-                        <div className="divide-y divide-border/35 border-t border-border/40">
-                          {swarms.map((s) => {
-                            const selected = boardDraft.member_swarm_ids.includes(s.id);
-                            return (
-                              <button
-                                key={s.id}
-                                type="button"
-                                disabled={boardSaving}
-                                onClick={() =>
-                                  setBoardDraft((prev) => ({
-                                    ...prev,
-                                    member_swarm_ids: prev.member_swarm_ids.includes(s.id)
-                                      ? prev.member_swarm_ids.filter((id) => id !== s.id)
-                                      : [...prev.member_swarm_ids, s.id],
-                                  }))
-                                }
-                                className="flex w-full items-center gap-2 py-2 text-left text-xs transition-colors hover:bg-accent/25"
-                              >
-                                <Icon
-                                  icon={UserGroupIcon}
-                                  className={`size-3.5 shrink-0 ${
-                                    selected
-                                      ? "text-violet-600 dark:text-violet-400"
-                                      : "text-muted-foreground/50"
-                                  }`}
-                                  aria-hidden="true"
-                                />
-                                <FadeText
-                                  className={`min-w-0 flex-1 ${
-                                    selected ? "font-medium text-foreground" : "text-muted-foreground"
-                                  }`}
-                                >
-                                  {s.label}
-                                </FadeText>
-                                <span className="shrink-0 font-mono text-2xs text-muted-foreground/65">
-                                  @{s.slug}
-                                </span>
-                                <span className="w-4 shrink-0 text-right">
-                                  {selected && (
-                                    <Icon
-                                      icon={Tick02Icon}
-                                      className="inline size-3.5 text-foreground"
-                                      aria-hidden="true"
-                                    />
-                                  )}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </section>
-            ) : (
-              /* Editable Jira-style Board Code (legacy channel board) */
-              <section aria-label="Board code" className="space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-0.5">
-                    <h3 className="text-sm font-medium text-foreground">Board Code</h3>
-                    <p className="text-xs text-muted-foreground">
-                      Prefix for new task keys on this board (e.g.{" "}
-                      <span className="font-mono text-foreground/80">
-                        {boardCodeDraft.trim() || savedBoardCode || "RES"}-1
-                      </span>
-                      ). 2–10 uppercase letters or digits.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
+              {/* Borderless Name, Code & Description */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-baseline gap-3">
+                  <AutoGrowTextarea
+                    rows={1}
+                    value={boardDraft.name}
+                    disabled={boardSaving}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") e.preventDefault();
+                    }}
+                    onChange={(e) => {
+                      const val = e.target.value.replace(/\r?\n/g, " ");
+                      setBoardDraft((prev) => ({ ...prev, name: val }));
+                      if (boardError) setBoardError(null);
+                    }}
+                    placeholder="Board name"
+                    aria-label="Board name"
+                    className="min-w-[180px] flex-1 border-0 bg-transparent text-lg font-semibold leading-snug text-foreground placeholder:text-muted-foreground/50"
+                  />
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <span className="text-xs text-muted-foreground">Code</span>
                     <input
                       type="text"
-                      value={boardCodeDraft}
-                      disabled={boardCodeLoading || boardCodeSaving}
+                      value={boardDraft.board_key}
+                      disabled={boardSaving}
                       maxLength={10}
                       onChange={(e) => {
                         const sanitized = e.target.value
                           .toUpperCase()
                           .replace(/[^A-Z0-9]/g, "")
                           .slice(0, 10);
-                        setBoardCodeDraft(sanitized);
-                        if (boardCodeError) setBoardCodeError(null);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && boardCodeDirty && !boardCodeSaving) {
-                          e.preventDefault();
-                          void handleSaveBoardCode();
-                        }
+                        setBoardDraft((prev) => ({ ...prev, board_key: sanitized }));
+                        if (boardError) setBoardError(null);
                       }}
                       placeholder="RES"
                       aria-label="Board code"
-                      className="h-8 w-28 rounded-md border border-border/60 bg-transparent px-2.5 font-mono text-sm uppercase tracking-wider text-foreground placeholder:text-muted-foreground/45 shadow-none outline-none"
+                      className="h-7 w-24 rounded-md border border-border/60 bg-transparent px-2 font-mono text-xs uppercase tracking-wider text-foreground placeholder:text-muted-foreground/45 shadow-none outline-none"
                     />
-                    {boardCodeDirty && (
-                      <>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={boardCodeSaving}
-                          onClick={handleRevertBoardCode}
-                          className="h-8 px-2.5 text-xs text-muted-foreground hover:text-foreground"
-                        >
-                          Revert
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={boardCodeSaving || boardCodeDraft.length < 2}
-                          onClick={() => void handleSaveBoardCode()}
-                          className="h-8 px-3 text-xs"
-                        >
-                          {boardCodeSaving ? "Saving…" : "Save"}
-                        </Button>
-                      </>
+                  </div>
+                </div>
+
+                <CompactMarkdownEditor
+                  docKey={`board:${boardId}`}
+                  value={boardDraft.description}
+                  editable={!boardSaving}
+                  onChange={(md) => setBoardDraft((prev) => ({ ...prev, description: md }))}
+                  onSaveImmediate={(md) => {
+                    const nextDraft = { ...boardDraft, description: md };
+                    setBoardDraft(nextDraft);
+                    if (JSON.stringify(nextDraft) !== JSON.stringify(savedBoardDraft)) {
+                      void handleSaveBoard(md);
+                    }
+                  }}
+                  placeholder="Add a description of what this board tracks… (type '/' for formatting)"
+                  ariaLabel="Board description"
+                  minHeightClassName="min-h-[3.5rem]"
+                />
+
+                {boardError && (
+                  <p className="text-xs text-destructive" role="alert">
+                    {boardError}
+                  </p>
+                )}
+              </div>
+
+              {/* Board Collective: Agents / Coordinators & Swarms */}
+              <div className="space-y-4 pt-1">
+                <div className="space-y-0.5">
+                  <h3 className="text-sm font-medium text-foreground">Board Collective</h3>
+                  <p className="text-xs text-muted-foreground">
+                    Choose which Agents, Coordinators, and Swarms participate on this board.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+                  {/* Agents / Coordinators */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-muted-foreground">Agents &amp; Coordinators</span>
+                      <span className="text-xs tabular-nums text-muted-foreground/70">
+                        {boardDraft.member_profile_ids.length}
+                      </span>
+                    </div>
+                    {profiles.length === 0 ? (
+                      <p className="py-1.5 text-xs text-muted-foreground/75">No agents available.</p>
+                    ) : (
+                      <div className="divide-y divide-border/35 border-t border-border/40">
+                        {profiles.map((p) => {
+                          const selected = boardDraft.member_profile_ids.includes(p.id);
+                          return (
+                            <button
+                              key={p.id}
+                              type="button"
+                              disabled={boardSaving}
+                              onClick={() =>
+                                setBoardDraft((prev) => ({
+                                  ...prev,
+                                  member_profile_ids: prev.member_profile_ids.includes(p.id)
+                                    ? prev.member_profile_ids.filter((id) => id !== p.id)
+                                    : [...prev.member_profile_ids, p.id],
+                                }))
+                              }
+                              className="flex w-full items-center gap-2 py-2 text-left text-xs transition-colors hover:bg-accent/25"
+                            >
+                              <Icon
+                                icon={Robot01Icon}
+                                className={`size-3.5 shrink-0 ${
+                                  selected ? "text-blue-600 dark:text-blue-400" : "text-muted-foreground/50"
+                                }`}
+                                aria-hidden="true"
+                              />
+                              <FadeText
+                                className={`min-w-0 flex-1 ${
+                                  selected ? "font-medium text-foreground" : "text-muted-foreground"
+                                }`}
+                              >
+                                {p.label}
+                              </FadeText>
+                              <span className="shrink-0 font-mono text-2xs text-muted-foreground/65">@{p.slug}</span>
+                              <span className="w-4 shrink-0 text-right">
+                                {selected && (
+                                  <Icon
+                                    icon={Tick02Icon}
+                                    className="inline size-3.5 text-foreground"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Swarms */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-muted-foreground">Swarms</span>
+                      <span className="text-xs tabular-nums text-muted-foreground/70">
+                        {boardDraft.member_swarm_ids.length}
+                      </span>
+                    </div>
+                    {swarms.length === 0 ? (
+                      <p className="py-1.5 text-xs text-muted-foreground/75">No swarms configured yet.</p>
+                    ) : (
+                      <div className="divide-y divide-border/35 border-t border-border/40">
+                        {swarms.map((s) => {
+                          const selected = boardDraft.member_swarm_ids.includes(s.id);
+                          return (
+                            <button
+                              key={s.id}
+                              type="button"
+                              disabled={boardSaving}
+                              onClick={() =>
+                                setBoardDraft((prev) => ({
+                                  ...prev,
+                                  member_swarm_ids: prev.member_swarm_ids.includes(s.id)
+                                    ? prev.member_swarm_ids.filter((id) => id !== s.id)
+                                    : [...prev.member_swarm_ids, s.id],
+                                }))
+                              }
+                              className="flex w-full items-center gap-2 py-2 text-left text-xs transition-colors hover:bg-accent/25"
+                            >
+                              <Icon
+                                icon={UserGroupIcon}
+                                className={`size-3.5 shrink-0 ${
+                                  selected ? "text-violet-600 dark:text-violet-400" : "text-muted-foreground/50"
+                                }`}
+                                aria-hidden="true"
+                              />
+                              <FadeText
+                                className={`min-w-0 flex-1 ${
+                                  selected ? "font-medium text-foreground" : "text-muted-foreground"
+                                }`}
+                              >
+                                {s.label}
+                              </FadeText>
+                              <span className="shrink-0 font-mono text-2xs text-muted-foreground/65">@{s.slug}</span>
+                              <span className="w-4 shrink-0 text-right">
+                                {selected && (
+                                  <Icon
+                                    icon={Tick02Icon}
+                                    className="inline size-3.5 text-foreground"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     )}
                   </div>
                 </div>
-                {boardCodeError && (
-                  <p className="text-xs text-destructive" role="alert">
-                    {boardCodeError}
+              </div>
+            </section>
+          ) : (
+            /* Editable Jira-style Board Code (legacy channel board) */
+            <section aria-label="Board code" className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <h3 className="text-sm font-medium text-foreground">Board Code</h3>
+                  <p className="text-xs text-muted-foreground">
+                    Prefix for new task keys on this board (e.g.{" "}
+                    <span className="font-mono text-foreground/80">
+                      {boardCodeDraft.trim() || savedBoardCode || "RES"}-1
+                    </span>
+                    ). 2–10 uppercase letters or digits.
                   </p>
-                )}
-              </section>
-            )}
-
-            <div className="h-px bg-border/40" />
-
-            {/* Horizontal column selector strip */}
-            <section aria-label="Board columns" className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-baseline gap-2">
-                  <h3 className="text-sm font-medium text-foreground">Columns</h3>
-                  <span className="text-xs tabular-nums text-muted-foreground/75">
-                    {columns.length}
-                  </span>
                 </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={boardCodeDraft}
+                    disabled={boardCodeLoading || boardCodeSaving}
+                    maxLength={10}
+                    onChange={(e) => {
+                      const sanitized = e.target.value
+                        .toUpperCase()
+                        .replace(/[^A-Z0-9]/g, "")
+                        .slice(0, 10);
+                      setBoardCodeDraft(sanitized);
+                      if (boardCodeError) setBoardCodeError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && boardCodeDirty && !boardCodeSaving) {
+                        e.preventDefault();
+                        void handleSaveBoardCode();
+                      }
+                    }}
+                    placeholder="RES"
+                    aria-label="Board code"
+                    className="h-8 w-28 rounded-md border border-border/60 bg-transparent px-2.5 font-mono text-sm uppercase tracking-wider text-foreground placeholder:text-muted-foreground/45 shadow-none outline-none"
+                  />
+                  {boardCodeDirty && (
+                    <>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={boardCodeSaving}
+                        onClick={handleRevertBoardCode}
+                        className="h-8 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                      >
+                        Revert
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={boardCodeSaving || boardCodeDraft.length < 2}
+                        onClick={() => void handleSaveBoardCode()}
+                        className="h-8 px-3 text-xs"
+                      >
+                        {boardCodeSaving ? "Saving…" : "Save"}
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </div>
+              {boardCodeError && (
+                <p className="text-xs text-destructive" role="alert">
+                  {boardCodeError}
+                </p>
+              )}
+            </section>
+          )}
+
+          <div className="h-px bg-border/40" />
+
+          {/* Horizontal column selector strip */}
+          <section aria-label="Board columns" className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-baseline gap-2">
+                <h3 className="text-sm font-medium text-foreground">Columns</h3>
+                <span className="text-xs tabular-nums text-muted-foreground/75">{columns.length}</span>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={handleStartAddColumn}
+                className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+              >
+                <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
+                <span>Add column</span>
+              </Button>
+            </div>
+
+            <div
+              role="tablist"
+              aria-label="Select column to configure"
+              data-scrollable
+              className="flex flex-wrap items-center gap-1 border-b border-border/40 pb-2.5"
+            >
+              {columns.map((col) => {
+                const active = !isCreating && selectedColumn?.slug === col.slug;
+                const ruleCount = initialRulesFromBoardStatus(col).filter((r) => r.enabled).length;
+                return (
+                  <button
+                    key={col.slug}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => handleSelectColumn(col.slug)}
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition-colors ${
+                      active
+                        ? "bg-accent/70 font-medium text-foreground"
+                        : "text-muted-foreground hover:bg-accent/35 hover:text-foreground"
+                    }`}
+                  >
+                    <TaskStatusIcon status={col.slug} className="size-3.5" />
+                    <span>{col.label || col.slug}</span>
+                    {ruleCount > 0 && <span className="tabular-nums text-muted-foreground/70">· {ruleCount}</span>}
+                  </button>
+                );
+              })}
+              {isCreating && (
+                <div className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-accent/70 px-2.5 py-1.5 text-xs font-medium text-foreground">
+                  <Icon icon={Add01Icon} className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>{draft.label.trim() || "New column"}</span>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Inline borderless column header: name, slug, description */}
+          <div className="space-y-2">
+            <div className="flex items-start justify-between gap-3">
+              <AutoGrowTextarea
+                rows={1}
+                value={draft.label}
+                disabled={saving}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") e.preventDefault();
+                }}
+                onChange={(e) => {
+                  const val = e.target.value.replace(/\r?\n/g, " ");
+                  setDraft((prev) => ({
+                    ...prev,
+                    label: val,
+                    ...(isCreating && !slugTouched ? { slug: slugifyColumn(val) } : {}),
+                  }));
+                }}
+                placeholder="Column name"
+                aria-label="Column name"
+                className="border-0 bg-transparent text-lg font-semibold leading-snug text-foreground placeholder:text-muted-foreground/50"
+              />
+
+              {canDeleteSelected && (
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
-                  onClick={handleStartAddColumn}
-                  className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                  disabled={deleting || saving}
+                  onClick={() => setDeleteDialogOpen(true)}
+                  className="h-7 shrink-0 gap-1 px-2 text-xs text-muted-foreground hover:text-destructive"
                 >
-                  <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
-                  <span>Add column</span>
+                  <Icon icon={Delete02Icon} className="size-3.5" aria-hidden="true" />
+                  <span>Delete column</span>
                 </Button>
-              </div>
-
-              <div
-                role="tablist"
-                aria-label="Select column to configure"
-                data-scrollable
-                className="flex flex-wrap items-center gap-1 border-b border-border/40 pb-2.5"
-              >
-                {columns.map((col) => {
-                  const active = !isCreating && selectedColumn?.slug === col.slug;
-                  const ruleCount = initialRulesFromBoardStatus(col).filter((r) => r.enabled).length;
-                  return (
-                    <button
-                      key={col.slug}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => handleSelectColumn(col.slug)}
-                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition-colors ${
-                        active
-                          ? "bg-accent/70 font-medium text-foreground"
-                          : "text-muted-foreground hover:bg-accent/35 hover:text-foreground"
-                      }`}
-                    >
-                      <TaskStatusIcon status={col.slug} className="size-3.5" />
-                      <span>{col.label || col.slug}</span>
-                      {ruleCount > 0 && (
-                        <span className="tabular-nums text-muted-foreground/70">
-                          · {ruleCount}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-                {isCreating && (
-                  <div className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-accent/70 px-2.5 py-1.5 text-xs font-medium text-foreground">
-                    <Icon icon={Add01Icon} className="size-3.5 shrink-0" aria-hidden="true" />
-                    <span>{draft.label.trim() || "New column"}</span>
-                  </div>
-                )}
-              </div>
-            </section>
-
-            {/* Inline borderless column header: name, slug, description */}
-            <div className="space-y-2">
-              <div className="flex items-start justify-between gap-3">
-                <AutoGrowTextarea
-                  rows={1}
-                  value={draft.label}
-                  disabled={saving}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") e.preventDefault();
-                  }}
-                  onChange={(e) => {
-                    const val = e.target.value.replace(/\r?\n/g, " ");
-                    setDraft((prev) => ({
-                      ...prev,
-                      label: val,
-                      ...(isCreating && !slugTouched ? { slug: slugifyColumn(val) } : {}),
-                    }));
-                  }}
-                  placeholder="Column name"
-                  aria-label="Column name"
-                  className="border-0 bg-transparent text-lg font-semibold leading-snug text-foreground placeholder:text-muted-foreground/50"
-                />
-
-                {canDeleteSelected && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    disabled={deleting || saving}
-                    onClick={() => setDeleteDialogOpen(true)}
-                    className="h-7 shrink-0 gap-1 px-2 text-xs text-muted-foreground hover:text-destructive"
-                  >
-                    <Icon icon={Delete02Icon} className="size-3.5" aria-hidden="true" />
-                    <span>Delete column</span>
-                  </Button>
-                )}
-              </div>
-
-              {/* Slug: editable for new, read-only for existing */}
-              <div className="flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
-                <span className="text-muted-foreground/60">slug:</span>
-                {isCreating ? (
-                  <input
-                    type="text"
-                    value={draft.slug}
-                    disabled={saving}
-                    onChange={(e) => {
-                      setSlugTouched(true);
-                      setDraft((prev) => ({ ...prev, slug: slugifyColumn(e.target.value) }));
-                    }}
-                    placeholder="column_slug"
-                    aria-label="Column slug"
-                    className="min-w-0 flex-1 border-0 bg-transparent font-mono text-xs text-foreground placeholder:text-muted-foreground/45 shadow-none outline-none"
-                  />
-                ) : (
-                  <span>{draft.slug}</span>
-                )}
-              </div>
-
-              {/* Description */}
-              <AutoGrowTextarea
-                rows={1}
-                value={draft.description}
-                disabled={saving}
-                onChange={(e) =>
-                  setDraft((prev) => ({ ...prev, description: e.target.value }))
-                }
-                placeholder="Add a description for what tasks belong in this column…"
-                aria-label="Column description"
-                className="border-0 bg-transparent pt-1 text-sm leading-relaxed text-muted-foreground placeholder:text-muted-foreground/45"
-              />
-            </div>
-
-            {/* Color selector */}
-            <div className="space-y-1.5">
-              <span className="block text-xs text-muted-foreground">Color</span>
-              <ColumnColorPicker
-                value={draft.color}
-                disabled={saving}
-                onChange={(color) => setDraft((prev) => ({ ...prev, color }))}
-              />
-            </div>
-
-            <div className="h-px bg-border/40" />
-
-            {/* Shared Agent Workflow Rules Editor */}
-            <ColumnWorkflowRulesEditor
-              rules={draft.rules}
-              onChange={(rules) => setDraft((prev) => ({ ...prev, rules }))}
-              profiles={profiles}
-              columns={columnOptions}
-              currentColumnSlug={isCreating ? undefined : selectedColumn?.slug}
-              disabled={saving}
-            />
-
-            <div className="h-px bg-border/40" />
-
-            {/* Summary of all active automations across the board */}
-            <section aria-label="Active board automations" className="space-y-2.5 pb-6">
-              <div className="flex items-baseline gap-2">
-                <h3 className="text-sm font-medium text-foreground">
-                  Active Automations Across Board
-                </h3>
-                <span className="text-xs tabular-nums text-muted-foreground/75">
-                  {activeAutomations.length}
-                </span>
-              </div>
-
-              {activeAutomations.length === 0 ? (
-                <p className="text-xs text-muted-foreground/75">
-                  No active workflow rules on any column yet.
-                </p>
-              ) : (
-                <div className="divide-y divide-border/40 border-t border-border/40">
-                  {activeAutomations.map((item) => (
-                    <button
-                      key={`${item.columnSlug}-${item.rule.id}`}
-                      type="button"
-                      onClick={() => handleSelectColumn(item.columnSlug)}
-                      className="flex w-full flex-wrap items-center justify-between gap-2 py-2.5 text-left text-xs transition-colors hover:bg-accent/25"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <TaskStatusIcon status={item.columnSlug} className="size-3.5" />
-                        <span className="font-medium text-foreground">{item.columnLabel}</span>
-                        <span className="text-muted-foreground/50" aria-hidden="true">
-                          ·
-                        </span>
-                        <Icon
-                          icon={Robot01Icon}
-                          className="size-3.5 shrink-0 text-blue-600 dark:text-blue-400"
-                          aria-hidden="true"
-                        />
-                        <span className="text-foreground">{item.profileLabel}</span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                        <span>{triggerLabel(item.rule.trigger)}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{executionModeLabel(item.rule.execution_mode)}</span>
-                        {item.targetLabel && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span>→ {item.targetLabel}</span>
-                          </>
-                        )}
-                      </div>
-                    </button>
-                  ))}
-                </div>
               )}
-            </section>
+            </div>
+
+            {/* Slug: editable for new, read-only for existing */}
+            <div className="flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
+              <span className="text-muted-foreground/60">slug:</span>
+              {isCreating ? (
+                <input
+                  type="text"
+                  value={draft.slug}
+                  disabled={saving}
+                  onChange={(e) => {
+                    setSlugTouched(true);
+                    setDraft((prev) => ({ ...prev, slug: slugifyColumn(e.target.value) }));
+                  }}
+                  placeholder="column_slug"
+                  aria-label="Column slug"
+                  className="min-w-0 flex-1 border-0 bg-transparent font-mono text-xs text-foreground placeholder:text-muted-foreground/45 shadow-none outline-none"
+                />
+              ) : (
+                <span>{draft.slug}</span>
+              )}
+            </div>
+
+            {/* Description */}
+            <AutoGrowTextarea
+              rows={1}
+              value={draft.description}
+              disabled={saving}
+              onChange={(e) => setDraft((prev) => ({ ...prev, description: e.target.value }))}
+              placeholder="Add a description for what tasks belong in this column…"
+              aria-label="Column description"
+              className="border-0 bg-transparent pt-1 text-sm leading-relaxed text-muted-foreground placeholder:text-muted-foreground/45"
+            />
           </div>
+
+          {/* Color selector */}
+          <div className="space-y-1.5">
+            <span className="block text-xs text-muted-foreground">Color</span>
+            <ColumnColorPicker
+              value={draft.color}
+              disabled={saving}
+              onChange={(color) => setDraft((prev) => ({ ...prev, color }))}
+            />
+          </div>
+
+          <div className="h-px bg-border/40" />
+
+          {/* Shared Agent Workflow Rules Editor */}
+          <ColumnWorkflowRulesEditor
+            rules={draft.rules}
+            onChange={(rules) => setDraft((prev) => ({ ...prev, rules }))}
+            profiles={profiles}
+            columns={columnOptions}
+            currentColumnSlug={isCreating ? undefined : selectedColumn?.slug}
+            disabled={saving}
+          />
+
+          <div className="h-px bg-border/40" />
+
+          {/* Summary of all active automations across the board */}
+          <section aria-label="Active board automations" className="space-y-2.5 pb-6">
+            <div className="flex items-baseline gap-2">
+              <h3 className="text-sm font-medium text-foreground">Active Automations Across Board</h3>
+              <span className="text-xs tabular-nums text-muted-foreground/75">{activeAutomations.length}</span>
+            </div>
+
+            {activeAutomations.length === 0 ? (
+              <p className="text-xs text-muted-foreground/75">No active workflow rules on any column yet.</p>
+            ) : (
+              <div className="divide-y divide-border/40 border-t border-border/40">
+                {activeAutomations.map((item) => (
+                  <button
+                    key={`${item.columnSlug}-${item.rule.id}`}
+                    type="button"
+                    onClick={() => handleSelectColumn(item.columnSlug)}
+                    className="flex w-full flex-wrap items-center justify-between gap-2 py-2.5 text-left text-xs transition-colors hover:bg-accent/25"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <TaskStatusIcon status={item.columnSlug} className="size-3.5" />
+                      <span className="font-medium text-foreground">{item.columnLabel}</span>
+                      <span className="text-muted-foreground/50" aria-hidden="true">
+                        ·
+                      </span>
+                      <Icon
+                        icon={Robot01Icon}
+                        className="size-3.5 shrink-0 text-blue-600 dark:text-blue-400"
+                        aria-hidden="true"
+                      />
+                      <span className="text-foreground">{item.profileLabel}</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                      <span>{triggerLabel(item.rule.trigger)}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{executionModeLabel(item.rule.execution_mode)}</span>
+                      {item.targetLabel && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>→ {item.targetLabel}</span>
+                        </>
+                      )}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
         </div>
+      </div>
 
       {/* Delete column confirmation dialog */}
       <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
@@ -1258,8 +1186,7 @@ export function BoardSettingsPage({
           <AlertDialogHeader>
             <AlertDialogTitle>Delete column “{selectedColumn?.label}”?</AlertDialogTitle>
             <AlertDialogDescription>
-              Any tasks currently in this column will be moved back to Queued, and its workflow
-              rules will be removed.
+              Any tasks currently in this column will be moved back to Queued, and its workflow rules will be removed.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1281,8 +1208,7 @@ export function BoardSettingsPage({
           <AlertDialogHeader>
             <AlertDialogTitle>Delete board “{board?.name || savedBoardDraft.name}”?</AlertDialogTitle>
             <AlertDialogDescription>
-              This removes the board and its custom columns. Existing tasks will remain accessible
-              under All tasks.
+              This removes the board and its custom columns. Existing tasks will remain accessible under All tasks.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

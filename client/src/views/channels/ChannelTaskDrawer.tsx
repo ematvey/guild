@@ -2,15 +2,7 @@
 // distraction-free title & description canvas, borderless key-value property
 // rows with inline dropdown pickers, agent run callout, and `Esc` to close.
 
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-  type KeyboardEvent,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import {
   Add01Icon,
   AlertCircleIcon,
@@ -56,11 +48,7 @@ import {
   AlertDialogTitle,
 } from "@guild/ui/components/alert-dialog";
 import { toast } from "sonner";
-import {
-  getBoard,
-  listBoardStatusesByBoard,
-  type Board,
-} from "../../lib/api/boards";
+import { getBoard, listBoardStatusesByBoard, type Board } from "../../lib/api/boards";
 import {
   claimTask,
   deleteTask,
@@ -93,18 +81,9 @@ import { chatStatusStore, chatsStore, projectsStore } from "../thread/chat-store
 import { isImeEnter } from "../thread/route";
 import { MobileShellHeaderLeading } from "../thread/surfaces/mobile-shell-context";
 import { useWorkProfiles } from "../thread/work-profiles-store";
-import {
-  CHANNEL_TASK_COLUMNS,
-  TaskStatusIcon,
-  formatTaskIdentifier,
-  getTaskStatusMeta,
-} from "./ChannelBoardView";
+import { CHANNEL_TASK_COLUMNS, TaskStatusIcon, formatTaskIdentifier, getTaskStatusMeta } from "./ChannelBoardView";
 import { isInlineImageType } from "./ChannelAttachments";
-import {
-  ChannelAuthorTrigger,
-  ChannelMessageBody,
-  navigateInternalPath,
-} from "./ChannelMentions";
+import { ChannelAuthorTrigger, ChannelMessageBody, navigateInternalPath } from "./ChannelMentions";
 import type { DeepLinkHashTarget } from "./ChannelThreadDrawer";
 import {
   EntityComposer,
@@ -113,11 +92,7 @@ import {
   type ExtraMentionCandidate,
 } from "./EntityComposer";
 import { useChannelList } from "./channels-store";
-import {
-  channelTasksStore,
-  removeChannelTask,
-  upsertChannelTask,
-} from "./channel-tasks-store";
+import { channelTasksStore, removeChannelTask, upsertChannelTask } from "./channel-tasks-store";
 import { CompactMarkdownEditor } from "../spaces/editor/CompactMarkdownEditor";
 
 const PROPERTIES_RAIL_WIDTH_KEY = "guild.channel.taskPropertiesWidth";
@@ -127,8 +102,7 @@ function formatSwarmSummary(swarm: AgentSwarm): string {
   if (swarm.lead_profile?.label) {
     parts.push(swarm.lead_profile.label);
   }
-  const participantCount =
-    swarm.participants?.length || swarm.participant_profile_ids?.length || 0;
+  const participantCount = swarm.participants?.length || swarm.participant_profile_ids?.length || 0;
   if (participantCount > 0) {
     parts.push(`${participantCount} ${participantCount === 1 ? "participant" : "participants"}`);
   }
@@ -221,7 +195,7 @@ function parsePositiveSeq(raw: unknown): number | null {
 }
 
 function commentChatId(item: TaskComment): string | null {
-  const raw = (item as TaskComment & { chat_id?: string | null; run_chat_id?: string | null });
+  const raw = item as TaskComment & { chat_id?: string | null; run_chat_id?: string | null };
   const meta = getCommentMetadata(item);
   const metaChatId = typeof meta?.chat_id === "string" && meta.chat_id.trim() ? meta.chat_id.trim() : null;
   return metaChatId || raw.chat_id || raw.run_chat_id || null;
@@ -286,9 +260,7 @@ function TaskAuditEventRow({
   const isCreated = meta.event_type === "task_created";
   const fields = Array.isArray(meta.changed_fields) ? meta.changed_fields : [];
   const showTitle = isCreated ? Boolean(meta.title?.trim()) : fields.includes("title") && Boolean(meta.title?.trim());
-  const showDesc = isCreated
-    ? Boolean(meta.description?.trim())
-    : fields.includes("description");
+  const showDesc = isCreated ? Boolean(meta.description?.trim()) : fields.includes("description");
   const hasSnapshot = showTitle || showDesc;
   const [expanded, setExpanded] = useState(true);
   const authorLabel = item.author_label || meta.author_label || "";
@@ -304,16 +276,10 @@ function TaskAuditEventRow({
     >
       <div className="flex items-start gap-2">
         <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center text-muted-foreground/80">
-          <Icon
-            icon={isCreated ? Add01Icon : PencilEdit02Icon}
-            className="size-3.5"
-            aria-hidden="true"
-          />
+          <Icon icon={isCreated ? Add01Icon : PencilEdit02Icon} className="size-3.5" aria-hidden="true" />
         </span>
         <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1 leading-relaxed">
-          {authorLabel && (
-            <strong className="font-medium text-foreground/80">{authorLabel}</strong>
-          )}
+          {authorLabel && <strong className="font-medium text-foreground/80">{authorLabel}</strong>}
           <span>{formatAuditEventAction(meta)}</span>
           {item.created_at && (
             <span className="text-muted-foreground/75">
@@ -327,9 +293,7 @@ function TaskAuditEventRow({
                 title={`Permalink · ${formatShortDate(item.created_at)}`}
                 className="transition-colors hover:text-foreground hover:underline"
               >
-                <time dateTime={item.created_at}>
-                  {formatRelativeTime(item.created_at)}
-                </time>
+                <time dateTime={item.created_at}>{formatRelativeTime(item.created_at)}</time>
               </a>
             </span>
           )}
@@ -371,15 +335,13 @@ function TaskAuditEventRow({
           {showTitle && (
             <div className="leading-snug">
               {!isCreated && meta.previous_title && meta.previous_title !== meta.title && (
-                <span className="mr-1.5 line-through text-muted-foreground/60">
-                  {meta.previous_title}
-                </span>
+                <span className="mr-1.5 line-through text-muted-foreground/60">{meta.previous_title}</span>
               )}
               <span className="font-medium text-foreground/85">{meta.title}</span>
             </div>
           )}
-          {showDesc && (
-            meta.description?.trim() ? (
+          {showDesc &&
+            (meta.description?.trim() ? (
               <ChannelMessageBody
                 body={meta.description}
                 className="text-xs leading-relaxed text-muted-foreground [&_p]:text-xs [&_p]:leading-relaxed [&_li]:text-xs [&_li]:leading-relaxed [&_td]:text-xs [&_th]:text-xs [&_code]:text-2xs [&_h1]:text-xs [&_h2]:text-xs [&_h3]:text-xs"
@@ -390,8 +352,7 @@ function TaskAuditEventRow({
               />
             ) : (
               <p className="italic text-muted-foreground/70">Description cleared</p>
-            )
-          )}
+            ))}
         </div>
       )}
     </div>
@@ -430,19 +391,18 @@ export function ChannelTaskDrawer({
   const task = useMemo(() => tasks.find((t) => t.id === taskId) ?? null, [tasks, taskId]);
   const otherTasks = useMemo(() => tasks.filter((t) => t.id !== taskId), [tasks, taskId]);
   const blockedByTask = useMemo(
-    () => (task?.blocked_by_task_id ? tasks.find((t) => t.id === task.blocked_by_task_id) ?? null : null),
+    () => (task?.blocked_by_task_id ? (tasks.find((t) => t.id === task.blocked_by_task_id) ?? null) : null),
     [tasks, task?.blocked_by_task_id],
   );
   const { profiles } = useWorkProfiles();
   const chats = chatsStore.use();
   const chatStatus = chatStatusStore.use();
   const linkedChat = useMemo(
-    () => (task?.chat_id ? (chats ?? []).find((c) => c.id === task.chat_id) ?? null : null),
+    () => (task?.chat_id ? ((chats ?? []).find((c) => c.id === task.chat_id) ?? null) : null),
     [chats, task?.chat_id],
   );
   const linkedChatStatus = task?.chat_id ? chatStatus[task.chat_id] : undefined;
-  const agentInstanceLabel =
-    task?.chat_title?.trim() || linkedChat?.title?.trim() || task?.assignee_label || "";
+  const agentInstanceLabel = task?.chat_title?.trim() || linkedChat?.title?.trim() || task?.assignee_label || "";
   const [highlightedCommentId, setHighlightedCommentId] = useState<string | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const lastScrolledHashRef = useRef<string | null>(null);
@@ -458,15 +418,9 @@ export function ChannelTaskDrawer({
       if (updateHash && typeof window !== "undefined") {
         const nextHash = `#${kind}-${encodeURIComponent(itemId)}`;
         if (window.location.hash !== nextHash) {
-          window.history.replaceState(
-            null,
-            "",
-            `${window.location.pathname}${window.location.search}${nextHash}`,
-          );
+          window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${nextHash}`);
           const evt =
-            typeof HashChangeEvent === "function"
-              ? new HashChangeEvent("hashchange")
-              : new Event("hashchange");
+            typeof HashChangeEvent === "function" ? new HashChangeEvent("hashchange") : new Event("hashchange");
           window.dispatchEvent(evt);
         }
       }
@@ -507,11 +461,11 @@ export function ChannelTaskDrawer({
   const channels = useChannelList() ?? [];
 
   const selectedProject = useMemo(
-    () => (task?.project_id ? projects.find((p) => p.id === task.project_id) ?? null : null),
+    () => (task?.project_id ? (projects.find((p) => p.id === task.project_id) ?? null) : null),
     [projects, task?.project_id],
   );
   const selectedChannel = useMemo(
-    () => (task?.channel_id ? channels.find((c) => c.id === task.channel_id) ?? null : null),
+    () => (task?.channel_id ? (channels.find((c) => c.id === task.channel_id) ?? null) : null),
     [channels, task?.channel_id],
   );
 
@@ -536,8 +490,7 @@ export function ChannelTaskDrawer({
     swarm?.members?.some(
       (m) =>
         m.status === "working" ||
-        (m.chat_id != null &&
-          Boolean(chatStatus[m.chat_id]?.generating || chatStatus[m.chat_id]?.working)),
+        (m.chat_id != null && Boolean(chatStatus[m.chat_id]?.generating || chatStatus[m.chat_id]?.working)),
     ),
   );
   const isAgentWorking = Boolean(
@@ -569,8 +522,7 @@ export function ChannelTaskDrawer({
   });
 
   const effectiveChannelId = task?.channel_id ?? channelId ?? null;
-  const taskBoardId =
-    (task as (ChannelTask & { board_id?: string | null }) | null)?.board_id ?? null;
+  const taskBoardId = (task as (ChannelTask & { board_id?: string | null }) | null)?.board_id ?? null;
   const syncedBoards = useSyncedBoards();
   const syncedSwarms = useSyncedSwarms();
   const [fetchedBoard, setFetchedBoard] = useState<Board | null>(null);
@@ -585,11 +537,7 @@ export function ChannelTaskDrawer({
   const swarms = swarmsProp ?? syncedSwarms ?? fetchedSwarms;
 
   useEffect(() => {
-    if (
-      !taskBoardId ||
-      (board && board.id === taskBoardId) ||
-      syncedBoards?.some((b) => b.id === taskBoardId)
-    ) {
+    if (!taskBoardId || (board && board.id === taskBoardId) || syncedBoards?.some((b) => b.id === taskBoardId)) {
       setFetchedBoard(null);
       return;
     }
@@ -683,9 +631,7 @@ export function ChannelTaskDrawer({
       return;
     }
     let cancelled = false;
-    const fetcher = taskBoardId
-      ? listBoardStatusesByBoard(taskBoardId)
-      : listBoardStatuses(effectiveChannelId!);
+    const fetcher = taskBoardId ? listBoardStatusesByBoard(taskBoardId) : listBoardStatuses(effectiveChannelId!);
     void fetcher
       .then((list) => {
         setSyncedBoardStatuses(boardStatusScopeKey, list);
@@ -716,23 +662,15 @@ export function ChannelTaskDrawer({
   const openLinkedThread = useCallback(
     (targetChatId: string, messageSeq?: number | null) => {
       const seq =
-        typeof messageSeq === "number" && Number.isSafeInteger(messageSeq) && messageSeq >= 1
-          ? messageSeq
-          : null;
+        typeof messageSeq === "number" && Number.isSafeInteger(messageSeq) && messageSeq >= 1 ? messageSeq : null;
       if (onOpenChat) {
         onOpenChat(targetChatId, seq);
         if (seq !== null && typeof window !== "undefined") {
           const nextHash = `#msg-${seq}`;
           if (window.location.hash !== nextHash) {
-            window.history.replaceState(
-              null,
-              "",
-              `${window.location.pathname}${window.location.search}${nextHash}`,
-            );
+            window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${nextHash}`);
             const evt =
-              typeof HashChangeEvent === "function"
-                ? new HashChangeEvent("hashchange")
-                : new Event("hashchange");
+              typeof HashChangeEvent === "function" ? new HashChangeEvent("hashchange") : new Event("hashchange");
             window.dispatchEvent(evt);
           }
         }
@@ -759,15 +697,12 @@ export function ChannelTaskDrawer({
         onOpenTask(targetTaskId);
         return;
       }
-      const targetTask = (tasks.find((t) => t.id === targetTaskId) ??
-        channelTasksStore.get().byId[targetTaskId]) as
+      const targetTask = (tasks.find((t) => t.id === targetTaskId) ?? channelTasksStore.get().byId[targetTaskId]) as
         | (ChannelTask & { board_id?: string | null })
         | undefined;
       const targetBoardId = targetTask?.board_id ?? taskBoardId;
       if (targetBoardId) {
-        navigateInternalPath(
-          `/boards/${encodeURIComponent(targetBoardId)}/tasks/${encodeURIComponent(targetTaskId)}`,
-        );
+        navigateInternalPath(`/boards/${encodeURIComponent(targetBoardId)}/tasks/${encodeURIComponent(targetTaskId)}`);
       } else if (targetTask?.channel_id ?? effectiveChannelId) {
         navigateInternalPath(
           `/channels/${encodeURIComponent((targetTask?.channel_id ?? effectiveChannelId)!)}/board/${encodeURIComponent(targetTaskId)}`,
@@ -802,9 +737,7 @@ export function ChannelTaskDrawer({
       setDeleteOpen(false);
       return;
     }
-    const wasDirty =
-      title.trim() !== lastSyncedTitleRef.current ||
-      description !== lastSyncedDescriptionRef.current;
+    const wasDirty = title.trim() !== lastSyncedTitleRef.current || description !== lastSyncedDescriptionRef.current;
     if (!wasDirty) {
       const nextTitle = task?.title ?? "";
       const nextDescription = task?.description ?? "";
@@ -829,10 +762,7 @@ export function ChannelTaskDrawer({
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || deleteOpen || event.defaultPrevented) return;
       const target = event.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
-      ) {
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
         target.blur();
         return;
       }
@@ -914,9 +844,7 @@ export function ChannelTaskDrawer({
       const targetTaskId = task.id;
       const savedReplyingTo = replyingTo;
       const attachmentLines = uploaded.map((att) =>
-        isInlineImageType(att.content_type)
-          ? `![${att.filename}](${att.url})`
-          : `[${att.filename}](${att.url})`,
+        isInlineImageType(att.content_type) ? `![${att.filename}](${att.url})` : `[${att.filename}](${att.url})`,
       );
       const finalBody = [body, ...attachmentLines].filter(Boolean).join("\n\n");
       if (!finalBody) return;
@@ -973,8 +901,7 @@ export function ChannelTaskDrawer({
     }
   }, []);
 
-  const textDirty =
-    task !== null && (title.trim() !== task.title || description !== task.description);
+  const textDirty = task !== null && (title.trim() !== task.title || description !== task.description);
 
   const saveTextChanges = useCallback(
     async (overrideDescription?: string) => {
@@ -1160,14 +1087,9 @@ export function ChannelTaskDrawer({
   const hasAssignee = Boolean(task?.assignee_id && displayAssigneeLabel);
   const isSwarmRunning = Boolean(
     task &&
-      ((task.swarm_working ?? 0) > 0 ||
-        hasWorkingSwarmMember ||
-        (task.assignee_type === "swarm" && isAgentWorking)),
+      ((task.swarm_working ?? 0) > 0 || hasWorkingSwarmMember || (task.assignee_type === "swarm" && isAgentWorking)),
   );
-  const leadSwarmMember = useMemo(
-    () => swarm?.members.find((m) => m.role === "lead") ?? null,
-    [swarm?.members],
-  );
+  const leadSwarmMember = useMemo(() => swarm?.members.find((m) => m.role === "lead") ?? null, [swarm?.members]);
   const swarmMentionCandidates = useMemo<ExtraMentionCandidate[]>(() => {
     if (!swarm?.members?.length) return [];
     return swarm.members
@@ -1180,7 +1102,7 @@ export function ChannelTaskDrawer({
       }));
   }, [swarm?.members]);
   const parentTask = useMemo(
-    () => (task?.parent_task_id ? tasks.find((t) => t.id === task.parent_task_id) ?? null : null),
+    () => (task?.parent_task_id ? (tasks.find((t) => t.id === task.parent_task_id) ?? null) : null),
     [tasks, task?.parent_task_id],
   );
 
@@ -1238,9 +1160,7 @@ export function ChannelTaskDrawer({
           <Icon
             icon={isSwarmAssignee ? UserGroupIcon : Robot01Icon}
             className={`size-4 shrink-0 ${
-              isSwarmAssignee
-                ? "text-violet-600 dark:text-violet-400"
-                : "text-blue-600 dark:text-blue-400"
+              isSwarmAssignee ? "text-violet-600 dark:text-violet-400" : "text-blue-600 dark:text-blue-400"
             }`}
             aria-hidden="true"
           />
@@ -1265,11 +1185,7 @@ export function ChannelTaskDrawer({
         >
           <span
             className={`size-1.5 rounded-full ${
-              isAgentWorking
-                ? "animate-pulse bg-blue-500"
-                : swarm?.paused
-                  ? "bg-amber-500"
-                  : "bg-muted-foreground/45"
+              isAgentWorking ? "animate-pulse bg-blue-500" : swarm?.paused ? "bg-amber-500" : "bg-muted-foreground/45"
             }`}
           />
           {isAgentWorking ? "Working…" : swarm?.paused ? "Paused" : "Idle"}
@@ -1277,9 +1193,7 @@ export function ChannelTaskDrawer({
       </div>
       <p className="text-xs leading-snug text-muted-foreground">
         {isSwarmAssignee
-          ? task.swarm_instance_slug &&
-            task.assignee_label &&
-            task.swarm_instance_slug !== task.assignee_label
+          ? task.swarm_instance_slug && task.assignee_label && task.swarm_instance_slug !== task.assignee_label
             ? `${task.assignee_label} · swarm instance`
             : "Assigned swarm"
           : agentInstanceLabel !== task.assignee_label && task.assignee_label
@@ -1289,9 +1203,7 @@ export function ChannelTaskDrawer({
               : "Assigned agent"}
       </p>
       {(() => {
-        const calloutChatId = isSwarmAssignee
-          ? (leadSwarmMember?.chat_id ?? task.chat_id)
-          : task.chat_id;
+        const calloutChatId = isSwarmAssignee ? (leadSwarmMember?.chat_id ?? task.chat_id) : task.chat_id;
         if (!calloutChatId || !onOpenChat) return null;
         return (
           <div className="pt-0.5">
@@ -1299,9 +1211,7 @@ export function ChannelTaskDrawer({
               type="button"
               onClick={() => openLinkedThread(calloutChatId)}
               title={
-                isSwarmAssignee && leadSwarmMember?.handle
-                  ? `Open lead thread (@${leadSwarmMember.handle})`
-                  : undefined
+                isSwarmAssignee && leadSwarmMember?.handle ? `Open lead thread (@${leadSwarmMember.handle})` : undefined
               }
               className="inline-flex h-6 items-center gap-1.5 -ml-1.5 rounded-md px-1.5 text-left text-xs font-medium text-blue-600 whitespace-nowrap transition-colors hover:bg-accent/50 dark:text-blue-400"
             >
@@ -1331,18 +1241,11 @@ export function ChannelTaskDrawer({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="w-48">
             {statusOptions.map((col) => (
-              <DropdownMenuItem
-                key={col.status}
-                onSelect={() => void handleStatusChange(col.status)}
-              >
+              <DropdownMenuItem key={col.status} onSelect={() => void handleStatusChange(col.status)}>
                 <TaskStatusIcon status={col.status} className="size-3.5" />
                 <span className="flex-1">{col.label}</span>
                 {col.status === task.status && (
-                  <Icon
-                    icon={Tick02Icon}
-                    className="size-3.5 text-muted-foreground"
-                    aria-hidden="true"
-                  />
+                  <Icon icon={Tick02Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
                 )}
               </DropdownMenuItem>
             ))}
@@ -1375,14 +1278,9 @@ export function ChannelTaskDrawer({
                     aria-hidden="true"
                   />
                 ) : (
-                  <Avatar
-                    name={task.assignee_label}
-                    className="size-4 shrink-0 rounded-full text-3xs"
-                  />
+                  <Avatar name={task.assignee_label} className="size-4 shrink-0 rounded-full text-3xs" />
                 )}
-                <FadeText className="min-w-0 text-foreground">
-                  {displayAssigneeLabel}
-                </FadeText>
+                <FadeText className="min-w-0 text-foreground">{displayAssigneeLabel}</FadeText>
               </>
             ) : (
               <span className="text-muted-foreground">Unassigned</span>
@@ -1410,14 +1308,9 @@ export function ChannelTaskDrawer({
                         aria-hidden="true"
                       />
                     ) : (
-                      <Avatar
-                        name={task.assignee_label}
-                        className="size-4 shrink-0 rounded-full text-3xs"
-                      />
+                      <Avatar name={task.assignee_label} className="size-4 shrink-0 rounded-full text-3xs" />
                     )}
-                    <FadeText className="min-w-0 text-foreground">
-                      {displayAssigneeLabel}
-                    </FadeText>
+                    <FadeText className="min-w-0 text-foreground">{displayAssigneeLabel}</FadeText>
                   </>
                 ) : (
                   <span className="text-muted-foreground">Unassigned</span>
@@ -1425,130 +1318,93 @@ export function ChannelTaskDrawer({
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="max-h-72 w-60 overflow-y-auto">
-            <DropdownMenuItem
-              onSelect={() => void handleAssigneeChange(null, null, "")}
-            >
-              <span className="flex-1 text-muted-foreground">Unassigned</span>
-              {!hasAssignee && (
-                <Icon
-                  icon={Tick02Icon}
-                  className="size-3.5 text-muted-foreground"
-                  aria-hidden="true"
-                />
-              )}
-            </DropdownMenuItem>
-            {swarms.length > 0 && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
-                  Swarms
-                </DropdownMenuLabel>
-                {swarms.map((s) => {
-                  const selected =
-                    task.assignee_type === "swarm" && task.assignee_id === s.id;
-                  const summary = formatSwarmSummary(s);
-                  return (
-                    <DropdownMenuItem
-                      key={s.id}
-                      onSelect={() => void handleAssigneeChange("swarm", s.id, s.label)}
-                      className="items-start py-1.5"
-                    >
-                      <Icon
-                        icon={UserGroupIcon}
-                        className="mt-0.5 size-3.5 shrink-0 text-violet-600 dark:text-violet-400"
-                        aria-hidden="true"
-                      />
-                      <div className="flex min-w-0 flex-1 flex-col">
-                        <FadeText className="min-w-0 text-xs font-medium text-foreground">
-                          {s.label}
-                        </FadeText>
-                        {summary && (
-                          <FadeText className="min-w-0 text-2xs text-muted-foreground">
-                            {summary}
-                          </FadeText>
+              <DropdownMenuItem onSelect={() => void handleAssigneeChange(null, null, "")}>
+                <span className="flex-1 text-muted-foreground">Unassigned</span>
+                {!hasAssignee && (
+                  <Icon icon={Tick02Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                )}
+              </DropdownMenuItem>
+              {swarms.length > 0 && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Swarms</DropdownMenuLabel>
+                  {swarms.map((s) => {
+                    const selected = task.assignee_type === "swarm" && task.assignee_id === s.id;
+                    const summary = formatSwarmSummary(s);
+                    return (
+                      <DropdownMenuItem
+                        key={s.id}
+                        onSelect={() => void handleAssigneeChange("swarm", s.id, s.label)}
+                        className="items-start py-1.5"
+                      >
+                        <Icon
+                          icon={UserGroupIcon}
+                          className="mt-0.5 size-3.5 shrink-0 text-violet-600 dark:text-violet-400"
+                          aria-hidden="true"
+                        />
+                        <div className="flex min-w-0 flex-1 flex-col">
+                          <FadeText className="min-w-0 text-xs font-medium text-foreground">{s.label}</FadeText>
+                          {summary && <FadeText className="min-w-0 text-2xs text-muted-foreground">{summary}</FadeText>}
+                        </div>
+                        {selected && (
+                          <Icon
+                            icon={Tick02Icon}
+                            className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                            aria-hidden="true"
+                          />
                         )}
-                      </div>
-                      {selected && (
+                      </DropdownMenuItem>
+                    );
+                  })}
+                </>
+              )}
+              {profiles.length > 0 && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Agents</DropdownMenuLabel>
+                  {profiles.map((p) => {
+                    const selected = task.assignee_type === "profile" && task.assignee_id === p.id;
+                    return (
+                      <DropdownMenuItem key={p.id} onSelect={() => void handleAssigneeChange("profile", p.id, p.label)}>
                         <Icon
-                          icon={Tick02Icon}
-                          className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                          icon={Robot01Icon}
+                          className="size-3.5 shrink-0 text-blue-600 dark:text-blue-400"
                           aria-hidden="true"
                         />
-                      )}
-                    </DropdownMenuItem>
-                  );
-                })}
-              </>
-            )}
-            {profiles.length > 0 && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
-                  Agents
-                </DropdownMenuLabel>
-                {profiles.map((p) => {
-                  const selected =
-                    task.assignee_type === "profile" && task.assignee_id === p.id;
-                  return (
-                    <DropdownMenuItem
-                      key={p.id}
-                      onSelect={() =>
-                        void handleAssigneeChange("profile", p.id, p.label)
-                      }
-                    >
-                      <Icon
-                        icon={Robot01Icon}
-                        className="size-3.5 shrink-0 text-blue-600 dark:text-blue-400"
-                        aria-hidden="true"
-                      />
-                      <FadeText className="min-w-0 flex-1">{p.label}</FadeText>
-                      {selected && (
-                        <Icon
-                          icon={Tick02Icon}
-                          className="size-3.5 text-muted-foreground"
-                          aria-hidden="true"
+                        <FadeText className="min-w-0 flex-1">{p.label}</FadeText>
+                        {selected && (
+                          <Icon icon={Tick02Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                        )}
+                      </DropdownMenuItem>
+                    );
+                  })}
+                </>
+              )}
+              {members.length > 0 && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">People</DropdownMenuLabel>
+                  {members.map((m) => {
+                    const label = m.label || m.email || m.id;
+                    const selected = task.assignee_type === "member" && task.assignee_id === m.id;
+                    return (
+                      <DropdownMenuItem key={m.id} onSelect={() => void handleAssigneeChange("member", m.id, label)}>
+                        <Avatar
+                          src={m.avatar_url ?? undefined}
+                          name={label}
+                          className="size-4 shrink-0 rounded-full text-3xs"
                         />
-                      )}
-                    </DropdownMenuItem>
-                  );
-                })}
-              </>
-            )}
-            {members.length > 0 && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
-                  People
-                </DropdownMenuLabel>
-                {members.map((m) => {
-                  const label = m.label || m.email || m.id;
-                  const selected =
-                    task.assignee_type === "member" && task.assignee_id === m.id;
-                  return (
-                    <DropdownMenuItem
-                      key={m.id}
-                      onSelect={() => void handleAssigneeChange("member", m.id, label)}
-                    >
-                      <Avatar
-                        src={m.avatar_url ?? undefined}
-                        name={label}
-                        className="size-4 shrink-0 rounded-full text-3xs"
-                      />
-                      <FadeText className="min-w-0 flex-1">{label}</FadeText>
-                      {selected && (
-                        <Icon
-                          icon={Tick02Icon}
-                          className="size-3.5 text-muted-foreground"
-                          aria-hidden="true"
-                        />
-                      )}
-                    </DropdownMenuItem>
-                  );
-                })}
-              </>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
+                        <FadeText className="min-w-0 flex-1">{label}</FadeText>
+                        {selected && (
+                          <Icon icon={Tick02Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                        )}
+                      </DropdownMenuItem>
+                    );
+                  })}
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
         )}
       </div>
 
@@ -1563,14 +1419,8 @@ export function ChannelTaskDrawer({
             >
               {selectedProject ? (
                 <>
-                  <Icon
-                    icon={Folder01Icon}
-                    className="size-3.5 shrink-0 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  <FadeText className="min-w-0 text-foreground">
-                    {selectedProject.name}
-                  </FadeText>
+                  <Icon icon={Folder01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <FadeText className="min-w-0 text-foreground">{selectedProject.name}</FadeText>
                 </>
               ) : (
                 <span className="text-muted-foreground">None</span>
@@ -1581,31 +1431,16 @@ export function ChannelTaskDrawer({
             <DropdownMenuItem onSelect={() => void handleProjectChange(null)}>
               <span className="flex-1 text-muted-foreground">None</span>
               {!task.project_id && (
-                <Icon
-                  icon={Tick02Icon}
-                  className="size-3.5 text-muted-foreground"
-                  aria-hidden="true"
-                />
+                <Icon icon={Tick02Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
               )}
             </DropdownMenuItem>
             {projects.length > 0 && <DropdownMenuSeparator />}
             {projects.map((proj) => (
-              <DropdownMenuItem
-                key={proj.id}
-                onSelect={() => void handleProjectChange(proj.id)}
-              >
-                <Icon
-                  icon={Folder01Icon}
-                  className="size-3.5 shrink-0 text-muted-foreground"
-                  aria-hidden="true"
-                />
+              <DropdownMenuItem key={proj.id} onSelect={() => void handleProjectChange(proj.id)}>
+                <Icon icon={Folder01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <FadeText className="min-w-0 flex-1">{proj.name}</FadeText>
                 {task.project_id === proj.id && (
-                  <Icon
-                    icon={Tick02Icon}
-                    className="size-3.5 text-muted-foreground"
-                    aria-hidden="true"
-                  />
+                  <Icon icon={Tick02Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
                 )}
               </DropdownMenuItem>
             ))}
@@ -1629,9 +1464,7 @@ export function ChannelTaskDrawer({
                     className="size-3.5 shrink-0 text-muted-foreground"
                     aria-hidden="true"
                   />
-                  <FadeText className="min-w-0 text-foreground">
-                    {selectedChannel.name}
-                  </FadeText>
+                  <FadeText className="min-w-0 text-foreground">{selectedChannel.name}</FadeText>
                 </>
               ) : (
                 <span className="text-muted-foreground">None</span>
@@ -1642,19 +1475,12 @@ export function ChannelTaskDrawer({
             <DropdownMenuItem onSelect={() => void handleChannelChange(null)}>
               <span className="flex-1 text-muted-foreground">None</span>
               {!task.channel_id && (
-                <Icon
-                  icon={Tick02Icon}
-                  className="size-3.5 text-muted-foreground"
-                  aria-hidden="true"
-                />
+                <Icon icon={Tick02Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
               )}
             </DropdownMenuItem>
             {channels.length > 0 && <DropdownMenuSeparator />}
             {channels.map((ch) => (
-              <DropdownMenuItem
-                key={ch.id}
-                onSelect={() => void handleChannelChange(ch.id)}
-              >
+              <DropdownMenuItem key={ch.id} onSelect={() => void handleChannelChange(ch.id)}>
                 <Icon
                   icon={ch.visibility === "private" ? LockIcon : HashtagIcon}
                   className="size-3.5 shrink-0 text-muted-foreground"
@@ -1662,11 +1488,7 @@ export function ChannelTaskDrawer({
                 />
                 <FadeText className="min-w-0 flex-1">{ch.name}</FadeText>
                 {task.channel_id === ch.id && (
-                  <Icon
-                    icon={Tick02Icon}
-                    className="size-3.5 text-muted-foreground"
-                    aria-hidden="true"
-                  />
+                  <Icon icon={Tick02Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
                 )}
               </DropdownMenuItem>
             ))}
@@ -1686,9 +1508,7 @@ export function ChannelTaskDrawer({
               {blockedByTask ? (
                 <>
                   <TaskStatusIcon status={blockedByTask.status} className="size-3.5" />
-                  <FadeText className="min-w-0 text-foreground">
-                    {blockedByTask.title}
-                  </FadeText>
+                  <FadeText className="min-w-0 text-foreground">{blockedByTask.title}</FadeText>
                 </>
               ) : (
                 <span className="text-muted-foreground">None</span>
@@ -1699,27 +1519,16 @@ export function ChannelTaskDrawer({
             <DropdownMenuItem onSelect={() => void handleDependencyChange(null)}>
               <span className="flex-1 text-muted-foreground">None</span>
               {!task.blocked_by_task_id && (
-                <Icon
-                  icon={Tick02Icon}
-                  className="size-3.5 text-muted-foreground"
-                  aria-hidden="true"
-                />
+                <Icon icon={Tick02Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
               )}
             </DropdownMenuItem>
             {otherTasks.length > 0 && <DropdownMenuSeparator />}
             {otherTasks.map((other) => (
-              <DropdownMenuItem
-                key={other.id}
-                onSelect={() => void handleDependencyChange(other.id)}
-              >
+              <DropdownMenuItem key={other.id} onSelect={() => void handleDependencyChange(other.id)}>
                 <TaskStatusIcon status={other.status} className="size-3.5" />
                 <FadeText className="min-w-0 flex-1">{other.title}</FadeText>
                 {task.blocked_by_task_id === other.id && (
-                  <Icon
-                    icon={Tick02Icon}
-                    className="size-3.5 text-muted-foreground"
-                    aria-hidden="true"
-                  />
+                  <Icon icon={Tick02Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
                 )}
               </DropdownMenuItem>
             ))}
@@ -1731,9 +1540,7 @@ export function ChannelTaskDrawer({
       <span className="text-xs text-muted-foreground">Claimed</span>
       <div className="flex min-w-0 items-center gap-2">
         <span className="text-sm text-foreground">
-          {task.claimed_by_label || (
-            <span className="text-muted-foreground">Unclaimed</span>
-          )}
+          {task.claimed_by_label || <span className="text-muted-foreground">Unclaimed</span>}
         </span>
         {task.status === "queued" && (
           <button
@@ -1750,35 +1557,34 @@ export function ChannelTaskDrawer({
       {/* Swarm */}
       <span className="text-xs text-muted-foreground">Swarm</span>
       <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-sm">
-        {swarm && swarm.members.length > 0 ? (() => {
-          const count = swarm.members.length;
-          const workingCount = swarm.members.filter((m) => m.status === "working").length;
-          const activeCount = swarm.members.filter(
-            (m) => m.status === "working" || m.status === "idle",
-          ).length;
-          const dotClass = swarm.paused
-            ? "bg-amber-500"
-            : workingCount > 0
-              ? "animate-pulse bg-blue-500"
-              : "bg-muted-foreground/45";
-          const statusText = swarm.paused
-            ? "Paused"
-            : workingCount > 0
-              ? `${workingCount} working`
-              : activeCount > 0
-                ? `${activeCount} active`
-                : "Idle";
-          const swarmTag =
-            task.swarm_instance_slug || (isSwarmAssignee ? task.assignee_label : "");
-          return (
-            <>
-              <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${dotClass}`} />
-              <FadeText className="min-w-0 flex-1 text-foreground">
-                {`${swarmTag ? `${swarmTag} · ` : ""}${count} ${count === 1 ? "agent" : "agents"} · ${statusText}`}
-              </FadeText>
-            </>
-          );
-        })() : isSwarmAssignee ? (
+        {swarm && swarm.members.length > 0 ? (
+          (() => {
+            const count = swarm.members.length;
+            const workingCount = swarm.members.filter((m) => m.status === "working").length;
+            const activeCount = swarm.members.filter((m) => m.status === "working" || m.status === "idle").length;
+            const dotClass = swarm.paused
+              ? "bg-amber-500"
+              : workingCount > 0
+                ? "animate-pulse bg-blue-500"
+                : "bg-muted-foreground/45";
+            const statusText = swarm.paused
+              ? "Paused"
+              : workingCount > 0
+                ? `${workingCount} working`
+                : activeCount > 0
+                  ? `${activeCount} active`
+                  : "Idle";
+            const swarmTag = task.swarm_instance_slug || (isSwarmAssignee ? task.assignee_label : "");
+            return (
+              <>
+                <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${dotClass}`} />
+                <FadeText className="min-w-0 flex-1 text-foreground">
+                  {`${swarmTag ? `${swarmTag} · ` : ""}${count} ${count === 1 ? "agent" : "agents"} · ${statusText}`}
+                </FadeText>
+              </>
+            );
+          })()
+        ) : isSwarmAssignee ? (
           <>
             <span
               aria-hidden="true"
@@ -1849,9 +1655,7 @@ export function ChannelTaskDrawer({
         task?.chat_id &&
           comments.some(
             (item) =>
-              Boolean(commentChatId(item)) ||
-              Boolean(item.author_profile_id) ||
-              classifyAgentRunEvent(item) !== null,
+              Boolean(commentChatId(item)) || Boolean(item.author_profile_id) || classifyAgentRunEvent(item) !== null,
           ),
       ),
     [task?.chat_id, comments],
@@ -1863,10 +1667,7 @@ export function ChannelTaskDrawer({
 
   const swarmSection = task && (
     <>
-      <TaskReviewBar
-        task={task}
-        onReviewed={() => setSwarmReloadTick((n) => n + 1)}
-      />
+      <TaskReviewBar task={task} onReviewed={() => setSwarmReloadTick((n) => n + 1)} />
       <TaskSwarmRoster
         taskId={task.id}
         swarm={swarm}
@@ -1947,12 +1748,10 @@ export function ChannelTaskDrawer({
                     item.author_profile_id &&
                     m.profile_id === item.author_profile_id),
               );
-              const linkedThreadId =
-                itemThreadId ?? matchedEventMember?.chat_id ?? (runKind ? task.chat_id : null);
+              const linkedThreadId = itemThreadId ?? matchedEventMember?.chat_id ?? (runKind ? task.chat_id : null);
               const linkedSeq = itemThreadId ? itemMessageSeq : null;
               const showOriginLink = Boolean(
-                originLink &&
-                  (originLink.chatId !== linkedThreadId || originLink.messageSeq !== linkedSeq),
+                originLink && (originLink.chatId !== linkedThreadId || originLink.messageSeq !== linkedSeq),
               );
               const isEventHighlighted = highlightedCommentId === item.id;
               return (
@@ -1966,11 +1765,7 @@ export function ChannelTaskDrawer({
                 >
                   <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
                     {runKind === "started" ? (
-                      <Icon
-                        icon={FlashIcon}
-                        className="size-3.5 text-blue-600 dark:text-blue-400"
-                        aria-hidden="true"
-                      />
+                      <Icon icon={FlashIcon} className="size-3.5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
                     ) : runKind === "finished" ? (
                       <Icon
                         icon={CheckmarkCircle02Icon}
@@ -1978,11 +1773,7 @@ export function ChannelTaskDrawer({
                         aria-hidden="true"
                       />
                     ) : runKind === "failed" ? (
-                      <Icon
-                        icon={AlertCircleIcon}
-                        className="size-3.5 text-destructive"
-                        aria-hidden="true"
-                      />
+                      <Icon icon={AlertCircleIcon} className="size-3.5 text-destructive" aria-hidden="true" />
                     ) : item.author_profile_id ? (
                       <Icon
                         icon={Robot01Icon}
@@ -1996,17 +1787,12 @@ export function ChannelTaskDrawer({
                         className="size-4 rounded-full text-3xs"
                       />
                     ) : (
-                      <span
-                        aria-hidden="true"
-                        className="size-1.5 rounded-full bg-muted-foreground/50"
-                      />
+                      <span aria-hidden="true" className="size-1.5 rounded-full bg-muted-foreground/50" />
                     )}
                   </span>
                   <p className="min-w-0 flex-1 leading-relaxed">
                     {item.author_label && (
-                      <strong className="font-medium text-foreground/80">
-                        {item.author_label}
-                      </strong>
+                      <strong className="font-medium text-foreground/80">{item.author_label}</strong>
                     )}{" "}
                     {item.body.startsWith("moved to ") ? (
                       <>
@@ -2026,9 +1812,7 @@ export function ChannelTaskDrawer({
                         })()}
                       </>
                     ) : (
-                      <span className={runKind === "failed" ? "text-destructive/90" : undefined}>
-                        {item.body}
-                      </span>
+                      <span className={runKind === "failed" ? "text-destructive/90" : undefined}>{item.body}</span>
                     )}
                     {item.created_at && (
                       <span className="text-muted-foreground/75">
@@ -2042,9 +1826,7 @@ export function ChannelTaskDrawer({
                           title={`Permalink · ${formatShortDate(item.created_at)}`}
                           className="transition-colors hover:text-foreground hover:underline"
                         >
-                          <time dateTime={item.created_at}>
-                            {formatRelativeTime(item.created_at)}
-                          </time>
+                          <time dateTime={item.created_at}>{formatRelativeTime(item.created_at)}</time>
                         </a>
                       </span>
                     )}
@@ -2089,16 +1871,12 @@ export function ChannelTaskDrawer({
                   m.profile_id === item.author_profile_id),
             );
             const commentLinkedThreadId =
-              itemThreadId ??
-              matchedCommentMember?.chat_id ??
-              (item.author_profile_id ? task.chat_id : null);
+              itemThreadId ?? matchedCommentMember?.chat_id ?? (item.author_profile_id ? task.chat_id : null);
             const isReply = Boolean(item.parent_comment_id);
             const parentComment = item.parent_comment_id
-              ? comments.find((c) => c.id === item.parent_comment_id) ?? null
+              ? (comments.find((c) => c.id === item.parent_comment_id) ?? null)
               : null;
-            const parentSnippet = parentComment
-              ? parentComment.body.replace(/\s+/g, " ").trim().slice(0, 48)
-              : "";
+            const parentSnippet = parentComment ? parentComment.body.replace(/\s+/g, " ").trim().slice(0, 48) : "";
             const isDM = Boolean(item.recipient_handle);
             const isHighlighted = highlightedCommentId === item.id;
             return (
@@ -2177,9 +1955,7 @@ export function ChannelTaskDrawer({
                           title={`Permalink · ${formatShortDate(item.created_at)}`}
                           className="transition-colors hover:text-foreground hover:underline"
                         >
-                          <time dateTime={item.created_at}>
-                            {formatRelativeTime(item.created_at)}
-                          </time>
+                          <time dateTime={item.created_at}>{formatRelativeTime(item.created_at)}</time>
                         </a>
                       </span>
                     )}
@@ -2203,12 +1979,7 @@ export function ChannelTaskDrawer({
                         <span className="text-muted-foreground/75">{" · "}</span>
                         <button
                           type="button"
-                          onClick={() =>
-                            openLinkedThread(
-                              commentLinkedThreadId,
-                              itemThreadId ? itemMessageSeq : null,
-                            )
-                          }
+                          onClick={() => openLinkedThread(commentLinkedThreadId, itemThreadId ? itemMessageSeq : null)}
                           className="inline-flex items-center gap-0.5 align-baseline font-medium text-blue-600 transition-colors hover:underline dark:text-blue-400"
                         >
                           <span>Open thread</span>
@@ -2250,7 +2021,13 @@ export function ChannelTaskDrawer({
             <div className="flex items-start gap-2 text-xs text-muted-foreground">
               <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
                 <Icon
-                  icon={task.status === "blocked" ? AlertCircleIcon : task.status === "in_progress" ? FlashIcon : CheckmarkCircle02Icon}
+                  icon={
+                    task.status === "blocked"
+                      ? AlertCircleIcon
+                      : task.status === "in_progress"
+                        ? FlashIcon
+                        : CheckmarkCircle02Icon
+                  }
                   className={`size-3.5 ${
                     task.status === "blocked"
                       ? "text-destructive"
@@ -2262,9 +2039,7 @@ export function ChannelTaskDrawer({
                 />
               </span>
               <p className="min-w-0 flex-1 leading-relaxed">
-                <strong className="font-medium text-foreground/80">
-                  {task.assignee_label || "Agent"}
-                </strong>{" "}
+                <strong className="font-medium text-foreground/80">{task.assignee_label || "Agent"}</strong>{" "}
                 <span>
                   {task.status === "in_progress"
                     ? "started run"
@@ -2275,10 +2050,7 @@ export function ChannelTaskDrawer({
                 {task.updated_at && (
                   <span className="text-muted-foreground/75">
                     {" · "}
-                    <time
-                      dateTime={task.updated_at}
-                      title={formatShortDate(task.updated_at)}
-                    >
+                    <time dateTime={task.updated_at} title={formatShortDate(task.updated_at)}>
                       {formatRelativeTime(task.updated_at)}
                     </time>
                   </span>
@@ -2315,8 +2087,7 @@ export function ChannelTaskDrawer({
         replyingTo ? (
           <div className="mb-1.5 flex items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
             <FadeText className="min-w-0 flex-1">
-              Replying to{" "}
-              {replyingTo.sender_handle ? `@${replyingTo.sender_handle}` : replyingTo.author_label}
+              Replying to {replyingTo.sender_handle ? `@${replyingTo.sender_handle}` : replyingTo.author_label}
             </FadeText>
             <button
               type="button"
@@ -2337,10 +2108,7 @@ export function ChannelTaskDrawer({
   );
 
   return (
-    <aside
-      aria-label="Task details"
-      className="relative flex min-h-0 min-w-0 w-full flex-1 flex-col bg-background"
-    >
+    <aside aria-label="Task details" className="relative flex min-h-0 min-w-0 w-full flex-1 flex-col bg-background">
       {/* 44px minimal header with provenance hierarchy breadcrumb */}
       <header
         {...titleBarDragDeep}
@@ -2348,10 +2116,7 @@ export function ChannelTaskDrawer({
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-xs text-muted-foreground">
           <MobileShellHeaderLeading />
-          <nav
-            aria-label="Task provenance"
-            className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden"
-          >
+          <nav aria-label="Task provenance" className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
             {resolvedBoard ? (
               <button
                 type="button"
@@ -2512,11 +2277,7 @@ export function ChannelTaskDrawer({
         <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
           {/* Left main column: Title, Description, (mobile Properties), Activity & Sticky Comment Composer */}
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <div
-              ref={bodyScrollerRef}
-              data-scrollable
-              className="min-h-0 flex-1 overflow-y-auto overscroll-none"
-            >
+            <div ref={bodyScrollerRef} data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
               <div className="mx-auto w-full max-w-3xl space-y-6 px-5 py-5 sm:px-6 sm:py-6">
                 {titleAndDescription}
                 <div className="space-y-4 border-t border-border/50 pt-4 lg:hidden">
@@ -2551,10 +2312,7 @@ export function ChannelTaskDrawer({
               ariaLabel="Resize properties rail"
               className="hidden lg:block"
             />
-            <div
-              data-scrollable
-              className="min-h-0 flex-1 overflow-y-auto overscroll-none px-5 py-5"
-            >
+            <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none px-5 py-5">
               <div className="space-y-5">
                 {agentCallout}
                 {propertyGrid}
@@ -2578,9 +2336,7 @@ export function ChannelTaskDrawer({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete task?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This permanently deletes "{task?.title}".
-            </AlertDialogDescription>
+            <AlertDialogDescription>This permanently deletes "{task?.title}".</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>

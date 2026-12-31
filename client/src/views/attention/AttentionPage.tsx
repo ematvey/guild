@@ -16,10 +16,7 @@ import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { useIsMobile } from "@guild/ui/hooks/use-mobile";
-import {
-  type ChannelMentionItem,
-  type ChannelSummary,
-} from "../../lib/api/channels";
+import { type ChannelMentionItem, type ChannelSummary } from "../../lib/api/channels";
 import { listBoards, type Board } from "../../lib/api/boards";
 import { listAllTasks, type ChannelTask } from "../../lib/api/channel-tasks";
 import type { ChatSummary } from "../../lib/api/chats";
@@ -29,19 +26,11 @@ import { chatsStore, projectsStore } from "../thread/chat-stores";
 import { MobileShellHeaderLeading } from "../thread/surfaces/mobile-shell-context";
 import type { RouteHashTarget } from "../thread/route";
 import { useChannelList } from "../channels/channels-store";
-import {
-  applyGlobalTasks,
-  channelTasksStore,
-  useAllTasks,
-} from "../channels/channel-tasks-store";
+import { applyGlobalTasks, channelTasksStore, useAllTasks } from "../channels/channel-tasks-store";
 import { formatTaskIdentifier, getTaskStatusMeta } from "../channels/ChannelBoardView";
 import { ChannelMessageBody, navigateInternalPath } from "../channels/ChannelMentions";
 import { ChannelTaskDrawer } from "../channels/ChannelTaskDrawer";
-import {
-  markInboxMentionReadLocal,
-  refreshInboxMentions,
-  useInboxMentions,
-} from "./inbox-mentions-store";
+import { markInboxMentionReadLocal, refreshInboxMentions, useInboxMentions } from "./inbox-mentions-store";
 
 export { refreshInboxMentions };
 
@@ -126,9 +115,7 @@ function openChannelWithOptionalHash(
   }
   const normalized = hash.startsWith("#") ? hash : `#${hash}`;
   const base = `/channels/${encodeURIComponent(channelId)}`;
-  const path = threadRootId
-    ? `${base}/t/${encodeURIComponent(threadRootId)}${normalized}`
-    : `${base}${normalized}`;
+  const path = threadRootId ? `${base}/t/${encodeURIComponent(threadRootId)}${normalized}` : `${base}${normalized}`;
   navigateInternalPath(path);
 }
 
@@ -292,9 +279,7 @@ export function useInboxItems(filter: InboxFilter, active = true) {
       const taskIdent = formatTaskIdentifier(task);
       if (board) {
         const boardLabel = board.board_key ? `${board.board_key} ${board.name}` : board.name;
-        return taskIdent
-          ? `${boardLabel} / ${taskIdent} / ${statusLabel}`
-          : `${boardLabel} / ${statusLabel}`;
+        return taskIdent ? `${boardLabel} / ${taskIdent} / ${statusLabel}` : `${boardLabel} / ${statusLabel}`;
       }
       const projectName = task.project_id ? projectById.get(task.project_id) : undefined;
       const channelName = task.channel_id ? channelById.get(task.channel_id)?.name : undefined;
@@ -347,15 +332,10 @@ export function AttentionPage({
     }
   };
 
-  const {
-    filteredItems,
-    allTasks,
-    boardById,
-    chats,
-    channels,
-    globalLoaded,
-    mentionsLoaded,
-  } = useInboxItems(filter, true);
+  const { filteredItems, allTasks, boardById, chats, channels, globalLoaded, mentionsLoaded } = useInboxItems(
+    filter,
+    true,
+  );
 
   const selectedItem = useMemo(
     () => (selectedKey ? (filteredItems.find((item) => item.key === selectedKey) ?? null) : null),
@@ -364,8 +344,7 @@ export function AttentionPage({
 
   const handleOpenTaskPreservingBoard = useCallback(
     (targetTaskId: string) => {
-      const target = (allTasks.find((t) => t.id === targetTaskId) ??
-        channelTasksStore.get().byId[targetTaskId]) as
+      const target = (allTasks.find((t) => t.id === targetTaskId) ?? channelTasksStore.get().byId[targetTaskId]) as
         | (ChannelTask & { board_id?: string | null })
         | undefined;
       if (target?.board_id) {
@@ -428,15 +407,9 @@ export function AttentionPage({
             <div className="flex-1" />
           ) : filteredItems.length > 0 ? (
             <div className="m-auto flex max-w-sm flex-col items-center gap-2.5 px-6 text-center">
-              <Icon
-                icon={InboxIcon}
-                className="size-6 text-muted-foreground"
-                aria-hidden="true"
-              />
+              <Icon icon={InboxIcon} className="size-6 text-muted-foreground" aria-hidden="true" />
               <h2 className="text-base font-semibold text-foreground">Select an item</h2>
-              <p className="text-sm text-muted-foreground">
-                Pick an item from Inbox to review it here.
-              </p>
+              <p className="text-sm text-muted-foreground">Pick an item from Inbox to review it here.</p>
               {onOpenInbox && (
                 <Button type="button" variant="outline" size="sm" onClick={onOpenInbox} className="mt-1 md:hidden">
                   Open Inbox
@@ -452,9 +425,7 @@ export function AttentionPage({
               />
               <h2 className="text-base font-semibold text-foreground">All caught up</h2>
               <p className="text-sm text-muted-foreground">
-                {filter === "all"
-                  ? "Nothing needs your attention right now."
-                  : `No ${filter} items right now.`}
+                {filter === "all" ? "Nothing needs your attention right now." : `No ${filter} items right now.`}
               </p>
             </div>
           )}
@@ -504,14 +475,8 @@ export function AttentionPage({
               >
                 <Icon icon={ArrowLeft02Icon} className="size-4" aria-hidden="true" />
               </Button>
-              <Icon
-                icon={HashtagIcon}
-                className="size-4 shrink-0 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <FadeText className="min-w-0 font-semibold text-foreground">
-                {selectedItem.mention.channel_name}
-              </FadeText>
+              <Icon icon={HashtagIcon} className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <FadeText className="min-w-0 font-semibold text-foreground">{selectedItem.mention.channel_name}</FadeText>
             </div>
             <Button
               type="button"
@@ -540,23 +505,15 @@ export function AttentionPage({
           <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
             <div className="mx-auto flex w-full max-w-2xl flex-col gap-5 px-6 py-8">
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <Icon
-                  icon={AtIcon}
-                  className="size-4 shrink-0 text-blue-600 dark:text-blue-400"
-                  aria-hidden="true"
-                />
-                <span className="font-medium text-foreground">
-                  {selectedItem.mention.author_label}
-                </span>
+                <Icon icon={AtIcon} className="size-4 shrink-0 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+                <span className="font-medium text-foreground">{selectedItem.mention.author_label}</span>
                 <span>mentioned you in #{selectedItem.mention.channel_name}</span>
                 {selectedItem.mention.created_at && (
                   <span>· {formatFullTimestamp(selectedItem.mention.created_at)}</span>
                 )}
               </div>
               <div className="rounded-lg border border-border/60 bg-muted/20 px-4 py-3.5 text-sm leading-relaxed text-foreground">
-                <ChannelMessageBody
-                  body={selectedItem.mention.excerpt.trim() || "No message preview available."}
-                />
+                <ChannelMessageBody body={selectedItem.mention.excerpt.trim() || "No message preview available."} />
               </div>
               <div>
                 <Button
@@ -610,9 +567,7 @@ export function AttentionPage({
                 className="size-4 shrink-0 text-muted-foreground"
                 aria-hidden="true"
               />
-              <FadeText className="min-w-0 font-semibold text-foreground">
-                {selectedItem.channel.name}
-              </FadeText>
+              <FadeText className="min-w-0 font-semibold text-foreground">{selectedItem.channel.name}</FadeText>
             </div>
             <Button
               type="button"
@@ -627,9 +582,7 @@ export function AttentionPage({
           <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
             <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 px-6 py-8">
               <div className="space-y-1">
-                <h2 className="text-lg font-semibold text-foreground">
-                  #{selectedItem.channel.name}
-                </h2>
+                <h2 className="text-lg font-semibold text-foreground">#{selectedItem.channel.name}</h2>
                 <p className="text-sm text-muted-foreground">
                   {selectedItem.channel.unread_count} unread{" "}
                   {selectedItem.channel.unread_count === 1 ? "message" : "messages"}
@@ -642,11 +595,7 @@ export function AttentionPage({
                 )}
               </div>
               <div>
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => onOpenChannel(selectedItem.channel.id)}
-                >
+                <Button type="button" size="sm" onClick={() => onOpenChannel(selectedItem.channel.id)}>
                   Open #{selectedItem.channel.name}
                 </Button>
               </div>
@@ -707,9 +656,7 @@ export function AttentionPage({
                 <h2 className="text-lg font-semibold text-foreground">
                   {selectedItem.chat.title?.trim() || "Untitled thread"}
                 </h2>
-                <p className="text-sm text-amber-600 dark:text-amber-400">
-                  Waiting for approval or answer
-                </p>
+                <p className="text-sm text-amber-600 dark:text-amber-400">Waiting for approval or answer</p>
                 {selectedItem.chat.last_activity_at && (
                   <p className="text-xs text-muted-foreground">
                     Last activity {formatFullTimestamp(selectedItem.chat.last_activity_at)}

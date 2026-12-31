@@ -145,10 +145,8 @@ export interface AgentMemorySnapshot {
 export const getProfileMemory = (id: string) =>
   request<AgentMemorySnapshot>("GET", `/api/v1/profiles/${encodeURIComponent(id)}/memory`);
 
-export const upsertProfileMemoryFile = (
-  id: string,
-  body: { path: string; title?: string; content: string },
-) => request<AgentMemoryFile>("PUT", `/api/v1/profiles/${encodeURIComponent(id)}/memory/files`, body);
+export const upsertProfileMemoryFile = (id: string, body: { path: string; title?: string; content: string }) =>
+  request<AgentMemoryFile>("PUT", `/api/v1/profiles/${encodeURIComponent(id)}/memory/files`, body);
 
 export const deleteProfileMemoryFile = (id: string, path: string) =>
   request<{ deleted: boolean }>(

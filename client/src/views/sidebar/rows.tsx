@@ -113,21 +113,14 @@ function RowActionItems({
       {onMoveToFolder && folders && folders.length > 0 && (
         <>
           <DropdownMenuSeparator />
-          <DropdownMenuLabel className="text-2xs font-normal text-muted-foreground">
-            Move to folder
-          </DropdownMenuLabel>
+          <DropdownMenuLabel className="text-2xs font-normal text-muted-foreground">Move to folder</DropdownMenuLabel>
           {folders.map((folder) => {
             const inFolder = currentFolderId === folder.id;
             return (
-              <DropdownMenuItem
-                key={folder.id}
-                onSelect={() => onMoveToFolder(inFolder ? null : folder.id)}
-              >
+              <DropdownMenuItem key={folder.id} onSelect={() => onMoveToFolder(inFolder ? null : folder.id)}>
                 <Icon icon={Folder01Icon} aria-hidden="true" className="size-3.5 text-muted-foreground" />
                 <FadeText className="min-w-0 flex-1">{folder.name}</FadeText>
-                {inFolder && (
-                  <Icon icon={Tick02Icon} aria-hidden="true" className="size-3.5 text-muted-foreground" />
-                )}
+                {inFolder && <Icon icon={Tick02Icon} aria-hidden="true" className="size-3.5 text-muted-foreground" />}
               </DropdownMenuItem>
             );
           })}

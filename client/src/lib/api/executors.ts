@@ -84,17 +84,12 @@ export async function listTeamExecutors(): Promise<TeamExecutor[]> {
 }
 
 /** Issues a one-time org enrollment token for a headless `guild-runner`. */
-export async function createTeamEnrollmentToken(
-  input: CreateEnrollmentTokenInput = {},
-): Promise<TeamEnrollmentToken> {
+export async function createTeamEnrollmentToken(input: CreateEnrollmentTokenInput = {}): Promise<TeamEnrollmentToken> {
   return request<TeamEnrollmentToken>("POST", "/api/v1/org/executors/enrollment-tokens", input);
 }
 
 /** Updates configuration on an org-owned Team Executor. */
-export async function updateTeamExecutor(
-  machineId: string,
-  patch: UpdateTeamExecutorPatch,
-): Promise<TeamExecutor> {
+export async function updateTeamExecutor(machineId: string, patch: UpdateTeamExecutorPatch): Promise<TeamExecutor> {
   const ex = await request<TeamExecutor>("PATCH", `/api/v1/org/executors/${encodeURIComponent(machineId)}`, patch);
   return normalizeExecutor(ex);
 }

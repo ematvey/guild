@@ -214,7 +214,10 @@ function ToolBody({ t }: { t: ToolBlock }) {
       <div className="space-y-2">
         <CodemodeCallList calls={m?.calls ?? []} />
         {code && (
-          <pre data-scrollable className="max-h-80 overflow-y-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2.5 font-mono text-sm leading-relaxed">
+          <pre
+            data-scrollable
+            className="max-h-80 overflow-y-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2.5 font-mono text-sm leading-relaxed"
+          >
             {highlightJs(code)}
           </pre>
         )}
@@ -268,7 +271,10 @@ function ToolBody({ t }: { t: ToolBlock }) {
         })}
         {t.status === "running" && <span className="animate-pulse text-muted-foreground">running…</span>}
         {sources.length === 0 && t.content && (
-          <pre data-scrollable className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-md bg-muted p-2 text-sm text-muted-foreground">
+          <pre
+            data-scrollable
+            className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-md bg-muted p-2 text-sm text-muted-foreground"
+          >
             {t.content}
           </pre>
         )}
@@ -325,13 +331,19 @@ function ToolBody({ t }: { t: ToolBlock }) {
     return (
       <div className="space-y-2">
         {command && (
-          <pre data-scrollable className="overflow-x-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2.5 text-sm leading-relaxed">
+          <pre
+            data-scrollable
+            className="overflow-x-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2.5 text-sm leading-relaxed"
+          >
             <span className="select-none text-muted-foreground/60">$ </span>
             {command}
           </pre>
         )}
         {output && (
-          <pre data-scrollable className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2.5 text-sm leading-relaxed text-muted-foreground">
+          <pre
+            data-scrollable
+            className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2.5 text-sm leading-relaxed text-muted-foreground"
+          >
             {output}
           </pre>
         )}
@@ -357,7 +369,10 @@ function ToolBody({ t }: { t: ToolBlock }) {
             </span>
           )}
         </div>
-        <div data-scrollable className="max-h-64 overflow-y-auto rounded-lg bg-muted px-3 py-2.5 font-mono text-sm leading-relaxed">
+        <div
+          data-scrollable
+          className="max-h-64 overflow-y-auto rounded-lg bg-muted px-3 py-2.5 font-mono text-sm leading-relaxed"
+        >
           {lines.map((l, i) => (
             <div key={i} className="flex gap-2">
               <span className="w-8 shrink-0 select-none text-right text-muted-foreground/60">{start + i}</span>
@@ -376,7 +391,10 @@ function ToolBody({ t }: { t: ToolBlock }) {
             {m.path}
           </FadeText>
         )}
-        <pre data-scrollable className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-md bg-muted p-2 font-mono text-sm">
+        <pre
+          data-scrollable
+          className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-md bg-muted p-2 font-mono text-sm"
+        >
           {(t.content ?? "").split("\n").map((l, i) => (
             <div
               key={i}
@@ -406,7 +424,10 @@ function ToolBody({ t }: { t: ToolBlock }) {
   return (
     <div className="space-y-2">
       {prettyArgs && prettyArgs !== "{}" && (
-        <pre data-scrollable className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2.5 text-sm leading-relaxed text-muted-foreground">
+        <pre
+          data-scrollable
+          className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2.5 text-sm leading-relaxed text-muted-foreground"
+        >
           {prettyArgs}
         </pre>
       )}

@@ -6,13 +6,7 @@ import { Globe02Icon, LockIcon, Tick02Icon, UserMultiple02Icon } from "@hugeicon
 import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@guild/ui/components/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
 import { Input } from "@guild/ui/components/input";
 import { Textarea } from "@guild/ui/components/textarea";
 import type { AccessTeam } from "@guild/wire/rest";
@@ -67,14 +61,11 @@ export function CreateChannelDialog({
   }, [open]);
 
   const toggleTeam = (teamId: string) => {
-    setSelectedTeamIds((prev) =>
-      prev.includes(teamId) ? prev.filter((id) => id !== teamId) : [...prev, teamId],
-    );
+    setSelectedTeamIds((prev) => (prev.includes(teamId) ? prev.filter((id) => id !== teamId) : [...prev, teamId]));
   };
 
   const trimmedName = name.trim().replace(/^#+/, "");
-  const canSubmit =
-    trimmedName.length > 0 && !busy && (visibility !== "teams" || selectedTeamIds.length > 0);
+  const canSubmit = trimmedName.length > 0 && !busy && (visibility !== "teams" || selectedTeamIds.length > 0);
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -114,9 +105,7 @@ export function CreateChannelDialog({
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>Create a channel</DialogTitle>
-          <DialogDescription>
-            Channels bring people together around a topic or group.
-          </DialogDescription>
+          <DialogDescription>Channels bring people together around a topic or group.</DialogDescription>
         </DialogHeader>
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
           <div className="space-y-1.5">
@@ -214,7 +203,10 @@ export function CreateChannelDialog({
               ) : teams.length === 0 ? (
                 <p className="text-sm text-muted-foreground">No synced groups available yet.</p>
               ) : (
-                <div data-scrollable className="max-h-40 space-y-0.5 overflow-y-auto rounded-md border border-border p-1">
+                <div
+                  data-scrollable
+                  className="max-h-40 space-y-0.5 overflow-y-auto rounded-md border border-border p-1"
+                >
                   {teams.map((team) => {
                     const selected = selectedTeamIds.includes(team.id);
                     return (
@@ -231,7 +223,9 @@ export function CreateChannelDialog({
                         }`}
                       >
                         <FadeText className="min-w-0 flex-1">{team.label}</FadeText>
-                        {selected && <Icon icon={Tick02Icon} className="size-4 shrink-0 text-foreground" aria-hidden="true" />}
+                        {selected && (
+                          <Icon icon={Tick02Icon} className="size-4 shrink-0 text-foreground" aria-hidden="true" />
+                        )}
                       </button>
                     );
                   })}
