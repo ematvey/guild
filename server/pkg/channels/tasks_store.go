@@ -40,73 +40,77 @@ type TaskDecision struct {
 // ChannelTask is the wire representation of a first-class Task that may optionally link
 // to a Channel, a Project, both, or neither (standalone).
 type ChannelTask struct {
-	OwnerUnavailable bool `json:"owner_unavailable,omitempty"`
-	ReviewerUnavailable bool `json:"reviewer_unavailable,omitempty"`
-	OwnerUserID *string `json:"owner_user_id,omitempty"`
-	OwnerLabel string `json:"owner_label,omitempty"`
-	ReviewerUserID *string `json:"reviewer_user_id,omitempty"`
-	ReviewerLabel string `json:"reviewer_label,omitempty"`
-	ID                   string    `json:"id"`
-	TaskNumber           int       `json:"task_number"`
-	TaskKey              string    `json:"task_key"`
-	BoardID              *string   `json:"board_id"`
-	ChannelID            *string   `json:"channel_id"`
-	ProjectID            *string   `json:"project_id"`
-	CoordinatorProfileID *string   `json:"coordinator_profile_id"`
-	SourceChannelID      *string   `json:"source_channel_id"`
-	Title                string    `json:"title"`
-	Description     string    `json:"description"`
-	Status          string    `json:"status"`
-	AssigneeType    *string   `json:"assignee_type"`
-	AssigneeID      *string   `json:"assignee_id"`
-	AssigneeLabel   string    `json:"assignee_label"`
-	ClaimedByType   *string   `json:"claimed_by_type"`
-	ClaimedByID     *string   `json:"claimed_by_id"`
-	ClaimedByLabel  string    `json:"claimed_by_label"`
-	ClaimVersion    int64     `json:"claim_version"`
-	ParentTaskID    *string   `json:"parent_task_id"`
-	BlockedByTaskID *string   `json:"blocked_by_task_id"`
-	SourceMessageID *string   `json:"source_message_id"`
-	ChatID          *string   `json:"chat_id"`
-	ChatTitle       string    `json:"chat_title,omitempty"`
-	SwarmTotal        int       `json:"swarm_total"`
-	SwarmWorking      int       `json:"swarm_working"`
-	SwarmPaused       int       `json:"swarm_paused"`
-	SwarmFailed       int       `json:"swarm_failed"`
-	OpenDecisions     []TaskDecision `json:"open_decisions,omitempty"`
-	SwarmInstanceSlug string    `json:"swarm_instance_slug"`
-	Position          float64   `json:"position"`
-	CreatedByUserID *string   `json:"created_by_user_id"`
-	CreatedByLabel  string    `json:"created_by_label"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	OwnerUnavailable     bool           `json:"owner_unavailable,omitempty"`
+	ReviewerUnavailable  bool           `json:"reviewer_unavailable,omitempty"`
+	OwnerUserID          *string        `json:"owner_user_id,omitempty"`
+	OwnerLabel           string         `json:"owner_label,omitempty"`
+	ReviewerUserID       *string        `json:"reviewer_user_id,omitempty"`
+	ReviewerLabel        string         `json:"reviewer_label,omitempty"`
+	ID                   string         `json:"id"`
+	TaskNumber           int            `json:"task_number"`
+	TaskKey              string         `json:"task_key"`
+	BoardID              *string        `json:"board_id"`
+	ChannelID            *string        `json:"channel_id"`
+	ProjectID            *string        `json:"project_id"`
+	CoordinatorProfileID *string        `json:"coordinator_profile_id"`
+	SourceChannelID      *string        `json:"source_channel_id"`
+	Title                string         `json:"title"`
+	Description          string         `json:"description"`
+	Status               string         `json:"status"`
+	AssigneeType         *string        `json:"assignee_type"`
+	AssigneeID           *string        `json:"assignee_id"`
+	AssigneeLabel        string         `json:"assignee_label"`
+	ClaimedByType        *string        `json:"claimed_by_type"`
+	ClaimedByID          *string        `json:"claimed_by_id"`
+	ClaimedByLabel       string         `json:"claimed_by_label"`
+	ClaimVersion         int64          `json:"claim_version"`
+	ParentTaskID         *string        `json:"parent_task_id"`
+	BlockedByTaskID      *string        `json:"blocked_by_task_id"`
+	SourceMessageID      *string        `json:"source_message_id"`
+	ChatID               *string        `json:"chat_id"`
+	ChatTitle            string         `json:"chat_title,omitempty"`
+	SwarmTotal           int            `json:"swarm_total"`
+	SwarmWorking         int            `json:"swarm_working"`
+	SwarmPaused          int            `json:"swarm_paused"`
+	SwarmFailed          int            `json:"swarm_failed"`
+	OpenDecisions        []TaskDecision `json:"open_decisions,omitempty"`
+	SwarmInstanceSlug    string         `json:"swarm_instance_slug"`
+	Position             float64        `json:"position"`
+	CreatedByUserID      *string        `json:"created_by_user_id"`
+	CreatedByLabel       string         `json:"created_by_label"`
+	CreatedAt            time.Time      `json:"created_at"`
+	UpdatedAt            time.Time      `json:"updated_at"`
 }
 
 // CreateTaskInput holds the fields for creating a Task.
 type CreateTaskInput struct {
-	OwnerUserID *string `json:"owner_user_id,omitempty"`
-	ReviewerUserID *string `json:"reviewer_user_id,omitempty"`
+	Coordination         string  `json:"coordination,omitempty"`
+	Collaboration        string  `json:"collaboration,omitempty"`
+	OwnerUserID          *string `json:"owner_user_id,omitempty"`
+	ReviewerUserID       *string `json:"reviewer_user_id,omitempty"`
 	BoardID              *string `json:"board_id"`
 	ChannelID            *string `json:"channel_id"`
 	ProjectID            *string `json:"project_id"`
 	CoordinatorProfileID *string `json:"coordinator_profile_id"`
 	SourceChannelID      *string `json:"source_channel_id"`
 	Title                string  `json:"title"`
-	Description     string  `json:"description"`
-	Status          string  `json:"status"`
-	AssigneeType    *string `json:"assignee_type"`
-	AssigneeID      *string `json:"assignee_id"`
-	ParentTaskID    *string `json:"parent_task_id"`
-	BlockedByTaskID *string `json:"blocked_by_task_id"`
-	SourceMessageID *string `json:"source_message_id"`
-	ChatID            *string `json:"chat_id"`
-	Position          float64 `json:"position"`
-	ActorProfileID    string  `json:"-"`
-	ActorProfileLabel string  `json:"-"`
+	Description          string  `json:"description"`
+	Status               string  `json:"status"`
+	AssigneeType         *string `json:"assignee_type"`
+	AssigneeID           *string `json:"assignee_id"`
+	ParentTaskID         *string `json:"parent_task_id"`
+	BlockedByTaskID      *string `json:"blocked_by_task_id"`
+	SourceMessageID      *string `json:"source_message_id"`
+	ChatID               *string `json:"chat_id"`
+	Position             float64 `json:"position"`
+	ActorProfileID       string  `json:"-"`
+	ActorProfileLabel    string  `json:"-"`
 }
 
 // UpdateTaskPatch holds optional fields for updating a Task.
 type UpdateTaskPatch struct {
+	Coordination         string   `json:"coordination,omitempty"`
+	Collaboration        string   `json:"collaboration,omitempty"`
 	AgentInitiated       bool     `json:"-"`
 	ReviewRevision       *int64   `json:"-"`
 	ReviewAssignmentID   string   `json:"-"`
@@ -114,8 +118,8 @@ type UpdateTaskPatch struct {
 	ReviewFeedback       string   `json:"-"`
 	SetOwner             bool     `json:"-"`
 	SetReviewer          bool     `json:"-"`
-	OwnerUserID *string `json:"owner_user_id,omitempty"`
-	ReviewerUserID *string `json:"reviewer_user_id,omitempty"`
+	OwnerUserID          *string  `json:"owner_user_id,omitempty"`
+	ReviewerUserID       *string  `json:"reviewer_user_id,omitempty"`
 	SetChannelID         bool     `json:"-"`
 	ChannelID            *string  `json:"channel_id,omitempty"`
 	SetProjectID         bool     `json:"-"`
@@ -1125,6 +1129,9 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 		if err != nil {
 			return err
 		}
+		if err := configureCollaboration(ctx, tx, t.ID, derefStr(assigneeType) == "swarm", in.Coordination, in.Collaboration); err != nil {
+			return err
+		}
 		createdBody := FormatTaskCreatedEventBody(t.Title, t.Description)
 		if pid := strings.TrimSpace(in.ActorProfileID); pid != "" {
 			meta := BuildTaskCreatedEventMetadata(t.Title, t.Description, "agent", pid, strings.TrimSpace(in.ActorProfileLabel))
@@ -1530,6 +1537,12 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			}
 		}
 		if patch.Status != nil && (*patch.Status == "needs_review" || *patch.Status == "done") {
+			if err := checkWork(ctx, tx, taskID); err != nil {
+				return err
+			}
+			if err := checkArtifacts(ctx, tx, taskID); err != nil {
+				return err
+			}
 			if err := checkCoordination(ctx, tx, orgID, taskID); err != nil {
 				return err
 			}
@@ -1593,6 +1606,9 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			return errNotFound("no such task")
 		}
 		if err != nil {
+			return err
+		}
+		if err := configureCollaboration(ctx, tx, t.ID, assigneeChanged && derefStr(newAssigneeType) == "swarm", patch.Coordination, patch.Collaboration); err != nil {
 			return err
 		}
 		if updateChat && existing.ChatID != nil && crypto.IsUUID(*existing.ChatID) && derefStr(existing.ChatID) != derefStr(t.ChatID) {

@@ -11,3 +11,17 @@ export const strategies = {
   ],
 } as const;
 export type Coordination = keyof typeof strategies;
+
+export const collaborationModes = {
+  adaptive: ["Lead decides", "The Lead chooses how specialists work together."],
+  independent: ["Separate investigations", "Workers gather findings separately and report to the Lead."],
+  collaborative: ["Team discussion", "Workers exchange findings while solving the task."],
+  adversarial: [
+    "Challenge assumptions",
+    "Ask workers to challenge conclusions and resolve disagreements with evidence.",
+  ],
+  pipeline: ["Sequential handoff", "Pass results to the next worker in a sequence of dependent steps."],
+  shared_workspace: ["Shared workspace", "Coordinate through shared work items, facts and artifacts."],
+  independent_check: ["Independent review", "Have a separate worker check the proposed result against the evidence."],
+} as const;
+export type Collaboration = keyof typeof collaborationModes;

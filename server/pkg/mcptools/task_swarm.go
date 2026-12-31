@@ -33,7 +33,7 @@ type TaskSwarmStore interface {
 }
 
 func taskSwarmToolDefinitions() []toolDefinition {
-	return []toolDefinition{
+	return []toolDefinition{collaborationTool(),
 		{Name: "task_swarm_assignment", Description: "For adaptive swarms the Lead chooses a mode with action plan and explains why in brief. Ask a human by posting a public task question with action ask, assignment_id and brief. List your open assignments and child results. Submit result by assignment_id, acknowledge a child result by assignment_id after reading, or continue an acknowledged worker by handle with a new brief. Submit before ending your final turn. Wait for and acknowledge children before submitting.",
 			InputSchema: map[string]any{"type": "object", "required": []string{"task_id", "action"}, "properties": map[string]any{
 				"task_id": map[string]any{"type": "string"}, "action": map[string]any{"type": "string", "enum": []string{"list", "submit", "acknowledge", "continue", "ask", "plan"}}, "mode": map[string]any{"type": "string", "enum": []string{"solo", "parallel", "verified"}},

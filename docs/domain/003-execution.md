@@ -283,3 +283,11 @@ and tells the model to inspect it with `exec` and shell tools such as `grep`,
 the model, and the loop adds an advisory context message when the same tool
 call repeats three, five, or eight times. Each attachment may contain up to 64 MiB.
 Local project folders stay on their owner's paired Machine; the Project keeps only the link to the approved root.
+
+### Collaboration inside a Task
+
+A Member or coordinator assigning a Swarm can override its execution strategy and choose how peers interact for that Task. A solo Lead works without peers. Independent workers report separately. Collaborative workers exchange findings directly. Adversarial workers compare competing claims. Pipeline workers claim successive stages as dependencies finish. Shared workspace workers revise common documents. An independent check requires verified execution and a fresh verifier. With adaptive collaboration the Lead can choose and explain an approach before spawning. Interaction guides the agents. The execution strategy enforces delegation and verification rules.
+
+A message or direct reply needs no new assignment. Workers can discover and claim Task-local work, add dependencies on existing items, transfer ownership to a teammate and record results. Failed or retired owners release unfinished items. Ownership of a work item grants no additional permissions.
+
+The Task holds versioned text artifacts, facts and decisions with evidence references. A writer supplies the current revision to amend one. Disputes identify the contested version and retain counterevidence. Only the Lead resolves a dispute, against the latest revision. The Task cannot enter review or complete while shared work or disputes remain open. The Task detail stream carries this state, including previous versions and agent activity. Task readers can see this shared material. Agents must keep restricted information out of it.

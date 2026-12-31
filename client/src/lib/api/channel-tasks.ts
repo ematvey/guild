@@ -13,7 +13,11 @@ export interface ChannelTask extends Omit<WireChannelTask, "assignee_type"> {
 
 export type { ChannelTaskStatus };
 
-export interface CreateChannelTaskRequest {
+export interface TaskSwarmOptions {
+  coordination?: import("./coordination").Coordination;
+  collaboration?: import("./coordination").Collaboration;
+}
+export interface CreateChannelTaskRequest extends TaskSwarmOptions {
   title: string;
   description?: string;
   status?: ChannelTaskStatus;
@@ -29,7 +33,7 @@ export interface CreateChannelTaskRequest {
   position?: number;
 }
 
-export interface UpdateChannelTaskRequest {
+export interface UpdateChannelTaskRequest extends TaskSwarmOptions {
   expected_claim_version?: number;
   title?: string;
   description?: string;
@@ -248,7 +252,50 @@ export function steerTaskSwarm(
   });
 }
 
+export interface SwarmWorkItem {
+  id: string;
+  title: string;
+  body: string;
+  creator: string;
+  owner: string | null;
+  state: "open" | "blocked" | "claimed" | "done";
+  depends_on: string[];
+  result: string | null;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+}
+export interface SwarmArtifactVersion {
+  revision: number;
+  title: string;
+  body: string;
+  evidence: string;
+  author: string;
+  updated_at: string;
+}
+export interface SwarmArtifact extends SwarmArtifactVersion {
+  id: string;
+  kind: "artifact" | "fact" | "decision";
+  versions: SwarmArtifactVersion[];
+  disputes: Array<{
+    id: string;
+    revision: number;
+    body: string;
+    evidence: string;
+    author: string;
+    created_at: string;
+    resolution: string;
+    resolved_by: string;
+    resolved_at: string | null;
+    resolved_revision: number | null;
+    resolution_evidence: string;
+  }>;
+}
 export interface TaskSwarmState {
+  collaboration?: import("./coordination").Collaboration;
+  collaboration_reason?: string;
+  work_items?: SwarmWorkItem[];
+  artifacts?: SwarmArtifact[];
   review?: SwarmReview;
   coordination_policy?: import("./coordination").Coordination;
   coordination_plan?: import("./coordination").Coordination;

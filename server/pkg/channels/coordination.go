@@ -39,7 +39,7 @@ func (s *Store) PlanCoordination(ctx context.Context, org, task, lead, mode, rea
  WHERE t.org_id=$1 AND t.id=$2 AND t.deleted_at IS NULL AND t.coordination_policy='adaptive'
  AND (t.coordination_plan='' OR (t.coordination_plan=$4 AND t.coordination_reason=$5))
  AND NOT t.swarm_paused AND t.status NOT IN ('blocked','done','cancelled')
- AND ($4<>'solo' OR NOT EXISTS (SELECT 1 FROM task_swarm_members w WHERE w.task_id=t.id AND w.role='worker' AND w.status NOT IN ('failed','done')))
+ AND ($4<>'solo' OR t.collaboration='adaptive') AND ($4<>'solo' OR NOT EXISTS (SELECT 1 FROM task_swarm_members w WHERE w.task_id=t.id AND w.role='worker' AND w.status NOT IN ('failed','done')))
  AND EXISTS (SELECT 1 FROM task_swarm_members m WHERE m.org_id=t.org_id AND m.task_id=t.id AND m.id=$3 AND m.role='lead' AND m.status='working')
  RETURNING channel_id::text,project_id::text`, org, task, lead, mode, reason).Scan(&ch, &proj)
 		if err == pgx.ErrNoRows {

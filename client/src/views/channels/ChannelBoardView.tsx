@@ -3,6 +3,7 @@
 // inline status & assignee pickers, instant search/filter bar, keyboard `c`
 // quick-create, and drag-and-drop between columns.
 
+import { TaskSwarmOptionsDialog, swarmAssignment, type SwarmChoice } from "./TaskSwarmOptions";
 import {
   useCallback,
   useEffect,
@@ -324,6 +325,8 @@ export function ChannelBoardView({
   const [collapsed, setCollapsed] = useState<Partial<Record<ChannelTaskStatus, boolean>>>({});
 
   const [addingStatus, setAddingStatus] = useState<ChannelTaskStatus | null>(null);
+  const [quickSwarm, setQuickSwarm] = useState<SwarmChoice | null>(null);
+  const [choosing, setChoosing] = useState<{ task: ChannelTask; swarm: AgentSwarm } | "create" | null>(null);
   const [quickTitle, setQuickTitle] = useState("");
   const [creating, setCreating] = useState(false);
 
@@ -593,12 +596,14 @@ export function ChannelBoardView({
     setCollapsed((prev) => ({ ...prev, [status]: false }));
     setAddingStatus(status);
     setQuickTitle("");
+    setQuickSwarm(null);
     requestAnimationFrame(() => quickInputRef.current?.focus());
   }, []);
 
   const cancelQuickAdd = useCallback(() => {
     setAddingStatus(null);
     setQuickTitle("");
+    setQuickSwarm(null);
   }, []);
 
   // Keyboard shortcut: `c` opens inline quick-add in Queued.
@@ -609,8 +614,8 @@ export function ChannelBoardView({
       if (
         showBoardSettings ||
         workflowDialogColumnSlug !== null ||
-        Boolean(selectedTaskId) ||
-        Boolean(document.querySelector('[role="dialog"], [role="alertdialog"]'))
+        selectedTaskId ||
+        document.querySelector('[role="dialog"], [role="alertdialog"]')
       ) {
         return;
       }
@@ -665,6 +670,20 @@ export function ChannelBoardView({
     return map;
   }, [tasks]);
 
+  const chooseSwarm = swarms.length > 0 && (
+    <Button
+      type="button"
+      size="sm"
+      variant="ghost"
+      className="h-7 max-w-28 gap-1 px-1.5 text-xs"
+      disabled={creating}
+      aria-label="Choose swarm for new task"
+      onClick={() => setChoosing("create")}
+    >
+      <Icon icon={UserGroupIcon} className="size-3.5 shrink-0" aria-hidden="true" />
+      <FadeText className="min-w-0">{quickSwarm?.swarm.label ?? "Swarm"}</FadeText>
+    </Button>
+  );
   const handleQuickAddSubmit = async (status: ChannelTaskStatus, event?: FormEvent) => {
     event?.preventDefault();
     const trimmed = quickTitle.trim();
@@ -672,8 +691,9 @@ export function ChannelBoardView({
     setCreating(true);
     try {
       const created = boardId
-        ? await createBoardTask(boardId, { title: trimmed, status })
+        ? await createBoardTask(boardId, { title: trimmed, status, ...swarmAssignment(quickSwarm) })
         : await createTask({
+            ...swarmAssignment(quickSwarm),
             title: trimmed,
             status,
             ...(channelId ? { channel_id: channelId } : {}),
@@ -684,6 +704,7 @@ export function ChannelBoardView({
         window.dispatchEvent(new Event("guild:boards-changed"));
       }
       setQuickTitle("");
+      setQuickSwarm(null);
       requestAnimationFrame(() => quickInputRef.current?.focus());
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not create task.");
@@ -721,6 +742,7 @@ export function ChannelBoardView({
       assignee_type: ChannelTaskAssigneeType,
       assignee_id: string | null,
       assignee_label: string,
+      choice?: SwarmChoice,
     ) => {
       if (task.assignee_type === assignee_type && task.assignee_id === assignee_id) return;
       const previous = task;
@@ -732,7 +754,7 @@ export function ChannelBoardView({
         swarm_instance_slug: assignee_type === "swarm" ? task.swarm_instance_slug : undefined,
       });
       try {
-        const updated = await updateTask(task.id, { assignee_type, assignee_id });
+        const updated = await updateTask(task.id, { assignee_type, assignee_id, ...swarmAssignment(choice ?? null) });
         upsertChannelTask(updated);
       } catch (err) {
         upsertChannelTask(previous);
@@ -959,7 +981,9 @@ export function ChannelBoardView({
                 return (
                   <DropdownMenuItem
                     key={s.id}
-                    onSelect={() => void handleAssign(task, "swarm", s.id, s.label)}
+                    onSelect={() => {
+                      if (!selected) setChoosing({ task, swarm: s });
+                    }}
                     className="items-start py-1.5"
                   >
                     <Icon
@@ -1262,6 +1286,7 @@ export function ChannelBoardView({
               aria-label="New task in Queued"
               className="min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground shadow-none outline-none"
             />
+            {chooseSwarm}
             <Button type="submit" size="sm" disabled={!quickTitle.trim() || creating} className="h-7 px-2.5 text-xs">
               {creating ? "Adding…" : "Add"}
             </Button>
@@ -1344,6 +1369,7 @@ export function ChannelBoardView({
                           aria-label={`New task in ${col.label}`}
                           className="min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground shadow-none outline-none"
                         />
+                        {chooseSwarm}
                         <Button
                           type="button"
                           variant="ghost"
@@ -1559,6 +1585,7 @@ export function ChannelBoardView({
                           className="w-full border-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground shadow-none outline-none"
                         />
                         <div className="mt-2.5 flex items-center justify-end gap-1.5">
+                          {chooseSwarm}
                           <Button
                             type="button"
                             variant="ghost"
@@ -1742,6 +1769,41 @@ export function ChannelBoardView({
             )}
           </div>
         </div>
+      )}
+      {choosing && (
+        <TaskSwarmOptionsDialog
+          swarms={choosing === "create" ? swarms : [choosing.swarm]}
+          initial={choosing === "create" ? (quickSwarm ?? undefined) : undefined}
+          onCancel={() => setChoosing(null)}
+          onRemove={
+            choosing === "create" && quickSwarm
+              ? () => {
+                  setQuickSwarm(null);
+                  setChoosing(null);
+                }
+              : undefined
+          }
+          onConfirm={(choice) => {
+            setChoosing(null);
+            if (choosing === "create") {
+              setQuickSwarm(choice);
+              requestAnimationFrame(() => quickInputRef.current?.focus());
+            } else {
+              const current = tasksById.get(choosing.task.id);
+              if (
+                !current ||
+                current.claim_version !== choosing.task.claim_version ||
+                current.assignee_id !== choosing.task.assignee_id ||
+                current.assignee_type !== choosing.task.assignee_type ||
+                (current.swarm_working ?? 0) > 0
+              ) {
+                toast.error("This task changed. Check its current executor before assigning a swarm.");
+                return;
+              }
+              void handleAssign(current, "swarm", choice.swarm.id, choice.swarm.label, choice);
+            }
+          }}
+        />
       )}
       {hasBoardConfig ? (
         <ColumnWorkflowDialog

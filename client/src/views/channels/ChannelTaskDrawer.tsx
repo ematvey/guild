@@ -2,6 +2,8 @@
 // distraction-free title & description canvas, borderless key-value property
 // rows with inline dropdown pickers, agent run callout, and `Esc` to close.
 
+import { TaskSharedWork } from "./TaskSharedWork";
+import { TaskSwarmOptionsDialog, swarmAssignment, type SwarmChoice } from "./TaskSwarmOptions";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import {
   Add01Icon,
@@ -482,6 +484,7 @@ export function ChannelTaskDrawer({
   const [description, setDescription] = useState(task?.description ?? "");
   const [savingText, setSavingText] = useState(false);
   const [claiming, setClaiming] = useState(false);
+  const [choosing, setChoosing] = useState<{ taskId: string; swarm: AgentSwarm } | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -769,7 +772,7 @@ export function ChannelTaskDrawer({
   useEffect(() => {
     if (embedded) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || deleteOpen || event.defaultPrevented) return;
+      if (event.key !== "Escape" || deleteOpen || choosing || event.defaultPrevented) return;
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
         target.blur();
@@ -779,10 +782,11 @@ export function ChannelTaskDrawer({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose, deleteOpen, embedded]);
+  }, [onClose, deleteOpen, embedded, choosing]);
 
   // Reset activity state when switching tasks.
   useEffect(() => {
+    setChoosing(null);
     setComments([]);
     setCommentsLoaded(false);
     setSwarm(null);
@@ -1005,6 +1009,7 @@ export function ChannelTaskDrawer({
     assignee_type: ChannelTaskAssigneeType,
     assignee_id: string | null,
     assignee_label: string,
+    choice?: SwarmChoice,
   ) => {
     if (!task) return;
     if (task.assignee_type === assignee_type && task.assignee_id === assignee_id) return;
@@ -1017,7 +1022,7 @@ export function ChannelTaskDrawer({
       swarm_instance_slug: assignee_type === "swarm" ? task.swarm_instance_slug : undefined,
     });
     try {
-      const updated = await updateTask(task.id, { assignee_type, assignee_id });
+      const updated = await updateTask(task.id, { assignee_type, assignee_id, ...swarmAssignment(choice ?? null) });
       upsertChannelTask(updated);
       if (assignee_type === "swarm") {
         setSwarmReloadTick((n) => n + 1);
@@ -1356,7 +1361,9 @@ export function ChannelTaskDrawer({
                     return (
                       <DropdownMenuItem
                         key={s.id}
-                        onSelect={() => void handleAssigneeChange("swarm", s.id, s.label)}
+                        onSelect={() => {
+                          if (!selected) setChoosing({ taskId: task.id, swarm: s });
+                        }}
                         className="items-start py-1.5"
                       >
                         <Icon
@@ -1689,6 +1696,13 @@ export function ChannelTaskDrawer({
 
   const swarmSection = task && (
     <>
+      {swarm && (
+        <TaskSharedWork
+          swarm={swarm}
+          comments={comments}
+          onJump={(item) => (item.kind === "event" ? jumpToEvent(item.id) : jumpToComment(item.id))}
+        />
+      )}
       <TaskReviewBar key={task.id} task={task} swarm={swarm} />
       {swarm?.coordination_policy && (
         <section aria-label="Coordination strategy" className="space-y-1 py-2 text-xs">
@@ -2384,6 +2398,16 @@ export function ChannelTaskDrawer({
         </div>
       )}
 
+      {choosing && choosing.taskId === task?.id && (
+        <TaskSwarmOptionsDialog
+          swarms={[choosing.swarm]}
+          onCancel={() => setChoosing(null)}
+          onConfirm={(choice) => {
+            setChoosing(null);
+            void handleAssigneeChange("swarm", choice.swarm.id, choice.swarm.label, choice);
+          }}
+        />
+      )}
       {/* Delete confirmation */}
       <AlertDialog open={deleteOpen} onOpenChange={(open) => !deleting && setDeleteOpen(open)}>
         <AlertDialogContent>

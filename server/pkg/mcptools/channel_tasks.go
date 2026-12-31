@@ -125,6 +125,7 @@ func channelTaskToolDefinitions() []toolDefinition {
 						"type":        "string",
 						"description": "Initial status (defaults to 'queued'; accepts built-in statuses 'queued', 'in_progress', 'blocked', 'needs_review', 'done', or any custom board column slug).",
 					},
+					"coordination": map[string]any{"type": "string", "enum": []string{"adaptive", "solo", "parallel", "verified"}, "description": "Task-specific execution strategy at swarm assignment."}, "collaboration": map[string]any{"type": "string", "enum": []string{"adaptive", "independent", "collaborative", "adversarial", "pipeline", "shared_workspace", "independent_check"}, "description": "Peer interaction strategy at swarm assignment. Solo requires adaptive. Independent check requires verified."},
 					"assignee_type": map[string]any{
 						"type":        "string",
 						"enum":        []string{"member", "profile", "swarm"},
@@ -215,6 +216,7 @@ func channelTaskToolDefinitions() []toolDefinition {
 						"type":        "string",
 						"description": "Updated task status (built-in: 'queued', 'in_progress', 'blocked', 'needs_review', 'done', or any custom board column slug).",
 					},
+					"coordination": map[string]any{"type": "string", "enum": []string{"adaptive", "solo", "parallel", "verified"}, "description": "Task-specific execution strategy at swarm assignment."}, "collaboration": map[string]any{"type": "string", "enum": []string{"adaptive", "independent", "collaborative", "adversarial", "pipeline", "shared_workspace", "independent_check"}, "description": "Peer interaction strategy at swarm assignment. Solo requires adaptive. Independent check requires verified."},
 					"assignee_type": map[string]any{
 						"type":        "string",
 						"enum":        []string{"member", "profile", "swarm", ""},
@@ -377,7 +379,7 @@ func (h *Handler) callChannelTaskCreate(ctx context.Context, actor *ActorIdentit
 	if sourceChannelID != "" && !crypto.IsUUID(sourceChannelID) {
 		return toolError("invalid source_channel_id UUID")
 	}
-	in := channels.CreateTaskInput{
+	in := channels.CreateTaskInput{Coordination: strArg(args, "coordination"), Collaboration: strArg(args, "collaboration"),
 		Title:             strArg(args, "title"),
 		Description:       strArg(args, "description"),
 		Status:            strArg(args, "status"),
@@ -509,7 +511,7 @@ func (h *Handler) callChannelTaskUpdate(ctx context.Context, actor *ActorIdentit
 			return toolError("report task changes to your supervisor")
 		}
 	}
-	patch := channels.UpdateTaskPatch{
+	patch := channels.UpdateTaskPatch{Coordination: strArg(args, "coordination"), Collaboration: strArg(args, "collaboration"),
 		AgentInitiated:    true,
 		ActorProfileID:    actor.ProfileID,
 		ActorProfileLabel: actor.ProfileLabel,

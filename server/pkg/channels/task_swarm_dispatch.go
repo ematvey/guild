@@ -167,6 +167,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 			fmt.Fprintf(&b, "\nYour brief:\n%s\n", brief)
 		}
 	}
+	b.WriteString("\n" + collaborationInstructions(swarm) + "\n")
 	if member.Role == SwarmRoleLead && swarm.CoordinationPolicy != "" {
 		fmt.Fprintf(&b, "\nTask coordination: %s\n", CoordinationInstructions(swarm.CoordinationPlan))
 	}

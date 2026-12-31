@@ -73,16 +73,20 @@ type TaskSwarmMember struct {
 
 // TaskSwarmState is the full Swarm Roster + controls snapshot for a Task.
 type TaskSwarmState struct {
-	Review             json.RawMessage   `json:"review,omitempty"`
-	CoordinationPolicy string            `json:"coordination_policy,omitempty"`
-	CoordinationPlan   string            `json:"coordination_plan,omitempty"`
-	CoordinationReason string            `json:"coordination_reason,omitempty"`
-	TaskID             string            `json:"task_id"`
-	Paused             bool              `json:"paused"`
-	MaxTurns           int               `json:"max_turns"`
-	TotalTurns         int               `json:"total_turns"`
-	DMCount            int               `json:"dm_count"`
-	Members            []TaskSwarmMember `json:"members"`
+	CollaborationReason string            `json:"collaboration_reason,omitempty"`
+	Collaboration       string            `json:"collaboration"`
+	WorkItems           json.RawMessage   `json:"work_items"`
+	Artifacts           json.RawMessage   `json:"artifacts"`
+	Review              json.RawMessage   `json:"review,omitempty"`
+	CoordinationPolicy  string            `json:"coordination_policy,omitempty"`
+	CoordinationPlan    string            `json:"coordination_plan,omitempty"`
+	CoordinationReason  string            `json:"coordination_reason,omitempty"`
+	TaskID              string            `json:"task_id"`
+	Paused              bool              `json:"paused"`
+	MaxTurns            int               `json:"max_turns"`
+	TotalTurns          int               `json:"total_turns"`
+	DMCount             int               `json:"dm_count"`
+	Members             []TaskSwarmMember `json:"members"`
 }
 
 // AddSwarmMemberInput describes a Lead or Worker being added to a Task's Swarm Roster.
@@ -259,11 +263,11 @@ func (s *Store) GetTaskSwarmInternal(ctx context.Context, orgID, taskID string) 
 		Members:  make([]TaskSwarmMember, 0),
 	}
 	if err := s.pool.QueryRow(ctx,
-		`SELECT swarm_paused, swarm_max_turns, coordination_policy, coordination_plan, coordination_reason
+		`SELECT swarm_paused, swarm_max_turns, coordination_policy, coordination_plan, coordination_reason, collaboration, collaboration_reason, `+workSnapshotSQL+`, `+artifactSnapshotSQL+`
 		 FROM channel_tasks
 		 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
 		taskID, orgID,
-	).Scan(&state.Paused, &state.MaxTurns, &state.CoordinationPolicy, &state.CoordinationPlan, &state.CoordinationReason); err != nil {
+	).Scan(&state.Paused, &state.MaxTurns, &state.CoordinationPolicy, &state.CoordinationPlan, &state.CoordinationReason, &state.Collaboration, &state.CollaborationReason, &state.WorkItems, &state.Artifacts); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return TaskSwarmState{}, errNotFound("no such task")
 		}
@@ -1145,7 +1149,6 @@ const queuedSwarmWork = `EXISTS (SELECT 1 FROM swarm_steer_recipients r
  OR EXISTS (SELECT 1 FROM swarm_delegations d WHERE d.task_id=m.task_id AND
  ((d.worker_id=m.id AND d.outcome IS NULL AND (d.answer_pending OR d.resume_pending OR d.started_at IS NULL))
  OR (d.supervisor_id=m.id AND d.settled_at IS NOT NULL AND d.acknowledged_at IS NULL)))`
-
 
 // SwarmResumeWakeup describes work interrupted or queued during a pause.
 type SwarmResumeWakeup struct {

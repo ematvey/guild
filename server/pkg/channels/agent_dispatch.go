@@ -899,8 +899,10 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 	if leadMember != nil && strings.TrimSpace(leadMember.Handle) != "" {
 		leadHandle = strings.TrimSpace(leadMember.Handle)
 	}
+	var peerGuide string
 	if swarm != nil {
 		if state, err := d.store.GetTaskSwarmInternal(runCtx, ev.OrgID, ev.Task.ID); err == nil {
+			peerGuide = collaborationInstructions(state)
 			snapshot := *swarm
 			snapshot.Coordination = state.CoordinationPolicy
 			if state.CoordinationPlan != "" {
@@ -910,6 +912,9 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 		}
 	}
 	prompt := FormatTaskRunPrompt(chName, chTopic, channelID, projectID, profileName, ev.Task, rule, swarm, leadHandle)
+	if peerGuide != "" {
+		prompt += "\n" + peerGuide + "\n"
+	}
 	if leadMember != nil && leadMember.Steering != "" {
 		prompt += "\nHuman steering instructions, in revision order:\n" + leadMember.Steering
 	}
