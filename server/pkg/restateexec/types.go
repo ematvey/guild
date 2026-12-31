@@ -341,6 +341,7 @@ type ColdState struct {
 	Sandbox           SandboxRef                 `json:"sandbox"`
 	TurnNumber        int                        `json:"turn_number"`
 	APECActiveChunks   []agentloop.APECChunk      `json:"apec_active_chunks,omitempty"`
+	APECReadyChunks    []agentloop.APECChunk      `json:"apec_ready_chunks,omitempty"`
 	APECArchivedCount  int                        `json:"apec_archived_count,omitempty"`
 	APECEvictedMsgs    int                        `json:"apec_evicted_msgs,omitempty"`
 	APECBaseChunkIndex int                        `json:"apec_base_chunk_index,omitempty"`

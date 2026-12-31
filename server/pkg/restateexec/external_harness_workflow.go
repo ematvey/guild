@@ -732,9 +732,7 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 		}
 
 		if len(toolResultEvents) > 0 {
-			if err := w.deps.events(ctx, in.ChatID, fmt.Sprintf("external-harness-tool-results-%d", step), toolResultEvents...); err != nil {
-				return false, err
-			}
+			w.deps.sinkEvents(ctx, in.ChatID, toolResultEvents...)
 		}
 
 		result.Messages = append(result.Messages, agentloop.ModelMessage{

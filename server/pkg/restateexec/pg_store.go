@@ -136,17 +136,25 @@ func (s *PGStore) ColdState(ctx context.Context, chat string) (ColdState, error)
 		if json.Unmarshal(cpRaw, &cp) == nil && cp.EvictedMsgs > 0 && (len(cp.ActiveIndices) > 0 || cp.ArchivedCount > 0) {
 			if activeChunks, _, apecErr := s.ListAPECChunks(ctx, chat); apecErr == nil {
 				allowed := make(map[int]struct{}, len(cp.ActiveIndices))
+				maxMountedIdx := cp.BaseChunkIndex - 1
 				for _, idx := range cp.ActiveIndices {
 					allowed[idx] = struct{}{}
+					if idx > maxMountedIdx {
+						maxMountedIdx = idx
+					}
 				}
 				mounted := make([]agentloop.APECChunk, 0, len(cp.ActiveIndices))
+				var ready []agentloop.APECChunk
 				for _, c := range activeChunks {
 					if _, ok := allowed[c.Index]; ok {
 						mounted = append(mounted, c)
+					} else if c.Index > maxMountedIdx {
+						ready = append(ready, c)
 					}
 				}
 				if len(mounted) > 0 || cp.ArchivedCount > 0 {
 					out.APECActiveChunks = mounted
+					out.APECReadyChunks = ready
 					out.APECArchivedCount = cp.ArchivedCount
 					out.APECEvictedMsgs = cp.EvictedMsgs
 					out.APECBaseChunkIndex = cp.BaseChunkIndex

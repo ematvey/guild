@@ -1967,6 +1967,44 @@ func (s *Store) ResolveTaskID(ctx context.Context, orgID, idOrKey string) (strin
 	return id, nil
 }
 
+// IsTaskOrgVisible reports whether taskID belongs to an org-visible scope
+// (org-visible channel, org-visible project, or org board) so singleton
+// profiles may safely reuse their shared session without leaking restricted
+// channel/project task activity into shared memory.
+func (s *Store) IsTaskOrgVisible(ctx context.Context, orgID, taskID string) bool {
+	if s == nil || s.pool == nil || !crypto.IsUUID(orgID) || !crypto.IsUUID(taskID) {
+		return false
+	}
+	var visible bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM channel_tasks ct
+			WHERE ct.id = $1::uuid
+			  AND ct.org_id = $2::uuid
+			  AND ct.deleted_at IS NULL
+			  AND (
+			    CASE
+			      WHEN ct.channel_id IS NOT NULL THEN EXISTS (
+			        SELECT 1 FROM channels ch
+			        WHERE ch.id = ct.channel_id AND ch.org_id = $2::uuid AND ch.deleted_at IS NULL AND ch.visibility = 'org'
+			      )
+			      WHEN ct.project_id IS NOT NULL THEN EXISTS (
+			        SELECT 1 FROM projects pr
+			        WHERE pr.id = ct.project_id AND pr.org_id = $2::uuid AND pr.archived_at IS NULL AND pr.visibility = 'org'
+			      )
+			      WHEN ct.board_id IS NOT NULL THEN EXISTS (
+			        SELECT 1 FROM boards b WHERE b.id = ct.board_id AND b.org_id = $2::uuid
+			      )
+			      ELSE FALSE
+			    END
+			  )
+		)`,
+		taskID, orgID,
+	).Scan(&visible)
+	return err == nil && visible
+}
+
 // CanProfileInvoke enforces the calling Work Profile's agent-graph allowlist
 // (profiles.can_invoke) before spawning or delegating to targetProfileID/Slug.
 func (s *Store) CanProfileInvoke(ctx context.Context, orgID, callerProfileID, targetProfileID, targetProfileSlug string) error {

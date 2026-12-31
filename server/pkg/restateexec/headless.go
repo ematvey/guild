@@ -13,6 +13,7 @@ import (
 
 	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/runtime"
 	"guild.dev/server/pkg/threads"
 )
@@ -230,6 +231,26 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 							taskID, chat, org)
 					}
 				}
+				if taskID := strings.TrimSpace(metadata["task_id"]); crypto.IsUUID(taskID) {
+					var chID, projID *string
+					_ = a.Store.Pool.QueryRow(ctx,
+						`SELECT channel_id::text, project_id::text FROM channel_tasks WHERE id = $1::uuid AND org_id = $2::uuid`,
+						taskID, org,
+					).Scan(&chID, &projID)
+					payload := map[string]any{
+						"org_id":  org,
+						"task_id": taskID,
+					}
+					if chID != nil && *chID != "" {
+						payload["channel_id"] = *chID
+					}
+					if projID != nil && *projID != "" {
+						payload["project_id"] = *projID
+					}
+					if raw, mErr := json.Marshal(payload); mErr == nil {
+						_ = db.Notify(ctx, a.Store.Pool, "guild_channel_tasks", string(raw))
+					}
+				}
 			}
 		} else {
 			row, err := a.Store.Threads.CreateChat(ctx, org, user, nil, nil)
@@ -240,6 +261,44 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 			title := nextAgentThreadTitle(ctx, a.Store.Pool, profile.ID, profile.Slug, chat)
 			if _, err := a.Store.Pool.Exec(ctx, `UPDATE chats SET title = $2 WHERE id = $1 AND COALESCE(title, '') = ''`, chat, title); err != nil {
 				return nil, nil, err
+			}
+		}
+	}
+	if metadata != nil && a.Store != nil && a.Store.Pool != nil && a.Store.Objects != nil {
+		if chID := strings.TrimSpace(metadata["channel_id"]); crypto.IsUUID(chID) {
+			if rawIDs := strings.TrimSpace(metadata["channel_attachment_ids"]); rawIDs != "" {
+				for _, part := range strings.Split(rawIDs, ",") {
+					attID := strings.TrimSpace(part)
+					if !crypto.IsUUID(attID) {
+						continue
+					}
+					var filename, contentType, storageKey string
+					var sizeBytes int64
+					if qErr := a.Store.Pool.QueryRow(ctx,
+						`SELECT filename, content_type, size_bytes, storage_key
+						 FROM channel_attachments
+						 WHERE id = $1::uuid AND org_id = $2::uuid AND channel_id = $3::uuid`,
+						attID, org, chID,
+					).Scan(&filename, &contentType, &sizeBytes, &storageKey); qErr != nil {
+						continue
+					}
+					rawBytes, gErr := a.Store.Objects.Get(ctx, storageKey)
+					if gErr != nil || len(rawBytes) == 0 {
+						continue
+					}
+					newAttID := crypto.UUIDv7()
+					newObjKey := fmt.Sprintf("threads/%s/%s/%s", org, chat, newAttID)
+					if pErr := a.Store.Objects.Put(ctx, newObjKey, rawBytes, contentType); pErr != nil {
+						continue
+					}
+					if _, iErr := a.Store.Pool.Exec(ctx,
+						`INSERT INTO attachments (id, org_id, chat_id, filename, content_type, size_bytes, object_key)
+						 VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7)`,
+						newAttID, org, chat, filename, contentType, int64(len(rawBytes)), newObjKey,
+					); iErr == nil {
+						attachments = append(attachments, newAttID)
+					}
+				}
 			}
 		}
 	}

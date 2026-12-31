@@ -1279,11 +1279,17 @@ func (d *AgentDispatcher) runOneTaskComment(
 	fmt.Fprintf(&b, "\n%s\n", TaskReferenceFormattingRule)
 	fmt.Fprintf(&b, "\nRespond concisely and helpfully as %s to the latest comment.", profileName)
 
+	sessionMode := prof.SessionMode
+	if sessionMode == "singleton" && !d.store.IsTaskOrgVisible(runCtx, ev.OrgID, task.ID) {
+		sessionMode = "per_task"
+	}
+
 	metadata := map[string]string{
-		"source":     "task_comment",
-		"internal":   "true",
-		"task_id":    task.ID,
-		"comment_id": ev.Comment.ID,
+		"source":       "task_comment",
+		"internal":     "true",
+		"task_id":      task.ID,
+		"comment_id":   ev.Comment.ID,
+		"session_mode": sessionMode,
 	}
 	if task.ChannelID != nil && *task.ChannelID != "" {
 		metadata["channel_id"] = *task.ChannelID
@@ -1458,6 +1464,9 @@ func (d *AgentDispatcher) runSubscribed(
 	} else {
 		metadata["session_mode"] = "per_task"
 	}
+	if attCSV := formatChannelAttachmentIDs(ev.Message.Attachments); attCSV != "" {
+		metadata["channel_attachment_ids"] = attCSV
+	}
 
 	if d.passiveEcho != nil && sub.ParentChatID != "" && !sub.WakeParent {
 		speaker := strings.TrimSpace(ev.Message.AuthorLabel)
@@ -1502,6 +1511,9 @@ func (d *AgentDispatcher) runOne(
 		"message_id":      ev.Message.ID,
 		"root_message_id": rootMessageID,
 		"session_mode":    sessionMode,
+	}
+	if attCSV := formatChannelAttachmentIDs(ev.Message.Attachments); attCSV != "" {
+		metadata["channel_attachment_ids"] = attCSV
 	}
 
 	res, err := d.runner.RunProfile(runCtx, ev.OrgID, ev.CallerUserID, prof.Slug, prompt, metadata)
@@ -1737,6 +1749,20 @@ func bodyMentionsToken(body, target string) bool {
 		offset = absIdx + 1
 	}
 	return false
+}
+
+func formatChannelAttachmentIDs(atts []ChannelAttachment) string {
+	if len(atts) == 0 {
+		return ""
+	}
+	ids := make([]string, 0, len(atts))
+	for _, att := range atts {
+		id := strings.TrimSpace(att.ID)
+		if crypto.IsUUID(id) {
+			ids = append(ids, id)
+		}
+	}
+	return strings.Join(ids, ",")
 }
 
 func conciseErr(raw string) string {

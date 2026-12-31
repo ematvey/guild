@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"guild.dev/server/pkg/acp"
+	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/machines"
 )
 
@@ -548,26 +549,166 @@ func pushTelemetry(ctx context.Context, client *http.Client, cfg runnerConfig, t
 	return nil
 }
 
+type stringSliceFlag []string
+
+func (s *stringSliceFlag) String() string { return strings.Join(*s, ",") }
+func (s *stringSliceFlag) Set(v string) error {
+	if trimmed := strings.TrimSpace(v); trimmed != "" {
+		*s = append(*s, trimmed)
+	}
+	return nil
+}
+
+func parseRootSpec(spec string) string {
+	spec = strings.TrimSpace(spec)
+	if idx := strings.LastIndex(spec, ":"); idx > 0 {
+		suffix := strings.ToLower(strings.TrimSpace(spec[idx+1:]))
+		if suffix == "worktree" || suffix == "rw" || suffix == "ro" {
+			spec = strings.TrimSpace(spec[:idx])
+		}
+	}
+	return spec
+}
+
+func enrollRunner(ctx context.Context, client *http.Client, serverURL, enrollToken, machineID, label, pool string, roots []string) (string, string, error) {
+	base := strings.TrimRight(strings.TrimSpace(serverURL), "/")
+	if base == "" {
+		return "", "", errors.New("--server is required for enroll")
+	}
+	if strings.TrimSpace(enrollToken) == "" {
+		return "", "", errors.New("--token is required for enroll")
+	}
+	pairBody, _ := json.Marshal(map[string]string{"code": strings.TrimSpace(enrollToken)})
+	pairReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/auth/pair", bytes.NewReader(pairBody))
+	if err != nil {
+		return "", "", err
+	}
+	pairReq.Header.Set("Content-Type", "application/json")
+	pairResp, err := client.Do(pairReq)
+	if err != nil {
+		return "", "", fmt.Errorf("redeem enrollment token: %w", err)
+	}
+	defer pairResp.Body.Close()
+	if pairResp.StatusCode >= 300 {
+		return "", "", fmt.Errorf("redeem enrollment token returned HTTP %d", pairResp.StatusCode)
+	}
+	var pairResult struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(pairResp.Body).Decode(&pairResult); err != nil || strings.TrimSpace(pairResult.Token) == "" {
+		return "", "", errors.New("enrollment response missing session token")
+	}
+	sessionTok := strings.TrimSpace(pairResult.Token)
+
+	if strings.TrimSpace(machineID) == "" {
+		machineID = crypto.UUIDv7()
+	}
+	if strings.TrimSpace(label) == "" {
+		if host, hErr := os.Hostname(); hErr == nil && strings.TrimSpace(host) != "" {
+			label = strings.TrimSpace(host)
+		} else {
+			label = "team-executor"
+		}
+	}
+	regBody, _ := json.Marshal(map[string]any{
+		"machine_id":     machineID,
+		"label":          label,
+		"pool":           strings.TrimSpace(pool),
+		"allow_channels": true,
+	})
+	regReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/org/executors", bytes.NewReader(regBody))
+	if err != nil {
+		return "", "", err
+	}
+	regReq.Header.Set("Content-Type", "application/json")
+	regReq.Header.Set("Authorization", "Bearer "+sessionTok)
+	regResp, err := client.Do(regReq)
+	if err != nil {
+		return "", "", fmt.Errorf("register team executor: %w", err)
+	}
+	defer regResp.Body.Close()
+	if regResp.StatusCode >= 300 {
+		return "", "", fmt.Errorf("register team executor returned HTTP %d", regResp.StatusCode)
+	}
+	var regResult struct {
+		MachineID string `json:"machine_id"`
+	}
+	if err := json.NewDecoder(regResp.Body).Decode(&regResult); err == nil && strings.TrimSpace(regResult.MachineID) != "" {
+		machineID = strings.TrimSpace(regResult.MachineID)
+	}
+
+	for _, rawRoot := range roots {
+		folder := parseRootSpec(rawRoot)
+		if folder == "" {
+			continue
+		}
+		rootBody, _ := json.Marshal(map[string]string{
+			"folder": folder,
+			"label":  filepath.Base(folder),
+		})
+		rootReq, rErr := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/machines/"+machineID+"/roots", bytes.NewReader(rootBody))
+		if rErr != nil {
+			continue
+		}
+		rootReq.Header.Set("Content-Type", "application/json")
+		rootReq.Header.Set("Authorization", "Bearer "+sessionTok)
+		if rootResp, dErr := client.Do(rootReq); dErr == nil {
+			_ = rootResp.Body.Close()
+		}
+	}
+	return sessionTok, machineID, nil
+}
+
 func main() {
+	enrollMode := len(os.Args) > 1 && os.Args[1] == "enroll"
+	fs := flag.NewFlagSet("guild-runner", flag.ExitOnError)
+	args := os.Args[1:]
+	if enrollMode {
+		fs = flag.NewFlagSet("guild-runner enroll", flag.ExitOnError)
+		args = os.Args[2:]
+	}
 	var (
-		serverURL    = flag.String("server", os.Getenv("GUILD_SERVER_URL"), "Guild server base URL")
-		machineID    = flag.String("machine-id", os.Getenv("GUILD_MACHINE_ID"), "Registered Team Machine ID")
-		machineLabel = flag.String("label", os.Getenv("GUILD_MACHINE_LABEL"), "Display label for this machine")
-		token        = flag.String("token", os.Getenv("GUILD_RUNNER_TOKEN"), "Runner bearer token")
-		workdir      = flag.String("workdir", os.Getenv("GUILD_RUNNER_WORKDIR"), "Default working directory")
-		harnessesCSV = flag.String("harnesses", "agy,claude,codex,pi", "Comma-separated external harnesses to probe/supervise")
-		mountsCSV    = flag.String("mounts", "/", "Comma-separated disk mount points to monitor")
-		pollSec      = flag.Int("poll-seconds", 30, "Telemetry poll interval in seconds")
-		listenAddr   = flag.String("listen", os.Getenv("GUILD_RUNNER_LISTEN"), "Optional local HTTP supervisor listen address (e.g. 127.0.0.1:9099)")
+		serverURL    = fs.String("server", os.Getenv("GUILD_SERVER_URL"), "Guild server base URL")
+		machineID    = fs.String("machine-id", os.Getenv("GUILD_MACHINE_ID"), "Registered Team Machine ID")
+		machineLabel = fs.String("label", os.Getenv("GUILD_MACHINE_LABEL"), "Display label for this machine")
+		pool         = fs.String("pool", os.Getenv("GUILD_RUNNER_POOL"), "Executor pool name")
+		token        = fs.String("token", os.Getenv("GUILD_RUNNER_TOKEN"), "Runner bearer or enrollment token")
+		workdir      = fs.String("workdir", os.Getenv("GUILD_RUNNER_WORKDIR"), "Default working directory")
+		harnessesCSV = fs.String("harnesses", "agy,claude,codex,pi", "Comma-separated external harnesses to probe/supervise")
+		mountsCSV    = fs.String("mounts", "/", "Comma-separated disk mount points to monitor")
+		pollSec      = fs.Int("poll-seconds", 30, "Telemetry poll interval in seconds")
+		listenAddr   = fs.String("listen", os.Getenv("GUILD_RUNNER_LISTEN"), "Optional local HTTP supervisor listen address (e.g. 127.0.0.1:9099)")
+		roots        stringSliceFlag
 	)
-	flag.Parse()
+	fs.Var(&roots, "root", "Approved folder root (may be repeated; optional :worktree|:rw|:ro suffix)")
+	_ = fs.Parse(args)
+
+	resolvedToken := strings.TrimSpace(*token)
+	resolvedMachineID := strings.TrimSpace(*machineID)
+	resolvedWorkdir := strings.TrimSpace(*workdir)
+	if resolvedWorkdir == "" && len(roots) > 0 {
+		resolvedWorkdir = parseRootSpec(roots[0])
+	}
+
+	if enrollMode {
+		enrollCtx, enrollCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		sessTok, enrolledID, err := enrollRunner(enrollCtx, &http.Client{Timeout: 15 * time.Second}, *serverURL, resolvedToken, resolvedMachineID, *machineLabel, *pool, roots)
+		enrollCancel()
+		if err != nil {
+			slog.Error("guild-runner enrollment failed", "err", err)
+			os.Exit(1)
+		}
+		resolvedToken = sessTok
+		resolvedMachineID = enrolledID
+		slog.Info("guild-runner enrolled", "machine_id", resolvedMachineID, "pool", strings.TrimSpace(*pool))
+	}
 
 	cfg := runnerConfig{
 		ServerURL:      strings.TrimSpace(*serverURL),
-		MachineID:      strings.TrimSpace(*machineID),
+		MachineID:      resolvedMachineID,
 		MachineLabel:   strings.TrimSpace(*machineLabel),
-		Token:          strings.TrimSpace(*token),
-		DefaultWorkdir: strings.TrimSpace(*workdir),
+		Token:          resolvedToken,
+		DefaultWorkdir: resolvedWorkdir,
 		PollInterval:   time.Duration(max(5, *pollSec)) * time.Second,
 		EnabledHarness: strings.Split(*harnessesCSV, ","),
 		DiskMounts:     strings.Split(*mountsCSV, ","),
