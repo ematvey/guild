@@ -68,6 +68,9 @@ pub struct Shared {
     pub session: Arc<Mutex<EngineState>>,
     /// Set true by `daemon.shutdown`; the daemon's accept loop watches it.
     pub shutdown: Arc<tokio::sync::watch::Sender<bool>>,
+    /// Only dropping the last desktop owner ends enrollment. The CLI socket
+    /// can retire and rebind many times during that lifetime.
+    connector_lifetime: watch::Sender<()>,
     /// Desired and applied connector enrollments.
     pub links: LinkRegistry,
     /// The session store's path (token.json). Injected by tests so they
@@ -82,9 +85,14 @@ impl Shared {
         Self {
             session: Arc::new(Mutex::new(session)),
             shutdown: Arc::new(shutdown),
+            connector_lifetime: watch::channel(()).0,
             links: LinkRegistry::new(),
             store_path: None,
         }
+    }
+
+    pub(crate) fn connector_lifetime(&self) -> watch::Receiver<()> {
+        self.connector_lifetime.subscribe()
     }
 
     /// Start enrollment independently of the local CLI socket. The GUI
@@ -103,14 +111,14 @@ impl Shared {
             .collect();
         drop(auth);
         let links = self.links.clone();
-        let shutdown = self.shutdown.subscribe();
+        let lifetime = self.connector_lifetime();
         tokio::spawn(async move {
             for pair in expired {
                 if let Err(e) = links.sync(Some(pair)).await {
                     eprintln!("guild: connector detach failed: {e}");
                 }
             }
-            links.reconcile(shutdown).await;
+            links.reconcile(lifetime).await;
         });
         Ok(self)
     }

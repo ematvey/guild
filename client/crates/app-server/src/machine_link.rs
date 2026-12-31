@@ -85,12 +85,12 @@ impl LinkRegistry {
 
     /// One worker per desktop. Each retry snapshots current registrations under
     /// the same lock as explicit auth changes. No credentials live in the timer.
-    pub async fn reconcile(&self, mut shutdown: watch::Receiver<bool>) {
+    pub async fn reconcile(&self, mut lifetime: watch::Receiver<()>) {
         let mut delay = Duration::from_secs(1);
         let mut retry = false;
         loop {
             tokio::select! {
-                _ = shutdown.changed() => return,
+                _ = lifetime.changed() => return,
                 _ = self.changed.notified() => delay = Duration::from_secs(1),
                 _ = tokio::time::sleep(delay), if retry => {
                     delay = (delay * 2).min(Duration::from_secs(60));
@@ -367,10 +367,16 @@ mod tests {
                 client_id: "client".into(),
             }),
         );
-        let (stop, rx) = watch::channel(false);
+        let desktop = crate::jsonrpc_loop::Shared::new(crate::jsonrpc_loop::EngineState::default());
+        let rx = desktop.connector_lifetime();
         let worker = links.clone();
         let task = tokio::spawn(async move { worker.reconcile(rx).await });
         tokio::time::timeout(Duration::from_secs(10), async {
+            while !root.join("runner.calls").exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            desktop.shutdown.send_replace(true);
+            desktop.shutdown.send_replace(false);
             while links.applied.lock().await.is_empty() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
@@ -381,8 +387,11 @@ mod tests {
         })
         .await
         .unwrap();
-        stop.send_replace(true);
-        task.await.unwrap();
+        drop(desktop);
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
             std::fs::read_to_string(root.join("runner.calls")).unwrap(),
             "attach\nattach\ndetach\n"
