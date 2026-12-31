@@ -459,13 +459,13 @@ func (s *Store) GatherDreamEvidenceWithTotal(ctx context.Context, orgID, profile
 			  )
 		)
 		SELECT e.type, e.created_at,
-		       left(regexp_replace(trim(COALESCE(e.payload->>'text', e.payload->>'content', '')), '\s+', ' ', 'g'), 700) AS snippet,
+		       left(regexp_replace(trim(guild_thread_event_text(e.type, e.payload)), '\s+', ' ', 'g'), 700) AS snippet,
 		       COUNT(*) OVER()::int AS total_count
 		FROM thread_events e
 		JOIN target_chats tc ON tc.id = e.chat_id
 		WHERE e.type IN ('user_message', 'assistant_message')
 		  AND e.created_at > $3
-		  AND trim(COALESCE(e.payload->>'text', e.payload->>'content', '')) <> ''
+		  AND trim(guild_thread_event_text(e.type, e.payload)) <> ''
 		ORDER BY e.created_at ASC
 		LIMIT $4`,
 		orgID, profileID, since, limit,

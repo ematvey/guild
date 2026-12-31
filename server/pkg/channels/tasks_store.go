@@ -1189,7 +1189,10 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 		}
 	}
 
-	resetSwarmBinding := updateSwarmInstanceSlug && newSwarmInstanceSlug != ""
+	assigneeChanged := updateAssignee && (derefStr(existing.AssigneeType) != derefStr(newAssigneeType) ||
+		derefStr(existing.AssigneeID) != derefStr(newAssigneeID))
+	resetSwarmBinding := (updateSwarmInstanceSlug && newSwarmInstanceSlug != "") ||
+		(assigneeChanged && (derefStr(newAssigneeType) == "profile" || derefStr(newAssigneeType) == "swarm"))
 	if resetSwarmBinding && !updateChat {
 		updateChat = true
 		newChatID = nil
