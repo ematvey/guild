@@ -692,6 +692,8 @@ func (s *Store) ClaimSwarmMemberForTurn(ctx context.Context, orgID, taskID, memb
 			     turn_count = turn_count + 1,
 			     pending_wakeup = FALSE,
 			     pending_wakeup_note = '',
+			     pending_wakeup_caller_user_id = NULL,
+			     pending_wakeup_caller_is_admin = FALSE,
 			     last_activity_at = now(),
 			     updated_at = now()
 			 WHERE id = $1 AND task_id = $2 AND org_id = $3
@@ -748,9 +750,22 @@ func (s *Store) ClaimSwarmMemberForTurn(ctx context.Context, orgID, taskID, memb
 // a member that is currently 'working'. Returns true if the member was working
 // and marked pending, or false if it is no longer working.
 func (s *Store) MarkSwarmMemberPendingWakeup(ctx context.Context, orgID, taskID, memberID, note string) (bool, error) {
+	return s.MarkSwarmMemberPendingWakeupWithCaller(ctx, orgID, taskID, memberID, note, "", false)
+}
+
+// MarkSwarmMemberPendingWakeupWithCaller atomically records a coalesced pending
+// wakeup on a working member along with the triggering caller's identity so the
+// follow-up turn is authorized as the triggering principal rather than
+// inheriting the previous turn's caller.
+func (s *Store) MarkSwarmMemberPendingWakeupWithCaller(ctx context.Context, orgID, taskID, memberID, note, callerUserID string, callerIsAdmin bool) (bool, error) {
 	trimmed := strings.TrimSpace(note)
 	if runes := []rune(trimmed); len(runes) > 500 {
 		trimmed = string(runes[:500])
+	}
+	callerID := strings.TrimSpace(callerUserID)
+	if !crypto.IsUUID(callerID) {
+		callerID = ""
+		callerIsAdmin = false
 	}
 	tag, err := s.pool.Exec(ctx,
 		`UPDATE task_swarm_members
@@ -761,9 +776,17 @@ func (s *Store) MarkSwarmMemberPendingWakeup(ctx context.Context, orgID, taskID,
 		       WHEN position($4 in pending_wakeup_note) > 0 THEN pending_wakeup_note
 		       ELSE left(pending_wakeup_note || E'\n' || $4, 2000)
 		     END,
+		     pending_wakeup_caller_user_id = CASE
+		       WHEN $5 <> '' THEN $5::uuid
+		       ELSE pending_wakeup_caller_user_id
+		     END,
+		     pending_wakeup_caller_is_admin = CASE
+		       WHEN $5 <> '' THEN $6
+		       ELSE pending_wakeup_caller_is_admin
+		     END,
 		     updated_at = now()
 		 WHERE id = $1 AND task_id = $2 AND org_id = $3 AND status = 'working'`,
-		memberID, taskID, orgID, trimmed,
+		memberID, taskID, orgID, trimmed, callerID, callerIsAdmin,
 	)
 	if err != nil {
 		return false, err
@@ -791,13 +814,22 @@ func (s *Store) AdvanceSwarmMemberConsumedAt(ctx context.Context, orgID, taskID,
 // row lock, preserving 'done'/'paused' if changed mid-turn, clearing and returning
 // any coalesced pending_wakeup flag and note.
 func (s *Store) CompleteSwarmMemberTurn(ctx context.Context, orgID, taskID, memberID, targetStatus, chatID string, expectedTurn int) (TaskSwarmMember, bool, string, error) {
+	updated, pendingWakeup, pendingNote, _, _, err := s.CompleteSwarmMemberTurnWithCaller(ctx, orgID, taskID, memberID, targetStatus, chatID, expectedTurn)
+	return updated, pendingWakeup, pendingNote, err
+}
+
+// CompleteSwarmMemberTurnWithCaller atomically transitions a member at turn end
+// and also returns any persisted caller identity for a coalesced pending wakeup.
+func (s *Store) CompleteSwarmMemberTurnWithCaller(ctx context.Context, orgID, taskID, memberID, targetStatus, chatID string, expectedTurn int) (TaskSwarmMember, bool, string, string, bool, error) {
 	if targetStatus != "" && !isValidSwarmStatus(targetStatus) {
-		return TaskSwarmMember{}, false, "", errBadRequest("invalid swarm status")
+		return TaskSwarmMember{}, false, "", "", false, errBadRequest("invalid swarm status")
 	}
 	var (
-		updated       TaskSwarmMember
-		pendingWakeup bool
-		pendingNote   string
+		updated              TaskSwarmMember
+		pendingWakeup        bool
+		pendingNote          string
+		pendingCallerUserID  string
+		pendingCallerIsAdmin bool
 	)
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var channelID, projectID *string
@@ -818,13 +850,16 @@ func (s *Store) CompleteSwarmMemberTurn(ctx context.Context, orgID, taskID, memb
 		var turn int
 		var curPending bool
 		var curNote string
+		var curCallerID string
+		var curCallerAdmin bool
 		if err := tx.QueryRow(ctx,
-			`SELECT status,turn_count, COALESCE(pending_wakeup, false), COALESCE(pending_wakeup_note, '')
+			`SELECT status, turn_count, COALESCE(pending_wakeup, false), COALESCE(pending_wakeup_note, ''),
+			        COALESCE(pending_wakeup_caller_user_id::text, ''), COALESCE(pending_wakeup_caller_is_admin, false)
 			 FROM task_swarm_members
 			 WHERE id = $1 AND task_id = $2 AND org_id = $3
 			 FOR UPDATE`,
 			memberID, taskID, orgID,
-		).Scan(&curStatus, &turn, &curPending, &curNote); err != nil {
+		).Scan(&curStatus, &turn, &curPending, &curNote, &curCallerID, &curCallerAdmin); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return errNotFound("no such swarm member")
 			}
@@ -854,6 +889,8 @@ func (s *Store) CompleteSwarmMemberTurn(ctx context.Context, orgID, taskID, memb
 			     chat_id = COALESCE($5, chat_id),
 			     pending_wakeup = CASE WHEN $4 = 'paused' THEN pending_wakeup ELSE FALSE END,
 			     pending_wakeup_note = CASE WHEN $4 = 'paused' THEN pending_wakeup_note ELSE '' END,
+			     pending_wakeup_caller_user_id = CASE WHEN $4 = 'paused' THEN pending_wakeup_caller_user_id ELSE NULL END,
+			     pending_wakeup_caller_is_admin = CASE WHEN $4 = 'paused' THEN pending_wakeup_caller_is_admin ELSE FALSE END,
 			     last_activity_at = now(),
 			     updated_at = now()
 			 WHERE id = $1 AND task_id = $2 AND org_id = $3`,
@@ -881,13 +918,15 @@ func (s *Store) CompleteSwarmMemberTurn(ctx context.Context, orgID, taskID, memb
 		if finalStatus == SwarmStatusIdle && curPending {
 			pendingWakeup = true
 			pendingNote = curNote
+			pendingCallerUserID = curCallerID
+			pendingCallerIsAdmin = curCallerAdmin
 		}
 		return nil
 	})
 	if err != nil {
-		return TaskSwarmMember{}, false, "", err
+		return TaskSwarmMember{}, false, "", "", false, err
 	}
-	return updated, pendingWakeup, pendingNote, nil
+	return updated, pendingWakeup, pendingNote, pendingCallerUserID, pendingCallerIsAdmin, nil
 }
 
 // UpdateSwarmMemberState updates a swarm member's status and/or chat_id and optionally increments turn_count.
@@ -1008,6 +1047,8 @@ func (s *Store) UpdateSwarmMemberStateWithWakeups(ctx context.Context, orgID, ta
 			}
 		}
 
+		var affectedMemberIDs []string
+		affectedMemberIDs = append(affectedMemberIDs, memberID)
 		if status == "paused" || status == "done" || status == "idle" {
 			switch status {
 			case "paused":
@@ -1024,12 +1065,25 @@ func (s *Store) UpdateSwarmMemberStateWithWakeups(ctx context.Context, orgID, ta
      END,
      updated_at=now()
  WHERE id IN (SELECT id FROM subtree) AND status NOT IN ('done','failed')
- RETURNING coalesce(chat_id::text,'')`, memberID, taskID, orgID)
+ RETURNING id::text, coalesce(chat_id::text,'')`, memberID, taskID, orgID)
 				if err != nil {
 					return err
 				}
-				cancelled, err = pgx.CollectRows(rows, pgx.RowTo[string])
-				if err != nil {
+				for rows.Next() {
+					var mid, cid string
+					if err := rows.Scan(&mid, &cid); err != nil {
+						rows.Close()
+						return err
+					}
+					if crypto.IsUUID(mid) {
+						affectedMemberIDs = append(affectedMemberIDs, mid)
+					}
+					if cid != "" {
+						cancelled = append(cancelled, cid)
+					}
+				}
+				rows.Close()
+				if err := rows.Err(); err != nil {
 					return err
 				}
 			case "idle":
@@ -1043,7 +1097,8 @@ func (s *Store) UpdateSwarmMemberStateWithWakeups(ctx context.Context, orgID, ta
  FOR UPDATE
  ), upd AS (
  UPDATE task_swarm_members m
- SET status='idle', pending_wakeup=false, pending_wakeup_note='', updated_at=now()
+ SET status='idle', pending_wakeup=false, pending_wakeup_note='',
+     pending_wakeup_caller_user_id=NULL, pending_wakeup_caller_is_admin=false, updated_at=now()
  FROM prev
  WHERE m.id = prev.id
  RETURNING prev.id::text, prev.role, prev.pending_wakeup, prev.note
@@ -1074,13 +1129,27 @@ func (s *Store) UpdateSwarmMemberStateWithWakeups(ctx context.Context, orgID, ta
 				rows, err := tx.Query(ctx, `WITH RECURSIVE subtree(id) AS (
  SELECT id FROM task_swarm_members WHERE supervisor_id=$1 AND task_id=$2 AND org_id=$3
  UNION SELECT m.id FROM task_swarm_members m JOIN subtree s ON m.supervisor_id=s.id
- ) UPDATE task_swarm_members SET status=$4, pending_wakeup=false,pending_wakeup_note='',updated_at=now()
- WHERE id IN (SELECT id FROM subtree) AND status NOT IN ('done','failed') RETURNING coalesce(chat_id::text,'')`, memberID, taskID, orgID, status)
+ ) UPDATE task_swarm_members SET status=$4, pending_wakeup=false, pending_wakeup_note='',
+     pending_wakeup_caller_user_id=NULL, pending_wakeup_caller_is_admin=false, updated_at=now()
+ WHERE id IN (SELECT id FROM subtree) AND status NOT IN ('done','failed') RETURNING id::text, coalesce(chat_id::text,'')`, memberID, taskID, orgID, status)
 				if err != nil {
 					return err
 				}
-				cancelled, err = pgx.CollectRows(rows, pgx.RowTo[string])
-				if err != nil {
+				for rows.Next() {
+					var mid, cid string
+					if err := rows.Scan(&mid, &cid); err != nil {
+						rows.Close()
+						return err
+					}
+					if crypto.IsUUID(mid) {
+						affectedMemberIDs = append(affectedMemberIDs, mid)
+					}
+					if cid != "" {
+						cancelled = append(cancelled, cid)
+					}
+				}
+				rows.Close()
+				if err := rows.Err(); err != nil {
 					return err
 				}
 			}
@@ -1128,20 +1197,36 @@ func (s *Store) UpdateSwarmMemberStateWithWakeups(ctx context.Context, orgID, ta
 			}
 			if len(targetChats) > 0 {
 				tRows, tErr := tx.Query(ctx,
-					`SELECT chat_id::text, id::text
-					 FROM turn_commands
-					 WHERE chat_id = ANY($1::uuid[]) AND status = 'running' AND finished_at IS NULL`,
-					targetChats,
+					`SELECT tc.chat_id::text, tc.id::text
+					 FROM turn_commands tc
+					 WHERE tc.org_id = $1::uuid
+					   AND tc.chat_id = ANY($2::uuid[])
+					   AND tc.status = 'running' AND tc.finished_at IS NULL
+					   AND (
+					     (tc.request->'metadata'->>'task_id' = $3::text AND (
+					       COALESCE(tc.request->'metadata'->>'swarm_member_id', '') = ''
+					       OR tc.request->'metadata'->>'swarm_member_id' = ANY($4::text[])
+					     ))
+					     OR (
+					       COALESCE(tc.request->'metadata'->>'task_id', '') = ''
+					       AND NOT EXISTS (
+					         SELECT 1 FROM task_swarm_members other
+					         WHERE other.org_id = $1::uuid AND other.chat_id = tc.chat_id AND other.task_id <> $3::uuid
+					       )
+					     )
+					   )`,
+					orgID, targetChats, taskID, affectedMemberIDs,
 				)
-				if tErr == nil {
-					for tRows.Next() {
-						var cid, tid string
-						if sErr := tRows.Scan(&cid, &tid); sErr == nil && crypto.IsUUID(cid) && crypto.IsUUID(tid) {
-							cancelTargets = append(cancelTargets, cancelTurnTarget{chatID: cid, turnID: tid})
-						}
-					}
-					tRows.Close()
+				if tErr != nil {
+					return tErr
 				}
+				for tRows.Next() {
+					var cid, tid string
+					if sErr := tRows.Scan(&cid, &tid); sErr == nil && crypto.IsUUID(cid) && crypto.IsUUID(tid) {
+						cancelTargets = append(cancelTargets, cancelTurnTarget{chatID: cid, turnID: tid})
+					}
+				}
+				tRows.Close()
 			}
 		}
 		return nil
@@ -1162,16 +1247,16 @@ func (s *Store) UpdateSwarmMemberStateWithWakeups(ctx context.Context, orgID, ta
 			}
 		} else {
 			canceller := s.runCanceller
-			if updated.ChatID != nil && crypto.IsUUID(*updated.ChatID) {
-				cancelled = append(cancelled, *updated.ChatID)
-			} else if updated.Role == SwarmRoleLead && taskChatID != nil {
-				cancelled = append(cancelled, *taskChatID)
-			}
-			for _, cid := range cancelled {
-				if !crypto.IsUUID(cid) {
+			seen := make(map[string]struct{}, len(cancelTargets))
+			for _, target := range cancelTargets {
+				if !crypto.IsUUID(target.chatID) {
 					continue
 				}
-				chatID := cid
+				if _, dup := seen[target.chatID]; dup {
+					continue
+				}
+				seen[target.chatID] = struct{}{}
+				chatID := target.chatID
 				go func() {
 					cancelCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 					defer cancel()
@@ -1247,22 +1332,34 @@ func (s *Store) SetTaskSwarmPausedWithWakeups(ctx context.Context, orgID, userID
 			tRows, tErr := tx.Query(ctx,
 				`SELECT tc.chat_id::text, tc.id::text
 				 FROM turn_commands tc
-				 WHERE tc.status = 'running' AND tc.finished_at IS NULL
+				 WHERE tc.org_id = $2::uuid
+				   AND tc.status = 'running' AND tc.finished_at IS NULL
 				   AND tc.chat_id IN (
 				     SELECT chat_id FROM task_swarm_members
 				     WHERE task_id = $1::uuid AND org_id = $2::uuid AND chat_id IS NOT NULL
+				   )
+				   AND (
+				     tc.request->'metadata'->>'task_id' = $1::text
+				     OR (
+				       COALESCE(tc.request->'metadata'->>'task_id', '') = ''
+				       AND NOT EXISTS (
+				         SELECT 1 FROM task_swarm_members other
+				         WHERE other.org_id = $2::uuid AND other.chat_id = tc.chat_id AND other.task_id <> $1::uuid
+				       )
+				     )
 				   )`,
 				taskID, orgID,
 			)
-			if tErr == nil {
-				for tRows.Next() {
-					var cid, tid string
-					if sErr := tRows.Scan(&cid, &tid); sErr == nil && crypto.IsUUID(cid) && crypto.IsUUID(tid) {
-						cancelTargets = append(cancelTargets, swarmCancelTarget{chatID: cid, turnID: tid})
-					}
-				}
-				tRows.Close()
+			if tErr != nil {
+				return tErr
 			}
+			for tRows.Next() {
+				var cid, tid string
+				if sErr := tRows.Scan(&cid, &tid); sErr == nil && crypto.IsUUID(cid) && crypto.IsUUID(tid) {
+					cancelTargets = append(cancelTargets, swarmCancelTarget{chatID: cid, turnID: tid})
+				}
+			}
+			tRows.Close()
 		} else {
 			rows, err := tx.Query(ctx,
 				`WITH prev AS (
@@ -1433,34 +1530,67 @@ func (s *Store) RetireTaskSwarm(ctx context.Context, orgID, taskID string) error
 	return err
 }
 
-// cancelSwarmMemberRuns best-effort cancels all active Restate turns bound to
-// swarm members of taskID so paused/retired/deleted/closed tasks never leak runs.
+// cancelSwarmMemberRuns best-effort cancels all active Restate turns admitted
+// for taskID so paused/retired/deleted/closed tasks never leak runs or cancel
+// unrelated tasks sharing a singleton profile chat.
 func (s *Store) cancelSwarmMemberRuns(orgID, taskID string) {
-	if s == nil || s.runCanceller == nil || s.pool == nil || !crypto.IsUUID(taskID) {
+	if s == nil || (s.runTurnCanceller == nil && s.runCanceller == nil) || s.pool == nil || !crypto.IsUUID(taskID) {
 		return
 	}
+	turnCanceller := s.runTurnCanceller
 	canceller := s.runCanceller
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		rows, err := s.pool.Query(ctx,
-			`SELECT DISTINCT chat_id::text FROM task_swarm_members
-			 WHERE task_id = $1::uuid AND org_id = $2::uuid AND chat_id IS NOT NULL`,
+			`SELECT tc.chat_id::text, tc.id::text
+			 FROM turn_commands tc
+			 WHERE tc.org_id = $2::uuid
+			   AND tc.status = 'running' AND tc.finished_at IS NULL
+			   AND tc.chat_id IN (
+			     SELECT chat_id FROM task_swarm_members
+			     WHERE task_id = $1::uuid AND org_id = $2::uuid AND chat_id IS NOT NULL
+			   )
+			   AND (
+			     tc.request->'metadata'->>'task_id' = $1::text
+			     OR (
+			       COALESCE(tc.request->'metadata'->>'task_id', '') = ''
+			       AND NOT EXISTS (
+			         SELECT 1 FROM task_swarm_members other
+			         WHERE other.org_id = $2::uuid AND other.chat_id = tc.chat_id AND other.task_id <> $1::uuid
+			       )
+			     )
+			   )`,
 			taskID, orgID,
 		)
 		if err != nil {
 			return
 		}
-		var chatIDs []string
+		type target struct {
+			chatID string
+			turnID string
+		}
+		var targets []target
 		for rows.Next() {
-			var cid string
-			if scanErr := rows.Scan(&cid); scanErr == nil && crypto.IsUUID(cid) {
-				chatIDs = append(chatIDs, cid)
+			var cid, tid string
+			if scanErr := rows.Scan(&cid, &tid); scanErr == nil && crypto.IsUUID(cid) && crypto.IsUUID(tid) {
+				targets = append(targets, target{chatID: cid, turnID: tid})
 			}
 		}
 		rows.Close()
-		for _, cid := range chatIDs {
-			canceller(ctx, orgID, cid)
+		if turnCanceller != nil {
+			for _, t := range targets {
+				turnCanceller(ctx, orgID, t.chatID, t.turnID)
+			}
+			return
+		}
+		seen := make(map[string]struct{}, len(targets))
+		for _, t := range targets {
+			if _, dup := seen[t.chatID]; dup {
+				continue
+			}
+			seen[t.chatID] = struct{}{}
+			canceller(ctx, orgID, t.chatID)
 		}
 	}()
 }

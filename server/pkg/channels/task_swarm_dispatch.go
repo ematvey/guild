@@ -119,7 +119,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		return
 	}
 	if !ok {
-		marked, markErr := d.store.MarkSwarmMemberPendingWakeup(ctx, ev.OrgID, ev.TaskID, member.ID, triggerNote)
+		marked, markErr := d.store.MarkSwarmMemberPendingWakeupWithCaller(ctx, ev.OrgID, ev.TaskID, member.ID, triggerNote, ev.CallerUserID, ev.CallerIsAdmin)
 		if markErr != nil {
 			d.logger.Warn("swarm dispatch: mark pending wakeup failed", "task_id", ev.TaskID, "member_id", member.ID, "err", markErr)
 			return
@@ -132,7 +132,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		claimed, ok, claimErr = d.store.ClaimSwarmMemberForTurn(ctx, ev.OrgID, ev.TaskID, member.ID)
 		if claimErr != nil || !ok {
 			if claimErr == nil && !ok {
-				_, _ = d.store.MarkSwarmMemberPendingWakeup(ctx, ev.OrgID, ev.TaskID, member.ID, triggerNote)
+				_, _ = d.store.MarkSwarmMemberPendingWakeupWithCaller(ctx, ev.OrgID, ev.TaskID, member.ID, triggerNote, ev.CallerUserID, ev.CallerIsAdmin)
 			}
 			return
 		}
@@ -208,7 +208,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		_ = d.store.AdvanceSwarmMemberConsumedAt(runCtx, ev.OrgID, ev.TaskID, member.ID, maxConsumedAt)
 	}
 	if hasMoreUnread {
-		_, _ = d.store.MarkSwarmMemberPendingWakeup(runCtx, ev.OrgID, ev.TaskID, member.ID, "Remaining unread board messages & DMs")
+		_, _ = d.store.MarkSwarmMemberPendingWakeupWithCaller(runCtx, ev.OrgID, ev.TaskID, member.ID, "Remaining unread board messages & DMs", ev.CallerUserID, ev.CallerIsAdmin)
 	}
 	if len(msgsToShow) > 0 {
 		if isResumed {
@@ -365,7 +365,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	if failed {
 		nextStatus = SwarmStatusFailed
 	}
-	updatedMember, hadPendingWakeup, pendingNote, uerr := d.store.CompleteSwarmMemberTurn(postCtx, ev.OrgID, task.ID, member.ID, nextStatus, strings.TrimSpace(res.ChatID), member.TurnCount)
+	updatedMember, hadPendingWakeup, pendingNote, pendingCallerUserID, pendingCallerIsAdmin, uerr := d.store.CompleteSwarmMemberTurnWithCaller(postCtx, ev.OrgID, task.ID, member.ID, nextStatus, strings.TrimSpace(res.ChatID), member.TurnCount)
 	if uerr != nil {
 		d.logger.Warn("swarm member state update failed", "task_id", task.ID, "handle", member.Handle, "err", uerr)
 		return
@@ -536,12 +536,18 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 				if summary == "" {
 					summary = "New swarm updates arrived while your previous turn was running. Review the latest Task Message Board messages and continue."
 				}
+				wakeupCallerUserID := ev.CallerUserID
+				wakeupCallerIsAdmin := ev.CallerIsAdmin
+				if crypto.IsUUID(pendingCallerUserID) {
+					wakeupCallerUserID = pendingCallerUserID
+					wakeupCallerIsAdmin = pendingCallerIsAdmin
+				}
 				go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
 					OrgID:          ev.OrgID,
 					TaskID:         task.ID,
 					MemberID:       member.ID,
-					CallerUserID:   ev.CallerUserID,
-					CallerIsAdmin:  ev.CallerIsAdmin,
+					CallerUserID:   wakeupCallerUserID,
+					CallerIsAdmin:  wakeupCallerIsAdmin,
 					TriggerSummary: summary,
 					// Never auto-echo coalesced wakeup replies to the public board
 					// because the coalesced trigger may include a private peer DM.

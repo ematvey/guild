@@ -435,10 +435,17 @@ func (m *SwarmMonitor) reconcileTerminalTurn(ctx context.Context, c workingSwarm
 	err := m.store.pool.QueryRow(ctx,
 		`SELECT COALESCE(status, ''), finished_at
 		 FROM turn_commands
-		 WHERE chat_id = $1::uuid
+		 WHERE org_id = $1::uuid AND chat_id = $2::uuid
+		   AND (
+		     (request->'metadata'->>'task_id' = $3 AND (
+		       COALESCE(request->'metadata'->>'swarm_member_id', '') = ''
+		       OR request->'metadata'->>'swarm_member_id' = $4
+		     ))
+		     OR COALESCE(request->'metadata'->>'task_id', '') = ''
+		   )
 		 ORDER BY position DESC
 		 LIMIT 1`,
-		chatID,
+		c.member.OrgID, chatID, c.member.TaskID, c.member.ID,
 	).Scan(&status, &finishedAt)
 	if err != nil || finishedAt == nil {
 		return false
@@ -459,7 +466,7 @@ func (m *SwarmMonitor) reconcileTerminalTurn(ctx context.Context, c workingSwarm
 	if strings.EqualFold(strings.TrimSpace(status), "failed") {
 		targetStatus = SwarmStatusFailed
 	}
-	updatedMember, hadPendingWakeup, pendingNote, cerr := m.store.CompleteSwarmMemberTurn(
+	updatedMember, hadPendingWakeup, pendingNote, pendingCallerUserID, pendingCallerIsAdmin, cerr := m.store.CompleteSwarmMemberTurnWithCaller(
 		ctx, c.member.OrgID, c.member.TaskID, c.member.ID, targetStatus, chatID, c.member.TurnCount,
 	)
 	if cerr != nil {
@@ -480,12 +487,18 @@ func (m *SwarmMonitor) reconcileTerminalTurn(ctx context.Context, c workingSwarm
 		if note == "" {
 			note = "New swarm updates arrived while your previous turn was running. Review the latest Task Message Board messages and continue."
 		}
+		wakeupCallerUserID := c.callerUserID
+		wakeupCallerIsAdmin := true
+		if crypto.IsUUID(pendingCallerUserID) {
+			wakeupCallerUserID = pendingCallerUserID
+			wakeupCallerIsAdmin = pendingCallerIsAdmin
+		}
 		go m.dispatcher.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
 			OrgID:          c.member.OrgID,
 			TaskID:         c.member.TaskID,
 			MemberID:       c.member.ID,
-			CallerUserID:   c.callerUserID,
-			CallerIsAdmin:  true,
+			CallerUserID:   wakeupCallerUserID,
+			CallerIsAdmin:  wakeupCallerIsAdmin,
 			TriggerSummary: note,
 			PostFinalText:  false,
 		})
