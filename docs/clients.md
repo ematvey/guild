@@ -17,7 +17,7 @@ Closing or updating the app leaves the independently installed service running.
 
 The application can also host the CLI socket headlessly as `Guild daemon`,
 either manually or as a systemd user unit on Linux. A standalone server needs
-only `guild-runner` for Machine execution.
+only [`guild-runner`](connector.md) for Machine execution.
 
 | Invocation | Behaviour |
 |---|---|

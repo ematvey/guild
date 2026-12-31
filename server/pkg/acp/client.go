@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 )
 
@@ -62,7 +61,7 @@ func Start(ctx context.Context, spec CommandSpec, cwd string) (*Client, error) {
 		cmd.Dir = cwd
 	}
 	cmd.Env = sanitizedSubprocessEnv(spec.Env)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureGroup(cmd)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -147,11 +146,11 @@ func (c *Client) Close() error {
 	_ = c.stdin.Close()
 	if c.cmd != nil && c.cmd.Process != nil {
 		// Kill process group cleanly so child shells/tools don't leak.
-		_ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGTERM)
+		stopGroup(c.cmd, false)
 		select {
 		case <-c.done:
 		case <-time.After(1500 * time.Millisecond):
-			_ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGKILL)
+			stopGroup(c.cmd, true)
 			<-c.done
 		}
 	}

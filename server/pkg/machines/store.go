@@ -131,6 +131,7 @@ func (r MachineRow) ToInfo() MachineInfo {
 
 // UpsertInput carries metadata reported when registering or reconnecting a Machine.
 type UpsertInput struct {
+	BoundCredential     bool
 	OrgID               string
 	UserID              string
 	MachineID           string
@@ -333,6 +334,14 @@ func (s *Store) OwnerOf(ctx context.Context, machineID string) (userID, orgID st
 	return userID, orgID, true, nil
 }
 
+// ConfirmRegistration verifies the socket still belongs to this registration.
+func (s *Store) ConfirmRegistration(ctx context.Context, orgID, userID, machineID, sessionHash string) (bool, error) {
+	var personal bool
+	err := s.pool.QueryRow(ctx, `SELECT owner_kind='member' FROM machines
+ WHERE org_id=$1 AND user_id=$2 AND machine_id=$3 AND session_hash=$4`, orgID, userID, machineID, sessionHash).Scan(&personal)
+	return personal, err
+}
+
 // UpsertConnected registers or refreshes a paired Machine, adopting an earlier row
 // with the same hardware fingerprint for the same org and user.
 func (s *Store) UpsertConnected(ctx context.Context, in UpsertInput) (*UpsertOutcome, error) {
@@ -356,6 +365,27 @@ func (s *Store) UpsertConnected(ctx context.Context, in UpsertInput) (*UpsertOut
 		))
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
+		}
+		if existing != nil && !in.BoundCredential {
+			var scopedTeam bool
+			if err := tx.QueryRow(ctx, `SELECT owner_kind='org' AND coalesce(session_hash LIKE 'connector:%',false) FROM machines WHERE machine_id=$1`, in.MachineID).Scan(&scopedTeam); err != nil {
+				return err
+			}
+			if scopedTeam {
+				return errForbidden("Team Machine requires its connector credential")
+			}
+		}
+		if in.BoundCredential {
+			if existing == nil || sessHash == nil {
+				return errForbidden("missing Machine registration")
+			}
+			var matches bool
+			if err := tx.QueryRow(ctx, `SELECT session_hash IS NOT DISTINCT FROM $2 FROM machines WHERE machine_id=$1`, in.MachineID, *sessHash).Scan(&matches); err != nil {
+				return err
+			}
+			if !matches {
+				return errForbidden("superseded Machine credential")
+			}
 		}
 		if existing != nil {
 			if existing.OrgID != in.OrgID {
@@ -393,7 +423,7 @@ func (s *Store) UpsertConnected(ctx context.Context, in UpsertInput) (*UpsertOut
 		if fp != nil {
 			oldRow, err := scanMachine(tx.QueryRow(ctx,
 				fmt.Sprintf(`SELECT %s FROM machines
-				 WHERE org_id = $1 AND hardware_fingerprint = $2 AND user_id = $3
+				 WHERE org_id = $1 AND hardware_fingerprint = $2 AND user_id = $3 AND owner_kind='member'
 				 ORDER BY last_seen_at DESC LIMIT 1 FOR UPDATE`, machineSelectColumns),
 				in.OrgID, *fp, in.UserID,
 			))
@@ -454,7 +484,7 @@ func (s *Store) UpsertConnected(ctx context.Context, in UpsertInput) (*UpsertOut
 // Get returns one Machine owned by (orgID, userID) with its approved roots.
 func (s *Store) Get(ctx context.Context, orgID, userID, machineID string) (*MachineRow, error) {
 	m, err := scanMachine(s.pool.QueryRow(ctx,
-		fmt.Sprintf(`SELECT %s FROM machines WHERE machine_id = $1 AND org_id = $2 AND user_id = $3`, machineSelectColumns),
+		fmt.Sprintf(`SELECT %s FROM machines WHERE machine_id = $1 AND org_id = $2 AND user_id = $3 AND owner_kind='member'`, machineSelectColumns),
 		machineID, orgID, userID,
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -473,7 +503,7 @@ func (s *Store) Get(ctx context.Context, orgID, userID, machineID string) (*Mach
 // ListForUser returns all Machines registered to (orgID, userID), ordered by last_connected_at DESC.
 func (s *Store) ListForUser(ctx context.Context, orgID, userID string) ([]MachineRow, error) {
 	rows, err := s.pool.Query(ctx,
-		fmt.Sprintf(`SELECT %s FROM machines WHERE org_id = $1 AND user_id = $2 ORDER BY last_connected_at DESC`, machineSelectColumns),
+		fmt.Sprintf(`SELECT %s FROM machines WHERE org_id = $1 AND user_id = $2 AND owner_kind='member' ORDER BY last_connected_at DESC`, machineSelectColumns),
 		orgID, userID,
 	)
 	if err != nil {
@@ -579,7 +609,7 @@ func (s *Store) AddRoot(ctx context.Context, orgID, userID, machineID, folder, l
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var exists bool
 		if err := tx.QueryRow(ctx,
-			`SELECT EXISTS (SELECT 1 FROM machines WHERE machine_id = $1 AND org_id = $2 AND user_id = $3)`,
+			`SELECT EXISTS (SELECT 1 FROM machines WHERE machine_id = $1 AND org_id = $2 AND user_id = $3 AND owner_kind='member')`,
 			machineID, orgID, userID,
 		).Scan(&exists); err != nil {
 			return err
@@ -664,7 +694,7 @@ func (s *Store) Update(ctx context.Context, orgID, userID, machineID string, pat
 			   os = COALESCE($5, os),
 			   os_version = COALESCE($6, os_version),
 			   app_version = COALESCE($7, app_version)
-			 WHERE machine_id = $1 AND org_id = $2 AND user_id = $3
+			 WHERE machine_id = $1 AND org_id = $2 AND user_id = $3 AND owner_kind='member'
 			 RETURNING %s`, machineSelectColumns),
 			machineID, orgID, userID, label, osName, osVer, appVer,
 		))
@@ -705,7 +735,7 @@ func (s *Store) Deauthorize(ctx context.Context, orgID, userID, machineID string
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var sessHash *string
 		err := tx.QueryRow(ctx,
-			`SELECT session_hash FROM machines WHERE machine_id = $1 AND org_id = $2 AND user_id = $3 FOR UPDATE`,
+			`SELECT session_hash FROM machines WHERE machine_id = $1 AND org_id = $2 AND user_id = $3 AND owner_kind='member' FOR UPDATE`,
 			machineID, orgID, userID,
 		).Scan(&sessHash)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -756,7 +786,7 @@ func (s *Store) TouchLastSeen(ctx context.Context, machineID string) error {
 func (s *Store) Bindable(ctx context.Context, machineID, userID, orgID string) (bool, error) {
 	var ok bool
 	err := s.pool.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM machines WHERE machine_id = $1 AND user_id = $2 AND org_id = $3)`,
+		`SELECT EXISTS (SELECT 1 FROM machines WHERE machine_id = $1 AND user_id = $2 AND org_id = $3 AND owner_kind='member')`,
 		machineID, userID, orgID,
 	).Scan(&ok)
 	return ok, err
@@ -1149,7 +1179,7 @@ func (s *Store) RegisterTeamExecutor(ctx context.Context, orgID, userID string, 
 		   allow_channels      = EXCLUDED.allow_channels,
 		   max_concurrent_runs = EXCLUDED.max_concurrent_runs,
 		   exec_policy_name    = EXCLUDED.exec_policy_name
-		 WHERE machines.org_id = $2
+		 WHERE machines.org_id = $2 AND machines.owner_kind='org'
 		 RETURNING %s`, teamExecutorSelectColumns),
 		machineID, orgID, label, pool, teams, in.AllowChannels, maxRuns, policy, strings.TrimSpace(userID),
 	))
@@ -1190,6 +1220,11 @@ func (s *Store) DeleteTeamExecutor(ctx context.Context, orgID, machineID string)
 			`UPDATE chats SET machine_id = NULL, machine_label = NULL WHERE machine_id = $1 AND org_id = $2`,
 			machineID, orgID,
 		); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE sessions SET revoked_at=now()
+ FROM machines m WHERE m.machine_id=$1 AND m.org_id=$2 AND m.owner_kind='org'
+ AND sessions.token_hash=m.session_hash AND sessions.token_hash LIKE 'connector:%'`, machineID, orgID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx,

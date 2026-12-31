@@ -98,6 +98,11 @@ The desktop shell delivers native OS notifications, an audio chime, and continuo
 
 ## Machines on the socket
 
+The connector exchanges its credential for a one-use ticket bound to its
+Machine ID. The server checks the backing session, organization, registration
+owner and ownership scope. This socket carries Machine operations and replies.
+The application receives display state over its own member socket.
+
 A paired Machine connects to any `guild-server` replica on `/api/v1/ws` with its machine ID and instance ID. It is online exactly while it holds its cluster-wide singleton slot, coordinated across replicas over Core NATS (`guild.machine.presence`, `guild.machine.presence.sync`, `guild.machine.<machine_id>.displace`):
 
 - A second instance is refused with `displaced`.

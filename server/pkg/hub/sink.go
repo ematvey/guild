@@ -54,6 +54,10 @@ func (g *SocketGate) Push(out SocketOutput) []ServerFrame {
 }
 
 var surfaceFrames = map[string]map[string]bool{
+	"machine": {
+		"hello": true, "pong": true, "auth_required": true, "displaced": true, "error": true,
+		"machine_request": true, "tool_dispatch": true, "tool_cancel": true, "harness_control": true,
+	},
 	"work": {
 		"hello": true, "pong": true, "auth_required": true, "displaced": true, "error": true,
 		"workspace_identity": true, "member_profile": true,

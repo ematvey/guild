@@ -6,6 +6,7 @@ import (
 	"errors"
 	"hash/maphash"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -115,6 +116,7 @@ type remoteMachineEntry struct {
 
 // MachineConnectMeta carries paired-Machine metadata provided during WebSocket upgrade.
 type MachineConnectMeta struct {
+	BoundCredential     bool
 	Label               string
 	HardwareFingerprint string
 	OS                  string
@@ -125,6 +127,7 @@ type MachineConnectMeta struct {
 
 // MachineRegistry enforces durable paired-Machine ownership and connect-time persistence.
 type MachineRegistry interface {
+	ConfirmRegistration(ctx context.Context, orgID, userID, machineID, sessionHash string) (personal bool, err error)
 	OwnerOf(ctx context.Context, orgID, machineID string) (ownerUserID string, exists bool, err error)
 	UpsertConnected(ctx context.Context, orgID, userID, machineID string, meta MachineConnectMeta, sessionHash string) error
 }
@@ -142,12 +145,13 @@ type MachineLink interface {
 
 // LiveMember represents one connected browser or paired-Machine WebSocket.
 type LiveMember struct {
-	ConnID  string
-	UserID  string
-	OrgID   string
-	Sink    *SocketSink
-	Label   string
-	Surface string
+	personalMachine atomic.Bool
+	ConnID          string
+	UserID          string
+	OrgID           string
+	Sink            *SocketSink
+	Label           string
+	Surface         string
 
 	userMu          sync.RWMutex
 	user            *auth.User
@@ -1498,6 +1502,12 @@ func (h *LiveHub) machineRequestLocal(ctx context.Context, machineID, orgID, use
 		return nil, ErrMachineOffline
 	}
 	if userID != "" && slot.holder.UserID != userID {
+		h.mu.Unlock()
+		return nil, ErrForeignOwner
+	}
+	// Check the current destination under the same lock as slot selection.
+	// The registration may have changed since the publisher listed Machines.
+	if op == "skills.sync_v1" && !slot.holder.personalMachine.Load() {
 		h.mu.Unlock()
 		return nil, ErrForeignOwner
 	}

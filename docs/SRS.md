@@ -138,12 +138,12 @@ One Rust engine library and CLI workspace (`client/Cargo.toml`,
 `client/crates/app-server/`, linked into `client/src-tauri/`):
 
 **SRS-14 — Machine executor.**
-The backend owns the Machine link (`client/crates/app-server/src/machine_link.rs`):
-one WebSocket to the server, `ToolDispatch` receive, `ToolRegistry` execution,
-`ToolResult` return, identity persistence in `token.json`, and registry
-metadata reporting (fingerprint, OS, app version). The link runs inside the
-GUI app process (single-process design); a headless host can run
-`Guild daemon` as a systemd user unit instead.
+The Go connector (`server/cmd/guild-runner`) owns the Machine WebSocket,
+tool execution, cancellation, Skill synchronization and metadata reporting.
+Each installation runs under its local OS account and holds a credential
+scoped to one registration. The desktop passes enrollment data through a
+private stdin pipe to the bundled executable. The same executable supports
+standalone enrollment, service installation and signed worker updates.
 
 **SRS-15 — File bridge with an explicit allowlist.**
 The `fs.*` verbs (`client/crates/app-server/src/fs_bridge.rs`) are the only
@@ -172,15 +172,14 @@ metadata lives in manifests and sidecars, never inside `SKILL.md`.
 identity + link publication: one `transition` method per mutation (pair,
 identify, sign-out) applies mutate ⇒ persist ⇒ publish; the RPC verbs are
 thin over it. The webview holds its own session token for direct HTTP; the
-backend uses its stored credentials for the Machine socket.
+backend supplies the member session for connector enrollment. The connector
+exchanges it for a Machine credential before saving its service configuration.
 
 **SRS-18 — Agent turns run server-side.**
 Guild admits Turns through `guild-server` (`server/pkg/runtime`) and executes
 every hosted Agent Turn in `guild-worker` (`server/pkg/restateexec`) through
-Restate; the local Rust engine never runs a model loop. The engine executes
-paired-Machine tools dispatched over the Machine link, syncs Skills, and serves
-the `fs.*` file bridge. Its CLI `chat.send` entry point streams a plain Turn
-from the server (`client/crates/app-server/src/chat_stream.rs`).
+Restate; the local Rust engine never runs a model loop. The Rust engine serves the
+webview's `fs.*` file bridge and the local CLI socket.
 
 ## 5. Machine registry + WS transport
 

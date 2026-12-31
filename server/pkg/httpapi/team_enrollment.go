@@ -33,6 +33,9 @@ func (a connectorAccess) enrollTeam(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		if _, err = tx.Exec(ctx, `UPDATE machines SET session_hash=$2 WHERE machine_id=$1`, in.MachineID, hash); err != nil {
+			return err
+		}
 		token, err = a.tickets.SignConnector(hub.ConnectorCredential{MachineID: in.MachineID, Scope: "org", SessionHash: hash})
 		return err
 	})

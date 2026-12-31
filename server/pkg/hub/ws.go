@@ -224,6 +224,10 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 	identity.Surface = surface
 
 	machineID := strings.TrimSpace(q.Get("machine_id"))
+	if identity.MachineID != "" && (identity.MachineID != machineID || surface == "control") {
+		writeWSErr(w, http.StatusForbidden, "forbidden", "connector ticket scope mismatch")
+		return
+	}
 	instanceID := strings.TrimSpace(q.Get("instance_id"))
 	rawLabel := firstNonEmpty(q.Get("machine_name"), q.Get("label"), q.Get("name"), q.Get("hostname"))
 	label := rawLabel
@@ -231,6 +235,7 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 		label = machineID
 	}
 	meta := MachineConnectMeta{
+		BoundCredential:     identity.MachineID != "",
 		Label:               rawLabel,
 		HardwareFingerprint: firstNonEmpty(q.Get("machine_fingerprint"), q.Get("fingerprint")),
 		OS:                  firstNonEmpty(q.Get("machine_os"), q.Get("os")),
@@ -300,6 +305,17 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer h.hub.UnregisterMachine(machineID, member.ConnID)
+		// Recheck after claiming the slot. A concurrent deauthorization either
+		// invalidates this lookup or displaces the registered socket.
+		if h.machines != nil {
+			personal, err := h.machines.ConfirmRegistration(r.Context(), member.OrgID, member.UserID, machineID, identity.SessionHash)
+			if err != nil {
+				sink.Close()
+				_ = conn.Close()
+				return
+			}
+			member.personalMachine.Store(personal)
+		}
 	} else {
 		if !h.hub.RegisterMember(member) {
 			h.logger.Warn("member websocket rejected: socket limit reached",
@@ -672,6 +688,9 @@ func (h *Handler) readerLoop(
 		case "ping":
 			member.Sink.Send(ServerFrame{Type: "pong"})
 		case "sync":
+			if machineID != "" {
+				continue
+			}
 			var req SyncRequest
 			if frame.ChatID != nil {
 				req.ChatID = *frame.ChatID
@@ -690,6 +709,9 @@ func (h *Handler) readerLoop(
 			}
 			enqueueSync(req)
 		case "read":
+			if machineID != "" {
+				continue
+			}
 			if frame.ChatID != nil {
 				enqueueRead(*frame.ChatID)
 			}

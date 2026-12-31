@@ -1,9 +1,4 @@
-// guild-runner is the headless Team Compute Machine daemon for Guild.
-// It runs on shared Linux/GPU boxes, probes hardware (GPU VRAM/util, disk) and
-// external CLI harness health (agy, claude, codex, pi), pushes periodic
-// telemetry to guild-server (which triggers edge-based channel alerts when auth
-// expires or quota runs out), and supervises persistent external harness
-// sessions in flexible working directories.
+// guild-runner connects personal and team Machines to Guild.
 package main
 
 import (
@@ -31,15 +26,19 @@ import (
 )
 
 type runnerConfig struct {
-	ServerURL      string
-	MachineID      string
-	MachineLabel   string
-	Token          string
-	DefaultWorkdir string
-	PollInterval   time.Duration
-	EnabledHarness []string
-	DiskMounts     []string
-	HTTPListenAddr string
+	Personal            bool
+	HardwareFingerprint string
+	OSVersion           string
+	InstanceID          string
+	ServerURL           string
+	MachineID           string
+	MachineLabel        string
+	Token               string
+	DefaultWorkdir      string
+	PollInterval        time.Duration
+	EnabledHarness      []string
+	DiskMounts          []string
+	HTTPListenAddr      string
 }
 
 // HarnessSupervisor supervises persistent external ACP harness sessions
@@ -69,14 +68,6 @@ func (s *HarnessSupervisor) ActiveRuns() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.activeRuns
-}
-
-func processAlive(pid int) bool {
-	if pid <= 0 {
-		return true
-	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
 // ActiveRunDetails returns a snapshot of all currently active external harness
@@ -115,18 +106,18 @@ func (s *HarnessSupervisor) touchRun(runID string, pid int) {
 
 // RunRequest invokes or resumes an external ACP harness session for chat_id.
 type RunRequest struct {
-	ChatID          string                `json:"chat_id"`
-	Harness         string                `json:"harness"`
-	Model           string                `json:"model,omitempty"`
-	Mode            string                `json:"mode,omitempty"`
-	ThoughtLevel    string                `json:"thought_level,omitempty"`
-	ResumeSessionID string                `json:"resume_session_id,omitempty"`
-	StreamID        string                `json:"stream_id,omitempty"`
-	Prompt          string                `json:"prompt"`
-	FallbackPrompt  string                `json:"fallback_prompt,omitempty"`
-	Attachments     []acp.ContentBlock    `json:"attachments,omitempty"`
-	WorkingDir      string                `json:"working_dir,omitempty"`
-	MCPServers      []acp.MCPServerConfig `json:"mcp_servers,omitempty"`
+	ChatID            string                `json:"chat_id"`
+	Harness           string                `json:"harness"`
+	Model             string                `json:"model,omitempty"`
+	Mode              string                `json:"mode,omitempty"`
+	ThoughtLevel      string                `json:"thought_level,omitempty"`
+	ResumeSessionID   string                `json:"resume_session_id,omitempty"`
+	StreamID          string                `json:"stream_id,omitempty"`
+	Prompt            string                `json:"prompt"`
+	FallbackPrompt    string                `json:"fallback_prompt,omitempty"`
+	Attachments       []acp.ContentBlock    `json:"attachments,omitempty"`
+	WorkingDir        string                `json:"working_dir,omitempty"`
+	MCPServers        []acp.MCPServerConfig `json:"mcp_servers,omitempty"`
 	TimeoutMs         int                   `json:"timeout_ms,omitempty"`
 	MaxConcurrentRuns int                   `json:"max_concurrent_runs,omitempty"`
 }
@@ -317,26 +308,6 @@ func probeGPUs(ctx context.Context) []machines.GPUTelemetry {
 		})
 	}
 	return gpus
-}
-
-func probeDisks(mounts []string) []machines.DiskTelemetry {
-	var disks []machines.DiskTelemetry
-	for _, mount := range mounts {
-		mount = strings.TrimSpace(mount)
-		if mount == "" {
-			continue
-		}
-		var st syscall.Statfs_t
-		if err := syscall.Statfs(mount, &st); err != nil {
-			continue
-		}
-		disks = append(disks, machines.DiskTelemetry{
-			Mount:      mount,
-			FreeBytes:  int64(st.Bavail) * int64(st.Bsize),
-			TotalBytes: int64(st.Blocks) * int64(st.Bsize),
-		})
-	}
-	return disks
 }
 
 func harnessDisplayName(h string) string {
@@ -570,7 +541,7 @@ func parseRootSpec(spec string) string {
 	return spec
 }
 
-func enrollRunner(ctx context.Context, client *http.Client, serverURL, enrollToken, machineID, label, pool string, roots []string) (string, string, error) {
+func enrollRunner(ctx context.Context, client *http.Client, serverURL, enrollToken, machineID, label string, roots []string, personal bool) (string, string, error) {
 	base := strings.TrimRight(strings.TrimSpace(serverURL), "/")
 	if base == "" {
 		return "", "", errors.New("--server is required for enroll")
@@ -578,8 +549,37 @@ func enrollRunner(ctx context.Context, client *http.Client, serverURL, enrollTok
 	if strings.TrimSpace(enrollToken) == "" {
 		return "", "", errors.New("--token is required for enroll")
 	}
-	pairBody, _ := json.Marshal(map[string]string{"code": strings.TrimSpace(enrollToken)})
-	pairReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/auth/pair", bytes.NewReader(pairBody))
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if strings.TrimSpace(machineID) == "" {
+		machineID = crypto.UUIDv7()
+	}
+	if strings.TrimSpace(label) == "" {
+		if host, hErr := os.Hostname(); hErr == nil && strings.TrimSpace(host) != "" {
+			label = strings.TrimSpace(host)
+		} else {
+			label = "guild-machine"
+		}
+	}
+
+	if _, err := serviceFor(base, machineID); err != nil {
+		return "", "", err
+	}
+	path := "/api/v1/auth/pair"
+	body := map[string]any{"code": strings.TrimSpace(enrollToken)}
+	if !personal {
+		path = "/api/v1/org/executors/enroll"
+		folders := make([]string, 0, len(roots))
+		for _, root := range roots {
+			folders = append(folders, parseRootSpec(root))
+		}
+		body["roots"] = folders
+		body["machine_id"] = machineID
+		body["label"] = label
+	} else if parts := strings.Split(enrollToken, "|"); len(parts) != 3 || strings.TrimRight(parts[1], "/") != base {
+		return "", "", errors.New("pairing code does not match the selected server")
+	}
+	pairBody, _ := json.Marshal(body)
+	pairReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, bytes.NewReader(pairBody))
 	if err != nil {
 		return "", "", err
 	}
@@ -593,30 +593,23 @@ func enrollRunner(ctx context.Context, client *http.Client, serverURL, enrollTok
 		return "", "", fmt.Errorf("redeem enrollment token returned HTTP %d", pairResp.StatusCode)
 	}
 	var pairResult struct {
-		Token string `json:"token"`
+		MachineID string `json:"machine_id"`
+		Token     string `json:"token"`
 	}
 	if err := json.NewDecoder(pairResp.Body).Decode(&pairResult); err != nil || strings.TrimSpace(pairResult.Token) == "" {
 		return "", "", errors.New("enrollment response missing session token")
 	}
 	sessionTok := strings.TrimSpace(pairResult.Token)
-
-	if strings.TrimSpace(machineID) == "" {
-		machineID = crypto.UUIDv7()
-	}
-	if strings.TrimSpace(label) == "" {
-		if host, hErr := os.Hostname(); hErr == nil && strings.TrimSpace(host) != "" {
-			label = strings.TrimSpace(host)
-		} else {
-			label = "team-executor"
+	if !personal {
+		if pairResult.MachineID != machineID || !strings.HasPrefix(sessionTok, "gmc_") {
+			return "", "", errors.New("invalid Team enrollment response")
 		}
+		return sessionTok, machineID, nil
 	}
-	regBody, _ := json.Marshal(map[string]any{
-		"machine_id":     machineID,
-		"label":          label,
-		"pool":           strings.TrimSpace(pool),
-		"allow_channels": true,
-	})
-	regReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/org/executors", bytes.NewReader(regBody))
+
+	regBody, _ := json.Marshal(map[string]string{"machine_id": machineID, "label": label})
+	endpoint := "/api/v1/machines"
+	regReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+endpoint, bytes.NewReader(regBody))
 	if err != nil {
 		return "", "", err
 	}
@@ -624,11 +617,11 @@ func enrollRunner(ctx context.Context, client *http.Client, serverURL, enrollTok
 	regReq.Header.Set("Authorization", "Bearer "+sessionTok)
 	regResp, err := client.Do(regReq)
 	if err != nil {
-		return "", "", fmt.Errorf("register team executor: %w", err)
+		return "", "", fmt.Errorf("register machine: %w", err)
 	}
 	defer regResp.Body.Close()
 	if regResp.StatusCode >= 300 {
-		return "", "", fmt.Errorf("register team executor returned HTTP %d", regResp.StatusCode)
+		return "", "", fmt.Errorf("register machine returned HTTP %d", regResp.StatusCode)
 	}
 	var regResult struct {
 		MachineID string `json:"machine_id"`
@@ -648,18 +641,60 @@ func enrollRunner(ctx context.Context, client *http.Client, serverURL, enrollTok
 		})
 		rootReq, rErr := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/machines/"+machineID+"/roots", bytes.NewReader(rootBody))
 		if rErr != nil {
-			continue
+			return "", "", rErr
 		}
 		rootReq.Header.Set("Content-Type", "application/json")
 		rootReq.Header.Set("Authorization", "Bearer "+sessionTok)
-		if rootResp, dErr := client.Do(rootReq); dErr == nil {
-			_ = rootResp.Body.Close()
+		rootResp, err := client.Do(rootReq)
+		if err != nil {
+			return "", "", err
+		}
+		rootResp.Body.Close()
+		if rootResp.StatusCode >= 300 {
+			return "", "", fmt.Errorf("register root returned HTTP %d", rootResp.StatusCode)
 		}
 	}
 	return sessionTok, machineID, nil
 }
 
 func main() {
+	if handleUpdateCommand() {
+		return
+	}
+	if err := runnerMain(); err != nil {
+		slog.Error("guild-runner", "err", err)
+		os.Exit(1)
+	}
+}
+
+func runnerMain() error {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "uninstall":
+			flags := flag.NewFlagSet("uninstall", flag.ContinueOnError)
+			server := flags.String("server", os.Getenv("GUILD_SERVER_URL"), "Guild server base URL")
+			id := flags.String("machine-id", os.Getenv("GUILD_MACHINE_ID"), "Machine ID")
+			if err := flags.Parse(os.Args[2:]); err != nil {
+				return err
+			}
+			return uninstall(*server, *id, false)
+		case "attach", "detach":
+			return desktopCommand(os.Args[1], os.Stdin)
+		case "run":
+			if len(os.Args) != 4 || os.Args[2] != "--config" {
+				return errors.New("expected run --config PATH")
+			}
+			var cfg runnerConfig
+			data, err := os.ReadFile(os.Args[3])
+			if err != nil {
+				return err
+			}
+			if err = json.Unmarshal(data, &cfg); err != nil {
+				return err
+			}
+			return serve(cfg)
+		}
+	}
 	enrollMode := len(os.Args) > 1 && os.Args[1] == "enroll"
 	fs := flag.NewFlagSet("guild-runner", flag.ExitOnError)
 	args := os.Args[1:]
@@ -668,10 +703,12 @@ func main() {
 		args = os.Args[2:]
 	}
 	var (
+		personal     = fs.Bool("personal", false, "Enroll as a personal Machine")
+		install      = fs.Bool("install", false, "Install a per-user service")
 		serverURL    = fs.String("server", os.Getenv("GUILD_SERVER_URL"), "Guild server base URL")
-		machineID    = fs.String("machine-id", os.Getenv("GUILD_MACHINE_ID"), "Registered Team Machine ID")
+		machineID    = fs.String("machine-id", os.Getenv("GUILD_MACHINE_ID"), "Registered Machine ID")
 		machineLabel = fs.String("label", os.Getenv("GUILD_MACHINE_LABEL"), "Display label for this machine")
-		pool         = fs.String("pool", os.Getenv("GUILD_RUNNER_POOL"), "Executor pool name")
+
 		token        = fs.String("token", os.Getenv("GUILD_RUNNER_TOKEN"), "Runner bearer or enrollment token")
 		workdir      = fs.String("workdir", os.Getenv("GUILD_RUNNER_WORKDIR"), "Default working directory")
 		harnessesCSV = fs.String("harnesses", "agy,claude,codex,pi", "Comma-separated external harnesses to probe/supervise")
@@ -680,10 +717,12 @@ func main() {
 		listenAddr   = fs.String("listen", os.Getenv("GUILD_RUNNER_LISTEN"), "Optional local HTTP supervisor listen address (e.g. 127.0.0.1:9099)")
 		roots        stringSliceFlag
 	)
+	fs.String("pool", "", "Team pool comes from the enrollment token")
 	fs.Var(&roots, "root", "Approved folder root (may be repeated; optional :worktree|:rw|:ro suffix)")
 	_ = fs.Parse(args)
 
 	resolvedToken := strings.TrimSpace(*token)
+	os.Unsetenv("GUILD_RUNNER_TOKEN")
 	resolvedMachineID := strings.TrimSpace(*machineID)
 	resolvedWorkdir := strings.TrimSpace(*workdir)
 	if resolvedWorkdir == "" && len(roots) > 0 {
@@ -692,7 +731,7 @@ func main() {
 
 	if enrollMode {
 		enrollCtx, enrollCancel := context.WithTimeout(context.Background(), 30*time.Second)
-		sessTok, enrolledID, err := enrollRunner(enrollCtx, &http.Client{Timeout: 15 * time.Second}, *serverURL, resolvedToken, resolvedMachineID, *machineLabel, *pool, roots)
+		sessTok, enrolledID, err := enrollRunner(enrollCtx, &http.Client{Timeout: 15 * time.Second}, *serverURL, resolvedToken, resolvedMachineID, *machineLabel, roots, *personal)
 		enrollCancel()
 		if err != nil {
 			slog.Error("guild-runner enrollment failed", "err", err)
@@ -700,10 +739,11 @@ func main() {
 		}
 		resolvedToken = sessTok
 		resolvedMachineID = enrolledID
-		slog.Info("guild-runner enrolled", "machine_id", resolvedMachineID, "pool", strings.TrimSpace(*pool))
+		slog.Info("guild-runner enrolled", "machine_id", resolvedMachineID)
 	}
 
 	cfg := runnerConfig{
+		Personal:       *personal,
 		ServerURL:      strings.TrimSpace(*serverURL),
 		MachineID:      resolvedMachineID,
 		MachineLabel:   strings.TrimSpace(*machineLabel),
@@ -715,8 +755,28 @@ func main() {
 		HTTPListenAddr: strings.TrimSpace(*listenAddr),
 	}
 
+	if *install {
+		return installService(cfg)
+	}
+	if enrollMode {
+		if err := exchangeCredential(&cfg); err != nil {
+			return err
+		}
+	}
+	return serve(cfg)
+}
+
+func serve(cfg runnerConfig) error {
+	if cfg.Personal && cfg.HTTPListenAddr != "" {
+		return errors.New("personal connector cannot expose harness HTTP")
+	}
+	if cfg.PollInterval <= 0 {
+		return errors.New("invalid telemetry interval")
+	}
+	cfg.InstanceID = crypto.UUIDv7()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	go connectorUpdates(ctx, stop, cfg)
 
 	sup := NewHarnessSupervisor(cfg.DefaultWorkdir)
 	defer sup.CloseAll()
@@ -729,6 +789,11 @@ func main() {
 			_, _ = w.Write([]byte("ok"))
 		})
 		mux.HandleFunc("POST /harness/run", func(w http.ResponseWriter, r *http.Request) {
+			if !updateWork.begin() {
+				http.Error(w, "connector updating", 503)
+				return
+			}
+			defer updateWork.end()
 			var req RunRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				http.Error(w, "invalid json", http.StatusBadRequest)
@@ -761,6 +826,9 @@ func main() {
 	defer ticker.Stop()
 
 	reportOnce := func() {
+		if cfg.Personal {
+			return
+		}
 		tel := machines.MachineTelemetry{
 			GPUs:             probeGPUs(ctx),
 			Disks:            probeDisks(cfg.DiskMounts),
@@ -778,7 +846,7 @@ func main() {
 		select {
 		case <-ctx.Done():
 			slog.Info("guild-runner shutting down")
-			return
+			return nil
 		case <-ticker.C:
 			reportOnce()
 		}

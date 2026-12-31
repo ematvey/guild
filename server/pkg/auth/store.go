@@ -741,7 +741,7 @@ func CreateConnectorSessionTx(ctx context.Context, tx pgx.Tx, userID string, gen
 	if err != nil {
 		return "", err
 	}
-	hash := crypto.SHA256HexString(random)
+	hash := "connector:" + crypto.SHA256HexString(random)
 	_, err = tx.Exec(ctx, `INSERT INTO sessions (token_hash, user_id, expires_at, auth_generation) VALUES ($1, $2, $3, $4)`, hash, userID, time.Now().UTC().Add(sessionTTL), generation)
 	return hash, err
 }
