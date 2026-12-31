@@ -235,18 +235,19 @@ func (s *Store) ListSwarmMessagesInternal(ctx context.Context, orgID, taskID, pa
 				orgID, taskID, parentCommentID, memberID, limit,
 			)
 		} else {
-			q := `SELECT ` + taskCommentColumns + `
+			rows, err = s.pool.Query(ctx,
+				`SELECT `+taskCommentColumns+`
 				 FROM (
-					SELECT ` + taskCommentSelectColumns + taskCommentJoinChats + `
+					SELECT `+taskCommentSelectColumns+taskCommentJoinChats+`
 					WHERE ctc.org_id = $1 AND ctc.task_id = $2
-					  AND (ctc.id = $3 OR ctc.parent_comment_id = $3)`
-			if !includeDMs {
-				q += ` AND ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = ''`
-			}
-			q += ` ORDER BY ctc.created_at DESC, ctc.id DESC LIMIT $4
+					  AND (ctc.id = $3 OR ctc.parent_comment_id = $3)
+					  AND ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = ''
+					ORDER BY ctc.created_at DESC, ctc.id DESC
+					LIMIT $4
 				 ) sub
-				 ORDER BY created_at ASC, id ASC`
-			rows, err = s.pool.Query(ctx, q, orgID, taskID, parentCommentID, limit)
+				 ORDER BY created_at ASC, id ASC`,
+				orgID, taskID, parentCommentID, limit,
+			)
 		}
 	case includeDMs && memberID != "" && crypto.IsUUID(memberID):
 		rows, err = s.pool.Query(ctx,
@@ -262,17 +263,18 @@ func (s *Store) ListSwarmMessagesInternal(ctx context.Context, orgID, taskID, pa
 			orgID, taskID, memberID, limit,
 		)
 	default:
-		q := `SELECT ` + taskCommentColumns + `
+		rows, err = s.pool.Query(ctx,
+			`SELECT `+taskCommentColumns+`
 			 FROM (
-				SELECT ` + taskCommentSelectColumns + taskCommentJoinChats + `
-				WHERE ctc.org_id = $1 AND ctc.task_id = $2`
-		if !includeDMs {
-			q += ` AND ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = ''`
-		}
-		q += ` ORDER BY ctc.created_at DESC, ctc.id DESC LIMIT $3
+				SELECT `+taskCommentSelectColumns+taskCommentJoinChats+`
+				WHERE ctc.org_id = $1 AND ctc.task_id = $2
+				  AND ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = ''
+				ORDER BY ctc.created_at DESC, ctc.id DESC
+				LIMIT $3
 			 ) sub
-			 ORDER BY created_at ASC, id ASC`
-		rows, err = s.pool.Query(ctx, q, orgID, taskID, limit)
+			 ORDER BY created_at ASC, id ASC`,
+			orgID, taskID, limit,
+		)
 	}
 	if err != nil {
 		return nil, err

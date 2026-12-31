@@ -1442,8 +1442,20 @@ func (d *AgentDispatcher) HandleMessage(ctx context.Context, ev AgentTriggerEven
 		return
 	}
 
-	// Tier 3: Cold start / explicit @mention routing.
+	// Tier 3: Explicit @mention routing. Reuse existing thread subscriptions for
+	// already-participating profiles so repeated mentions do not spawn duplicate
+	// execution chats or duplicate subscriptions on the same reply thread.
+	subByProfileID := make(map[string]ThreadSubscription, len(subs))
+	for _, sub := range subs {
+		if _, exists := subByProfileID[sub.ProfileID]; !exists {
+			subByProfileID[sub.ProfileID] = sub
+		}
+	}
 	for _, prof := range matched {
+		if sub, ok := subByProfileID[prof.ID]; ok {
+			d.runSubscribed(ctx, ev, sub, prof, chName, chTopic, rootMessageID, contextMsgs)
+			continue
+		}
 		d.runOne(ctx, ev, prof, chName, chTopic, rootMessageID, contextMsgs)
 	}
 }

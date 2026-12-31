@@ -537,7 +537,9 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 					CallerUserID:   ev.CallerUserID,
 					CallerIsAdmin:  ev.CallerIsAdmin,
 					TriggerSummary: summary,
-					PostFinalText:  member.Role != SwarmRoleLead,
+					// Never auto-echo coalesced wakeup replies to the public board
+					// because the coalesced trigger may include a private peer DM.
+					PostFinalText: false,
 				})
 			}
 		}
