@@ -92,6 +92,7 @@ func (d *Dreamer) RunDream(ctx context.Context, orgID, profileID, trigger string
 	}
 	minEvents := max(1, profile.DreamMinEvents)
 	if trigger == "auto" && len(evidence) < minEvents {
+		_ = d.store.TouchLastDreamAt(ctx, profileID)
 		return nil, nil
 	}
 

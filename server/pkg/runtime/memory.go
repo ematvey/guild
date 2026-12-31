@@ -630,3 +630,14 @@ func (s *Store) ApplyDreamMemoryPatch(ctx context.Context, orgID, profileID stri
 	}
 	return changed, nil
 }
+
+// TouchLastDreamAt records that the background Dreaming scheduler checked
+// profileID without advancing last_dream_cursor, so inactive profiles do not
+// starve active ones at the front of the due queue.
+func (s *Store) TouchLastDreamAt(ctx context.Context, profileID string) error {
+	if s == nil || s.pool == nil || !crypto.IsUUID(profileID) {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE profiles SET last_dream_at = now() WHERE id = $1::uuid`, profileID)
+	return err
+}

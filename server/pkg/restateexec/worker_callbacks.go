@@ -86,7 +86,7 @@ func (c WorkerCallbacks) OnTurnEnded(ctx context.Context, turn SubmitRequest, re
 
 func (c WorkerCallbacks) RunExternalHarness(ctx context.Context, req ExternalHarnessRequest) (ExternalHarnessResult, error) {
 	var result ExternalHarnessResult
-	err := postInternalWithTimeout(ctx, c.URL+ExternalHarnessRunPath, c.InternalKey, req, &result, 4*time.Hour)
+	err := postInternalWithTimeout(ctx, c.URL+ExternalHarnessRunPath, c.InternalKey, req, &result, 0)
 	return result, err
 }
 
@@ -168,8 +168,11 @@ func postInternalWithTimeout(ctx context.Context, endpoint, key string, input, o
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return err

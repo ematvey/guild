@@ -27,6 +27,7 @@ import (
 const (
 	fsListMaxEntries         = 1000
 	maxRunnerExecOutputBytes = 512 * 1024
+	maxRunnerFileReadBytes   = 2 * 1024 * 1024
 )
 
 type limitedBuffer struct {
@@ -796,9 +797,24 @@ func handleMachineRPC(ctx context.Context, op string, rawPayload json.RawMessage
 		if err != nil {
 			return nil, err
 		}
-		data, err := os.ReadFile(full)
+		info, err := os.Stat(full)
 		if err != nil {
 			return nil, err
+		}
+		if info.Size() > maxRunnerFileReadBytes {
+			return nil, fmt.Errorf("file %q exceeds maximum readable size (%d bytes > %d bytes); read a smaller range or use machine_exec", req.Path, info.Size(), maxRunnerFileReadBytes)
+		}
+		f, err := os.Open(full)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		data, err := io.ReadAll(io.LimitReader(f, maxRunnerFileReadBytes+1))
+		if err != nil {
+			return nil, err
+		}
+		if len(data) > maxRunnerFileReadBytes {
+			return nil, fmt.Errorf("file %q exceeds maximum readable size (%d bytes); read a smaller range or use machine_exec", req.Path, maxRunnerFileReadBytes)
 		}
 		if strings.EqualFold(req.Encoding, "base64") || !utf8.Valid(data) {
 			return map[string]any{"data_b64": base64.StdEncoding.EncodeToString(data), "size": len(data)}, nil
@@ -980,6 +996,12 @@ func safeJoinUnder(baseDir, relPath string) (string, error) {
 		}
 		if !os.IsNotExist(evalErr) {
 			return "", evalErr
+		}
+		// Distinguish genuinely missing path components from dangling symlinks:
+		// EvalSymlinks returns ENOENT for a dangling symlink, which would
+		// otherwise allow project_write to create a file outside the approved root.
+		if fi, lerr := os.Lstat(probe); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("path contains a dangling symlink")
 		}
 		parent := filepath.Dir(probe)
 		if parent == probe {

@@ -79,8 +79,7 @@ func channelTaskToolDefinitions() []toolDefinition {
 					},
 					"status": map[string]any{
 						"type":        "string",
-						"enum":        []string{"queued", "in_progress", "blocked", "needs_review", "done"},
-						"description": "Optional task status filter.",
+						"description": "Optional task status filter (built-in: 'queued', 'in_progress', 'blocked', 'needs_review', 'done', or any custom board column slug).",
 					},
 					"mine": map[string]any{
 						"type":        "boolean",
@@ -126,8 +125,7 @@ func channelTaskToolDefinitions() []toolDefinition {
 					},
 					"status": map[string]any{
 						"type":        "string",
-						"enum":        []string{"queued", "in_progress", "blocked", "needs_review", "done"},
-						"description": "Initial status (defaults to 'queued').",
+						"description": "Initial status (defaults to 'queued'; accepts built-in statuses 'queued', 'in_progress', 'blocked', 'needs_review', 'done', or any custom board column slug).",
 					},
 					"assignee_type": map[string]any{
 						"type":        "string",
@@ -217,8 +215,7 @@ func channelTaskToolDefinitions() []toolDefinition {
 					},
 					"status": map[string]any{
 						"type":        "string",
-						"enum":        []string{"queued", "in_progress", "blocked", "needs_review", "done"},
-						"description": "Updated task status.",
+						"description": "Updated task status (built-in: 'queued', 'in_progress', 'blocked', 'needs_review', 'done', or any custom board column slug).",
 					},
 					"assignee_type": map[string]any{
 						"type":        "string",

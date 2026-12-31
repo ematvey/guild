@@ -160,3 +160,31 @@ func TestLimitedBuffer_BoundsOutputWithOmissionIndicator(t *testing.T) {
 		t.Fatalf("unexpected limitedBuffer output: %q", got)
 	}
 }
+
+func TestSafeJoinUnder_RejectsDanglingSymlink(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(filepath.Join(outside, "nonexistent.txt"), filepath.Join(root, "dangling.txt")); err != nil {
+		t.Fatalf("symlink dangling: %v", err)
+	}
+	if _, err := safeJoinUnder(root, "dangling.txt"); err == nil {
+		t.Fatalf("expected dangling symlink to be rejected")
+	}
+}
+
+func TestHandleToolDispatch_ProjectReadRejectsOversizedFile(t *testing.T) {
+	dir := t.TempDir()
+	big := make([]byte, maxRunnerFileReadBytes+1024)
+	if err := os.WriteFile(filepath.Join(dir, "huge.log"), big, 0o644); err != nil {
+		t.Fatalf("write huge.log: %v", err)
+	}
+	rawArgs, _ := json.Marshal(map[string]any{"path": "huge.log"})
+	content, isErr := handleToolDispatch(context.Background(), wsMachineFrame{
+		Name:    "project_read",
+		Workdir: dir,
+		Args:    rawArgs,
+	}, nil)
+	if !isErr {
+		t.Fatalf("expected oversized project_read to return isErr=true, got ok (%d bytes)", len(content))
+	}
+}

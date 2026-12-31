@@ -716,7 +716,7 @@ func (s *Store) CompleteSwarmMemberTurn(ctx context.Context, orgID, taskID, memb
 		finalStatus := targetStatus
 		if finalStatus == "" {
 			finalStatus = curStatus
-		} else if finalStatus == SwarmStatusIdle && (curStatus == SwarmStatusDone || curStatus == SwarmStatusPaused) {
+		} else if (finalStatus == SwarmStatusIdle || finalStatus == SwarmStatusFailed) && (curStatus == SwarmStatusDone || curStatus == SwarmStatusPaused) {
 			finalStatus = curStatus
 		}
 
