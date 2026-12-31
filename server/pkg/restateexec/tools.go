@@ -225,8 +225,12 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 	var cancelErr error
 	var replacedSandbox SandboxRef
 	var hasPendingMachine, hasPendingMutatingMachine bool
+	var hasPendingSandbox, hasPendingMutatingSandbox bool
 	isMutatingMachineTool := func(name string) bool {
 		return name == "machine_edit" || name == "machine_write" || name == "machine_exec"
+	}
+	isMutatingSandboxTool := func(name string) bool {
+		return name == "edit" || name == "write" || name == "bash"
 	}
 	drainPending := func() {
 		if len(pending) == 0 {
@@ -250,6 +254,8 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 			futures = nil
 			hasPendingMachine = false
 			hasPendingMutatingMachine = false
+			hasPendingSandbox = false
+			hasPendingMutatingSandbox = false
 			return
 		}
 		for future, err := range restate.Wait(ctx, append(futures, stop)...) {
@@ -332,6 +338,8 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 		futures = nil
 		hasPendingMachine = false
 		hasPendingMutatingMachine = false
+		hasPendingSandbox = false
+		hasPendingMutatingSandbox = false
 	}
 	for i, call := range calls {
 		stopped, stopErr := stop.Peek()
@@ -344,11 +352,13 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 		}
 		// Drain any already-launched parallel tool calls before blocking on an
 		// interactive ask_user prompt, or before dispatching a mutating Machine
-		// tool (e.g. machine_edit / machine_write / machine_exec) that could
-		// race with an in-flight Machine read/edit on the same files.
+		// or cloud-sandbox tool that could race with an in-flight read/edit on
+		// the same files.
 		needsDrain := (call.Name == "ask_user" && len(pending) > 0) ||
 			(isMutatingMachineTool(call.Name) && hasPendingMachine) ||
-			(strings.HasPrefix(call.Name, "machine_") && hasPendingMutatingMachine)
+			(strings.HasPrefix(call.Name, "machine_") && hasPendingMutatingMachine) ||
+			(isMutatingSandboxTool(call.Name) && hasPendingSandbox) ||
+			(isSandboxTool(call.Name) && hasPendingMutatingSandbox)
 		if needsDrain {
 			drainPending()
 			if cancelErr != nil {
@@ -401,6 +411,12 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 		case st.execFuture != nil:
 			pending[st.execFuture] = pendingEntry{index: i, kind: pendingExec}
 			futures = append(futures, st.execFuture)
+			if isSandboxTool(call.Name) {
+				hasPendingSandbox = true
+				if isMutatingSandboxTool(call.Name) {
+					hasPendingMutatingSandbox = true
+				}
+			}
 		case st.immediate != nil:
 			outcomes[i] = *st.immediate
 		}
