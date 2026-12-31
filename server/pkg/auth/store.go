@@ -734,6 +734,18 @@ func (s *Store) LookupSession(ctx context.Context, token string) (*User, error) 
 	return s.ValidateSession(ctx, token)
 }
 
+// CreateConnectorSessionTx stores only a random session hash. No member
+// bearer is created or returned. The caller signs a Machine-scoped credential.
+func CreateConnectorSessionTx(ctx context.Context, tx pgx.Tx, userID string, generation int64) (string, error) {
+	random, err := crypto.RandomToken()
+	if err != nil {
+		return "", err
+	}
+	hash := crypto.SHA256HexString(random)
+	_, err = tx.Exec(ctx, `INSERT INTO sessions (token_hash, user_id, expires_at, auth_generation) VALUES ($1, $2, $3, $4)`, hash, userID, time.Now().UTC().Add(sessionTTL), generation)
+	return hash, err
+}
+
 // CreateSessionForCredential mints a new session stamped with a captured auth_generation.
 func (s *Store) CreateSessionForCredential(ctx context.Context, userID string, authGeneration int64) (string, error) {
 	token, err := crypto.RandomToken()
@@ -976,7 +988,7 @@ func (s *Store) RedeemPairingToken(ctx context.Context, secret string) (string, 
 	var authGen int64
 	err := s.pool.QueryRow(ctx,
 		`UPDATE pairing_tokens SET used_at = now()
-		 WHERE secret_hash = $1 AND used_at IS NULL AND expires_at > now()
+		 WHERE secret_hash = $1 AND owner_kind = 'member' AND used_at IS NULL AND expires_at > now()
 		 RETURNING org_id::text, user_id::text, auth_generation`,
 		crypto.SHA256HexString(secret),
 	).Scan(&orgID, &userID, &authGen)
