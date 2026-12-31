@@ -157,19 +157,9 @@
         {
           "where": "client/crates/protocol/src/api.rs",
           "role": "wire"
-        },
-        {
-          "where": "client/crates/guild-core/src/tools/mod.rs",
-          "role": "domain"
         }
       ],
-      "translations": [
-        {
-          "from": "domain",
-          "to": "wire",
-          "at": "client/crates/guild-core/src/tools/mod.rs"
-        }
-      ]
+      "translations": []
     },
     {
       "id": "registry-bundle",
@@ -184,7 +174,9 @@
         "ToolsManifest",
         "DeclaredTool",
         "TriggerSpec",
-        "FieldSpec"
+        "FieldSpec",
+        "SkillEntry",
+        "SkillProvenance"
       ],
       "aliases": [
         "bundle",
@@ -194,9 +186,19 @@
         {
           "where": "client/crates/protocol/src/registry.rs",
           "role": "wire"
+        },
+        {
+          "where": "client/crates/app-server/src/registry_client.rs",
+          "role": "domain"
         }
       ],
-      "translations": []
+      "translations": [
+        {
+          "from": "wire",
+          "to": "domain",
+          "at": "client/crates/app-server/src/registry_client.rs"
+        }
+      ]
     },
     {
       "id": "message",

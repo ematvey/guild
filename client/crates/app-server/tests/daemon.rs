@@ -9,7 +9,6 @@ use guild_app_server::daemon::{
     run_daemon_shared, run_daemon_shared_reclaiming, try_connect_at, Pair,
 };
 use guild_app_server::jsonrpc_loop::{EngineState, Shared};
-use guild_app_server::machine_link::MachineLinkConfig;
 use protocol::rpc::Request;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -218,14 +217,9 @@ async fn daemon_binds_shares_survives_and_shuts_down() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// Regression (review round 1 auth-propagation gap): the GUI host owns the
-/// CLI socket and the machine link exactly while it hosts. It must wait
-/// (no bind, no link) while another daemon owns the endpoint, take over
-/// when that owner retires, PARK (no rebind, no link) while the systemd
-/// unit is active — install's retirement hands the socket to the unit —
-/// and reclaim + relink when the unit stops.
+/// The GUI yields the CLI socket to the user unit and reclaims it on exit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn reclaiming_host_parks_while_the_unit_is_active_and_relinks_when_it_stops() {
+async fn reclaiming_host_parks_while_the_unit_is_active_and_reclaims_when_it_stops() {
     let dir = std::env::temp_dir().join(format!("guild-daemon-reclaim-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("reclaim.sock");
@@ -249,27 +243,7 @@ async fn reclaiming_host_parks_while_the_unit_is_active_and_relinks_when_it_stop
     }
     let mut a = a.expect("first daemon reachable");
 
-    // The GUI host's machine link points at a mock server whose ticket
-    // endpoint counts mints: every link task that starts mints one ticket
-    // (the 401 answer then parks it on the slow auth backoff).
-    let hub = wiremock::MockServer::start().await;
-    wiremock::Mock::given(wiremock::matchers::method("POST"))
-        .and(wiremock::matchers::path("/api/v1/ws/ticket"))
-        .respond_with(wiremock::ResponseTemplate::new(401))
-        .mount(&hub)
-        .await;
     let gui = Shared::new(EngineState::default());
-    gui.links.publish(
-        &hub.uri(),
-        Some(MachineLinkConfig {
-            base_url: hub.uri(),
-            token: "tok".into(),
-            machine_id: "machine-1".into(),
-            client_id: "client-1".into(),
-            machine_name: "box".into(),
-        }),
-    );
-
     // The second host (the GUI's) waits instead of giving up: while the
     // endpoint is owned it must NOT bind, and the first daemon keeps
     // serving.
@@ -281,8 +255,6 @@ async fn reclaiming_host_parks_while_the_unit_is_active_and_relinks_when_it_stop
         a.call("daemon.hello", serde_json::json!({}))["result"]["version"].is_string(),
         "the owner must keep serving while the waiter waits"
     );
-    assert_eq!(ticket_mints(&hub).await, 0, "a parked host runs no link");
-
     // Retire the first daemon: the waiter must bind and take over.
     a.call("daemon.shutdown", serde_json::json!({}));
     tokio::time::timeout(Duration::from_secs(5), first)
@@ -294,10 +266,6 @@ async fn reclaiming_host_parks_while_the_unit_is_active_and_relinks_when_it_stop
     let mut b = wait_for_host(&path)
         .await
         .expect("the reclaiming host must take over");
-    wait_for_mints(&hub, 1)
-        .await
-        .expect("the first host cycle runs the machine link");
-
     // The unit comes up and install retires the GUI's host: it must park —
     // no rebind while the unit is active, even past the reclaim grace.
     guild_app_server::daemon_install::set_unit_active_override(Some(true));
@@ -314,9 +282,6 @@ async fn reclaiming_host_parks_while_the_unit_is_active_and_relinks_when_it_stop
         try_connect_at(&path).is_err(),
         "the GUI host must not rebind while the unit is active"
     );
-    let parked_mints = ticket_mints(&hub).await;
-    assert_eq!(parked_mints, 1, "the retired host's link went down with it");
-
     // The unit stops (uninstall or daemon death): the GUI host reclaims
     // the socket and hosts again.
     guild_app_server::daemon_install::set_unit_active_override(Some(false));
@@ -328,12 +293,6 @@ async fn reclaiming_host_parks_while_the_unit_is_active_and_relinks_when_it_stop
         c.call("daemon.hello", serde_json::json!({}))["result"]["protocol"].as_u64() == Some(1),
         "the reclaimed host is a full daemon"
     );
-    // The reclaimed host cycle relinks: a fresh link task starts and mints
-    // a new ticket without any new auth publish.
-    wait_for_mints(&hub, parked_mints + 1)
-        .await
-        .expect("the reclaimed host cycle runs the machine link again");
-
     // Retire once more for cleanup: the host parks again (unit "active"),
     // and dies with the test runtime — it never exits on shutdown.
     guild_app_server::daemon_install::set_unit_active_override(Some(true));
@@ -350,27 +309,6 @@ async fn reclaiming_host_parks_while_the_unit_is_active_and_relinks_when_it_stop
     // host-spawning tests in this binary rely on any value being safe.
     let _ = std::fs::remove_dir_all(&dir);
     drop(second);
-}
-
-/// How many WS tickets the mock hub has minted.
-async fn ticket_mints(hub: &wiremock::MockServer) -> usize {
-    hub.received_requests()
-        .await
-        .unwrap_or_default()
-        .iter()
-        .filter(|r| r.url.path() == "/api/v1/ws/ticket")
-        .count()
-}
-
-/// Polls until the mock hub has minted at least `n` tickets.
-async fn wait_for_mints(hub: &wiremock::MockServer, n: usize) -> Option<()> {
-    for _ in 0..100 {
-        if ticket_mints(hub).await >= n {
-            return Some(());
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    None
 }
 
 /// Polls until a daemon answers hello on `path`.

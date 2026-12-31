@@ -1,4 +1,4 @@
-//! The engine's diagnostic trace, shared by the daemon, the machine link
+//! The engine's diagnostic trace, shared by the daemon
 //! and the desktop shell's rpc bridge: one line per step in
 //! `<user cache dir>/guild/guild-trace.log` (owner-only, size-capped).
 //! Off by default. Two gates, either enables: `GUILD_DAEMON_TRACE=1` in the

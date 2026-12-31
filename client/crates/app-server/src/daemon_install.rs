@@ -46,13 +46,13 @@ fn unit_bin() -> anyhow::Result<PathBuf> {
 /// expansion leaves the path intact; `daemon` is the run mode of the same
 /// binary. Restart=always with a 5 s pause: a clean shutdown (a
 /// stale-build client telling the daemon to exit) must not leave the
-/// executor down — the unit re-spawns whatever binary the ExecStart now
+/// CLI down — the unit re-spawns whatever binary the ExecStart now
 /// resolves to, and a symlink-repoint upgrade converges on the next
 /// restart.
 pub fn unit_contents(bin: &Path) -> String {
     format!(
         "[Unit]\n\
-         Description=Guild per-user daemon (shared engine, machine link)\n\
+         Description=Guild per-user daemon (shared CLI engine)\n\
          \n\
          [Service]\n\
          ExecStart=\"{}\" daemon\n\
@@ -116,8 +116,7 @@ pub fn set_unit_active_override(active: Option<bool>) {
     UNIT_ACTIVE_OVERRIDE.store(active.map(i8::from).unwrap_or(-1), Ordering::SeqCst);
 }
 
-/// Whether the unit daemon owns (or is about to own) the daemon socket and
-/// the machine link: `active`/`activating` both count — a unit that is
+/// Whether the unit daemon owns (or is about to own) the CLI socket: `active`/`activating` both count — a unit that is
 /// starting is about to bind, and rebinding under it would make its daemon
 /// exit-and-restart against this process forever. Everything else (inactive,
 /// failed, no systemd on the host) means the socket is up for grabs.

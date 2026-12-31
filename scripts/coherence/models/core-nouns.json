@@ -193,7 +193,9 @@
         "EngineState",
         "StoredSession",
         "AuthState",
-        "AuthChange"
+        "AuthChange",
+        "WorkspaceInfo",
+        "WorkspaceStore"
       ],
       "aliases": [
         "login-token"

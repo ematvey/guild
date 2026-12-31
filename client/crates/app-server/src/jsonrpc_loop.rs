@@ -1,7 +1,7 @@
 //! JSON-RPC line loop — the dispatch surface of the local engine, served
 //! to the desktop webview in-process and to CLI verbs over the local socket.
-//! Agent turns run server-side; the engine owns the session, the machine
-//! link (dispatched tools, skills sync), and the local file bridge.
+//! Agent turns run server-side; the engine owns the session, connector
+//! enrollment, and the local file bridge.
 //!
 //! Methods: `pair`, `session.*`, `workspace.*`, `machine.identify`,
 //! `registry.*`, `fs.*` (the file bridge), `daemon.hello` /
@@ -68,10 +68,7 @@ pub struct Shared {
     pub session: Arc<Mutex<EngineState>>,
     /// Set true by `daemon.shutdown`; the daemon's accept loop watches it.
     pub shutdown: Arc<tokio::sync::watch::Sender<bool>>,
-    /// The machine-link registry: one config channel per live workspace.
-    /// Publish a config to connect that workspace's executor link, `None`
-    /// (or `drop_link`) to tear it down. Each host cycle's supervisor opens
-    /// its own spawn feed on it.
+    /// Desired and applied connector enrollments.
     pub links: LinkRegistry,
     /// The session store's path (token.json). Injected by tests so they
     /// never touch the developer's real store; the daemon leaves it None
@@ -90,12 +87,33 @@ impl Shared {
         }
     }
 
-    /// Republishes every workspace's machine-link config from the session's
-    /// auth state. A workspace connects when it is logged in AND the webview
-    /// reported its machine identity. Called after every auth transition
-    /// (inside `AuthState::transition`) and at boot.
-    pub fn publish_machine_link(&self) {
-        self.session.guard().auth.publish(&self.links);
+    /// Start enrollment independently of the local CLI socket. The GUI
+    /// continues to own its auth transitions while the socket is parked.
+    pub fn with_bundled_connector(mut self) -> anyhow::Result<Self> {
+        self.links = LinkRegistry::bundled()?;
+        let mut auth = self.session.guard();
+        auth.auth.publish(&self.links);
+        let expired: Vec<_> = auth
+            .auth
+            .workspaces()
+            .1
+            .into_iter()
+            .filter(|row| !row.has_token)
+            .filter_map(|row| Some((row.base_url, auth.auth.machine_id()?.to_owned())))
+            .collect();
+        drop(auth);
+        let links = self.links.clone();
+        tokio::spawn(async move {
+            if let Err(e) = links.sync(None).await {
+                eprintln!("guild: connector enrollment failed: {e}");
+            }
+            for pair in expired {
+                if let Err(e) = links.sync(Some(pair)).await {
+                    eprintln!("guild: connector detach failed: {e}");
+                }
+            }
+        });
+        Ok(self)
     }
 }
 
@@ -453,11 +471,13 @@ async fn machine_identify_with_store(
     out_tx: mpsc::UnboundedSender<Value>,
     store_path: Option<PathBuf>,
 ) {
-    let result = (|| -> anyhow::Result<Response> {
+    let result: anyhow::Result<Response> = async {
         let machine_id = param(&req, "machine_id")?.to_string();
         auth_change_with_store(&shared, AuthChange::Identify { machine_id }, store_path)?;
+        shared.links.sync(None).await?;
         Ok(Response::ok(req.id, json!({ "ok": true })))
-    })();
+    }
+    .await;
     let _ = out_tx.send(response_value(req.id, result));
 }
 
@@ -468,12 +488,18 @@ async fn machine_identify_with_store(
 /// next login). Thin over `AuthState::transition`.
 async fn session_clear(shared: Shared, req: Request, out_tx: mpsc::UnboundedSender<Value>) {
     let target = optional_param(&req, "base_url").map(|b| crate::session_store::normalize_base(&b));
-    let cloud = {
+    let (cloud, removed) = {
         let s = shared.session.guard();
-        match target.as_deref() {
+        let removed = target
+            .as_deref()
+            .or_else(|| s.auth.active_base())
+            .zip(s.auth.machine_id())
+            .map(|(base, id)| (base.to_string(), id.to_string()));
+        let cloud = match target.as_deref() {
             Some(base) => s.auth.cloud_of(base).cloned(),
             None => s.auth.cloud().cloned(),
-        }
+        };
+        (cloud, removed)
     };
     if let Some(cloud) = cloud {
         let _ = cloud
@@ -491,7 +517,10 @@ async fn session_clear(shared: Shared, req: Request, out_tx: mpsc::UnboundedSend
         Some(base_url) => AuthChange::SignOutWorkspace { base_url },
         None => AuthChange::SignOut,
     };
-    let result = auth_change(&shared, change).map(|_| Response::ok(req.id, json!({ "ok": true })));
+    let persisted = auth_change(&shared, change);
+    let result = persisted
+        .and(shared.links.sync(removed).await)
+        .map(|_| Response::ok(req.id, json!({ "ok": true })));
     let _ = out_tx.send(response_value(req.id, result));
 }
 
@@ -558,6 +587,11 @@ async fn adopt_login_with_identity(
         .or_else(|| shared.session.guard().auth.machine_id().map(str::to_owned))
         .unwrap_or_else(|| Uuid::now_v7().to_string());
     auth_change_with_store(shared, AuthChange::Identify { machine_id }, store.clone())?;
+    // The member session remains usable when service installation
+    // fails. machine.identify retries enrollment and reports failures.
+    if let Err(e) = shared.links.sync(None).await {
+        eprintln!("guild: connector enrollment failed: {e}");
+    }
     // The switcher's identity data (name + logo) rides the fresh token;
     // best-effort, after the session is fully adopted. The fetch runs with
     // the session lock released: the guard is a std::sync::Mutex, and
