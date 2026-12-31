@@ -292,6 +292,96 @@ func (s *Store) ListSwarmMessagesInternal(ctx context.Context, orgID, taskID, pa
 	return out, rows.Err()
 }
 
+// ListSwarmMessagesAfterInternal returns the next contiguous batch of unread
+// task board messages and DMs involving memberID strictly after the given
+// watermark, ordered ascending by created_at. Ties on the batch's boundary
+// timestamp are included together so advancing the watermark to the last
+// returned message's created_at never skips a sibling message with the same
+// timestamp. The returned bool reports whether additional unread messages
+// remain beyond this batch.
+func (s *Store) ListSwarmMessagesAfterInternal(ctx context.Context, orgID, taskID, memberID string, after time.Time, limit int) ([]TaskComment, bool, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+	hasMember := memberID != "" && crypto.IsUUID(memberID)
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if hasMember {
+		rows, err = s.pool.Query(ctx,
+			`SELECT `+taskCommentColumns+`
+			 FROM (
+				SELECT `+taskCommentSelectColumns+taskCommentJoinChats+`
+				WHERE ctc.org_id = $1 AND ctc.task_id = $2
+				  AND ctc.created_at > $4
+				  AND ((ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = '') OR ctc.recipient_member_id = $3 OR ctc.sender_member_id = $3)
+				ORDER BY ctc.created_at ASC
+				FETCH FIRST $5 ROWS WITH TIES
+			 ) sub
+			 ORDER BY created_at ASC, id ASC`,
+			orgID, taskID, memberID, after, limit,
+		)
+	} else {
+		rows, err = s.pool.Query(ctx,
+			`SELECT `+taskCommentColumns+`
+			 FROM (
+				SELECT `+taskCommentSelectColumns+taskCommentJoinChats+`
+				WHERE ctc.org_id = $1 AND ctc.task_id = $2
+				  AND ctc.created_at > $3
+				  AND ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = ''
+				ORDER BY ctc.created_at ASC
+				FETCH FIRST $4 ROWS WITH TIES
+			 ) sub
+			 ORDER BY created_at ASC, id ASC`,
+			orgID, taskID, after, limit,
+		)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+
+	out := make([]TaskComment, 0)
+	for rows.Next() {
+		c, scanErr := scanTaskComment(rows)
+		if scanErr != nil {
+			return nil, false, scanErr
+		}
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	if len(out) < limit {
+		return out, false, nil
+	}
+	lastAt := out[len(out)-1].CreatedAt
+	var hasMore bool
+	if hasMember {
+		_ = s.pool.QueryRow(ctx,
+			`SELECT EXISTS(
+				SELECT 1 FROM channel_task_comments ctc
+				WHERE ctc.org_id = $1 AND ctc.task_id = $2
+				  AND ctc.created_at > $4
+				  AND ((ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = '') OR ctc.recipient_member_id = $3 OR ctc.sender_member_id = $3)
+			)`,
+			orgID, taskID, memberID, lastAt,
+		).Scan(&hasMore)
+	} else {
+		_ = s.pool.QueryRow(ctx,
+			`SELECT EXISTS(
+				SELECT 1 FROM channel_task_comments ctc
+				WHERE ctc.org_id = $1 AND ctc.task_id = $2
+				  AND ctc.created_at > $3
+				  AND ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = ''
+			)`,
+			orgID, taskID, lastAt,
+		).Scan(&hasMore)
+	}
+	return out, hasMore, nil
+}
+
 // PostTaskComment adds a human comment to taskID after verifying write permission and notifies subscribers.
 func (s *Store) PostTaskComment(ctx context.Context, orgID, userID string, isAdmin bool, taskID, body string) (TaskComment, error) {
 	return s.PostTaskCommentThreaded(ctx, orgID, userID, isAdmin, taskID, body, "")

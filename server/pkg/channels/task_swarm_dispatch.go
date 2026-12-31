@@ -142,8 +142,16 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	runCtx, cancel := d.runContext(ctx)
 	defer cancel()
 
-	recentMsgs, _ := d.store.ListSwarmMessagesInternal(runCtx, ev.OrgID, ev.TaskID, "", member.ID, true, 30)
 	isResumed := member.ChatID != nil && strings.TrimSpace(*member.ChatID) != "" && member.TurnCount > 1
+	var (
+		msgsToShow     []TaskComment
+		hasMoreUnread  bool
+	)
+	if isResumed && !prevConsumedAt.IsZero() {
+		msgsToShow, hasMoreUnread, _ = d.store.ListSwarmMessagesAfterInternal(runCtx, ev.OrgID, ev.TaskID, member.ID, prevConsumedAt, 30)
+	} else {
+		msgsToShow, _ = d.store.ListSwarmMessagesInternal(runCtx, ev.OrgID, ev.TaskID, "", member.ID, true, 30)
+	}
 
 	var b strings.Builder
 	if isResumed {
@@ -185,27 +193,22 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 			}())
 		}
 	}
-	msgsToShow := recentMsgs
-	if isResumed && !prevConsumedAt.IsZero() {
-		delta := make([]TaskComment, 0, len(recentMsgs))
-		for _, c := range recentMsgs {
-			if c.CreatedAt.After(prevConsumedAt) {
-				delta = append(delta, c)
-			}
-		}
-		msgsToShow = delta
-	}
 	maxConsumedAt := prevConsumedAt
 	for _, c := range msgsToShow {
 		if c.CreatedAt.After(maxConsumedAt) {
 			maxConsumedAt = c.CreatedAt
 		}
 	}
-	if ev.TriggerMessage != nil && ev.TriggerMessage.CreatedAt.After(maxConsumedAt) {
+	// Only advance to TriggerMessage when no earlier unread messages remain, so
+	// a newer trigger can never jump the watermark past undelivered messages.
+	if !hasMoreUnread && ev.TriggerMessage != nil && ev.TriggerMessage.CreatedAt.After(maxConsumedAt) {
 		maxConsumedAt = ev.TriggerMessage.CreatedAt
 	}
 	if !maxConsumedAt.IsZero() && maxConsumedAt.After(prevConsumedAt) {
 		_ = d.store.AdvanceSwarmMemberConsumedAt(runCtx, ev.OrgID, ev.TaskID, member.ID, maxConsumedAt)
+	}
+	if hasMoreUnread {
+		_, _ = d.store.MarkSwarmMemberPendingWakeup(runCtx, ev.OrgID, ev.TaskID, member.ID, "Remaining unread board messages & DMs")
 	}
 	if len(msgsToShow) > 0 {
 		if isResumed {
@@ -230,6 +233,9 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 			} else {
 				fmt.Fprintf(&b, "%s[%s]: %s\n", prefix, speaker, strings.TrimSpace(c.Body))
 			}
+		}
+		if hasMoreUnread {
+			b.WriteString("(More unread messages remain and will be delivered in the next turn; you can also call task_swarm_read.)\n")
 		}
 	}
 	if member.DelegationID != "" {
