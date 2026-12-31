@@ -293,3 +293,50 @@ func TestPauseRacesSwarmCompletion(t *testing.T) {
 		}
 	}
 }
+
+func TestSupersededFinalReplyLeavesNewTurnWorking(t *testing.T) {
+	s, org, user, _, _, profile, ch, _ := setupTasksFixture(t)
+	ctx := context.Background()
+	task, err := s.CreateTask(ctx, org, user, false, ch, channels.CreateTaskInput{Title: "Review", Status: "in_progress"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead, err := s.EnsureSwarmLead(ctx, org, task.ID, profile, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := s.AddSwarmMember(ctx, org, task.ID, channels.AddSwarmMemberInput{ProfileID: profile, SupervisorID: lead.ID, Brief: "Verify", OutputSchema: json.RawMessage(`{"type":"boolean"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &recordingSwarmRunner{replyFn: func(call swarmRunCall) channels.HeadlessRunResult {
+		// Resume and claim a new turn before the old response reaches the dispatcher.
+		for _, status := range []string{"paused", "idle"} {
+			if _, err := s.UpdateSwarmMemberState(ctx, org, task.ID, w.ID, status, "", false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, claimed, err := s.ClaimSwarmMemberForTurn(ctx, org, task.ID, w.ID); err != nil || !claimed {
+			t.Fatalf("claim replacement turn: claimed=%t err=%v", claimed, err)
+		}
+		return channels.HeadlessRunResult{Status: "completed", FinalText: `{"assignment_id":"` + w.DelegationID + `","result":true}`}
+	}}
+	channels.NewAgentDispatcher(s, nil, runner, nil).DispatchSwarmMember(ctx, channels.SwarmDispatchEvent{OrgID: org, TaskID: task.ID, MemberID: w.ID, CallerUserID: user})
+	state, err := s.GetTaskSwarmInternal(ctx, org, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range state.Members {
+		if m.ID != w.ID {
+			continue
+		}
+		if m.Status != channels.SwarmStatusWorking || m.TurnCount != 2 {
+			t.Fatalf("replacement turn: status=%s turn=%d", m.Status, m.TurnCount)
+		}
+		if _, err := s.SubmitDelegation(ctx, org, task.ID, w.ID, w.DelegationID, false); err != nil {
+			t.Fatalf("replacement could not settle assignment: %v", err)
+		}
+		return
+	}
+	t.Fatal("worker missing")
+}

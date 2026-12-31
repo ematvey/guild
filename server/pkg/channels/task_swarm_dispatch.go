@@ -348,7 +348,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		if json.Unmarshal([]byte(replyBody), &envelope) == nil && envelope.ID == member.DelegationID && envelope.Result != nil {
 			var value any
 			if rejection = json.Unmarshal(envelope.Result, &value); rejection == nil {
-				resultParent, rejection = d.store.SubmitDelegation(postCtx, ev.OrgID, task.ID, member.ID, member.DelegationID, value)
+				resultParent, rejection = d.store.submitDelegation(postCtx, ev.OrgID, task.ID, member.ID, member.DelegationID, value, &member.TurnCount)
 			}
 			replyBody = ""
 		}

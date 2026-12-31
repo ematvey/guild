@@ -93,6 +93,11 @@ func (s *Store) ContinueDelegation(ctx context.Context, org, task, parent, worke
 
 // SubmitDelegation serializes settlement with child creation on the task row.
 func (s *Store) SubmitDelegation(ctx context.Context, org, task, worker, id string, result any) (string, error) {
+	return s.submitDelegation(ctx, org, task, worker, id, result, nil)
+}
+
+// Final replies belong to a claimed turn. Check it under the same task lock used by turn claims.
+func (s *Store) submitDelegation(ctx context.Context, org, task, worker, id string, result any, expectedTurn *int) (string, error) {
 	var parent string
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var channel, project *string
@@ -100,8 +105,13 @@ func (s *Store) SubmitDelegation(ctx context.Context, org, task, worker, id stri
 			return err
 		}
 		var schema json.RawMessage
-		if err := tx.QueryRow(ctx, `SELECT supervisor_id::text,output_schema FROM swarm_delegations WHERE org_id=$1 AND task_id=$2 AND worker_id=$3 AND id=$4 AND outcome IS NULL AND (question_id IS NULL OR answer_id IS NOT NULL)
- AND EXISTS(SELECT 1 FROM task_swarm_members m WHERE m.id=$3 AND m.status IN ('idle','working')) FOR UPDATE`, org, task, worker, id).Scan(&parent, &schema); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT d.supervisor_id::text, d.output_schema
+			FROM swarm_delegations d JOIN task_swarm_members m ON m.id = d.worker_id
+			WHERE d.org_id = $1 AND d.task_id = $2 AND d.worker_id = $3 AND d.id = $4
+			  AND d.outcome IS NULL AND (d.question_id IS NULL OR d.answer_id IS NOT NULL)
+			  AND m.status IN ('idle', 'working')
+			  AND ($5::integer IS NULL OR (m.status = 'working' AND m.turn_count = $5))
+			FOR UPDATE`, org, task, worker, id, expectedTurn).Scan(&parent, &schema); err != nil {
 			return err
 		}
 		if schema != nil {

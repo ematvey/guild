@@ -157,7 +157,8 @@ the question on the Task Message Board. The reply wakes the requesting
 worker. A decision does not grant Tool approval. A worker waits for active
 native children, human answers, and acknowledgement of child results before
 submission. An external worker without the assignment tool can submit the assignment ID
-and result as a JSON object in its final reply. Progress text leaves work open.
+and result as a JSON object in its final reply. Only the currently working
+Turn can settle the assignment through a final reply. Progress text leaves work open.
 A rejected result leaves the assignment open. Only the direct
 supervisor can acknowledge it. Guild retries missed start and result
 notifications, interrupted assignments after resume, and pending human answers.
