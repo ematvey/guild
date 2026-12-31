@@ -673,7 +673,7 @@ func isGuildOrchestrationCall(harness, title string, raw any) bool {
 	if !ok {
 		return false
 	}
-	for _, key := range []string{"command", "cmd", "argv", "args", "input"} {
+	for _, key := range []string{"CommandLine", "command", "cmd", "argv", "args", "input"} {
 		if _, found := args[key]; found {
 			return false
 		}
@@ -690,6 +690,17 @@ func extractACPCommandDepth(kind string, parsedArgs any, depth int) string {
 		return ""
 	}
 	if m, ok := parsedArgs.(map[string]any); ok {
+		// agy emits the complete shell expression as CommandLine. Reject
+		// ambiguous envelopes instead of evaluating a different command.
+		if raw, found := m["CommandLine"]; found {
+			for _, key := range []string{"command", "cmd", "args", "argv", "input"} {
+				if _, ambiguous := m[key]; ambiguous {
+					return ""
+				}
+			}
+			line, _ := raw.(string)
+			return strings.TrimSpace(line)
+		}
 		for _, k := range []string{"command", "cmd"} {
 			if v, exists := m[k]; exists && v != nil {
 				if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {

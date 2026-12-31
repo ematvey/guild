@@ -140,7 +140,11 @@ export default function TeamsSection({ detail = null, onDetailChange }: SectionD
           <EmptyState
             icon={UserGroupIcon}
             title="No teams yet"
-            hint="Teams appear here automatically when synced from SCIM or when members sign in with identity provider group claims."
+            hint={
+              directory
+                ? "Create an entry above or change the search."
+                : "Teams appear here automatically when synced from SCIM or when members sign in with identity provider group claims."
+            }
           />
         }
       />

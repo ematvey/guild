@@ -338,7 +338,11 @@ export default function UsersSection({ detail = null, onDetailChange }: SectionD
           <EmptyState
             icon={UserMultiple02Icon}
             title="No users yet"
-            hint="Members appear here after signing in with your identity provider or provisioning via SCIM."
+            hint={
+              directory
+                ? "Create an entry above or change the search."
+                : "Members appear here after signing in with your identity provider or provisioning via SCIM."
+            }
           />
         }
       />
@@ -504,7 +508,7 @@ function UserDetail({
         </div>
         <div className="px-4 py-4 sm:px-5">
           {teams.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No teams synced.</p>
+            <p className="text-sm text-muted-foreground">No team memberships.</p>
           ) : (
             <p className="text-sm text-foreground">{teams.join(" · ")}</p>
           )}

@@ -1081,6 +1081,10 @@ func TestExtractACPCommandVariants(t *testing.T) {
 		want string
 	}{
 		{
+			name: "agy complete command", kind: "execute", args: map[string]any{"CommandLine": "hostname && nvidia-smi", "WaitMsBeforeAsync": 5000}, want: "hostname && nvidia-smi",
+		}, {
+			name: "ambiguous agy command", kind: "execute", args: map[string]any{"CommandLine": "hostname", "cmd": "other"}, want: "",
+		}, {
 			name: "command with args slice",
 			kind: "execute",
 			args: map[string]any{"command": "rm", "args": []any{"-rf", "/"}},
