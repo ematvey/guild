@@ -215,3 +215,7 @@ The installed Machine connector accepts signed worker releases for its platform 
 A Release names signed desktop artifacts for one product version. GitHub Releases hosts six artifacts across four platforms. The running server's embedded `Version` and `Commit` identify the exact release it can offer; `GET /api/v1/releases` and `GET /api/v1/updates/latest.json` verify tag, commit, artifact names, sizes, digests, and signatures before serving URLs.
 
 Stable product versions change only on `master` via `scripts/bump-version.sh`. Branch and local builds stamp a temporary `-dev.<build-number>` version in an isolated checkout.
+
+### Responsibility history
+
+An Agent’s change history opens a dated snapshot. Administrators can review sponsor, standing instruction, team, visibility and permission changes. Each Member sees only their own schedule changes, including pauses, resumptions, transfers and removals. When a schedule uses the default Agent, the entry belongs to the default at the time of the change. History excludes prompt text, credentials and run content. A note’s previous content is available separately to administrators reviewing memory.

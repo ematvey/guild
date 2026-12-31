@@ -5,7 +5,7 @@ import type { AccessPerson } from "@guild/wire/rest";
 import { toast } from "sonner";
 import { listSpaceAccessPeople } from "../../lib/api/spaces";
 import { navigateInternalPath } from "../channels/ChannelMentions";
-import type { ProfileRow } from "../org/runtime/runtime-api";
+import { responsibilityHistory, type ResponsibilityChange, type ProfileRow } from "../org/runtime/runtime-api";
 import { pauseMemberRoutine, resumeMemberRoutine } from "./agents-api";
 import { useMemberRoutines } from "./agents-store";
 import { scheduleLabel, isAutoPaused } from "./AgentRoutines";
@@ -135,6 +135,59 @@ export function AgentResponsibility({
           )}
         </div>
       )}
+      {profile && <ChangeHistory key={profile.id} profileId={profile.id} isAdmin={isAdmin} />}
     </section>
+  );
+}
+
+function ChangeHistory({ profileId, isAdmin }: { profileId: string; isAdmin: boolean }) {
+  const [rows, setRows] = useState<ResponsibilityChange[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [more, setMore] = useState(false);
+  async function load(before?: number) {
+    setLoading(true);
+    try {
+      const result = await responsibilityHistory(profileId, before);
+      setRows((previous) => (before ? [...(previous ?? []), ...result] : result));
+      setMore(result.length === 25);
+    } catch {
+      toast.error("Could not open change history.");
+    } finally {
+      setLoading(false);
+    }
+  }
+  return (
+    <div className="space-y-2">
+      <button
+        type="button"
+        disabled={loading}
+        aria-expanded={rows !== null}
+        onClick={() => (rows ? setRows(null) : void load())}
+        className="text-muted-foreground hover:text-foreground"
+      >
+        {loading ? "Loading changes…" : rows ? "Hide change history" : "Change history"}
+      </button>
+      {rows && (
+        <div className="max-h-64 space-y-2 overflow-y-auto">
+          <p className="text-muted-foreground">
+            {isAdmin ? "Agent settings and your schedules" : "Your schedules"} · Snapshot when opened
+          </p>
+          {!rows.length && <p>No recorded changes.</p>}
+          {rows.map((row) => (
+            <div key={row.revision} className="break-words">
+              <time className="text-muted-foreground" dateTime={row.changed_at}>
+                {new Date(row.changed_at).toLocaleString()}
+              </time>{" "}
+              · {row.summary}
+            </div>
+          ))}
+          {more && (
+            <button type="button" disabled={loading} onClick={() => void load(rows.at(-1)?.revision)}>
+              Older changes
+            </button>
+          )}
+        </div>
+      )}
+    </div>
   );
 }

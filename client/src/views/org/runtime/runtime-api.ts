@@ -176,3 +176,15 @@ export const deleteProfileMemoryFile = (id: string, path: string) =>
 
 export const triggerProfileDream = (id: string) =>
   request<AgentDreamRun>("POST", `/api/v1/profiles/${encodeURIComponent(id)}/dream`, {});
+
+export interface ResponsibilityChange {
+  revision: number;
+  changed_at: string;
+  summary: string;
+}
+
+export const responsibilityHistory = (profileId: string, before?: number) =>
+  request<ResponsibilityChange[]>(
+    "GET",
+    `/api/v1/profiles/${encodeURIComponent(profileId)}/responsibility-history` + (before ? `?before=${before}` : ""),
+  );

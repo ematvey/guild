@@ -56,6 +56,30 @@ func TestSponsorAndReviewedMemory(t *testing.T) {
 	if p.SponsorID != nil {
 		t.Fatal("could not clear sponsor")
 	}
+	changes, err := s.ResponsibilityHistory(ctx, org, p.ID, alice, 0)
+	check(err)
+	if len(changes) != 0 {
+		t.Fatal("inactive member read history")
+	}
+	_, err = pool.Exec(ctx, `UPDATE users SET active=true WHERE id=$1`, alice)
+	check(err)
+	changes, err = s.ResponsibilityHistory(ctx, org, p.ID, alice, 0)
+	check(err)
+	if len(changes) != 0 {
+		t.Fatal("member read administrative changes")
+	}
+	_, err = pool.Exec(ctx, `UPDATE users SET role='admin' WHERE id=$1`, alice)
+	check(err)
+	changes, err = s.ResponsibilityHistory(ctx, org, p.ID, alice, 0)
+	check(err)
+	if len(changes) != 1 || changes[0].Summary != "Sponsor removed" {
+		t.Fatalf("unexpected history: %v", changes)
+	}
+	hidden, err := s.ResponsibilityHistory(ctx, other, p.ID, bob, 0)
+	check(err)
+	if len(hidden) != 0 {
+		t.Fatal("history escaped organization")
+	}
 	f, err := s.GetAgentMemoryFile(ctx, p.ID, runtime.MemoryIndexPath)
 	check(err)
 	v, err := s.UpdateReviewedMemory(ctx, org, p.ID, f.ID, f.Path, "Paid accounts only", f.UpdatedAt)
