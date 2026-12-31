@@ -56,6 +56,11 @@ func TestExecPolicyBaseRules(t *testing.T) {
 		{"ls\npwd", machines.DecisionPrompt},
 		{"echo hello > out.txt", machines.DecisionPrompt},
 		{"ls $(whoami)", machines.DecisionPrompt},
+		{"echo (Get-Date)", machines.DecisionPrompt},
+		{"echo @(Get-Date)", machines.DecisionPrompt},
+		{"echo {Get-Date}", machines.DecisionPrompt},
+		{"echo hello", machines.DecisionAllow},
+		{"shutdown (Get-Date)", machines.DecisionDeny},
 		// Forbidden segment inside a compound command STILL denies
 		{"date && shutdown -h now", machines.DecisionDeny},
 		{"ls\nreboot", machines.DecisionDeny},
@@ -190,7 +195,7 @@ func (f *fakeMachineTransport) SendToMachine(_ context.Context, machineID string
 				})
 				return
 			}
-			// Mirrors client/crates/app-server/src/machine_link.rs: fs.read_project_v1 is hard-capped at 64 KiB.
+			// The connector enforces this contract. fs.read_project_v1 is hard-capped at 64 KiB.
 			if len(data) > 64*1024 {
 				f.disp.Resolve(machines.MachineInboundResult{
 					RequestID: frame.RequestID,
@@ -207,7 +212,7 @@ func (f *fakeMachineTransport) SendToMachine(_ context.Context, machineID string
 				Content:   string(body),
 			})
 		case "fs.write_project_v1":
-			// Mirrors client/crates/app-server/src/machine_link.rs: text-only and capped at 64 KiB.
+			// The connector enforces this contract. text-only and capped at 64 KiB.
 			content, ok := frame.Args["content"].(string)
 			if !ok || len(content) > 64*1024 || strings.ContainsRune(content, 0) {
 				f.disp.Resolve(machines.MachineInboundResult{
@@ -302,7 +307,7 @@ func (f *fakeMachineTransport) SendToMachine(_ context.Context, machineID string
 				OK:        true,
 				Content:   string(body),
 			})
-		case "execute":
+		case "execute", "project_exec":
 			cmd, _ := frame.Args["command"].(string)
 			out := f.execOut
 			if out == "" {

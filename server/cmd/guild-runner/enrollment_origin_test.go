@@ -21,7 +21,7 @@ func TestEnrollmentOrigin(t *testing.T) {
 	defer origin.Close()
 	client := origin.Client()
 	for _, raw := range []string{"file:///tmp", "https://user@example.test", "https://example.test?query", origin.URL + "/guild"} {
-		if _, _, err := enrollRunner(context.Background(), client, raw, "test-code", "team-a", "team", "", nil); err == nil {
+		if _, _, err := enrollRunner(context.Background(), client, raw, "test-code", "team-a", "team", nil, false); err == nil {
 			t.Fatalf("accepted %q", raw)
 		}
 	}

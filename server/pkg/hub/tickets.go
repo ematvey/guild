@@ -28,15 +28,15 @@ const (
 
 // TicketIdentity holds the authenticated session metadata bound to a WS upgrade ticket.
 type TicketIdentity struct {
+	MachineID   string
 	User        *auth.User
 	Surface     string // "", "work", or "control"
 	SessionHash string
 	ExpiresAt   time.Time
-	MachineOnly bool
-	MachineID   string
 }
 
 type ticketPayload struct {
+	MachineID   string     `json:"machine_id,omitempty"`
 	JTI         string     `json:"jti"`
 	IssuerPod   string     `json:"issuer_pod,omitempty"`
 	User        *auth.User `json:"user"`
@@ -44,8 +44,6 @@ type ticketPayload struct {
 	SessionHash string     `json:"session_hash,omitempty"`
 	ExpiresAt   time.Time  `json:"expires_at,omitempty"`
 	IssuedAt    int64      `json:"issued_at"`
-	MachineOnly bool       `json:"machine_only,omitempty"`
-	MachineID   string     `json:"machine_id,omitempty"`
 }
 
 // TicketStore mints and validates HMAC-SHA256 WebSocket upgrade tickets with
@@ -137,14 +135,13 @@ func (s *TicketStore) Mint(id TicketIdentity) string {
 	}
 	payload := ticketPayload{
 		JTI:         jti,
+		MachineID:   id.MachineID,
 		IssuerPod:   issuerPod,
 		User:        userCopy,
 		Surface:     id.Surface,
 		SessionHash: id.SessionHash,
 		ExpiresAt:   id.ExpiresAt.UTC(),
 		IssuedAt:    now.UnixNano(),
-		MachineOnly: id.MachineOnly,
-		MachineID:   id.MachineID,
 	}
 	payloadJSON, err := json.Marshal(payload)
 	if err != nil {
@@ -225,11 +222,10 @@ func (s *TicketStore) Consume(ticket string) *TicketIdentity {
 
 	return &TicketIdentity{
 		User:        payload.User,
+		MachineID:   payload.MachineID,
 		Surface:     payload.Surface,
 		SessionHash: payload.SessionHash,
 		ExpiresAt:   payload.ExpiresAt,
-		MachineOnly: payload.MachineOnly,
-		MachineID:   payload.MachineID,
 	}
 }
 
@@ -276,4 +272,22 @@ func (s *TicketStore) evictOldestLocked() {
 	if found {
 		delete(s.issued, oldestJTI)
 	}
+}
+
+// ConnectorCredential delegates a session to a single Machine. Session expiry,
+// revocation and ownership are checked on each use.
+type ConnectorCredential struct {
+	MachineID   string `json:"machine_id"`
+	SessionHash string `json:"session_hash"`
+	Scope       string `json:"scope"`
+}
+
+func (s *TicketStore) SignConnector(c ConnectorCredential) (string, error) {
+	return crypto.SignHS256JWT(string(s.sign([]byte("guild.connector.v1"))), c)
+}
+
+func (s *TicketStore) VerifyConnector(raw string) (ConnectorCredential, error) {
+	var c ConnectorCredential
+	err := crypto.VerifyHS256JWT(string(s.sign([]byte("guild.connector.v1"))), raw, 0, &c)
+	return c, err
 }

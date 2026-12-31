@@ -89,6 +89,16 @@ Turn is terminal.
 
 Interactive approvals and questions suspend the workflow on durable
 promises. A waiting Turn holds neither compute nor the `ChatSession` lock.
+A single Go connector serves personal and Team Machines. Each registration
+has its own service, Machine credential, execution process and update state.
+The desktop manages personal enrollment through local IPC. Closing the desktop
+leaves execution available. Signing out detaches the personal registration.
+A Team enrollment code creates an organization-owned Machine with the issuing
+administrator's selected pool, Team access and Channel policy. The code cannot
+create a member login. External harness supervision requires a Team Machine.
+Registrations running as the same OS account share its filesystem rights.
+Use separate OS accounts for distinct trust boundaries.
+
 Approval mode and exact-call receipts govern tool dispatch. Paired-Machine
 `machine_exec` passes the static exec policy (`server/assets/exec_policy_base.rules`).
 A Member configures approved local root folders (`machine_roots`) on their

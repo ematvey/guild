@@ -15,7 +15,7 @@ export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
 [[ "$(node scripts/release.mjs version)" == "$VERSION" ]] || { echo "build versions differ" >&2; exit 1; }
 # Every tool the three platform builds call, checked before the first
 # compile so a missing one costs seconds and not a build.
-NEEDED_TOOLS=(cargo rustup zig cargo-zigbuild cargo-xwin makensis llvm-rc
+NEEDED_TOOLS=(go cargo rustup zig cargo-zigbuild cargo-xwin makensis llvm-rc
   linuxdeploy dmg mkfs.hfsplus fsck.hfsplus 7z jq)
 missing=()
 for t in "${NEEDED_TOOLS[@]}"; do
@@ -35,7 +35,7 @@ fi
 echo "==> protocol compatibility check"
 node protocol/check.mjs
 
-echo "==> building the single client binary (GUI + engine)"
+echo "==> building the desktop and Machine connector"
 rustup target add aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc >/dev/null
 
 STAGE=$(mktemp -d)
@@ -77,6 +77,7 @@ echo "==> linux: AppImage via linuxdeploy"
 AD="$STAGE/guild.AppDir"
 mkdir -p "$AD/usr/bin" "$AD/usr/share/icons/hicolor/128x128/apps" "$AD/usr/share/applications"
 cp client/target/release/guild-desktop "$AD/usr/bin/guild"
+cp client/target/release/guild-runner "$AD/usr/bin/guild-runner"
 cp client/src-tauri/icons/128x128.png "$AD/usr/share/icons/hicolor/128x128/apps/guild.png"
 cat > "$AD/usr/share/applications/guild.desktop" <<'EOF'
 [Desktop Entry]
@@ -94,7 +95,7 @@ APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 \
 # linuxdeploy emits the AppImage inside the AppDir (absolute --appdir) or in CWD
 APPIMG=$(find "$AD" "$STAGE" "$(pwd)" -maxdepth 3 -name "Guild*x86_64.AppImage" 2>/dev/null | head -1)
 if [[ -z "$APPIMG" ]]; then echo "AppImage build failed" >&2; exit 1; fi
-[[ "$APPIMG" == "$STAGE/Guild-x86_64.AppImage" ]] || mv "$APPIMG" "$STAGE/"
+[[ "$APPIMG" == "$STAGE/Guild-${VERSION}-x86_64.AppImage" ]] || mv "$APPIMG" "$STAGE/Guild-${VERSION}-x86_64.AppImage"
 LINUX_SIG=$(sign "$STAGE/Guild-${VERSION}-x86_64.AppImage")
 publish linux-x86_64 "$STAGE/Guild-${VERSION}-x86_64.AppImage" "Guild-${VERSION}-x86_64.AppImage" "$LINUX_SIG"
 
@@ -112,6 +113,7 @@ make_app() { # binpath out_plist_dir
   local app="$2"
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
   cp "$bindir" "$app/Contents/MacOS/Guild"
+  cp "$(dirname "$bindir")/guild-runner" "$app/Contents/MacOS/guild-runner"
   cp client/src-tauri/icons/icon.icns "$app/Contents/Resources/icon.icns"
   cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -157,7 +159,10 @@ build_dmg() { # arch
   fi
   local raw="$STAGE/Guild-$VERSION-macos-$arch.raw.dmg"
   rm -f "$raw"
-  dd if=/dev/zero of="$raw" bs=1M count=64 status=none
+  # Include the signed connector and space for HFS+ metadata.
+  local app_mib
+  app_mib=$(du -sm "$APP" | cut -f1)
+  dd if=/dev/zero of="$raw" bs=1M count="$((app_mib + 32))" status=none
   mkfs.hfsplus -v "Guild" "$raw" >/dev/null 2>&1
   sudo -n mkdir -p /mnt/guild-dmg
   sudo -n mount -t hfsplus -o loop "$raw" /mnt/guild-dmg

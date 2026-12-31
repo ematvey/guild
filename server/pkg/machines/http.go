@@ -57,13 +57,12 @@ type SessionRevoker interface {
 
 // Handler exposes /api/v1/machines registry and remote folder browse endpoints.
 type Handler struct {
-	store               *Store
-	hub                 MachineHub
-	dispatcher          *Dispatcher
-	sessions            SessionRevoker
-	alertPoster         ChannelAlertPoster
-	runnerSigningSecret string
-	requireUser         func(http.Handler) http.Handler
+	store       *Store
+	hub         MachineHub
+	dispatcher  *Dispatcher
+	sessions    SessionRevoker
+	alertPoster ChannelAlertPoster
+	requireUser func(http.Handler) http.Handler
 	caller      CallerLookup
 }
 
@@ -93,13 +92,6 @@ func NewHandler(
 	}
 }
 
-// WithRunnerSigningSecret sets the HMAC signing secret used to mint and verify
-// machine-scoped runner credentials returned by POST /api/v1/org/executors/enroll.
-func (h *Handler) WithRunnerSigningSecret(secret string) *Handler {
-	h.runnerSigningSecret = secret
-	return h
-}
-
 // RegisterRoutes attaches all /api/v1/machines routes.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/machines", h.requireUser(http.HandlerFunc(h.handleList)))
@@ -110,21 +102,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/machines/{id}/roots", h.requireUser(http.HandlerFunc(h.handleAddRoot)))
 	mux.Handle("DELETE /api/v1/machines/{id}/roots/{rootId}", h.requireUser(http.HandlerFunc(h.handleRemoveRoot)))
 	mux.Handle("POST /api/v1/machines/{id}/fs", h.requireUser(http.HandlerFunc(h.handleFS)))
-	telemetryHandler := http.HandlerFunc(h.handleReportTelemetry)
-	mux.Handle("POST /api/v1/machines/{id}/telemetry", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if h.runnerSigningSecret != "" {
-			if orgID, machineID, ok := VerifyRunnerToken(h.runnerSigningSecret, r.Header.Get("Authorization")); ok {
-				if machineID != strings.TrimSpace(r.PathValue("id")) {
-					writeError(w, errForbidden("runner credential is restricted to its enrolled machine"))
-					return
-				}
-				h.handleReportTelemetryForOrgMachine(w, r, orgID, machineID)
-				return
-			}
-		}
-		h.requireUser(telemetryHandler).ServeHTTP(w, r)
-	}))
-	mux.HandleFunc("POST /api/v1/org/executors/enroll", h.handleEnrollTeamExecutor)
+	mux.Handle("POST /api/v1/machines/{id}/telemetry", h.requireUser(http.HandlerFunc(h.handleReportTelemetry)))
 }
 
 // RegisterAdminRoutes attaches admin-only /api/v1/org/executors routes for Team Executors.
@@ -463,45 +441,6 @@ func (h *Handler) handleCreateTeamEnrollmentToken(w http.ResponseWriter, r *http
 	writeJSON(w, http.StatusCreated, tok)
 }
 
-func (h *Handler) handleEnrollTeamExecutor(w http.ResponseWriter, r *http.Request) {
-	if h.runnerSigningSecret == "" {
-		writeError(w, errInternal("runner enrollment is not configured"))
-		return
-	}
-	var body struct {
-		Code      string            `json:"code"`
-		Token     string            `json:"token"`
-		MachineID string            `json:"machine_id"`
-		Label     string            `json:"label"`
-		Pool      string            `json:"pool"`
-		Roots     []EnrollRootInput `json:"roots"`
-	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeError(w, err)
-		return
-	}
-	secret := strings.TrimSpace(body.Code)
-	if secret == "" {
-		secret = strings.TrimSpace(body.Token)
-	}
-	exec, err := h.store.RedeemTeamEnrollmentToken(r.Context(), secret, body.MachineID, body.Label, body.Pool, body.Roots)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	runnerTok, err := MintRunnerToken(h.runnerSigningSecret, exec.OrgID, exec.MachineID)
-	if err != nil {
-		writeError(w, errInternal("failed to mint runner credential"))
-		return
-	}
-	notifyTeamExecutorsSync(r.Context(), h.store.pool, exec.OrgID, exec.MachineID)
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"token":      runnerTok,
-		"machine_id": exec.MachineID,
-		"executor":   exec,
-	})
-}
-
 func (h *Handler) handleRegisterTeamExecutor(w http.ResponseWriter, r *http.Request) {
 	c, ok := h.caller(r.Context())
 	if !ok {
@@ -629,10 +568,6 @@ func (h *Handler) handleReportTelemetry(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	h.handleReportTelemetryForOrgMachine(w, r, c.OrgID, machineID)
-}
-
-func (h *Handler) handleReportTelemetryForOrgMachine(w http.ResponseWriter, r *http.Request, orgID, machineID string) {
 	var body struct {
 		Telemetry MachineTelemetry `json:"telemetry"`
 		Harnesses []HarnessHealth  `json:"harnesses"`
@@ -641,12 +576,12 @@ func (h *Handler) handleReportTelemetryForOrgMachine(w http.ResponseWriter, r *h
 		writeError(w, err)
 		return
 	}
-	transitions, err := h.store.RecordTelemetry(r.Context(), orgID, machineID, body.Telemetry, body.Harnesses, h.alertPoster)
+	transitions, err := h.store.RecordTelemetry(r.Context(), c.OrgID, machineID, body.Telemetry, body.Harnesses, h.alertPoster)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	notifyTeamExecutorsSync(r.Context(), h.store.pool, orgID, machineID)
+	notifyTeamExecutorsSync(r.Context(), h.store.pool, c.OrgID, machineID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"transitions": transitions,

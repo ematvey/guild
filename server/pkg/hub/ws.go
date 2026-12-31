@@ -74,7 +74,6 @@ type Handler struct {
 	machines           MachineRegistry
 	sessions           SessionValidator
 	isControl          func(*http.Request) bool
-	verifyRunner       func(authHeader string) (orgID, machineID string, ok bool)
 	revalidateInterval time.Duration
 	logger             *slog.Logger
 	upgrader           websocket.Upgrader
@@ -113,42 +112,13 @@ func NewHandler(
 	return h
 }
 
-// SetRunnerTokenVerifier enables machine-scoped runner credentials on
-// POST /api/v1/ws/ticket and GET /api/v1/ws (restricted to the bound machine_id).
-func (h *Handler) SetRunnerTokenVerifier(fn func(authHeader string) (orgID, machineID string, ok bool)) {
-	h.verifyRunner = fn
-}
-
 // RegisterRoutes mounts the WebSocket ticket and upgrade routes on mux.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux, requireUser func(http.Handler) http.Handler) {
 	wrap := func(fn http.HandlerFunc) http.Handler {
 		if requireUser == nil {
 			return fn
 		}
-		userProtected := requireUser(fn)
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if h.verifyRunner != nil {
-				if orgID, machineID, ok := h.verifyRunner(r.Header.Get("Authorization")); ok {
-					ticket := h.tickets.Mint(TicketIdentity{
-						User: &auth.User{
-							ID:     "runner:" + machineID,
-							OrgID:  orgID,
-							Role:   "member",
-							Active: true,
-						},
-						Surface:     "work",
-						ExpiresAt:   time.Now().Add(24 * time.Hour),
-						MachineOnly: true,
-						MachineID:   machineID,
-					})
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusOK)
-					_ = json.NewEncoder(w).Encode(map[string]string{"ticket": ticket})
-					return
-				}
-			}
-			userProtected.ServeHTTP(w, r)
-		})
+		return requireUser(fn)
 	}
 	mux.Handle("POST /api/v1/ws/ticket", wrap(h.handleMintTicket))
 	mux.HandleFunc("GET /api/v1/ws", h.handleUpgrade)
@@ -221,7 +191,7 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 		writeWSErr(w, http.StatusUnauthorized, "unauthorized", "session expired")
 		return
 	}
-	if h.sessions != nil && !identity.MachineOnly {
+	if h.sessions != nil {
 		if identity.SessionHash == "" {
 			writeWSErr(w, http.StatusUnauthorized, "unauthorized", "invalid or expired session")
 			return
@@ -254,11 +224,9 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 	identity.Surface = surface
 
 	machineID := strings.TrimSpace(q.Get("machine_id"))
-	if identity.MachineOnly {
-		if machineID == "" || machineID != identity.MachineID {
-			writeWSErr(w, http.StatusForbidden, "forbidden", "runner credential is restricted to its enrolled machine")
-			return
-		}
+	if identity.MachineID != "" && (identity.MachineID != machineID || surface == "control") {
+		writeWSErr(w, http.StatusForbidden, "forbidden", "connector ticket scope mismatch")
+		return
 	}
 	instanceID := strings.TrimSpace(q.Get("instance_id"))
 	rawLabel := firstNonEmpty(q.Get("machine_name"), q.Get("label"), q.Get("name"), q.Get("hostname"))
@@ -267,6 +235,7 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 		label = machineID
 	}
 	meta := MachineConnectMeta{
+		BoundCredential:     identity.MachineID != "",
 		Label:               rawLabel,
 		HardwareFingerprint: firstNonEmpty(q.Get("machine_fingerprint"), q.Get("fingerprint")),
 		OS:                  firstNonEmpty(q.Get("machine_os"), q.Get("os")),
@@ -283,20 +252,11 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 			writeWSErr(w, http.StatusInternalServerError, "internal", "failed to verify machine ownership")
 			return
 		}
-		if identity.MachineOnly {
-			if !exists {
-				writeWSErr(w, http.StatusUnauthorized, "unauthorized", "enrolled machine no longer exists")
-				return
-			}
-		} else if exists && ownerUserID != identity.User.ID {
+		if exists && ownerUserID != identity.User.ID {
 			writeWSErr(w, http.StatusForbidden, "forbidden", ErrForeignOwner.Error())
 			return
 		}
-		upsertUserID := identity.User.ID
-		if identity.MachineOnly && ownerUserID != "" {
-			upsertUserID = ownerUserID
-		}
-		if err := h.machines.UpsertConnected(r.Context(), identity.User.OrgID, upsertUserID, machineID, meta, identity.SessionHash); err != nil {
+		if err := h.machines.UpsertConnected(r.Context(), identity.User.OrgID, identity.User.ID, machineID, meta, identity.SessionHash); err != nil {
 			if errors.Is(err, ErrForeignOwner) {
 				writeWSErr(w, http.StatusForbidden, "forbidden", ErrForeignOwner.Error())
 				return
@@ -330,7 +290,24 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 	member.SetUser(identity.User)
 
 	if machineID != "" {
-		if _, err := h.hub.RegisterMachine(member, machineID, instanceID); err != nil {
+		var notify func()
+		claimed := false
+		claim := func(personal bool) error {
+			member.personalMachine.Store(personal)
+			var err error
+			_, notify, err = h.hub.claimMachine(member, machineID, instanceID)
+			claimed = err == nil
+			return err
+		}
+		if h.machines != nil {
+			err = h.machines.WithRegistration(r.Context(), member.OrgID, member.UserID, machineID, identity.SessionHash, claim)
+		} else {
+			err = claim(false)
+		}
+		if claimed {
+			defer h.hub.UnregisterMachine(machineID, member.ConnID)
+		}
+		if err != nil {
 			if errors.Is(err, ErrSocketCap) {
 				h.logger.Warn("machine websocket rejected: socket limit reached",
 					"user_id", sanitizeLogField(member.UserID),
@@ -344,7 +321,9 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 			_ = conn.Close()
 			return
 		}
-		defer h.hub.UnregisterMachine(machineID, member.ConnID)
+		if notify != nil {
+			notify()
+		}
 	} else {
 		if !h.hub.RegisterMember(member) {
 			h.logger.Warn("member websocket rejected: socket limit reached",
@@ -394,7 +373,7 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if _, ok := h.revalidateSession(ctx, member, identity.SessionHash, identity.MachineOnly, machineID, &expiresAt, &authMu); !ok {
+				if _, ok := h.revalidateSession(ctx, member, identity.SessionHash, &expiresAt, &authMu); !ok {
 					h.logger.Info("websocket closing: session invalid on periodic revalidation",
 						"conn_id", member.ConnID,
 						"user_id", sanitizeLogField(member.UserID),
@@ -444,7 +423,7 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				req := *reqPtr
-				liveUser, ok := h.revalidateSession(ctx, member, identity.SessionHash, identity.MachineOnly, machineID, &expiresAt, &authMu)
+				liveUser, ok := h.revalidateSession(ctx, member, identity.SessionHash, &expiresAt, &authMu)
 				if !ok {
 					h.logger.Info("websocket closing: session invalid on sync",
 						"conn_id", member.ConnID,
@@ -495,7 +474,7 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 			case <-ctx.Done():
 				return
 			case chatID := <-readCh:
-				liveUser, ok := h.revalidateSession(ctx, member, identity.SessionHash, identity.MachineOnly, machineID, &expiresAt, &authMu)
+				liveUser, ok := h.revalidateSession(ctx, member, identity.SessionHash, &expiresAt, &authMu)
 				if !ok {
 					h.logger.Info("websocket closing: session invalid on read",
 						"conn_id", member.ConnID,
@@ -527,27 +506,11 @@ func (h *Handler) revalidateSession(
 	ctx context.Context,
 	member *LiveMember,
 	sessionHash string,
-	machineOnly bool,
-	machineID string,
 	expiresAt *time.Time,
 	authMu *sync.Mutex,
 ) (*auth.User, bool) {
 	authMu.Lock()
 	defer authMu.Unlock()
-
-	if machineOnly {
-		if h.machines != nil && machineID != "" {
-			_, exists, err := h.machines.OwnerOf(ctx, member.OrgID, machineID)
-			if err != nil {
-				// Keep live runner sockets open across transient DB errors.
-				return member.CurrentUser(), true
-			}
-			if !exists {
-				return nil, false
-			}
-		}
-		return member.CurrentUser(), true
-	}
 
 	if !expiresAt.IsZero() && !time.Now().Before(*expiresAt) {
 		return nil, false
@@ -733,6 +696,9 @@ func (h *Handler) readerLoop(
 		case "ping":
 			member.Sink.Send(ServerFrame{Type: "pong"})
 		case "sync":
+			if machineID != "" {
+				continue
+			}
 			var req SyncRequest
 			if frame.ChatID != nil {
 				req.ChatID = *frame.ChatID
@@ -751,6 +717,9 @@ func (h *Handler) readerLoop(
 			}
 			enqueueSync(req)
 		case "read":
+			if machineID != "" {
+				continue
+			}
 			if frame.ChatID != nil {
 				enqueueRead(*frame.ChatID)
 			}

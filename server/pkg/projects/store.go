@@ -556,7 +556,7 @@ func (s *Store) CreateWithOptions(ctx context.Context, orgID, userID string, opt
 		if legacyFolder != "" {
 			var machineExists bool
 			if err := tx.QueryRow(ctx,
-				`SELECT EXISTS (SELECT 1 FROM machines WHERE machine_id = $1 AND org_id = $2 AND user_id = $3)`,
+				`SELECT EXISTS (SELECT 1 FROM machines WHERE machine_id = $1 AND org_id = $2 AND user_id = $3 AND owner_kind='member')`,
 				legacyMachineID, orgID, userID,
 			).Scan(&machineExists); err != nil {
 				return err
@@ -797,7 +797,7 @@ func (s *Store) Update(ctx context.Context, orgID, projectID, userID string, pat
 			}
 			var machineExists bool
 			if err := tx.QueryRow(ctx,
-				`SELECT EXISTS (SELECT 1 FROM machines WHERE machine_id = $1 AND org_id = $2 AND user_id = $3)`,
+				`SELECT EXISTS (SELECT 1 FROM machines WHERE machine_id = $1 AND org_id = $2 AND user_id = $3 AND owner_kind='member')`,
 				nextMachineID, orgID, ownerID,
 			).Scan(&machineExists); err != nil {
 				return err

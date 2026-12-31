@@ -219,7 +219,9 @@
       "id": "file-bridge",
       "definition": "The allowlisted filesystem operations the webview calls on the local engine.",
       "canonical": "client/src/lib/fs-bridge.ts",
-      "types": [],
+      "types": [
+        "Allowlist"
+      ],
       "aliases": [
         "fs"
       ],

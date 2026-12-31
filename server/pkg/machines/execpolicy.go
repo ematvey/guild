@@ -853,7 +853,10 @@ func (p *ExecPolicy) evaluateLine(line string) ExecPolicyDecision {
 		return ExecPolicyDecision{Kind: DecisionDeny, Reason: "denied by exec policy"}
 	}
 	// Compound shell commands never bypass the approval gate via static allow.
-	if sawOperator || len(segments) > 1 {
+	// A POSIX token split cannot prove that PowerShell grouping, script
+	// blocks, interpolation or escapes are literal. Check the original input
+	// before accepting a static allow, preserving explicit denials above.
+	if sawOperator || len(segments) > 1 || strings.ContainsAny(line, "(){}$`\r") {
 		return ExecPolicyDecision{Kind: DecisionPrompt}
 	}
 	if decision == DecisionAllow {

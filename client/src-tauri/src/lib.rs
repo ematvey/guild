@@ -1,10 +1,5 @@
-//! Tauri side of the desktop shell — SINGLE PROCESS: the GUI process hosts
-//! the engine (session, JSON-RPC dispatch, local tool execution) directly.
-//! There is no headless daemon and no cross-process pipe to one; the local
-//! socket remains only as the CLI-verb entry point, hosted by this process.
-//!
-//! The shell holds no server connection of its own: the machine (executor)
-//! role rides the engine's machine link, and all display state reaches the
+//! The desktop shell hosts session, CLI and webview RPCs. The bundled
+//! Go connector owns Machine execution. Display state reaches the
 //! webview over the webview's own member WebSocket. The shell's webview
 //! surface is the engine rpc bridge (submit + pushed reply event, allowlisted methods),
 //! local folder browsing, the engine trace toggle, and the updater.
@@ -360,7 +355,7 @@ pub mod commands {
     }
 
     /// The engine trace (Settings → About toggle): effective on/off and
-    /// where the log lands. One log carries the engine, machine-link and
+    /// where the log lands. One log carries the engine and
     /// webview-rpc steps, so a wedge (e.g. the Windows instant-close) is
     /// localized without an env var set at launch.
     #[tauri::command]
@@ -779,18 +774,15 @@ async fn boot_engine(app: AppHandle) {
             Default::default()
         }
     };
-    let shared = Shared::new(session);
+    let shared = match Shared::new(session).with_bundled_connector() {
+        Ok(shared) => shared,
+        Err(e) => {
+            eprintln!("setup: cannot resolve bundled connector: {e}");
+            return;
+        }
+    };
 
-    // CLI verbs: the socket is hosted by this process, backed by the SAME
-    // Shared the webview engine dispatches on — pair/login from the webview
-    // must reach the machine link's watch channel in the same step, not on
-    // the next app start. If an old background daemon still owns the
-    // endpoint, this waits and hosts the moment the stale one is retired.
-    // While the systemd unit daemon is active (after `daemon install`) the
-    // host task parks: no socket, no machine link — the unit owns the
-    // executor, and the GUI reclaims both when the unit stops. Whoever hosts
-    // the socket, auth stays propagated: the daemon re-seeds its link config
-    // from token.json changes.
+    // Host the CLI socket unless the user unit already owns it.
     {
         let daemon_shared = shared.clone();
         tauri::async_runtime::spawn(async move {

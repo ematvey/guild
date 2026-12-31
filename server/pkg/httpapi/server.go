@@ -309,6 +309,7 @@ func NewApp(
 		jwtSecret = cfg.JWTSecret
 	}
 	tickets := hub.NewTicketStore(jwtSecret, opt.bus)
+	connectorAuth := connectorAccess{pool: pool, tickets: tickets, validator: &hubSessionValidatorAdapter{authStore: authStore, recheck: recheck}, user: authHandler.RequireUser}
 	liveHub := hub.NewLiveHub()
 	if opt.bus != nil {
 		liveHub.AttachBus(opt.bus)
@@ -417,7 +418,7 @@ func NewApp(
 		machineAdapter,
 		dispatcher,
 		&sessionRevokerAdapter{pool: pool},
-		authHandler.RequireUser,
+		connectorAuth.require,
 		func(ctx context.Context) (machines.Caller, bool) {
 			u := auth.UserFromContext(ctx)
 			if u == nil {
@@ -1256,19 +1257,16 @@ func NewApp(
 	channelsHandler.RegisterRoutes(apiMux)
 	channelsHandler.RegisterSwarmRoutes(apiMux)
 	channelsHandler.RegisterBoardRoutes(apiMux)
-	if internalKey != "" {
-		machinesHandler.WithRunnerSigningSecret(internalKey)
-		hubHandler.SetRunnerTokenVerifier(func(authHeader string) (string, string, bool) {
-			return machines.VerifyRunnerToken(internalKey, authHeader)
-		})
-	}
 	machinesHandler.RegisterRoutes(apiMux)
+	registerConnectorUpdates(apiMux, pool, liveHub, authHandler.RequireSession)
 	machinesHandler.RegisterAdminRoutes(apiMux, authHandler.RequireAdmin)
-	threadsHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
-	hubHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
+	threadsHandler.RegisterRoutes(apiMux, connectorAuth.require)
+	apiMux.HandleFunc("POST /api/v1/org/executors/enroll", connectorAuth.enrollTeam)
+	apiMux.Handle("POST /api/v1/machines/{id}/credential", authHandler.RequireSession(http.HandlerFunc(connectorAuth.issue)))
+	hubHandler.RegisterRoutes(apiMux, connectorAuth.require)
 	appsHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
 	spacesHandler.RegisterRoutes(apiMux)
-	skillsHandler.RegisterRoutes(apiMux, authHandler.RequireUser, authHandler.RequireAdmin)
+	skillsHandler.RegisterRoutes(apiMux, connectorAuth.require, authHandler.RequireAdmin)
 	mcpHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
 	mcpToolsHandler.RegisterRoutes(apiMux)
 	routinesHandler.RegisterRoutes(apiMux)

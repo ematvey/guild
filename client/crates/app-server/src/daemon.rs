@@ -3,7 +3,7 @@
 //! hosts it in-process (`run_daemon_shared_reclaiming`) with the same
 //! `Shared` its webview dispatches on; `daemon` runs the
 //! same host headless — the optional systemd unit (`daemon install`) or a
-//! manual fallback. Whoever hosts the socket runs the machine link.
+//! manual fallback.
 //!
 //! Nothing spawns a host on demand: a CLI verb with no host running fails.
 //! A host exits (or, in the app, retires its socket) on `daemon.shutdown`,
@@ -262,24 +262,17 @@ pub fn attach_with(expected_build: Option<&str>) -> anyhow::Result<Pair> {
 pub async fn run_daemon() -> anyhow::Result<()> {
     run_daemon_shared(
         socket_path()?,
-        Shared::new(crate::jsonrpc_loop::restored_session().await?),
+        Shared::new(crate::jsonrpc_loop::restored_session().await?).with_bundled_connector()?,
     )
     .await
 }
 
 /// Daemon accept loop over an explicit endpoint and a caller-built Shared.
-/// The GUI hosts this with the SAME Shared its webview engine dispatches on:
-/// login/pair/identify arrive on the webview surface and must reach the
-/// machine link's watch channel in the same process — a second Shared here
-/// would park the link until the next app start (the boot-time seed).
-/// If another daemon already owns the endpoint, returns Ok immediately
-/// (single instance — that owner runs the machine link). Runs until
-/// `daemon.shutdown` flips the watch.
 pub async fn run_daemon_shared(path: PathBuf, shared: Shared) -> anyhow::Result<()> {
     if try_connect_at(&path).is_ok() {
-        return Ok(()); // another daemon owns the endpoint (and the link)
+        return Ok(()); // another daemon owns the endpoint
     }
-    spawn_machine_link(&shared);
+    watch_session(&shared);
     host_shared_socket(path, shared).await
 }
 
@@ -297,44 +290,12 @@ const ACCEPT_BACKOFF: std::time::Duration = std::time::Duration::from_millis(100
 /// restart against the GUI host forever).
 const RECLAIM_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// The GUI's socket host, for the whole process lifetime: it owns the CLI
-/// socket and the machine link exactly while it hosts. Cycle:
-///
-/// 1. `guild-daemon.service` active/activating → park (no bind, no link —
-///    the unit owns the executor); a unit stop (uninstall, daemon death)
-///    ends the park.
-/// 2. Another daemon owns the socket → park until it releases it.
-/// 3. Bind, spawn the machine link, and host until `daemon.shutdown`
-///    retires the host (install, or a stale-build client) — the link is
-///    torn down with it. Then a short grace against the installer's
-///    retire→enable window, and the cycle repeats.
-///
-/// The shared shutdown flag latches on retirement; the engine lives on in
-/// this process (the webview keeps dispatching), so each new host cycle
-/// relatches it to false before hosting again.
+/// Host the CLI socket whenever the user unit or another daemon releases it.
+/// The Go connector remains independent of CLI socket ownership.
 pub async fn run_daemon_shared_reclaiming(path: PathBuf, shared: Shared) -> anyhow::Result<()> {
-    // One live link + watcher pair at a time, tied to HOSTING, not to cycle
-    // attempts: it is spawned when this process starts hosting and torn
-    // down when it parks or retires. A failed host cycle (a bind race, an
-    // accept error) neither respawns nor tears the link down — the link is
-    // independent of the CLI socket, and a persistently failing bind must
-    // not kill the link once per retry.
-    type LinkCycle = (tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>);
-    let mut link_cycle: Option<LinkCycle> = None;
-    let teardown = |link_cycle: &mut Option<LinkCycle>| {
-        if let Some((link, watcher)) = link_cycle.take() {
-            link.abort();
-            watcher.abort();
-        }
-    };
     loop {
-        // Park while the unit or another daemon owns the executor — the
-        // owner runs the link, so ours goes down for the park's duration.
-        if crate::daemon_install::unit_active() || try_connect_at(&path).is_ok() {
-            teardown(&mut link_cycle);
-            while crate::daemon_install::unit_active() || try_connect_at(&path).is_ok() {
-                tokio::time::sleep(RECLAIM_POLL).await;
-            }
+        while crate::daemon_install::unit_active() || try_connect_at(&path).is_ok() {
+            tokio::time::sleep(RECLAIM_POLL).await;
         }
         if *shared.shutdown.borrow() {
             // This host was retired (shutdown latched): hold off through the
@@ -347,62 +308,29 @@ pub async fn run_daemon_shared_reclaiming(path: PathBuf, shared: Shared) -> anyh
             // send to a receiverless watch drops the value.
             shared.shutdown.send_replace(false);
         }
-        if link_cycle.is_none() {
-            link_cycle = Some(spawn_machine_link(&shared));
+        let watcher = watch_session(&shared);
+        let result = host_shared_socket(path.clone(), shared.clone()).await;
+        if let Some(watcher) = watcher {
+            watcher.abort();
         }
-        match host_shared_socket(path.clone(), shared.clone()).await {
-            Ok(()) => {
-                // A hosted spell ended (daemon.shutdown retire): the link
-                // goes with the socket; the reclaim cycle respawns both.
-                teardown(&mut link_cycle);
-            }
-            Err(e) => {
-                // The bind failed: keep the link alive and retry the host.
-                crate::trace!("daemon host cycle failed: {e}");
-                eprintln!("guild: daemon host cycle failed: {e}");
-                tokio::time::sleep(RECLAIM_POLL).await;
-            }
+        if let Err(e) = result {
+            crate::trace!("daemon host cycle failed: {e}");
+            eprintln!("guild: daemon host cycle failed: {e}");
+            tokio::time::sleep(RECLAIM_POLL).await;
         }
     }
 }
 
-/// Spawns the machine-link task (seeded from the session's persisted
-/// identity) and the token.json watcher. One call per host cycle: the link
-/// and the watcher exist exactly while this process hosts the CLI socket —
-/// the socket owner runs the link, nobody else does. The caller must abort
-/// the returned handles before the next cycle's spawn: a failed host cycle
-/// otherwise leaks the pair, and the leaked link tasks retry forever.
-fn spawn_machine_link(
-    shared: &Shared,
-) -> (tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>) {
-    // One supervisor runs one link task per live workspace, fed by a spawn
-    // feed opened for this host cycle; the token.json watcher re-seeds the
-    // ACTIVE session from auth performed by another process.
-    let supervisor = tokio::spawn(crate::machine_link::run_link_supervisor(
-        shared.clone(),
-        shared.links.spawn_feed(),
-    ));
-    // Auth performed by another process (the GUI while a unit daemon owns
-    // the link, or a CLI verb) lands only in token.json: the watcher
-    // re-seeds the active workspace's link config from it, sign-out included.
-    let watcher = match crate::session_store::store_watch_path() {
-        Ok(path) => {
-            let watcher_shared = shared.clone();
-            Some(tokio::spawn(crate::machine_link::watch_token_store(
-                path,
-                watcher_shared.session.clone(),
-                watcher_shared.links.clone(),
-                shared.shutdown.subscribe(),
-                std::time::Duration::from_secs(1),
-            )))
-        }
-        Err(_) => None,
-    };
-    shared.publish_machine_link();
-    (
-        supervisor,
-        watcher.unwrap_or_else(|| tokio::spawn(std::future::pending())),
-    )
+/// Mirror auth changes from another process for CLI session.info.
+fn watch_session(shared: &Shared) -> Option<tokio::task::JoinHandle<()>> {
+    let path = crate::session_store::store_watch_path().ok()?;
+    Some(tokio::spawn(crate::machine_link::watch_token_store(
+        path,
+        shared.session.clone(),
+        shared.links.clone(),
+        shared.shutdown.subscribe(),
+        std::time::Duration::from_secs(1),
+    )))
 }
 
 async fn host_shared_socket(path: PathBuf, shared: Shared) -> anyhow::Result<()> {
@@ -577,9 +505,7 @@ fn create_pipe_server_instance(
     let name_wide: Vec<u16> = pipe_name.encode_utf16().chain(std::iter::once(0)).collect();
     // PIPE_REJECT_REMOTE_CLIENTS is a dwPipeMode flag: in dwOpenMode the bit
     // is unassigned and CreateNamedPipeW rejects the whole call with
-    // ERROR_INVALID_PARAMETER (87) — every Windows pipe host failed to bind
-    // until this moved (2026-09-29), and the host cycle churned the machine
-    // link every second (Windows machines permanently offline).
+    // ERROR_INVALID_PARAMETER (87).
     let mut open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
     if first {
         open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;

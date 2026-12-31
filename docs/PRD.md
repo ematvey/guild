@@ -144,8 +144,9 @@ connection per machine exists at any time.
   instance replaces its own zombie slot.
 - Machine liveness equals its live connection; there is no separate
   heartbeat notion for the user.
-- A machine's identity persists across app restarts; the link runs in the
-  app process, or in the `Guild daemon` user unit on a headless host.
+- A Machine keeps its registration across app restarts. The independently
+  installed Go connector serves personal and Team Machines, including
+  headless servers. Desktop distributions bundle the connector.
 
 **PRD-9 — Re-pair adoption.**
 Pairing again on a machine the org already knows takes over the existing

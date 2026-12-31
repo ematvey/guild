@@ -701,6 +701,10 @@ func (m *mockMachineRegistry) OwnerOf(_ context.Context, _, machineID string) (s
 	return owner, ok, nil
 }
 
+func (m *mockMachineRegistry) WithRegistration(_ context.Context, _, _, _, _ string, claim func(bool) error) error {
+	return claim(true)
+}
+
 func (m *mockMachineRegistry) UpsertConnected(_ context.Context, orgID, userID, machineID string, meta hub.MachineConnectMeta, sessionHash string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

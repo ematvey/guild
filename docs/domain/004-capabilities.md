@@ -35,7 +35,7 @@ Any hosted Turn owned by a Member with approved local folders (`machine_roots`) 
 | `machine_read` | Reads paged UTF-8 text or exact bytes/binary files (`fs.read_raw_v1`) | Scoped to the addressed `root_id` and installed skill read roots |
 | `machine_write` | Writes UTF-8 text or staged binary files (`fs.fetch_v1`) | Requires exact-call approval claim; confined to the addressed `root_id` |
 | `machine_edit` | Applies targeted text edits to a file in the addressed root | Requires exact-call approval claim; confined to the addressed `root_id` |
-| `machine_exec` | Executes a shell command in the addressed root directory | Passes `server/assets/exec_policy_base.rules`; allowlisted read-only commands execute directly, others claim exact-call approval |
+| `machine_exec` | Executes a shell command in the addressed root or a relative subdirectory. The connector resolves the subdirectory and rejects paths that escape the root | Passes `server/assets/exec_policy_base.rules`; allowlisted read-only commands execute directly, others claim exact-call approval |
 
 ## Guild Actor Tools (`/api/v1/internal/guild-tools`)
 
@@ -197,6 +197,10 @@ An App is an HTML bundle with declared live data functions published by an Agent
 | Local Team or Role editing inside Guild | Authentication, Teams, and Roles belong to the upstream IdP so offboarding and group changes stay authoritative |
 | Third-party cloud-hosted MCP proxies for private Org data | Org email, drive, and CRM credentials and payloads stay inside the Org's own deployment boundary |
 | Removing unmanaged skill folders on a paired Machine | Only folders carrying Guild's provenance file are managed by sync |
+
+## Machine connector releases
+
+The installed Machine connector accepts signed worker releases for its platform independently of the desktop. The personal Machine owner or a Team Machine's Org admin can request a version through the Machine socket. Local policy controls automatic and remote updates. The connector drains active work, verifies the release against a locally pinned key, and retains its previous worker until the candidate joins the Machine socket. See [Machine connector releases](../connector-updates.md).
 
 ## Desktop Releases
 

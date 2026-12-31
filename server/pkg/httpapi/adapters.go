@@ -213,6 +213,10 @@ type hubMachineRegistryAdapter struct {
 	liveHub *hub.LiveHub
 }
 
+func (a *hubMachineRegistryAdapter) WithRegistration(ctx context.Context, orgID, userID, machineID, sessionHash string, claim func(bool) error) error {
+	return a.store.WithRegistration(ctx, orgID, userID, machineID, sessionHash, claim)
+}
+
 func (a *hubMachineRegistryAdapter) OwnerOf(ctx context.Context, orgID, machineID string) (string, bool, error) {
 	if a.store == nil {
 		return "", false, nil
@@ -239,6 +243,7 @@ func (a *hubMachineRegistryAdapter) UpsertConnected(ctx context.Context, orgID, 
 		return &v
 	}
 	out, err := a.store.UpsertConnected(ctx, machines.UpsertInput{
+		BoundCredential:     meta.BoundCredential,
 		OrgID:               orgID,
 		UserID:              userID,
 		MachineID:           machineID,

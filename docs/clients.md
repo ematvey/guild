@@ -4,18 +4,24 @@ How the Guild client is built, packaged, published, and verified. Everything
 below runs on a Linux build host — no Windows or macOS machine is required
 (with documented caveats for Apple signing).
 
-## 1. Architecture: one binary, one engine
+## 1. Desktop shell and Machine connector
 
-The client is a **single executable** (`guild-desktop` crate → shipped as
-`Guild`/`Guild.exe`/`guild`). The GUI process hosts the engine in-process by
-default. Nothing spawns a headless daemon automatically — a CLI verb without a
-running app or installed daemon unit fails with "Guild app is not running". The
-same binary also runs the engine headless as `Guild daemon`, either manually or
-as a systemd user unit on Linux.
+The Guild application hosts the webview, member session, JSON-RPC dispatch,
+and CLI socket. The bundled Go executable `guild-runner` owns the Machine
+WebSocket, tool execution, and Skill synchronization. Each identified personal
+workspace has its own service registration. Pairing, restoring a session, and
+`machine.identify` reconcile enrollment through `guild-runner attach`. The app
+passes credentials in JSON through stdin to the packaged sibling executable.
+Signing out invokes `guild-runner detach` for that server and Machine ID.
+Closing or updating the app leaves the independently installed service running.
+
+The application can also host the CLI socket headlessly as `Guild daemon`,
+either manually or as a systemd user unit on Linux. A standalone server needs
+only [`guild-runner`](connector.md) for Machine execution.
 
 | Invocation | Behaviour |
 |---|---|
-| `Guild` (no args) | GUI: hosts everything in-process — the engine (session, JSON-RPC dispatch), the per-user CLI socket (Unix socket on Linux/macOS, named pipe on Windows), and the member WebSocket link all live in this one process; no separate daemon process is spawned or attached to |
+| `Guild` (no args) | GUI: hosts the application in-process — the engine (session, JSON-RPC dispatch), the per-user CLI socket (Unix socket on Linux/macOS, named pipe on Windows), and the member WebSocket link all live in this one process; no separate daemon process is spawned or attached to |
 | `Guild daemon` | the same engine headless on the local socket; nothing spawns it automatically — manual fallback for debugging, or the unit's ExecStart on headless hosts |
 | `Guild daemon install [--linger]` | Linux: install/upgrade the daemon as a systemd **user unit** (`guild-daemon.service`, `Restart=always` + `RestartSec=5s`, enabled at login); works while a Guild app is running — the app's in-process socket host is retired via `daemon.shutdown` (the handshake verifies the owner is a Guild daemon) and defers to the unit, reclaiming the socket when the unit stops; verifies the retired host's socket actually released before `enable --now` and that the unit's daemon is reachable after; `--linger` best-effort enables `loginctl enable-linger` |
 | `Guild daemon status` / `uninstall` | unit state / stop + remove the unit |
@@ -25,38 +31,14 @@ as a systemd user unit on Linux.
 | `Guild install --slug S [--project P]` | CLI verb via the running app's local socket (`--project` defaults to `.`) |
 | `Guild verify --file F --sig SIG --key KEY` | offline ed25519 verification of a downloaded release artifact (no socket, no network) |
 
-The engine loop is the library code in `guild-app-server::jsonrpc_loop`
-(the desktop crate links the app-server library). The webview is a pure UI:
-HTTP request/response plus per-turn replay over in-process std pipes — the
-same dispatch surface the CLI socket serves, backed by the same `Shared`
-(session, machine-link watch channel). The GUI holds three server routes by
-design: the in-process engine dispatch, the member WebSocket (presence,
-client-tool dispatch, fan-out), and the updater's direct fetch of the public
-`/api/v1/updates/latest.json` + release artifacts — that endpoint is public
-and unauthenticated, installs are gated by the baked-in minisign pubkey, and
-no session token travels from the GUI (the documented exception to the
-one-cloud-route rule). The session token lives only in the process
-(`~/.config/guild/token.json`), never in the webview.
+The webview and CLI share the RPC surface in `guild-app-server::jsonrpc_loop`.
+The webview owns its member WebSocket. The desktop updater fetches the public
+`/api/v1/updates/latest.json` manifest and verifies downloads with its embedded
+minisign key. Connector updates use the connector's own release key.
 
-Daemon lifecycle: the GUI hosts the engine in-process by default (no spawn
-fallback); on Linux a host can instead run it as the `guild-daemon.service`
-user unit (`Guild daemon install`). The two
-coexist: the process hosting the CLI socket runs the machine link, the
-unit owns the executor while it is active, the GUI defers (its host task
-parks, no second link) and reclaims the socket when the unit stops;
-whoever hosts, auth stays propagated — the daemon re-seeds its link
-config from token.json changes, so a pair or sign-out in the GUI reaches
-the link whichever process owns it. Either
-way one engine owns the session and all agent runs, is shared by every
-client connection, and exits on `daemon.shutdown` — which a
-version-mismatched client invokes on attach (handshake on `daemon.hello`
-carries the daemon's build version; under the unit, `Restart=always`
-re-spawns the daemon 5 s later).
-
-Documented exception to the one-cloud-route rule: the Tauri updater plugin
-in the GUI fetches `/api/v1/updates/latest.json` + release artifacts
-directly — that endpoint is public and unauthenticated, and the plugin
-requires in-GUI binary handling. No session token travels from the GUI.
+On Linux the GUI yields the CLI socket to an active `guild-daemon.service`
+and reclaims it when the unit stops. The CLI host mirrors session changes
+from `token.json`. Socket ownership is independent of Machine execution.
 
 The socket/pipe path can be overridden for development with
 `GUILD_DAEMON_SOCKET`.
@@ -68,7 +50,7 @@ the engine refuses a plain `http://` server unless its host is loopback
 over plain http needs `GUILD_ALLOW_INSECURE_PAIRING=1` in the engine's
 environment (the app, or the `guild-daemon` unit).
 
-Trace: the engine, the machine link and the desktop's webview-rpc bridge
+Trace: the engine and the desktop's webview-rpc bridge
 write one diagnostic log, `<user cache dir>/guild/guild-trace.log`
 (`~/.cache/guild/` on Linux; owner-only, capped at 1 MiB). It is off by
 default: turn it on in Settings → About (persisted across launches) or with
@@ -79,7 +61,7 @@ sizes, never request or response payloads.
 
 The Work frontend (`client/`) runs in two hosts, alongside the separate Control Center SPA (`controlcenter/`):
 
-- **Desktop (Tauri)**: pairs via pairing code → full Work interface plus paired-Machine local tool execution (`client/src-tauri` + `client/crates/app-server`).
+- **Desktop (Tauri)**: pairs via pairing code → full Work interface plus local execution through the Go connector.
 - **Work web app** (served by the Go server at `/`): the same `client/` frontend — it detects the browser (no `__TAURI_INTERNALS__`), uses same-origin HTTP plus the member WebSocket instead of the local engine, and can still work with bound paired-Machine projects remotely while hosted tools run in Substrate Actors through Guild Gateway.
 - **Control Center** (served by the Go server at `/control`): a separate role-scoped web SPA (`controlcenter/`) for workspace settings, Profiles, and Integrations configuration, Skills and Apps management, registry reviews, Usage, and Activity.
 
@@ -118,6 +100,14 @@ Precedence order:
 The field stays editable, so any URL can always be typed at login.
 
 ## 3. Build-host toolchain
+
+Desktop builds require Go at the version in `server/go.mod`. The Tauri build
+script cross-compiles `server/cmd/guild-runner` for the selected target and
+packages it as an external binary. Set `GUILD_RUNNER_PUBLIC_KEY` to the base64
+Ed25519 public key for connector releases (the desktop workflow reads this
+repository variable). Without a key, independent updates are disabled.
+`GUILD_RUNNER_VERSION` is a positive monotonic release number and defaults to
+Unix seconds at build time.
 
 | Tool | Purpose | Setup |
 |---|---|---|

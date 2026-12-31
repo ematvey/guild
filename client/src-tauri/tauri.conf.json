@@ -30,6 +30,7 @@
   },
   "bundle": {
     "active": true,
+    "externalBin": ["binaries/guild-runner"],
     "targets": "all",
     "createUpdaterArtifacts": true,
     "icon": [
