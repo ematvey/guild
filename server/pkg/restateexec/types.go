@@ -155,13 +155,16 @@ type APECChunkFailure struct {
 	EndIdx     int   `json:"end_idx"`
 }
 
-// APECCheckpoint records the mounted APEC prefix and evicted raw-message boundary
-// so cold hydration after EvictColdState restores only the uncovered tail.
+// APECCheckpoint records the mounted APEC prefix and anchored durable tail so
+// cold hydration after EvictColdState restores the exact uncovered model history
+// even when live history counts differ from reconstructed thread_events.
 type APECCheckpoint struct {
-	ActiveIndices  []int `json:"active_indices,omitempty"`
-	ArchivedCount  int   `json:"archived_count,omitempty"`
-	EvictedMsgs    int   `json:"evicted_msgs,omitempty"`
-	BaseChunkIndex int   `json:"base_chunk_index,omitempty"`
+	ActiveIndices  []int                    `json:"active_indices,omitempty"`
+	ArchivedCount  int                      `json:"archived_count,omitempty"`
+	EvictedMsgs    int                      `json:"evicted_msgs,omitempty"`
+	BaseChunkIndex int                      `json:"base_chunk_index,omitempty"`
+	RemainingTail  []agentloop.ModelMessage `json:"remaining_tail,omitempty"`
+	CheckpointSeq  int64                    `json:"checkpoint_seq,omitempty"`
 }
 
 type SessionEndRequest struct {

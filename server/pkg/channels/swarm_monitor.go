@@ -345,7 +345,7 @@ func (m *SwarmMonitor) SweepOnce(ctx context.Context) (reaped int, err error) {
 			continue
 
 		case RunProbeStateDead:
-			updated, uerr := m.store.MarkSwarmMemberFailedIfWorking(ctx, c.member.OrgID, c.member.TaskID, c.member.ID)
+			updated, uerr := m.store.MarkSwarmMemberFailedIfWorking(ctx, c.member.OrgID, c.member.TaskID, c.member.ID, c.member.TurnCount)
 			if uerr != nil {
 				m.logger.Warn("swarm monitor: mark member failed error", "task_id", c.member.TaskID, "handle", c.member.Handle, "err", uerr)
 				continue

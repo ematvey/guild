@@ -806,8 +806,8 @@ func (s *Store) CompleteSwarmMemberTurn(ctx context.Context, orgID, taskID, memb
 			`UPDATE task_swarm_members
 			 SET status = $4,
 			     chat_id = COALESCE($5, chat_id),
-			     pending_wakeup = FALSE,
-			     pending_wakeup_note = '',
+			     pending_wakeup = CASE WHEN $4 = 'paused' THEN pending_wakeup ELSE FALSE END,
+			     pending_wakeup_note = CASE WHEN $4 = 'paused' THEN pending_wakeup_note ELSE '' END,
 			     last_activity_at = now(),
 			     updated_at = now()
 			 WHERE id = $1 AND task_id = $2 AND org_id = $3`,
@@ -961,14 +961,29 @@ func (s *Store) UpdateSwarmMemberState(ctx context.Context, orgID, taskID, membe
 	return updated, nil
 }
 
+// SwarmResumeWakeup describes a swarm member whose active turn was interrupted
+// by pausing the swarm and should be dispatched again when the swarm resumes.
+type SwarmResumeWakeup struct {
+	MemberID string
+	Role     string
+	Note     string
+}
+
 // SetTaskSwarmPaused pauses or resumes the entire swarm on taskID after verifying write access.
 func (s *Store) SetTaskSwarmPaused(ctx context.Context, orgID, userID string, isAdmin bool, taskID string, paused bool) (TaskSwarmState, error) {
+	state, _, err := s.SetTaskSwarmPausedWithWakeups(ctx, orgID, userID, isAdmin, taskID, paused)
+	return state, err
+}
+
+// SetTaskSwarmPausedWithWakeups pauses or resumes the entire swarm on taskID and,
+// on resume, returns any interrupted members whose wakeups should be dispatched.
+func (s *Store) SetTaskSwarmPausedWithWakeups(ctx context.Context, orgID, userID string, isAdmin bool, taskID string, paused bool) (TaskSwarmState, []SwarmResumeWakeup, error) {
 	task, err := s.GetTaskByID(ctx, orgID, userID, isAdmin, taskID)
 	if err != nil {
-		return TaskSwarmState{}, err
+		return TaskSwarmState{}, nil, err
 	}
 	if err := s.CheckTaskWritePermission(ctx, orgID, userID, isAdmin, task); err != nil {
-		return TaskSwarmState{}, err
+		return TaskSwarmState{}, nil, err
 	}
 
 	action := "resumed the swarm"
@@ -976,6 +991,7 @@ func (s *Store) SetTaskSwarmPaused(ctx context.Context, orgID, userID string, is
 		action = "paused the swarm"
 	}
 
+	var wakeups []SwarmResumeWakeup
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx,
 			`UPDATE channel_tasks
@@ -986,19 +1002,63 @@ func (s *Store) SetTaskSwarmPaused(ctx context.Context, orgID, userID string, is
 			return err
 		}
 		if paused {
-			_, _ = tx.Exec(ctx,
+			if _, err := tx.Exec(ctx,
 				`UPDATE task_swarm_members
-				 SET status = 'paused', pending_wakeup = FALSE, pending_wakeup_note = '', updated_at = now()
+				 SET status = 'paused',
+				     pending_wakeup = CASE WHEN status = 'working' OR pending_wakeup THEN TRUE ELSE FALSE END,
+				     pending_wakeup_note = CASE
+				       WHEN pending_wakeup AND pending_wakeup_note <> '' THEN pending_wakeup_note
+				       WHEN status = 'working' THEN 'Swarm resumed after your previous turn was paused. Continue your work on the task.'
+				       ELSE ''
+				     END,
+				     updated_at = now()
 				 WHERE task_id = $1 AND org_id = $2 AND status IN ('idle', 'working')`,
 				taskID, orgID,
-			)
+			); err != nil {
+				return err
+			}
 		} else {
-			_, _ = tx.Exec(ctx,
-				`UPDATE task_swarm_members
-				 SET status = 'idle', updated_at = now()
-				 WHERE task_id = $1 AND org_id = $2 AND status = 'paused'`,
+			rows, err := tx.Query(ctx,
+				`WITH prev AS (
+				   SELECT id, role, pending_wakeup, COALESCE(pending_wakeup_note, '') AS note
+				   FROM task_swarm_members
+				   WHERE task_id = $1 AND org_id = $2 AND status = 'paused'
+				   FOR UPDATE
+				 ),
+				 upd AS (
+				   UPDATE task_swarm_members m
+				   SET status = 'idle',
+				       pending_wakeup = FALSE,
+				       pending_wakeup_note = '',
+				       updated_at = now()
+				   FROM prev
+				   WHERE m.id = prev.id
+				   RETURNING prev.id::text, prev.role, prev.pending_wakeup, prev.note
+				 )
+				 SELECT id, role, pending_wakeup, note FROM upd`,
 				taskID, orgID,
 			)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var id, role, note string
+				var hadWakeup bool
+				if err := rows.Scan(&id, &role, &hadWakeup, &note); err != nil {
+					return err
+				}
+				if hadWakeup {
+					wakeups = append(wakeups, SwarmResumeWakeup{
+						MemberID: id,
+						Role:     role,
+						Note:     note,
+					})
+				}
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
 		}
 		if err := s.recordTaskEventTx(ctx, tx, orgID, taskID, &userID, nil, "", action, nil); err != nil {
 			return err
@@ -1006,13 +1066,14 @@ func (s *Store) SetTaskSwarmPaused(ctx context.Context, orgID, userID string, is
 		return notifyTasksChanged(ctx, tx, orgID, task.ChannelID, task.ProjectID, taskID)
 	})
 	if err != nil {
-		return TaskSwarmState{}, err
+		return TaskSwarmState{}, nil, err
 	}
 	if paused {
 		s.cancelSwarmMemberRuns(orgID, taskID)
 	}
 
-	return s.GetTaskSwarmInternal(ctx, orgID, taskID)
+	state, err := s.GetTaskSwarmInternal(ctx, orgID, taskID)
+	return state, wakeups, err
 }
 
 // SetSwarmMemberStatus updates a single swarm member's status after verifying write access.
@@ -1028,8 +1089,9 @@ func (s *Store) SetSwarmMemberStatus(ctx context.Context, orgID, userID string, 
 }
 
 // MarkSwarmMemberFailedIfWorking atomically transitions a member from 'working'
-// to 'failed' and notifies live subscribers. Returns true if the row was updated.
-func (s *Store) MarkSwarmMemberFailedIfWorking(ctx context.Context, orgID, taskID, memberID string) (bool, error) {
+// to 'failed' if it is still on expectedTurnCount, and notifies live subscribers.
+// Returns true if the row was updated.
+func (s *Store) MarkSwarmMemberFailedIfWorking(ctx context.Context, orgID, taskID, memberID string, expectedTurnCount int) (bool, error) {
 	var updated bool
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var channelID, projectID *string
@@ -1052,8 +1114,8 @@ func (s *Store) MarkSwarmMemberFailedIfWorking(ctx context.Context, orgID, taskI
 			     pending_wakeup = FALSE,
 			     pending_wakeup_note = '',
 			     updated_at = now()
-			 WHERE id = $1 AND task_id = $2 AND org_id = $3 AND status = 'working'`,
-			memberID, taskID, orgID,
+			 WHERE id = $1 AND task_id = $2 AND org_id = $3 AND status = 'working' AND turn_count = $4`,
+			memberID, taskID, orgID, expectedTurnCount,
 		)
 		if err != nil {
 			return err

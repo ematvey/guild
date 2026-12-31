@@ -133,10 +133,27 @@ func (h *Handler) setTaskSwarmPaused(w http.ResponseWriter, r *http.Request, pau
 		writeError(w, errBadRequest("invalid task id"))
 		return
 	}
-	state, err := h.store.SetTaskSwarmPaused(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID, paused)
+	state, wakeups, err := h.store.SetTaskSwarmPausedWithWakeups(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID, paused)
 	if err != nil {
 		writeError(w, err)
 		return
+	}
+	if !paused && h.swarmDispatcher != nil {
+		for _, w := range wakeups {
+			note := strings.TrimSpace(w.Note)
+			if note == "" {
+				note = "Swarm resumed after being paused. Continue your work on the task."
+			}
+			go h.swarmDispatcher.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
+				OrgID:          c.OrgID,
+				TaskID:         taskID,
+				MemberID:       w.MemberID,
+				CallerUserID:   c.UserID,
+				CallerIsAdmin:  c.IsAdmin,
+				TriggerSummary: note,
+				PostFinalText:  w.Role == SwarmRoleLead,
+			})
+		}
 	}
 	writeJSON(w, http.StatusOK, state)
 }

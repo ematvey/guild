@@ -271,17 +271,17 @@ type taskQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-func validateChatLinkAccess(ctx context.Context, q taskQuerier, orgID, userID string, isAdmin bool, chatID string) error {
+func validateChatLinkAccess(ctx context.Context, q taskQuerier, orgID, userID string, isAdmin bool, chatID string, targetTaskID string, targetChannelID *string) error {
 	var exists bool
 	var err error
 	if isAdmin || strings.TrimSpace(userID) == "" {
 		err = q.QueryRow(ctx,
-			`SELECT EXISTS (SELECT 1 FROM chats WHERE id = $1 AND org_id = $2)`,
+			`SELECT EXISTS (SELECT 1 FROM chats WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL)`,
 			chatID, orgID,
 		).Scan(&exists)
 	} else {
 		err = q.QueryRow(ctx,
-			`SELECT EXISTS (SELECT 1 FROM chats WHERE id = $1 AND org_id = $2 AND user_id = $3)`,
+			`SELECT EXISTS (SELECT 1 FROM chats WHERE id = $1 AND org_id = $2 AND user_id = $3 AND deleted_at IS NULL)`,
 			chatID, orgID, userID,
 		).Scan(&exists)
 	}
@@ -290,6 +290,66 @@ func validateChatLinkAccess(ctx context.Context, q taskQuerier, orgID, userID st
 	}
 	if !exists {
 		return errBadRequest("unknown chat_id")
+	}
+	// Never allow binding an internal execution chat (or descendant of one) that
+	// is already governed by a singleton profile, another task/swarm member, or a
+	// channel thread subscription outside targetChannelID. Otherwise attaching it
+	// to a more permissive task (e.g. an org-visible board) would widen or restore
+	// access to a restricted transcript.
+	var restrictedBinding bool
+	var targetTaskPtr *string
+	if crypto.IsUUID(targetTaskID) {
+		targetTaskPtr = &targetTaskID
+	}
+	err = q.QueryRow(ctx, `
+		WITH RECURSIVE ancestry AS (
+			SELECT id, parent_chat_id, COALESCE(internal, false) AS internal, 0 AS depth
+			FROM chats
+			WHERE id = $1::uuid AND org_id = $2::uuid
+			UNION ALL
+			SELECT c.id, c.parent_chat_id, COALESCE(c.internal, false) AS internal, a.depth + 1
+			FROM chats c
+			JOIN ancestry a ON c.id = a.parent_chat_id
+			WHERE c.org_id = $2::uuid AND a.depth < 16
+		)
+		SELECT (
+			EXISTS (SELECT 1 FROM ancestry WHERE internal)
+			AND (
+				EXISTS (
+					SELECT 1 FROM profiles p
+					WHERE p.org_id = $2::uuid AND p.singleton_chat_id IN (SELECT id FROM ancestry)
+				)
+				OR EXISTS (
+					SELECT 1 FROM channel_tasks ct
+					WHERE ct.org_id = $2::uuid
+					  AND ct.chat_id IN (SELECT id FROM ancestry)
+					  AND ($3::uuid IS NULL OR ct.id <> $3::uuid)
+				)
+				OR EXISTS (
+					SELECT 1 FROM task_swarm_members tsm
+					WHERE tsm.org_id = $2::uuid
+					  AND tsm.chat_id IN (SELECT id FROM ancestry)
+					  AND ($3::uuid IS NULL OR tsm.task_id <> $3::uuid)
+				)
+				OR EXISTS (
+					SELECT 1 FROM thread_subscriptions ts
+					WHERE ts.org_id = $2::uuid
+					  AND ts.chat_id IN (SELECT id FROM ancestry)
+					  AND ts.source = 'channel_thread'
+					  AND (
+						$4::uuid IS NULL
+						OR split_part(ts.external_id, ':', 1) <> $4::text
+					  )
+				)
+			)
+		)`,
+		chatID, orgID, targetTaskPtr, targetChannelID,
+	).Scan(&restrictedBinding)
+	if err != nil {
+		return err
+	}
+	if restrictedBinding {
+		return errBadRequest("chat_id is already bound to another resource")
 	}
 	return nil
 }
@@ -861,7 +921,7 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 			}
 		}
 		if chatID != nil {
-			if err := validateChatLinkAccess(ctx, tx, orgID, userID, isAdmin, *chatID); err != nil {
+			if err := validateChatLinkAccess(ctx, tx, orgID, userID, isAdmin, *chatID, "", targetChannelID); err != nil {
 				return err
 			}
 		}
@@ -1261,7 +1321,7 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			}
 		}
 		if updateChat && newChatID != nil {
-			if err := validateChatLinkAccess(ctx, tx, orgID, userID, isAdmin, *newChatID); err != nil {
+			if err := validateChatLinkAccess(ctx, tx, orgID, userID, isAdmin, *newChatID, taskID, existing.ChannelID); err != nil {
 				return err
 			}
 		}
@@ -1662,6 +1722,7 @@ func (s *Store) ClaimTask(ctx context.Context, orgID, userID string, isAdmin boo
 }
 
 func (s *Store) claimTaskInternal(ctx context.Context, orgID, userID string, isAdmin bool, requiredChannelID *string, taskID string, in ClaimTaskInput) (*ChannelTask, error) {
+	targetChannelID := requiredChannelID
 	if requiredChannelID == nil {
 		existing, err := scanChannelTask(s.pool.QueryRow(ctx,
 			`SELECT `+channelTaskColumns+`
@@ -1678,6 +1739,7 @@ func (s *Store) claimTaskInternal(ctx context.Context, orgID, userID string, isA
 		if err := s.CheckTaskWritePermission(ctx, orgID, userID, isAdmin, &existing); err != nil {
 			return nil, err
 		}
+		targetChannelID = existing.ChannelID
 	}
 
 	claimedByType := strings.TrimSpace(in.ClaimedByType)
@@ -1711,7 +1773,7 @@ func (s *Store) claimTaskInternal(ctx context.Context, orgID, userID string, isA
 			return err
 		}
 		if chatID != nil {
-			if err := validateChatLinkAccess(ctx, tx, orgID, userID, isAdmin, *chatID); err != nil {
+			if err := validateChatLinkAccess(ctx, tx, orgID, userID, isAdmin, *chatID, taskID, targetChannelID); err != nil {
 				return err
 			}
 		}
