@@ -912,11 +912,18 @@ export function ChannelTaskDrawer({
     }
   }, []);
 
+  const latestTitleRef = useRef(title);
+  latestTitleRef.current = title;
+  const latestDescriptionRef = useRef(description);
+  latestDescriptionRef.current = description;
+
   const textDirty = task !== null && (title.trim() !== task.title || description !== task.description);
 
   const saveTextChanges = useCallback(
     async (overrideDescription?: string) => {
       if (!task || savingText) return;
+      const targetTaskId = task.id;
+      const submittedTitle = title;
       const nextTitle = title.trim();
       const nextDescription = overrideDescription ?? description;
       if (!nextTitle) {
@@ -926,14 +933,20 @@ export function ChannelTaskDrawer({
       if (nextTitle === task.title && nextDescription === task.description) return;
       setSavingText(true);
       try {
-        const updated = await updateTask(task.id, {
+        const updated = await updateTask(targetTaskId, {
           title: nextTitle,
           description: nextDescription,
         });
-        lastSyncedTitleRef.current = updated.title;
-        lastSyncedDescriptionRef.current = updated.description;
-        setTitle(updated.title);
-        setDescription(updated.description);
+        if (activeTaskIdRef.current === targetTaskId) {
+          lastSyncedTitleRef.current = updated.title;
+          lastSyncedDescriptionRef.current = updated.description;
+          if (latestTitleRef.current === submittedTitle) {
+            setTitle(updated.title);
+          }
+          if (latestDescriptionRef.current === nextDescription) {
+            setDescription(updated.description);
+          }
+        }
         upsertChannelTask(updated);
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "Could not save task.");

@@ -194,7 +194,7 @@ func (a *TurnRuntimeAdapter) Stop(ctx context.Context, _, _, chat string) error 
 	return apiError(objectCommand(ctx, a.Ingress, chatService, chat, "RequestStop", ""))
 }
 func (a *TurnRuntimeAdapter) StopTurn(ctx context.Context, _, chat, turnID string) error {
-	return apiError(objectCommand(ctx, a.Ingress, chatService, chat, "RequestStop", turnID))
+	return apiError(objectCommand(ctx, a.Ingress, chatService, chat, "CancelRun", turnID))
 }
 func (a *TurnRuntimeAdapter) EndSession(ctx context.Context, orgID, userID, chatID, reason string) {
 	if a == nil || a.Ingress == nil || !crypto.IsUUID(chatID) {

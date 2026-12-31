@@ -1432,7 +1432,7 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 				`SELECT tc.chat_id::text, tc.id::text
 				 FROM turn_commands tc
 				 WHERE tc.org_id = $1::uuid
-				   AND tc.status = 'running' AND tc.finished_at IS NULL
+				   AND tc.status IN ('pending', 'submitted', 'running') AND tc.finished_at IS NULL
 				   AND tc.chat_id IN (
 				     SELECT chat_id FROM task_swarm_members
 				     WHERE org_id = $1::uuid AND task_id = $2::uuid AND chat_id IS NOT NULL

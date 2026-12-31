@@ -1201,7 +1201,7 @@ func (s *Store) UpdateSwarmMemberStateWithWakeups(ctx context.Context, orgID, ta
 					 FROM turn_commands tc
 					 WHERE tc.org_id = $1::uuid
 					   AND tc.chat_id = ANY($2::uuid[])
-					   AND tc.status = 'running' AND tc.finished_at IS NULL
+					   AND tc.status IN ('pending', 'submitted', 'running') AND tc.finished_at IS NULL
 					   AND (
 					     (tc.request->'metadata'->>'task_id' = $3::text AND (
 					       COALESCE(tc.request->'metadata'->>'swarm_member_id', '') = ''
@@ -1333,7 +1333,7 @@ func (s *Store) SetTaskSwarmPausedWithWakeups(ctx context.Context, orgID, userID
 				`SELECT tc.chat_id::text, tc.id::text
 				 FROM turn_commands tc
 				 WHERE tc.org_id = $2::uuid
-				   AND tc.status = 'running' AND tc.finished_at IS NULL
+				   AND tc.status IN ('pending', 'submitted', 'running') AND tc.finished_at IS NULL
 				   AND tc.chat_id IN (
 				     SELECT chat_id FROM task_swarm_members
 				     WHERE task_id = $1::uuid AND org_id = $2::uuid AND chat_id IS NOT NULL
@@ -1546,7 +1546,7 @@ func (s *Store) cancelSwarmMemberRuns(orgID, taskID string) {
 			`SELECT tc.chat_id::text, tc.id::text
 			 FROM turn_commands tc
 			 WHERE tc.org_id = $2::uuid
-			   AND tc.status = 'running' AND tc.finished_at IS NULL
+			   AND tc.status IN ('pending', 'submitted', 'running') AND tc.finished_at IS NULL
 			   AND tc.chat_id IN (
 			     SELECT chat_id FROM task_swarm_members
 			     WHERE task_id = $1::uuid AND org_id = $2::uuid AND chat_id IS NOT NULL

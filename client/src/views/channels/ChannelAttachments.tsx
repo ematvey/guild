@@ -37,22 +37,67 @@ function isDirectUrl(url: string): boolean {
 }
 
 // Small LRU cache for authenticated relative attachment URLs so re-renders and
-// thread drawer opens do not re-fetch or flicker.
+// thread drawer opens do not re-fetch or flicker. Active mounted consumers hold
+// a reference count so evicted URLs stay valid until their last consumer unmounts.
 const BLOB_CACHE_MAX = 64;
 const blobCache = new Map<string, string>();
 const blobInflight = new Map<string, Promise<string | null>>();
+const blobRefCounts = new Map<string, number>();
+const pendingRevocations = new Set<string>();
 let blobCacheGen = 0;
+
+function retainBlobUrl(objectUrl: string): void {
+  pendingRevocations.delete(objectUrl);
+  blobRefCounts.set(objectUrl, (blobRefCounts.get(objectUrl) ?? 0) + 1);
+}
+
+function releaseBlobUrl(objectUrl: string): void {
+  const next = (blobRefCounts.get(objectUrl) ?? 0) - 1;
+  if (next > 0) {
+    blobRefCounts.set(objectUrl, next);
+    return;
+  }
+  blobRefCounts.delete(objectUrl);
+  if (pendingRevocations.delete(objectUrl)) {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function revokeOrDeferBlobUrl(objectUrl: string): void {
+  if ((blobRefCounts.get(objectUrl) ?? 0) > 0) {
+    pendingRevocations.add(objectUrl);
+    return;
+  }
+  pendingRevocations.delete(objectUrl);
+  URL.revokeObjectURL(objectUrl);
+}
 
 function clearChannelAttachmentBlobCache(): void {
   blobCacheGen += 1;
   for (const objectUrl of blobCache.values()) {
-    URL.revokeObjectURL(objectUrl);
+    revokeOrDeferBlobUrl(objectUrl);
   }
   blobCache.clear();
   blobInflight.clear();
 }
 
 registerSessionReset(clearChannelAttachmentBlobCache);
+
+function evictOneBlobCacheEntry(): void {
+  // Prefer evicting the oldest unreferenced entry before evicting a live one.
+  for (const [key, objectUrl] of blobCache) {
+    if ((blobRefCounts.get(objectUrl) ?? 0) === 0) {
+      blobCache.delete(key);
+      revokeOrDeferBlobUrl(objectUrl);
+      return;
+    }
+  }
+  const oldest = blobCache.keys().next().value;
+  if (oldest === undefined) return;
+  const stale = blobCache.get(oldest);
+  blobCache.delete(oldest);
+  if (stale) revokeOrDeferBlobUrl(stale);
+}
 
 function getCachedBlobUrl(url: string): Promise<string | null> {
   const hit = blobCache.get(url);
@@ -72,11 +117,7 @@ function getCachedBlobUrl(url: string): Promise<string | null> {
       }
       if (objectUrl) {
         while (blobCache.size >= BLOB_CACHE_MAX) {
-          const oldest = blobCache.keys().next().value;
-          if (oldest === undefined) break;
-          const stale = blobCache.get(oldest);
-          blobCache.delete(oldest);
-          if (stale) URL.revokeObjectURL(stale);
+          evictOneBlobCacheEntry();
         }
         blobCache.set(url, objectUrl);
       }
@@ -91,8 +132,10 @@ function getCachedBlobUrl(url: string): Promise<string | null> {
 
 function useResolvedAttachmentUrl(url: string, eager: boolean): string | null {
   const direct = isDirectUrl(url) ? url : null;
-  const cached = !direct && eager ? (blobCache.get(url) ?? null) : null;
-  const [resolved, setResolved] = useState<string | null>(() => direct ?? cached);
+  const [resolved, setResolved] = useState<string | null>(() => {
+    if (direct) return direct;
+    return eager && url ? (blobCache.get(url) ?? null) : null;
+  });
 
   useEffect(() => {
     if (direct) {
@@ -103,21 +146,33 @@ function useResolvedAttachmentUrl(url: string, eager: boolean): string | null {
       setResolved(null);
       return;
     }
+    let cancelled = false;
+    let retainedUrl: string | null = null;
+    const apply = (next: string | null) => {
+      if (cancelled) return;
+      if (next && next.startsWith("blob:")) {
+        retainBlobUrl(next);
+        retainedUrl = next;
+      }
+      setResolved(next);
+    };
     const hit = blobCache.get(url);
     if (hit) {
-      setResolved(hit);
-      return;
+      apply(hit);
+    } else {
+      void getCachedBlobUrl(url).then((next) => {
+        apply(next);
+      });
     }
-    let cancelled = false;
-    void getCachedBlobUrl(url).then((next) => {
-      if (!cancelled) setResolved(next);
-    });
     return () => {
       cancelled = true;
+      if (retainedUrl) {
+        releaseBlobUrl(retainedUrl);
+      }
     };
   }, [url, direct, eager]);
 
-  return direct ?? cached ?? resolved;
+  return direct ?? resolved;
 }
 
 function triggerDownload(href: string, filename: string): void {
