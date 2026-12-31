@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/machines"
 )
 
@@ -338,6 +339,14 @@ func (m *SwarmMonitor) SweepOnce(ctx context.Context) (reaped int, err error) {
 	}
 
 	for _, c := range candidates {
+		// Reconcile any working member whose Restate turn already reached a terminal
+		// state in PostgreSQL (e.g. if guild-server restarted while the turn was in
+		// flight and lost the in-memory goroutine awaiting CompleteSwarmMemberTurn).
+		if m.reconcileTerminalTurn(ctx, c) {
+			reaped++
+			continue
+		}
+
 		res := m.probe.ProbeRun(ctx, c.member)
 		switch res.State {
 		case RunProbeStateAlive:
@@ -407,6 +416,102 @@ func (m *SwarmMonitor) SweepOnce(ctx context.Context) (reaped int, err error) {
 		}
 	}
 	return reaped, nil
+}
+
+// reconcileTerminalTurn checks whether a working swarm member's bound chat
+// already settled its latest turn_commands row in PostgreSQL (e.g. after a
+// guild-server restart dropped the in-memory goroutine awaiting RunProfile)
+// and completes the roster turn durably, dispatching any pending wakeup.
+func (m *SwarmMonitor) reconcileTerminalTurn(ctx context.Context, c workingSwarmCandidate) bool {
+	if m == nil || m.store == nil || m.store.pool == nil || c.member.ChatID == nil {
+		return false
+	}
+	chatID := strings.TrimSpace(*c.member.ChatID)
+	if !crypto.IsUUID(chatID) {
+		return false
+	}
+	var status string
+	var finishedAt *time.Time
+	err := m.store.pool.QueryRow(ctx,
+		`SELECT COALESCE(status, ''), finished_at
+		 FROM turn_commands
+		 WHERE chat_id = $1::uuid
+		 ORDER BY position DESC
+		 LIMIT 1`,
+		chatID,
+	).Scan(&status, &finishedAt)
+	if err != nil || finishedAt == nil {
+		return false
+	}
+	// Require the turn to have finished at or after the member entered working
+	// and allow a short 10s settle grace so an active in-process goroutine wins first.
+	now := m.now().UTC()
+	if finishedAt.Before(c.member.UpdatedAt) || now.Sub(*finishedAt) < 10*time.Second {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "completed", "failed", "cancelled":
+	default:
+		return false
+	}
+
+	targetStatus := SwarmStatusIdle
+	if strings.EqualFold(strings.TrimSpace(status), "failed") {
+		targetStatus = SwarmStatusFailed
+	}
+	updatedMember, hadPendingWakeup, pendingNote, cerr := m.store.CompleteSwarmMemberTurn(
+		ctx, c.member.OrgID, c.member.TaskID, c.member.ID, targetStatus, chatID, c.member.TurnCount,
+	)
+	if cerr != nil {
+		return false
+	}
+
+	m.logger.Info("swarm monitor: reconciled settled turn after restart",
+		"task_id", c.member.TaskID,
+		"member_id", c.member.ID,
+		"handle", c.member.Handle,
+		"turn_status", status,
+		"member_status", updatedMember.Status,
+		"pending_wakeup", hadPendingWakeup,
+	)
+
+	if hadPendingWakeup && updatedMember.Status == SwarmStatusIdle && m.dispatcher != nil {
+		note := strings.TrimSpace(pendingNote)
+		if note == "" {
+			note = "New swarm updates arrived while your previous turn was running. Review the latest Task Message Board messages and continue."
+		}
+		go m.dispatcher.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
+			OrgID:          c.member.OrgID,
+			TaskID:         c.member.TaskID,
+			MemberID:       c.member.ID,
+			CallerUserID:   c.callerUserID,
+			CallerIsAdmin:  true,
+			TriggerSummary: note,
+			PostFinalText:  false,
+		})
+	} else if c.member.Role != SwarmRoleLead && c.member.DelegationID == "" && m.dispatcher != nil {
+		var lead *TaskSwarmMember
+		var lerr error
+		if c.member.SupervisorID != "" {
+			lead, lerr = m.store.LookupSwarmMemberByID(ctx, c.member.OrgID, c.member.TaskID, c.member.SupervisorID)
+		} else {
+			lead, lerr = m.store.LookupSwarmLead(ctx, c.member.OrgID, c.member.TaskID)
+		}
+		if lerr == nil && lead != nil && lead.ID != c.member.ID &&
+			lead.Status != SwarmStatusPaused && lead.Status != SwarmStatusDone {
+			trigger := fmt.Sprintf("Worker @%s completed its turn (%s). Review its findings on the Task Message Board and continue.", c.member.Handle, status)
+			go m.dispatcher.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
+				OrgID:          c.member.OrgID,
+				TaskID:         c.member.TaskID,
+				MemberID:       lead.ID,
+				CallerUserID:   c.callerUserID,
+				CallerIsAdmin:  true,
+				TriggerSummary: trigger,
+				PostFinalText:  false,
+			})
+		}
+	}
+	return true
 }
 
 // Run executes SweepOnce on a ticker until ctx is cancelled.

@@ -760,13 +760,18 @@ export function AgentsWorkspacePage({
     }
     const profileChanged = lastMemoryProfileIdRef.current !== selectedProfile.id;
     lastMemoryProfileIdRef.current = selectedProfile.id;
-    if (profileChanged) {
-      setMemoryFiles([]);
-      setDreamRuns([]);
-      setLastDreamAt(null);
-      setLoadingMemory(true);
-    }
-    if (!syncedMemory) {
+    if (syncedMemory) {
+      setMemoryFiles(syncedMemory.files ?? []);
+      setDreamRuns(syncedMemory.dream_runs ?? []);
+      setLastDreamAt(syncedMemory.last_dream_at ?? null);
+      setLoadingMemory(false);
+    } else {
+      if (profileChanged) {
+        setMemoryFiles([]);
+        setDreamRuns([]);
+        setLastDreamAt(null);
+        setLoadingMemory(true);
+      }
       void refreshMemory(selectedProfile.id);
     }
   }, [selectedProfile?.id, isCreating, refreshMemory]);

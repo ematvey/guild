@@ -857,7 +857,13 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 			}
 			continue
 		}
-		currentPrompt = strings.Join(steerParts, "\n\n")
+		priorHistory := result.Messages
+		if len(steers) > 0 && len(priorHistory) >= len(steers) {
+			priorHistory = priorHistory[:len(priorHistory)-len(steers)]
+		}
+		steerText := strings.Join(steerParts, "\n\n")
+		currentPrompt = steerText
+		fallbackPrompt = buildExternalHarnessFallbackPrompt(steerText, effectiveSystemPrompt, priorHistory)
 		model = firstNonEmpty(res.Model, model)
 		mode = resolvedMode
 		thoughtLevel = resolvedThought
