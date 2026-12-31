@@ -571,22 +571,35 @@ func (m *SwarmMonitor) reconcileTerminalTurn(ctx context.Context, c workingSwarm
 }
 
 // loadTurnFinalAssistantText reads the persisted final assistant reply text for
-// turnID in chatID from thread_events so restart reconciliation can recover
-// JSON assignment submissions from tool-less workers.
+// turnID in chatID from thread_events (scoped via turn_commands's persisted
+// restate_start_seq / restate_end_seq bounds) so restart reconciliation can
+// recover JSON assignment submissions from tool-less workers.
 func (m *SwarmMonitor) loadTurnFinalAssistantText(ctx context.Context, chatID, turnID string) string {
 	if m == nil || m.store == nil || m.store.pool == nil || !crypto.IsUUID(chatID) || !crypto.IsUUID(turnID) {
 		return ""
 	}
+	var startSeq, endSeq int64 = -1, -1
+	_ = m.store.pool.QueryRow(ctx,
+		`SELECT COALESCE((payload->>'restate_start_seq')::bigint, -1),
+		        COALESCE((payload->>'restate_end_seq')::bigint, -1)
+		 FROM turn_commands
+		 WHERE id = $1::uuid AND chat_id = $2::uuid`,
+		turnID, chatID,
+	).Scan(&startSeq, &endSeq)
+
 	var raw []byte
 	err := m.store.pool.QueryRow(ctx,
 		`SELECT payload
 		 FROM thread_events
 		 WHERE chat_id = $1::uuid
 		   AND type = 'assistant_message'
-		   AND (turn_id = $2::uuid OR payload->>'run_id' = $2::text)
+		   AND (
+		     payload->>'run_id' = $2::text
+		     OR ($3::bigint >= 0 AND seq > $3::bigint AND ($4::bigint < 0 OR seq <= $4::bigint))
+		   )
 		 ORDER BY seq DESC
 		 LIMIT 1`,
-		chatID, turnID,
+		chatID, turnID, startSeq, endSeq,
 	).Scan(&raw)
 	if err != nil || len(raw) == 0 {
 		return ""

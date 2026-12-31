@@ -315,6 +315,21 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 					if rErr != nil {
 						outcomes[entry.index] = toolError(rErr.Error())
 					} else {
+						if exec.NeedsSpill {
+							spillRef := result.Sandbox
+							if spillRef.ActorName == "" && replacedSandbox.ActorName != "" {
+								spillRef = replacedSandbox
+							}
+							spilled, sErr := restate.Run(ctx, func(rc restate.RunContext) (toolExecution, error) {
+								return w.boundOutput(rc, in, step, calls[entry.index], spillRef, exec.Result, nil)
+							}, restate.WithName("spill-tool-output-"+calls[entry.index].Name), restate.WithMaxRetryAttempts(1))
+							if sErr != nil {
+								exec.Result.Content = agentloop.BoundToolResultWithFile(exec.Result.Content, "")
+							} else {
+								exec.Result = spilled.Result
+								exec.Sandbox = spilled.Sandbox
+							}
+						}
 						outcomes[entry.index] = exec.Result
 						if !exec.StartedAt.IsZero() {
 							startedTimes[entry.index] = exec.StartedAt
@@ -323,6 +338,7 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 							finishedTimes[entry.index] = exec.FinishedAt
 						}
 						if exec.Sandbox.ActorName != "" && exec.Sandbox.ActorName != result.Sandbox.ActorName {
+							result.Sandbox = exec.Sandbox
 							replacedSandbox = exec.Sandbox
 						}
 					}
@@ -735,6 +751,17 @@ func (w *TurnWorkflow) startTool(ctx restate.WorkflowContext, in TurnInput, sett
 	execFuture := restate.RunAsync(ctx, func(rc restate.RunContext) (toolExecution, error) {
 		started := time.Now().UTC()
 		finish := func(r agentloop.ToolResult, err error) (toolExecution, error) {
+			if err == nil && ref.ActorName == "" && len(r.Content) > maxToolOutputHistoryBytes && w.deps.Sandbox != nil {
+				// Defer sandbox provisioning and output spilling to drainPending so
+				// parallel large outputs share a single provisioned sandbox Actor.
+				return toolExecution{
+					Result:     r,
+					Sandbox:    ref,
+					StartedAt:  started,
+					FinishedAt: time.Now().UTC(),
+					NeedsSpill: true,
+				}, nil
+			}
 			exec, bErr := w.boundOutput(rc, in, step, call, ref, r, terminal(err))
 			exec.StartedAt = started
 			exec.FinishedAt = time.Now().UTC()
@@ -1229,6 +1256,7 @@ type toolExecution struct {
 	Sandbox    SandboxRef
 	StartedAt  time.Time
 	FinishedAt time.Time
+	NeedsSpill bool
 }
 
 const (
