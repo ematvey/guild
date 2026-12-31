@@ -169,7 +169,8 @@ and no active native children.
 A new worker can receive a completed result selected by its supervisor
 from the same Task. The recipient reads it through the assignment tool.
 A fresh external worker may target an authorized Team Machine and request
-an isolated Git worktree at a full commit ID present on that Machine.
+an isolated Git worktree at a full commit ID in the runner's configured
+repository. An isolated request cannot select another directory.
 The runner keeps the branch and checkout for the Thread across Turns.
 A handoff to a fresh worker carries the selected result and commit reference.
 Local edits and provider sessions remain on the originating Machine.

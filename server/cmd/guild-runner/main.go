@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -115,22 +116,22 @@ func (s *HarnessSupervisor) touchRun(runID string, pid int) {
 
 // RunRequest invokes or resumes an external ACP harness session for chat_id.
 type RunRequest struct {
-	ChatID          string                `json:"chat_id"`
-	Harness         string                `json:"harness"`
-	Model           string                `json:"model,omitempty"`
-	Mode            string                `json:"mode,omitempty"`
-	ThoughtLevel    string                `json:"thought_level,omitempty"`
-	ResumeSessionID string                `json:"resume_session_id,omitempty"`
-	StreamID        string                `json:"stream_id,omitempty"`
-	Prompt          string                `json:"prompt"`
-	FallbackPrompt  string                `json:"fallback_prompt,omitempty"`
-	Attachments     []acp.ContentBlock    `json:"attachments,omitempty"`
-	WorkingDir      string                `json:"working_dir,omitempty"`
-	MCPServers      []acp.MCPServerConfig `json:"mcp_servers,omitempty"`
+	ChatID            string                `json:"chat_id"`
+	Harness           string                `json:"harness"`
+	Model             string                `json:"model,omitempty"`
+	Mode              string                `json:"mode,omitempty"`
+	ThoughtLevel      string                `json:"thought_level,omitempty"`
+	ResumeSessionID   string                `json:"resume_session_id,omitempty"`
+	StreamID          string                `json:"stream_id,omitempty"`
+	Prompt            string                `json:"prompt"`
+	FallbackPrompt    string                `json:"fallback_prompt,omitempty"`
+	Attachments       []acp.ContentBlock    `json:"attachments,omitempty"`
+	WorkingDir        string                `json:"working_dir,omitempty"`
+	MCPServers        []acp.MCPServerConfig `json:"mcp_servers,omitempty"`
 	TimeoutMs         int                   `json:"timeout_ms,omitempty"`
 	MaxConcurrentRuns int                   `json:"max_concurrent_runs,omitempty"`
-	Isolated        bool                  `json:"-"`
-	WorktreeBase    string                `json:"worktree_base,omitempty"`
+	Isolated          bool                  `json:"-"`
+	WorktreeBase      string                `json:"worktree_base,omitempty"`
 }
 
 // RunResponse carries the external harness output and session identifier.
@@ -170,7 +171,10 @@ func (s *HarnessSupervisor) RunStream(
 	}
 
 	if req.Isolated {
-		checkout, err := prepareWorkerCheckout(ctx, workdir, req.ChatID, req.WorktreeBase)
+		if strings.TrimSpace(req.WorkingDir) != "" && req.WorkingDir != s.defaultWorkdir {
+			return acp.RunResult{}, errors.New("isolated checkout requires the configured runner repository")
+		}
+		checkout, err := prepareWorkerCheckout(ctx, s.defaultWorkdir, req.ChatID, req.WorktreeBase)
 		if err != nil {
 			return acp.RunResult{}, err
 		}
@@ -581,20 +585,34 @@ func parseRootSpec(spec string) string {
 }
 
 func enrollRunner(ctx context.Context, client *http.Client, serverURL, enrollToken, machineID, label, pool string, roots []string) (string, string, error) {
-	base := strings.TrimRight(strings.TrimSpace(serverURL), "/")
-	if base == "" {
-		return "", "", errors.New("--server is required for enroll")
+	origin, err := url.Parse(strings.TrimSpace(serverURL))
+	if err != nil || (origin.Scheme != "https" && origin.Scheme != "http") || origin.Hostname() == "" || origin.User != nil || origin.RawQuery != "" || origin.Fragment != "" || origin.ForceQuery {
+		return "", "", errors.New("enrollment requires an HTTP or HTTPS server URL without credentials, query or fragment")
+	}
+	scoped := *client
+	scoped.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	post := func(path string, data []byte, token string) (*http.Response, error) {
+		target := origin.JoinPath(path)
+		if target.Scheme != origin.Scheme || target.Host != origin.Host {
+			return nil, errors.New("unexpected enrollment origin")
+		}
+		// #nosec G704 -- Only the operator selects the validated server origin. API paths cannot change it.
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(data))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		// #nosec G704 -- The request is pinned to that origin and the client rejects redirects.
+		return scoped.Do(req)
 	}
 	if strings.TrimSpace(enrollToken) == "" {
 		return "", "", errors.New("--token is required for enroll")
 	}
 	pairBody, _ := json.Marshal(map[string]string{"code": strings.TrimSpace(enrollToken)})
-	pairReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/auth/pair", bytes.NewReader(pairBody))
-	if err != nil {
-		return "", "", err
-	}
-	pairReq.Header.Set("Content-Type", "application/json")
-	pairResp, err := client.Do(pairReq)
+	pairResp, err := post("api/v1/auth/pair", pairBody, "")
 	if err != nil {
 		return "", "", fmt.Errorf("redeem enrollment token: %w", err)
 	}
@@ -626,13 +644,7 @@ func enrollRunner(ctx context.Context, client *http.Client, serverURL, enrollTok
 		"pool":           strings.TrimSpace(pool),
 		"allow_channels": true,
 	})
-	regReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/org/executors", bytes.NewReader(regBody))
-	if err != nil {
-		return "", "", err
-	}
-	regReq.Header.Set("Content-Type", "application/json")
-	regReq.Header.Set("Authorization", "Bearer "+sessionTok)
-	regResp, err := client.Do(regReq)
+	regResp, err := post("api/v1/org/executors", regBody, sessionTok)
 	if err != nil {
 		return "", "", fmt.Errorf("register team executor: %w", err)
 	}
@@ -656,13 +668,10 @@ func enrollRunner(ctx context.Context, client *http.Client, serverURL, enrollTok
 			"folder": folder,
 			"label":  filepath.Base(folder),
 		})
-		rootReq, rErr := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/machines/"+machineID+"/roots", bytes.NewReader(rootBody))
-		if rErr != nil {
-			continue
+		if machineID == "." || machineID == ".." || strings.ContainsAny(machineID, "/\\") {
+			return "", "", errors.New("invalid machine identifier")
 		}
-		rootReq.Header.Set("Content-Type", "application/json")
-		rootReq.Header.Set("Authorization", "Bearer "+sessionTok)
-		if rootResp, dErr := client.Do(rootReq); dErr == nil {
+		if rootResp, dErr := post("api/v1/machines/"+url.PathEscape(machineID)+"/roots", rootBody, sessionTok); dErr == nil {
 			_ = rootResp.Body.Close()
 		}
 	}

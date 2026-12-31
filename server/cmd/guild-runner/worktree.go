@@ -2,61 +2,73 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 
-	"guild.dev/server/pkg/crypto"
+	"github.com/google/uuid"
 )
-
-var commitID = regexp.MustCompile("^[a-fA-F0-9]{40}$")
 
 // A chat retains its checkout across turns. Never reset an existing branch or
 // discard local edits when a session reconnects.
 func prepareWorkerCheckout(ctx context.Context, repo, chat, base string) (string, error) {
-	if !crypto.IsUUID(chat) || !commitID.MatchString(base) || repo == "" {
+	id, err := uuid.Parse(chat)
+	var commit [20]byte
+	if err != nil || len(chat) != 36 || len(base) != 2*len(commit) || repo == "" {
 		return "", errors.New("worktree requires a repository, chat UUID and full commit ID")
 	}
-	git := func(dir string, args ...string) (string, error) {
-		cmd := exec.CommandContext(ctx, "git", args...)
+	if _, err := hex.Decode(commit[:], []byte(base)); err != nil {
+		return "", errors.New("invalid commit ID")
+	}
+	sha := hex.EncodeToString(commit[:])
+	git := func(dir string, cmd *exec.Cmd) (string, error) {
 		cmd.Dir = dir
-		out, err := cmd.CombinedOutput()
+		out, err := cmd.Output()
 		if err != nil {
-			return "", fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(string(out)))
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				return "", fmt.Errorf("git %s: %w: %s", cmd.Args[1], err, strings.TrimSpace(string(exit.Stderr)))
+			}
+			return "", err
 		}
 		return strings.TrimSpace(string(out)), nil
 	}
-	root, err := git(repo, "rev-parse", "--show-toplevel")
+	root, err := git(repo, exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel"))
 	if err != nil {
 		return "", err
 	}
-	branch := "guild/" + chat
-	path := filepath.Join(filepath.Dir(root), ".guild-"+chat)
-	if info, err := os.Lstat(path); err == nil {
+	branch := "guild/" + id.String()
+	path := filepath.Join(filepath.Dir(root), ".guild-"+id.String())
+	parent, err := os.OpenRoot(filepath.Dir(root))
+	if err != nil {
+		return "", err
+	}
+	defer parent.Close()
+	if info, err := parent.Lstat(filepath.Base(path)); err == nil {
 		if !info.IsDir() {
 			return "", errors.New("invalid worktree directory")
 		}
-		common, err := git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+		common, err := git(repo, exec.CommandContext(ctx, "git", "rev-parse", "--path-format=absolute", "--git-common-dir"))
 		if err != nil {
 			return "", err
 		}
-		other, err := git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+		other, err := git(path, exec.CommandContext(ctx, "git", "rev-parse", "--path-format=absolute", "--git-common-dir"))
 		if err != nil || other != common {
 			return "", errors.New("worktree repository mismatch")
 		}
-		current, err := git(path, "branch", "--show-current")
+		current, err := git(path, exec.CommandContext(ctx, "git", "branch", "--show-current"))
 		if err != nil || current != branch {
 			return "", errors.New("worktree branch mismatch")
 		}
-		if _, err := git(path, "merge-base", "--is-ancestor", base, "HEAD"); err != nil {
+		if _, err := git(path, exec.CommandContext(ctx, "git", "merge-base", "--is-ancestor", sha, "HEAD")); err != nil {
 			return "", errors.New("worktree base mismatch")
 		}
 	} else if os.IsNotExist(err) {
-		if _, err := git(repo, "worktree", "add", "-b", branch, path, base); err != nil {
+		if _, err := git(repo, exec.CommandContext(ctx, "git", "worktree", "add", "-b", branch, path, sha)); err != nil {
 			return "", err
 		}
 	} else {
