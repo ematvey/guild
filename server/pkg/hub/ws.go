@@ -394,7 +394,7 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if _, ok := h.revalidateSession(ctx, member, identity.SessionHash, &expiresAt, &authMu); !ok {
+				if _, ok := h.revalidateSession(ctx, member, identity.SessionHash, identity.MachineOnly, machineID, &expiresAt, &authMu); !ok {
 					h.logger.Info("websocket closing: session invalid on periodic revalidation",
 						"conn_id", member.ConnID,
 						"user_id", sanitizeLogField(member.UserID),
@@ -444,7 +444,7 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				req := *reqPtr
-				liveUser, ok := h.revalidateSession(ctx, member, identity.SessionHash, &expiresAt, &authMu)
+				liveUser, ok := h.revalidateSession(ctx, member, identity.SessionHash, identity.MachineOnly, machineID, &expiresAt, &authMu)
 				if !ok {
 					h.logger.Info("websocket closing: session invalid on sync",
 						"conn_id", member.ConnID,
@@ -495,7 +495,7 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 			case <-ctx.Done():
 				return
 			case chatID := <-readCh:
-				liveUser, ok := h.revalidateSession(ctx, member, identity.SessionHash, &expiresAt, &authMu)
+				liveUser, ok := h.revalidateSession(ctx, member, identity.SessionHash, identity.MachineOnly, machineID, &expiresAt, &authMu)
 				if !ok {
 					h.logger.Info("websocket closing: session invalid on read",
 						"conn_id", member.ConnID,
@@ -527,11 +527,27 @@ func (h *Handler) revalidateSession(
 	ctx context.Context,
 	member *LiveMember,
 	sessionHash string,
+	machineOnly bool,
+	machineID string,
 	expiresAt *time.Time,
 	authMu *sync.Mutex,
 ) (*auth.User, bool) {
 	authMu.Lock()
 	defer authMu.Unlock()
+
+	if machineOnly {
+		if h.machines != nil && machineID != "" {
+			_, exists, err := h.machines.OwnerOf(ctx, member.OrgID, machineID)
+			if err != nil {
+				// Keep live runner sockets open across transient DB errors.
+				return member.CurrentUser(), true
+			}
+			if !exists {
+				return nil, false
+			}
+		}
+		return member.CurrentUser(), true
+	}
 
 	if !expiresAt.IsZero() && !time.Now().Before(*expiresAt) {
 		return nil, false

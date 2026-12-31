@@ -141,8 +141,9 @@ type ChatState struct {
 	APECBaseChunkIndex int                        `json:"apec_base_chunk_index,omitempty"`
 	APECHistoryGen     int64                      `json:"apec_history_gen,omitempty"`
 	APECEvictedMsgs    int                        `json:"apec_evicted_msgs,omitempty"`
-	APECAttempt        int                        `json:"apec_attempt,omitempty"`
-	APECFailedChunks   []APECChunkFailure         `json:"apec_failed_chunks,omitempty"`
+	APECAttempt          int                        `json:"apec_attempt,omitempty"`
+	APECFailedChunks     []APECChunkFailure         `json:"apec_failed_chunks,omitempty"`
+	PendingPassiveEvents []agentloop.ModelMessage   `json:"pending_passive_events,omitempty"`
 }
 
 // APECChunkFailure reports a terminal background APEC summarization/save failure

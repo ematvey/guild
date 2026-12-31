@@ -480,8 +480,12 @@ func (s *ChatSession) settle(ctx restate.ObjectContext, state *ChatState, result
 		if result.Messages != nil {
 			state.Messages = result.Messages
 		}
+		if len(state.PendingPassiveEvents) > 0 {
+			state.Messages = append(state.Messages, state.PendingPassiveEvents...)
+		}
 		state.Messages = appendSteers(state.Messages, state.Steers)
 	}
+	state.PendingPassiveEvents = nil
 	if result.Occupancy.ContextLimit > 0 {
 		state.Occupancy = result.Occupancy
 	}
@@ -1086,11 +1090,15 @@ func (s *ChatSession) AppendPassiveEvent(ctx restate.ObjectContext, ev PassiveEv
 	}); err != nil {
 		return err
 	}
+	msg := agentloop.ModelMessage{
+		Role: "user",
+		Text: content,
+	}
+	if state.ActiveTurnID != "" {
+		state.PendingPassiveEvents = append(state.PendingPassiveEvents, msg)
+	}
 	if state.Hydrated {
-		state.Messages = append(state.Messages, agentloop.ModelMessage{
-			Role: "user",
-			Text: content,
-		})
+		state.Messages = append(state.Messages, msg)
 	}
 	restate.Set(ctx, chatStateKey, state)
 	return nil
