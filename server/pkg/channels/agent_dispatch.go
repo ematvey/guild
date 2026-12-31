@@ -904,6 +904,8 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 		// Force fresh task-specific execution (never reuse a persistent singleton chat).
 		metadata["session_mode"] = "per_task"
 		metadata["force_new_session"] = "true"
+	} else if ev.Profile.SessionMode == "singleton" && !d.store.IsTaskOrgVisible(runCtx, ev.OrgID, ev.Task.ID) {
+		metadata["session_mode"] = "per_task"
 	}
 	if leadMember != nil {
 		metadata["swarm_member_id"] = leadMember.ID

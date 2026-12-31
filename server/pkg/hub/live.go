@@ -1676,7 +1676,7 @@ func (h *LiveHub) OpenHarnessStream(machineID, orgID, requestID string) (<-chan 
 	}
 
 	eventSubject := bus.MachineHarnessEventSubject(requestID)
-	ch := make(chan json.RawMessage, 128)
+	ch := make(chan json.RawMessage, 256)
 	var mu sync.Mutex
 	closed := false
 	closeCh := func() {
@@ -1700,10 +1700,7 @@ func (h *LiveHub) OpenHarnessStream(machineID, orgID, requestID string) (<-chan 
 		mu.Lock()
 		if !closed {
 			cp := append(json.RawMessage(nil), ev.Event...)
-			select {
-			case ch <- cp:
-			default:
-			}
+			enqueueHarnessEvent(ch, cp)
 		}
 		mu.Unlock()
 	})
@@ -1754,26 +1751,77 @@ func (h *LiveHub) DeliverHarnessEvent(m *LiveMember, requestID string, payload j
 	if h == nil || m == nil || requestID == "" {
 		return
 	}
-	h.mu.RLock()
+	h.mu.Lock()
 	stream := h.harnessStreams[requestID]
 	if stream == nil || stream.connID != m.ConnID || stream.orgID != m.OrgID || stream.closed {
-		h.mu.RUnlock()
+		h.mu.Unlock()
 		return
 	}
 	cp := append(json.RawMessage(nil), payload...)
 	remoteSubj := stream.remoteSubject
 	b := h.bus
 	if remoteSubj == "" && stream.ch != nil {
-		select {
-		case stream.ch <- cp:
-		default:
-		}
+		enqueueHarnessEvent(stream.ch, cp)
 	}
-	h.mu.RUnlock()
+	h.mu.Unlock()
 
 	if remoteSubj != "" && b != nil {
 		raw, _ := json.Marshal(harnessEventRPC{Event: cp})
 		_ = b.Publish(remoteSubj, raw)
+	}
+}
+
+func isCriticalHarnessEvent(raw json.RawMessage) bool {
+	var header struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(raw, &header) != nil {
+		return true
+	}
+	return header.Type != "acp_event"
+}
+
+// enqueueHarnessEvent delivers a harness stream frame without ever dropping
+// terminal (`completed`, `error`) or interactive (`permission_request`) frames
+// when the streaming delta buffer is saturated.
+func enqueueHarnessEvent(ch chan json.RawMessage, cp json.RawMessage) {
+	select {
+	case ch <- cp:
+		return
+	default:
+	}
+	if !isCriticalHarnessEvent(cp) {
+		return
+	}
+	// Buffer is full and this frame is critical: evict one buffered non-critical
+	// delta (or the oldest frame if all are full) so the terminal/control event
+	// is preserved.
+	n := len(ch)
+	var kept []json.RawMessage
+	evicted := false
+	for i := 0; i < n; i++ {
+		select {
+		case item := <-ch:
+			if !evicted && !isCriticalHarnessEvent(item) {
+				evicted = true
+				continue
+			}
+			kept = append(kept, item)
+		default:
+		}
+	}
+	if !evicted && len(kept) > 0 {
+		kept = kept[1:]
+	}
+	for _, item := range kept {
+		select {
+		case ch <- item:
+		default:
+		}
+	}
+	select {
+	case ch <- cp:
+	default:
 	}
 }
 
