@@ -1876,6 +1876,25 @@ func allocateNextTaskKey(ctx context.Context, tx pgx.Tx, orgID string, targetBoa
 	if targetChannelID != nil {
 		var boardKey string
 		var num int
+		// If this channel was backfilled into a Board sharing its board_key,
+		// allocate from the Board's counter so channel and board routes share
+		// one authoritative task-number sequence.
+		if err := tx.QueryRow(ctx,
+			`UPDATE boards b
+			 SET next_task_number = b.next_task_number + 1,
+			     updated_at = now()
+			 FROM channels c
+			 WHERE c.id = $1::uuid AND c.org_id = $2
+			   AND b.org_id = $2::uuid
+			   AND c.board_key <> ''
+			   AND UPPER(b.board_key) = UPPER(c.board_key)
+			 RETURNING b.board_key, b.next_task_number`,
+			*targetChannelID, orgID,
+		).Scan(&boardKey, &num); err == nil {
+			return num, fmt.Sprintf("%s-%d", boardKey, num), nil
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return 0, "", err
+		}
 		err := tx.QueryRow(ctx,
 			`UPDATE channels
 			 SET next_task_number = next_task_number + 1
@@ -1915,6 +1934,22 @@ func allocateNextTaskKey(ctx context.Context, tx pgx.Tx, orgID string, targetBoa
 	if targetProjectID != nil {
 		var boardKey string
 		var num int
+		if err := tx.QueryRow(ctx,
+			`UPDATE boards b
+			 SET next_task_number = b.next_task_number + 1,
+			     updated_at = now()
+			 FROM projects p
+			 WHERE p.id = $1::uuid AND p.org_id = $2
+			   AND b.org_id = $2::uuid
+			   AND p.board_key <> ''
+			   AND UPPER(b.board_key) = UPPER(p.board_key)
+			 RETURNING b.board_key, b.next_task_number`,
+			*targetProjectID, orgID,
+		).Scan(&boardKey, &num); err == nil {
+			return num, fmt.Sprintf("%s-%d", boardKey, num), nil
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return 0, "", err
+		}
 		err := tx.QueryRow(ctx,
 			`UPDATE projects
 			 SET next_task_number = next_task_number + 1

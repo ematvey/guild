@@ -1005,6 +1005,21 @@ func (s *Store) RedeemTeamEnrollmentToken(
 	if secret == "" {
 		return nil, errUnauthorized("missing enrollment token")
 	}
+	machineID = strings.TrimSpace(machineID)
+	if machineID == "" {
+		machineID = crypto.UUIDv7()
+	} else {
+		var exists bool
+		if err := s.pool.QueryRow(ctx,
+			`SELECT EXISTS(SELECT 1 FROM machines WHERE machine_id = $1)`,
+			machineID,
+		).Scan(&exists); err != nil {
+			return nil, err
+		}
+		if exists {
+			return nil, &APIError{Status: http.StatusConflict, Code: "machine_id_taken", Message: "machine_id is already registered"}
+		}
+	}
 	var (
 		orgID         string
 		creatorUserID string
@@ -1031,11 +1046,8 @@ func (s *Store) RedeemTeamEnrollmentToken(
 	if pool == "" {
 		pool = strings.TrimSpace(requestedPool)
 	}
-	if strings.TrimSpace(machineID) == "" {
-		machineID = crypto.UUIDv7()
-	}
 	exec, err := s.RegisterTeamExecutor(ctx, orgID, creatorUserID, RegisterTeamExecutorInput{
-		MachineID:     strings.TrimSpace(machineID),
+		MachineID:     machineID,
 		Label:         strings.TrimSpace(label),
 		Pool:          pool,
 		AllowedTeams:  allowedTeams,
