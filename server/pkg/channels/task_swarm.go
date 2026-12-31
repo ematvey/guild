@@ -847,14 +847,15 @@ func (s *Store) UpdateSwarmMemberState(ctx context.Context, orgID, taskID, membe
 	}
 	var updated TaskSwarmMember
 	var cancelled []string
+	var taskChatID *string
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var channelID, projectID *string
 		if err := tx.QueryRow(ctx,
-			`SELECT channel_id::text, project_id::text
+			`SELECT channel_id::text, project_id::text, chat_id::text
 			 FROM channel_tasks
 			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL FOR UPDATE`,
 			taskID, orgID,
-		).Scan(&channelID, &projectID); err != nil {
+		).Scan(&channelID, &projectID, &taskChatID); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return errNotFound("no such task")
 			}
@@ -936,8 +937,10 @@ func (s *Store) UpdateSwarmMemberState(ctx context.Context, orgID, taskID, membe
 	}
 	if (status == "paused" || status == "done") && s.runCanceller != nil {
 		canceller := s.runCanceller
-		if updated.ChatID != nil {
+		if updated.ChatID != nil && crypto.IsUUID(*updated.ChatID) {
 			cancelled = append(cancelled, *updated.ChatID)
+		} else if updated.Role == SwarmRoleLead && taskChatID != nil {
+			cancelled = append(cancelled, *taskChatID)
 		}
 		for _, cid := range cancelled {
 			if !crypto.IsUUID(cid) {

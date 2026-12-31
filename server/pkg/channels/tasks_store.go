@@ -1806,6 +1806,9 @@ func lockBoardKeyNamespace(ctx context.Context, tx pgx.Tx, orgID string) error {
 }
 
 func boardKeyTaken(ctx context.Context, tx pgx.Tx, orgID, candidate string, excludeBoardID, excludeChannelID, excludeProjectID *string) (bool, error) {
+	if strings.EqualFold(strings.TrimSpace(candidate), "TASK") {
+		return true, nil
+	}
 	var taken bool
 	err := tx.QueryRow(ctx,
 		`SELECT (

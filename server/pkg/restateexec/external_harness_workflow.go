@@ -524,10 +524,19 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 	thoughtLevel := firstNonEmpty(metaThought, prevThought)
 	pool := firstNonEmpty(metaPool, settings.MachinePool)
 
-	currentPrompt := buildExternalHarnessPrompt(in.Text, settings.SystemPrompt, resumeSessionID)
+	effectiveSystemPrompt := strings.TrimSpace(settings.SystemPrompt)
+	if memCtx := strings.TrimSpace(settings.AgentMemoryContext); memCtx != "" {
+		if effectiveSystemPrompt != "" {
+			effectiveSystemPrompt += "\n\n" + memCtx
+		} else {
+			effectiveSystemPrompt = memCtx
+		}
+	}
+
+	currentPrompt := buildExternalHarnessPrompt(in.Text, effectiveSystemPrompt, resumeSessionID)
 	fallbackPrompt := ""
 	if strings.TrimSpace(resumeSessionID) != "" {
-		fallbackPrompt = buildExternalHarnessFallbackPrompt(in.Text, settings.SystemPrompt, in.Messages)
+		fallbackPrompt = buildExternalHarnessFallbackPrompt(in.Text, effectiveSystemPrompt, in.Messages)
 	}
 
 	var promptAttachments []acp.ContentBlock

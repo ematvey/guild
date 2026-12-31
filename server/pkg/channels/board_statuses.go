@@ -633,7 +633,10 @@ func (s *Store) DeleteBoardStatusForBoard(ctx context.Context, orgID, boardID, s
 		if _, err := tx.Exec(ctx, `DELETE FROM board_statuses WHERE org_id = $1::uuid AND board_id = $2::uuid AND lower(slug) = $3`, orgID, boardID, slug); err != nil {
 			return err
 		}
-		return s.notifyBoardStatusesChanged(ctx, tx, orgID, "", "", boardID)
+		if err := s.notifyBoardStatusesChanged(ctx, tx, orgID, "", "", boardID); err != nil {
+			return err
+		}
+		return notifyTasksChanged(ctx, tx, orgID, nil, nil, "")
 	})
 }
 
@@ -662,7 +665,17 @@ func (s *Store) DeleteBoardStatus(ctx context.Context, orgID, channelID, project
 				return err
 			}
 		}
-		return s.notifyBoardStatusesChanged(ctx, tx, orgID, channelID, projectID, "")
+		if err := s.notifyBoardStatusesChanged(ctx, tx, orgID, channelID, projectID, ""); err != nil {
+			return err
+		}
+		var chPtr, projPtr *string
+		if channelID != "" {
+			chPtr = &channelID
+		}
+		if projectID != "" {
+			projPtr = &projectID
+		}
+		return notifyTasksChanged(ctx, tx, orgID, chPtr, projPtr, "")
 	})
 }
 
