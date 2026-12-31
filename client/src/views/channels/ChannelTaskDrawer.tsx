@@ -449,6 +449,34 @@ export function ChannelTaskDrawer({
     },
     [],
   );
+  // Rich messages above a deep link can grow as Markdown finishes rendering.
+  // Keep the highlighted target in view until the reader takes over scrolling.
+  useEffect(() => {
+    const scroller = bodyScrollerRef.current;
+    const content = scroller?.firstElementChild;
+    if (!highlightedCommentId || !scroller || !content || typeof ResizeObserver === "undefined") return;
+    const target =
+      document.getElementById(`comment-${highlightedCommentId}`) ??
+      document.getElementById(`event-${highlightedCommentId}`);
+    if (!target || !content.contains(target)) return;
+    const observer = new ResizeObserver(() => {
+      const top = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      if (top < 0 || top + Math.min(target.offsetHeight, scroller.clientHeight) > scroller.clientHeight) {
+        target.scrollIntoView({
+          behavior: "instant",
+          block: target.offsetHeight > scroller.clientHeight ? "start" : "center",
+        });
+      }
+    });
+    observer.observe(content);
+    const stop = () => observer.disconnect();
+    const events = ["wheel", "touchstart", "pointerdown", "keydown"];
+    for (const event of events) scroller.addEventListener(event, stop);
+    return () => {
+      stop();
+      for (const event of events) scroller.removeEventListener(event, stop);
+    };
+  }, [highlightedCommentId]);
   const jumpToComment = useCallback(
     (commentId: string) => {
       scrollAndHighlightItem(commentId, "comment", true);
