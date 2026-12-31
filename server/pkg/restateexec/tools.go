@@ -230,7 +230,7 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 		return name == "machine_edit" || name == "machine_write" || name == "machine_exec"
 	}
 	isMutatingSandboxTool := func(name string) bool {
-		return name == "edit" || name == "write" || name == "bash"
+		return name == "exec" || name == "write" || name == "edit" || name == "upload_file" || name == "bash"
 	}
 	drainPending := func() {
 		if len(pending) == 0 {

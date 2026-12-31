@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -696,6 +697,24 @@ func (h *Handler) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Handler) canAccessRun(ctx context.Context, user *auth.User, ownerUserID string, view *HeadlessRunView) bool {
+	if user == nil {
+		return false
+	}
+	if user.Role == "admin" {
+		return true
+	}
+	if ownerUserID != user.ID {
+		return false
+	}
+	if h.threadsStore != nil && view != nil && crypto.IsUUID(view.ThreadID) {
+		if _, err := h.threadsStore.GetChat(ctx, user.OrgID, view.ThreadID, user); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
 func (h *Handler) handleGetRun(w http.ResponseWriter, r *http.Request) {
 	if h.runtime == nil {
 		writeErr(w, &APIError{Status: http.StatusServiceUnavailable, Code: "execution_unavailable", Message: "execution is unavailable"})
@@ -717,7 +736,7 @@ func (h *Handler) handleGetRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if ownerUserID != user.ID && user.Role != "admin" {
+	if !h.canAccessRun(r.Context(), user, ownerUserID, view) {
 		writeErr(w, ErrNotFound("no such run"))
 		return
 	}
@@ -745,7 +764,7 @@ func (h *Handler) handleStreamRunEvents(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, err)
 		return
 	}
-	if ownerUserID != user.ID && user.Role != "admin" {
+	if !h.canAccessRun(r.Context(), user, ownerUserID, view) {
 		writeErr(w, ErrNotFound("no such run"))
 		return
 	}
@@ -971,6 +990,10 @@ func (h *Handler) handleSteerRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, ErrNotFound("no such run"))
 		return
 	}
+	if !h.canAccessRun(r.Context(), user, ownerUserID, view) {
+		writeErr(w, ErrNotFound("no such run"))
+		return
+	}
 	var body struct {
 		Text string `json:"text"`
 	}
@@ -1011,6 +1034,10 @@ func (h *Handler) handleCancelRun(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, ErrForbidden("only the run owner may cancel this run"))
 			return
 		}
+		writeErr(w, ErrNotFound("no such run"))
+		return
+	}
+	if !h.canAccessRun(r.Context(), user, ownerUserID, view) {
 		writeErr(w, ErrNotFound("no such run"))
 		return
 	}
