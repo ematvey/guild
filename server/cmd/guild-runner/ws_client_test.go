@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -239,5 +240,25 @@ func TestWorktreeRefusesSymlinkDirectories(t *testing.T) {
 		if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
 			t.Fatalf("outside directory changed: %v %v", entries, err)
 		}
+	}
+}
+
+func TestTeamExecUsesRelativeCwdInsideChatWorktree(t *testing.T) {
+	root := t.TempDir()
+	link := machineLink{cfg: runnerConfig{WorktreeRoots: []string{root}}}
+	dir, err := ensureChatWorktree(t.Context(), root, "chat-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "nested"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "nested", "marker"), []byte("in-chat\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args, _ := json.Marshal(map[string]string{"command": "cat marker", "cwd": "nested", "isolation_mode": "worktree", "root_folder": t.TempDir(), "folder": t.TempDir()})
+	result, failed := link.dispatch(t.Context(), wsMachineFrame{Name: "project_exec", Workdir: root, ChatID: "chat-a", Args: args})
+	if failed || strings.ReplaceAll(result, "\r\n", "\n") != "in-chat\nexit code: 0" {
+		t.Fatalf("worktree exec: %q", result)
 	}
 }

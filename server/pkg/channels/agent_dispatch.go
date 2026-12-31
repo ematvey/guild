@@ -415,12 +415,7 @@ func (d *AgentDispatcher) dispatchCoordinatorFeedback(ctx context.Context, ev Ta
 	sessionMode := coord.SessionMode
 	targetChatID := ""
 	if sessionMode == "singleton" {
-		restricted := false
-		if ev.Task.ChannelID != nil && crypto.IsUUID(strings.TrimSpace(*ev.Task.ChannelID)) {
-			if !d.store.IsChannelOrgVisible(runCtx, ev.OrgID, strings.TrimSpace(*ev.Task.ChannelID)) {
-				restricted = true
-			}
-		}
+		restricted := !d.store.IsTaskOrgVisible(runCtx, ev.OrgID, ev.Task.ID)
 		if !restricted && crypto.IsUUID(sourceChannelID) {
 			if !d.store.IsChannelOrgVisible(runCtx, ev.OrgID, sourceChannelID) {
 				restricted = true

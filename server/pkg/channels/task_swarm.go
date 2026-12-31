@@ -394,7 +394,8 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 		if err := tx.QueryRow(ctx,
 			`SELECT channel_id::text, project_id::text
 			 FROM channel_tasks
-			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
+			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+			 FOR UPDATE`,
 			taskID, orgID,
 		).Scan(&channelID, &projectID); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -688,7 +689,8 @@ func (s *Store) CompleteSwarmMemberTurn(ctx context.Context, orgID, taskID, memb
 		if err := tx.QueryRow(ctx,
 			`SELECT channel_id::text, project_id::text
 			 FROM channel_tasks
-			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
+			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+			 FOR UPDATE`,
 			taskID, orgID,
 		).Scan(&channelID, &projectID); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -778,7 +780,8 @@ func (s *Store) UpdateSwarmMemberState(ctx context.Context, orgID, taskID, membe
 		if err := tx.QueryRow(ctx,
 			`SELECT channel_id::text, project_id::text
 			 FROM channel_tasks
-			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
+			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+			 FOR UPDATE`,
 			taskID, orgID,
 		).Scan(&channelID, &projectID); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -932,7 +935,8 @@ func (s *Store) MarkSwarmMemberFailedIfWorking(ctx context.Context, orgID, taskI
 		if err := tx.QueryRow(ctx,
 			`SELECT channel_id::text, project_id::text
 			 FROM channel_tasks
-			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
+			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+			 FOR UPDATE`,
 			taskID, orgID,
 		).Scan(&channelID, &projectID); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -972,7 +976,8 @@ func (s *Store) RetireTaskSwarm(ctx context.Context, orgID, taskID string) error
 		if err := tx.QueryRow(ctx,
 			`SELECT channel_id::text, project_id::text
 			 FROM channel_tasks
-			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
+			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+			 FOR UPDATE`,
 			taskID, orgID,
 		).Scan(&channelID, &projectID); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
