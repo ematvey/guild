@@ -32,6 +32,7 @@ pub fn ensure_crypto_provider() {
 pub struct LinkRegistry {
     channels: Arc<std::sync::Mutex<HashMap<String, ChannelEntry>>>,
     runner: Option<PathBuf>,
+    changed: Arc<tokio::sync::Notify>,
     // Serialize IPC across auth changes, outside the engine's session mutex.
     applied: Arc<tokio::sync::Mutex<HashMap<String, MachineLinkConfig>>>,
 }
@@ -80,6 +81,29 @@ impl LinkRegistry {
         sent?;
         anyhow::ensure!(status.success(), "guild-runner {action} failed ({status})");
         Ok(())
+    }
+
+    /// One worker per desktop. Each retry snapshots current registrations under
+    /// the same lock as explicit auth changes. No credentials live in the timer.
+    pub async fn reconcile(&self, mut shutdown: watch::Receiver<bool>) {
+        let mut delay = Duration::from_secs(1);
+        let mut retry = false;
+        loop {
+            tokio::select! {
+                _ = shutdown.changed() => return,
+                _ = self.changed.notified() => delay = Duration::from_secs(1),
+                _ = tokio::time::sleep(delay), if retry => {
+                    delay = (delay * 2).min(Duration::from_secs(60));
+                }
+            }
+            retry = match self.sync(None).await {
+                Ok(()) => false,
+                Err(e) => {
+                    eprintln!("guild: connector enrollment failed: {e}");
+                    true
+                }
+            };
+        }
     }
 
     /// Reconcile the latest published state. Explicit sign-out detaches
@@ -162,6 +186,7 @@ impl LinkRegistry {
                 .clone()
         };
         let _ = tx.send(cfg);
+        self.changed.notify_one();
     }
 
     /// The config a workspace's channel currently holds (the watcher's
@@ -181,6 +206,7 @@ impl LinkRegistry {
         let sender = self.channels.guard().remove(&key);
         if let Some(entry) = sender {
             let _ = entry.tx.send(None);
+            self.changed.notify_one();
         }
     }
 
@@ -318,6 +344,51 @@ pub async fn watch_token_store(
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn retries_without_another_auth_event_and_detaches_on_logout() {
+        let root = std::env::temp_dir().join(format!("guild-link-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir(&root).unwrap();
+        let runner = root.join("runner");
+        std::fs::write(&runner, "#!/bin/sh\ncat >/dev/null\necho \"$1\" >> \"$0.calls\"\n[ $(wc -l < \"$0.calls\") -gt 1 ]\n").unwrap();
+        std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let links = LinkRegistry {
+            runner: Some(runner),
+            ..Default::default()
+        };
+        let base = "https://guild.example.test";
+        links.publish(
+            base,
+            Some(MachineLinkConfig {
+                base_url: base.into(),
+                token: "fixture".into(),
+                machine_id: "machine".into(),
+                machine_name: "WORKSTATION-A".into(),
+                client_id: "client".into(),
+            }),
+        );
+        let (stop, rx) = watch::channel(false);
+        let worker = links.clone();
+        let task = tokio::spawn(async move { worker.reconcile(rx).await });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while links.applied.lock().await.is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            links.drop_link(base);
+            while !links.applied.lock().await.is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        stop.send_replace(true);
+        task.await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("runner.calls")).unwrap(),
+            "attach\nattach\ndetach\n"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[tokio::test]
     async fn enrollment_uses_private_stdin_and_detaches_only_the_removed_workspace() {

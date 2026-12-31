@@ -103,15 +103,14 @@ impl Shared {
             .collect();
         drop(auth);
         let links = self.links.clone();
+        let shutdown = self.shutdown.subscribe();
         tokio::spawn(async move {
-            if let Err(e) = links.sync(None).await {
-                eprintln!("guild: connector enrollment failed: {e}");
-            }
             for pair in expired {
                 if let Err(e) = links.sync(Some(pair)).await {
                     eprintln!("guild: connector detach failed: {e}");
                 }
             }
+            links.reconcile(shutdown).await;
         });
         Ok(self)
     }
