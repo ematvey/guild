@@ -45,6 +45,7 @@ type AgentSwarm struct {
 	ParticipantProfileIDs []string              `json:"participant_profile_ids"`
 	Participants          []SwarmProfileSummary `json:"participants"`
 	Instructions          string                `json:"instructions"`
+	Coordination          string                `json:"coordination"`
 	MaxTurns              int                   `json:"max_turns"`
 	MachinePool           string                `json:"machine_pool"`
 	NextInstanceSeq       int64                 `json:"next_instance_seq"`
@@ -60,6 +61,7 @@ type CreateAgentSwarmInput struct {
 	LeadProfileID         *string  `json:"lead_profile_id"`
 	ParticipantProfileIDs []string `json:"participant_profile_ids"`
 	Instructions          string   `json:"instructions"`
+	Coordination          string   `json:"coordination"`
 	MaxTurns              int      `json:"max_turns"`
 	MachinePool           string   `json:"machine_pool"`
 }
@@ -73,6 +75,7 @@ type UpdateAgentSwarmInput struct {
 	ClearLeadProfile      bool      `json:"clear_lead_profile,omitempty"`
 	ParticipantProfileIDs *[]string `json:"participant_profile_ids,omitempty"`
 	Instructions          *string   `json:"instructions,omitempty"`
+	Coordination          *string   `json:"coordination"`
 	MaxTurns              *int      `json:"max_turns,omitempty"`
 	MachinePool           *string   `json:"machine_pool,omitempty"`
 }
@@ -86,6 +89,7 @@ const agentSwarmSelectCols = `
 	lead_profile_id::text,
 	COALESCE(participant_profile_ids, '{}'::uuid[])::text[],
 	instructions,
+ coordination,
 	max_turns,
 	COALESCE(machine_pool, ''),
 	next_instance_seq,
@@ -104,6 +108,7 @@ func scanAgentSwarm(row pgx.Row) (AgentSwarm, error) {
 		&sw.LeadProfileID,
 		&sw.ParticipantProfileIDs,
 		&sw.Instructions,
+		&sw.Coordination,
 		&sw.MaxTurns,
 		&sw.MachinePool,
 		&sw.NextInstanceSeq,
@@ -408,6 +413,12 @@ func (s *Store) CreateAgentSwarm(ctx context.Context, orgID, userID string, in C
 		return nil, err
 	}
 
+	if in.Coordination == "" {
+		in.Coordination = "adaptive"
+	}
+	if in.Coordination != "adaptive" && !validPlan(in.Coordination) {
+		return nil, errBadRequest("invalid coordination strategy")
+	}
 	maxTurns := clampSwarmMaxTurns(in.MaxTurns)
 	var createdBy *string
 	if crypto.IsUUID(userID) {
@@ -417,9 +428,9 @@ func (s *Store) CreateAgentSwarm(ctx context.Context, orgID, userID string, in C
 	sw, err := scanAgentSwarm(s.pool.QueryRow(ctx, `
 		INSERT INTO agent_swarms (
 			org_id, slug, label, description, lead_profile_id,
-			participant_profile_ids, instructions, max_turns, machine_pool, created_by_user_id
+			participant_profile_ids, instructions, max_turns, machine_pool, created_by_user_id, coordination
 		)
-		VALUES ($1::uuid, $2, $3, $4, $5::uuid, $6::uuid[], $7, $8, $9, $10::uuid)
+		VALUES ($1::uuid, $2, $3, $4, $5::uuid, $6::uuid[], $7, $8, $9, $10::uuid,$11)
 		RETURNING `+agentSwarmSelectCols,
 		orgID,
 		slug,
@@ -430,7 +441,7 @@ func (s *Store) CreateAgentSwarm(ctx context.Context, orgID, userID string, in C
 		strings.TrimSpace(in.Instructions),
 		maxTurns,
 		strings.TrimSpace(in.MachinePool),
-		createdBy,
+		createdBy, in.Coordination,
 	))
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -459,6 +470,9 @@ func (s *Store) UpdateAgentSwarm(ctx context.Context, orgID, swarmID string, in 
 	leadID := existing.LeadProfileID
 	participants := existing.ParticipantProfileIDs
 	instructions := existing.Instructions
+	if in.Coordination != nil && *in.Coordination != "adaptive" && !validPlan(*in.Coordination) {
+		return nil, errBadRequest("invalid coordination strategy")
+	}
 	maxTurns := existing.MaxTurns
 	machinePool := existing.MachinePool
 
@@ -533,7 +547,7 @@ func (s *Store) UpdateAgentSwarm(ctx context.Context, orgID, swarmID string, in 
 		    participant_profile_ids = $7::uuid[],
 		    instructions = $8,
 		    max_turns = $9,
-		    machine_pool = $10,
+		    machine_pool = $10, coordination=COALESCE($11,coordination),
 		    updated_at = now()
 		WHERE org_id = $1::uuid AND id = $2::uuid
 		RETURNING `+agentSwarmSelectCols,
@@ -546,7 +560,7 @@ func (s *Store) UpdateAgentSwarm(ctx context.Context, orgID, swarmID string, in 
 		participants,
 		instructions,
 		maxTurns,
-		machinePool,
+		machinePool, in.Coordination,
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound("swarm not found")

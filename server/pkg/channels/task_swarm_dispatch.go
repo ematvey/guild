@@ -167,6 +167,9 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 			fmt.Fprintf(&b, "\nYour brief:\n%s\n", brief)
 		}
 	}
+	if member.Role == SwarmRoleLead && swarm.CoordinationPolicy != "" {
+		fmt.Fprintf(&b, "\nTask coordination: %s\n", CoordinationInstructions(swarm.CoordinationPlan))
+	}
 	if len(swarm.Members) > 0 {
 		b.WriteString("\nSwarm Roster:\n")
 		for _, m := range swarm.Members {
@@ -242,6 +245,9 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	if member.DecisionAnswer != "" && (ev.TriggerMessage == nil || ev.TriggerMessage.Body != member.DecisionAnswer) {
 		fmt.Fprintf(&b, "\nHuman decision: %s\n", member.DecisionAnswer)
 	}
+	if member.Steering != "" {
+		fmt.Fprintf(&b, "\nHuman steering instructions, in revision order:\n%s\n", member.Steering)
+	}
 	if trigger := strings.TrimSpace(ev.TriggerSummary); trigger != "" {
 		fmt.Fprintf(&b, "\nTrigger:\n%s\n", trigger)
 	}
@@ -261,7 +267,9 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		b.WriteString("- Use task_swarm_post(task_id, body) to share findings on the Task Message Board, or pass to_handle to DM a peer directly.\n")
 		b.WriteString("- Use task_swarm_read(task_id) and task_swarm_roster(task_id) to inspect peer updates.\n")
 		if member.Role == SwarmRoleLead {
-			b.WriteString("- As Lead, you may spawn workers with task_swarm_spawn_worker(task_id, profile_slug, handle, brief, title) and call channel_task_update(task_id, status) to move the task to blocked, needs_review, or done when converged.\n")
+			if swarm.CoordinationPlan != "solo" {
+				b.WriteString("- As Lead, you may spawn workers with task_swarm_spawn_worker(task_id, profile_slug, handle, brief, title) and call channel_task_update(task_id, status) to move the task to blocked, needs_review, or done when converged.\n")
+			}
 		} else {
 			b.WriteString("- Share dead ends or blockers early with peers via DM or board post, and submit your assignment with task_swarm_assignment when complete. For unassigned work use task_swarm_set_status.\n")
 		}

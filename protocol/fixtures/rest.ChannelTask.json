@@ -33,6 +33,12 @@
     "swarm_working": 1,
     "swarm_paused": 1,
     "swarm_failed": 0,
+    "owner_user_id": "018f0b7c-0000-7000-8000-000000000002",
+    "owner_label": "Alice",
+    "reviewer_user_id": "018f0b7c-0000-7000-8000-000000000003",
+    "reviewer_label": "Bob",
+    "owner_unavailable": false,
+    "reviewer_unavailable": true,
     "open_decisions": [
       {
         "assignment_id": "018f0b7c-0000-7000-8000-000000000226",

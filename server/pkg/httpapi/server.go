@@ -1137,7 +1137,7 @@ func NewApp(
 		if err != nil {
 			return nil, false, err
 		}
-		swarmState, err := channelsStore.GetTaskSwarmInternal(ctx, orgID, taskID)
+		swarmState, err := channelsStore.GetTaskSwarm(ctx, orgID, userID, isAdmin, taskID)
 		if err != nil {
 			return nil, false, err
 		}

@@ -29,6 +29,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@guild/ui/components/alert-dialog";
+import { MemoryReview } from "./MemoryReview";
 import { modKey } from "../../components/hotkey-hint";
 import { relativeTime } from "../../lib/relative-time";
 import { MessageMarkdown } from "../markdown";
@@ -64,7 +65,7 @@ export function AgentMemoryWorkspace({
   loading: boolean;
   dreaming: boolean;
   isAdmin: boolean;
-  onSaveFile: (path: string, content: string, title?: string) => Promise<void>;
+  onSaveFile: (path: string, content: string, title?: string, original?: AgentMemoryFile) => Promise<void>;
   onDeleteFile: (path: string) => Promise<void>;
   onDreamNow: () => Promise<void>;
 }) {
@@ -149,15 +150,18 @@ export function AgentMemoryWorkspace({
 
   const isDirty = Boolean(activeFile && draftContent !== activeFile.content);
 
+  const editingVersion = useRef<AgentMemoryFile | null>(null);
+  if (!isDirty || editingVersion.current?.id !== activeFile?.id) editingVersion.current = activeFile;
+  const stale = isDirty && editingVersion.current?.updated_at !== activeFile?.updated_at;
   const handleSave = useCallback(async () => {
-    if (!isAdmin || !activeFile || !isDirty || savingFile) return;
+    if (!isAdmin || !activeFile || !isDirty || savingFile || stale) return;
     setSavingFile(true);
     try {
-      await onSaveFile(activeFile.path, draftContent, activeFile.title);
+      await onSaveFile(activeFile.path, draftContent, activeFile.title, editingVersion.current ?? activeFile);
     } finally {
       setSavingFile(false);
     }
-  }, [isAdmin, activeFile, isDirty, savingFile, onSaveFile, draftContent]);
+  }, [isAdmin, activeFile, isDirty, savingFile, onSaveFile, draftContent, stale]);
 
   // Cmd+S / Ctrl+S inside the memory workspace saves the active memory file.
   const handleWorkspaceKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -207,6 +211,13 @@ export function AgentMemoryWorkspace({
         </span>
       </div>
 
+      {isAdmin && (
+        <p className="text-xs text-muted-foreground">
+          {stale
+            ? "This note changed while you were editing. Copy your draft, then revert to review the new version."
+            : "Saved notes apply to this agent across tasks. Anyone with access to the agent can read them."}
+        </p>
+      )}
       <div className="flex min-h-[480px] flex-col overflow-hidden rounded-lg border border-border/50 bg-background md:h-[580px] md:flex-row">
         {/* Left pane: File tree, filter, Dreaming status */}
         <div className="flex w-full shrink-0 flex-col border-b border-border/50 md:w-60 md:border-b-0 md:border-r">
@@ -395,6 +406,16 @@ export function AgentMemoryWorkspace({
                     </div>
                   )}
 
+                  {isAdmin && !isDirty && (
+                    <MemoryReview
+                      key={activeFile.id + activeFile.updated_at}
+                      file={activeFile}
+                      onRestore={(content) => {
+                        setDraftContent(content);
+                        setMode("edit");
+                      }}
+                    />
+                  )}
                   {isAdmin && (isDirty || savingFile) && (
                     <>
                       <Button
@@ -413,7 +434,7 @@ export function AgentMemoryWorkspace({
                         type="button"
                         variant="ghost"
                         size="sm"
-                        disabled={savingFile || !isDirty}
+                        disabled={savingFile || !isDirty || stale}
                         title={`Save (${modKey()}+S)`}
                         onClick={() => void handleSave()}
                         className="h-6 px-2 text-xs text-foreground"

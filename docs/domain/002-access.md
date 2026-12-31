@@ -160,3 +160,18 @@ All usage token aggregates, Activity conversation totals, and Skill read stats l
 | Sharing an App lending its author's tool reach | Every App data function runs with the viewer's own reach using safe read-only tools only |
 | Blocking requests on background IdP recheck | An IdP outage must not become a Guild outage |
 | A static allow that skips the gate for compound commands | Shell syntax can hide a second command, so compound commands fall back to `prompt` |
+
+## Task responsibility
+
+The executor is the assigned Member, Profile or Swarm. A Task may also name a
+human owner and reviewer. These roles are independent of the executor. They
+grant no access. Each named Member must belong to the Organization and have
+write access to the Task. The creator, current owner or administrator can
+change these roles with Task write access. Changes appear in Task activity.
+
+The owner's Inbox receives open questions and blocked Tasks. All Members with
+write access may answer public questions. The reviewer's Inbox receives review
+requests. When a reviewer is named, only that Member can approve, request
+changes, move a Task from review back to work, or mark the Task done. An agent
+acting for that Member cannot sign off. Without a named role, the ordinary
+Task permissions apply.

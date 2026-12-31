@@ -616,6 +616,8 @@ export interface MemberConnectionDetail extends MemberConnection {
 
 /** Redacted member-facing Execution Profile available in Work pickers. */
 export interface WorkProfile {
+  sponsor_id?: string;
+  sponsor_name?: string;
   id: string;
   org_id: string;
   slug: string;
@@ -643,6 +645,8 @@ export interface WorkProfile {
 
 /** Full organization Execution Profile registry entry pushed to Control Center admins. */
 export interface AdminProfileRow {
+  sponsor_id?: string;
+  sponsor_name?: string;
   id: string;
   org_id: string;
   slug: string;
@@ -1329,6 +1333,12 @@ export type ChannelTaskStatus = string;
 
 /** One task on a Channel's or org's shared task board. */
 export interface ChannelTask {
+  owner_unavailable?: boolean;
+  reviewer_unavailable?: boolean;
+  owner_user_id?: string;
+  owner_label?: string;
+  reviewer_user_id?: string;
+  reviewer_label?: string;
   id: string;
   task_number?: number;
   task_key?: string;

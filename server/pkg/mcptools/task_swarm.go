@@ -12,6 +12,7 @@ import (
 // TaskSwarmStore is the narrow Design A Swarm Roster + Task Message Board boundary
 // implemented by channels.Store.
 type TaskSwarmStore interface {
+	PlanCoordination(context.Context, string, string, string, string, string) error
 	AskDecision(context.Context, string, string, string, string, string) (string, error)
 	Delegations(context.Context, string, string, string) (json.RawMessage, error)
 	AcknowledgeDelegation(context.Context, string, string, string, string) error
@@ -33,9 +34,9 @@ type TaskSwarmStore interface {
 
 func taskSwarmToolDefinitions() []toolDefinition {
 	return []toolDefinition{
-		{Name: "task_swarm_assignment", Description: "Ask a human by posting a public task question with action ask, assignment_id and brief. List your open assignments and child results. Submit result by assignment_id, acknowledge a child result by assignment_id after reading, or continue an acknowledged worker by handle with a new brief. Submit before ending your final turn. Wait for and acknowledge children before submitting.",
+		{Name: "task_swarm_assignment", Description: "For adaptive swarms the Lead chooses a mode with action plan and explains why in brief. Ask a human by posting a public task question with action ask, assignment_id and brief. List your open assignments and child results. Submit result by assignment_id, acknowledge a child result by assignment_id after reading, or continue an acknowledged worker by handle with a new brief. Submit before ending your final turn. Wait for and acknowledge children before submitting.",
 			InputSchema: map[string]any{"type": "object", "required": []string{"task_id", "action"}, "properties": map[string]any{
-				"task_id": map[string]any{"type": "string"}, "action": map[string]any{"type": "string", "enum": []string{"list", "submit", "acknowledge", "continue", "ask"}},
+				"task_id": map[string]any{"type": "string"}, "action": map[string]any{"type": "string", "enum": []string{"list", "submit", "acknowledge", "continue", "ask", "plan"}}, "mode": map[string]any{"type": "string", "enum": []string{"solo", "parallel", "verified"}},
 				"assignment_id": map[string]any{"type": "string"}, "result": map[string]any{}, "handle": map[string]any{"type": "string"}, "brief": map[string]any{"type": "string"}, "output_schema": map[string]any{"type": "object"},
 			}}},
 		{
@@ -450,6 +451,12 @@ func (h *Handler) callSwarmAssignment(ctx context.Context, a *ActorIdentity, arg
 		go h.deps.SwarmDispatch.DispatchSwarmMember(context.Background(), channels.SwarmDispatchEvent{OrgID: a.OrgID, TaskID: task, MemberID: member, CallerUserID: a.UserID, CallerIsAdmin: strings.EqualFold(a.Role, "admin"), TriggerSummary: summary})
 	}
 	switch action {
+	case "plan":
+		mode := strArg(args, "mode")
+		if err := s.PlanCoordination(ctx, a.OrgID, task, m.ID, mode, strArg(args, "brief")); err != nil {
+			return toolError(err.Error())
+		}
+		return toolJSON(map[string]any{"mode": mode, "next": channels.CoordinationInstructions(mode)})
 	case "list":
 		rows, err := s.Delegations(ctx, a.OrgID, task, m.ID)
 		if err != nil {

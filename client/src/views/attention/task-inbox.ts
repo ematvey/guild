@@ -11,9 +11,14 @@ export interface TaskInboxItem {
   decision?: NonNullable<ChannelTask["open_decisions"]>[number];
 }
 
-export function taskInboxItems(task: ChannelTask): TaskInboxItem[] {
+export function taskInboxItems(task: ChannelTask, memberId?: string | null): TaskInboxItem[] {
   const items: TaskInboxItem[] = [];
-  for (const decision of task.open_decisions ?? []) {
+  const responsible = !task.owner_user_id || task.owner_unavailable || task.owner_user_id === memberId;
+  const reviewing =
+    !task.reviewer_user_id ||
+    task.reviewer_user_id === memberId ||
+    (task.reviewer_unavailable && (task.created_by_user_id === memberId || task.owner_user_id === memberId));
+  for (const decision of responsible ? (task.open_decisions ?? []) : []) {
     items.push({
       kind: "task",
       key: `decision:${task.id}:${decision.assignment_id}:${decision.comment_id}`,
@@ -24,7 +29,7 @@ export function taskInboxItems(task: ChannelTask): TaskInboxItem[] {
       decision,
     });
   }
-  if (task.status === "needs_review" || task.status === "blocked") {
+  if ((reviewing && task.status === "needs_review") || (responsible && task.status === "blocked")) {
     const isoTime = task.updated_at || task.created_at || "";
     items.push({
       kind: "task",

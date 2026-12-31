@@ -160,6 +160,18 @@ pub struct TaskDecision {
 /// One task on a Channel's or org's shared task board.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ChannelTask {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_unavailable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_unavailable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_user_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_user_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_label: Option<String>,
     pub id: Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_number: Option<u64>,

@@ -40,6 +40,12 @@ type TaskDecision struct {
 // ChannelTask is the wire representation of a first-class Task that may optionally link
 // to a Channel, a Project, both, or neither (standalone).
 type ChannelTask struct {
+	OwnerUnavailable bool `json:"owner_unavailable,omitempty"`
+	ReviewerUnavailable bool `json:"reviewer_unavailable,omitempty"`
+	OwnerUserID *string `json:"owner_user_id,omitempty"`
+	OwnerLabel string `json:"owner_label,omitempty"`
+	ReviewerUserID *string `json:"reviewer_user_id,omitempty"`
+	ReviewerLabel string `json:"reviewer_label,omitempty"`
 	ID                   string    `json:"id"`
 	TaskNumber           int       `json:"task_number"`
 	TaskKey              string    `json:"task_key"`
@@ -78,6 +84,8 @@ type ChannelTask struct {
 
 // CreateTaskInput holds the fields for creating a Task.
 type CreateTaskInput struct {
+	OwnerUserID *string `json:"owner_user_id,omitempty"`
+	ReviewerUserID *string `json:"reviewer_user_id,omitempty"`
 	BoardID              *string `json:"board_id"`
 	ChannelID            *string `json:"channel_id"`
 	ProjectID            *string `json:"project_id"`
@@ -99,6 +107,15 @@ type CreateTaskInput struct {
 
 // UpdateTaskPatch holds optional fields for updating a Task.
 type UpdateTaskPatch struct {
+	AgentInitiated       bool     `json:"-"`
+	ReviewRevision       *int64   `json:"-"`
+	ReviewAssignmentID   string   `json:"-"`
+	ReviewAction         string   `json:"-"`
+	ReviewFeedback       string   `json:"-"`
+	SetOwner             bool     `json:"-"`
+	SetReviewer          bool     `json:"-"`
+	OwnerUserID *string `json:"owner_user_id,omitempty"`
+	ReviewerUserID *string `json:"reviewer_user_id,omitempty"`
 	SetChannelID         bool     `json:"-"`
 	ChannelID            *string  `json:"channel_id,omitempty"`
 	SetProjectID         bool     `json:"-"`
@@ -133,6 +150,8 @@ func (p *UpdateTaskPatch) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*p = UpdateTaskPatch(decoded)
+	_, p.SetOwner = raw["owner_user_id"]
+	_, p.SetReviewer = raw["reviewer_user_id"]
 	if _, ok := raw["channel_id"]; ok {
 		p.SetChannelID = true
 	}
@@ -177,6 +196,12 @@ type ListTasksFilter struct {
 }
 
 const channelTaskColumns = `
+	owner_user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users WHERE id=channel_tasks.owner_user_id AND org_id=channel_tasks.org_id AND active),
+	reviewer_user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users WHERE id=channel_tasks.reviewer_user_id AND org_id=channel_tasks.org_id AND active),
+	owner_user_id::text,
+	COALESCE((SELECT COALESCE(NULLIF(display_name, ''), email) FROM users WHERE id=channel_tasks.owner_user_id AND org_id=channel_tasks.org_id), ''),
+	reviewer_user_id::text,
+	COALESCE((SELECT COALESCE(NULLIF(display_name, ''), email) FROM users WHERE id=channel_tasks.reviewer_user_id AND org_id=channel_tasks.org_id), ''),
 	id::text,
 	COALESCE(task_number, 0),
 	COALESCE(task_key, ''),
@@ -225,6 +250,8 @@ const channelTaskColumns = `
 func scanChannelTask(row pgx.Row) (ChannelTask, error) {
 	var t ChannelTask
 	err := row.Scan(
+		&t.OwnerUnavailable, &t.ReviewerUnavailable,
+		&t.OwnerUserID, &t.OwnerLabel, &t.ReviewerUserID, &t.ReviewerLabel,
 		&t.ID,
 		&t.TaskNumber,
 		&t.TaskKey,
@@ -468,6 +495,22 @@ func (s *Store) LookupProfile(ctx context.Context, orgID, profileID, profileSlug
 // Only actionable questions belong in the Member's Inbox. The public
 // discussion remains readable under the Task's ordinary read permission.
 func (s *Store) scopeDecisions(ctx context.Context, orgID, userID string, isAdmin bool, t *ChannelTask) error {
+	if t.OwnerUserID != nil && !t.OwnerUnavailable && (len(t.OpenDecisions) > 0 || t.Status == "blocked") {
+		if err := s.checkResponsibleMember(ctx, orgID, *t.OwnerUserID, t); err != nil {
+			if !responsibilityDenied(err) {
+				return err
+			}
+			t.OwnerUnavailable = true
+		}
+	}
+	if t.ReviewerUserID != nil && !t.ReviewerUnavailable && t.Status == "needs_review" {
+		if err := s.checkResponsibleMember(ctx, orgID, *t.ReviewerUserID, t); err != nil {
+			if !responsibilityDenied(err) {
+				return err
+			}
+			t.ReviewerUnavailable = true
+		}
+	}
 	if len(t.OpenDecisions) == 0 {
 		return nil
 	}
@@ -552,7 +595,7 @@ func (s *Store) ListVisibleTasks(ctx context.Context, orgID, userID string, isAd
 	}
 	if filter.Mine {
 		uRef := nextArg(userID)
-		fmt.Fprintf(&where, " AND ((assignee_type = 'member' AND assignee_id = %s) OR (claimed_by_type = 'member' AND claimed_by_id = %s) OR created_by_user_id = %s)", uRef, uRef, uRef)
+		fmt.Fprintf(&where, " AND ((assignee_type = 'member' AND assignee_id = %s) OR (claimed_by_type = 'member' AND claimed_by_id = %s) OR created_by_user_id = %s OR owner_user_id = %s OR reviewer_user_id = %s)", uRef, uRef, uRef, uRef, uRef)
 	}
 
 	orderBy := "ORDER BY updated_at DESC, created_at DESC"
@@ -871,6 +914,22 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 		}
 	}
 
+	if in.ActorProfileID != "" && (in.OwnerUserID != nil || in.ReviewerUserID != nil) {
+		return nil, errForbidden("Only Members can assign responsibility")
+	}
+	if err := s.validateResponsibility(ctx, orgID, &ChannelTask{
+		ChannelID: targetChannelID, BoardID: targetBoardID, ProjectID: targetProjectID,
+		CreatedByUserID: &userID, AssigneeType: assigneeType, AssigneeID: assigneeID,
+		OwnerUserID: in.OwnerUserID, ReviewerUserID: in.ReviewerUserID,
+	}); err != nil {
+		return nil, err
+	}
+	if status == "done" {
+		if err := checkReviewer(userID, in.ActorProfileID != "", in.ReviewerUserID); err != nil {
+			return nil, err
+		}
+	}
+
 	var created ChannelTask
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		if parentTaskID != nil {
@@ -980,14 +1039,14 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 				assignee_type, assignee_id, assignee_label,
 				parent_task_id, blocked_by_task_id, source_message_id, chat_id,
 				swarm_instance_slug, swarm_max_turns,
-				position, created_by_user_id, created_by_label
+				position, created_by_user_id, created_by_label, owner_user_id, reviewer_user_id
 			) VALUES (
 				$1, $2, $3, $4, $5, $6, $7,
 				$8, $9, $10, $11, $12,
 				$13, $14, $15,
 				$16, $17, $18, $19,
 				$20, $21,
-				$22, $23, $24
+				$22, $23, $24, $25, $26
 			)
 			RETURNING `+channelTaskColumns,
 			taskID, orgID, targetBoardID, targetChannelID, targetProjectID, coordinatorProfileID, sourceChannelID,
@@ -995,7 +1054,7 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 			assigneeType, assigneeID, assigneeLabel,
 			parentTaskID, blockedByTaskID, sourceMessageID, chatID,
 			swarmInstanceSlug, swarmMaxTurns,
-			position, userID, createdByLabel,
+			position, userID, createdByLabel, in.OwnerUserID, in.ReviewerUserID,
 		))
 		if err != nil {
 			return err
@@ -1278,6 +1337,50 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 		newChatID = nil
 	}
 
+	setOwner := patch.SetOwner || patch.OwnerUserID != nil
+	setReviewer := patch.SetReviewer || patch.ReviewerUserID != nil
+	if setOwner || setReviewer {
+		if patch.AgentInitiated || patch.ActorProfileID != "" || (!isAdmin && derefStr(existing.CreatedByUserID) != userID && derefStr(existing.OwnerUserID) != userID) {
+			return nil, errForbidden("Only the Task creator, owner or an administrator can assign responsibility")
+		}
+	}
+	if setOwner || setReviewer || updateChannel || updateProject || (updateAssignee && existing.ChannelID == nil && existing.ProjectID == nil && existing.BoardID == nil) {
+		next := existing
+		if setOwner {
+			next.OwnerUserID = patch.OwnerUserID
+		}
+		if setReviewer {
+			next.ReviewerUserID = patch.ReviewerUserID
+		}
+		if updateChannel {
+			next.ChannelID = newChannelID
+		}
+		if updateProject {
+			next.ProjectID = newProjectID
+		}
+		if updateAssignee {
+			next.AssigneeType, next.AssigneeID = newAssigneeType, newAssigneeID
+		}
+		// A stale role must not prevent repairing the other one. Revalidate
+		// both when changing the scope that determines access.
+		if !updateChannel && !updateProject && !updateAssignee {
+			if !setOwner {
+				next.OwnerUserID = nil
+			}
+			if !setReviewer {
+				next.ReviewerUserID = nil
+			}
+		}
+		if err := s.validateResponsibility(ctx, orgID, &next); err != nil {
+			return nil, err
+		}
+		// Scope and current ownership are inputs to the authorization above.
+		if patch.ExpectedClaimVersion != nil && *patch.ExpectedClaimVersion != existing.ClaimVersion {
+			return nil, errConflict("claim_version_mismatch", "task was modified concurrently")
+		}
+		patch.ExpectedClaimVersion = &existing.ClaimVersion
+	}
+
 	var updated ChannelTask
 	var retiredSwarmChatIDs []string
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
@@ -1320,10 +1423,31 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			}
 		}
 
-		if patch.Status != nil && *patch.Status == "done" {
-			if _, err := tx.Exec(ctx, `SELECT id FROM channel_tasks WHERE id=$1 AND org_id=$2 FOR UPDATE`, taskID, orgID); err != nil {
+		if patch.ReviewAction != "" || patch.Status != nil {
+			var reviewer *string
+			var status string
+			if err := tx.QueryRow(ctx, `SELECT reviewer_user_id::text, status FROM channel_tasks WHERE id=$1 AND org_id=$2 AND deleted_at IS NULL FOR UPDATE`, taskID, orgID).Scan(&reviewer, &status); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return errNotFound("no such task")
+				}
 				return err
 			}
+			target := derefStr(patch.Status)
+			if patch.ReviewAction != "" || target == "done" || (status == "needs_review" && target == "in_progress") {
+				if err := checkReviewer(userID, patch.AgentInitiated || patch.ActorProfileID != "", reviewer); err != nil {
+					return err
+				}
+				if setReviewer && derefStr(reviewer) != derefStr(patch.ReviewerUserID) {
+					return errBadRequest("Change the reviewer separately from the review")
+				}
+			}
+			if patch.ReviewAction != "" || target == "done" {
+				if err := checkSteeringReview(ctx, tx, orgID, taskID, userID, patch); err != nil {
+					return err
+				}
+			}
+		}
+		if patch.Status != nil && *patch.Status == "done" {
 			var pending bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM swarm_delegations d WHERE task_id=$1 AND org_id=$2 AND acknowledged_at IS NULL
  AND (outcome IS DISTINCT FROM 'cancelled' OR EXISTS (SELECT 1 FROM task_swarm_members m WHERE m.id=d.supervisor_id AND m.status <> 'done'))) OR EXISTS(SELECT 1 FROM active_swarm_children WHERE task_id=$1 AND org_id=$2)`, taskID, orgID).Scan(&pending); err != nil {
@@ -1331,6 +1455,11 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			}
 			if pending {
 				return errBadRequest("wait for and acknowledge outstanding assignments before closing the task")
+			}
+		}
+		if patch.Status != nil && (*patch.Status == "needs_review" || *patch.Status == "done") {
+			if err := checkCoordination(ctx, tx, orgID, taskID); err != nil {
+				return err
 			}
 		}
 		t, err := scanChannelTask(tx.QueryRow(ctx,
@@ -1352,6 +1481,8 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			     claimed_by_label = CASE WHEN $21::boolean THEN '' ELSE claimed_by_label END,
 			     swarm_instance_slug = CASE WHEN $24::boolean THEN $25 ELSE swarm_instance_slug END,
 			     swarm_max_turns = CASE WHEN $26::boolean THEN $27 ELSE swarm_max_turns END,
+			     owner_user_id = CASE WHEN $28::boolean THEN $29::uuid ELSE owner_user_id END,
+			     reviewer_user_id = CASE WHEN $30::boolean THEN $31::uuid ELSE reviewer_user_id END,
 			     claim_version = claim_version + 1,
 			     updated_at = now()
 			 WHERE id = $1
@@ -1374,6 +1505,7 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			patch.ExpectedClaimVersion,
 			updateSwarmInstanceSlug, newSwarmInstanceSlug,
 			updateSwarmMaxTurns, newSwarmMaxTurns,
+			setOwner, patch.OwnerUserID, setReviewer, patch.ReviewerUserID,
 		))
 		if errors.Is(err, pgx.ErrNoRows) {
 			var exists bool
@@ -1415,6 +1547,20 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 				return s.recordTaskEventTx(ctx, tx, orgID, t.ID, nil, &pid, patch.ActorProfileLabel, body, nil)
 			}
 			return s.recordTaskEventTx(ctx, tx, orgID, t.ID, &userID, nil, "", body, nil)
+		}
+		for _, change := range []struct{ role, before, after, label string }{
+			{"owner", derefStr(existing.OwnerUserID), derefStr(t.OwnerUserID), t.OwnerLabel},
+			{"reviewer", derefStr(existing.ReviewerUserID), derefStr(t.ReviewerUserID), t.ReviewerLabel},
+		} {
+			if change.before != change.after {
+				body := "cleared the " + change.role
+				if change.after != "" {
+					body = "set " + change.role + " to " + change.label
+				}
+				if err := recordEventTx(body); err != nil {
+					return err
+				}
+			}
 		}
 		titleChanged := existing.Title != t.Title
 		descChanged := existing.Description != t.Description

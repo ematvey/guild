@@ -189,6 +189,49 @@ The runner keeps the branch and checkout for the Thread across Turns.
 A handoff to a fresh worker carries the selected result and commit reference.
 Local edits and provider sessions remain on the originating Machine.
 
+### Coordination strategy
+
+A Swarm supplies the strategy for a new Task. Editing a Swarm leaves existing
+assignments intact. In adaptive mode the working Lead selects a strategy and
+records the reason with the assignment tool. The Task displays the selection
+and reason. The Lead chooses once, before delegating or requesting review.
+
+- **Lead alone** keeps dependent work in one Thread and prevents adding Task workers.
+- **Delegate work** requires completed, acknowledged worker output before review.
+- **Independent check** requires the Lead to hand each current direct output to
+  a fresh worker through its source assignment. The checker returns a verdict
+  and evidence. The latest check must pass and be acknowledged. An independent
+  Thread may use the same Profile as the original worker.
+
+A Member can read a decision on the Task without changing the Profile.
+An administrator can review and edit a public reply to a worker before saving
+it as a shared topic note. Only the approved text enters Profile memory.
+
+### Steering and human review
+
+A Member with Task write access can address the Lead, one active worker, or
+the entire Task. Each instruction records the author, text, scope, revision,
+and intended recipients. A paused recipient keeps its queued instruction.
+The next Turn claim takes queued instructions in revision order. Its Turn
+number records that handoff. It does not assert compliance. A worker cannot
+submit a result while a new instruction waits for its next Turn. A new
+worker inherits Task-wide instructions on its first Turn.
+
+The Task detail snapshot shows writers each assignment, its supervisor,
+source assignment, result, acknowledgement and applicable revisions. The
+peer roster excludes this review data. Task-wide steering marks earlier
+completed results stale. Worker steering affects that worker's earlier
+results. A request for changes can identify one completed assignment for
+the Lead to revisit. A stale result stays available for comparison. The
+reviewer requests fresh work or records why the earlier evidence still
+applies. Independent verification requirements still apply.
+
+Review uses the revision of the evidence displayed to the reviewer. A
+concurrent submission, acknowledgement or instruction invalidates that
+version. The review comment and Task state change commit together.
+An acknowledgement records receipt by a supervisor. A human decision
+and an approval to execute a Tool remain separate.
+
 ## Routines
 
 A Routine stores its owner, schedule, timezone, prompt, optional Profile

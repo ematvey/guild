@@ -690,6 +690,8 @@
     "profiles": [
       {
         "id": "018f0b7c-0000-7000-8000-000000000091",
+        "sponsor_id": "018f0b7c-0000-7000-8000-000000000021",
+        "sponsor_name": "Alice",
         "org_id": "018f0b7c-0000-7000-8000-000000000001",
         "slug": "assistant",
         "label": "Assistant",
@@ -714,6 +716,8 @@
     "profiles": [
       {
         "id": "018f0b7c-0000-7000-8000-000000000091",
+        "sponsor_id": "018f0b7c-0000-7000-8000-000000000021",
+        "sponsor_name": "Alice",
         "org_id": "018f0b7c-0000-7000-8000-000000000001",
         "slug": "default",
         "label": "Default",
@@ -1241,6 +1245,10 @@
         "project_id": null,
         "title": "Draft release notes",
         "description": "Summarize the latest milestone changes for the team.",
+        "owner_user_id": "018f0b7c-0000-7000-8000-000000000002",
+        "owner_label": "Alice",
+        "reviewer_user_id": "018f0b7c-0000-7000-8000-000000000003",
+        "reviewer_label": "Bob",
         "open_decisions": [
           {
             "assignment_id": "018f0b7c-0000-7000-8000-000000000226",

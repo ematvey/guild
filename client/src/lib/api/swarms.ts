@@ -23,6 +23,7 @@ export interface AgentSwarm {
   participant_profile_ids: string[];
   participants: SwarmProfileSummary[];
   instructions: string;
+  coordination?: import("./coordination").Coordination;
   max_turns: number;
   machine_pool?: string;
   next_instance_seq: number;
@@ -37,6 +38,7 @@ export interface CreateAgentSwarmInput {
   lead_profile_id?: string | null;
   participant_profile_ids?: string[];
   instructions?: string;
+  coordination?: import("./coordination").Coordination;
   max_turns?: number;
   machine_pool?: string;
 }
@@ -48,6 +50,7 @@ export interface UpdateAgentSwarmInput {
   lead_profile_id?: string | null;
   participant_profile_ids?: string[];
   instructions?: string;
+  coordination?: import("./coordination").Coordination;
   max_turns?: number;
   machine_pool?: string;
 }

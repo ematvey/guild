@@ -48,12 +48,26 @@ func (s *Store) Delegations(ctx context.Context, org, task, member string) (json
 }
 
 func (s *Store) AcknowledgeDelegation(ctx context.Context, org, task, member, id string) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE swarm_delegations SET acknowledged_at=coalesce(acknowledged_at,now())
- WHERE org_id=$1 AND task_id=$2 AND supervisor_id=$3 AND id=$4 AND outcome IS NOT NULL`, org, task, member, id)
-	if err == nil && tag.RowsAffected() == 0 {
-		return errors.New("no settled assignment for this supervisor")
-	}
-	return err
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var ch, project *string
+		if err := tx.QueryRow(ctx, `SELECT channel_id::text,project_id::text FROM channel_tasks WHERE id=$1 AND org_id=$2 FOR UPDATE`, task, org).Scan(&ch, &project); err != nil {
+			return err
+		}
+		var found bool
+		if err := tx.QueryRow(ctx, `SELECT acknowledged_at IS NOT NULL FROM swarm_delegations WHERE org_id=$1 AND task_id=$2 AND supervisor_id=$3 AND id=$4 AND outcome IS NOT NULL FOR UPDATE`, org, task, member, id).Scan(&found); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errors.New("no settled assignment for this supervisor")
+			}
+			return err
+		}
+		if found {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `UPDATE swarm_delegations SET acknowledged_at=now() WHERE id=$1`, id); err != nil {
+			return err
+		}
+		return notifyTasksChanged(ctx, tx, org, ch, project, task)
+	})
 }
 
 func (s *Store) ContinueDelegation(ctx context.Context, org, task, parent, worker, brief string, schema json.RawMessage) (string, error) {
@@ -104,6 +118,13 @@ func (s *Store) submitDelegation(ctx context.Context, org, task, worker, id stri
 		if err := tx.QueryRow(ctx, `SELECT channel_id::text,project_id::text FROM channel_tasks WHERE id=$1 AND org_id=$2 AND deleted_at IS NULL AND status NOT IN ('done','cancelled') FOR UPDATE`, task, org).Scan(&channel, &project); err != nil {
 			return err
 		}
+		var pending bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM swarm_steer_recipients WHERE member_id=$1 AND claimed_turn IS NULL)`, worker).Scan(&pending); err != nil {
+			return err
+		}
+		if pending {
+			return errors.New("a new human instruction is queued for the next turn; revise before submitting")
+		}
 		var schema json.RawMessage
 		if err := tx.QueryRow(ctx, `SELECT d.supervisor_id::text, d.output_schema
 			FROM swarm_delegations d JOIN task_swarm_members m ON m.id = d.worker_id
@@ -149,6 +170,9 @@ func (s *Store) submitDelegation(ctx context.Context, org, task, worker, id stri
 func (m *SwarmMonitor) recoverResults(ctx context.Context) error {
 	if m.dispatcher == nil {
 		return nil
+	}
+	if err := m.recoverSteering(ctx); err != nil {
+		return err
 	}
 	rows, err := m.store.pool.Query(ctx, `WITH ready AS (
  SELECT d.id,c.user_id,CASE WHEN d.outcome IS NULL THEN d.worker_id ELSE d.supervisor_id END AS target

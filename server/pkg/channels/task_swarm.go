@@ -38,6 +38,7 @@ var (
 
 // TaskSwarmMember is one agent in a Task's Swarm Roster (Lead or Worker).
 type TaskSwarmMember struct {
+	Steering              string     `json:"-"`
 	OutputContract        string     `json:"-"`
 	DecisionAnswer        string     `json:"-"`
 	DestinationMachine    string     `json:"-"`
@@ -72,12 +73,16 @@ type TaskSwarmMember struct {
 
 // TaskSwarmState is the full Swarm Roster + controls snapshot for a Task.
 type TaskSwarmState struct {
-	TaskID     string            `json:"task_id"`
-	Paused     bool              `json:"paused"`
-	MaxTurns   int               `json:"max_turns"`
-	TotalTurns int               `json:"total_turns"`
-	DMCount    int               `json:"dm_count"`
-	Members    []TaskSwarmMember `json:"members"`
+	Review             json.RawMessage   `json:"review,omitempty"`
+	CoordinationPolicy string            `json:"coordination_policy,omitempty"`
+	CoordinationPlan   string            `json:"coordination_plan,omitempty"`
+	CoordinationReason string            `json:"coordination_reason,omitempty"`
+	TaskID             string            `json:"task_id"`
+	Paused             bool              `json:"paused"`
+	MaxTurns           int               `json:"max_turns"`
+	TotalTurns         int               `json:"total_turns"`
+	DMCount            int               `json:"dm_count"`
+	Members            []TaskSwarmMember `json:"members"`
 }
 
 // AddSwarmMemberInput describes a Lead or Worker being added to a Task's Swarm Roster.
@@ -229,10 +234,20 @@ func isValidSwarmStatus(status string) bool {
 
 // GetTaskSwarm returns the Swarm Roster and state for taskID after verifying read access.
 func (s *Store) GetTaskSwarm(ctx context.Context, orgID, userID string, isAdmin bool, taskID string) (TaskSwarmState, error) {
-	if _, err := s.GetTaskByID(ctx, orgID, userID, isAdmin, taskID); err != nil {
+	task, err := s.GetTaskByID(ctx, orgID, userID, isAdmin, taskID)
+	if err != nil {
 		return TaskSwarmState{}, err
 	}
-	return s.GetTaskSwarmInternal(ctx, orgID, taskID)
+	state, err := s.GetTaskSwarmInternal(ctx, orgID, taskID)
+	if err != nil {
+		return TaskSwarmState{}, err
+	}
+	if s.CheckTaskWritePermission(ctx, orgID, userID, isAdmin, task) == nil {
+		if err := s.loadSwarmReview(ctx, orgID, taskID, userID, &state); err != nil {
+			return TaskSwarmState{}, err
+		}
+	}
+	return state, nil
 }
 
 // GetTaskSwarmInternal returns the Swarm Roster and state for taskID without user ACL checks
@@ -244,11 +259,11 @@ func (s *Store) GetTaskSwarmInternal(ctx context.Context, orgID, taskID string) 
 		Members:  make([]TaskSwarmMember, 0),
 	}
 	if err := s.pool.QueryRow(ctx,
-		`SELECT swarm_paused, swarm_max_turns
+		`SELECT swarm_paused, swarm_max_turns, coordination_policy, coordination_plan, coordination_reason
 		 FROM channel_tasks
 		 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
 		taskID, orgID,
-	).Scan(&state.Paused, &state.MaxTurns); err != nil {
+	).Scan(&state.Paused, &state.MaxTurns, &state.CoordinationPolicy, &state.CoordinationPlan, &state.CoordinationReason); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return TaskSwarmState{}, errNotFound("no such task")
 		}
@@ -425,6 +440,25 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 			return err
 		}
 
+		if role == SwarmRoleWorker {
+			var policy, plan string
+			if err := tx.QueryRow(ctx, `SELECT coordination_policy,coordination_plan FROM channel_tasks WHERE id=$1 AND org_id=$2`, taskID, orgID).Scan(&policy, &plan); err != nil {
+				return err
+			}
+			if plan == "verified" && in.SourceAssignment != "" {
+				if in.OutputSchema != nil {
+					return errBadRequest("omit output_schema for independent checks. Guild supplies the verdict and evidence contract")
+				}
+				in.OutputSchema = json.RawMessage(verificationContract)
+				in.Brief += "\nIndependently verify the supplied output against the Task and original evidence. Submit a verdict of pass or revise and concrete evidence."
+			}
+			if plan == "solo" {
+				return errBadRequest("this Task is assigned to the Lead alone")
+			}
+			if in.SupervisorID != "" && policy == "adaptive" && plan == "" {
+				return errBadRequest("the Lead must choose a coordination plan before delegating")
+			}
+		}
 		// Pick a unique handle within the task.
 		handle := baseHandle
 		for attempt := 0; attempt < 50; attempt++ {
@@ -687,6 +721,9 @@ func (s *Store) ClaimSwarmMemberForTurn(ctx context.Context, orgID, taskID, memb
 			if err := tx.QueryRow(ctx, `SELECT coalesce(output_schema::text,'') FROM swarm_delegations WHERE id=$1`, m.DelegationID).Scan(&m.OutputContract); err != nil {
 				return err
 			}
+		}
+		if err := claimSteers(ctx, tx, &m); err != nil {
+			return err
 		}
 		m.DecisionAnswer = answer
 		claimed = &m

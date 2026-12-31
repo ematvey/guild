@@ -19,6 +19,14 @@ Capabilities cover hosted model, embedding, and reranking routing, paired-Machin
 | Data function | One named safe (`read`-class, non-`always_ask`) Gateway tool call declared by an App | Fixed tool and argument template with typed, bounded parameters; runs under the viewer's own Guild Team reach and deterministic connection priority with no confirmation dialogs | Safe, non-destructive, auditable live data access from sandboxed pages |
 | Registry item | A reviewed Org catalog entry (such as a `skill` or `integration`) | Unique per `(Org, kind, slug)`; approval covers one version and sha256 | Reviewed catalog for installable bundles |
 
+## Agent responsibility and memory
+
+An administrator can assign a Profile to an active sponsor in the same Org, transfer sponsorship or clear it. Members who can see the Profile can see the sponsor’s name. Sponsorship records responsibility for the Profile. It grants no execution authority, Team membership or access to the sponsor’s connections. Administrators set the Profile’s standing instructions for future runs. A change to those instructions or the sponsor preserves the Profile’s delegation policy.
+
+The Agent page shows the current Member’s schedules that use the Profile, including schedules using the default Routine Profile. Each schedule retains its owner, timing, delivery Thread and pause state. Pausing a schedule prevents future scheduled launches and leaves running Turns alone.
+
+Memory notes are shared across the Profile’s Tasks. Each content or title change archives the prior text, source and timestamp for the lifetime of the note. Only an Org administrator can inspect a prior version. Restoring text prepares an editable draft. Saving a reviewed correction checks the file identity and update time so a concurrent edit or Dream cannot be silently overwritten. The saved version reaches authorized viewers through the Profile memory snapshot. Deleting a note also deletes its history.
+
 ## Models and Guild Gateway
 
 Guild Gateway (`cmd/guild-gateway`) runs as a semi-independent Go process and separate pod set within the Guild deployment. It owns the **Hosted LLM Gateway** (OpenAI-compatible `/v1/models`, `/v1/chat/completions`, `/v1/responses`, `/v1/embeddings`, `/v1/rerank` and Anthropic-compatible `/v1/messages`), upstream provider API keys, Org model aliases, streaming, spend limits, and authoritative PostgreSQL usage and cost accounting. Hosted Substrate Actors (via their Profile's model route), Guild title/judge helpers, Space ingestion, contextual chunk enrichment, embedded figure captioning, hybrid query embedding (`/v1/embeddings`), and second-stage reranking (`/v1/rerank` or `/v1/chat/completions`) calls, and external OIDC/API-key clients route model traffic through Guild Gateway. Guild's Usage UI reads those PostgreSQL aggregates, keeping unknown token counts distinct from zero.

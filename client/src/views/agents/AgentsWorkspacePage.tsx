@@ -88,6 +88,7 @@ import { useSpaces } from "../spaces/spaces-store";
 import { CompactMarkdownEditor } from "../spaces/editor/CompactMarkdownEditor";
 import { MobileShellHeaderLeading } from "../thread/surfaces/mobile-shell-context";
 import { useWorkProfiles } from "../thread/work-profiles-store";
+import { AgentResponsibility } from "./AgentResponsibility";
 import { AgentMemoryWorkspace } from "./AgentMemoryWorkspace";
 import { SwarmEditorPanel } from "./SwarmEditorPanel";
 
@@ -231,6 +232,7 @@ function readInspectorWidth(): number {
 }
 
 interface AgentDraft {
+  sponsor_id: string;
   label: string;
   slug: string;
   description: string;
@@ -296,6 +298,7 @@ function emptyDraft(): AgentDraft {
   return {
     label: "",
     slug: "",
+    sponsor_id: "",
     description: "",
     model_route: "",
     system_prompt: "",
@@ -331,6 +334,7 @@ function draftFromProfile(p: ProfileRow): AgentDraft {
   return {
     label: p.label ?? "",
     slug: p.slug ?? "",
+    sponsor_id: p.sponsor_id ?? "",
     description: p.description ?? "",
     model_route: p.model_route ?? "",
     system_prompt: p.system_prompt ?? "",
@@ -367,6 +371,7 @@ function buildPayload(draft: AgentDraft, base: ProfileRow | null): UpsertProfile
   return {
     slug,
     label,
+    sponsor_id: draft.sponsor_id,
     description: draft.description.trim(),
     harness_id: base?.harness_id || undefined,
     model_route: draft.model_route.trim(),
@@ -384,17 +389,17 @@ function buildPayload(draft: AgentDraft, base: ProfileRow | null): UpsertProfile
     egress_profile: base?.egress_profile,
     subagent_policy: {
       ...(base?.subagent_policy ?? {}),
-      enabled: false,
+      enabled: base?.subagent_policy.enabled ?? false,
       max_depth: draft.subagents_max_depth,
       max_concurrent: draft.subagents_max_concurrent,
       default_timeout_seconds: draft.subagents_timeout_seconds,
-      allowed_profiles: [],
+      allowed_profiles: base?.subagent_policy.allowed_profiles ?? [],
     },
     allowed_teams: draft.allowed_teams,
     default_space_ids: draft.default_space_ids,
     runtime_kind: draft.runtime_kind,
     session_mode: draft.session_mode,
-    can_invoke: [],
+    can_invoke: base?.can_invoke ?? [],
     external_harness: draft.runtime_kind === "external_harness" ? draft.external_harness : "",
     machine_pool: draft.machine_pool.trim(),
     dream_enabled: draft.dream_enabled,
@@ -645,7 +650,7 @@ export function AgentsWorkspacePage({
   );
 
   const profiles: ProfileRow[] = useMemo(() => {
-    if (isAdmin && adminStore.profiles.length > 0) {
+    if (isAdmin) {
       return adminStore.profiles;
     }
     return workStore.profiles.map((p) => ({
@@ -653,6 +658,8 @@ export function AgentsWorkspacePage({
       org_id: "",
       slug: p.slug,
       label: p.label,
+      sponsor_id: p.sponsor_id,
+      sponsor_name: p.sponsor_name,
       description: p.description,
       harness_id: p.harness_id ?? "",
       model_route: p.model_route ?? "",
@@ -680,7 +687,7 @@ export function AgentsWorkspacePage({
     }));
   }, [isAdmin, adminStore.profiles, workStore.profiles]);
 
-  const loaded = isAdmin ? adminStore.loaded || workStore.loaded : workStore.loaded;
+  const loaded = isAdmin ? adminStore.loaded : workStore.loaded;
 
   const isCreating = effectiveProfileId === "new";
   const selectedProfile = useMemo(
@@ -771,11 +778,17 @@ export function AgentsWorkspacePage({
     }
   }, [selectedProfile?.id, isCreating, refreshMemory]);
 
-  const handleSaveMemoryFile = async (path: string, content: string, title?: string) => {
+  const handleSaveMemoryFile = async (path: string, content: string, title?: string, original?: AgentMemoryFile) => {
     if (!isAdmin || !selectedProfile) return;
     const targetProfileId = selectedProfile.id;
     try {
-      await upsertProfileMemoryFile(targetProfileId, { path, title, content });
+      await upsertProfileMemoryFile(targetProfileId, {
+        path,
+        title,
+        content,
+        file_id: original?.id,
+        expected_updated_at: original?.updated_at,
+      });
       if (lastMemoryProfileIdRef.current === targetProfileId) {
         await refreshMemory(targetProfileId);
       }
@@ -1594,32 +1607,43 @@ export function AgentsWorkspacePage({
 
             <div className="h-px bg-border/40" />
 
+            <AgentResponsibility
+              profile={selectedProfile}
+              sponsor={draft.sponsor_id}
+              isAdmin={isAdmin}
+              defaultProfileId={
+                (profiles.find((p) => p.is_default_routine) ?? profiles.find((p) => p.is_default_thread))?.id
+              }
+              onSponsor={(id) => setDraft((prev) => ({ ...prev, sponsor_id: id }))}
+            />
             {/* Borderless Instructions editor */}
-            <section className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-muted-foreground">Instructions</span>
-                <span className="text-xs text-muted-foreground/60">System prompt</span>
-              </div>
-              <CompactMarkdownEditor
-                docKey={`agent:${isCreating ? "new" : (selectedProfile?.id ?? "unknown")}`}
-                value={draft.system_prompt}
-                editable={isAdmin}
-                onChange={(md) => {
-                  setDraft((prev) => ({ ...prev, system_prompt: md }));
-                }}
-                onSaveImmediate={(md) => {
-                  if (!isAdmin) return;
-                  const nextDraft = { ...draft, system_prompt: md };
-                  setDraft(nextDraft);
-                  if (isCreating || JSON.stringify(nextDraft) !== JSON.stringify(savedDraft)) {
-                    void persistDraft(nextDraft);
-                  }
-                }}
-                placeholder="Write this agent's responsibilities, delegation boundaries, and workflow instructions… (type '/' for formatting)"
-                ariaLabel="Agent instructions"
-                minHeightClassName="min-h-[10rem]"
-              />
-            </section>
+            {isAdmin && (
+              <section className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-muted-foreground">Standing instructions</span>
+                  <span className="text-xs text-muted-foreground/60">Applies to future runs</span>
+                </div>
+                <CompactMarkdownEditor
+                  docKey={`agent:${isCreating ? "new" : (selectedProfile?.id ?? "unknown")}`}
+                  value={draft.system_prompt}
+                  editable={isAdmin}
+                  onChange={(md) => {
+                    setDraft((prev) => ({ ...prev, system_prompt: md }));
+                  }}
+                  onSaveImmediate={(md) => {
+                    if (!isAdmin) return;
+                    const nextDraft = { ...draft, system_prompt: md };
+                    setDraft(nextDraft);
+                    if (isCreating || JSON.stringify(nextDraft) !== JSON.stringify(savedDraft)) {
+                      void persistDraft(nextDraft);
+                    }
+                  }}
+                  placeholder="Write this agent's responsibilities, delegation boundaries, and workflow instructions… (type '/' for formatting)"
+                  ariaLabel="Agent instructions"
+                  minHeightClassName="min-h-[10rem]"
+                />
+              </section>
+            )}
           </div>
 
           {/* Built-in per-agent Memory & Dreaming workspace — full canvas width for split file tree + editor */}

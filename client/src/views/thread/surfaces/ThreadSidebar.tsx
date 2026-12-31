@@ -200,7 +200,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
         }
       }
       if (task.status === "needs_review") needsReview += 1;
-      attentionTasks += taskInboxItems(task).length;
+      attentionTasks += taskInboxItems(task, memberId).length;
     }
     return {
       allTasksCount: activeTasks,
@@ -208,7 +208,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       needsReviewCount: needsReview,
       attentionTaskCount: attentionTasks,
     };
-  }, [tasks]);
+  }, [tasks, memberId]);
 
   const isUtilityRoute = Boolean(route.connectionsPage);
   const routeMode: SidebarSectionMode = route.attentionPage

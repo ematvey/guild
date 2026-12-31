@@ -32,6 +32,7 @@ import { ChannelMessageBody, navigateInternalPath } from "../channels/ChannelMen
 import { ChannelTaskDrawer } from "../channels/ChannelTaskDrawer";
 import { markInboxMentionReadLocal, refreshInboxMentions, useInboxMentions } from "./inbox-mentions-store";
 
+import { useMemberProfile } from "../../lib/profile-store";
 import { decisionTarget, taskInboxItems, type TaskInboxItem } from "./task-inbox";
 
 export { refreshInboxMentions };
@@ -140,6 +141,7 @@ function extractMessageSeq(item: { message_seq?: number | null; seq?: number | n
 
 /** Shared Inbox data hook used by both `ThreadSidebar` and `AttentionPage`. */
 export function useInboxItems(filter: InboxFilter, active = true) {
+  const memberId = useMemberProfile()?.id;
   const chats = chatsStore.use();
   const projects = projectsStore.use();
   const channels = useChannelList();
@@ -207,7 +209,7 @@ export function useInboxItems(filter: InboxFilter, active = true) {
     const list: InboxItem[] = [];
 
     for (const task of allTasks) {
-      for (const item of taskInboxItems(task)) list.push(item);
+      for (const item of taskInboxItems(task, memberId)) list.push(item);
     }
 
     for (const chat of chats ?? []) {
@@ -250,7 +252,7 @@ export function useInboxItems(filter: InboxFilter, active = true) {
 
     list.sort((a, b) => b.timestamp - a.timestamp);
     return list;
-  }, [allTasks, chats, mentions, channels]);
+  }, [allTasks, chats, mentions, channels, memberId]);
 
   const filteredItems = useMemo(
     () => (filter === "all" ? allItems : allItems.filter((item) => item.category === filter)),

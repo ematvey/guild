@@ -257,6 +257,8 @@ func (p SubagentPolicy) Normalized() SubagentPolicy {
 
 // ProfileRow maps directly to the PostgreSQL profiles table (migration 0164).
 type ProfileRow struct {
+	SponsorID *string `json:"sponsor_id,omitempty"`
+	SponsorName string `json:"sponsor_name,omitempty"`
 	ID                string              `json:"id"`
 	OrgID             string              `json:"org_id"`
 	Slug              string              `json:"slug"`
@@ -294,6 +296,8 @@ type ProfileRow struct {
 // returned by GET /api/v1/profiles. It omits internal policy fields such as
 // system_prompt, mcp_policy, egress_profile, and subagent_policy.
 type MemberProfileView struct {
+	SponsorID *string `json:"sponsor_id,omitempty"`
+	SponsorName string `json:"sponsor_name,omitempty"`
 	ID                string    `json:"id"`
 	OrgID             string    `json:"org_id"`
 	Slug              string    `json:"slug"`
@@ -322,6 +326,8 @@ type MemberProfileView struct {
 // MemberView returns the safe member-facing projection of a ProfileRow.
 func (p ProfileRow) MemberView() MemberProfileView {
 	return MemberProfileView{
+		SponsorID:         p.SponsorID,
+		SponsorName:       p.SponsorName,
 		ID:                p.ID,
 		OrgID:             p.OrgID,
 		Slug:              p.Slug,

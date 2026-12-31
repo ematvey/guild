@@ -507,6 +507,8 @@ func (s *Store) EnsureBuiltinHarnesses(ctx context.Context, orgID *string, defau
 // ============================================================================
 
 const profileSelectCols = `
+	sponsor_id::text, COALESCE((SELECT NULLIF(btrim(u.display_name),'') FROM users u
+	WHERE u.id=profiles.sponsor_id AND u.org_id=profiles.org_id AND u.active),''),
 	id::text, org_id::text, slug, label, description, harness_id::text,
 	model_route, system_prompt, mcp_policy, egress_profile,
 	subagent_policy, COALESCE(allowed_teams, '{}'), COALESCE(default_space_ids, '{}')::text[],
@@ -521,6 +523,7 @@ func scanProfileRow(row pgx.Row) (*ProfileRow, error) {
 	var p ProfileRow
 	var mcpRaw, egressRaw, subRaw []byte
 	err := row.Scan(
+		&p.SponsorID, &p.SponsorName,
 		&p.ID, &p.OrgID, &p.Slug, &p.Label, &p.Description, &p.HarnessID,
 		&p.ModelRoute, &p.SystemPrompt, &mcpRaw, &egressRaw,
 		&subRaw, &p.AllowedTeams, &p.DefaultSpaceIDs,
@@ -816,6 +819,21 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 			return ErrBadRequest("cannot bind profile to a disabled harness")
 		}
 
+		// Omitting the sponsor preserves it. An explicit empty string clears it.
+		if in.SponsorID != nil && *in.SponsorID != "" {
+			if !crypto.IsUUID(*in.SponsorID) {
+				return ErrBadRequest("invalid sponsor")
+			}
+			var active bool
+			err := tx.QueryRow(ctx, `SELECT active FROM users WHERE id=$1 AND org_id=$2 FOR SHARE`, *in.SponsorID, in.OrgID).Scan(&active)
+			if errors.Is(err, pgx.ErrNoRows) || (err == nil && !active) {
+				return ErrBadRequest("choose an active sponsor in this organization")
+			}
+			if err != nil {
+				return err
+			}
+		}
+
 		targetID := in.ID
 		if existingID != "" {
 			targetID = existingID
@@ -865,6 +883,7 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 				    dream_enabled = $24,
 				    dream_interval_hours = $25,
 				    dream_min_events = $26,
+				    sponsor_id = NULLIF(COALESCE($27::text,sponsor_id::text),'')::uuid,
 				    revision = revision + 1,
 				    updated_at = now()
 				WHERE id = $1::uuid AND org_id = $2::uuid
@@ -876,7 +895,7 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 				in.IsDefaultThread, in.IsDefaultRoutine,
 				in.RuntimeKind, in.SessionMode, in.SingletonChatID, in.CanInvoke,
 				in.ExternalHarness, in.MachinePool, in.CuratorSpaceID,
-				in.DreamEnabled, max(1, in.DreamIntervalHours), max(1, in.DreamMinEvents),
+				in.DreamEnabled, max(1, in.DreamIntervalHours), max(1, in.DreamMinEvents), in.SponsorID,
 			))
 			if err != nil {
 				var pgErr *pgconn.PgError
@@ -897,9 +916,9 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 				is_default_thread, is_default_routine,
 				runtime_kind, session_mode, singleton_chat_id, can_invoke,
 				external_harness, machine_pool, curator_space_id,
-				dream_enabled, dream_interval_hours, dream_min_events, revision
+				dream_enabled, dream_interval_hours, dream_min_events, sponsor_id, revision
 			)
-			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12, $13::uuid[], $14, $15, $16, $17, $18, $19::uuid, $20, $21, $22, $23::uuid, $24, $25, $26, 1)
+			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12, $13::uuid[], $14, $15, $16, $17, $18, $19::uuid, $20, $21, $22, $23::uuid, $24, $25, $26, NULLIF($27::text,'')::uuid, 1)
 			RETURNING %s
 		`, profileSelectCols),
 			in.ID, in.OrgID, in.Slug, in.Label, in.Description, in.HarnessID,
@@ -908,7 +927,7 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 			in.IsDefaultThread, in.IsDefaultRoutine,
 			in.RuntimeKind, in.SessionMode, in.SingletonChatID, in.CanInvoke,
 			in.ExternalHarness, in.MachinePool, in.CuratorSpaceID,
-			in.DreamEnabled, max(1, in.DreamIntervalHours), max(1, in.DreamMinEvents),
+			in.DreamEnabled, max(1, in.DreamIntervalHours), max(1, in.DreamMinEvents), in.SponsorID,
 		))
 		if err != nil {
 			return err

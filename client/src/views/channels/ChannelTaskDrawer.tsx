@@ -64,9 +64,12 @@ import {
   type TaskComment,
   type TaskSwarmState,
 } from "../../lib/api/channel-tasks";
+import { TaskResponsibility } from "./TaskResponsibility";
 import type { ChannelMember } from "../../lib/api/channels";
 import { listSwarms, type AgentSwarm } from "../../lib/api/swarms";
 import { ResizeHandle, useResizableWidth } from "../../components/ResizeHandle";
+import { RememberAnswer } from "./RememberAnswer";
+import { strategies } from "../../lib/api/coordination";
 import { ApiError } from "../../lib/api/request";
 import { TaskReviewBar, TaskSwarmRoster } from "./TaskSwarmPanel";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
@@ -1270,8 +1273,8 @@ export function ChannelTaskDrawer({
         </DropdownMenu>
       </div>
 
-      {/* Assignee */}
-      <span className="text-xs text-muted-foreground">Assignee</span>
+      <TaskResponsibility task={task} members={members} orgChannel={selectedChannel?.visibility === "org"} />
+      <span className="text-xs text-muted-foreground">Executor</span>
       <div className="min-w-0">
         {isSwarmRunning ? (
           <button
@@ -1684,7 +1687,20 @@ export function ChannelTaskDrawer({
 
   const swarmSection = task && (
     <>
-      <TaskReviewBar task={task} onReviewed={() => setSwarmReloadTick((n) => n + 1)} />
+      <TaskReviewBar key={task.id} task={task} swarm={swarm} />
+      {swarm?.coordination_policy && (
+        <section aria-label="Coordination strategy" className="space-y-1 py-2 text-xs">
+          <div className="font-medium">
+            {swarm.coordination_plan ? strategies[swarm.coordination_plan][0] : "Waiting for the Lead’s plan"}
+            {swarm.coordination_policy === "adaptive" && swarm.coordination_plan && (
+              <span className="text-muted-foreground"> · Chosen by Lead</span>
+            )}
+          </div>
+          <p className="whitespace-pre-wrap break-words text-muted-foreground">
+            {swarm.coordination_reason || strategies[swarm.coordination_policy][1]}
+          </p>
+        </section>
+      )}
       <TaskSwarmRoster
         openDecisions={task.open_decisions}
         taskId={task.id}
@@ -1895,6 +1911,10 @@ export function ChannelTaskDrawer({
             const parentComment = item.parent_comment_id
               ? (comments.find((c) => c.id === item.parent_comment_id) ?? null)
               : null;
+            const answeredWorker =
+              item.author_user_id && parentComment?.sender_member_id && !parentComment.recipient_handle
+                ? swarm?.members.find((m) => m.id === parentComment.sender_member_id)
+                : null;
             const parentSnippet = parentComment ? parentComment.body.replace(/\s+/g, " ").trim().slice(0, 48) : "";
             const isDM = Boolean(item.recipient_handle);
             const isHighlighted = highlightedCommentId === item.id;
@@ -1997,6 +2017,9 @@ export function ChannelTaskDrawer({
                           {decision ? "Answer question" : "Reply"}
                         </button>
                       </>
+                    )}
+                    {!isDM && answeredWorker && !item.id.startsWith("temp-") && (
+                      <RememberAnswer worker={answeredWorker} answer={item.body} />
                     )}
                     {commentLinkedThreadId && (
                       <>

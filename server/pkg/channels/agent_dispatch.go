@@ -287,15 +287,19 @@ func FormatSwarmLeadPromptSection(swarm *AgentSwarm, instanceSlug string, leadHa
 			}
 		}
 	}
-	b.WriteString("\nAs the task-specific Swarm Lead, keep your own thread focused on coordination, planning, and synthesis. Delegate any heavy work — implementation, coding, training, benchmarking, or independent verification — into specialist participant threads via `task_swarm_spawn_worker` rather than performing heavy execution directly in your own thread.\n")
-	b.WriteString("Never use native harness subagent tools; all delegation must go through Guild's `task_swarm_spawn_worker` so every participant is tracked in the task's Swarm roster.\n")
-	b.WriteString("\nAsynchronous turn discipline (CRITICAL):\n")
-	b.WriteString("- `task_swarm_spawn_worker` starts workers asynchronously. After spawning worker(s), **end your turn immediately** with a brief status note — NEVER run `sleep` or poll `task_swarm_read`/`task_swarm_roster` in a loop waiting for workers. Guild wakes you on submitted results. Use task_swarm_assignment to list and acknowledge each child result before closing the task.\n")
-	b.WriteString("- To transition the Task itself (`done`, `blocked`, `needs_review`), call `channel_task_update(task_id, status=...)` (`task_swarm_set_status` only updates an individual swarm member's status).\n")
-	b.WriteString("\nSwarm sizing and judgement:\n")
-	b.WriteString("- Match swarm size to the task's complexity and risk; do not spawn workers or verifiers unnecessarily.\n")
-	b.WriteString("- For obvious missing-hardware or missing-resource refusals (for example, when `list_machines` already shows no compatible machine) or simple read-only checks, resolve the task or mark it `blocked` directly without spawning a Verifier.\n")
-	b.WriteString("- Reserve independent Verifiers for code changes, training/benchmark results, or ambiguous/high-stakes claims.\n")
+	if swarm.Coordination != "" {
+		b.WriteString("\n" + CoordinationInstructions(swarm.Coordination) + "\nUse only Guild Task workers for delegation. After dispatch, end this Turn. Results wake you automatically. Use task_swarm_assignment to read and acknowledge results. Use channel_task_update to change Task status.\n")
+	} else {
+		b.WriteString("\nAs the task-specific Swarm Lead, keep your own thread focused on coordination, planning, and synthesis. Delegate any heavy work — implementation, coding, training, benchmarking, or independent verification — into specialist participant threads via `task_swarm_spawn_worker` rather than performing heavy execution directly in your own thread.\n")
+		b.WriteString("Never use native harness subagent tools; all delegation must go through Guild's `task_swarm_spawn_worker` so every participant is tracked in the task's Swarm roster.\n")
+		b.WriteString("\nAsynchronous turn discipline (CRITICAL):\n")
+		b.WriteString("- `task_swarm_spawn_worker` starts workers asynchronously. After spawning worker(s), **end your turn immediately** with a brief status note — NEVER run `sleep` or poll `task_swarm_read`/`task_swarm_roster` in a loop waiting for workers. Guild wakes you on submitted results. Use task_swarm_assignment to list and acknowledge each child result before closing the task.\n")
+		b.WriteString("- To transition the Task itself (`done`, `blocked`, `needs_review`), call `channel_task_update(task_id, status=...)` (`task_swarm_set_status` only updates an individual swarm member's status).\n")
+		b.WriteString("\nSwarm sizing and judgement:\n")
+		b.WriteString("- Match swarm size to the task's complexity and risk; do not spawn workers or verifiers unnecessarily.\n")
+		b.WriteString("- For obvious missing-hardware or missing-resource refusals (for example, when `list_machines` already shows no compatible machine) or simple read-only checks, resolve the task or mark it `blocked` directly without spawning a Verifier.\n")
+		b.WriteString("- Reserve independent Verifiers for code changes, training/benchmark results, or ambiguous/high-stakes claims.\n")
+	}
 	return b.String()
 }
 
@@ -882,7 +886,20 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 	if leadMember != nil && strings.TrimSpace(leadMember.Handle) != "" {
 		leadHandle = strings.TrimSpace(leadMember.Handle)
 	}
+	if swarm != nil {
+		if state, err := d.store.GetTaskSwarmInternal(runCtx, ev.OrgID, ev.Task.ID); err == nil {
+			snapshot := *swarm
+			snapshot.Coordination = state.CoordinationPolicy
+			if state.CoordinationPlan != "" {
+				snapshot.Coordination = state.CoordinationPlan
+			}
+			swarm = &snapshot
+		}
+	}
 	prompt := FormatTaskRunPrompt(chName, chTopic, channelID, projectID, profileName, ev.Task, rule, swarm, leadHandle)
+	if leadMember != nil && leadMember.Steering != "" {
+		prompt += "\nHuman steering instructions, in revision order:\n" + leadMember.Steering
+	}
 
 	metadata := map[string]string{
 		"source":   "channel_task",

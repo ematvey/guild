@@ -46,6 +46,7 @@ import {
 } from "@guild/ui/components/dropdown-menu";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { Spinner } from "@guild/ui/components/spinner";
+import { strategies, type Coordination } from "../../lib/api/coordination";
 import { toast } from "sonner";
 import { HarnessIcon, formatHarnessName } from "../../components/HarnessIcon";
 import { trackDrag } from "../../lib/drag";
@@ -61,7 +62,7 @@ const SWARM_INSPECTOR_WIDTH_KEY = "guild:swarm-inspector-width";
 const DEFAULT_INSPECTOR_WIDTH = 288;
 const MIN_INSPECTOR_WIDTH = 240;
 const MAX_INSPECTOR_WIDTH = 440;
-const DEFAULT_MAX_TURNS = 30;
+const DEFAULT_MAX_TURNS = 0;
 
 function readInspectorWidth(): number {
   try {
@@ -89,6 +90,7 @@ interface SwarmDraft {
   description: string;
   lead_profile_id: string | null;
   participant_profile_ids: string[];
+  coordination: Coordination;
   instructions: string;
   max_turns: number;
   machine_pool: string;
@@ -101,6 +103,7 @@ function emptySwarmDraft(defaultLeadProfileId: string | null = null): SwarmDraft
     description: "",
     lead_profile_id: defaultLeadProfileId,
     participant_profile_ids: [],
+    coordination: "adaptive",
     instructions: "",
     max_turns: DEFAULT_MAX_TURNS,
     machine_pool: "",
@@ -114,6 +117,7 @@ function draftFromSwarm(s: AgentSwarm): SwarmDraft {
     description: s.description ?? "",
     lead_profile_id: s.lead_profile_id ?? null,
     participant_profile_ids: Array.isArray(s.participant_profile_ids) ? [...s.participant_profile_ids] : [],
+    coordination: s.coordination ?? "adaptive",
     instructions: s.instructions ?? "",
     max_turns:
       typeof s.max_turns === "number" && Number.isFinite(s.max_turns) && s.max_turns > 0
@@ -492,6 +496,7 @@ export function SwarmEditorPanel({
             description: nextDraft.description.trim(),
             lead_profile_id: nextDraft.lead_profile_id,
             participant_profile_ids: nextDraft.participant_profile_ids,
+            coordination: nextDraft.coordination,
             instructions: nextDraft.instructions,
             max_turns: normalizedTurns,
             machine_pool: nextDraft.machine_pool.trim(),
@@ -507,6 +512,7 @@ export function SwarmEditorPanel({
             description: nextDraft.description.trim(),
             lead_profile_id: nextDraft.lead_profile_id,
             participant_profile_ids: nextDraft.participant_profile_ids,
+            coordination: nextDraft.coordination,
             instructions: nextDraft.instructions,
             max_turns: normalizedTurns,
             machine_pool: nextDraft.machine_pool.trim(),
@@ -975,11 +981,29 @@ export function SwarmEditorPanel({
 
             <div className="h-px bg-border/40" />
 
+            <fieldset disabled={!isAdmin} className="space-y-2">
+              <legend className="text-xs font-medium text-muted-foreground">Strategy for new Tasks</legend>
+              {(Object.keys(strategies) as Coordination[]).map((mode) => (
+                <label key={mode} className="flex gap-2 py-1 text-sm cursor-pointer">
+                  <input
+                    className="mt-1 size-3.5 shrink-0 accent-primary"
+                    type="radio"
+                    name="strategy"
+                    checked={draft.coordination === mode}
+                    onChange={() => setDraft((prev) => ({ ...prev, coordination: mode }))}
+                  />
+                  <span>
+                    {strategies[mode][0]}
+                    <span className="block text-xs text-muted-foreground">{strategies[mode][1]}</span>
+                  </span>
+                </label>
+              ))}
+            </fieldset>
             {/* Coordination Instructions */}
             <section className="space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium text-muted-foreground">Coordination Instructions</span>
-                <span className="text-xs text-muted-foreground/60">Injected into Swarm Lead</span>
+                <span className="text-xs text-muted-foreground/60">Shared with the Lead</span>
               </div>
               <CompactMarkdownEditor
                 docKey={`swarm:${isCreating ? "new" : (swarm?.id ?? "unknown")}`}
@@ -1157,15 +1181,15 @@ export function SwarmEditorPanel({
 
               <PropertyRow
                 label="Turn budget"
-                title="Maximum coordination turns the Swarm Lead may take on a single task"
+                title="Optional total turns for the whole Task. Leave blank for unlimited turns."
               >
                 <div className="flex items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-accent/30">
                   <input
                     type="number"
-                    min={1}
-                    max={500}
+                    min={0}
                     step={1}
-                    value={draft.max_turns}
+                    value={draft.max_turns || ""}
+                    placeholder="Unlimited"
                     disabled={!isAdmin}
                     onChange={(e) => {
                       const raw = e.target.value;
@@ -1177,7 +1201,7 @@ export function SwarmEditorPanel({
                       if (Number.isFinite(parsed)) {
                         setDraft((prev) => ({
                           ...prev,
-                          max_turns: Math.max(1, Math.min(500, parsed)),
+                          max_turns: Math.max(0, parsed),
                         }));
                       }
                     }}

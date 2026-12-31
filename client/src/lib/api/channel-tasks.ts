@@ -19,6 +19,8 @@ export interface CreateChannelTaskRequest {
   status?: ChannelTaskStatus;
   channel_id?: string | null;
   project_id?: string | null;
+  owner_user_id?: string | null;
+  reviewer_user_id?: string | null;
   assignee_type?: ChannelTaskAssigneeType;
   assignee_id?: string | null;
   parent_task_id?: string | null;
@@ -28,11 +30,14 @@ export interface CreateChannelTaskRequest {
 }
 
 export interface UpdateChannelTaskRequest {
+  expected_claim_version?: number;
   title?: string;
   description?: string;
   status?: ChannelTaskStatus;
   channel_id?: string | null;
   project_id?: string | null;
+  owner_user_id?: string | null;
+  reviewer_user_id?: string | null;
   assignee_type?: ChannelTaskAssigneeType;
   assignee_id?: string | null;
   parent_task_id?: string | null;
@@ -203,7 +208,51 @@ export interface TaskSwarmMember {
   updated_at: string;
 }
 
+export interface SwarmReview {
+  revision: number;
+  can_review: boolean;
+  assignments: Array<{
+    id: string;
+    worker: string;
+    supervisor: string;
+    brief: string;
+    source_assignment: string | null;
+    state: string;
+    result: unknown;
+    acknowledged: boolean;
+    stale_since: number | null;
+  }>;
+  revisions: Array<{
+    revision: number;
+    scope: "lead" | "task" | "worker" | "changes";
+    author: string;
+    message: string;
+    created_at: string;
+    assignment_id: string | null;
+    recipients: Array<{ handle: string; turn: number | null; status: TaskSwarmStatus }>;
+  }>;
+}
+
+export function steerTaskSwarm(
+  taskId: string,
+  scope: "lead" | "task" | "worker",
+  memberId: string | undefined,
+  message: string,
+  revision: number,
+) {
+  return request<{ queued: number }>("POST", `/api/v1/tasks/${encodeURIComponent(taskId)}/swarm/steer`, {
+    scope,
+    member_id: memberId,
+    message,
+    revision,
+  });
+}
+
 export interface TaskSwarmState {
+  review?: SwarmReview;
+  coordination_policy?: import("./coordination").Coordination;
+  coordination_plan?: import("./coordination").Coordination;
+  coordination_reason?: string;
   task_id: string;
   paused: boolean;
   max_turns: number;
@@ -281,10 +330,14 @@ export async function reviewTask(
   taskId: string,
   action: "approve" | "request_changes",
   feedback?: string,
+  revision?: number,
+  assignmentId?: string,
 ): Promise<ChannelTask> {
   return request<ChannelTask>("POST", `/api/v1/tasks/${encodeURIComponent(taskId)}/review`, {
     action,
     feedback: feedback ?? "",
+    revision,
+    assignment_id: assignmentId,
   });
 }
 
