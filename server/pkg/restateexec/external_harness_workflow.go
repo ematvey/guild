@@ -537,6 +537,11 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 	fallbackPrompt := ""
 	if strings.TrimSpace(resumeSessionID) != "" {
 		fallbackPrompt = buildExternalHarnessFallbackPrompt(in.Text, effectiveSystemPrompt, in.Messages)
+	} else if len(in.Messages) > 0 {
+		// Fresh external-harness session on a conversation with existing history
+		// (e.g. profile switched from Guild runtime or changed external harness):
+		// seed the new session with the prior conversation history.
+		currentPrompt = buildExternalHarnessFallbackPrompt(in.Text, effectiveSystemPrompt, in.Messages)
 	}
 
 	var promptAttachments []acp.ContentBlock

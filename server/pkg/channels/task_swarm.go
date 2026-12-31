@@ -425,23 +425,35 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 			return err
 		}
 
-		// Pick a unique handle within the task.
+		// Pick a unique handle within the task without an arbitrary ceiling.
+		rows, qErr := tx.Query(ctx,
+			`SELECT lower(handle) FROM task_swarm_members WHERE task_id = $1`,
+			taskID,
+		)
+		if qErr != nil {
+			return qErr
+		}
+		used := make(map[string]struct{})
+		for rows.Next() {
+			var h string
+			if scanErr := rows.Scan(&h); scanErr != nil {
+				rows.Close()
+				return scanErr
+			}
+			used[h] = struct{}{}
+		}
+		rows.Close()
+		if rowsErr := rows.Err(); rowsErr != nil {
+			return rowsErr
+		}
 		handle := baseHandle
-		for attempt := 0; attempt < 50; attempt++ {
-			candidate := handle
-			if attempt > 0 {
-				candidate = fmt.Sprintf("%s-%d", baseHandle, attempt+1)
-			}
-			var exists bool
-			if err := tx.QueryRow(ctx,
-				`SELECT EXISTS(SELECT 1 FROM task_swarm_members WHERE task_id = $1 AND lower(handle) = $2)`,
-				taskID, candidate,
-			).Scan(&exists); err != nil {
-				return err
-			}
-			if !exists {
-				handle = candidate
-				break
+		if _, taken := used[handle]; taken {
+			for n := 2; ; n++ {
+				candidate := fmt.Sprintf("%s-%d", baseHandle, n)
+				if _, exists := used[candidate]; !exists {
+					handle = candidate
+					break
+				}
 			}
 		}
 

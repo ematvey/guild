@@ -794,17 +794,29 @@ func verifyExternalHarnessMCPTokenWithLiveness(ctx context.Context, pool *pgxpoo
 	if claims.OrgID == "" {
 		return zero, false
 	}
-	if claims.Exp <= time.Now().Unix() {
-		if pool == nil || !crypto.IsUUID(claims.TurnID) || !crypto.IsUUID(claims.ChatID) {
-			return zero, false
-		}
+	if pool != nil && crypto.IsUUID(claims.TurnID) && crypto.IsUUID(claims.ChatID) {
 		var active bool
 		if qErr := pool.QueryRow(ctx,
-			`SELECT EXISTS(SELECT 1 FROM turn_commands WHERE id = $1::uuid AND chat_id = $2::uuid AND status = 'running' AND finished_at IS NULL)`,
+			`SELECT EXISTS(
+				SELECT 1
+				FROM turn_commands tc
+				JOIN chats c ON c.id = tc.chat_id
+				WHERE tc.id = $1::uuid
+				  AND tc.chat_id = $2::uuid
+				  AND tc.status = 'running'
+				  AND tc.finished_at IS NULL
+				  AND NOT COALESCE(tc.stop_requested, false)
+				  AND c.deleted_at IS NULL
+				  AND c.archived_at IS NULL
+			)`,
 			claims.TurnID, claims.ChatID,
 		).Scan(&active); qErr != nil || !active {
 			return zero, false
 		}
+		return claims, true
+	}
+	if claims.Exp <= time.Now().Unix() {
+		return zero, false
 	}
 	return claims, true
 }
