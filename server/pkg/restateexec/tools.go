@@ -317,7 +317,7 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 					} else {
 						if exec.NeedsSpill {
 							spillRef := result.Sandbox
-							if spillRef.ActorName == "" && replacedSandbox.ActorName != "" {
+							if replacedSandbox.ActorName != "" {
 								spillRef = replacedSandbox
 							}
 							spilled, sErr := restate.Run(ctx, func(rc restate.RunContext) (toolExecution, error) {
@@ -338,7 +338,6 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 							finishedTimes[entry.index] = exec.FinishedAt
 						}
 						if exec.Sandbox.ActorName != "" && exec.Sandbox.ActorName != result.Sandbox.ActorName {
-							result.Sandbox = exec.Sandbox
 							replacedSandbox = exec.Sandbox
 						}
 					}
