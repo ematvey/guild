@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -111,48 +112,63 @@ func (d *Dreamer) RunDream(ctx context.Context, orgID, profileID, trigger string
 		return d.store.FinishDreamRun(ctx, run.ID, profileID, "failed", "", nil, len(evidence), "LLM gateway completer unavailable", now)
 	}
 
-	existingFiles, err := d.store.ListAgentMemoryFiles(ctx, profileID)
-	if err != nil {
-		return d.store.FinishDreamRun(ctx, run.ID, profileID, "failed", "", nil, len(evidence), err.Error(), now)
-	}
-
-	var userPrompt strings.Builder
-	fmt.Fprintf(&userPrompt, "Agent: %s (@%s)\nRole: %s\n\n", profile.Label, profile.Slug, profile.Description)
-	userPrompt.WriteString("=== CURRENT MEMORY FILES ===\n")
-	if len(existingFiles) == 0 {
-		userPrompt.WriteString("(none yet)\n")
-	} else {
-		for _, f := range existingFiles {
-			fmt.Fprintf(&userPrompt, "\n--- %s (%s) ---\n%s\n", f.Path, f.Title, f.Content)
+	var (
+		patch   *dreamPatch
+		changed []string
+	)
+	for attempt := 0; attempt < 2; attempt++ {
+		existingFiles, err := d.store.ListAgentMemoryFiles(ctx, profileID)
+		if err != nil {
+			return d.store.FinishDreamRun(ctx, run.ID, profileID, "failed", "", nil, len(evidence), err.Error(), now)
 		}
-	}
-	userPrompt.WriteString("\n=== RECENT ACTIVITY SINCE LAST CONSOLIDATION ===\n")
-	for _, ev := range evidence {
-		fmt.Fprintf(&userPrompt, "[%s · %s] %s\n", ev.Timestamp.UTC().Format("2006-01-02 15:04"), ev.Kind, ev.Snippet)
-	}
+		expectedSnapshot := make(map[string]time.Time, len(existingFiles))
+		for _, f := range existingFiles {
+			expectedSnapshot[f.Path] = f.UpdatedAt.UTC()
+		}
 
-	raw, err := d.completer.CompleteDream(ctx, orgID, profile.ModelRoute, dreamSystemPrompt, userPrompt.String())
-	if err != nil {
-		return d.store.FinishDreamRun(ctx, run.ID, profileID, "failed", "", nil, len(evidence), err.Error(), now)
-	}
+		var userPrompt strings.Builder
+		fmt.Fprintf(&userPrompt, "Agent: %s (@%s)\nRole: %s\n\n", profile.Label, profile.Slug, profile.Description)
+		userPrompt.WriteString("=== CURRENT MEMORY FILES ===\n")
+		if len(existingFiles) == 0 {
+			userPrompt.WriteString("(none yet)\n")
+		} else {
+			for _, f := range existingFiles {
+				fmt.Fprintf(&userPrompt, "\n--- %s (%s) ---\n%s\n", f.Path, f.Title, f.Content)
+			}
+		}
+		userPrompt.WriteString("\n=== RECENT ACTIVITY SINCE LAST CONSOLIDATION ===\n")
+		for _, ev := range evidence {
+			fmt.Fprintf(&userPrompt, "[%s · %s] %s\n", ev.Timestamp.UTC().Format("2006-01-02 15:04"), ev.Kind, ev.Snippet)
+		}
 
-	patch, err := parseDreamPatch(raw)
-	if err != nil {
-		return d.store.FinishDreamRun(ctx, run.ID, profileID, "failed", "", nil, len(evidence), fmt.Sprintf("invalid dream output: %v", err), now)
-	}
+		raw, err := d.completer.CompleteDream(ctx, orgID, profile.ModelRoute, dreamSystemPrompt, userPrompt.String())
+		if err != nil {
+			return d.store.FinishDreamRun(ctx, run.ID, profileID, "failed", "", nil, len(evidence), err.Error(), now)
+		}
 
-	upserts := make([]DreamMemoryUpsert, 0, len(patch.Upsert))
-	for _, up := range patch.Upsert {
-		upserts = append(upserts, DreamMemoryUpsert{
-			Path:    up.Path,
-			Title:   up.Title,
-			Content: up.Content,
-		})
-	}
-	changed, err := d.store.ApplyDreamMemoryPatch(ctx, orgID, profileID, patch.Delete, upserts)
-	if err != nil {
-		d.logger.Warn("dream memory patch failed", "profile_id", profileID, "error", err)
-		return d.store.FinishDreamRun(ctx, run.ID, profileID, "failed", "", nil, len(evidence), fmt.Sprintf("apply dream patch: %v", err), now)
+		patch, err = parseDreamPatch(raw)
+		if err != nil {
+			return d.store.FinishDreamRun(ctx, run.ID, profileID, "failed", "", nil, len(evidence), fmt.Sprintf("invalid dream output: %v", err), now)
+		}
+
+		upserts := make([]DreamMemoryUpsert, 0, len(patch.Upsert))
+		for _, up := range patch.Upsert {
+			upserts = append(upserts, DreamMemoryUpsert{
+				Path:    up.Path,
+				Title:   up.Title,
+				Content: up.Content,
+			})
+		}
+		changed, err = d.store.ApplyDreamMemoryPatch(ctx, orgID, profileID, expectedSnapshot, patch.Delete, upserts)
+		if errors.Is(err, ErrDreamMemoryConflict) && attempt == 0 {
+			d.logger.Info("dream memory snapshot changed concurrently; retrying consolidation", "profile_id", profileID)
+			continue
+		}
+		if err != nil {
+			d.logger.Warn("dream memory patch failed", "profile_id", profileID, "error", err)
+			return d.store.FinishDreamRun(ctx, run.ID, profileID, "failed", "", nil, len(evidence), fmt.Sprintf("apply dream patch: %v", err), now)
+		}
+		break
 	}
 
 	summary := strings.TrimSpace(patch.Summary)

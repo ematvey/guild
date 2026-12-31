@@ -524,6 +524,16 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 	thoughtLevel := firstNonEmpty(metaThought, prevThought)
 	pool := firstNonEmpty(metaPool, settings.MachinePool)
 
+	var inputAttRefs []agentloop.AttachmentRef
+	if len(in.AttachmentIDs) > 0 && len(result.Messages) > 0 {
+		lastMsg := result.Messages[len(result.Messages)-1]
+		for _, part := range lastMsg.Parts {
+			if part.Type == "attachment" && part.Attachment != nil && part.Attachment.ID != "" {
+				inputAttRefs = append(inputAttRefs, *part.Attachment)
+			}
+		}
+	}
+
 	prevMsgCount := len(result.Messages)
 	_ = w.ensureContextMessages(ctx, in, settings, agentloop.ToolCatalog{}, result, 0)
 	newContextMsgs := result.Messages[prevMsgCount:]
@@ -576,14 +586,8 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 	}
 
 	var promptAttachments []acp.ContentBlock
-	if len(in.AttachmentIDs) > 0 && len(result.Messages) > 0 {
-		lastMsg := result.Messages[len(result.Messages)-1]
-		var attRefs []agentloop.AttachmentRef
-		for _, part := range lastMsg.Parts {
-			if part.Type == "attachment" && part.Attachment != nil && part.Attachment.ID != "" {
-				attRefs = append(attRefs, *part.Attachment)
-			}
-		}
+	if len(inputAttRefs) > 0 {
+		attRefs := inputAttRefs
 		if len(attRefs) > 0 {
 			hydrated, _ := restate.Run(ctx, func(rc restate.RunContext) ([]acp.ContentBlock, error) {
 				const maxInlineAttachmentBytes = 1536 * 1024 // ~2 MiB base64
