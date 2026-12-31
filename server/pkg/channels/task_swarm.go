@@ -547,15 +547,7 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 		if chatIDPtr != nil && threadTitle != "" {
 			combined := formatSwarmChatTitle(handle, threadTitle)
 			if _, err := tx.Exec(ctx,
-				`UPDATE chats
-				 SET title = CASE
-				       WHEN COALESCE(title, '') = '' THEN $3
-				       WHEN position($5 in title) > 0 THEN split_part(title, $5, 1) || $5 || $4
-				       WHEN lower(title) = lower($4) THEN $3
-				       ELSE title || $5 || $4
-				     END,
-				     updated_at = now()
-				 WHERE id = $1 AND org_id = $2`,
+				setSwarmChatTitleSQL,
 				*chatIDPtr, orgID, combined, threadTitle, swarmThreadTitleSeparator,
 			); err != nil {
 				return err
@@ -594,6 +586,15 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 	return created, nil
 }
 
+const setSwarmChatTitleSQL = `UPDATE chats
+		 SET title = CASE
+		       WHEN COALESCE(title, '') = '' THEN $3
+		       WHEN position($5 in title) > 0 THEN split_part(title, $5, 1) || $5 || $4
+		       WHEN lower(title) = lower($4) THEN $3
+		       ELSE title || $5 || $4
+		     END
+		 WHERE id = $1 AND org_id = $2`
+
 // SetSwarmChatThreadTitle stores a spawner-provided thread title alongside the
 // worker's monotonic instance handle on chats.title so thread provenance headers
 // can display both the handle and the distinct subtitle.
@@ -604,15 +605,7 @@ func (s *Store) SetSwarmChatThreadTitle(ctx context.Context, orgID, chatID, memb
 	}
 	combined := formatSwarmChatTitle(handle, title)
 	_, err := s.pool.Exec(ctx,
-		`UPDATE chats
-		 SET title = CASE
-		       WHEN COALESCE(title, '') = '' THEN $3
-		       WHEN position($5 in title) > 0 THEN split_part(title, $5, 1) || $5 || $4
-		       WHEN lower(title) = lower($4) THEN $3
-		       ELSE title || $5 || $4
-		     END,
-		     updated_at = now()
-		 WHERE id = $1 AND org_id = $2`,
+		setSwarmChatTitleSQL,
 		chatID, orgID, combined, title, swarmThreadTitleSeparator,
 	)
 	if err == nil && memberID != "" {

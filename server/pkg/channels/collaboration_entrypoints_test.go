@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"guild.dev/server/pkg/channels"
+	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/mcptools"
 )
 
@@ -99,4 +100,16 @@ func TestTaskCollaborationEntryPoints(t *testing.T) {
 		}
 		verify(id, "verified", "independent_check")
 	}
+}
+
+func TestWorkerChatTitle(t *testing.T) {
+	s, org, user, _, _, _, exec := setupSwarmsFixture(t)
+	chat := crypto.UUIDv7()
+	exec("INSERT INTO chats (id, org_id, user_id, title, internal) VALUES ($1,$2,$3,'',true)", chat, org, user)
+	for _, title := range []string{"Inspect input", "Verify output"} {
+		if err := s.SetSwarmChatThreadTitle(context.Background(), org, chat, "", "worker", title); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("SELECT 1 / (title = 'worker · Verify output')::int FROM chats WHERE id=$1", chat)
 }
