@@ -817,22 +817,45 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 		if drain.StopRequested {
 			return false, badRequest("turn cancelled", 499)
 		}
-		if len(drain.Steers) == 0 {
-			return false, nil
+		steers := drain.Steers
+		if len(steers) == 0 {
+			// Atomically settle the turn with ChatSession so any steer enqueued
+			// after DrainSteers is returned here instead of leaving the turn unsettled.
+			commit, commitErr := restate.Object[CommitResult](ctx, chatService, in.ChatID, "CommitTurnResult").Request(*result)
+			if commitErr != nil {
+				return false, commitErr
+			}
+			if commit.Settled {
+				if commit.Status != "" {
+					result.Status = commit.Status
+				}
+				return true, nil
+			}
+			steers = commit.Steers
 		}
 		var steerErr error
-		result.Messages, steerErr = w.appendResolvedSteers(ctx, in.ChatID, result.Messages, drain.Steers)
+		result.Messages, steerErr = w.appendResolvedSteers(ctx, in.ChatID, result.Messages, steers)
 		if steerErr != nil {
 			return false, steerErr
 		}
 		var steerParts []string
-		for _, st := range drain.Steers {
+		for _, st := range steers {
 			if txt := strings.TrimSpace(st.Text); txt != "" {
 				steerParts = append(steerParts, txt)
 			}
 		}
 		if len(steerParts) == 0 {
-			return false, nil
+			commit, commitErr := restate.Object[CommitResult](ctx, chatService, in.ChatID, "CommitTurnResult").Request(*result)
+			if commitErr != nil {
+				return false, commitErr
+			}
+			if commit.Settled {
+				if commit.Status != "" {
+					result.Status = commit.Status
+				}
+				return true, nil
+			}
+			continue
 		}
 		currentPrompt = strings.Join(steerParts, "\n\n")
 		model = firstNonEmpty(res.Model, model)

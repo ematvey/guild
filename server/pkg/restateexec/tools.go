@@ -405,7 +405,19 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 			if isMutatingMachineTool(call.Name) {
 				hasPendingMutatingMachine = true
 			}
-			timer := restate.After(ctx, w.cfg.InteractionTimeout)
+			waitTimeout := w.cfg.InteractionTimeout
+			if call.Name == "machine_exec" {
+				var execArgs struct {
+					TimeoutMS int `json:"timeout_ms"`
+				}
+				if json.Unmarshal([]byte(call.Arguments), &execArgs) == nil && execArgs.TimeoutMS > 0 {
+					ms := min(execArgs.TimeoutMS, 1800000)
+					if padded := time.Duration(ms)*time.Millisecond + 2*time.Minute; padded > waitTimeout {
+						waitTimeout = padded
+					}
+				}
+			}
+			timer := restate.After(ctx, waitTimeout)
 			deadlines[timer] = deadlineEntry{future: st.machineFuture, index: i, kind: pendingMachine}
 			futures = append(futures, timer)
 		case st.execFuture != nil:
