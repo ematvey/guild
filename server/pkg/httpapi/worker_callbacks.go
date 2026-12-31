@@ -1474,7 +1474,10 @@ func registerExternalHarnessCallbacks(
 			latestSID   = req.ResumeSessionID
 			permWG      sync.WaitGroup
 		)
-		defer permWG.Wait()
+		defer func() {
+			cancelTurn()
+			permWG.Wait()
+		}()
 
 		collectTools := func() []restateexec.ExternalHarnessToolRecord {
 			if len(toolOrder) == 0 {

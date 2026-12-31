@@ -815,6 +815,11 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 		if len(drain.Steers) == 0 {
 			return false, nil
 		}
+		var steerErr error
+		result.Messages, steerErr = w.appendResolvedSteers(ctx, in.ChatID, result.Messages, drain.Steers)
+		if steerErr != nil {
+			return false, steerErr
+		}
 		var steerParts []string
 		for _, st := range drain.Steers {
 			if txt := strings.TrimSpace(st.Text); txt != "" {
