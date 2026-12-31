@@ -1090,6 +1090,82 @@ func (s *Store) UpdateTeamExecutor(ctx context.Context, orgID, machineID string,
 	return &list[0], nil
 }
 
+// RegisterTeamExecutorInput configures an org-owned Team Executor (owner_kind = 'org').
+type RegisterTeamExecutorInput struct {
+	MachineID         string
+	Label             string
+	Pool              string
+	AllowedTeams      []string
+	AllowChannels     bool
+	MaxConcurrentRuns int
+	ExecPolicyName    string
+}
+
+// RegisterTeamExecutor creates or updates an org-owned Team Executor row so headless
+// guild-runner instances can be managed via /api/v1/org/executors and push telemetry.
+func (s *Store) RegisterTeamExecutor(ctx context.Context, orgID string, in RegisterTeamExecutorInput) (*TeamExecutor, error) {
+	machineID := strings.TrimSpace(in.MachineID)
+	if machineID == "" {
+		return nil, errBadRequest("machine_id is required")
+	}
+	label := strings.TrimSpace(in.Label)
+	if label == "" {
+		label = machineID
+	}
+	pool := strings.TrimSpace(in.Pool)
+	if pool == "" {
+		pool = machineID
+	}
+	maxRuns := in.MaxConcurrentRuns
+	if maxRuns <= 0 {
+		maxRuns = 4
+	}
+	policy := strings.TrimSpace(in.ExecPolicyName)
+	if policy == "" {
+		policy = "default"
+	}
+	teams := make([]string, 0, len(in.AllowedTeams))
+	seen := make(map[string]struct{}, len(in.AllowedTeams))
+	for _, t := range in.AllowedTeams {
+		trimmed := strings.TrimSpace(t)
+		if trimmed == "" {
+			continue
+		}
+		if _, dup := seen[trimmed]; !dup {
+			seen[trimmed] = struct{}{}
+			teams = append(teams, trimmed)
+		}
+	}
+	row, err := scanTeamExecutor(s.pool.QueryRow(ctx,
+		fmt.Sprintf(`INSERT INTO machines
+		   (machine_id, org_id, user_id, owner_kind, label, device_name, os, pool, allowed_teams, allow_channels, max_concurrent_runs, exec_policy_name)
+		 VALUES ($1, $2, NULL, 'org', $3, $3, 'linux', $4, $5, $6, $7, $8)
+		 ON CONFLICT (machine_id) DO UPDATE SET
+		   owner_kind          = 'org',
+		   user_id             = NULL,
+		   label               = EXCLUDED.label,
+		   pool                = EXCLUDED.pool,
+		   allowed_teams       = EXCLUDED.allowed_teams,
+		   allow_channels      = EXCLUDED.allow_channels,
+		   max_concurrent_runs = EXCLUDED.max_concurrent_runs,
+		   exec_policy_name    = EXCLUDED.exec_policy_name
+		 WHERE machines.org_id = $2
+		 RETURNING %s`, teamExecutorSelectColumns),
+		machineID, orgID, label, pool, teams, in.AllowChannels, maxRuns, policy,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errForbidden("machine belongs to another organization")
+	}
+	if err != nil {
+		return nil, err
+	}
+	list := []TeamExecutor{*row}
+	if err := s.hydrateTeamExecutorRoots(ctx, orgID, list); err != nil {
+		return nil, err
+	}
+	return &list[0], nil
+}
+
 // DeleteTeamExecutor removes an org-owned Team Executor and cascades its machine_roots.
 func (s *Store) DeleteTeamExecutor(ctx context.Context, orgID, machineID string) error {
 	machineID = strings.TrimSpace(machineID)

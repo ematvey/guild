@@ -108,6 +108,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 // RegisterAdminRoutes attaches admin-only /api/v1/org/executors routes for Team Executors.
 func (h *Handler) RegisterAdminRoutes(mux *http.ServeMux, requireAdmin func(http.Handler) http.Handler) {
 	mux.Handle("GET /api/v1/org/executors", requireAdmin(http.HandlerFunc(h.handleListTeamExecutors)))
+	mux.Handle("POST /api/v1/org/executors", requireAdmin(http.HandlerFunc(h.handleRegisterTeamExecutor)))
 	mux.Handle("POST /api/v1/org/executors/enrollment-tokens", requireAdmin(http.HandlerFunc(h.handleCreateTeamEnrollmentToken)))
 	mux.Handle("PATCH /api/v1/org/executors/{id}", requireAdmin(http.HandlerFunc(h.handleUpdateTeamExecutor)))
 	mux.Handle("DELETE /api/v1/org/executors/{id}", requireAdmin(http.HandlerFunc(h.handleDeleteTeamExecutor)))
@@ -438,6 +439,45 @@ func (h *Handler) handleCreateTeamEnrollmentToken(w http.ResponseWriter, r *http
 		return
 	}
 	writeJSON(w, http.StatusCreated, tok)
+}
+
+func (h *Handler) handleRegisterTeamExecutor(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	var body struct {
+		MachineID         string   `json:"machine_id"`
+		Label             string   `json:"label"`
+		Pool              string   `json:"pool"`
+		AllowedTeams      []string `json:"allowed_teams"`
+		AllowChannels     bool     `json:"allow_channels"`
+		MaxConcurrentRuns int      `json:"max_concurrent_runs"`
+		ExecPolicyName    string   `json:"exec_policy_name"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, err)
+		return
+	}
+	exec, err := h.store.RegisterTeamExecutor(r.Context(), c.OrgID, RegisterTeamExecutorInput{
+		MachineID:         body.MachineID,
+		Label:             body.Label,
+		Pool:              body.Pool,
+		AllowedTeams:      body.AllowedTeams,
+		AllowChannels:     body.AllowChannels,
+		MaxConcurrentRuns: body.MaxConcurrentRuns,
+		ExecPolicyName:    body.ExecPolicyName,
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if h.hub != nil {
+		exec.Online = h.hub.IsMachineOnline(exec.MachineID)
+	}
+	notifyTeamExecutorsSync(r.Context(), h.store.pool, c.OrgID, exec.MachineID)
+	writeJSON(w, http.StatusCreated, exec)
 }
 
 func (h *Handler) handleUpdateTeamExecutor(w http.ResponseWriter, r *http.Request) {
