@@ -307,6 +307,35 @@ describe("ChannelTaskDrawer", () => {
     expect(getByText("Pushed directly over WebSocket")).toBeTruthy();
   });
 
+  it("restores the DM permalink on initial load without waiting for a socket change", async () => {
+    const task = makeTask();
+    mockGetTaskSwarm.mockResolvedValue({ ...SWARM_STATE, dm_count: 1 });
+    mockListTaskComments.mockImplementation(async (_id, includeDMs) =>
+      includeDMs
+        ? [
+            {
+              id: "seed-dm",
+              task_id: task.id,
+              kind: "comment",
+              body: "Finding",
+              author_label: "Worker",
+              recipient_handle: "builder",
+              created_at: "2026-01-01T18:10:00Z",
+            },
+          ]
+        : [],
+    );
+    Element.prototype.scrollIntoView = vi.fn();
+    window.history.replaceState(null, "", "#comment-seed-dm");
+    try {
+      const { container } = render(<ChannelTaskDrawer taskId={task.id} tasks={[task]} loaded onClose={() => {}} />);
+      await waitFor(() => expect(container.querySelector("#comment-seed-dm")).toBeTruthy());
+      expect(mockListTaskComments).toHaveBeenCalledTimes(1);
+    } finally {
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+  });
+
   it("opens a linked peer message from the live snapshot and aligns a long message at the top", async () => {
     mockGetTaskSwarm.mockResolvedValue(SWARM_STATE);
     mockListTaskComments.mockResolvedValue([]);

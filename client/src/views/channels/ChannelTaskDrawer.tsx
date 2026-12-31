@@ -489,7 +489,7 @@ export function ChannelTaskDrawer({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  const [comments, setComments] = useState<TaskComment[]>([]);
+  const [allComments, setComments] = useState<TaskComment[]>([]);
   const [commentsLoaded, setCommentsLoaded] = useState(false);
   const [boardStatuses, setBoardStatuses] = useState<BoardStatus[]>([]);
   const [fetchedSwarms, setFetchedSwarms] = useState<AgentSwarm[]>([]);
@@ -498,6 +498,10 @@ export function ChannelTaskDrawer({
   const [swarmReloadTick, setSwarmReloadTick] = useState(0);
   const syncedTaskDetail = useSyncedTaskDetail(task?.id);
   const [showDMs, setShowDMs] = useState(false);
+  const comments = useMemo(
+    () => (showDMs ? allComments : allComments.filter((item) => !item.recipient_member_id && !item.recipient_handle)),
+    [allComments, showDMs],
+  );
   const [replyingTo, setReplyingTo] = useState<ReplyTarget | null>(null);
 
   const hasWorkingSwarmMember = Boolean(
@@ -614,9 +618,7 @@ export function ChannelTaskDrawer({
       if (!force && lastScrolledHashRef.current === cacheKey) return;
       if (
         !showDMs &&
-        syncedTaskDetail?.comments_with_dms?.some(
-          (item) => item.id === target.id && (item.recipient_member_id || item.recipient_handle),
-        )
+        allComments.some((item) => item.id === target.id && (item.recipient_member_id || item.recipient_handle))
       ) {
         setShowDMs(true);
         return;
@@ -633,7 +635,7 @@ export function ChannelTaskDrawer({
       window.removeEventListener("hashchange", onNav);
       window.removeEventListener("popstate", onNav);
     };
-  }, [taskId, commentsLoaded, comments, hashTarget, scrollAndHighlightItem, showDMs, syncedTaskDetail]);
+  }, [taskId, commentsLoaded, allComments, hashTarget, scrollAndHighlightItem, showDMs]);
 
   const boardStatusScopeKey = taskBoardId
     ? `board:${taskBoardId}`
@@ -817,14 +819,12 @@ export function ChannelTaskDrawer({
     if (syncedTaskDetail.swarm !== undefined) {
       setSwarm(syncedTaskDetail.swarm);
     }
-    const nextComments = showDMs
-      ? (syncedTaskDetail.comments_with_dms ?? syncedTaskDetail.comments)
-      : syncedTaskDetail.comments;
+    const nextComments = syncedTaskDetail.comments_with_dms ?? syncedTaskDetail.comments;
     if (Array.isArray(nextComments)) {
       setComments(nextComments);
       setCommentsLoaded(true);
     }
-  }, [task?.id, syncedTaskDetail, showDMs]);
+  }, [task?.id, syncedTaskDetail]);
 
   // Seed Design A Swarm Roster once on initial mount (or manual reload / socket reconnect) if not yet pushed.
   useEffect(() => {
@@ -848,7 +848,7 @@ export function ChannelTaskDrawer({
     if (!task?.id) return;
     if (syncedTaskDetail) return;
     let cancelled = false;
-    void listTaskComments(task.id, showDMs)
+    void listTaskComments(task.id, true)
       .then((list) => {
         if (cancelled) return;
         setComments(list);
@@ -860,7 +860,7 @@ export function ChannelTaskDrawer({
     return () => {
       cancelled = true;
     };
-  }, [task?.id, showDMs, swarmReloadTick, taskDetailReconnectEpoch, syncedTaskDetail]);
+  }, [task?.id, swarmReloadTick, taskDetailReconnectEpoch, syncedTaskDetail]);
 
   const handleSendComment = useCallback(
     async ({ body, attachments: uploaded }: EntityComposerSendPayload) => {
