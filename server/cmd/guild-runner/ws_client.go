@@ -481,6 +481,58 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 				_ = writeJSON(wsMachineFrame{Type: "machine_response", RequestID: frame.RequestID, OK: &ok, Error: "connector updating"})
 				continue
 			}
+			if op == "harness_acp_steer" {
+				var p struct {
+					StreamID string `json:"stream_id"`
+					ChatID   string `json:"chat_id"`
+					Text     string `json:"text"`
+				}
+				if err := json.Unmarshal(frame.Payload, &p); err != nil || strings.TrimSpace(p.Text) == "" {
+					ok := false
+					updateWork.end()
+					_ = writeJSON(wsMachineFrame{
+						Type:      "machine_response",
+						RequestID: frame.RequestID,
+						OK:        &ok,
+						Error:     "invalid harness_acp_steer payload",
+					})
+					continue
+				}
+				chatID := strings.TrimSpace(p.ChatID)
+				if chatID == "" && strings.TrimSpace(p.StreamID) != "" {
+					hub.streamsMu.Lock()
+					if st := hub.streams[strings.TrimSpace(p.StreamID)]; st != nil {
+						chatID = st.chatID
+					}
+					hub.streamsMu.Unlock()
+				}
+				var steerErr error
+				if chatID == "" {
+					steerErr = acp.ErrNoActiveRun
+				} else {
+					steerErr = sup.Steer(chatID, p.Text)
+				}
+				updateWork.end()
+				if steerErr != nil {
+					ok := false
+					_ = writeJSON(wsMachineFrame{
+						Type:      "machine_response",
+						RequestID: frame.RequestID,
+						OK:        &ok,
+						Error:     steerErr.Error(),
+					})
+					continue
+				}
+				ok := true
+				ackPayload, _ := json.Marshal(map[string]any{"accepted": true})
+				_ = writeJSON(wsMachineFrame{
+					Type:      "machine_response",
+					RequestID: frame.RequestID,
+					OK:        &ok,
+					Payload:   ackPayload,
+				})
+				continue
+			}
 			if op == "harness_acp_start" {
 				var req RunRequest
 				if err := json.Unmarshal(frame.Payload, &req); err != nil || strings.TrimSpace(req.ChatID) == "" || strings.TrimSpace(req.Harness) == "" {

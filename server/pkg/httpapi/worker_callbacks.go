@@ -1504,10 +1504,14 @@ func registerExternalHarnessCallbacks(
 					_ = m.Respond([]byte("err"))
 					return
 				}
-				if err := liveHub.SendHarnessControl(machineID, req.OrgID, requestID, "steer", map[string]any{
-					"chat_id": req.ChatID,
-					"text":    text,
-				}); err != nil {
+				steerCtx, steerCancel := context.WithTimeout(ctx, 3*time.Second)
+				_, steerErr := liveHub.MachineRequest(steerCtx, machineID, req.OrgID, "harness_acp_steer", map[string]any{
+					"stream_id": requestID,
+					"chat_id":   req.ChatID,
+					"text":      text,
+				}, 3*time.Second)
+				steerCancel()
+				if steerErr != nil {
 					_ = m.Respond([]byte("err"))
 					return
 				}
@@ -1837,13 +1841,17 @@ func registerExternalHarnessCallbacks(
 			if turnID != "" && active.turnID != "" && active.turnID != turnID {
 				return false
 			}
-			return liveHub.SendHarnessControl(active.machineID, active.orgID, active.requestID, "steer", map[string]any{
-				"chat_id": chatID,
-				"text":    text,
-			}) == nil
+			steerCtx, steerCancel := context.WithTimeout(ctx, 3*time.Second)
+			defer steerCancel()
+			_, err := liveHub.MachineRequest(steerCtx, active.machineID, active.orgID, "harness_acp_steer", map[string]any{
+				"stream_id": active.requestID,
+				"chat_id":   chatID,
+				"text":      text,
+			}, 3*time.Second)
+			return err == nil
 		}
 		if natsBus != nil {
-			reqCtx, cancel := context.WithTimeout(ctx, 1*time.Second)
+			reqCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
 			defer cancel()
 			raw, _ := json.Marshal(map[string]string{
 				"turn_id": turnID,

@@ -3,6 +3,7 @@ package acp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -58,6 +59,7 @@ type managedSession struct {
 	options         SessionOptions
 	lastUsed        time.Time
 	inFlight        bool
+	running         bool
 	cancelPrompt    context.CancelFunc
 	steerQueue      []string
 	steerMu         sync.Mutex
@@ -65,6 +67,11 @@ type managedSession struct {
 	mcpTopologyHash string
 	mcpInstalledAt  time.Time
 }
+
+// ErrNoActiveRun is returned by Steer when no ACP run is currently accepting
+// live steering for the requested chat (e.g. the run already closed its
+// acceptance window before emitting completion).
+var ErrNoActiveRun = errors.New("acp: no active run to steer")
 
 func mcpServersTopologyKey(servers []MCPServerConfig) string {
 	if len(servers) == 0 {
@@ -99,6 +106,7 @@ type SessionManager struct {
 
 	mu            sync.Mutex
 	sessions      map[string]*managedSession
+	starting      map[string]int
 	pendingSteers map[string][]string
 	stopReaper    chan struct{}
 	stopOnce      sync.Once
@@ -113,6 +121,7 @@ func NewSessionManager(factory CommandFactory) *SessionManager {
 		factory:       factory,
 		idleTTL:       defaultIdleSessionTTL,
 		sessions:      make(map[string]*managedSession),
+		starting:      make(map[string]int),
 		pendingSteers: make(map[string][]string),
 		stopReaper:    make(chan struct{}),
 	}
@@ -181,6 +190,28 @@ func (m *SessionManager) Run(
 		cwd, _ = os.UserHomeDir()
 	}
 
+	m.mu.Lock()
+	m.starting[opts.ChatID]++
+	m.mu.Unlock()
+	startingActive := true
+	releaseStarting := func(discardPending bool) {
+		if !startingActive {
+			return
+		}
+		startingActive = false
+		m.mu.Lock()
+		if n := m.starting[opts.ChatID]; n <= 1 {
+			delete(m.starting, opts.ChatID)
+			if discardPending {
+				delete(m.pendingSteers, opts.ChatID)
+			}
+		} else {
+			m.starting[opts.ChatID] = n - 1
+		}
+		m.mu.Unlock()
+	}
+	defer func() { releaseStarting(true) }()
+
 	sess, resumed, err := m.acquireSession(ctx, opts, cwd)
 	if err != nil {
 		return RunResult{}, err
@@ -189,7 +220,29 @@ func (m *SessionManager) Run(
 	sess.mu.Lock()
 	sess.inFlight = true
 	sess.lastUsed = time.Now()
+	// Atomically hand off from starting -> sess.running under m.mu + sess.steerMu
+	// so live steers arriving during startup are never lost or stranded.
+	m.mu.Lock()
+	sess.steerMu.Lock()
+	sess.running = true
+	if buffered := m.pendingSteers[opts.ChatID]; len(buffered) > 0 {
+		sess.steerQueue = append(sess.steerQueue, buffered...)
+		delete(m.pendingSteers, opts.ChatID)
+	}
+	if startingActive {
+		startingActive = false
+		if n := m.starting[opts.ChatID]; n <= 1 {
+			delete(m.starting, opts.ChatID)
+		} else {
+			m.starting[opts.ChatID] = n - 1
+		}
+	}
+	sess.steerMu.Unlock()
+	m.mu.Unlock()
 	defer func() {
+		sess.steerMu.Lock()
+		sess.running = false
+		sess.steerMu.Unlock()
 		sess.inFlight = false
 		sess.lastUsed = time.Now()
 		sess.mu.Unlock()
@@ -213,7 +266,7 @@ func (m *SessionManager) Run(
 	var (
 		textBuf     strings.Builder
 		thinkingBuf strings.Builder
-		usage       Usage
+		totalUsage  Usage
 		stopReason  string
 		interrupted bool
 	)
@@ -224,6 +277,7 @@ func (m *SessionManager) Run(
 	}
 	pendingAttachments := opts.Attachments
 	for {
+		var promptUsage Usage
 		promptCtx := ctx
 		var cancel context.CancelFunc
 		if opts.Timeout > 0 {
@@ -249,16 +303,16 @@ func (m *SessionManager) Run(
 			case EventUsage:
 				if ev.Usage != nil {
 					if ev.Usage.InputTokens > 0 {
-						usage.InputTokens = ev.Usage.InputTokens
+						promptUsage.InputTokens = ev.Usage.InputTokens
 					}
 					if ev.Usage.OutputTokens > 0 {
-						usage.OutputTokens = ev.Usage.OutputTokens
+						promptUsage.OutputTokens = ev.Usage.OutputTokens
 					}
 					if ev.Usage.CachedReadTokens > 0 {
-						usage.CachedReadTokens = ev.Usage.CachedReadTokens
+						promptUsage.CachedReadTokens = ev.Usage.CachedReadTokens
 					}
 					if ev.Usage.CostUSD > 0 {
-						usage.CostUSD = ev.Usage.CostUSD
+						promptUsage.CostUSD = ev.Usage.CostUSD
 					}
 				}
 			case EventOptionsUpdate:
@@ -289,27 +343,39 @@ func (m *SessionManager) Run(
 
 		if res.Usage != nil {
 			if res.Usage.InputTokens > 0 {
-				usage.InputTokens = res.Usage.InputTokens
+				promptUsage.InputTokens = res.Usage.InputTokens
 			}
 			if res.Usage.OutputTokens > 0 {
-				usage.OutputTokens = res.Usage.OutputTokens
+				promptUsage.OutputTokens = res.Usage.OutputTokens
 			}
 			if res.Usage.CachedReadTokens > 0 {
-				usage.CachedReadTokens = res.Usage.CachedReadTokens
+				promptUsage.CachedReadTokens = res.Usage.CachedReadTokens
 			}
 			if res.Usage.CostUSD > 0 {
-				usage.CostUSD = res.Usage.CostUSD
+				promptUsage.CostUSD = res.Usage.CostUSD
 			}
 		}
+		totalUsage.InputTokens += promptUsage.InputTokens
+		totalUsage.OutputTokens += promptUsage.OutputTokens
+		totalUsage.CachedReadTokens += promptUsage.CachedReadTokens
+		totalUsage.CostUSD += promptUsage.CostUSD
 		if res.StopReason != "" {
 			stopReason = res.StopReason
 		}
 
-		// Check if a steer arrived while we were prompting.
-		if nextSteer, ok := sess.popSteer(); ok && ctx.Err() == nil && sess.client.Alive() {
+		// Atomically pop any steer that arrived while prompting, or close the
+		// live-steer acceptance window so subsequent Steer calls return ErrNoActiveRun
+		// and route back through the durable steering queue.
+		sess.steerMu.Lock()
+		if len(sess.steerQueue) > 0 && ctx.Err() == nil && sess.client.Alive() {
+			nextSteer := sess.steerQueue[0]
+			sess.steerQueue = sess.steerQueue[1:]
+			sess.steerMu.Unlock()
 			currentPrompt = nextSteer
 			continue
 		}
+		sess.running = false
+		sess.steerMu.Unlock()
 
 		if promptErr != nil {
 			if ctx.Err() != nil || promptCancelled || strings.EqualFold(stopReason, "cancelled") {
@@ -329,7 +395,7 @@ func (m *SessionManager) Run(
 				Model:       firstNonEmpty(sess.options.Model, opts.Model),
 				StopReason:  stopReason,
 				Interrupted: interrupted,
-				Usage:       usage,
+				Usage:       totalUsage,
 				Options:     sess.options,
 			}, promptErr
 		}
@@ -346,7 +412,7 @@ func (m *SessionManager) Run(
 		Model:       firstNonEmpty(sess.options.Model, opts.Model),
 		StopReason:  stopReason,
 		Interrupted: interrupted,
-		Usage:       usage,
+		Usage:       totalUsage,
 		Options:     sess.options,
 	}, nil
 }
@@ -374,8 +440,9 @@ func (m *SessionManager) Cancel(chatID string) error {
 
 // Steer queues a steering message on chatID's active ACP session and cancels
 // the in-flight prompt so the session immediately resumes with the steer text.
-// If ACP session initialization is still underway, the steer is buffered and
-// attached as soon as the session registers.
+// If ACP session initialization is still underway for an active Run, the steer
+// is buffered and attached atomically when the session enters its prompt loop.
+// Returns ErrNoActiveRun if no run is currently accepting live steers.
 func (m *SessionManager) Steer(chatID, text string) error {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -383,19 +450,26 @@ func (m *SessionManager) Steer(chatID, text string) error {
 	}
 	m.mu.Lock()
 	sess := m.sessions[chatID]
-	if sess == nil {
+	if sess != nil {
+		sess.steerMu.Lock()
+		if sess.running {
+			sess.steerQueue = append(sess.steerQueue, text)
+			sess.steerMu.Unlock()
+			m.mu.Unlock()
+			if sess.client != nil && sess.sessionID != "" {
+				_ = sess.client.Cancel(sess.sessionID)
+			}
+			return nil
+		}
+		sess.steerMu.Unlock()
+	}
+	if m.starting[chatID] > 0 {
 		m.pendingSteers[chatID] = append(m.pendingSteers[chatID], text)
 		m.mu.Unlock()
 		return nil
 	}
 	m.mu.Unlock()
-	sess.steerMu.Lock()
-	sess.steerQueue = append(sess.steerQueue, text)
-	sess.steerMu.Unlock()
-	if sess.client != nil && sess.sessionID != "" {
-		_ = sess.client.Cancel(sess.sessionID)
-	}
-	return nil
+	return ErrNoActiveRun
 }
 
 // SetOption updates a config option (model, mode, thought_level) on a live session.
