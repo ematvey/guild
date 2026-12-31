@@ -1072,3 +1072,42 @@ func TestAddTaskSwarmMemberEnforcesProfileAllowedTeams(t *testing.T) {
 		t.Fatalf("Admin add restricted profile: expected 201, got %d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestSwarmCancellationAfterRetirement(t *testing.T) {
+	for _, status := range []string{"paused", "done", "working"} {
+		t.Run(status, func(t *testing.T) {
+			s, org, user, _, _, profile, ch, _ := setupTasksFixture(t)
+			ctx := context.Background()
+			task, err := s.CreateTask(ctx, org, user, false, ch, channels.CreateTaskInput{Title: "Report", Status: "in_progress"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			lead, err := s.EnsureSwarmLead(ctx, org, task.ID, profile, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner := &recordingSwarmRunner{replyFn: func(swarmRunCall) channels.HeadlessRunResult {
+				if status != "working" {
+					if _, err := s.UpdateSwarmMemberState(ctx, org, task.ID, lead.ID, status, "", false); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return channels.HeadlessRunResult{Status: "cancelled", ErrorMessage: "run interrupted"}
+			}}
+			channels.NewAgentDispatcher(s, nil, runner, nil).DispatchSwarmMember(ctx, channels.SwarmDispatchEvent{OrgID: org, TaskID: task.ID, MemberID: lead.ID, CallerUserID: user})
+			timeline, err := s.ListTaskComments(ctx, org, user, false, task.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			failed := false
+			for _, item := range timeline {
+				if strings.Contains(item.Body, "failed:") {
+					failed = true
+				}
+			}
+			if runner.count() != 1 || failed != (status == "working") {
+				t.Fatalf("runs=%d failure event=%v", runner.count(), failed)
+			}
+		})
+	}
+}

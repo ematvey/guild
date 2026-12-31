@@ -396,6 +396,11 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		hadPendingWakeup = true
 		pendingNote += "\nAssignment submission rejected: " + rejection.Error()
 	}
+	// Pausing or retiring a member cancels its runner. Only a Turn that
+	// actually transitioned to failed owns a failure event and a retry.
+	if failed && updatedMember.Status != SwarmStatusFailed {
+		return
+	}
 	if updatedMember.Status == SwarmStatusDone && member.DelegationID != "" {
 		return
 	}
