@@ -2,7 +2,9 @@ package restateexec
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -404,6 +406,78 @@ func (w *TurnWorkflow) executeExternalHarnessStep(
 	return out, runErr
 }
 
+const externalSessionInstructionsDigestKey = "_guild_instructions_digest"
+
+func externalInstructionsBlock(systemPrompt, agentMemoryContext string) string {
+	block := strings.TrimSpace(systemPrompt)
+	if memCtx := strings.TrimSpace(agentMemoryContext); memCtx != "" {
+		if block != "" {
+			block += "\n\n" + memCtx
+		} else {
+			block = memCtx
+		}
+	}
+	return block
+}
+
+func externalInstructionsDigest(block string) string {
+	trimmed := strings.TrimSpace(block)
+	if trimmed == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(trimmed))
+	return hex.EncodeToString(sum[:])
+}
+
+func extractExternalSessionInstructionsDigest(opts json.RawMessage) string {
+	if len(opts) == 0 || !json.Valid(opts) {
+		return ""
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(opts, &m); err != nil {
+		return ""
+	}
+	raw, ok := m[externalSessionInstructionsDigestKey]
+	if !ok {
+		return ""
+	}
+	var digest string
+	if err := json.Unmarshal(raw, &digest); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(digest)
+}
+
+func mergeExternalSessionOptions(prevOpts, nextOpts json.RawMessage, instructionsDigest string) json.RawMessage {
+	merged := make(map[string]json.RawMessage)
+	if len(prevOpts) > 0 && json.Valid(prevOpts) {
+		_ = json.Unmarshal(prevOpts, &merged)
+	}
+	if len(nextOpts) > 0 && json.Valid(nextOpts) {
+		var nextMap map[string]json.RawMessage
+		if json.Unmarshal(nextOpts, &nextMap) == nil {
+			for k, v := range nextMap {
+				merged[k] = v
+			}
+		}
+	}
+	if instructionsDigest != "" {
+		if raw, err := json.Marshal(instructionsDigest); err == nil {
+			merged[externalSessionInstructionsDigestKey] = raw
+		}
+	} else {
+		delete(merged, externalSessionInstructionsDigestKey)
+	}
+	if len(merged) == 0 {
+		return json.RawMessage(`{}`)
+	}
+	out, err := json.Marshal(merged)
+	if err != nil {
+		return json.RawMessage(`{}`)
+	}
+	return out
+}
+
 const externalHarnessNoSubagentsGuardrail = "System note: Native harness subagents are disabled and must never be invoked. When coordinating a swarm, always delegate via Guild's `task_swarm_spawn_worker` MCP tool."
 
 func injectExternalHarnessGuardrail(prompt string) string {
@@ -543,14 +617,9 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 	_ = w.ensureContextMessages(ctx, in, settings, agentloop.ToolCatalog{}, result, 0)
 	newContextMsgs := result.Messages[prevMsgCount:]
 
-	effectiveSystemPrompt := strings.TrimSpace(settings.SystemPrompt)
-	if memCtx := strings.TrimSpace(settings.AgentMemoryContext); memCtx != "" {
-		if effectiveSystemPrompt != "" {
-			effectiveSystemPrompt += "\n\n" + memCtx
-		} else {
-			effectiveSystemPrompt = memCtx
-		}
-	}
+	instructionsBlock := externalInstructionsBlock(settings.SystemPrompt, settings.AgentMemoryContext)
+	instructionsDigest := externalInstructionsDigest(instructionsBlock)
+	effectiveSystemPrompt := instructionsBlock
 	for _, block := range dynamicContextBlocks(in, settings, agentloop.ToolCatalog{}, result.StartedAt) {
 		if c := strings.TrimSpace(block.content); c != "" {
 			if effectiveSystemPrompt != "" {
@@ -562,15 +631,22 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 	}
 
 	turnInputText := in.Text
-	if strings.TrimSpace(resumeSessionID) != "" && len(newContextMsgs) > 0 {
-		var ctxParts []string
+	if strings.TrimSpace(resumeSessionID) != "" {
+		var resumePrefixParts []string
+		prevDigest := ""
+		if prevSession != nil {
+			prevDigest = extractExternalSessionInstructionsDigest(prevSession.OptionsJSON)
+		}
+		if instructionsBlock != "" && prevDigest != instructionsDigest {
+			resumePrefixParts = append(resumePrefixParts, "<updated_system_instructions>\n"+instructionsBlock+"\n</updated_system_instructions>")
+		}
 		for _, m := range newContextMsgs {
 			if txt := strings.TrimSpace(m.Text); txt != "" {
-				ctxParts = append(ctxParts, txt)
+				resumePrefixParts = append(resumePrefixParts, txt)
 			}
 		}
-		if len(ctxParts) > 0 {
-			joined := strings.Join(ctxParts, "\n\n")
+		if len(resumePrefixParts) > 0 {
+			joined := strings.Join(resumePrefixParts, "\n\n")
 			if strings.TrimSpace(turnInputText) != "" {
 				turnInputText = joined + "\n\n" + turnInputText
 			} else {
@@ -721,6 +797,16 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 		resolvedThought := firstNonEmpty(res.ThoughtLevel, thoughtLevel)
 
 		if res.SessionID != "" {
+			var prevOpts json.RawMessage
+			if prevSession != nil {
+				prevOpts = prevSession.OptionsJSON
+			}
+			mergedOpts := mergeExternalSessionOptions(prevOpts, res.OptionsJSON, instructionsDigest)
+			if prevSession == nil {
+				prevSession = &ExternalHarnessSessionState{}
+			}
+			prevSession.ExternalSessionID = res.SessionID
+			prevSession.OptionsJSON = mergedOpts
 			if sessStore, ok := w.deps.Store.(ExternalHarnessSessionStore); ok {
 				saveErr := restate.RunVoid(ctx, func(rc restate.RunContext) error {
 					return sessStore.SaveExternalSession(rc, ExternalHarnessSessionState{
@@ -732,7 +818,7 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 						Model:             firstNonEmpty(res.Model, model),
 						Mode:              resolvedMode,
 						ThoughtLevel:      resolvedThought,
-						OptionsJSON:       res.OptionsJSON,
+						OptionsJSON:       mergedOpts,
 					})
 				}, restate.WithName(fmt.Sprintf("external-harness-save-session-%d", step)), restate.WithMaxRetryAttempts(2))
 				if saveErr != nil {

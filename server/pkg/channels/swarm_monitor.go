@@ -450,10 +450,16 @@ func (m *SwarmMonitor) reconcileTerminalTurn(ctx context.Context, c workingSwarm
 	if err != nil || finishedAt == nil {
 		return false
 	}
-	// Require the turn to have finished at or after the member entered working
-	// and allow a short 10s settle grace so an active in-process goroutine wins first.
+	// Require the turn to have finished at or after the member's stable
+	// turn-claim boundary (last_activity_at, which is untouched by pending_wakeup
+	// or chat_id updates) and allow a short 10s settle grace so an active
+	// in-process goroutine wins first.
+	claimBoundary := c.member.LastActivityAt
+	if claimBoundary.IsZero() {
+		claimBoundary = c.member.CreatedAt
+	}
 	now := m.now().UTC()
-	if finishedAt.Before(c.member.UpdatedAt) || now.Sub(*finishedAt) < 10*time.Second {
+	if finishedAt.Before(claimBoundary) || now.Sub(*finishedAt) < 10*time.Second {
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(status)) {
