@@ -224,6 +224,10 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 
 	var cancelErr error
 	var replacedSandbox SandboxRef
+	var hasPendingMachine, hasPendingMutatingMachine bool
+	isMutatingMachineTool := func(name string) bool {
+		return name == "machine_edit" || name == "machine_write" || name == "machine_exec"
+	}
 	drainPending := func() {
 		if len(pending) == 0 {
 			return
@@ -244,6 +248,8 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 			clear(pending)
 			clear(deadlines)
 			futures = nil
+			hasPendingMachine = false
+			hasPendingMutatingMachine = false
 			return
 		}
 		for future, err := range restate.Wait(ctx, append(futures, stop)...) {
@@ -324,6 +330,8 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 		clear(pending)
 		clear(deadlines)
 		futures = nil
+		hasPendingMachine = false
+		hasPendingMutatingMachine = false
 	}
 	for i, call := range calls {
 		stopped, stopErr := stop.Peek()
@@ -335,9 +343,13 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 			break
 		}
 		// Drain any already-launched parallel tool calls before blocking on an
-		// interactive ask_user prompt so completed results are preserved if the
-		// interactive wait is later cancelled.
-		if call.Name == "ask_user" && len(pending) > 0 {
+		// interactive ask_user prompt, or before dispatching a mutating Machine
+		// tool (e.g. machine_edit / machine_write / machine_exec) that could
+		// race with an in-flight Machine read/edit on the same files.
+		needsDrain := (call.Name == "ask_user" && len(pending) > 0) ||
+			(isMutatingMachineTool(call.Name) && hasPendingMachine) ||
+			(strings.HasPrefix(call.Name, "machine_") && hasPendingMutatingMachine)
+		if needsDrain {
 			drainPending()
 			if cancelErr != nil {
 				for j := i; j < len(calls); j++ {
@@ -379,6 +391,10 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 		case st.machineFuture != nil:
 			pending[st.machineFuture] = pendingEntry{index: i, kind: pendingMachine}
 			futures = append(futures, st.machineFuture)
+			hasPendingMachine = true
+			if isMutatingMachineTool(call.Name) {
+				hasPendingMutatingMachine = true
+			}
 			timer := restate.After(ctx, w.cfg.InteractionTimeout)
 			deadlines[timer] = deadlineEntry{future: st.machineFuture, index: i, kind: pendingMachine}
 			futures = append(futures, timer)

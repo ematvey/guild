@@ -232,6 +232,12 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 					}
 				}
 				if taskID := strings.TrimSpace(metadata["task_id"]); crypto.IsUUID(taskID) {
+					_, _ = a.Store.Pool.Exec(ctx,
+						`INSERT INTO task_execution_chats (org_id, task_id, chat_id)
+						 VALUES ($1::uuid, $2::uuid, $3::uuid)
+						 ON CONFLICT (task_id, chat_id) DO NOTHING`,
+						org, taskID, chat,
+					)
 					var chID, projID *string
 					_ = a.Store.Pool.QueryRow(ctx,
 						`SELECT channel_id::text, project_id::text FROM channel_tasks WHERE id = $1::uuid AND org_id = $2::uuid`,
