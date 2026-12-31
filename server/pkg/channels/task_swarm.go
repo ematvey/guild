@@ -448,8 +448,17 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 		}
 		handle := baseHandle
 		if _, taken := used[handle]; taken {
+			const maxHandleLen = 48
 			for n := 2; ; n++ {
-				candidate := fmt.Sprintf("%s-%d", baseHandle, n)
+				suffix := fmt.Sprintf("-%d", n)
+				prefix := baseHandle
+				if len(prefix)+len(suffix) > maxHandleLen {
+					prefix = strings.TrimRight(prefix[:maxHandleLen-len(suffix)], "-")
+					if prefix == "" {
+						prefix = "w"
+					}
+				}
+				candidate := prefix + suffix
 				if _, exists := used[candidate]; !exists {
 					handle = candidate
 					break

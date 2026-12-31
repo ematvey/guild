@@ -182,6 +182,9 @@ func eventID(turn string, parts ...any) string {
 	return threads.RuntimeEventID(turn + ":" + string(raw))
 }
 func (d Deps) events(ctx restate.WorkflowContext, chat, name string, events ...Event) error {
+	if err := d.flushEventSink(ctx, chat); err != nil {
+		return err
+	}
 	return runWrite(ctx, name, func(rc restate.RunContext) error { return d.Store.Events(rc, chat, events) })
 }
 func (d Deps) sinkEvents(ctx restate.WorkflowContext, chat string, events ...Event) {

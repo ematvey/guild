@@ -7,6 +7,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -1478,19 +1479,28 @@ func (d *AgentDispatcher) HandleMessage(ctx context.Context, ev AgentTriggerEven
 	}
 
 	// Tier 2 direct pass-through when reply thread has active subscriptions and no
-	// explicit @mention overrides routing.
+	// explicit @mention overrides routing. Dispatch independent participants
+	// concurrently so a long-running first participant never blocks admission of others.
 	if len(matched) == 0 && len(subs) > 0 {
 		profByID := make(map[string]ProfileCandidate, len(profiles))
 		for _, p := range profiles {
 			profByID[p.ID] = p
 		}
+		var wg sync.WaitGroup
 		for _, sub := range subs {
 			prof, ok := profByID[sub.ProfileID]
 			if !ok {
 				continue
 			}
-			d.runSubscribed(ctx, ev, sub, prof, chName, chTopic, rootMessageID, contextMsgs)
+			subCopy := sub
+			profCopy := prof
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				d.runSubscribed(ctx, ev, subCopy, profCopy, chName, chTopic, rootMessageID, contextMsgs)
+			}()
 		}
+		wg.Wait()
 		return
 	}
 
@@ -1503,13 +1513,21 @@ func (d *AgentDispatcher) HandleMessage(ctx context.Context, ev AgentTriggerEven
 			subByProfileID[sub.ProfileID] = sub
 		}
 	}
+	var wg sync.WaitGroup
 	for _, prof := range matched {
-		if sub, ok := subByProfileID[prof.ID]; ok {
-			d.runSubscribed(ctx, ev, sub, prof, chName, chTopic, rootMessageID, contextMsgs)
-			continue
-		}
-		d.runOne(ctx, ev, prof, chName, chTopic, rootMessageID, contextMsgs)
+		profCopy := prof
+		sub, hasSub := subByProfileID[profCopy.ID]
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if hasSub {
+				d.runSubscribed(ctx, ev, sub, profCopy, chName, chTopic, rootMessageID, contextMsgs)
+				return
+			}
+			d.runOne(ctx, ev, profCopy, chName, chTopic, rootMessageID, contextMsgs)
+		}()
 	}
+	wg.Wait()
 }
 
 func (d *AgentDispatcher) runSubscribed(
