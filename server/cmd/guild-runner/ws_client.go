@@ -571,12 +571,22 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 						workDir = cfg.DefaultWorkdir
 					}
 					for _, wtRoot := range cfg.WorktreeRoots {
-						if workDir != "" && (filepath.Clean(workDir) == wtRoot || strings.HasPrefix(filepath.Clean(workDir), wtRoot+string(filepath.Separator))) {
-							if wtDir, wtErr := ensureChatWorktree(runCtx, wtRoot, runReq.ChatID); wtErr == nil {
-								runReq.WorkingDir = wtDir
-							} else {
+						cleanWD := filepath.Clean(workDir)
+						if workDir != "" && (cleanWD == wtRoot || strings.HasPrefix(cleanWD, wtRoot+string(filepath.Separator))) {
+							wtDir, wtErr := ensureChatWorktree(runCtx, wtRoot, runReq.ChatID)
+							if wtErr != nil {
 								emitHarnessEvent(requestID, map[string]any{"type": "error", "error": wtErr.Error()}, true)
 								return
+							}
+							if rel, relErr := filepath.Rel(wtRoot, cleanWD); relErr == nil && rel != "." && rel != "" {
+								joined, jErr := safeJoinUnder(wtDir, rel)
+								if jErr != nil {
+									emitHarnessEvent(requestID, map[string]any{"type": "error", "error": jErr.Error()}, true)
+									return
+								}
+								runReq.WorkingDir = joined
+							} else {
+								runReq.WorkingDir = wtDir
 							}
 							break
 						}

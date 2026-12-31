@@ -578,41 +578,56 @@ func (m *SessionManager) acquireSession(ctx context.Context, opts RunOptions, cw
 	return sess, resumed, nil
 }
 
-func resolveConfigOptionID(opts SessionOptions, fallbackID string, aliases ...string) string {
+func resolveConfigOptionID(opts SessionOptions, fallbackID string, aliases ...string) (string, bool) {
 	for _, co := range opts.ConfigOptions {
 		for _, alias := range aliases {
 			if strings.EqualFold(strings.TrimSpace(co.Category), alias) || strings.EqualFold(strings.TrimSpace(co.ID), alias) {
 				if id := strings.TrimSpace(co.ID); id != "" {
-					return id
+					return id, true
 				}
 			}
 		}
 	}
-	return fallbackID
+	return fallbackID, false
 }
 
 func (m *SessionManager) applyOptions(ctx context.Context, sess *managedSession, model, mode, thoughtLevel string) error {
-	applyOne := func(configID, value string, current *string) {
+	applyOne := func(configID string, advertised bool, value string, current *string) error {
 		value = strings.TrimSpace(value)
 		if value == "" || strings.EqualFold(*current, value) {
-			return
+			return nil
 		}
-		if cos, err := sess.client.SetConfigOption(ctx, sess.sessionID, configID, value); err == nil {
-			if len(cos) > 0 {
-				sess.options = SessionOptionsFromResult(SessionNewResult{ConfigOptions: cos})
+		cos, err := sess.client.SetConfigOption(ctx, sess.sessionID, configID, value)
+		if err != nil {
+			if advertised {
+				return fmt.Errorf("acp set %s=%q: %w", configID, value, err)
 			}
-			*current = value
+			return nil
 		}
+		if len(cos) > 0 {
+			sess.options = SessionOptionsFromResult(SessionNewResult{ConfigOptions: cos})
+		}
+		*current = value
+		return nil
 	}
-	applyOne(resolveConfigOptionID(sess.options, "model", "model"), model, &sess.options.Model)
-	applyOne(resolveConfigOptionID(sess.options, "mode", "mode"), mode, &sess.options.Mode)
+	modelID, modelAdv := resolveConfigOptionID(sess.options, "model", "model")
+	if err := applyOne(modelID, modelAdv, model, &sess.options.Model); err != nil {
+		return err
+	}
+	modeID, modeAdv := resolveConfigOptionID(sess.options, "mode", "mode")
+	if err := applyOne(modeID, modeAdv, mode, &sess.options.Mode); err != nil {
+		return err
+	}
 	thoughtLevel = strings.TrimSpace(thoughtLevel)
 	if thoughtLevel == "" && isAgyHarness(sess.harness) {
 		if def, ok := defaultAgyThoughtLevel(sess.options); ok {
 			thoughtLevel = def
 		}
 	}
-	applyOne(resolveConfigOptionID(sess.options, "thought_level", "thought_level", "reasoning_effort"), thoughtLevel, &sess.options.ThoughtLevel)
+	thoughtID, thoughtAdv := resolveConfigOptionID(sess.options, "thought_level", "thought_level", "reasoning_effort")
+	if err := applyOne(thoughtID, thoughtAdv, thoughtLevel, &sess.options.ThoughtLevel); err != nil {
+		return err
+	}
 	return nil
 }
 

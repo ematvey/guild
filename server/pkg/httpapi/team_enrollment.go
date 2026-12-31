@@ -5,9 +5,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"guild.dev/server/pkg/auth"
+	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/hub"
 	"guild.dev/server/pkg/machines"
@@ -21,6 +23,10 @@ func (a connectorAccess) enrollTeam(w http.ResponseWriter, r *http.Request) {
 	if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF {
 		http.Error(w, "invalid enrollment request", http.StatusBadRequest)
 		return
+	}
+	in.MachineID = strings.TrimSpace(in.MachineID)
+	if in.MachineID == "" {
+		in.MachineID = crypto.UUIDv7()
 	}
 	ctx := r.Context()
 	var token string
