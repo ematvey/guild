@@ -89,6 +89,7 @@ func (h *Handler) handleCreateTopLevelTask(w http.ResponseWriter, r *http.Reques
 		writeError(w, err)
 		return
 	}
+	in.ChatID = nil
 	task, err := h.store.CreateTask(r.Context(), c.OrgID, c.UserID, c.IsAdmin, "", in)
 	if err != nil {
 		writeError(w, err)
@@ -132,6 +133,8 @@ func (h *Handler) handleUpdateTaskByID(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	patch.ChatID = nil
+	patch.ClearChat = false
 	task, err := h.store.UpdateTaskByID(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID, patch)
 	if err != nil {
 		writeError(w, err)
@@ -174,6 +177,7 @@ func (h *Handler) handleClaimTaskByID(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	in.ChatID = nil
 	task, err := h.store.ClaimTaskByID(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID, in)
 	if err != nil {
 		writeError(w, err)
@@ -534,6 +538,7 @@ func (h *Handler) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	in.ChatID = nil
 	task, err := h.store.CreateTask(r.Context(), c.OrgID, c.UserID, c.IsAdmin, channelID, in)
 	if err != nil {
 		writeError(w, err)
@@ -559,6 +564,8 @@ func (h *Handler) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	patch.ChatID = nil
+	patch.ClearChat = false
 	task, err := h.store.UpdateTask(r.Context(), c.OrgID, c.UserID, c.IsAdmin, channelID, taskID, patch)
 	if err != nil {
 		writeError(w, err)
@@ -603,6 +610,7 @@ func (h *Handler) handleClaimTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	in.ChatID = nil
 	task, err := h.store.ClaimTask(r.Context(), c.OrgID, c.UserID, c.IsAdmin, channelID, taskID, in)
 	if err != nil {
 		writeError(w, err)

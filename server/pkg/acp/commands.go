@@ -99,7 +99,7 @@ func enrichedPathEnv(bin string) []string {
 	if cur != "" {
 		dirs = append(dirs, cur)
 	}
-	return []string{"PATH=" + strings.Join(dirs, ":")}
+	return []string{"PATH=" + strings.Join(dirs, string(os.PathListSeparator))}
 }
 
 func findBinary(name string) string {

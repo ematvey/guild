@@ -158,9 +158,36 @@ func (s *PGStore) ColdState(ctx context.Context, chat string) (ColdState, error)
 					out.APECArchivedCount = cp.ArchivedCount
 					out.APECEvictedMsgs = cp.EvictedMsgs
 					out.APECBaseChunkIndex = cp.BaseChunkIndex
-					rawTail := agentloop.StripAPECPrefix(out.Messages)
-					drop := min(cp.EvictedMsgs, len(rawTail))
-					uncoveredTail := slices.Clone(rawTail[drop:])
+					var uncoveredTail []agentloop.ModelMessage
+					if cp.CheckpointSeq > 0 {
+						// Anchored checkpoint: restore the exact live remaining tail saved at
+						// checkpoint time, then append any durable thread_events committed
+						// after CheckpointSeq. This avoids dropping messages when live history
+						// counts differ from reconstructed thread_events (e.g. output-truncation
+						// continuations).
+						uncoveredTail = slices.Clone(cp.RemainingTail)
+						postRows, postErr := s.Pool.Query(ctx, `
+							SELECT seq, payload
+							FROM thread_events
+							WHERE chat_id = $1 AND seq > $2
+							ORDER BY seq`, chat, cp.CheckpointSeq)
+						if postErr == nil {
+							postEvents, collectErr := pgx.CollectRows(postRows, func(row pgx.CollectableRow) (agentloop.ThreadEvent, error) {
+								var ev agentloop.ThreadEvent
+								err := row.Scan(&ev.Seq, &ev.Event)
+								return ev, err
+							})
+							if collectErr == nil && len(postEvents) > 0 {
+								if postMsgs, buildErr := agentloop.BuildColdHydrationMessages(postEvents); buildErr == nil {
+									uncoveredTail = append(uncoveredTail, postMsgs...)
+								}
+							}
+						}
+					} else {
+						rawTail := agentloop.StripAPECPrefix(out.Messages)
+						drop := min(cp.EvictedMsgs, len(rawTail))
+						uncoveredTail = slices.Clone(rawTail[drop:])
+					}
 					out.Messages = agentloop.AssembleAPECMessages(mounted, cp.ArchivedCount, uncoveredTail)
 				}
 			}
@@ -243,11 +270,15 @@ func (s *PGStore) ArchiveAPECChunks(ctx context.Context, chatID string, chunkInd
 	return err
 }
 
-// SaveAPECCheckpoint persists the mounted APEC chunk indices and evicted raw-message
-// count on the active (or latest) turn_commands row for chatID.
+// SaveAPECCheckpoint persists the mounted APEC chunk indices, anchored
+// remaining model history, and durable thread_events sequence watermark on the
+// active (or latest) turn_commands row for chatID.
 func (s *PGStore) SaveAPECCheckpoint(ctx context.Context, chatID, turnID string, cp APECCheckpoint) error {
 	if s.Pool == nil || !crypto.IsUUID(chatID) {
 		return nil
+	}
+	if cp.CheckpointSeq == 0 {
+		_ = s.Pool.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) FROM thread_events WHERE chat_id = $1::uuid`, chatID).Scan(&cp.CheckpointSeq)
 	}
 	data, err := json.Marshal(cp)
 	if err != nil {

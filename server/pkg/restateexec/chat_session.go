@@ -486,6 +486,26 @@ func (s *ChatSession) settle(ctx restate.ObjectContext, state *ChatState, result
 		state.Messages = appendSteers(state.Messages, state.Steers)
 	}
 	state.PendingPassiveEvents = nil
+	if !state.HistoryStale && !state.Deleted && !ephemeral && result.Messages != nil &&
+		state.APECEvictedMsgs > 0 && (len(state.APECActiveChunks) > 0 || state.APECArchivedCount > 0) {
+		if store, ok := s.deps.Store.(APECCheckpointStore); ok {
+			activeIndices := make([]int, 0, len(state.APECActiveChunks))
+			for _, c := range state.APECActiveChunks {
+				activeIndices = append(activeIndices, c.Index)
+			}
+			cp := APECCheckpoint{
+				ActiveIndices:  activeIndices,
+				ArchivedCount:  state.APECArchivedCount,
+				EvictedMsgs:    state.APECEvictedMsgs,
+				BaseChunkIndex: state.APECBaseChunkIndex,
+				RemainingTail:  agentloop.StripAPECPrefix(state.Messages),
+			}
+			turnID := state.ActiveTurnID
+			_ = runWrite(ctx, "apec-refresh-checkpoint", func(rc restate.RunContext) error {
+				return store.SaveAPECCheckpoint(rc, chat, turnID, cp)
+			})
+		}
+	}
 	if result.Occupancy.ContextLimit > 0 {
 		state.Occupancy = result.Occupancy
 	}
@@ -1044,6 +1064,7 @@ func (s *ChatSession) SwapAPECHead(ctx restate.ObjectContext, req APECSwapReques
 			ArchivedCount:  state.APECArchivedCount,
 			EvictedMsgs:    state.APECEvictedMsgs,
 			BaseChunkIndex: state.APECBaseChunkIndex,
+			RemainingTail:  remainingTail,
 		}
 		turnID := state.ActiveTurnID
 		_ = runWrite(ctx, "apec-save-checkpoint", func(rc restate.RunContext) error {
