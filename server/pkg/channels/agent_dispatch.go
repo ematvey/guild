@@ -857,6 +857,7 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 	}
 
 	// Ensure the assigned profile is registered as the Task's Swarm Lead and atomically claimed for this turn.
+	// Independent column workflow listeners (rule != nil) must NOT claim or overwrite a different existing Swarm Lead.
 	var leadMember *TaskSwarmMember
 	if preRegisteredLead != nil {
 		if claimed, ok, cerr := d.store.ClaimSwarmMemberForTurn(runCtx, ev.OrgID, ev.Task.ID, preRegisteredLead.ID); cerr == nil && ok && claimed != nil {
@@ -868,15 +869,25 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 			d.logger.Warn("swarm lead claim failed", "task_id", ev.Task.ID, "err", cerr)
 			return
 		}
-	} else if m, lerr := d.store.EnsureSwarmLead(runCtx, ev.OrgID, ev.Task.ID, ev.Profile.ID, ""); lerr == nil {
-		if claimed, ok, cerr := d.store.ClaimSwarmMemberForTurn(runCtx, ev.OrgID, ev.Task.ID, m.ID); cerr == nil && ok && claimed != nil {
-			leadMember = claimed
-		} else if cerr == nil && !ok {
-			_, _ = d.store.MarkSwarmMemberPendingWakeup(runCtx, ev.OrgID, ev.Task.ID, m.ID, "New lead task run requested while already working.")
-			return
-		} else {
-			d.logger.Warn("swarm lead claim failed", "task_id", ev.Task.ID, "err", cerr)
-			return
+	} else {
+		independentListener := false
+		if rule != nil {
+			if existingLead, lerr := d.store.LookupSwarmLead(runCtx, ev.OrgID, ev.Task.ID); lerr == nil && existingLead != nil && existingLead.ProfileID != ev.Profile.ID {
+				independentListener = true
+			}
+		}
+		if !independentListener {
+			if m, lerr := d.store.EnsureSwarmLead(runCtx, ev.OrgID, ev.Task.ID, ev.Profile.ID, ""); lerr == nil {
+				if claimed, ok, cerr := d.store.ClaimSwarmMemberForTurn(runCtx, ev.OrgID, ev.Task.ID, m.ID); cerr == nil && ok && claimed != nil {
+					leadMember = claimed
+				} else if cerr == nil && !ok {
+					_, _ = d.store.MarkSwarmMemberPendingWakeup(runCtx, ev.OrgID, ev.Task.ID, m.ID, "New lead task run requested while already working.")
+					return
+				} else {
+					d.logger.Warn("swarm lead claim failed", "task_id", ev.Task.ID, "err", cerr)
+					return
+				}
+			}
 		}
 	}
 

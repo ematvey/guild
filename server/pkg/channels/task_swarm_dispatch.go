@@ -503,7 +503,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 					trigger := fmt.Sprintf("Worker @%s completed its turn. Review its findings on the Task Message Board, delegate verification if needed, or update task status (blocked / needs_review / done).", member.Handle)
 					msgCopy := postedMsg
 					if msgCopy == nil {
-						msgCopy = d.store.LatestMemberCommentSince(postCtx, ev.OrgID, task.ID, member.ID, runStartedAt)
+						msgCopy = d.store.LatestMemberCommentSince(postCtx, ev.OrgID, task.ID, member.ID, m.ID, runStartedAt)
 					}
 					go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
 						OrgID:          ev.OrgID,

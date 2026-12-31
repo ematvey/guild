@@ -1124,3 +1124,46 @@ func (s *ChatSession) AppendPassiveEvent(ctx restate.ObjectContext, ev PassiveEv
 	restate.Set(ctx, chatStateKey, state)
 	return nil
 }
+
+// RecordExternalSteer durably persists and publishes a steer that was delivered
+// live to an active external-harness session, and appends it to ChatSession's
+// model history so any subsequent fallback prompt retains the instruction.
+func (s *ChatSession) RecordExternalSteer(ctx restate.ObjectContext, steer SteerInput) error {
+	text := strings.TrimSpace(steer.Text)
+	if text == "" {
+		return nil
+	}
+	state, err := s.GetState(ctx)
+	if err != nil {
+		return err
+	}
+	if steer.ID == "" {
+		steer.ID = restate.UUID(ctx).String()
+	}
+	if slices.Contains(state.Seen, steer.ID) {
+		return nil
+	}
+	remember(&state, steer.ID)
+	chat := restate.Key(ctx)
+	ev := userEvent(steer.ID, steer.Text, steer.AttachmentIDs)
+	if steer.Internal {
+		ev = systemEvent(steer.ID, steer.Text)
+	}
+	if err := runDurableWrite(ctx, "persist-external-steer", func(rc restate.RunContext) error {
+		return pgTerminal(s.deps.Store.Events(rc, chat, []Event{ev}))
+	}); err != nil {
+		return err
+	}
+	msg := agentloop.ModelMessage{
+		Role: "user",
+		Text: steer.Text,
+	}
+	if state.ActiveTurnID != "" {
+		state.PendingPassiveEvents = append(state.PendingPassiveEvents, msg)
+	}
+	if state.Hydrated {
+		state.Messages = append(state.Messages, msg)
+	}
+	restate.Set(ctx, chatStateKey, state)
+	return nil
+}
