@@ -213,8 +213,8 @@ type hubMachineRegistryAdapter struct {
 	liveHub *hub.LiveHub
 }
 
-func (a *hubMachineRegistryAdapter) ConfirmRegistration(ctx context.Context, orgID, userID, machineID, sessionHash string) (bool, error) {
-	return a.store.ConfirmRegistration(ctx, orgID, userID, machineID, sessionHash)
+func (a *hubMachineRegistryAdapter) WithRegistration(ctx context.Context, orgID, userID, machineID, sessionHash string, claim func(bool) error) error {
+	return a.store.WithRegistration(ctx, orgID, userID, machineID, sessionHash, claim)
 }
 
 func (a *hubMachineRegistryAdapter) OwnerOf(ctx context.Context, orgID, machineID string) (string, bool, error) {

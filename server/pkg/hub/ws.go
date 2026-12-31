@@ -290,7 +290,24 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 	member.SetUser(identity.User)
 
 	if machineID != "" {
-		if _, err := h.hub.RegisterMachine(member, machineID, instanceID); err != nil {
+		var notify func()
+		claimed := false
+		claim := func(personal bool) error {
+			member.personalMachine.Store(personal)
+			var err error
+			_, notify, err = h.hub.claimMachine(member, machineID, instanceID)
+			claimed = err == nil
+			return err
+		}
+		if h.machines != nil {
+			err = h.machines.WithRegistration(r.Context(), member.OrgID, member.UserID, machineID, identity.SessionHash, claim)
+		} else {
+			err = claim(false)
+		}
+		if claimed {
+			defer h.hub.UnregisterMachine(machineID, member.ConnID)
+		}
+		if err != nil {
 			if errors.Is(err, ErrSocketCap) {
 				h.logger.Warn("machine websocket rejected: socket limit reached",
 					"user_id", sanitizeLogField(member.UserID),
@@ -304,17 +321,8 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 			_ = conn.Close()
 			return
 		}
-		defer h.hub.UnregisterMachine(machineID, member.ConnID)
-		// Recheck after claiming the slot. A concurrent deauthorization either
-		// invalidates this lookup or displaces the registered socket.
-		if h.machines != nil {
-			personal, err := h.machines.ConfirmRegistration(r.Context(), member.OrgID, member.UserID, machineID, identity.SessionHash)
-			if err != nil {
-				sink.Close()
-				_ = conn.Close()
-				return
-			}
-			member.personalMachine.Store(personal)
+		if notify != nil {
+			notify()
 		}
 	} else {
 		if !h.hub.RegisterMember(member) {

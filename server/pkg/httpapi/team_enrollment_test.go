@@ -109,8 +109,17 @@ func TestTeamEnrollment(t *testing.T) {
 	require.NoError(t, machines.NewStore(pool).DeleteTeamExecutor(ctx, org, "fresh"))
 	_, _, err = validator.ValidateSession(ctx, c.SessionHash)
 	require.Error(t, err)
-	enroll(issue(), "fresh", 200)
+	replacement := enroll(issue(), "fresh", 200)
 	post("ws/ticket", 401)
+	registry := machines.NewStore(pool)
+	claimed := false
+	claim := func(personal bool) error { claimed = true; require.False(t, personal); return nil }
+	require.Error(t, registry.WithRegistration(ctx, org, admin, "fresh", c.SessionHash, claim))
+	require.False(t, claimed)
+	next, err := access.tickets.VerifyConnector(strings.TrimPrefix(replacement["token"], "gmc_"))
+	require.NoError(t, err)
+	require.NoError(t, registry.WithRegistration(ctx, org, admin, "fresh", next.SessionHash, claim))
+	require.True(t, claimed)
 	expired := issue()
 	exec(`UPDATE pairing_tokens SET expires_at=now()-interval '1 second' WHERE secret_hash=$1`, crypto.SHA256HexString(expired))
 	enroll(expired, "expired", 401)

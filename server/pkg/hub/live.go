@@ -127,7 +127,7 @@ type MachineConnectMeta struct {
 
 // MachineRegistry enforces durable paired-Machine ownership and connect-time persistence.
 type MachineRegistry interface {
-	ConfirmRegistration(ctx context.Context, orgID, userID, machineID, sessionHash string) (personal bool, err error)
+	WithRegistration(ctx context.Context, orgID, userID, machineID, sessionHash string, claim func(bool) error) error
 	OwnerOf(ctx context.Context, orgID, machineID string) (ownerUserID string, exists bool, err error)
 	UpsertConnected(ctx context.Context, orgID, userID, machineID string, meta MachineConnectMeta, sessionHash string) error
 }
@@ -1059,6 +1059,16 @@ func failDroppedPending(dropped []*pendingMachineReq, droppedTools []*pendingToo
 // (sending a `displaced` frame and signaling shutdown on the old socket).
 // A connection by a different user is rejected with ErrForeignOwner.
 func (h *LiveHub) RegisterMachine(m *LiveMember, machineID, instance string) (displaced bool, err error) {
+	displaced, notify, err := h.claimMachine(m, machineID, instance)
+	if notify != nil {
+		notify()
+	}
+	return displaced, err
+}
+
+// Run the status fan-out after releasing the registration transaction.
+// The feed reads the database through its own connection.
+func (h *LiveHub) claimMachine(m *LiveMember, machineID, instance string) (displaced bool, notify func(), err error) {
 	var oldSlot *machineSlot
 	var dropped []*pendingMachineReq
 	var droppedTools []*pendingToolDispatch
@@ -1070,7 +1080,7 @@ func (h *LiveHub) RegisterMachine(m *LiveMember, machineID, instance string) (di
 	existing := h.machines[machineID]
 	if existing != nil && existing.holder.UserID != m.UserID {
 		h.mu.Unlock()
-		return false, ErrForeignOwner
+		return false, nil, ErrForeignOwner
 	}
 	replacing := existing != nil
 	count := h.socketCountLocked(m.UserID)
@@ -1079,7 +1089,7 @@ func (h *LiveHub) RegisterMachine(m *LiveMember, machineID, instance string) (di
 	}
 	if count >= MaxSocketsPerUser {
 		h.mu.Unlock()
-		return false, ErrSocketCap
+		return false, nil, ErrSocketCap
 	}
 	wasRemoteOnline := h.isRemoteOnlineLocked(machineID, time.Now())
 	delete(h.remoteMachines, machineID)
@@ -1118,9 +1128,9 @@ func (h *LiveHub) RegisterMachine(m *LiveMember, machineID, instance string) (di
 		cancel()
 	}
 	if notifyOnline && cb != nil {
-		cb(machineID, m.UserID, m.OrgID, true)
+		notify = func() { cb(machineID, m.UserID, m.OrgID, true) }
 	}
-	return displaced, nil
+	return displaced, notify, nil
 }
 
 // UnregisterMachine releases a Machine connection, failing any in-flight machine requests

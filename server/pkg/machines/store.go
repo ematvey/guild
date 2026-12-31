@@ -334,12 +334,18 @@ func (s *Store) OwnerOf(ctx context.Context, machineID string) (userID, orgID st
 	return userID, orgID, true, nil
 }
 
-// ConfirmRegistration verifies the socket still belongs to this registration.
-func (s *Store) ConfirmRegistration(ctx context.Context, orgID, userID, machineID, sessionHash string) (bool, error) {
-	var personal bool
-	err := s.pool.QueryRow(ctx, `SELECT owner_kind='member' FROM machines
- WHERE org_id=$1 AND user_id=$2 AND machine_id=$3 AND session_hash=$4`, orgID, userID, machineID, sessionHash).Scan(&personal)
-	return personal, err
+// WithRegistration holds the registration through the live slot claim. A
+// concurrent deletion either prevents admission or displaces the new holder.
+func (s *Store) WithRegistration(ctx context.Context, orgID, userID, machineID, sessionHash string, claim func(bool) error) error {
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var personal bool
+		err := tx.QueryRow(ctx, `SELECT owner_kind='member' FROM machines
+ WHERE org_id=$1 AND user_id=$2 AND machine_id=$3 AND session_hash=$4 FOR SHARE`, orgID, userID, machineID, sessionHash).Scan(&personal)
+		if err != nil {
+			return errForbidden("Machine registration unavailable")
+		}
+		return claim(personal)
+	})
 }
 
 // UpsertConnected registers or refreshes a paired Machine, adopting an earlier row
