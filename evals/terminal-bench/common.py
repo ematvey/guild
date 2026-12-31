@@ -169,25 +169,41 @@ class GuildClient:
         body: dict[str, Any] | None = None,
         params: dict[str, str] | None = None,
     ) -> Any:
+        import time as _time
+
         url = f"{self.base_url}{path}"
         if params:
             url = f"{url}?{urllib.parse.urlencode(params)}"
         data = json.dumps(body).encode("utf-8") if body is not None else None
-        req = urllib.request.Request(
-            url,
-            data=data,
-            headers=self._headers(json_body=body is not None),
-            method=method.upper(),
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                raw = resp.read().decode("utf-8")
-                if not raw:
-                    return None
-                return json.loads(raw)
-        except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")
-            raise GuildAPIError(exc.code, err_body, url) from exc
+        is_read = method.upper() == "GET"
+        max_attempts = 5 if is_read else 3
+        backoff = 1.0
+        for attempt in range(max_attempts):
+            req = urllib.request.Request(
+                url,
+                data=data,
+                headers=self._headers(json_body=body is not None),
+                method=method.upper(),
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    raw = resp.read().decode("utf-8")
+                    if not raw:
+                        return None
+                    return json.loads(raw)
+            except urllib.error.HTTPError as exc:
+                err_body = exc.read().decode("utf-8", errors="replace")
+                if exc.code in (502, 503, 504) and attempt < max_attempts - 1:
+                    _time.sleep(backoff)
+                    backoff = min(backoff * 2.0, 10.0)
+                    continue
+                raise GuildAPIError(exc.code, err_body, url) from exc
+            except urllib.error.URLError:
+                if is_read and attempt < max_attempts - 1:
+                    _time.sleep(backoff)
+                    backoff = min(backoff * 2.0, 10.0)
+                    continue
+                raise
 
     # --- Harnesses & Profiles ---
     def list_harnesses(self) -> list[dict[str, Any]]:
