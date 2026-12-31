@@ -1,0 +1,35 @@
+# Terminal-Bench Evaluation Harness (Single Agent vs Guild Swarm)
+
+Harbor-based evaluation harness comparing a **Single Agent** baseline against a **Guild Swarm** (Lead + Operator + Verifier) on **Terminal-Bench 4.1** (`terminal-bench/terminal-bench@latest`), strictly constrained to local DeepSeek (`deepseek-v4.1-flash`).
+
+## Components
+
+- `common.py` — Local DeepSeek enforcement (`deepseek-v4.1-flash`), live Harbor Docker container ID resolution, shared container prompt builder, and Guild HTTP client (with Cloudflare WAF headers `User-Agent: guild-cli/1.0` and `Origin`).
+- `guild_single_agent.py` — Harbor `BaseAgent` running a single headless `pi` agent (`--provider llm.gateway --model deepseek-v4.1-flash`) against the live Harbor Docker container via `docker exec`.
+- `guild_swarm_agent.py` — Harbor `BaseAgent` creating a task on the Guild `EVAL` board assigned to `Eval Swarm` (`eval-lead` + `eval-operator` + `eval-verifier`, all `deepseek-v4.1-flash`), polling until terminal completion, and letting Harbor run the official Terminal-Bench verifier.
+- `setup_eval_swarm.py` — Idempotently provisions the `eval-lead`, `eval-operator`, `eval-verifier` profiles, `Eval Swarm`, and `EVAL` board on a Guild dev instance.
+- `run_compare.py` — Orchestrates identical Terminal-Bench task slices across `single` and `swarm` modes and prints a side-by-side Markdown comparison report.
+
+## Usage
+
+1. Provision the DeepSeek-only `EVAL` board and `Eval Swarm` on your Guild dev server:
+
+```bash
+export GUILD_API_URL="https://guild.example.com"
+export GUILD_API_TOKEN="<dev-api-key>"
+export GUILD_MACHINE_ID="WORKSTATION-A"
+
+python3 evals/terminal-bench/setup_eval_swarm.py
+```
+
+2. Run a side-by-side comparison on a 3-task Terminal-Bench 4.1 smoke slice:
+
+```bash
+python3 evals/terminal-bench/run_compare.py \
+  --dataset terminal-bench/terminal-bench@latest \
+  --tasks html-js-filter,session-window-debug,data-anonymization \
+  --modes single,swarm \
+  --concurrency 1
+```
+
+Results and reports (`<run-id>-report.md` and `<run-id>-report.json`) are written under `--jobs-dir` (default `jobs/terminal-bench-compare`).
