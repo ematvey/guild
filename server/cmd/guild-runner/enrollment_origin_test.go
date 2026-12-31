@@ -13,7 +13,7 @@ func TestEnrollmentOrigin(t *testing.T) {
 	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { redirected.Store(true) }))
 	defer other.Close()
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/guild/api/v1/auth/pair" {
+		if r.URL.Path != "/guild/api/v1/org/executors/enroll" {
 			t.Errorf("unexpected path %q", r.URL.Path)
 		}
 		http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)

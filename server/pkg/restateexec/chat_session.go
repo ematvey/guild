@@ -829,9 +829,13 @@ func (s *ChatSession) FailAPECChunk(ctx restate.ObjectContext, fail APECChunkFai
 		for _, c := range state.APECReadyChunks {
 			readyCovered += c.CoveredMsgs
 		}
-		if fail.StartIdx < state.APECPendingEndIdx {
-			if fail.StartIdx > readyCovered {
-				state.APECPendingEndIdx = fail.StartIdx
+		relStart := fail.StartIdx - state.APECEvictedMsgs
+		if relStart < 0 {
+			relStart = 0
+		}
+		if relStart < state.APECPendingEndIdx {
+			if relStart > readyCovered {
+				state.APECPendingEndIdx = relStart
 			} else {
 				state.APECPendingEndIdx = readyCovered
 			}
@@ -871,7 +875,9 @@ func (s *ChatSession) ScheduleAPECBackground(ctx restate.ObjectContext, req APEC
 	for len(state.APECFailedChunks) > 0 {
 		retry := state.APECFailedChunks[0]
 		state.APECFailedChunks = slices.Clone(state.APECFailedChunks[1:])
-		if retry.Generation != state.APECHistoryGen || retry.StartIdx < 0 || retry.EndIdx <= retry.StartIdx || retry.EndIdx > len(rawTail) {
+		relStart := retry.StartIdx - state.APECEvictedMsgs
+		relEnd := retry.EndIdx - state.APECEvictedMsgs
+		if retry.Generation != state.APECHistoryGen || relStart < 0 || relEnd <= relStart || relEnd > len(rawTail) {
 			continue
 		}
 		alreadyPresent := false
@@ -892,7 +898,7 @@ func (s *ChatSession) ScheduleAPECBackground(ctx restate.ObjectContext, req APEC
 		}
 		state.APECAttempt++
 		restate.Set(ctx, chatStateKey, state)
-		segment := slices.Clone(rawTail[retry.StartIdx:retry.EndIdx])
+		segment := slices.Clone(rawTail[relStart:relEnd])
 		workflowID := fmt.Sprintf("apec:%s:g%d:%d:%d", restate.Key(ctx), state.APECHistoryGen, retry.ChunkIndex, state.APECAttempt)
 		restate.WorkflowSend(ctx, apecService, workflowID, "Run").Send(APECBackgroundRequest{
 			Turn:       req.Turn,
@@ -938,13 +944,15 @@ func (s *ChatSession) ScheduleAPECBackground(ctx restate.ObjectContext, req APEC
 	restate.Set(ctx, chatStateKey, state)
 
 	segment := slices.Clone(rawTail[plan.StartIdx:plan.EndIdx])
+	absStart := state.APECEvictedMsgs + plan.StartIdx
+	absEnd := state.APECEvictedMsgs + plan.EndIdx
 	workflowID := fmt.Sprintf("apec:%s:g%d:%d:%d", restate.Key(ctx), state.APECHistoryGen, nextIndex, state.APECAttempt)
 	restate.WorkflowSend(ctx, apecService, workflowID, "Run").Send(APECBackgroundRequest{
 		Turn:       req.Turn,
 		ChunkIndex: nextIndex,
 		Generation: state.APECHistoryGen,
-		StartSeq:   int64(plan.StartIdx + 1),
-		EndSeq:     int64(plan.EndIdx),
+		StartSeq:   int64(absStart + 1),
+		EndSeq:     int64(absEnd),
 		Segment:    segment,
 		Model:      req.Model,
 		Protocol:   req.Protocol,

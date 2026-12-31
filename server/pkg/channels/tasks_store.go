@@ -1501,6 +1501,27 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 	}
 	if existing.Status != updated.Status && updated.Status != "blocked" && isClosedTaskStatus(updated.Status) {
 		_ = s.RetireTaskSwarm(ctx, orgID, taskID)
+	} else if isClosedTaskStatus(existing.Status) && !isClosedTaskStatus(updated.Status) {
+		// Reopening a closed task: reactivate any retired ('done') lead so manual
+		// Run and automatic dispatch can resume execution.
+		tag, rErr := s.pool.Exec(ctx,
+			`UPDATE task_swarm_members
+			 SET status = 'idle', updated_at = now()
+			 WHERE org_id = $1::uuid AND task_id = $2::uuid AND role = 'lead' AND status = 'done'`,
+			orgID, taskID,
+		)
+		if rErr == nil && tag.RowsAffected() > 0 {
+			payload := map[string]any{"org_id": orgID, "task_id": taskID}
+			if updated.ChannelID != nil && *updated.ChannelID != "" {
+				payload["channel_id"] = *updated.ChannelID
+			}
+			if updated.ProjectID != nil && *updated.ProjectID != "" {
+				payload["project_id"] = *updated.ProjectID
+			}
+			if raw, mErr := json.Marshal(payload); mErr == nil {
+				_ = db.Notify(ctx, s.pool, NotifyChannelTasks, string(raw))
+			}
+		}
 	}
 	if s.taskAutoDispatch != nil {
 		statusChanged := existing.Status != updated.Status

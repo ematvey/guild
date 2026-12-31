@@ -74,6 +74,7 @@ type Handler struct {
 	machines           MachineRegistry
 	sessions           SessionValidator
 	isControl          func(*http.Request) bool
+	verifyRunner       func(authHeader string) (orgID, machineID string, ok bool)
 	revalidateInterval time.Duration
 	logger             *slog.Logger
 	upgrader           websocket.Upgrader
@@ -112,13 +113,42 @@ func NewHandler(
 	return h
 }
 
+// SetRunnerTokenVerifier enables machine-scoped runner credentials on
+// POST /api/v1/ws/ticket and GET /api/v1/ws (restricted to the bound machine_id).
+func (h *Handler) SetRunnerTokenVerifier(fn func(authHeader string) (orgID, machineID string, ok bool)) {
+	h.verifyRunner = fn
+}
+
 // RegisterRoutes mounts the WebSocket ticket and upgrade routes on mux.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux, requireUser func(http.Handler) http.Handler) {
 	wrap := func(fn http.HandlerFunc) http.Handler {
 		if requireUser == nil {
 			return fn
 		}
-		return requireUser(fn)
+		userProtected := requireUser(fn)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if h.verifyRunner != nil {
+				if orgID, machineID, ok := h.verifyRunner(r.Header.Get("Authorization")); ok {
+					ticket := h.tickets.Mint(TicketIdentity{
+						User: &auth.User{
+							ID:     "runner:" + machineID,
+							OrgID:  orgID,
+							Role:   "member",
+							Active: true,
+						},
+						Surface:     "work",
+						ExpiresAt:   time.Now().Add(24 * time.Hour),
+						MachineOnly: true,
+						MachineID:   machineID,
+					})
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_ = json.NewEncoder(w).Encode(map[string]string{"ticket": ticket})
+					return
+				}
+			}
+			userProtected.ServeHTTP(w, r)
+		})
 	}
 	mux.Handle("POST /api/v1/ws/ticket", wrap(h.handleMintTicket))
 	mux.HandleFunc("GET /api/v1/ws", h.handleUpgrade)
@@ -191,7 +221,7 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 		writeWSErr(w, http.StatusUnauthorized, "unauthorized", "session expired")
 		return
 	}
-	if h.sessions != nil {
+	if h.sessions != nil && !identity.MachineOnly {
 		if identity.SessionHash == "" {
 			writeWSErr(w, http.StatusUnauthorized, "unauthorized", "invalid or expired session")
 			return
@@ -224,6 +254,12 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 	identity.Surface = surface
 
 	machineID := strings.TrimSpace(q.Get("machine_id"))
+	if identity.MachineOnly {
+		if machineID == "" || machineID != identity.MachineID {
+			writeWSErr(w, http.StatusForbidden, "forbidden", "runner credential is restricted to its enrolled machine")
+			return
+		}
+	}
 	instanceID := strings.TrimSpace(q.Get("instance_id"))
 	rawLabel := firstNonEmpty(q.Get("machine_name"), q.Get("label"), q.Get("name"), q.Get("hostname"))
 	label := rawLabel
@@ -247,11 +283,20 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 			writeWSErr(w, http.StatusInternalServerError, "internal", "failed to verify machine ownership")
 			return
 		}
-		if exists && ownerUserID != identity.User.ID {
+		if identity.MachineOnly {
+			if !exists {
+				writeWSErr(w, http.StatusUnauthorized, "unauthorized", "enrolled machine no longer exists")
+				return
+			}
+		} else if exists && ownerUserID != identity.User.ID {
 			writeWSErr(w, http.StatusForbidden, "forbidden", ErrForeignOwner.Error())
 			return
 		}
-		if err := h.machines.UpsertConnected(r.Context(), identity.User.OrgID, identity.User.ID, machineID, meta, identity.SessionHash); err != nil {
+		upsertUserID := identity.User.ID
+		if identity.MachineOnly && ownerUserID != "" {
+			upsertUserID = ownerUserID
+		}
+		if err := h.machines.UpsertConnected(r.Context(), identity.User.OrgID, upsertUserID, machineID, meta, identity.SessionHash); err != nil {
 			if errors.Is(err, ErrForeignOwner) {
 				writeWSErr(w, http.StatusForbidden, "forbidden", ErrForeignOwner.Error())
 				return

@@ -37,6 +37,7 @@ type runnerConfig struct {
 	MachineLabel   string
 	Token          string
 	DefaultWorkdir string
+	WorktreeRoots  []string
 	PollInterval   time.Duration
 	EnabledHarness []string
 	DiskMounts     []string
@@ -573,15 +574,19 @@ func (s *stringSliceFlag) Set(v string) error {
 	return nil
 }
 
-func parseRootSpec(spec string) string {
+func parseRootSpec(spec string) (folder string, isolationMode string) {
 	spec = strings.TrimSpace(spec)
+	isolationMode = "shared"
 	if idx := strings.LastIndex(spec, ":"); idx > 0 {
 		suffix := strings.ToLower(strings.TrimSpace(spec[idx+1:]))
-		if suffix == "worktree" || suffix == "rw" || suffix == "ro" {
+		if suffix == "worktree" {
+			isolationMode = "worktree"
+			spec = strings.TrimSpace(spec[:idx])
+		} else if suffix == "rw" || suffix == "ro" || suffix == "shared" {
 			spec = strings.TrimSpace(spec[:idx])
 		}
 	}
-	return spec
+	return spec, isolationMode
 }
 
 func enrollRunner(ctx context.Context, client *http.Client, serverURL, enrollToken, machineID, label, pool string, roots []string) (string, string, error) {
@@ -591,43 +596,9 @@ func enrollRunner(ctx context.Context, client *http.Client, serverURL, enrollTok
 	}
 	scoped := *client
 	scoped.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	post := func(path string, data []byte, token string) (*http.Response, error) {
-		target := origin.JoinPath(path)
-		if target.Scheme != origin.Scheme || target.Host != origin.Host {
-			return nil, errors.New("unexpected enrollment origin")
-		}
-		// #nosec G704 -- Only the operator selects the validated server origin. API paths cannot change it.
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(data))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
-		}
-		// #nosec G704 -- The request is pinned to that origin and the client rejects redirects.
-		return scoped.Do(req)
-	}
 	if strings.TrimSpace(enrollToken) == "" {
 		return "", "", errors.New("--token is required for enroll")
 	}
-	pairBody, _ := json.Marshal(map[string]string{"code": strings.TrimSpace(enrollToken)})
-	pairResp, err := post("api/v1/auth/pair", pairBody, "")
-	if err != nil {
-		return "", "", fmt.Errorf("redeem enrollment token: %w", err)
-	}
-	defer pairResp.Body.Close()
-	if pairResp.StatusCode >= 300 {
-		return "", "", fmt.Errorf("redeem enrollment token returned HTTP %d", pairResp.StatusCode)
-	}
-	var pairResult struct {
-		Token string `json:"token"`
-	}
-	if err := json.NewDecoder(pairResp.Body).Decode(&pairResult); err != nil || strings.TrimSpace(pairResult.Token) == "" {
-		return "", "", errors.New("enrollment response missing session token")
-	}
-	sessionTok := strings.TrimSpace(pairResult.Token)
-
 	if strings.TrimSpace(machineID) == "" {
 		machineID = crypto.UUIDv7()
 	}
@@ -638,44 +609,52 @@ func enrollRunner(ctx context.Context, client *http.Client, serverURL, enrollTok
 			label = "team-executor"
 		}
 	}
-	regBody, _ := json.Marshal(map[string]any{
-		"machine_id":     machineID,
-		"label":          label,
-		"pool":           strings.TrimSpace(pool),
-		"allow_channels": true,
-	})
-	regResp, err := post("api/v1/org/executors", regBody, sessionTok)
-	if err != nil {
-		return "", "", fmt.Errorf("register team executor: %w", err)
-	}
-	defer regResp.Body.Close()
-	if regResp.StatusCode >= 300 {
-		return "", "", fmt.Errorf("register team executor returned HTTP %d", regResp.StatusCode)
-	}
-	var regResult struct {
-		MachineID string `json:"machine_id"`
-	}
-	if err := json.NewDecoder(regResp.Body).Decode(&regResult); err == nil && strings.TrimSpace(regResult.MachineID) != "" {
-		machineID = strings.TrimSpace(regResult.MachineID)
-	}
-
+	enrollRoots := make([]machines.EnrollRootInput, 0, len(roots))
 	for _, rawRoot := range roots {
-		folder := parseRootSpec(rawRoot)
+		folder, isoMode := parseRootSpec(rawRoot)
 		if folder == "" {
 			continue
 		}
-		rootBody, _ := json.Marshal(map[string]string{
-			"folder": folder,
-			"label":  filepath.Base(folder),
+		enrollRoots = append(enrollRoots, machines.EnrollRootInput{
+			Folder:        folder,
+			Label:         filepath.Base(folder),
+			IsolationMode: isoMode,
 		})
-		if machineID == "." || machineID == ".." || strings.ContainsAny(machineID, "/\\") {
-			return "", "", errors.New("invalid machine identifier")
-		}
-		if rootResp, dErr := post("api/v1/machines/"+url.PathEscape(machineID)+"/roots", rootBody, sessionTok); dErr == nil {
-			_ = rootResp.Body.Close()
-		}
 	}
-	return sessionTok, machineID, nil
+	body, _ := json.Marshal(map[string]any{
+		"code":       strings.TrimSpace(enrollToken),
+		"machine_id": machineID,
+		"label":      label,
+		"pool":       strings.TrimSpace(pool),
+		"roots":      enrollRoots,
+	})
+	target := origin.JoinPath("api/v1/org/executors/enroll")
+	// #nosec G704 -- Only the operator selects the validated origin, and the endpoint is constant.
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(body))
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	// #nosec G704 -- The scoped client refuses redirects from the configured server.
+	resp, err := scoped.Do(req)
+	if err != nil {
+		return "", "", fmt.Errorf("enroll team executor: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return "", "", fmt.Errorf("enroll team executor returned HTTP %d", resp.StatusCode)
+	}
+	var res struct {
+		Token     string `json:"token"`
+		MachineID string `json:"machine_id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil || strings.TrimSpace(res.Token) == "" {
+		return "", "", errors.New("enrollment response missing machine-scoped runner token")
+	}
+	if strings.TrimSpace(res.MachineID) != "" {
+		machineID = strings.TrimSpace(res.MachineID)
+	}
+	return strings.TrimSpace(res.Token), machineID, nil
 }
 
 func main() {
@@ -705,8 +684,17 @@ func main() {
 	resolvedToken := strings.TrimSpace(*token)
 	resolvedMachineID := strings.TrimSpace(*machineID)
 	resolvedWorkdir := strings.TrimSpace(*workdir)
-	if resolvedWorkdir == "" && len(roots) > 0 {
-		resolvedWorkdir = parseRootSpec(roots[0])
+	var worktreeRoots []string
+	for _, rawRoot := range roots {
+		folder, isoMode := parseRootSpec(rawRoot)
+		if folder != "" {
+			if resolvedWorkdir == "" {
+				resolvedWorkdir = folder
+			}
+			if isoMode == "worktree" {
+				worktreeRoots = append(worktreeRoots, filepath.Clean(folder))
+			}
+		}
 	}
 
 	if enrollMode {
@@ -728,6 +716,7 @@ func main() {
 		MachineLabel:   strings.TrimSpace(*machineLabel),
 		Token:          resolvedToken,
 		DefaultWorkdir: resolvedWorkdir,
+		WorktreeRoots:  worktreeRoots,
 		PollInterval:   time.Duration(max(5, *pollSec)) * time.Second,
 		EnabledHarness: strings.Split(*harnessesCSV, ","),
 		DiskMounts:     strings.Split(*mountsCSV, ","),

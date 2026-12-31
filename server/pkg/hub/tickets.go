@@ -32,6 +32,8 @@ type TicketIdentity struct {
 	Surface     string // "", "work", or "control"
 	SessionHash string
 	ExpiresAt   time.Time
+	MachineOnly bool
+	MachineID   string
 }
 
 type ticketPayload struct {
@@ -42,6 +44,8 @@ type ticketPayload struct {
 	SessionHash string     `json:"session_hash,omitempty"`
 	ExpiresAt   time.Time  `json:"expires_at,omitempty"`
 	IssuedAt    int64      `json:"issued_at"`
+	MachineOnly bool       `json:"machine_only,omitempty"`
+	MachineID   string     `json:"machine_id,omitempty"`
 }
 
 // TicketStore mints and validates HMAC-SHA256 WebSocket upgrade tickets with
@@ -139,6 +143,8 @@ func (s *TicketStore) Mint(id TicketIdentity) string {
 		SessionHash: id.SessionHash,
 		ExpiresAt:   id.ExpiresAt.UTC(),
 		IssuedAt:    now.UnixNano(),
+		MachineOnly: id.MachineOnly,
+		MachineID:   id.MachineID,
 	}
 	payloadJSON, err := json.Marshal(payload)
 	if err != nil {
@@ -222,6 +228,8 @@ func (s *TicketStore) Consume(ticket string) *TicketIdentity {
 		Surface:     payload.Surface,
 		SessionHash: payload.SessionHash,
 		ExpiresAt:   payload.ExpiresAt,
+		MachineOnly: payload.MachineOnly,
+		MachineID:   payload.MachineID,
 	}
 }
 

@@ -977,6 +977,7 @@ func (s *Store) RedeemPairingToken(ctx context.Context, secret string) (string, 
 	err := s.pool.QueryRow(ctx,
 		`UPDATE pairing_tokens SET used_at = now()
 		 WHERE secret_hash = $1 AND used_at IS NULL AND expires_at > now()
+		   AND COALESCE(owner_kind, 'member') <> 'org'
 		 RETURNING org_id::text, user_id::text, auth_generation`,
 		crypto.SHA256HexString(secret),
 	).Scan(&orgID, &userID, &authGen)
