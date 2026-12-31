@@ -542,3 +542,88 @@ func (s *Store) GetProfileMemorySnapshotForUser(ctx context.Context, orgID, user
 	}
 	return raw, true, nil
 }
+
+// DreamMemoryUpsert is one file upsert inside an atomic Dreaming memory patch.
+type DreamMemoryUpsert struct {
+	Path    string
+	Title   string
+	Content string
+}
+
+// ApplyDreamMemoryPatch atomically validates and applies all deletes and upserts
+// from one Dreaming pass inside a single transaction. If any write fails, the
+// transaction rolls back so memory is never left partially rewritten.
+func (s *Store) ApplyDreamMemoryPatch(ctx context.Context, orgID, profileID string, deletes []string, upserts []DreamMemoryUpsert) ([]string, error) {
+	if !crypto.IsUUID(orgID) || !crypto.IsUUID(profileID) {
+		return nil, ErrBadRequest("invalid org or profile id")
+	}
+	var changed []string
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		for _, delPath := range deletes {
+			norm, err := NormalizeMemoryPath(delPath)
+			if err != nil {
+				return fmt.Errorf("invalid delete path %q: %w", delPath, err)
+			}
+			tag, err := tx.Exec(ctx, `DELETE FROM agent_memory_files WHERE profile_id = $1::uuid AND path = $2`, profileID, norm)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() > 0 {
+				changed = append(changed, "-"+norm)
+			}
+		}
+		for _, up := range upserts {
+			content := strings.TrimSpace(up.Content)
+			if content == "" {
+				continue
+			}
+			path, err := NormalizeMemoryPath(up.Path)
+			if err != nil {
+				return fmt.Errorf("invalid upsert path %q: %w", up.Path, err)
+			}
+			limit := MaxMemoryFileBytes
+			if path == MemoryIndexPath {
+				limit = MaxMemoryIndexBytes
+			}
+			if len(content) > limit {
+				content = truncateUTF8Bytes(content, limit)
+			}
+			title := strings.TrimSpace(up.Title)
+			if title == "" {
+				if path == MemoryIndexPath {
+					title = "Memory Index"
+				} else {
+					title = strings.TrimSuffix(path, ".md")
+				}
+			}
+			var count int
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM agent_memory_files WHERE profile_id = $1::uuid AND path <> $2`, profileID, path).Scan(&count); err != nil {
+				return err
+			}
+			if count >= MaxMemoryFiles {
+				return ErrBadRequest(fmt.Sprintf("agent memory limit reached (%d files); consolidate or delete obsolete notes first", MaxMemoryFiles))
+			}
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO agent_memory_files (id, org_id, profile_id, path, title, content, updated_by)
+				VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, 'dream')
+				ON CONFLICT (profile_id, path) DO UPDATE SET
+					title = EXCLUDED.title,
+					content = EXCLUDED.content,
+					updated_by = EXCLUDED.updated_by,
+					updated_at = now()`,
+				crypto.UUIDv7(), orgID, profileID, path, title, content,
+			); err != nil {
+				return err
+			}
+			changed = append(changed, path)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(changed) > 0 {
+		notifyProfileMemorySync(ctx, s.pool, orgID, profileID)
+	}
+	return changed, nil
+}

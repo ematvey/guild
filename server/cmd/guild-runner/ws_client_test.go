@@ -150,3 +150,13 @@ func TestHandleToolDispatch_ProjectExecListDir(t *testing.T) {
 		t.Fatalf("unexpected list_dir entries: %+v", decoded.Entries)
 	}
 }
+
+func TestLimitedBuffer_BoundsOutputWithOmissionIndicator(t *testing.T) {
+	b := &limitedBuffer{limit: 16}
+	_, _ = b.Write([]byte("0123456789abcdef"))
+	_, _ = b.Write([]byte("extra-bytes"))
+	got := b.String()
+	if got != "0123456789abcdef\n... [output truncated: 11 bytes omitted] ..." {
+		t.Fatalf("unexpected limitedBuffer output: %q", got)
+	}
+}

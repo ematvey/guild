@@ -1306,5 +1306,16 @@
     "type": "workspace_sync",
     "resource": "team_executors",
     "data": []
+  },
+  {
+    "type": "workspace_sync",
+    "resource": "task_detail",
+    "entity_id": "018f0b7c-0000-7000-8000-000000000242",
+    "data": {
+      "task_id": "018f0b7c-0000-7000-8000-000000000242",
+      "comments": [],
+      "comments_with_dms": [],
+      "swarm": null
+    }
   }
 ]

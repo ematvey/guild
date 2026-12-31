@@ -100,10 +100,13 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		return
 	}
 
-	// Capture previous activity timestamp before claiming so resumed turns can
-	// send delta-only board updates instead of re-injecting the full task brief
-	// and message history already in the member's ChatSession.
-	prevActivityAt := member.LastActivityAt
+	// Capture previous consumed-message watermark before claiming so resumed
+	// turns send delta-only board updates without dropping messages that arrived
+	// during the previous turn.
+	var prevConsumedAt time.Time
+	if member.LastConsumedMessageAt != nil {
+		prevConsumedAt = *member.LastConsumedMessageAt
+	}
 
 	// Atomically claim the member for a turn via CAS so concurrent wakeups can
 	// never double-dispatch. If the member is currently working, coalesce the
@@ -182,14 +185,26 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		}
 	}
 	msgsToShow := recentMsgs
-	if isResumed && !prevActivityAt.IsZero() {
+	if isResumed && !prevConsumedAt.IsZero() {
 		delta := make([]TaskComment, 0, len(recentMsgs))
 		for _, c := range recentMsgs {
-			if c.CreatedAt.After(prevActivityAt) {
+			if c.CreatedAt.After(prevConsumedAt) {
 				delta = append(delta, c)
 			}
 		}
 		msgsToShow = delta
+	}
+	maxConsumedAt := prevConsumedAt
+	for _, c := range msgsToShow {
+		if c.CreatedAt.After(maxConsumedAt) {
+			maxConsumedAt = c.CreatedAt
+		}
+	}
+	if ev.TriggerMessage != nil && ev.TriggerMessage.CreatedAt.After(maxConsumedAt) {
+		maxConsumedAt = ev.TriggerMessage.CreatedAt
+	}
+	if !maxConsumedAt.IsZero() && maxConsumedAt.After(prevConsumedAt) {
+		_ = d.store.AdvanceSwarmMemberConsumedAt(runCtx, ev.OrgID, ev.TaskID, member.ID, maxConsumedAt)
 	}
 	if len(msgsToShow) > 0 {
 		if isResumed {

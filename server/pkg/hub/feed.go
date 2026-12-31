@@ -59,6 +59,7 @@ type SnapshotProviders struct {
 	Swarms               func(ctx context.Context, orgID string) (json.RawMessage, error)
 	TeamExecutors        func(ctx context.Context, orgID string) (json.RawMessage, error)
 	ProfileMemory        func(ctx context.Context, orgID, userID, userRole, profileID string) (json.RawMessage, bool, error)
+	TaskDetail           func(ctx context.Context, orgID, userID string, isAdmin bool, taskID string) (json.RawMessage, bool, error)
 	MemberConnections    func(ctx context.Context, orgID, userID string) (int, json.RawMessage, error)
 	MCPServerClients     func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	WorkProfiles         func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
@@ -1397,6 +1398,37 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 					Type:  "channel_tasks",
 					Tasks: raw,
 				})
+			}
+			if msg.TaskID != "" && f.providers.TaskDetail != nil {
+				detailByUser := make(map[string]json.RawMessage)
+				for _, m := range members {
+					if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "workspace_sync") {
+						continue
+					}
+					raw, cached := detailByUser[m.UserID]
+					if !cached {
+						isAdmin := false
+						if u := m.CurrentUser(); u != nil && u.Role == "admin" {
+							isAdmin = true
+						}
+						snap, allowed, err := f.providers.TaskDetail(ctx, m.OrgID, m.UserID, isAdmin, msg.TaskID)
+						if err != nil || !allowed || len(snap) == 0 {
+							detailByUser[m.UserID] = nil
+							continue
+						}
+						raw = snap
+						detailByUser[m.UserID] = raw
+					}
+					if raw == nil {
+						continue
+					}
+					m.Sink.Send(ServerFrame{
+						Type:     "workspace_sync",
+						Resource: "task_detail",
+						EntityID: msg.TaskID,
+						Data:     raw,
+					})
+				}
 			}
 		}
 	case "guild_channel_mentions":

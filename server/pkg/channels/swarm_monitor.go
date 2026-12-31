@@ -319,6 +319,7 @@ func (m *SwarmMonitor) SweepOnce(ctx context.Context) (reaped int, err error) {
 			&c.member.TurnCount,
 			&c.member.PendingWakeup,
 			&c.member.PendingWakeupNote,
+			&c.member.LastConsumedMessageAt,
 			&c.member.LastActivityAt,
 			&c.member.CreatedAt,
 			&c.member.UpdatedAt,

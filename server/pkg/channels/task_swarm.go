@@ -55,9 +55,10 @@ type TaskSwarmMember struct {
 	Harness           string    `json:"harness"`
 	MachineID         string    `json:"machine_id"`
 	TurnCount         int       `json:"turn_count"`
-	PendingWakeup     bool      `json:"pending_wakeup,omitempty"`
-	PendingWakeupNote string    `json:"-"`
-	LastActivityAt    time.Time `json:"last_activity_at"`
+	PendingWakeup         bool       `json:"pending_wakeup,omitempty"`
+	PendingWakeupNote     string     `json:"-"`
+	LastConsumedMessageAt *time.Time `json:"last_consumed_message_at,omitempty"`
+	LastActivityAt        time.Time  `json:"last_activity_at"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
 }
@@ -106,6 +107,7 @@ const taskSwarmMemberSelect = `
 	m.turn_count,
 	COALESCE(m.pending_wakeup, false),
 	COALESCE(m.pending_wakeup_note, ''),
+	m.last_consumed_message_at,
 	m.last_activity_at,
 	m.created_at,
 	m.updated_at
@@ -167,6 +169,7 @@ func scanTaskSwarmMember(row pgx.Row) (TaskSwarmMember, error) {
 		&m.TurnCount,
 		&m.PendingWakeup,
 		&m.PendingWakeupNote,
+		&m.LastConsumedMessageAt,
 		&m.LastActivityAt,
 		&m.CreatedAt,
 		&m.UpdatedAt,
@@ -650,6 +653,22 @@ func (s *Store) MarkSwarmMemberPendingWakeup(ctx context.Context, orgID, taskID,
 		return false, err
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+// AdvanceSwarmMemberConsumedAt monotonically advances the member's
+// last_consumed_message_at watermark to consumedAt so coalesced follow-up turns
+// include every message received while the member was working.
+func (s *Store) AdvanceSwarmMemberConsumedAt(ctx context.Context, orgID, taskID, memberID string, consumedAt time.Time) error {
+	if s == nil || s.pool == nil || consumedAt.IsZero() {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx,
+		`UPDATE task_swarm_members
+		 SET last_consumed_message_at = GREATEST(COALESCE(last_consumed_message_at, to_timestamp(0)), $4)
+		 WHERE id = $1 AND task_id = $2 AND org_id = $3`,
+		memberID, taskID, orgID, consumedAt,
+	)
+	return err
 }
 
 // CompleteSwarmMemberTurn atomically transitions a member at turn end under a

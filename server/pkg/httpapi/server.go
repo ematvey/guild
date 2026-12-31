@@ -1105,6 +1105,33 @@ func NewApp(
 	providers.ProfileMemory = func(ctx context.Context, orgID, userID, userRole, profileID string) (json.RawMessage, bool, error) {
 		return rtStore.GetProfileMemorySnapshotForUser(ctx, orgID, userID, userRole, profileID)
 	}
+	providers.TaskDetail = func(ctx context.Context, orgID, userID string, isAdmin bool, taskID string) (json.RawMessage, bool, error) {
+		if _, err := channelsStore.GetTaskByID(ctx, orgID, userID, isAdmin, taskID); err != nil {
+			return nil, false, nil
+		}
+		comments, err := channelsStore.ListTaskCommentsFiltered(ctx, orgID, userID, isAdmin, taskID, false)
+		if err != nil {
+			return nil, false, err
+		}
+		commentsWithDMs, err := channelsStore.ListTaskCommentsFiltered(ctx, orgID, userID, isAdmin, taskID, true)
+		if err != nil {
+			return nil, false, err
+		}
+		swarmState, err := channelsStore.GetTaskSwarmInternal(ctx, orgID, taskID)
+		if err != nil {
+			return nil, false, err
+		}
+		raw, err := json.Marshal(map[string]any{
+			"task_id":           taskID,
+			"comments":          comments,
+			"comments_with_dms": commentsWithDMs,
+			"swarm":             swarmState,
+		})
+		if err != nil {
+			return nil, false, err
+		}
+		return raw, true, nil
+	}
 	providers.CanViewSpace = func(ctx context.Context, orgID, userID, spaceID string) (bool, error) {
 		if spacesSvc == nil {
 			return false, nil

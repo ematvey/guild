@@ -140,24 +140,18 @@ func (d *Dreamer) RunDream(ctx context.Context, orgID, profileID, trigger string
 		return d.store.FinishDreamRun(ctx, run.ID, profileID, "failed", "", nil, len(evidence), fmt.Sprintf("invalid dream output: %v", err), now)
 	}
 
-	var changed []string
-	for _, delPath := range patch.Delete {
-		if norm, nErr := NormalizeMemoryPath(delPath); nErr == nil {
-			if dErr := d.store.DeleteAgentMemoryFile(ctx, profileID, norm); dErr == nil {
-				changed = append(changed, "-"+norm)
-			}
-		}
-	}
+	upserts := make([]DreamMemoryUpsert, 0, len(patch.Upsert))
 	for _, up := range patch.Upsert {
-		if strings.TrimSpace(up.Content) == "" {
-			continue
-		}
-		saved, uErr := d.store.UpsertAgentMemoryFile(ctx, orgID, profileID, up.Path, up.Title, up.Content, "dream")
-		if uErr != nil {
-			d.logger.Warn("dream upsert failed", "profile_id", profileID, "path", up.Path, "error", uErr)
-			continue
-		}
-		changed = append(changed, saved.Path)
+		upserts = append(upserts, DreamMemoryUpsert{
+			Path:    up.Path,
+			Title:   up.Title,
+			Content: up.Content,
+		})
+	}
+	changed, err := d.store.ApplyDreamMemoryPatch(ctx, orgID, profileID, patch.Delete, upserts)
+	if err != nil {
+		d.logger.Warn("dream memory patch failed", "profile_id", profileID, "error", err)
+		return d.store.FinishDreamRun(ctx, run.ID, profileID, "failed", "", nil, len(evidence), fmt.Sprintf("apply dream patch: %v", err), now)
 	}
 
 	summary := strings.TrimSpace(patch.Summary)

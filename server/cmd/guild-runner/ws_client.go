@@ -24,7 +24,44 @@ import (
 	"guild.dev/server/pkg/acp"
 )
 
-const fsListMaxEntries = 1000
+const (
+	fsListMaxEntries         = 1000
+	maxRunnerExecOutputBytes = 512 * 1024
+)
+
+type limitedBuffer struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	if b.limit <= 0 {
+		b.truncated += n
+		return n, nil
+	}
+	rem := b.limit - b.buf.Len()
+	if rem > 0 {
+		if n <= rem {
+			_, _ = b.buf.Write(p)
+			return n, nil
+		}
+		_, _ = b.buf.Write(p[:rem])
+		b.truncated += n - rem
+		return n, nil
+	}
+	b.truncated += n
+	return n, nil
+}
+
+func (b *limitedBuffer) String() string {
+	s := b.buf.String()
+	if b.truncated > 0 {
+		s += fmt.Sprintf("\n... [output truncated: %d bytes omitted] ...", b.truncated)
+	}
+	return s
+}
 
 type wsMachineFrame struct {
 	Type      string          `json:"type"`
@@ -880,9 +917,10 @@ func handleMachineRPC(ctx context.Context, op string, rawPayload json.RawMessage
 			}
 			return nil
 		}
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout = &stdout
-		cmd.Stderr = &stderr
+		stdout := &limitedBuffer{limit: maxRunnerExecOutputBytes}
+		stderr := &limitedBuffer{limit: maxRunnerExecOutputBytes}
+		cmd.Stdout = stdout
+		cmd.Stderr = stderr
 		err := cmd.Run()
 		exitCode := 0
 		if err != nil {

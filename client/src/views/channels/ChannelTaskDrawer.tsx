@@ -85,6 +85,7 @@ import {
   setSyncedSwarms,
   useSyncedBoards,
   useSyncedSwarms,
+  useSyncedTaskDetail,
 } from "../../lib/workspace-sync-store";
 import { chatStatusStore, chatsStore, projectsStore } from "../thread/chat-stores";
 import { isImeEnter } from "../thread/route";
@@ -841,9 +842,27 @@ export function ChannelTaskDrawer({
     commentStableKeysRef.current.clear();
   }, [task?.id]);
 
-  // Fetch Design A Swarm Roster on mount and whenever task updates arrive over WS.
+  const syncedTaskDetail = useSyncedTaskDetail(task?.id);
+
+  // Apply live task_detail snapshots (swarm roster + comments) pushed over WS directly.
+  useEffect(() => {
+    if (!task?.id || !syncedTaskDetail) return;
+    if (syncedTaskDetail.swarm !== undefined) {
+      setSwarm(syncedTaskDetail.swarm);
+    }
+    const nextComments = showDMs
+      ? (syncedTaskDetail.comments_with_dms ?? syncedTaskDetail.comments)
+      : syncedTaskDetail.comments;
+    if (Array.isArray(nextComments)) {
+      setComments(nextComments);
+      setCommentsLoaded(true);
+    }
+  }, [task?.id, syncedTaskDetail, showDMs]);
+
+  // Seed Design A Swarm Roster once on initial mount (or manual reload) if not yet pushed.
   useEffect(() => {
     if (!task?.id) return;
+    if (syncedTaskDetail && swarmReloadTick === 0) return;
     let cancelled = false;
     void getTaskSwarm(task.id)
       .then((state) => {
@@ -855,11 +874,12 @@ export function ChannelTaskDrawer({
     return () => {
       cancelled = true;
     };
-  }, [task?.id, task?.updated_at, task?.status, tasksRevision, swarmReloadTick]);
+  }, [task?.id, swarmReloadTick]);
 
-  // Fetch activity events & comments on mount and whenever task updates arrive over WS.
+  // Seed activity events & comments once on initial mount (or manual reload) if not yet pushed.
   useEffect(() => {
     if (!task?.id) return;
+    if (syncedTaskDetail && swarmReloadTick === 0) return;
     let cancelled = false;
     void listTaskComments(task.id, showDMs)
       .then((list) => {
@@ -873,7 +893,7 @@ export function ChannelTaskDrawer({
     return () => {
       cancelled = true;
     };
-  }, [task?.id, task?.updated_at, showDMs, tasksRevision, swarmReloadTick]);
+  }, [task?.id, showDMs, swarmReloadTick]);
 
   const handleSendComment = useCallback(
     async ({ body, attachments: uploaded }: EntityComposerSendPayload) => {

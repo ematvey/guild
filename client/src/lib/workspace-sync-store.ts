@@ -5,6 +5,7 @@
 
 import type { WorkspaceSyncResource } from "@guild/wire/types";
 import type { Board } from "./api/boards";
+import type { TaskComment, TaskSwarmState } from "./api/channel-tasks";
 import type { TeamExecutor } from "./api/executors";
 import type { AgentSwarm } from "./api/swarms";
 import type { AgentMemorySnapshot } from "../views/org/runtime/runtime-api";
@@ -13,11 +14,19 @@ import { createStore } from "./store";
 
 export type { WorkspaceSyncResource };
 
+export interface TaskDetailSnapshot {
+  task_id: string;
+  comments: TaskComment[];
+  comments_with_dms: TaskComment[];
+  swarm: TaskSwarmState | null;
+}
+
 export interface WorkspaceSyncState {
   boards: Board[] | null;
   swarms: AgentSwarm[] | null;
   teamExecutors: TeamExecutor[] | null;
   profileMemory: Record<string, AgentMemorySnapshot>;
+  taskDetails: Record<string, TaskDetailSnapshot>;
 }
 
 const INITIAL_STATE: WorkspaceSyncState = {
@@ -25,6 +34,7 @@ const INITIAL_STATE: WorkspaceSyncState = {
   swarms: null,
   teamExecutors: null,
   profileMemory: {},
+  taskDetails: {},
 };
 
 export const workspaceSyncStore = createStore<WorkspaceSyncState>(INITIAL_STATE);
@@ -62,6 +72,19 @@ export function applyWorkspaceSync(
           ...prev,
           profileMemory: {
             ...prev.profileMemory,
+            [key]: snap,
+          },
+        };
+      }
+      case "task_detail": {
+        if (typeof data !== "object") return prev;
+        const snap = data as TaskDetailSnapshot;
+        const key = entityId || snap.task_id;
+        if (!key) return prev;
+        return {
+          ...prev,
+          taskDetails: {
+            ...prev.taskDetails,
             [key]: snap,
           },
         };
@@ -113,4 +136,8 @@ export function useSyncedTeamExecutors(): TeamExecutor[] | null {
 
 export function useSyncedProfileMemory(profileId?: string | null): AgentMemorySnapshot | null {
   return workspaceSyncStore.use((s) => (profileId ? (s.profileMemory[profileId] ?? null) : null));
+}
+
+export function useSyncedTaskDetail(taskId?: string | null): TaskDetailSnapshot | null {
+  return workspaceSyncStore.use((s) => (taskId ? (s.taskDetails[taskId] ?? null) : null));
 }

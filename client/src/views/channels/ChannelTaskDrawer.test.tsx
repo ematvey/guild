@@ -158,6 +158,7 @@ afterEach(() => {
   mockListTaskComments.mockReset();
   mockGetBoard.mockReset().mockResolvedValue(null);
   mockListSwarms.mockReset().mockResolvedValue([]);
+  workspaceSyncStore.set({ boards: null, swarms: null, teamExecutors: null, profileMemory: {}, taskDetails: {} });
   window.localStorage?.clear?.();
   window.history.replaceState(null, "", "/");
 });
@@ -175,12 +176,13 @@ describe("ChannelTaskDrawer", () => {
     expect(queryByText("Task not found.")).toBeNull();
   });
 
-  it("re-fetches swarm roster and comments live when tasksRevision bumps", async () => {
+  it("applies live task_detail swarm roster and comments over WS without refetching on tasksRevision", async () => {
+    workspaceSyncStore.set({ boards: null, swarms: null, teamExecutors: null, profileMemory: {}, taskDetails: {} });
     const task = makeTask();
     mockGetTaskSwarm.mockResolvedValue(SWARM_STATE);
     mockListTaskComments.mockResolvedValue([]);
 
-    render(
+    const { getByText } = render(
       <ChannelTaskDrawer
         taskId={task.id}
         tasks={[task]}
@@ -194,12 +196,32 @@ describe("ChannelTaskDrawer", () => {
       expect(mockListTaskComments).toHaveBeenCalledTimes(1);
     });
 
-    // Simulate incoming WS channel_tasks frame bumping tasksRevision.
+    // Simulate incoming WS channel_tasks frame bumping tasksRevision: must NOT refetch over HTTP.
     applyGlobalTasks([task]);
 
+    // Simulate live WS workspace_sync(task_detail) snapshot with a new comment.
+    const liveComment: TaskComment = {
+      id: "c-live-1",
+      task_id: task.id,
+      kind: "comment",
+      author_user_id: "u-1",
+      author_profile_id: null,
+      author_label: "Alice",
+      author_avatar_url: null,
+      body: "Pushed directly over WebSocket",
+      created_at: "2026-01-01T18:10:00Z",
+    };
+    applyWorkspaceSync("task_detail", task.id, {
+      task_id: task.id,
+      comments: [liveComment],
+      comments_with_dms: [liveComment],
+      swarm: SWARM_STATE,
+    });
+
     await waitFor(() => {
-      expect(mockGetTaskSwarm).toHaveBeenCalledTimes(2);
-      expect(mockListTaskComments).toHaveBeenCalledTimes(2);
+      expect(getByText("Pushed directly over WebSocket")).toBeTruthy();
+      expect(mockGetTaskSwarm).toHaveBeenCalledTimes(1);
+      expect(mockListTaskComments).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -327,7 +349,7 @@ describe("ChannelTaskDrawer", () => {
   });
 
   it("dispatches hashchange on permalink click and applies board/swarms snapshots on workspace_sync without refetching", async () => {
-    workspaceSyncStore.set({ boards: null, swarms: null, teamExecutors: null, profileMemory: {} });
+    workspaceSyncStore.set({ boards: null, swarms: null, teamExecutors: null, profileMemory: {}, taskDetails: {} });
     const task = makeTask();
     mockGetTaskSwarm.mockResolvedValue(SWARM_STATE);
     const comment: TaskComment = {

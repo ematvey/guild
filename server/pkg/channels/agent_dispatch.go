@@ -648,7 +648,11 @@ func (d *AgentDispatcher) HandleTaskAutoDispatch(ctx context.Context, ev TaskAut
 			Profile:       target.profile,
 			Task:          taskToRun,
 		}
-		go d.handleTaskRunWithRule(context.Background(), runEv, target.rule)
+		if target.rule != nil && target.rule.ExecutionMode == "spawn_swarm_worker" {
+			go d.dispatchColumnSwarmWorker(context.Background(), runEv, target.rule)
+		} else {
+			go d.handleTaskRunWithRule(context.Background(), runEv, target.rule)
+		}
 		if shouldClaim {
 			break
 		}
@@ -709,6 +713,55 @@ func (d *AgentDispatcher) DispatchSwarmLead(ctx context.Context, ev TaskRunEvent
 
 func (d *AgentDispatcher) handleTaskRunWithRule(ctx context.Context, ev TaskRunEvent, rule *ColumnWorkflowRule) {
 	d.handleTaskRunWithContext(ctx, ev, rule, nil, nil)
+}
+
+// dispatchColumnSwarmWorker handles a column workflow rule configured with
+// execution_mode = "spawn_swarm_worker" by creating a dedicated worker member
+// for ev.Profile (never reusing an existing Lead) and dispatching that worker.
+func (d *AgentDispatcher) dispatchColumnSwarmWorker(ctx context.Context, ev TaskRunEvent, rule *ColumnWorkflowRule) {
+	if d == nil || d.store == nil || d.runner == nil {
+		return
+	}
+	brief := ""
+	if rule != nil {
+		brief = strings.TrimSpace(rule.Instructions)
+	}
+	var worker *TaskSwarmMember
+	if state, err := d.store.GetTaskSwarmInternal(ctx, ev.OrgID, ev.Task.ID); err == nil {
+		for i := range state.Members {
+			m := &state.Members[i]
+			if m.Role == SwarmRoleWorker && m.ProfileID == ev.Profile.ID && m.Status != SwarmStatusDone {
+				worker = m
+				break
+			}
+		}
+	}
+	if worker == nil {
+		added, err := d.store.AddSwarmMember(ctx, ev.OrgID, ev.Task.ID, AddSwarmMemberInput{
+			ProfileID:   ev.Profile.ID,
+			ProfileSlug: ev.Profile.Slug,
+			Role:        SwarmRoleWorker,
+			Brief:       brief,
+		})
+		if err != nil {
+			d.logger.Warn("column workflow spawn_swarm_worker: add worker failed", "task_id", ev.Task.ID, "profile_id", ev.Profile.ID, "err", err)
+			return
+		}
+		worker = &added
+	}
+	triggerSummary := fmt.Sprintf("Column workflow rule triggered on %s.", taskStatusDisplayLabel(ev.Task.Status))
+	if brief != "" {
+		triggerSummary += "\n\nWorkflow instructions:\n" + brief
+	}
+	d.DispatchSwarmMember(ctx, SwarmDispatchEvent{
+		OrgID:          ev.OrgID,
+		TaskID:         ev.Task.ID,
+		MemberID:       worker.ID,
+		CallerUserID:   ev.CallerUserID,
+		CallerIsAdmin:  ev.CallerIsAdmin,
+		TriggerSummary: triggerSummary,
+		PostFinalText:  true,
+	})
 }
 
 // FormatTaskRunPrompt builds the prompt sent to an assigned agent for a task run.

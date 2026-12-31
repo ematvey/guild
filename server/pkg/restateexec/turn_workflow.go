@@ -413,6 +413,7 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 	stop := restate.Promise[bool](ctx, "stop")
 	maxSteps := settings.EffectiveMaxSteps(w.cfg.MaxSteps)
 	maxCostUSD := settings.EffectiveMaxCostUSD()
+	var truncatedTextPrefix strings.Builder
 	for step := 1; maxSteps <= 0 || step <= maxSteps; step++ {
 		drain, drainErr := restate.Object[DrainResult](ctx, chatService, in.ChatID, "DrainSteers").Request(in.MessageID)
 		if drainErr != nil {
@@ -477,8 +478,24 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 			result.Occupancy.Tokens = agentloop.EstimateHistoryTokens(result.Messages)
 		}
 		result.Occupancy.UpdatedAt = llm.CompletedAt
-		result.Text = llm.Text
-		if err := w.commitStep(ctx, in, step, llm.LLMStepResult); err != nil {
+		if llm.Truncated && len(llm.ToolCalls) == 0 && !llm.Interrupted {
+			truncatedTextPrefix.WriteString(llm.Text)
+			result.Text = truncatedTextPrefix.String()
+			result.Messages = append(result.Messages, agentloop.ModelMessage{Role: "assistant", Text: llm.Text, Thinking: llm.Thinking})
+			result.Messages = append(result.Messages, agentloop.ModelMessage{
+				Role: "user",
+				Text: "Your previous response was truncated at the output token limit. Continue directly from where you left off and finish the task.",
+			})
+			continue
+		}
+		stepToCommit := llm.LLMStepResult
+		if truncatedTextPrefix.Len() > 0 {
+			truncatedTextPrefix.WriteString(llm.Text)
+			stepToCommit.Text = truncatedTextPrefix.String()
+			truncatedTextPrefix.Reset()
+		}
+		result.Text = stepToCommit.Text
+		if err := w.commitStep(ctx, in, step, stepToCommit); err != nil {
 			return false, err
 		}
 		result.Messages = append(result.Messages, agentloop.ModelMessage{Role: "assistant", Text: llm.Text, Thinking: llm.Thinking, ToolCalls: llm.ToolCalls})
