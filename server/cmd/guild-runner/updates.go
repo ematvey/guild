@@ -219,8 +219,8 @@ func connectorUpdates(ctx context.Context, stop context.CancelFunc, cfg runnerCo
 	}
 }
 
-func download(ctx context.Context, url string) (io.ReadCloser, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func download(ctx context.Context, base, filename string) (io.ReadCloser, error) {
+	req, err := connectorGET(ctx, base, filename)
 	if err != nil {
 		return nil, err
 	}
@@ -245,7 +245,7 @@ func fetchManifest(ctx context.Context, base, target string) (connectorrelease.M
 		}
 		target = strconv.FormatUint(n, 10)
 	}
-	r, err := download(ctx, base+target+".json")
+	r, err := download(ctx, base, target+".json")
 	if err != nil {
 		return m, err
 	}
@@ -266,7 +266,7 @@ func stageRelease(ctx context.Context, base, dir string, m connectorrelease.Mani
 	if connectorrelease.Sequence(m.Version) <= connectorrelease.Sequence(connectorVersion) {
 		return errors.New("release does not advance version")
 	}
-	r, err := download(ctx, base+strconv.FormatUint(connectorrelease.Sequence(m.Version), 10)+".bin")
+	r, err := download(ctx, base, strconv.FormatUint(connectorrelease.Sequence(m.Version), 10)+".bin")
 	if err != nil {
 		return err
 	}

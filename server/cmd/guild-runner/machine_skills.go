@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,7 +47,7 @@ func (link machineLink) syncSkills(ctx context.Context, payload []byte) (any, er
 	}
 	if payload == nil {
 		var err error
-		payload, err = link.download(ctx, strings.TrimRight(link.cfg.ServerURL, "/")+"/api/v1/skills/sync-payload", skills.MaxBundleBytes)
+		payload, err = link.download(ctx, "api/v1/skills/sync-payload", skills.MaxBundleBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -136,7 +135,7 @@ func (link machineLink) installSkill(ctx context.Context, entry syncEntry, root 
 	if strings.ContainsAny(entry.Version, "/\\") {
 		return fmt.Errorf("invalid skill version")
 	}
-	endpoint := strings.TrimRight(link.cfg.ServerURL, "/") + "/api/v1/registry/skill/" + entry.Slug + "/" + url.PathEscape(entry.Version) + "/bundle"
+	endpoint := "api/v1/registry/skill/" + entry.Slug + "/" + entry.Version + "/bundle"
 	bundle, err := link.download(ctx, endpoint, skills.MaxBundleBytes)
 	if err != nil {
 		return err

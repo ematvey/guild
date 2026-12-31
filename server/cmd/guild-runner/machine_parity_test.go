@@ -321,3 +321,23 @@ func TestScriptInputIsSeparateFromStdin(t *testing.T) {
 		t.Fatalf("unexpected script result %v", result)
 	}
 }
+
+func TestConnectorDownloadStaysOnConfiguredOrigin(t *testing.T) {
+	outside := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("followed download redirect") }))
+	defer outside.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/guild/api/v1/skills/sync-payload" || r.Header.Get("Authorization") != "Bearer test" {
+			t.Error("incorrect download path or credential")
+		}
+		http.Redirect(w, r, outside.URL, http.StatusFound)
+	}))
+	defer origin.Close()
+	link := machineLink{cfg: runnerConfig{ServerURL: origin.URL + "/guild/", Token: "test"}, client: origin.Client()}
+	if _, err := link.download(t.Context(), "api/v1/skills/sync-payload", 64); err == nil {
+		t.Fatal("accepted redirect")
+	}
+	req, err := connectorGET(t.Context(), origin.URL, "api/v1/registry/skill/sample/v1?#/bundle")
+	if err != nil || req.URL.RequestURI() != "/api/v1/registry/skill/sample/v1%3F%23/bundle" {
+		t.Fatalf("version changed URL structure: %v %v", req, err)
+	}
+}

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,29 +78,40 @@ func validMachineRoot(path string) bool {
 	return true
 }
 
-// Only the linked origin receives the connector credential, including on redirects.
+// Build the request from local configuration. Remote identifiers can only
+// supply path components, never an authority, query or fragment.
+func connectorGET(ctx context.Context, base, rel string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base, nil)
+	if err != nil || req.URL.Host == "" || req.URL.User != nil || (req.URL.Scheme != "https" && req.URL.Scheme != "http") || req.URL.RawQuery != "" || req.URL.Fragment != "" {
+		return nil, fmt.Errorf("invalid connector server")
+	}
+	for _, part := range strings.Split(rel, "/") {
+		if part == "" || part == "." || part == ".." || strings.ContainsAny(part, `\:`) {
+			return nil, fmt.Errorf("invalid connector download path")
+		}
+	}
+	req.URL.Path = strings.TrimRight(req.URL.Path, "/") + "/" + rel
+	req.URL.RawPath = ""
+	return req, nil
+}
+
 func (link machineLink) download(ctx context.Context, endpoint string, limit int64) ([]byte, error) {
-	base, err := url.Parse(link.cfg.ServerURL)
-	if err != nil || base.Host == "" || link.client == nil {
-		return nil, fmt.Errorf("missing machine connection")
+	if link.client == nil || !strings.HasPrefix(endpoint, "api/v1/") {
+		return nil, fmt.Errorf("invalid machine download endpoint")
 	}
-	addr, err := base.Parse(endpoint)
-	if err != nil || addr.User != nil || addr.Scheme != base.Scheme || !strings.EqualFold(addr.Host, base.Host) {
-		return nil, fmt.Errorf("invalid download URL")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, addr.String(), nil)
+	req, err := connectorGET(ctx, link.cfg.ServerURL, endpoint)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+link.cfg.Token)
 	client := *link.client
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 10 {
-			return fmt.Errorf("too many redirects")
+	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		// Only the registry can delegate a bundle download to object storage.
+		// The storage URL is pre-signed and never needs a connector credential.
+		if len(via) != 1 || !strings.HasPrefix(endpoint, "api/v1/registry/skill/") || !strings.HasSuffix(endpoint, "/bundle") || next.URL.User != nil || (next.URL.Scheme != "https" && !(req.URL.Scheme == "http" && next.URL.Scheme == "http")) {
+			return http.ErrUseLastResponse
 		}
-		if req.URL.Scheme != base.Scheme || !strings.EqualFold(req.URL.Host, base.Host) {
-			req.Header.Del("Authorization")
-		}
+		next.Header.Del("Authorization")
 		return nil
 	}
 	resp, err := client.Do(req)
@@ -224,7 +234,7 @@ func (link machineLink) fileOperation(ctx context.Context, op string, payload js
 		if e != nil {
 			return nil, fmt.Errorf("invalid artifact_id")
 		}
-		data, err = link.download(ctx, strings.TrimRight(link.cfg.ServerURL, "/")+"/api/v1/tool_artifacts/"+id.String(), maxRunnerWriteBytes)
+		data, err = link.download(ctx, "api/v1/tool_artifacts/"+id.String(), maxRunnerWriteBytes)
 	case "fs.write_project_v1":
 		if a.Content == nil || len(*a.Content) > 64<<10 || strings.ContainsRune(*a.Content, 0) {
 			return nil, fmt.Errorf("expected at most 64 KiB of text")

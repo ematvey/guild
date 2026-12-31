@@ -805,7 +805,17 @@ func (link machineLink) dispatch(ctx context.Context, f wsMachineFrame) (string,
 		if json.Unmarshal(mode, &isolation) != nil || isolation != "worktree" || link.cfg.Personal {
 			return toolError(fmt.Errorf("invalid Team isolation mode"))
 		}
-		dir, err := ensureChatWorktree(ctx, f.Workdir, f.ChatID)
+		var approved string
+		for _, root := range link.cfg.WorktreeRoots {
+			if root == filepath.Clean(f.Workdir) {
+				approved = root
+				break
+			}
+		}
+		if approved == "" {
+			return toolError(fmt.Errorf("worktree root is not configured on this Machine"))
+		}
+		dir, err := ensureChatWorktree(ctx, approved, f.ChatID)
 		if err != nil {
 			return toolError(err)
 		}
@@ -1101,44 +1111,46 @@ func ensureChatWorktree(ctx context.Context, rootDir, chatID string) (string, er
 	if !validMachineRoot(rootDir) {
 		return "", fmt.Errorf("missing root directory for worktree isolation")
 	}
-	safeID := strings.Map(func(r rune) rune {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-			return r
-		}
-		return '_'
-	}, strings.TrimSpace(chatID))
-	if safeID == "" || safeID != chatID {
+	if !filepath.IsLocal(chatID) || strings.Trim(chatID, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != "" {
 		return "", fmt.Errorf("invalid chat ID for worktree")
 	}
-	wtBase := filepath.Join(rootDir, ".guild-worktrees")
-	wtDir := filepath.Join(wtBase, safeID)
-
 	worktreeProvisionMu.Lock()
 	defer worktreeProvisionMu.Unlock()
-
-	for _, dir := range []string{wtBase, wtDir} {
-		info, err := os.Lstat(dir)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	const parent = ".guild-worktrees"
+	if err := root.Mkdir(parent, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	info, err := root.Lstat(parent)
+	if err != nil || !info.IsDir() {
+		return "", fmt.Errorf("unsafe worktree parent")
+	}
+	trees, err := root.OpenRoot(parent)
+	if err != nil {
+		return "", err
+	}
+	defer trees.Close()
+	wtDir := filepath.Join(rootDir, parent, chatID)
+	if info, err := trees.Lstat(chatID); err == nil {
+		if !info.IsDir() {
 			return "", fmt.Errorf("unsafe worktree directory")
 		}
-	}
-	if info, err := os.Stat(wtDir); err == nil && info.IsDir() {
 		return wtDir, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
 	}
-	if err := os.MkdirAll(wtBase, 0o755); err != nil {
-		return "", fmt.Errorf("create worktree parent: %w", err)
-	}
-	if _, gitErr := os.Stat(filepath.Join(rootDir, ".git")); gitErr == nil {
+	if _, gitErr := root.Stat(".git"); gitErr == nil {
 		cmd := exec.CommandContext(ctx, "git", "-C", rootDir, "worktree", "add", "--detach", wtDir, "HEAD")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return "", fmt.Errorf("git worktree add failed: %w: %s", err, strings.TrimSpace(string(out)))
 		}
 		return wtDir, nil
 	}
-	if err := os.MkdirAll(wtDir, 0o755); err != nil {
+	if err := trees.Mkdir(chatID, 0700); err != nil {
 		return "", fmt.Errorf("create isolated workspace dir: %w", err)
 	}
 	return wtDir, nil
