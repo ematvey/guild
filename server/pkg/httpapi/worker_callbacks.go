@@ -1744,14 +1744,15 @@ func registerExternalHarnessCallbacks(
 					upsertExternalSession(context.Background(), req, machineID, sid, resolvedModel, resolvedMode, resolvedThought, opts)
 
 					WriteJSON(w, http.StatusOK, restateexec.ExternalHarnessResult{
-						MachineID:    machineID,
-						SessionID:    sid,
-						Model:        resolvedModel,
-						Mode:         resolvedMode,
-						ThoughtLevel: resolvedThought,
-						OptionsJSON:  optsRaw,
-						Text:         acpRes.Text,
-						Thinking:     acpRes.Thinking,
+						MachineID:       machineID,
+						SessionID:       sid,
+						Model:           resolvedModel,
+						Mode:            resolvedMode,
+						ThoughtLevel:    resolvedThought,
+						OptionsJSON:     optsRaw,
+						Text:            acpRes.Text,
+						FinalPromptText: acpRes.FinalPromptText,
+						Thinking:        acpRes.Thinking,
 						StopReason:   acpRes.StopReason,
 						Interrupted:  acpRes.Interrupted,
 						Usage: agentloop.Usage{

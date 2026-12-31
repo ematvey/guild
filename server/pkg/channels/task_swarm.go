@@ -328,6 +328,23 @@ func (s *Store) LookupSwarmMemberByID(ctx context.Context, orgID, taskID, member
 	return &m, nil
 }
 
+// IsProfileSingletonChat reports whether chatID is the shared singleton chat
+// bound to profileID in orgID.
+func (s *Store) IsProfileSingletonChat(ctx context.Context, orgID, profileID, chatID string) bool {
+	if s == nil || s.pool == nil || !crypto.IsUUID(orgID) || !crypto.IsUUID(profileID) || !crypto.IsUUID(chatID) {
+		return false
+	}
+	var match bool
+	_ = s.pool.QueryRow(ctx,
+		`SELECT EXISTS (
+			SELECT 1 FROM profiles
+			WHERE org_id = $1::uuid AND id = $2::uuid AND singleton_chat_id = $3::uuid
+		)`,
+		orgID, profileID, chatID,
+	).Scan(&match)
+	return match
+}
+
 // LookupSwarmMemberByTaskAndChatID resolves a swarm member within taskID from
 // its inner execution chat_id. Scoping by task_id is required because a
 // singleton profile's chat_id may be bound as lead across multiple tasks.

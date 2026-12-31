@@ -923,7 +923,12 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 		metadata["swarm_handle"] = leadMember.Handle
 		metadata["swarm_turn_count"] = fmt.Sprintf("%d", leadMember.TurnCount)
 		if swarm == nil && leadMember.ChatID != nil && strings.TrimSpace(*leadMember.ChatID) != "" {
-			metadata["chat_id"] = strings.TrimSpace(*leadMember.ChatID)
+			leadChat := strings.TrimSpace(*leadMember.ChatID)
+			if d.store.IsTaskOrgVisible(runCtx, ev.OrgID, ev.Task.ID) || !d.store.IsProfileSingletonChat(runCtx, ev.OrgID, leadMember.ProfileID, leadChat) {
+				metadata["chat_id"] = leadChat
+			} else {
+				metadata["force_new_session"] = "true"
+			}
 		}
 	}
 	if channelID != "" {

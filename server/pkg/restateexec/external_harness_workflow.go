@@ -126,14 +126,15 @@ type ExternalHarnessRequest struct {
 
 // ExternalHarnessResult is returned by an external harness run on a Team Machine.
 type ExternalHarnessResult struct {
-	MachineID    string                      `json:"machine_id"`
-	SessionID    string                      `json:"session_id,omitempty"`
-	Model        string                      `json:"model,omitempty"`
-	Mode         string                      `json:"mode,omitempty"`
-	ThoughtLevel string                      `json:"thought_level,omitempty"`
-	OptionsJSON  json.RawMessage             `json:"options_json,omitempty"`
-	Text         string                      `json:"text"`
-	Thinking     string                      `json:"thinking,omitempty"`
+	MachineID       string                      `json:"machine_id"`
+	SessionID       string                      `json:"session_id,omitempty"`
+	Model           string                      `json:"model,omitempty"`
+	Mode            string                      `json:"mode,omitempty"`
+	ThoughtLevel    string                      `json:"thought_level,omitempty"`
+	OptionsJSON     json.RawMessage             `json:"options_json,omitempty"`
+	Text            string                      `json:"text"`
+	FinalPromptText string                      `json:"final_prompt_text,omitempty"`
+	Thinking        string                      `json:"thinking,omitempty"`
 	StopReason   string                      `json:"stop_reason,omitempty"`
 	Interrupted  bool                        `json:"interrupted,omitempty"`
 	Usage        agentloop.Usage             `json:"usage,omitempty"`
@@ -830,7 +831,9 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 		}
 
 		addUsage(&result.Usage, res.Usage)
-		result.Text = res.Text
+		fullText := strings.TrimSpace(res.Text)
+		terminalText := firstNonEmpty(strings.TrimSpace(res.FinalPromptText), fullText)
+		result.Text = terminalText
 
 		toolCalls := make([]agentloop.ToolCall, 0, len(res.ToolCalls))
 		toolResultEvents := make([]Event, 0, len(res.ToolCalls))
@@ -862,24 +865,59 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 			})
 		}
 
-		if err := w.commitStep(ctx, in, step, agentloop.LLMStepResult{
-			Text:        res.Text,
-			Thinking:    res.Thinking,
-			Model:       resolvedModel,
-			Usage:       res.Usage,
-			ToolCalls:   toolCalls,
-			Interrupted: res.Interrupted,
-		}); err != nil {
-			return false, err
+		// When a live steer caused an ACP continuation prompt, persist the
+		// pre-steer transcript prefix and the terminal continuation reply as
+		// separate assistant_message events so both RunResult.Text and restart
+		// transcript recovery see the clean terminal continuation reply.
+		priorText := ""
+		if terminalText != "" && fullText != "" && terminalText != fullText {
+			priorText = strings.TrimSpace(strings.TrimSuffix(fullText, terminalText))
 		}
-
-		if len(toolResultEvents) > 0 {
-			w.deps.sinkEvents(ctx, in.ChatID, toolResultEvents...)
+		if priorText != "" {
+			if err := w.commitStep(ctx, in, step, agentloop.LLMStepResult{
+				Text:        priorText,
+				Thinking:    res.Thinking,
+				Model:       resolvedModel,
+				Usage:       res.Usage,
+				ToolCalls:   toolCalls,
+				Interrupted: false,
+			}); err != nil {
+				return false, err
+			}
+			if len(toolResultEvents) > 0 {
+				w.deps.sinkEvents(ctx, in.ChatID, toolResultEvents...)
+			}
+			w.deps.sinkEvents(ctx, in.ChatID, Event{
+				ID:    eventID(in.MessageID, step, "assistant-final"),
+				Type:  "assistant_message",
+				RunID: in.MessageID,
+				Payload: map[string]any{
+					"type":   "assistant_message",
+					"blocks": []map[string]any{{"type": "text", "text": terminalText}},
+					"model":  resolvedModel,
+					"turn":   in.Number,
+					"step":   step,
+				},
+			})
+		} else {
+			if err := w.commitStep(ctx, in, step, agentloop.LLMStepResult{
+				Text:        terminalText,
+				Thinking:    res.Thinking,
+				Model:       resolvedModel,
+				Usage:       res.Usage,
+				ToolCalls:   toolCalls,
+				Interrupted: res.Interrupted,
+			}); err != nil {
+				return false, err
+			}
+			if len(toolResultEvents) > 0 {
+				w.deps.sinkEvents(ctx, in.ChatID, toolResultEvents...)
+			}
 		}
 
 		result.Messages = append(result.Messages, agentloop.ModelMessage{
 			Role:      "assistant",
-			Text:      res.Text,
+			Text:      fullText,
 			Thinking:  res.Thinking,
 			ToolCalls: toolCalls,
 		})

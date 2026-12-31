@@ -142,7 +142,20 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	runCtx, cancel := d.runContext(ctx)
 	defer cancel()
 
-	isResumed := member.ChatID != nil && strings.TrimSpace(*member.ChatID) != "" && member.TurnCount > 1
+	rebindSingleton := false
+	existingChatID := ""
+	if member.ChatID != nil {
+		existingChatID = strings.TrimSpace(*member.ChatID)
+	}
+	if crypto.IsUUID(existingChatID) && !d.store.IsTaskOrgVisible(runCtx, ev.OrgID, task.ID) &&
+		d.store.IsProfileSingletonChat(runCtx, ev.OrgID, member.ProfileID, existingChatID) {
+		// Task visibility became restricted after the singleton profile ran it:
+		// move this continuation into a fresh task-specific internal chat so
+		// private instructions and results never leak into the shared singleton.
+		rebindSingleton = true
+		existingChatID = ""
+	}
+	isResumed := !rebindSingleton && existingChatID != "" && member.TurnCount > 1
 	var (
 		msgsToShow     []TaskComment
 		hasMoreUnread  bool
@@ -292,8 +305,10 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	if threadTitle != "" {
 		metadata["thread_title"] = threadTitle
 	}
-	if member.ChatID != nil && strings.TrimSpace(*member.ChatID) != "" {
-		metadata["chat_id"] = strings.TrimSpace(*member.ChatID)
+	if rebindSingleton {
+		metadata["force_new_session"] = "true"
+	} else if existingChatID != "" {
+		metadata["chat_id"] = existingChatID
 	}
 	if member.DestinationMachine != "" {
 		metadata["destination_machine"] = member.DestinationMachine
@@ -388,8 +403,10 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		}
 	}
 
-	// If this member is the Lead and the task has no chat_id yet, bind it.
-	if member.Role == SwarmRoleLead && strings.TrimSpace(res.ChatID) != "" && crypto.IsUUID(res.ChatID) && (task.ChatID == nil || *task.ChatID == "") {
+	// If this member is the Lead and the task has no chat_id yet (or we rebound
+	// away from a shared singleton chat because task visibility became restricted),
+	// bind the task's execution thread to the new chat.
+	if member.Role == SwarmRoleLead && strings.TrimSpace(res.ChatID) != "" && crypto.IsUUID(res.ChatID) && (task.ChatID == nil || *task.ChatID == "" || rebindSingleton) {
 		cid := strings.TrimSpace(res.ChatID)
 		_, _ = d.store.UpdateTaskByID(postCtx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin, task.ID, UpdateTaskPatch{
 			ChatID:            &cid,

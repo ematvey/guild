@@ -30,14 +30,15 @@ type RunOptions struct {
 
 // RunResult is the settled output of one ACP prompt turn.
 type RunResult struct {
-	SessionID   string         `json:"session_id"`
-	Text        string         `json:"text"`
-	Thinking    string         `json:"thinking,omitempty"`
-	Model       string         `json:"model,omitempty"`
-	StopReason  string         `json:"stop_reason,omitempty"`
-	Interrupted bool           `json:"interrupted,omitempty"`
-	Usage       Usage          `json:"usage,omitempty"`
-	Options     SessionOptions `json:"options,omitempty"`
+	SessionID       string         `json:"session_id"`
+	Text            string         `json:"text"`
+	FinalPromptText string         `json:"final_prompt_text,omitempty"`
+	Thinking        string         `json:"thinking,omitempty"`
+	Model           string         `json:"model,omitempty"`
+	StopReason      string         `json:"stop_reason,omitempty"`
+	Interrupted     bool           `json:"interrupted,omitempty"`
+	Usage           Usage          `json:"usage,omitempty"`
+	Options         SessionOptions `json:"options,omitempty"`
 }
 
 // CommandFactory resolves a harness name into an executable CommandSpec.
@@ -264,11 +265,12 @@ func (m *SessionManager) Run(
 	}
 
 	var (
-		textBuf     strings.Builder
-		thinkingBuf strings.Builder
-		totalUsage  Usage
-		stopReason  string
-		interrupted bool
+		textBuf        strings.Builder
+		thinkingBuf    strings.Builder
+		lastPromptText string
+		totalUsage     Usage
+		stopReason     string
+		interrupted    bool
 	)
 
 	currentPrompt := opts.Prompt
@@ -277,6 +279,7 @@ func (m *SessionManager) Run(
 	}
 	pendingAttachments := opts.Attachments
 	for {
+		var promptTextBuf strings.Builder
 		var promptUsage Usage
 		promptCtx := ctx
 		var cancel context.CancelFunc
@@ -298,6 +301,7 @@ func (m *SessionManager) Run(
 			switch ev.Kind {
 			case EventDelta:
 				textBuf.WriteString(ev.Text)
+				promptTextBuf.WriteString(ev.Text)
 			case EventThinkingDelta:
 				thinkingBuf.WriteString(ev.Thinking)
 			case EventUsage:
@@ -355,6 +359,9 @@ func (m *SessionManager) Run(
 				promptUsage.CostUSD = res.Usage.CostUSD
 			}
 		}
+		if t := strings.TrimSpace(promptTextBuf.String()); t != "" {
+			lastPromptText = t
+		}
 		totalUsage.InputTokens += promptUsage.InputTokens
 		totalUsage.OutputTokens += promptUsage.OutputTokens
 		totalUsage.CachedReadTokens += promptUsage.CachedReadTokens
@@ -389,14 +396,15 @@ func (m *SessionManager) Run(
 				m.dropSession(opts.ChatID, sess)
 			}
 			return RunResult{
-				SessionID:   sess.sessionID,
-				Text:        strings.TrimSpace(textBuf.String()),
-				Thinking:    strings.TrimSpace(thinkingBuf.String()),
-				Model:       firstNonEmpty(sess.options.Model, opts.Model),
-				StopReason:  stopReason,
-				Interrupted: interrupted,
-				Usage:       totalUsage,
-				Options:     sess.options,
+				SessionID:       sess.sessionID,
+				Text:            strings.TrimSpace(textBuf.String()),
+				FinalPromptText: lastPromptText,
+				Thinking:        strings.TrimSpace(thinkingBuf.String()),
+				Model:           firstNonEmpty(sess.options.Model, opts.Model),
+				StopReason:      stopReason,
+				Interrupted:     interrupted,
+				Usage:           totalUsage,
+				Options:         sess.options,
 			}, promptErr
 		}
 		if strings.EqualFold(stopReason, "cancelled") {
@@ -406,14 +414,15 @@ func (m *SessionManager) Run(
 	}
 
 	return RunResult{
-		SessionID:   sess.sessionID,
-		Text:        strings.TrimSpace(textBuf.String()),
-		Thinking:    strings.TrimSpace(thinkingBuf.String()),
-		Model:       firstNonEmpty(sess.options.Model, opts.Model),
-		StopReason:  stopReason,
-		Interrupted: interrupted,
-		Usage:       totalUsage,
-		Options:     sess.options,
+		SessionID:       sess.sessionID,
+		Text:            strings.TrimSpace(textBuf.String()),
+		FinalPromptText: lastPromptText,
+		Thinking:        strings.TrimSpace(thinkingBuf.String()),
+		Model:           firstNonEmpty(sess.options.Model, opts.Model),
+		StopReason:      stopReason,
+		Interrupted:     interrupted,
+		Usage:           totalUsage,
+		Options:         sess.options,
 	}, nil
 }
 

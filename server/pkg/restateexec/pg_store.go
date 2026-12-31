@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -640,20 +641,69 @@ func (s *PGStore) prepareAdmit(ctx context.Context, in SubmitRequest) (runtime.R
 	}, in, nil
 }
 
+func validateSwarmAdmissionTx(ctx context.Context, tx pgx.Tx, in SubmitRequest) error {
+	if in.Metadata == nil {
+		return nil
+	}
+	memberID := strings.TrimSpace(in.Metadata["swarm_member_id"])
+	taskID := strings.TrimSpace(in.Metadata["task_id"])
+	if !crypto.IsUUID(memberID) || !crypto.IsUUID(taskID) {
+		return nil
+	}
+	var status string
+	var turnCount int
+	var swarmPaused bool
+	err := tx.QueryRow(ctx,
+		`SELECT m.status, m.turn_count, COALESCE(ct.swarm_paused, FALSE)
+		 FROM task_swarm_members m
+		 JOIN channel_tasks ct ON ct.id = m.task_id
+		 WHERE m.id = $1::uuid AND m.task_id = $2::uuid AND m.org_id = $3::uuid
+		   AND ct.deleted_at IS NULL
+		 FOR UPDATE OF m`,
+		memberID, taskID, in.OrgID,
+	).Scan(&status, &turnCount, &swarmPaused)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return badRequest("swarm member or task is no longer active", 409)
+	}
+	if err != nil {
+		return err
+	}
+	if swarmPaused || status != "working" {
+		return badRequest("swarm member is paused or retired", 409)
+	}
+	if expectedStr := strings.TrimSpace(in.Metadata["swarm_turn_count"]); expectedStr != "" {
+		if expected, pErr := strconv.Atoi(expectedStr); pErr == nil && expected != turnCount {
+			return badRequest("swarm turn claim superseded", 409)
+		}
+	}
+	return nil
+}
+
 func (s *PGStore) Admit(ctx context.Context, in SubmitRequest) (threads.TurnCommand, error) {
 	rtIn, _, err := s.prepareAdmit(ctx, in)
 	if err != nil {
 		return threads.TurnCommand{}, err
 	}
-	cmd, err := s.Runtime.AcceptRuntimeTurnCommand(ctx, rtIn)
-	if err != nil {
-		var api interface{ HTTPStatus() int }
-		if errors.As(err, &api) {
-			return threads.TurnCommand{}, restate.ToTerminalError(err, restate.WithErrorCode(restate.Code(api.HTTPStatus())))
+	var out threads.TurnCommand
+	err = db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		if err := validateSwarmAdmissionTx(ctx, tx, in); err != nil {
+			return err
 		}
+		cmd, _, _, err := runtime.AcceptRuntimeTurnCommandTx(ctx, tx, rtIn)
+		if err != nil {
+			var api interface{ HTTPStatus() int }
+			if errors.As(err, &api) {
+				return restate.ToTerminalError(err, restate.WithErrorCode(restate.Code(api.HTTPStatus())))
+			}
+			return err
+		}
+		out = *cmd
+		return nil
+	})
+	if err != nil {
 		return threads.TurnCommand{}, err
 	}
-	return *cmd, nil
+	return out, nil
 }
 
 func (s *PGStore) AdmitAndStart(ctx context.Context, in SubmitRequest, invocation string) (threads.TurnCommand, bool, error) {
@@ -665,6 +715,9 @@ func (s *PGStore) AdmitAndStart(ctx context.Context, in SubmitRequest, invocatio
 	var out threads.TurnCommand
 	var started bool
 	err = db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		if err := validateSwarmAdmissionTx(ctx, tx, in); err != nil {
+			return err
+		}
 		cmd, _, _, err := runtime.AcceptRuntimeTurnCommandTx(ctx, tx, rtIn)
 		if err != nil {
 			var api interface{ HTTPStatus() int }
