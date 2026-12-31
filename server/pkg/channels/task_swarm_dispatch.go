@@ -658,17 +658,12 @@ func (d *AgentDispatcher) WakeSwarmPeersForMessage(ctx context.Context, orgID, t
 	}
 
 	// Case 1: Direct peer-to-peer DM wakes only the recipient.
+	// Never auto-echo DM replies onto the public board; the recipient uses
+	// task_swarm_post(recipient=...) for private replies or public posts explicitly.
 	if msg.RecipientMemberID != nil && *msg.RecipientMemberID != "" {
 		targetID := *msg.RecipientMemberID
 		if targetID == senderID {
 			return
-		}
-		targetPostFinal := true
-		for _, m := range swarm.Members {
-			if m.ID == targetID && m.Role == SwarmRoleLead {
-				targetPostFinal = false
-				break
-			}
 		}
 		msgCopy := msg
 		go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
@@ -678,7 +673,7 @@ func (d *AgentDispatcher) WakeSwarmPeersForMessage(ctx context.Context, orgID, t
 			CallerUserID:   callerUserID,
 			CallerIsAdmin:  callerIsAdmin,
 			TriggerMessage: &msgCopy,
-			PostFinalText:  targetPostFinal,
+			PostFinalText:  false,
 		})
 		return
 	}

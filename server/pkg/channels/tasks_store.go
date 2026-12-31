@@ -332,6 +332,12 @@ func validateChatLinkAccess(ctx context.Context, q taskQuerier, orgID, userID st
 					  AND ($3::uuid IS NULL OR tsm.task_id <> $3::uuid)
 				)
 				OR EXISTS (
+					SELECT 1 FROM task_execution_chats tec
+					WHERE tec.org_id = $2::uuid
+					  AND tec.chat_id IN (SELECT id FROM ancestry)
+					  AND ($3::uuid IS NULL OR tec.task_id <> $3::uuid)
+				)
+				OR EXISTS (
 					SELECT 1 FROM thread_subscriptions ts
 					WHERE ts.org_id = $2::uuid
 					  AND ts.chat_id IN (SELECT id FROM ancestry)
@@ -1397,7 +1403,27 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 		if err != nil {
 			return err
 		}
+		if updateChat && existing.ChatID != nil && crypto.IsUUID(*existing.ChatID) && derefStr(existing.ChatID) != derefStr(t.ChatID) {
+			if _, histErr := tx.Exec(ctx,
+				`INSERT INTO task_execution_chats (org_id, task_id, chat_id)
+				 VALUES ($1, $2, $3)
+				 ON CONFLICT (task_id, chat_id) DO NOTHING`,
+				orgID, t.ID, *existing.ChatID,
+			); histErr != nil {
+				return histErr
+			}
+		}
 		if resetSwarmBinding {
+			if _, histErr := tx.Exec(ctx,
+				`INSERT INTO task_execution_chats (org_id, task_id, chat_id)
+				 SELECT org_id, task_id, chat_id
+				 FROM task_swarm_members
+				 WHERE org_id = $1 AND task_id = $2 AND chat_id IS NOT NULL
+				 ON CONFLICT (task_id, chat_id) DO NOTHING`,
+				orgID, t.ID,
+			); histErr != nil {
+				return histErr
+			}
 			rows, qErr := tx.Query(ctx,
 				`DELETE FROM task_swarm_members
 				 WHERE org_id = $1 AND task_id = $2

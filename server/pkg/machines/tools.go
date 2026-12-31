@@ -161,12 +161,49 @@ func (h *ToolHandler) isChannelOriginatedChat(ctx context.Context, orgID, chatID
 	if h == nil || h.pool == nil || !crypto.IsUUID(orgID) || !crypto.IsUUID(chatID) {
 		return false
 	}
-	var internal bool
-	err := h.pool.QueryRow(ctx,
-		`SELECT COALESCE(internal, FALSE) FROM chats WHERE id = $1::uuid AND org_id = $2::uuid`,
+	var shared bool
+	err := h.pool.QueryRow(ctx, `
+		WITH RECURSIVE ancestry AS (
+			SELECT id, parent_chat_id, 0 AS depth
+			FROM chats
+			WHERE id = $1::uuid AND org_id = $2::uuid
+			UNION ALL
+			SELECT c.id, c.parent_chat_id, a.depth + 1
+			FROM chats c
+			JOIN ancestry a ON c.id = a.parent_chat_id
+			WHERE c.org_id = $2::uuid AND a.depth < 16
+		)
+		SELECT (
+			EXISTS (
+				SELECT 1 FROM thread_subscriptions ts
+				WHERE ts.org_id = $2::uuid
+				  AND ts.chat_id IN (SELECT id FROM ancestry)
+				  AND ts.source = 'channel_thread'
+			)
+			OR EXISTS (
+				SELECT 1 FROM channel_tasks ct
+				WHERE ct.org_id = $2::uuid
+				  AND ct.chat_id IN (SELECT id FROM ancestry)
+			)
+			OR EXISTS (
+				SELECT 1 FROM task_swarm_members tsm
+				WHERE tsm.org_id = $2::uuid
+				  AND tsm.chat_id IN (SELECT id FROM ancestry)
+			)
+			OR EXISTS (
+				SELECT 1 FROM task_execution_chats tec
+				WHERE tec.org_id = $2::uuid
+				  AND tec.chat_id IN (SELECT id FROM ancestry)
+			)
+			OR EXISTS (
+				SELECT 1 FROM profiles p
+				WHERE p.org_id = $2::uuid
+				  AND p.singleton_chat_id IN (SELECT id FROM ancestry)
+			)
+		)`,
 		chatID, orgID,
-	).Scan(&internal)
-	return err == nil && internal
+	).Scan(&shared)
+	return err == nil && shared
 }
 
 func (h *ToolHandler) loadMemberMachinesWithRoots(ctx context.Context, orgID, userID string, channelOnly bool) ([]machinePromptRow, error) {
