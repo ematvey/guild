@@ -21,6 +21,7 @@ type RunOptions struct {
 	Mode            string
 	ThoughtLevel    string
 	Prompt          string
+	FallbackPrompt  string
 	MCPServers      []MCPServerConfig
 	Timeout         time.Duration
 }
@@ -41,22 +42,47 @@ type RunResult struct {
 // Defaults to ResolveAgentCommand; tests override this to spawn a fake ACP agent.
 type CommandFactory func(harness string) (CommandSpec, error)
 
-const defaultIdleSessionTTL = 5 * time.Minute
+const (
+	defaultIdleSessionTTL  = 5 * time.Minute
+	defaultMCPRefreshAge   = 2 * time.Hour
+)
 
 type managedSession struct {
-	mu           sync.Mutex
-	chatID       string
-	harness      string
-	cwd          string
-	client       *Client
-	sessionID    string
-	options      SessionOptions
-	lastUsed     time.Time
-	inFlight     bool
-	cancelPrompt context.CancelFunc
-	steerQueue   []string
-	steerMu      sync.Mutex
-	tempAgentDir string
+	mu              sync.Mutex
+	chatID          string
+	harness         string
+	cwd             string
+	client          *Client
+	sessionID       string
+	options         SessionOptions
+	lastUsed        time.Time
+	inFlight        bool
+	cancelPrompt    context.CancelFunc
+	steerQueue      []string
+	steerMu         sync.Mutex
+	tempAgentDir    string
+	mcpTopologyHash string
+	mcpInstalledAt  time.Time
+}
+
+func mcpServersTopologyKey(servers []MCPServerConfig) string {
+	if len(servers) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, s := range servers {
+		b.WriteString(s.Name)
+		b.WriteByte('|')
+		b.WriteString(s.Type)
+		b.WriteByte('|')
+		b.WriteString(s.URL)
+		b.WriteByte('|')
+		b.WriteString(s.Command)
+		b.WriteByte('|')
+		b.WriteString(strings.Join(s.Args, ","))
+		b.WriteByte(';')
+	}
+	return b.String()
 }
 
 // SessionManager manages live, reusable ACP sessions keyed by chatID.
@@ -146,7 +172,7 @@ func (m *SessionManager) Run(
 		cwd, _ = os.UserHomeDir()
 	}
 
-	sess, err := m.acquireSession(ctx, opts, cwd)
+	sess, resumed, err := m.acquireSession(ctx, opts, cwd)
 	if err != nil {
 		return RunResult{}, err
 	}
@@ -185,6 +211,9 @@ func (m *SessionManager) Run(
 	)
 
 	currentPrompt := opts.Prompt
+	if opts.ResumeSessionID != "" && !resumed && strings.TrimSpace(opts.FallbackPrompt) != "" {
+		currentPrompt = opts.FallbackPrompt
+	}
 	for {
 		promptCtx := ctx
 		var cancel context.CancelFunc
@@ -414,26 +443,39 @@ func (s *managedSession) popSteer() (string, bool) {
 	return next, true
 }
 
-func (m *SessionManager) acquireSession(ctx context.Context, opts RunOptions, cwd string) (*managedSession, error) {
+func (m *SessionManager) acquireSession(ctx context.Context, opts RunOptions, cwd string) (*managedSession, bool, error) {
+	wantMCPTopology := mcpServersTopologyKey(opts.MCPServers)
+	var fallbackResumeID string
+
 	m.mu.Lock()
 	existing := m.sessions[opts.ChatID]
 	if existing != nil && existing.client != nil && existing.client.Alive() &&
 		strings.EqualFold(existing.harness, opts.Harness) &&
 		(opts.ResumeSessionID == "" || existing.sessionID == opts.ResumeSessionID) {
-		m.mu.Unlock()
-		return existing, nil
+		mcpStale := len(opts.MCPServers) > 0 && (existing.mcpTopologyHash != wantMCPTopology ||
+			(!existing.mcpInstalledAt.IsZero() && time.Since(existing.mcpInstalledAt) >= defaultMCPRefreshAge))
+		if !mcpStale {
+			m.mu.Unlock()
+			return existing, true, nil
+		}
+		fallbackResumeID = existing.sessionID
 	}
 	if existing != nil {
 		delete(m.sessions, opts.ChatID)
 	}
 	m.mu.Unlock()
-	if existing != nil && existing.client != nil {
-		_ = existing.client.Close()
+	if existing != nil {
+		if existing.client != nil {
+			_ = existing.client.Close()
+		}
+		if existing.tempAgentDir != "" {
+			_ = os.RemoveAll(existing.tempAgentDir)
+		}
 	}
 
 	spec, err := m.factory(opts.Harness)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var tempAgentDir string
 	if strings.EqualFold(strings.TrimSpace(opts.Harness), "pi") && len(opts.MCPServers) > 0 {
@@ -447,7 +489,7 @@ func (m *SessionManager) acquireSession(ctx context.Context, opts RunOptions, cw
 		if tempAgentDir != "" {
 			_ = os.RemoveAll(tempAgentDir)
 		}
-		return nil, err
+		return nil, false, err
 	}
 	initRes, err := client.Initialize(ctx)
 	if err != nil {
@@ -455,23 +497,32 @@ func (m *SessionManager) acquireSession(ctx context.Context, opts RunOptions, cw
 		if tempAgentDir != "" {
 			_ = os.RemoveAll(tempAgentDir)
 		}
-		return nil, fmt.Errorf("acp initialize (%s): %w", opts.Harness, err)
+		return nil, false, fmt.Errorf("acp initialize (%s): %w", opts.Harness, err)
 	}
 
 	var sessionID string
 	var sessionOpts SessionOptions
-	if opts.ResumeSessionID != "" && initRes.AgentCapabilities.LoadSession {
-		loadedOpts, loadErr := client.LoadSession(ctx, opts.ResumeSessionID, cwd, opts.MCPServers)
+	resumed := false
+	effectiveResumeID := strings.TrimSpace(opts.ResumeSessionID)
+	if effectiveResumeID == "" {
+		effectiveResumeID = fallbackResumeID
+	}
+	if effectiveResumeID != "" && initRes.AgentCapabilities.LoadSession {
+		loadedOpts, loadErr := client.LoadSession(ctx, effectiveResumeID, cwd, opts.MCPServers)
 		if loadErr == nil {
-			sessionID = opts.ResumeSessionID
+			sessionID = effectiveResumeID
 			sessionOpts = loadedOpts
+			resumed = true
 		}
 	}
 	if sessionID == "" {
 		newID, newOpts, newErr := client.NewSession(ctx, cwd, opts.MCPServers)
 		if newErr != nil {
 			_ = client.Close()
-			return nil, fmt.Errorf("acp session/new (%s): %w", opts.Harness, newErr)
+			if tempAgentDir != "" {
+				_ = os.RemoveAll(tempAgentDir)
+			}
+			return nil, false, fmt.Errorf("acp session/new (%s): %w", opts.Harness, newErr)
 		}
 		sessionID = newID
 		sessionOpts = newOpts
@@ -495,20 +546,23 @@ func (m *SessionManager) acquireSession(ctx context.Context, opts RunOptions, cw
 		}
 	}
 
+	now := time.Now()
 	sess := &managedSession{
-		chatID:       opts.ChatID,
-		harness:      opts.Harness,
-		cwd:          cwd,
-		client:       client,
-		tempAgentDir: tempAgentDir,
-		sessionID: sessionID,
-		options:   sessionOpts,
-		lastUsed:  time.Now(),
+		chatID:          opts.ChatID,
+		harness:         opts.Harness,
+		cwd:             cwd,
+		client:          client,
+		tempAgentDir:    tempAgentDir,
+		sessionID:       sessionID,
+		options:         sessionOpts,
+		lastUsed:        now,
+		mcpTopologyHash: wantMCPTopology,
+		mcpInstalledAt:  now,
 	}
 	m.mu.Lock()
 	m.sessions[opts.ChatID] = sess
 	m.mu.Unlock()
-	return sess, nil
+	return sess, resumed, nil
 }
 
 func (m *SessionManager) applyOptions(ctx context.Context, sess *managedSession, model, mode, thoughtLevel string) error {

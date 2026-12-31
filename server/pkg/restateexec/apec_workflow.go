@@ -19,6 +19,13 @@ type APECStore interface {
 	ArchiveAPECChunks(ctx context.Context, chatID string, chunkIndices []int) error
 }
 
+// APECCheckpointStore persists the mounted APEC prefix and evicted raw-message
+// boundary so cold hydration restores only mounted chunks and the uncovered tail.
+type APECCheckpointStore interface {
+	SaveAPECCheckpoint(ctx context.Context, chatID, turnID string, cp APECCheckpoint) error
+	ClearAPECCheckpoint(ctx context.Context, chatID string) error
+}
+
 // APECBackgroundRequest schedules one off-critical-path immutable chunk compaction.
 type APECBackgroundRequest struct {
 	Turn       SubmitRequest            `json:"turn"`

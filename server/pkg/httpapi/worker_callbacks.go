@@ -972,7 +972,8 @@ func registerExternalHarnessCallbacks(
 		machineID, requestID, permID string,
 		permReq acp.PermissionRequest,
 	) {
-		callID := firstNonEmptyStr(permReq.ToolCall.ToolCallID, permID, crypto.UUIDv7())
+		rawCallID := firstNonEmptyStr(permReq.ToolCall.ToolCallID, permID, crypto.UUIDv7())
+		callID := "ext:" + requestID + ":" + rawCallID
 		toolName := firstNonEmptyStr(permReq.ToolCall.Title, permReq.ToolCall.Kind, "acp_tool")
 
 		var parsedArgs any = map[string]any{}
@@ -1106,11 +1107,16 @@ func registerExternalHarnessCallbacks(
 			"acp_session_id": permReq.SessionID,
 			"summary":        fmt.Sprintf("External harness %s requests %s", req.Harness, toolName),
 		})
+		var reqSeq int64
 		err = db.WithTx(ctx, pool, func(tx pgx.Tx) error {
-			if _, _, err := threads.AppendEventWithTurnTx(ctx, tx, req.ChatID, reqEventID, "approval_request", req.TurnID, reqPayload); err != nil {
+			evRow, _, err := threads.AppendEventWithTurnTx(ctx, tx, req.ChatID, reqEventID, "approval_request", req.TurnID, reqPayload)
+			if err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, `
+			if evRow != nil {
+				reqSeq = evRow.Seq
+			}
+			_, err = tx.Exec(ctx, `
 				INSERT INTO dispatch_approvals (
 					request_event_id, org_id, chat_id, runtime_run_id, tool_name, arguments_hash
 				) VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6)
@@ -1142,9 +1148,10 @@ func registerExternalHarnessCallbacks(
 				WHERE chat_id = $1::uuid
 				  AND type = 'approval_decision'
 				  AND payload->>'call_id' = $2
+				  AND seq > $3
 				ORDER BY seq DESC
 				LIMIT 1`,
-				req.ChatID, callID,
+				req.ChatID, callID, reqSeq,
 			).Scan(&approved, &expired, &reason)
 			if qErr == nil {
 				finalApproved := approved && !expired
@@ -1312,6 +1319,7 @@ func registerExternalHarnessCallbacks(
 			"thought_level":     req.ThoughtLevel,
 			"resume_session_id": req.ResumeSessionID,
 			"prompt":            req.Prompt,
+			"fallback_prompt":   req.FallbackPrompt,
 			"working_dir":       req.WorkingDir,
 		}
 		if trimmedAPIURL := strings.TrimRight(strings.TrimSpace(apiURL), "/"); trimmedAPIURL != "" && key != "" {

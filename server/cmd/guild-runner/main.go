@@ -122,6 +122,7 @@ type RunRequest struct {
 	ResumeSessionID string                `json:"resume_session_id,omitempty"`
 	StreamID        string                `json:"stream_id,omitempty"`
 	Prompt          string                `json:"prompt"`
+	FallbackPrompt  string                `json:"fallback_prompt,omitempty"`
 	WorkingDir      string                `json:"working_dir,omitempty"`
 	MCPServers      []acp.MCPServerConfig `json:"mcp_servers,omitempty"`
 	TimeoutMs       int                   `json:"timeout_ms,omitempty"`
@@ -215,6 +216,7 @@ func (s *HarnessSupervisor) RunStream(
 		Mode:            strings.TrimSpace(req.Mode),
 		ThoughtLevel:    strings.TrimSpace(req.ThoughtLevel),
 		Prompt:          req.Prompt,
+		FallbackPrompt:  req.FallbackPrompt,
 		MCPServers:      req.MCPServers,
 		Timeout:         timeout,
 	}, wrappedOnEvent, onPerm)

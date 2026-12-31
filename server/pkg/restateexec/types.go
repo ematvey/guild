@@ -140,6 +140,16 @@ type ChatState struct {
 	APECNextChunkIndex int                        `json:"apec_next_chunk_index,omitempty"`
 	APECBaseChunkIndex int                        `json:"apec_base_chunk_index,omitempty"`
 	APECHistoryGen     int64                      `json:"apec_history_gen,omitempty"`
+	APECEvictedMsgs    int                        `json:"apec_evicted_msgs,omitempty"`
+}
+
+// APECCheckpoint records the mounted APEC prefix and evicted raw-message boundary
+// so cold hydration after EvictColdState restores only the uncovered tail.
+type APECCheckpoint struct {
+	ActiveIndices  []int `json:"active_indices,omitempty"`
+	ArchivedCount  int   `json:"archived_count,omitempty"`
+	EvictedMsgs    int   `json:"evicted_msgs,omitempty"`
+	BaseChunkIndex int   `json:"base_chunk_index,omitempty"`
 }
 
 type SessionEndRequest struct {
@@ -320,8 +330,10 @@ type ColdState struct {
 	Occupancy         agentloop.ContextOccupancy `json:"occupancy"`
 	Sandbox           SandboxRef                 `json:"sandbox"`
 	TurnNumber        int                        `json:"turn_number"`
-	APECActiveChunks  []agentloop.APECChunk      `json:"apec_active_chunks,omitempty"`
-	APECArchivedCount int                        `json:"apec_archived_count,omitempty"`
+	APECActiveChunks   []agentloop.APECChunk      `json:"apec_active_chunks,omitempty"`
+	APECArchivedCount  int                        `json:"apec_archived_count,omitempty"`
+	APECEvictedMsgs    int                        `json:"apec_evicted_msgs,omitempty"`
+	APECBaseChunkIndex int                        `json:"apec_base_chunk_index,omitempty"`
 }
 
 type GatewayCallerStore interface {

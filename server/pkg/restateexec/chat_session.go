@@ -60,6 +60,7 @@ func (s *ChatSession) hydrate(ctx restate.ObjectContext, state *ChatState) error
 	state.Hydrated, state.Messages = true, snapshot.Messages
 	state.Occupancy, state.Sandbox, state.TurnNumber = snapshot.Occupancy, snapshot.Sandbox, snapshot.TurnNumber
 	state.APECActiveChunks, state.APECArchivedCount = snapshot.APECActiveChunks, snapshot.APECArchivedCount
+	state.APECEvictedMsgs, state.APECBaseChunkIndex = snapshot.APECEvictedMsgs, snapshot.APECBaseChunkIndex
 	return nil
 }
 
@@ -702,6 +703,7 @@ func resetAPECState(state *ChatState) {
 	state.APECReadyChunks = nil
 	state.APECArchivedCount = 0
 	state.APECPendingEndIdx = 0
+	state.APECEvictedMsgs = 0
 }
 
 // InvalidateAPEC advances the APEC history generation and discards any active,
@@ -713,6 +715,12 @@ func (s *ChatSession) InvalidateAPEC(ctx restate.ObjectContext) error {
 		return err
 	}
 	resetAPECState(&state)
+	if store, ok := s.deps.Store.(APECCheckpointStore); ok {
+		chat := restate.Key(ctx)
+		_ = runWrite(ctx, "apec-clear-checkpoint", func(rc restate.RunContext) error {
+			return store.ClearAPECCheckpoint(rc, chat)
+		})
+	}
 	restate.Set(ctx, chatStateKey, state)
 	return nil
 }
@@ -889,6 +897,7 @@ func (s *ChatSession) SwapAPECHead(ctx restate.ObjectContext, req APECSwapReques
 	remainingTail := slices.Clone(rawTail[dropMsgs:])
 	state.APECActiveChunks = append(state.APECActiveChunks, readyBatch...)
 	state.APECReadyChunks = slices.Clone(state.APECReadyChunks[contiguous:])
+	state.APECEvictedMsgs += dropMsgs
 	if state.APECPendingEndIdx >= dropMsgs {
 		state.APECPendingEndIdx -= dropMsgs
 	} else {
@@ -912,6 +921,24 @@ func (s *ChatSession) SwapAPECHead(ctx restate.ObjectContext, req APECSwapReques
 		if len(state.APECActiveChunks) == 0 && len(archiveIndices) > 0 {
 			state.APECBaseChunkIndex = archiveIndices[len(archiveIndices)-1] + 1
 		}
+	}
+
+	if store, ok := s.deps.Store.(APECCheckpointStore); ok {
+		chat := restate.Key(ctx)
+		activeIndices := make([]int, 0, len(state.APECActiveChunks))
+		for _, c := range state.APECActiveChunks {
+			activeIndices = append(activeIndices, c.Index)
+		}
+		cp := APECCheckpoint{
+			ActiveIndices:  activeIndices,
+			ArchivedCount:  state.APECArchivedCount,
+			EvictedMsgs:    state.APECEvictedMsgs,
+			BaseChunkIndex: state.APECBaseChunkIndex,
+		}
+		turnID := state.ActiveTurnID
+		_ = runWrite(ctx, "apec-save-checkpoint", func(rc restate.RunContext) error {
+			return store.SaveAPECCheckpoint(rc, chat, turnID, cp)
+		})
 	}
 
 	assembled := agentloop.AssembleAPECMessages(state.APECActiveChunks, state.APECArchivedCount, remainingTail)

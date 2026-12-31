@@ -110,6 +110,17 @@ func runFakeThoughtACPAgent() {
 			})
 
 		case "session/load":
+			if os.Getenv("FAKE_LOAD_FAIL") == "1" {
+				send(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      msg.ID,
+					"error": map[string]any{
+						"code":    -32001,
+						"message": "session not found",
+					},
+				})
+				continue
+			}
 			var p SessionLoadParams
 			_ = json.Unmarshal(msg.Params, &p)
 			sessionID = p.SessionID
@@ -149,6 +160,18 @@ func runFakeThoughtACPAgent() {
 				})
 				continue
 			}
+			replyText := fmt.Sprintf("thought=%s|setCalls=%d", currentThought, setConfigCalls)
+			if os.Getenv("FAKE_ECHO_PROMPT") == "1" {
+				var p struct {
+					Prompt []struct {
+						Text string `json:"text"`
+					} `json:"prompt"`
+				}
+				_ = json.Unmarshal(msg.Params, &p)
+				if len(p.Prompt) > 0 {
+					replyText = p.Prompt[0].Text
+				}
+			}
 			send(map[string]any{
 				"jsonrpc": "2.0",
 				"method":  "session/update",
@@ -158,7 +181,7 @@ func runFakeThoughtACPAgent() {
 						"sessionUpdate": "agent_message_chunk",
 						"content": map[string]any{
 							"type": "text",
-							"text": fmt.Sprintf("thought=%s|setCalls=%d", currentThought, setConfigCalls),
+							"text": replyText,
 						},
 					},
 				},
@@ -341,5 +364,26 @@ func TestSessionManager_PropagatesPromptProviderError(t *testing.T) {
 	}
 	if res.Interrupted {
 		t.Fatalf("provider error must not be classified as Interrupted=true (stop_reason=%q)", res.StopReason)
+	}
+}
+
+func TestSessionManager_UsesFallbackPromptWhenResumeFails(t *testing.T) {
+	t.Setenv("FAKE_LOAD_FAIL", "1")
+	t.Setenv("FAKE_ECHO_PROMPT", "1")
+	mgr := NewSessionManager(fakeThoughtCommandFactory(t, "medium", []string{"medium"}))
+	defer mgr.CloseAll()
+
+	res, err := mgr.Run(t.Context(), RunOptions{
+		ChatID:          "chat-resume-fallback",
+		Harness:         "claude",
+		ResumeSessionID: "stale-session-id",
+		Prompt:          "short follow-up",
+		FallbackPrompt:  "<system_instructions>be thorough</system_instructions>\n\nshort follow-up",
+	}, nil, nil)
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if !strings.Contains(res.Text, "<system_instructions>be thorough</system_instructions>") {
+		t.Fatalf("expected FallbackPrompt to be sent when session/load failed, got %q", res.Text)
 	}
 }

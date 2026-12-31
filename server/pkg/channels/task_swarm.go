@@ -824,9 +824,6 @@ func (s *Store) SetTaskSwarmPaused(ctx context.Context, orgID, userID string, is
 	if err != nil {
 		return TaskSwarmState{}, err
 	}
-	if paused {
-		s.cancelSwarmMemberRuns(orgID, taskID)
-	}
 	if err := s.CheckTaskWritePermission(ctx, orgID, userID, isAdmin, task); err != nil {
 		return TaskSwarmState{}, err
 	}

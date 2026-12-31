@@ -112,6 +112,7 @@ type ExternalHarnessRequest struct {
 	Mode            string            `json:"mode,omitempty"`
 	ThoughtLevel    string            `json:"thought_level,omitempty"`
 	Prompt          string            `json:"prompt"`
+	FallbackPrompt  string            `json:"fallback_prompt,omitempty"`
 	WorkingDir      string            `json:"working_dir,omitempty"`
 	Metadata        map[string]string `json:"metadata,omitempty"`
 }
@@ -426,6 +427,45 @@ func buildExternalHarnessPrompt(userText, systemPrompt, resumeSessionID string) 
 	return injectExternalHarnessGuardrail(prompt)
 }
 
+// buildExternalHarnessFallbackPrompt constructs a self-contained prompt with
+// system instructions and prior conversation history for the case where an
+// external ACP session cannot be resumed (e.g. runner restart or idle eviction).
+func buildExternalHarnessFallbackPrompt(userText, systemPrompt string, history []agentloop.ModelMessage) string {
+	var b strings.Builder
+	if sys := strings.TrimSpace(systemPrompt); sys != "" {
+		b.WriteString("<system_instructions>\n")
+		b.WriteString(sys)
+		b.WriteString("\n</system_instructions>\n\n")
+	}
+	var prior []string
+	for _, m := range history {
+		text := strings.TrimSpace(m.Text)
+		if text == "" {
+			continue
+		}
+		if m.Role == "user" || m.Role == "assistant" {
+			prior = append(prior, fmt.Sprintf("[%s]: %s", m.Role, text))
+		}
+	}
+	if len(prior) > 0 {
+		// Keep a bounded recent window so the fallback prompt stays compact.
+		const maxPrior = 40
+		if len(prior) > maxPrior {
+			prior = prior[len(prior)-maxPrior:]
+		}
+		b.WriteString("<prior_conversation>\n")
+		for _, line := range prior {
+			b.WriteString(line)
+			b.WriteByte('\n')
+		}
+		b.WriteString("</prior_conversation>\n\n")
+	}
+	if u := strings.TrimSpace(userText); u != "" {
+		b.WriteString(u)
+	}
+	return injectExternalHarnessGuardrail(b.String())
+}
+
 // runExternalHarness executes a Turn on an external ACP harness (agy, claude,
 // codex, pi) running on a Team Machine, delegating conversation persistence to
 // that harness's native ACP session while streaming live deltas/thoughts/tools,
@@ -481,6 +521,10 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 	pool := firstNonEmpty(metaPool, settings.MachinePool)
 
 	currentPrompt := buildExternalHarnessPrompt(in.Text, settings.SystemPrompt, resumeSessionID)
+	fallbackPrompt := ""
+	if strings.TrimSpace(resumeSessionID) != "" {
+		fallbackPrompt = buildExternalHarnessFallbackPrompt(in.Text, settings.SystemPrompt, in.Messages)
+	}
 	for step := 1; ; step++ {
 		w.phaseStep(ctx, in, step, "working")
 
@@ -498,6 +542,7 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 			Mode:            mode,
 			ThoughtLevel:    thoughtLevel,
 			Prompt:          currentPrompt,
+			FallbackPrompt:  fallbackPrompt,
 			WorkingDir:      workingDir,
 			Metadata:        in.Metadata,
 		}

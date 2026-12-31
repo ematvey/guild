@@ -113,11 +113,44 @@ func (s *PGStore) ColdState(ctx context.Context, chat string) (ColdState, error)
 	if err != nil {
 		return out, err
 	}
-	if activeChunks, archivedCount, apecErr := s.ListAPECChunks(ctx, chat); apecErr == nil && (len(activeChunks) > 0 || archivedCount > 0) {
-		out.APECActiveChunks = activeChunks
-		out.APECArchivedCount = archivedCount
-		rawTail := agentloop.StripAPECPrefix(out.Messages)
-		out.Messages = agentloop.AssembleAPECMessages(activeChunks, archivedCount, rawTail)
+	var cpRaw []byte
+	cpErr := s.Pool.QueryRow(ctx, `
+		SELECT payload->'restate_apec_checkpoint'
+		FROM turn_commands
+		WHERE chat_id = $1
+		  AND payload ? 'restate_apec_checkpoint'
+		  AND created_at >= COALESCE((
+		    SELECT max(created_at) FROM thread_events
+		    WHERE chat_id = $1 AND type = 'compaction' AND length(trim(payload->>'summary')) > 0
+		  ), 'epoch'::timestamptz)
+		ORDER BY position DESC
+		LIMIT 1`, chat).Scan(&cpRaw)
+	if cpErr == nil && len(cpRaw) > 0 {
+		var cp APECCheckpoint
+		if json.Unmarshal(cpRaw, &cp) == nil && cp.EvictedMsgs > 0 && (len(cp.ActiveIndices) > 0 || cp.ArchivedCount > 0) {
+			if activeChunks, _, apecErr := s.ListAPECChunks(ctx, chat); apecErr == nil {
+				allowed := make(map[int]struct{}, len(cp.ActiveIndices))
+				for _, idx := range cp.ActiveIndices {
+					allowed[idx] = struct{}{}
+				}
+				mounted := make([]agentloop.APECChunk, 0, len(cp.ActiveIndices))
+				for _, c := range activeChunks {
+					if _, ok := allowed[c.Index]; ok {
+						mounted = append(mounted, c)
+					}
+				}
+				if len(mounted) > 0 || cp.ArchivedCount > 0 {
+					out.APECActiveChunks = mounted
+					out.APECArchivedCount = cp.ArchivedCount
+					out.APECEvictedMsgs = cp.EvictedMsgs
+					out.APECBaseChunkIndex = cp.BaseChunkIndex
+					rawTail := agentloop.StripAPECPrefix(out.Messages)
+					drop := min(cp.EvictedMsgs, len(rawTail))
+					uncoveredTail := slices.Clone(rawTail[drop:])
+					out.Messages = agentloop.AssembleAPECMessages(mounted, cp.ArchivedCount, uncoveredTail)
+				}
+			}
+		}
 	}
 	out.TurnNumber, err = s.Threads.LatestTurn(ctx, chat)
 	return out, err
@@ -189,6 +222,56 @@ func (s *PGStore) ArchiveAPECChunks(ctx context.Context, chatID string, chunkInd
 		SET archived_at = now()
 		WHERE chat_id = $1 AND chunk_index = ANY($2) AND archived_at IS NULL`,
 		chatID, chunkIndices,
+	)
+	return err
+}
+
+// SaveAPECCheckpoint persists the mounted APEC chunk indices and evicted raw-message
+// count on the active (or latest) turn_commands row for chatID.
+func (s *PGStore) SaveAPECCheckpoint(ctx context.Context, chatID, turnID string, cp APECCheckpoint) error {
+	if s.Pool == nil || !crypto.IsUUID(chatID) {
+		return nil
+	}
+	data, err := json.Marshal(cp)
+	if err != nil {
+		return err
+	}
+	if crypto.IsUUID(turnID) {
+		tag, err := s.Pool.Exec(ctx, `
+			UPDATE turn_commands
+			SET payload = jsonb_set(COALESCE(payload, '{}'::jsonb), '{restate_apec_checkpoint}', $3::jsonb)
+			WHERE chat_id = $1::uuid AND id = $2::uuid`,
+			chatID, turnID, data,
+		)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() > 0 {
+			return nil
+		}
+	}
+	_, err = s.Pool.Exec(ctx, `
+		UPDATE turn_commands
+		SET payload = jsonb_set(COALESCE(payload, '{}'::jsonb), '{restate_apec_checkpoint}', $2::jsonb)
+		WHERE id = (
+			SELECT id FROM turn_commands WHERE chat_id = $1::uuid ORDER BY position DESC LIMIT 1
+		)`,
+		chatID, data,
+	)
+	return err
+}
+
+// ClearAPECCheckpoint removes any persisted APEC mount checkpoint for chatID
+// when conventional compaction rewrites the thread history.
+func (s *PGStore) ClearAPECCheckpoint(ctx context.Context, chatID string) error {
+	if s.Pool == nil || !crypto.IsUUID(chatID) {
+		return nil
+	}
+	_, err := s.Pool.Exec(ctx, `
+		UPDATE turn_commands
+		SET payload = payload - 'restate_apec_checkpoint'
+		WHERE chat_id = $1::uuid AND payload ? 'restate_apec_checkpoint'`,
+		chatID,
 	)
 	return err
 }
