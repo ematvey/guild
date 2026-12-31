@@ -63,6 +63,13 @@ func TestScopedSteeringAndReview(t *testing.T) {
 		t.Fatal("accepted result before queued correction")
 	}
 	finish(first)
+	_, e = s.SetTaskSwarmPaused(ctx, org, user, false, task.ID, true)
+	check(e)
+	_, wake, e := s.SetTaskSwarmPausedWithWakeups(ctx, org, user, false, task.ID, false)
+	check(e)
+	if len(wake) != 1 || wake[0].MemberID != worker.ID {
+		t.Fatalf("expected only worker with queued steering to wake, got %+v", wake)
+	}
 	l := claim(lead.ID)
 	if l.Steering != "" {
 		t.Fatal("worker correction sent to lead")

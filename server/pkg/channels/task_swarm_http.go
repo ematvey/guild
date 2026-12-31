@@ -111,6 +111,16 @@ func (h *Handler) handleUpdateTaskSwarmMember(w http.ResponseWriter, r *http.Req
 		writeError(w, err)
 		return
 	}
+	if h.swarmDispatcher != nil && strings.TrimSpace(body.Status) == "idle" {
+		ids, err := h.store.resumedSubtree(r.Context(), c.OrgID, taskID, memberID)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		for _, id := range ids {
+			go h.swarmDispatcher.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{OrgID: c.OrgID, TaskID: taskID, MemberID: id, CallerUserID: c.UserID, CallerIsAdmin: c.IsAdmin, TriggerSummary: "Read queued instructions and assignment answers before continuing.", PostFinalText: true})
+		}
+	}
 	writeJSON(w, http.StatusOK, updated)
 }
 

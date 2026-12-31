@@ -998,8 +998,27 @@ func (s *Store) UpdateSwarmMemberState(ctx context.Context, orgID, taskID, membe
 	return updated, nil
 }
 
-// SwarmResumeWakeup describes a swarm member whose active turn was interrupted
-// by pausing the swarm and should be dispatched again when the swarm resumes.
+// Work may arrive while an idle member is paused. The claim consumes both
+// the answer and steering revisions in one Turn. Recovery covers missed dispatch.
+const queuedSwarmWork = `EXISTS (SELECT 1 FROM swarm_steer_recipients r
+ WHERE r.member_id=m.id AND r.task_id=m.task_id AND r.claimed_turn IS NULL)
+ OR EXISTS (SELECT 1 FROM swarm_delegations d WHERE d.task_id=m.task_id AND
+ ((d.worker_id=m.id AND d.outcome IS NULL AND (d.answer_pending OR d.resume_pending OR d.started_at IS NULL))
+ OR (d.supervisor_id=m.id AND d.settled_at IS NOT NULL AND d.acknowledged_at IS NULL)))`
+
+func (s *Store) resumedSubtree(ctx context.Context, org, task, root string) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `WITH RECURSIVE branch(id) AS (
+ SELECT $3::uuid UNION SELECT w.id FROM task_swarm_members w JOIN branch b ON b.id=w.supervisor_id WHERE w.task_id=$2 AND w.org_id=$1)
+ SELECT m.id::text FROM task_swarm_members m JOIN branch b ON b.id=m.id
+ JOIN channel_tasks t ON t.id=m.task_id WHERE m.org_id=$1 AND m.task_id=$2 AND NOT t.swarm_paused
+ AND m.status='idle' AND (`+queuedSwarmWork+`)`, org, task, root)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// SwarmResumeWakeup describes work interrupted or queued during a pause.
 type SwarmResumeWakeup struct {
 	MemberID string
 	Role     string
@@ -1057,8 +1076,8 @@ func (s *Store) SetTaskSwarmPausedWithWakeups(ctx context.Context, orgID, userID
 		} else {
 			rows, err := tx.Query(ctx,
 				`WITH prev AS (
-				   SELECT id, role, pending_wakeup, COALESCE(pending_wakeup_note, '') AS note
-				   FROM task_swarm_members
+				   SELECT id, role, (pending_wakeup OR `+queuedSwarmWork+`) AS pending_wakeup, COALESCE(pending_wakeup_note, '') AS note
+				   FROM task_swarm_members m
 				   WHERE task_id = $1 AND org_id = $2 AND status = 'paused'
 				   FOR UPDATE
 				 ),
