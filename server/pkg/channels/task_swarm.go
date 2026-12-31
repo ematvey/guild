@@ -38,6 +38,8 @@ var (
 
 // TaskSwarmMember is one agent in a Task's Swarm Roster (Lead or Worker).
 type TaskSwarmMember struct {
+	OutputContract        string     `json:"-"`
+	DecisionAnswer        string     `json:"-"`
 	DestinationMachine    string     `json:"-"`
 	WorktreeBase          string     `json:"worktree_base,omitempty"`
 	SupervisorID          string     `json:"supervisor_id,omitempty"`
@@ -646,7 +648,9 @@ func (s *Store) ClaimSwarmMemberForTurn(ctx context.Context, orgID, taskID, memb
 			     last_activity_at = now(),
 			     updated_at = now()
 			 WHERE id = $1 AND task_id = $2 AND org_id = $3
-			   AND status NOT IN ('working', 'paused', 'done')`,
+			   AND status NOT IN ('working', 'paused', 'done')
+               AND (NOT EXISTS (SELECT 1 FROM swarm_delegations WHERE worker_id=$1)
+                    OR EXISTS (SELECT 1 FROM swarm_delegations WHERE worker_id=$1 AND outcome IS NULL))`,
 			memberID, taskID, orgID,
 		)
 		if err != nil {
@@ -655,7 +659,11 @@ func (s *Store) ClaimSwarmMemberForTurn(ctx context.Context, orgID, taskID, memb
 		if tag.RowsAffected() == 0 {
 			return nil
 		}
-		if _, err := tx.Exec(ctx, `UPDATE swarm_delegations SET started_at=now() WHERE worker_id=$1 AND outcome IS NULL AND started_at IS NULL`, memberID); err != nil {
+		var answer string
+		err = tx.QueryRow(ctx, `UPDATE swarm_delegations d SET started_at=coalesce(started_at,now()), answer_pending=false,resume_pending=false
+ WHERE worker_id=$1 AND outcome IS NULL AND (started_at IS NULL OR answer_pending OR resume_pending)
+ RETURNING coalesce((SELECT body FROM channel_task_comments WHERE id=d.answer_id),'')`, memberID).Scan(&answer)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE channel_tasks SET updated_at = now() WHERE id = $1 AND org_id = $2`, taskID, orgID); err != nil {
@@ -674,6 +682,12 @@ func (s *Store) ClaimSwarmMemberForTurn(ctx context.Context, orgID, taskID, memb
 		if err := notifyTasksChanged(ctx, tx, orgID, channelID, projectID, taskID); err != nil {
 			return err
 		}
+		if m.DelegationID != "" {
+			if err := tx.QueryRow(ctx, `SELECT coalesce(output_schema::text,'') FROM swarm_delegations WHERE id=$1`, m.DelegationID).Scan(&m.OutputContract); err != nil {
+				return err
+			}
+		}
+		m.DecisionAnswer = answer
 		claimed = &m
 		return nil
 	})
@@ -743,7 +757,7 @@ func (s *Store) CompleteSwarmMemberTurn(ctx context.Context, orgID, taskID, memb
 		if err := tx.QueryRow(ctx,
 			`SELECT channel_id::text, project_id::text
 			 FROM channel_tasks
-			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
+			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL FOR UPDATE`,
 			taskID, orgID,
 		).Scan(&channelID, &projectID); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -886,9 +900,15 @@ func (s *Store) UpdateSwarmMemberState(ctx context.Context, orgID, taskID, membe
 				return err
 			}
 			if status == "done" {
-				if _, err := tx.Exec(ctx, `WITH RECURSIVE subtree(id) AS (SELECT $1::uuid UNION SELECT m.id FROM task_swarm_members m JOIN subtree s ON m.supervisor_id=s.id)
- UPDATE swarm_delegations SET acknowledged_at=now() WHERE supervisor_id IN (SELECT id FROM subtree) AND outcome IS NOT NULL AND acknowledged_at IS NULL`, memberID); err != nil {
+				var unread bool
+				if err := tx.QueryRow(ctx, `WITH RECURSIVE subtree(id) AS (
+ SELECT $1::uuid UNION SELECT m.id FROM task_swarm_members m JOIN subtree s ON m.supervisor_id=s.id
+ ) SELECT EXISTS (SELECT 1 FROM swarm_delegations WHERE supervisor_id IN (SELECT id FROM subtree)
+ AND outcome IN ('completed','failed') AND acknowledged_at IS NULL)`, memberID).Scan(&unread); err != nil {
 					return err
+				}
+				if unread {
+					return errBadRequest("direct supervisors must acknowledge outstanding results before retirement")
 				}
 			}
 		}
@@ -1008,7 +1028,7 @@ func (s *Store) MarkSwarmMemberFailedIfWorking(ctx context.Context, orgID, taskI
 		if err := tx.QueryRow(ctx,
 			`SELECT channel_id::text, project_id::text
 			 FROM channel_tasks
-			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
+			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL FOR UPDATE`,
 			taskID, orgID,
 		).Scan(&channelID, &projectID); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -1048,7 +1068,7 @@ func (s *Store) RetireTaskSwarm(ctx context.Context, orgID, taskID string) error
 		if err := tx.QueryRow(ctx,
 			`SELECT channel_id::text, project_id::text
 			 FROM channel_tasks
-			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
+			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL FOR UPDATE`,
 			taskID, orgID,
 		).Scan(&channelID, &projectID); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {

@@ -1291,6 +1291,10 @@ func registerExternalHarnessCallbacks(
 		headless := isHeadlessExternalRun(ctx, pool, req)
 		exactMachine := req.Metadata["destination_machine"]
 		if req.Metadata["worktree_base"] != "" && req.MachineID != "" {
+			if exactMachine != "" && exactMachine != req.MachineID {
+				WriteError(w, http.StatusConflict, "executor_mismatch", "worktree and session belong to different machines")
+				return
+			}
 			exactMachine = req.MachineID
 		}
 		if exactMachine != "" && (!headless || pool == nil) {
@@ -1314,10 +1318,15 @@ func registerExternalHarnessCallbacks(
 		if pool != nil && strings.TrimSpace(machineID) != "" {
 			if req.Metadata != nil {
 				if memberID := strings.TrimSpace(req.Metadata["swarm_member_id"]); crypto.IsUUID(memberID) {
-					_, _ = pool.Exec(ctx,
-						`UPDATE task_swarm_members SET machine_id = $2, updated_at = now() WHERE id = $1::uuid AND org_id = $3::uuid`,
+					tag, bindErr := pool.Exec(ctx,
+						`UPDATE task_swarm_members SET machine_id = $2, updated_at = now()
+						 WHERE id = $1::uuid AND org_id = $3::uuid AND (worktree_base='' OR machine_id='' OR machine_id=$2)`,
 						memberID, strings.TrimSpace(machineID), req.OrgID,
 					)
+					if bindErr != nil || tag.RowsAffected() != 1 {
+						WriteError(w, http.StatusConflict, "executor_binding_failed", "cannot bind swarm member to executor")
+						return
+					}
 				} else if crypto.IsUUID(req.ChatID) {
 					_, _ = pool.Exec(ctx,
 						`UPDATE task_swarm_members SET machine_id = $2, updated_at = now() WHERE chat_id = $1::uuid AND org_id = $3::uuid`,

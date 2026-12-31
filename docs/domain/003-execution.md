@@ -156,10 +156,15 @@ or submit a result. A Member with Task write access answers by replying to
 the question on the Task Message Board. The reply wakes the requesting
 worker. A decision does not grant Tool approval. A worker waits for active
 native children, human answers, and acknowledgement of child results before
-submission. A rejected result leaves the assignment open. Only the direct
+submission. An external worker without the assignment tool can submit the assignment ID
+and result as a JSON object in its final reply. Progress text leaves work open.
+A rejected result leaves the assignment open. Only the direct
 supervisor can acknowledge it. Guild retries missed start and result
-notifications. Closing a Task as done requires settled, acknowledged
-assignments and no active native children.
+notifications, interrupted assignments after resume, and pending human answers.
+Retirement cannot acknowledge a descendant's unread result. A cancellation
+inside a retired subtree needs no acknowledgement from its retired supervisor.
+Closing a Task as done requires settled assignments, acknowledged results,
+and no active native children.
 
 A new worker can receive a completed result selected by its supervisor
 from the same Task. The recipient reads it through the assignment tool.

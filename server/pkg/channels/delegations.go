@@ -82,7 +82,8 @@ func (s *Store) ContinueDelegation(ctx context.Context, org, task, parent, worke
 		if tag.RowsAffected() != 1 {
 			return errors.New("worker unavailable or previous assignment unacknowledged")
 		}
-		if err := tx.QueryRow(ctx, `INSERT INTO swarm_delegations(org_id,task_id,supervisor_id,worker_id,brief,output_schema) VALUES($1,$2,$3,$4,$5,$6) RETURNING id::text`, org, task, parent, worker, brief, schema).Scan(&id); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO swarm_delegations(org_id,task_id,supervisor_id,worker_id,brief,output_schema,destination_machine)
+ SELECT $1,$2,$3,$4,$5,$6,coalesce((SELECT destination_machine FROM swarm_delegations WHERE worker_id=$4 ORDER BY created_at DESC LIMIT 1),'') RETURNING id::text`, org, task, parent, worker, brief, schema).Scan(&id); err != nil {
 			return err
 		}
 		return notifyTasksChanged(ctx, tx, org, channel, project, task)
@@ -147,7 +148,7 @@ func (m *SwarmMonitor) recoverResults(ctx context.Context) error {
  JOIN channel_tasks t ON t.id=d.task_id
  WHERE d.acknowledged_at IS NULL AND (
  (d.settled_at IS NOT NULL AND p.status='idle') OR
- (d.outcome IS NULL AND d.started_at IS NULL AND w.status='idle' AND p.status IN ('working','idle')))
+ (d.outcome IS NULL AND (d.started_at IS NULL OR d.answer_pending OR d.resume_pending) AND w.status='idle' AND p.status IN ('working','idle')))
  AND coalesce(d.last_notified_at,d.settled_at,d.created_at)<$1
  AND NOT t.swarm_paused AND t.deleted_at IS NULL AND c.deleted_at IS NULL
  AND t.status NOT IN ('blocked','done','cancelled') FOR UPDATE OF d SKIP LOCKED
@@ -188,7 +189,7 @@ func (s *Store) AskDecision(ctx context.Context, org, task, worker, id, body str
  SELECT gen_random_uuid(),org_id,task_id,'comment',profile_id,handle,id,handle,$4 FROM task_swarm_members WHERE org_id=$1 AND task_id=$2 AND id=$3 AND status IN ('working','idle') RETURNING id::text`, org, task, worker, "Decision requested: "+body).Scan(&comment); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `UPDATE swarm_delegations SET question_id=$5,answer_id=NULL WHERE org_id=$1 AND task_id=$2 AND worker_id=$3 AND id=$4 AND outcome IS NULL AND (question_id IS NULL OR answer_id IS NOT NULL)`, org, task, worker, id, comment)
+		tag, err := tx.Exec(ctx, `UPDATE swarm_delegations SET question_id=$5,answer_id=NULL,answer_pending=false WHERE org_id=$1 AND task_id=$2 AND worker_id=$3 AND id=$4 AND outcome IS NULL AND (question_id IS NULL OR answer_id IS NOT NULL)`, org, task, worker, id, comment)
 		if err != nil {
 			return err
 		}

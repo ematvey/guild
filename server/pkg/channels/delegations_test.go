@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"guild.dev/server/pkg/channels"
+	"guild.dev/server/pkg/crypto"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRecursiveAssignmentSettlement(t *testing.T) {
@@ -68,6 +70,9 @@ func TestRecursiveAssignmentSettlement(t *testing.T) {
 	check(err)
 	list(leaf.ID, "Option two")
 	check(submit(leaf, "ok"))
+	if _, err := s.SetSwarmMemberStatus(ctx, org, user, false, task.ID, mid.ID, "done"); err == nil {
+		t.Fatal("retirement discarded unread child result")
+	}
 	list(lead.ID, "result_available")
 	ack := func(parent, id string) error { return s.AcknowledgeDelegation(ctx, org, task.ID, parent, id) }
 	if ack(lead.ID, leaf.DelegationID) == nil || submit(mid, "early") == nil {
@@ -134,5 +139,157 @@ func TestDelegationSubtreeControl(t *testing.T) {
 	_, err = s.AddSwarmMember(ctx, org, task.ID, channels.AddSwarmMemberInput{ProfileID: profile, SupervisorID: lead.ID, OutputSchema: json.RawMessage(`{"$ref":"file:///unavailable"}`)})
 	if err == nil {
 		t.Fatal("accepted external schema")
+	}
+}
+
+func TestRecoverDelegationAnswerAndInterruptedTurn(t *testing.T) {
+	s, org, user, leadProfile, workerProfile, _, execSQL := setupSwarmsFixture(t)
+	ctx := context.Background()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	ch, err := s.Create(ctx, org, user, "decisions", "", nil)
+	check(err)
+	task, err := s.CreateTask(ctx, org, user, false, ch.ID, channels.CreateTaskInput{Title: "Decision", Status: "in_progress"})
+	check(err)
+	chat := crypto.UUIDv7()
+	execSQL(`INSERT INTO chats(id,org_id,user_id,title) VALUES($1,$2,$3,'Lead')`, chat, org, user)
+	lead, err := s.EnsureSwarmLead(ctx, org, task.ID, leadProfile, chat)
+	check(err)
+	w, err := s.AddSwarmMember(ctx, org, task.ID, channels.AddSwarmMemberInput{ProfileID: workerProfile, SupervisorID: lead.ID, Brief: "Review", DestinationMachine: "team-a"})
+	check(err)
+	claim := func() *channels.TaskSwarmMember {
+		m, ok, err := s.ClaimSwarmMemberForTurn(ctx, org, task.ID, w.ID)
+		check(err)
+		if !ok {
+			t.Fatal("claim failed")
+		}
+		return m
+	}
+	claim()
+	question, err := s.AskDecision(ctx, org, task.ID, w.ID, w.DelegationID, "Proceed?")
+	check(err)
+	_, _, _, err = s.CompleteSwarmMemberTurn(ctx, org, task.ID, w.ID, "idle", "")
+	check(err)
+	_, err = s.PostTaskCommentThreaded(ctx, org, user, false, task.ID, "Yes", question)
+	check(err)
+	dispatch := &recordingSwarmWakeDispatcher{}
+	now := time.Now().Add(time.Hour)
+	monitor := channels.NewSwarmMonitor(s, channels.RunProbeFunc(func(context.Context, channels.TaskSwarmMember) channels.RunProbeResult {
+		return channels.RunProbeResult{State: channels.RunProbeStateAlive}
+	}), dispatch, nil).WithClock(func() time.Time { return now })
+	sweep := func(n int) {
+		_, err := monitor.SweepOnce(ctx)
+		check(err)
+		for deadline := time.Now().Add(2 * time.Second); len(dispatch.snapshot()) < n && time.Now().Before(deadline); {
+			time.Sleep(time.Millisecond)
+		}
+		events := dispatch.snapshot()
+		if len(events) != n || events[n-1].MemberID != w.ID {
+			t.Fatalf("events %+v", events)
+		}
+	}
+	sweep(1)
+	if m := claim(); m.DecisionAnswer != "Yes" {
+		t.Fatalf("missing answer: %+v", m)
+	}
+	_, err = s.SetTaskSwarmPaused(ctx, org, user, false, task.ID, true)
+	check(err)
+	_, err = s.SetTaskSwarmPaused(ctx, org, user, false, task.ID, false)
+	check(err)
+	sweep(2)
+	if m := claim(); m.DestinationMachine != "team-a" {
+		t.Fatal("lost executor")
+	}
+	_, _, _, err = s.CompleteSwarmMemberTurn(ctx, org, task.ID, w.ID, "failed", "")
+	check(err)
+	if _, ok, err := s.ClaimSwarmMemberForTurn(ctx, org, task.ID, w.ID); err != nil || ok {
+		t.Fatal("failed worker restarted without continuation")
+	}
+	check(s.AcknowledgeDelegation(ctx, org, task.ID, lead.ID, w.DelegationID))
+	_, err = s.ContinueDelegation(ctx, org, task.ID, lead.ID, w.ID, "retry", nil)
+	check(err)
+	if claim().DestinationMachine != "team-a" {
+		t.Fatal("continuation lost executor")
+	}
+}
+
+func TestExplicitFinalReplySettlesAssignment(t *testing.T) {
+	s, org, user, _, _, profile, ch, _ := setupTasksFixture(t)
+	ctx := context.Background()
+	task, err := s.CreateTask(ctx, org, user, false, ch, channels.CreateTaskInput{Title: "Review", Status: "in_progress"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead, err := s.EnsureSwarmLead(ctx, org, task.ID, profile, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := s.AddSwarmMember(ctx, org, task.ID, channels.AddSwarmMemberInput{ProfileID: profile, SupervisorID: lead.ID, Brief: "Verify", OutputSchema: json.RawMessage(`{"type":"boolean"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &recordingSwarmRunner{replyFn: func(call swarmRunCall) channels.HeadlessRunResult {
+		if call.Metadata["swarm_member_id"] == w.ID {
+			return channels.HeadlessRunResult{Status: "completed", FinalText: `{"assignment_id":"` + w.DelegationID + `","result":true}`}
+		}
+		return channels.HeadlessRunResult{Status: "completed"}
+	}}
+	channels.NewAgentDispatcher(s, nil, runner, nil).DispatchSwarmMember(ctx, channels.SwarmDispatchEvent{OrgID: org, TaskID: task.ID, MemberID: w.ID, CallerUserID: user})
+	if err := s.AcknowledgeDelegation(ctx, org, task.ID, lead.ID, w.DelegationID); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(2 * time.Second); runner.count() < 2 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	if runner.count() != 2 {
+		t.Fatal("supervisor did not receive result")
+	}
+}
+
+func TestPauseRacesSwarmCompletion(t *testing.T) {
+	s, org, user, _, _, profile, ch, _ := setupTasksFixture(t)
+	ctx := context.Background()
+	task, err := s.CreateTask(ctx, org, user, false, ch, channels.CreateTaskInput{Title: "Pause", Status: "in_progress"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead, err := s.EnsureSwarmLead(ctx, org, task.ID, profile, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 12; i++ {
+		m, claimed, err := s.ClaimSwarmMemberForTurn(ctx, org, task.ID, lead.ID)
+		if err != nil || !claimed {
+			t.Fatalf("claim: %v", err)
+		}
+		start := make(chan struct{})
+		done := make(chan error, 2)
+		go func() {
+			<-start
+			_, _, _, err := s.CompleteSwarmMemberTurn(ctx, org, task.ID, lead.ID, "idle", "", m.TurnCount)
+			done <- err
+		}()
+		go func() {
+			<-start
+			_, err := s.UpdateSwarmMemberState(ctx, org, task.ID, lead.ID, "paused", "", false)
+			done <- err
+		}()
+		close(start)
+		for range 2 {
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		}
+		current, err := s.LookupSwarmMemberByID(ctx, org, task.ID, lead.ID)
+		if err != nil || current.Status != "paused" {
+			t.Fatalf("pause lost: %v %v", current, err)
+		}
+		if _, err := s.UpdateSwarmMemberState(ctx, org, task.ID, lead.ID, "idle", "", false); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

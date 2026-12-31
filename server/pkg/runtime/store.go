@@ -1242,17 +1242,21 @@ func (s *Store) ReserveSubagentRun(
 		}
 
 		// Serialize native reservations with assignment and task settlement.
-		var swarmTask string
-		err := tx.QueryRow(ctx, `SELECT t.id::text FROM channel_tasks t JOIN task_swarm_members m ON m.task_id=t.id
-			WHERE m.chat_id=$1 AND m.org_id=$2 ORDER BY m.updated_at DESC LIMIT 1 FOR UPDATE OF t`, in.ParentChatID, in.OrgID).Scan(&swarmTask)
+		var swarmTask, swarmMember string
+		err := tx.QueryRow(ctx, `WITH RECURSIVE ancestors(chat_id) AS (
+				SELECT $1::uuid UNION SELECT r.parent_chat_id FROM subagent_runs r
+				JOIN ancestors a ON r.child_chat_id=a.chat_id WHERE r.org_id=$2
+			)
+			SELECT t.id::text,m.id::text FROM channel_tasks t JOIN task_swarm_members m ON m.task_id=t.id
+			WHERE m.chat_id IN (SELECT chat_id FROM ancestors) AND m.org_id=$2 ORDER BY m.updated_at DESC LIMIT 1 FOR UPDATE OF t`, in.ParentChatID, in.OrgID).Scan(&swarmTask, &swarmMember)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		if swarmTask != "" {
 			var active bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM task_swarm_members m JOIN channel_tasks t ON t.id=m.task_id
-				WHERE m.chat_id=$1 AND t.id=$2 AND m.status IN ('idle','working') AND NOT t.swarm_paused
-				AND t.deleted_at IS NULL AND t.status NOT IN ('blocked','done','cancelled'))`, in.ParentChatID, swarmTask).Scan(&active); err != nil {
+				WHERE m.id=$1 AND t.id=$2 AND m.status IN ('idle','working') AND NOT t.swarm_paused
+				AND t.deleted_at IS NULL AND t.status NOT IN ('blocked','done','cancelled'))`, swarmMember, swarmTask).Scan(&active); err != nil {
 				return err
 			}
 			if !active {

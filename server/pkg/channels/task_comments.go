@@ -348,7 +348,7 @@ func (s *Store) PostTaskCommentThreaded(ctx context.Context, orgID, userID strin
 			return err
 		}
 		if parentPtr != nil {
-			if _, err := tx.Exec(ctx, `UPDATE swarm_delegations SET answer_id=$4 WHERE org_id=$1 AND task_id=$2 AND question_id=$3 AND outcome IS NULL AND answer_id IS NULL`, orgID, taskID, *parentPtr, commentID); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE swarm_delegations SET answer_id=$4, answer_pending=true, last_notified_at=now() WHERE org_id=$1 AND task_id=$2 AND question_id=$3 AND outcome IS NULL AND answer_id IS NULL`, orgID, taskID, *parentPtr, commentID); err != nil {
 				return err
 			}
 		}

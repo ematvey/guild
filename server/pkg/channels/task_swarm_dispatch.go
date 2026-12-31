@@ -2,6 +2,7 @@ package channels
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -233,6 +234,13 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	}
 	if member.DelegationID != "" {
 		fmt.Fprintf(&b, "\nAssignment %s: %s\nUse task_swarm_assignment to read the contract and submit the result. Ending a turn leaves the assignment open.\n", member.DelegationID, member.Brief)
+		if member.OutputContract != "" {
+			fmt.Fprintf(&b, "Result JSON Schema: %s\n", member.OutputContract)
+		}
+		fmt.Fprintf(&b, "If the assignment tool is unavailable, submit your final result as a single JSON object with assignment_id %q and a result field matching the contract. Other replies leave the assignment open.\n", member.DelegationID)
+	}
+	if member.DecisionAnswer != "" && (ev.TriggerMessage == nil || ev.TriggerMessage.Body != member.DecisionAnswer) {
+		fmt.Fprintf(&b, "\nHuman decision: %s\n", member.DecisionAnswer)
 	}
 	if trigger := strings.TrimSpace(ev.TriggerSummary); trigger != "" {
 		fmt.Fprintf(&b, "\nTrigger:\n%s\n", trigger)
@@ -256,7 +264,6 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 			b.WriteString("- As Lead, you may spawn workers with task_swarm_spawn_worker(task_id, profile_slug, handle, brief, title) and call channel_task_update(task_id, status) to move the task to blocked, needs_review, or done when converged.\n")
 		} else {
 			b.WriteString("- Share dead ends or blockers early with peers via DM or board post, and submit your assignment with task_swarm_assignment when complete. For unassigned work use task_swarm_set_status.\n")
-			b.WriteString("- If Guild MCP tools (task_swarm_*) are not exposed in your harness, do not search for them — simply run your required local commands/checks and return your complete, verified findings as your final response; Guild will automatically post your report to the Task Message Board and notify the Lead.\n")
 		}
 		b.WriteString("- If no further action is needed, stay concise and do not spam the board.\n")
 	}
@@ -285,6 +292,9 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	}
 	if member.WorktreeBase != "" {
 		metadata["worktree_base"] = member.WorktreeBase
+		if member.MachineID != "" {
+			metadata["destination_machine"] = member.MachineID
+		}
 	}
 	if member.ModelOverride != "" {
 		metadata["model"] = member.ModelOverride
@@ -326,6 +336,23 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		replyBody = strings.TrimSpace(res.FinalText)
 	}
 
+	// A tool-less harness can explicitly submit the same contract. Ordinary
+	// progress text must never settle a delegation.
+	var resultParent string
+	var rejection error
+	if !failed && member.DelegationID != "" && replyBody != "" {
+		var envelope struct {
+			ID     string          `json:"assignment_id"`
+			Result json.RawMessage `json:"result"`
+		}
+		if json.Unmarshal([]byte(replyBody), &envelope) == nil && envelope.ID == member.DelegationID && envelope.Result != nil {
+			var value any
+			if rejection = json.Unmarshal(envelope.Result, &value); rejection == nil {
+				resultParent, rejection = d.store.SubmitDelegation(postCtx, ev.OrgID, task.ID, member.ID, member.DelegationID, value)
+			}
+			replyBody = ""
+		}
+	}
 	// Preserve done/paused status if the agent or a human changed it during the turn,
 	// and atomically consume any coalesced pending_wakeup flag.
 	nextStatus := SwarmStatusIdle
@@ -353,6 +380,14 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		})
 	}
 
+	if resultParent != "" && rejection == nil {
+		go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{OrgID: ev.OrgID, TaskID: task.ID, MemberID: resultParent, CallerUserID: ev.CallerUserID, CallerIsAdmin: ev.CallerIsAdmin, TriggerSummary: "Read and acknowledge the submitted result for " + member.DelegationID + " using task_swarm_assignment."})
+		return
+	}
+	if rejection != nil && updatedMember.Status == SwarmStatusIdle {
+		hadPendingWakeup = true
+		pendingNote += "\nAssignment submission rejected: " + rejection.Error()
+	}
 	if updatedMember.Status == SwarmStatusDone && member.DelegationID != "" {
 		return
 	}

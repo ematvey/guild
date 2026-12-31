@@ -15,7 +15,9 @@ import (
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/mcptools"
+	"guild.dev/server/pkg/runtime"
 	"guild.dev/server/pkg/testutil"
+	"strings"
 )
 
 type spySwarmDispatcher struct {
@@ -210,6 +212,14 @@ func TestTaskSwarmMCPTools(t *testing.T) {
 	if statusResp["result"].(map[string]any)["isError"] == true {
 		t.Fatalf("task_swarm_set_status error: %+v", statusResp)
 	}
+	nativeChat := crypto.UUIDv7()
+	mustExec(`INSERT INTO chats(id,org_id,user_id,title) VALUES($1,$2,$3,'Native child')`, nativeChat, orgID, aliceID)
+	mustExec(`UPDATE subagent_runs SET child_chat_id=$1 WHERE id=$2`, nativeChat, native)
+	_, _, err = runtime.NewStore(pool).ReserveSubagentRun(ctx, runtime.SubagentRunRow{OrgID: orgID, ParentChatID: nativeChat, Role: "review", Prompt: "verify", Mode: "async"}, "", 0, 0)
+	if err == nil || !strings.Contains(err.Error(), "swarm supervisor is inactive") {
+		t.Fatalf("native grandchild bypassed retirement: %v", err)
+	}
+
 }
 
 func TestTaskSwarmMCPToolsACL(t *testing.T) {

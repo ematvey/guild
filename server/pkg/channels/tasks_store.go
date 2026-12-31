@@ -1242,7 +1242,8 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 				return err
 			}
 			var pending bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM swarm_delegations WHERE task_id=$1 AND org_id=$2 AND acknowledged_at IS NULL) OR EXISTS(SELECT 1 FROM active_swarm_children WHERE task_id=$1 AND org_id=$2)`, taskID, orgID).Scan(&pending); err != nil {
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM swarm_delegations d WHERE task_id=$1 AND org_id=$2 AND acknowledged_at IS NULL
+ AND (outcome IS DISTINCT FROM 'cancelled' OR EXISTS (SELECT 1 FROM task_swarm_members m WHERE m.id=d.supervisor_id AND m.status <> 'done'))) OR EXISTS(SELECT 1 FROM active_swarm_children WHERE task_id=$1 AND org_id=$2)`, taskID, orgID).Scan(&pending); err != nil {
 				return err
 			}
 			if pending {
