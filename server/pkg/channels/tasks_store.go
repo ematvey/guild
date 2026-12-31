@@ -1426,7 +1426,10 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 		if patch.ReviewAction != "" || patch.Status != nil {
 			var reviewer *string
 			var status string
-			if err := tx.QueryRow(ctx, `SELECT reviewer_user_id::text, status FROM channel_tasks WHERE id=$1 AND org_id=$2 AND deleted_at IS NULL FOR UPDATE`, taskID, orgID).Scan(&reviewer, &status); err != nil {
+			var activeReviewer bool
+			if err := tx.QueryRow(ctx, `SELECT reviewer_user_id::text, status,
+				EXISTS (SELECT 1 FROM users WHERE id=reviewer_user_id AND org_id=$2 AND active)
+				FROM channel_tasks WHERE id=$1 AND org_id=$2 AND deleted_at IS NULL FOR UPDATE`, taskID, orgID).Scan(&reviewer, &status, &activeReviewer); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					return errNotFound("no such task")
 				}
@@ -1434,6 +1437,9 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			}
 			target := derefStr(patch.Status)
 			if patch.ReviewAction != "" || target == "done" || (status == "needs_review" && target == "in_progress") {
+				if reviewer != nil && !activeReviewer {
+					return errForbidden("Reassign the inactive reviewer before review")
+				}
 				if err := checkReviewer(userID, patch.AgentInitiated || patch.ActorProfileID != "", reviewer); err != nil {
 					return err
 				}

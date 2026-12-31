@@ -175,3 +175,7 @@ requests. When a reviewer is named, only that Member can approve, request
 changes, move a Task from review back to work, or mark the Task done. An agent
 acting for that Member cannot sign off. Without a named role, the ordinary
 Task permissions apply.
+
+An inactive or inaccessible owner cannot receive questions. Writers then see
+the questions in their Inbox. An unavailable reviewer retains the sign-off
+requirement. The owner or creator sees the review request for reassignment.

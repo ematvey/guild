@@ -68,3 +68,41 @@ func TestTaskResponsibilityAndSignoff(t *testing.T) {
 		t.Fatal(updated)
 	}
 }
+
+func TestInactiveTaskRoles(t *testing.T) {
+	s, org, user, _, _, _, execSQL := setupSwarmsFixture(t)
+	ctx := context.Background()
+	ch, err := s.Create(ctx, org, user, "review", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := crypto.UUIDv7()
+	execSQL(`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1,$2,'bob@example.com','hash','admin')`, id, org)
+	execSQL(`INSERT INTO channel_access(channel_id,user_id,level) VALUES ($1,$2,'edit')`, ch.ID, id)
+	task, err := s.CreateTask(ctx, org, user, true, ch.ID, channels.CreateTaskInput{
+		Title: "Review", Status: "needs_review", OwnerUserID: &id, ReviewerUserID: &id,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := "done"
+	if _, err := s.UpdateTaskByID(ctx, org, id, true, task.ID, channels.UpdateTaskPatch{Status: &done, AgentInitiated: true}); err == nil {
+		t.Fatal("profileless agent signed off for reviewer")
+	}
+	execSQL(`UPDATE users SET active=false WHERE id=$1`, id)
+	stale, err := s.GetTaskByID(ctx, org, user, true, task.ID)
+	if err != nil || !stale.OwnerUnavailable || !stale.ReviewerUnavailable {
+		t.Fatalf("inactive responsibility not indicated: %+v %v", stale, err)
+	}
+	if _, err := s.UpdateTaskByID(ctx, org, id, true, task.ID, channels.UpdateTaskPatch{Status: &done}); err == nil {
+		t.Fatal("inactive reviewer signed off")
+	}
+	if _, err := s.UpdateTaskByID(ctx, org, user, true, task.ID, channels.UpdateTaskPatch{ReviewerUserID: &id}); err == nil {
+		t.Fatal("assigned inactive reviewer")
+	}
+	for _, p := range []channels.UpdateTaskPatch{{OwnerUserID: &user}, {ReviewerUserID: &user}, {Status: &done}} {
+		if _, err := s.UpdateTaskByID(ctx, org, user, true, task.ID, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
