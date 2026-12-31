@@ -39,7 +39,7 @@ class GuildHarnessSingleAgent(BaseAgent):
         profile_slug: str | None = None,
         machine_id: str | None = None,
         poll_interval_sec: float = 5.0,
-        timeout_sec: int = 900,
+        timeout_sec: int = 0,
         **kwargs: Any,
     ) -> None:
         super().__init__(logs_dir=logs_dir, model_name=model_name or REQUIRED_MODEL, *args, **kwargs)
@@ -114,7 +114,7 @@ class GuildHarnessSingleAgent(BaseAgent):
         replies: list[dict[str, Any]] = []
         agent_reply: dict[str, Any] | None = None
         timed_out = False
-        deadline = started + self._timeout_sec
+        deadline = (started + self._timeout_sec) if self._timeout_sec > 0 else None
         while True:
             await asyncio.sleep(self._poll_interval_sec)
             replies = await asyncio.to_thread(
@@ -131,7 +131,7 @@ class GuildHarnessSingleAgent(BaseAgent):
                     break
             if agent_reply is not None:
                 break
-            if time.monotonic() >= deadline:
+            if deadline is not None and time.monotonic() >= deadline:
                 timed_out = True
                 break
 

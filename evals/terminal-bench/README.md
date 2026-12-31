@@ -4,6 +4,8 @@ Harbor-based evaluation harness comparing **Single Agent** baselines (`pi-single
 
 ## Rules & Invariants
 
+- **Dedicated Team + isolated VM executor (32 GiB RAM cap)**: Provision a separate Guild Team linked to a dedicated, isolated VM executor (capped at **32 GiB RAM**, with `pi` and `guild-runner` installed inside the VM) for running evaluations, and explicitly instruct all eval workers about the 32 GiB VM RAM ceiling. Never run untrusted benchmark tasks directly on a shared workstation host.
+- **No wall-clock eval timeouts**: Default `timeout_sec = 0` (unbounded). Do not cut off active agents with arbitrary wall-clock timeouts; judge whether a model is stuck by inspecting live logs.
 - **End-to-end channel initiation**: Guild-backed evals (`guild-single`, `pi-swarm`, `guild-swarm`) MUST initiate tasks end-to-end by posting in a dedicated `#evals` channel tagging the coordinator or target agent (`[@Eval Coordinator](/mention/agent/<id>)` / `[@Eval Guild Single](/mention/agent/<id>)`), NEVER by calling `POST /api/v1/runs` directly or creating artificial personal Chats.
 - **Clean slate before reruns**: Before starting a fresh eval run after harness/topology changes, wipe prior eval tasks, eval channels, eval threads, eval swarms, and eval profiles on `guild-dev` and re-provision cleanly.
 - **Local DeepSeek only**: Every mode and every swarm member (Coordinator, Lead, Operator, Verifier) MUST run `deepseek-v4.1-flash`.

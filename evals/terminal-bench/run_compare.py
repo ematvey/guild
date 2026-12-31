@@ -343,7 +343,7 @@ def main() -> int:
     parser.add_argument("--jobs-dir", default="jobs/terminal-bench-compare")
     parser.add_argument("--run-id", default=datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S"))
     parser.add_argument("--concurrency", type=int, default=1)
-    parser.add_argument("--timeout-sec", type=int, default=900)
+    parser.add_argument("--timeout-sec", type=int, default=0, help="0 = unbounded (inspect logs to detect stuck models)")
     parser.add_argument("--thinking", default="medium")
     parser.add_argument("--api-url", default=os.environ.get("GUILD_API_URL", ""))
     parser.add_argument("--board-key", default=os.environ.get("GUILD_EVAL_BOARD", DEFAULT_BOARD_KEY))

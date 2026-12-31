@@ -34,7 +34,7 @@ class GuildSingleAgent(BaseAgent):
         pi_bin: str | None = None,
         provider: str = REQUIRED_PROVIDER,
         thinking: str = "medium",
-        timeout_sec: int = 900,
+        timeout_sec: int = 0,
         **kwargs: Any,
     ) -> None:
         super().__init__(logs_dir=logs_dir, model_name=model_name or REQUIRED_MODEL, *args, **kwargs)
@@ -112,11 +112,14 @@ class GuildSingleAgent(BaseAgent):
             )
 
             timed_out = False
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=self._timeout_sec)
-            except asyncio.TimeoutError:
-                timed_out = True
-                proc.kill()
+            if self._timeout_sec > 0:
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=self._timeout_sec)
+                except asyncio.TimeoutError:
+                    timed_out = True
+                    proc.kill()
+                    await proc.wait()
+            else:
                 await proc.wait()
 
         elapsed_sec = round(time.monotonic() - started, 2)

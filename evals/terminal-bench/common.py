@@ -121,6 +121,8 @@ def build_container_prompt(
         f"- To write files cleanly into the container, use `docker exec -i {container_id} tee /path/to/file <<'EOF'` "
         f"or `docker cp`.\n"
         "- Do NOT modify files on the host machine and do NOT stop, remove, or restart the container.\n"
+        "- **Memory limit (CRITICAL)**: The eval VM executor is capped at **32 GiB total RAM** (shared across concurrent tasks). "
+        "Keep memory usage bounded (avoid unbounded in-memory datasets, massive parallel compile jobs, or high-worker pools that could OOM the VM).\n"
         "- When finished, ensure all required files and services inside the container are left in the exact final state "
         "expected by the task verifier, then summarize your verified result.\n\n"
         "## Task Instruction\n\n"

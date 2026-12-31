@@ -49,7 +49,7 @@ class GuildSwarmAgent(BaseAgent):
         harness: str = "pi",
         machine_id: str | None = None,
         poll_interval_sec: float = 5.0,
-        timeout_sec: int = 900,
+        timeout_sec: int = 0,
         **kwargs: Any,
     ) -> None:
         super().__init__(logs_dir=logs_dir, model_name=model_name or REQUIRED_MODEL, *args, **kwargs)
@@ -140,7 +140,7 @@ class GuildSwarmAgent(BaseAgent):
             container_id,
         )
 
-        deadline = started + self._timeout_sec
+        deadline = (started + self._timeout_sec) if self._timeout_sec > 0 else None
         timed_out = False
         task_id: str | None = None
         channel_replies: list[dict[str, Any]] = []
@@ -167,7 +167,7 @@ class GuildSwarmAgent(BaseAgent):
                         break
             if task_id is not None:
                 break
-            if time.monotonic() >= deadline:
+            if deadline is not None and time.monotonic() >= deadline:
                 timed_out = True
                 break
 
@@ -198,7 +198,7 @@ class GuildSwarmAgent(BaseAgent):
                 else:
                     needs_review_idle_ticks = 0
 
-                if time.monotonic() >= deadline:
+                if deadline is not None and time.monotonic() >= deadline:
                     timed_out = True
                     # Cancel the task on Guild so active swarm member turns are stopped
                     # immediately before Harbor tears down the Docker container.

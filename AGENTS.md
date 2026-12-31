@@ -208,14 +208,19 @@ only what the repo cannot tell you.
   exec policy and explicit `deny`/`never` rules (`docs/domain/003-execution.md`,
   `docs/SRS.md` `SRS-46a`). Unattended headless runs must be internal threads
   and never pollute a user's personal Chats sidebar.
-- **Run evaluations end-to-end through channels and coordinators.**
+- **Run evaluations end-to-end through channels, isolated VM executors, and no wall-clock timeouts.**
   Never initiate eval tasks by calling `POST /api/v1/runs` directly (creating
   artificial personal threads) or bypassing the channel/coordinator workflow.
   Initiate eval tasks end-to-end by posting in a dedicated channel tagging the
   coordinator (or target agent) so the real channel -> coordinator -> board
-  task -> swarm/agent -> reply path is exercised. Before rerunning after a
-  harness or topology change, wipe prior eval data on `guild-dev` and
-  re-provision cleanly.
+  task -> swarm/agent -> reply path is exercised. Always provision a dedicated
+  eval Team linked to a dedicated isolated VM executor (capped at 32 GiB RAM,
+  with `pi` and `guild-runner` set up inside the VM, and workers explicitly
+  instructed about the 32 GiB VM RAM ceiling) — never run untrusted benchmark
+  agents directly on a shared workstation host. Do not impose artificial wall-clock
+  timeouts on eval runs (`timeout_sec = 0`, unbounded); judge whether a model
+  is stuck by inspecting live logs. Before rerunning after a harness or
+  topology change, wipe prior eval data on `guild-dev` and re-provision cleanly.
 - **Documents and comments describe the present.** A document states what
   the system is and does now. It does not narrate a migration, name a
   retired component, explain why an earlier design was dropped, or carry a
