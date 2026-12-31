@@ -921,6 +921,7 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 	if leadMember != nil {
 		metadata["swarm_member_id"] = leadMember.ID
 		metadata["swarm_handle"] = leadMember.Handle
+		metadata["swarm_turn_count"] = fmt.Sprintf("%d", leadMember.TurnCount)
 		if swarm == nil && leadMember.ChatID != nil && strings.TrimSpace(*leadMember.ChatID) != "" {
 			metadata["chat_id"] = strings.TrimSpace(*leadMember.ChatID)
 		}

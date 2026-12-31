@@ -7,6 +7,7 @@ import (
 	"hash/fnv"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/restatedev/sdk-go"
@@ -388,11 +389,27 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 	}
 	if metadata != nil && a.Store != nil && a.Store.Pool != nil {
 		if memberID := strings.TrimSpace(metadata["swarm_member_id"]); crypto.IsUUID(memberID) {
+			var consumedAt *time.Time
+			if raw := strings.TrimSpace(metadata["swarm_consumed_at"]); raw != "" {
+				if ts, pErr := time.Parse(time.RFC3339Nano, raw); pErr == nil {
+					consumedAt = &ts
+				}
+			}
+			hasMoreUnread := strings.EqualFold(strings.TrimSpace(metadata["swarm_has_more_unread"]), "true")
 			_, _ = a.Store.Pool.Exec(ctx,
 				`UPDATE task_swarm_members
-				 SET admission_pending = FALSE
+				 SET admission_pending = FALSE,
+				     last_consumed_message_at = CASE
+				       WHEN $3::timestamptz IS NOT NULL THEN GREATEST(COALESCE(last_consumed_message_at, to_timestamp(0)), $3::timestamptz)
+				       ELSE last_consumed_message_at
+				     END,
+				     pending_wakeup = CASE WHEN $4 THEN TRUE ELSE pending_wakeup END,
+				     pending_wakeup_note = CASE
+				       WHEN $4 AND pending_wakeup_note = '' THEN 'Remaining unread board messages & DMs'
+				       ELSE pending_wakeup_note
+				     END
 				 WHERE id = $1::uuid AND org_id = $2::uuid`,
-				memberID, org,
+				memberID, org, consumedAt, hasMoreUnread,
 			)
 		}
 	}

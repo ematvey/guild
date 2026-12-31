@@ -204,12 +204,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	if !hasMoreUnread && ev.TriggerMessage != nil && ev.TriggerMessage.CreatedAt.After(maxConsumedAt) {
 		maxConsumedAt = ev.TriggerMessage.CreatedAt
 	}
-	if !maxConsumedAt.IsZero() && maxConsumedAt.After(prevConsumedAt) {
-		_ = d.store.AdvanceSwarmMemberConsumedAt(runCtx, ev.OrgID, ev.TaskID, member.ID, maxConsumedAt)
-	}
-	if hasMoreUnread {
-		_, _ = d.store.MarkSwarmMemberPendingWakeupWithCaller(runCtx, ev.OrgID, ev.TaskID, member.ID, "Remaining unread board messages & DMs", ev.CallerUserID, ev.CallerIsAdmin)
-	}
+	shouldAdvanceConsumedAt := !maxConsumedAt.IsZero() && maxConsumedAt.After(prevConsumedAt)
 	if len(msgsToShow) > 0 {
 		if isResumed {
 			b.WriteString("\nNew board messages & DMs since your last turn:\n")
@@ -280,12 +275,19 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	}
 
 	metadata := map[string]string{
-		"source":          "task_swarm",
-		"internal":        "true",
-		"session_mode":    "per_task",
-		"task_id":         task.ID,
-		"swarm_member_id": member.ID,
-		"swarm_handle":    member.Handle,
+		"source":           "task_swarm",
+		"internal":         "true",
+		"session_mode":     "per_task",
+		"task_id":          task.ID,
+		"swarm_member_id":  member.ID,
+		"swarm_handle":     member.Handle,
+		"swarm_turn_count": fmt.Sprintf("%d", member.TurnCount),
+	}
+	if shouldAdvanceConsumedAt {
+		metadata["swarm_consumed_at"] = maxConsumedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if hasMoreUnread {
+		metadata["swarm_has_more_unread"] = "true"
 	}
 	if threadTitle != "" {
 		metadata["thread_title"] = threadTitle
@@ -358,6 +360,16 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 			}
 			replyBody = ""
 		}
+	}
+	// Advance the consumed-message watermark only after RunProfile succeeded/ran
+	// (idempotent with HeadlessAdapter.Start's post-Submit update; if server
+	// restarted before durable admission, the watermark stays untouched so
+	// recovery re-delivers the unread batch).
+	if shouldAdvanceConsumedAt && err == nil {
+		_ = d.store.AdvanceSwarmMemberConsumedAt(postCtx, ev.OrgID, ev.TaskID, member.ID, maxConsumedAt)
+	}
+	if hasMoreUnread && err == nil {
+		_, _ = d.store.MarkSwarmMemberPendingWakeupWithCaller(postCtx, ev.OrgID, ev.TaskID, member.ID, "Remaining unread board messages & DMs", ev.CallerUserID, ev.CallerIsAdmin)
 	}
 	// Preserve done/paused status if the agent or a human changed it during the turn,
 	// and atomically consume any coalesced pending_wakeup flag.

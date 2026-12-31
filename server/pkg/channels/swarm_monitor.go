@@ -437,28 +437,20 @@ func (m *SwarmMonitor) reconcileUnadmittedClaim(ctx context.Context, c workingSw
 	if m == nil || m.store == nil || m.store.pool == nil || !c.admissionPending {
 		return false
 	}
-	claimBoundary := c.member.LastActivityAt
-	if claimBoundary.IsZero() {
-		claimBoundary = c.member.CreatedAt
-	}
-	// Check whether a turn was actually admitted for this claim (with a 5s clock
-	// slack) before concluding admission never occurred.
+	// Check whether a turn was durably admitted specifically for this claim
+	// (matching exact task_id + swarm_member_id + swarm_turn_count) rather than
+	// relying on timestamp proximity, which could mistake a recently completed
+	// previous turn for the current claim.
 	var admitted bool
 	_ = m.store.pool.QueryRow(ctx,
 		`SELECT EXISTS (
 			SELECT 1 FROM turn_commands
 			WHERE org_id = $1::uuid
 			  AND request->'metadata'->>'task_id' = $2::text
-			  AND (
-			    COALESCE(request->'metadata'->>'swarm_member_id', '') = ''
-			    OR request->'metadata'->>'swarm_member_id' = $3::text
-			  )
-			  AND (
-			    created_at >= $4
-			    OR (status IN ('pending', 'submitted', 'running') AND finished_at IS NULL)
-			  )
+			  AND request->'metadata'->>'swarm_member_id' = $3::text
+			  AND request->'metadata'->>'swarm_turn_count' = $4::text
 		)`,
-		c.member.OrgID, c.member.TaskID, c.member.ID, claimBoundary.Add(-5*time.Second),
+		c.member.OrgID, c.member.TaskID, c.member.ID, fmt.Sprintf("%d", c.member.TurnCount),
 	).Scan(&admitted)
 	if admitted {
 		_, _ = m.store.pool.Exec(ctx,
