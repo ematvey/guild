@@ -524,6 +524,10 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 	thoughtLevel := firstNonEmpty(metaThought, prevThought)
 	pool := firstNonEmpty(metaPool, settings.MachinePool)
 
+	prevMsgCount := len(result.Messages)
+	_ = w.ensureContextMessages(ctx, in, settings, agentloop.ToolCatalog{}, result, 0)
+	newContextMsgs := result.Messages[prevMsgCount:]
+
 	effectiveSystemPrompt := strings.TrimSpace(settings.SystemPrompt)
 	if memCtx := strings.TrimSpace(settings.AgentMemoryContext); memCtx != "" {
 		if effectiveSystemPrompt != "" {
@@ -532,8 +536,35 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 			effectiveSystemPrompt = memCtx
 		}
 	}
+	for _, block := range dynamicContextBlocks(in, settings, agentloop.ToolCatalog{}, result.StartedAt) {
+		if c := strings.TrimSpace(block.content); c != "" {
+			if effectiveSystemPrompt != "" {
+				effectiveSystemPrompt += "\n\n" + c
+			} else {
+				effectiveSystemPrompt = c
+			}
+		}
+	}
 
-	currentPrompt := buildExternalHarnessPrompt(in.Text, effectiveSystemPrompt, resumeSessionID)
+	turnInputText := in.Text
+	if strings.TrimSpace(resumeSessionID) != "" && len(newContextMsgs) > 0 {
+		var ctxParts []string
+		for _, m := range newContextMsgs {
+			if txt := strings.TrimSpace(m.Text); txt != "" {
+				ctxParts = append(ctxParts, txt)
+			}
+		}
+		if len(ctxParts) > 0 {
+			joined := strings.Join(ctxParts, "\n\n")
+			if strings.TrimSpace(turnInputText) != "" {
+				turnInputText = joined + "\n\n" + turnInputText
+			} else {
+				turnInputText = joined
+			}
+		}
+	}
+
+	currentPrompt := buildExternalHarnessPrompt(turnInputText, effectiveSystemPrompt, resumeSessionID)
 	fallbackPrompt := ""
 	if strings.TrimSpace(resumeSessionID) != "" {
 		fallbackPrompt = buildExternalHarnessFallbackPrompt(in.Text, effectiveSystemPrompt, in.Messages)

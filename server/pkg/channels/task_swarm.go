@@ -858,11 +858,20 @@ func (s *Store) CompleteSwarmMemberTurn(ctx context.Context, orgID, taskID, memb
 
 // UpdateSwarmMemberState updates a swarm member's status and/or chat_id and optionally increments turn_count.
 func (s *Store) UpdateSwarmMemberState(ctx context.Context, orgID, taskID, memberID, status, chatID string, incrementTurn bool) (TaskSwarmMember, error) {
+	updated, _, err := s.UpdateSwarmMemberStateWithWakeups(ctx, orgID, taskID, memberID, status, chatID, incrementTurn)
+	return updated, err
+}
+
+// UpdateSwarmMemberStateWithWakeups updates a swarm member's status and/or chat_id,
+// preserving pending_wakeup for interrupted working members on pause and returning
+// resumed wakeups when transitioning paused members back to idle.
+func (s *Store) UpdateSwarmMemberStateWithWakeups(ctx context.Context, orgID, taskID, memberID, status, chatID string, incrementTurn bool) (TaskSwarmMember, []SwarmResumeWakeup, error) {
 	if status != "" && !isValidSwarmStatus(status) {
-		return TaskSwarmMember{}, errBadRequest("invalid swarm status")
+		return TaskSwarmMember{}, nil, errBadRequest("invalid swarm status")
 	}
 	var updated TaskSwarmMember
 	var cancelled []string
+	var wakeups []SwarmResumeWakeup
 	var taskChatID *string
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var channelID, projectID *string
@@ -888,34 +897,153 @@ func (s *Store) UpdateSwarmMemberState(ctx context.Context, orgID, taskID, membe
 			turnInc = 1
 		}
 
-		tag, err := tx.Exec(ctx,
-			`UPDATE task_swarm_members
-			 SET status = CASE WHEN $4 <> '' THEN $4 ELSE status END,
-			     chat_id = COALESCE($5, chat_id),
-			     turn_count = turn_count + $6,
-			     last_activity_at = now(),
-			     updated_at = now()
-			 WHERE id = $1 AND task_id = $2 AND org_id = $3`,
-			memberID, taskID, orgID, status, chatIDPtr, turnInc,
-		)
-		if err != nil {
+		var prevStatus, prevRole, prevNote string
+		var prevPending bool
+		if err := tx.QueryRow(ctx,
+			`SELECT status, role, COALESCE(pending_wakeup, false), COALESCE(pending_wakeup_note, '')
+			 FROM task_swarm_members
+			 WHERE id = $1 AND task_id = $2 AND org_id = $3
+			 FOR UPDATE`,
+			memberID, taskID, orgID,
+		).Scan(&prevStatus, &prevRole, &prevPending, &prevNote); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errNotFound("no such swarm member")
+			}
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return errNotFound("no such swarm member")
+
+		switch status {
+		case SwarmStatusPaused:
+			if _, err := tx.Exec(ctx,
+				`UPDATE task_swarm_members
+				 SET status = 'paused',
+				     chat_id = COALESCE($4, chat_id),
+				     turn_count = turn_count + $5,
+				     pending_wakeup = CASE WHEN status = 'working' OR pending_wakeup THEN TRUE ELSE FALSE END,
+				     pending_wakeup_note = CASE
+				       WHEN pending_wakeup AND pending_wakeup_note <> '' THEN pending_wakeup_note
+				       WHEN status = 'working' THEN 'Swarm member resumed after your previous turn was paused. Continue your work on the task.'
+				       ELSE ''
+				     END,
+				     last_activity_at = now(),
+				     updated_at = now()
+				 WHERE id = $1 AND task_id = $2 AND org_id = $3`,
+				memberID, taskID, orgID, chatIDPtr, turnInc,
+			); err != nil {
+				return err
+			}
+		case SwarmStatusIdle:
+			if _, err := tx.Exec(ctx,
+				`UPDATE task_swarm_members
+				 SET status = 'idle',
+				     chat_id = COALESCE($4, chat_id),
+				     turn_count = turn_count + $5,
+				     pending_wakeup = FALSE,
+				     pending_wakeup_note = '',
+				     last_activity_at = now(),
+				     updated_at = now()
+				 WHERE id = $1 AND task_id = $2 AND org_id = $3`,
+				memberID, taskID, orgID, chatIDPtr, turnInc,
+			); err != nil {
+				return err
+			}
+			if prevStatus == SwarmStatusPaused && prevPending {
+				wakeups = append(wakeups, SwarmResumeWakeup{
+					MemberID: memberID,
+					Role:     prevRole,
+					Note:     prevNote,
+				})
+			}
+		default:
+			if _, err := tx.Exec(ctx,
+				`UPDATE task_swarm_members
+				 SET status = CASE WHEN $4 <> '' THEN $4 ELSE status END,
+				     chat_id = COALESCE($5, chat_id),
+				     turn_count = turn_count + $6,
+				     last_activity_at = now(),
+				     updated_at = now()
+				 WHERE id = $1 AND task_id = $2 AND org_id = $3`,
+				memberID, taskID, orgID, status, chatIDPtr, turnInc,
+			); err != nil {
+				return err
+			}
 		}
+
 		if status == "paused" || status == "done" || status == "idle" {
-			rows, err := tx.Query(ctx, `WITH RECURSIVE subtree(id) AS (
+			switch status {
+			case "paused":
+				rows, err := tx.Query(ctx, `WITH RECURSIVE subtree(id) AS (
+ SELECT id FROM task_swarm_members WHERE supervisor_id=$1 AND task_id=$2 AND org_id=$3
+ UNION SELECT m.id FROM task_swarm_members m JOIN subtree s ON m.supervisor_id=s.id
+ ) UPDATE task_swarm_members
+ SET status='paused',
+     pending_wakeup = CASE WHEN status = 'working' OR pending_wakeup THEN TRUE ELSE FALSE END,
+     pending_wakeup_note = CASE
+       WHEN pending_wakeup AND pending_wakeup_note <> '' THEN pending_wakeup_note
+       WHEN status = 'working' THEN 'Swarm member resumed after your previous turn was paused. Continue your work on the task.'
+       ELSE ''
+     END,
+     updated_at=now()
+ WHERE id IN (SELECT id FROM subtree) AND status NOT IN ('done','failed')
+ RETURNING coalesce(chat_id::text,'')`, memberID, taskID, orgID)
+				if err != nil {
+					return err
+				}
+				cancelled, err = pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					return err
+				}
+			case "idle":
+				rows, err := tx.Query(ctx, `WITH RECURSIVE subtree(id) AS (
+ SELECT id FROM task_swarm_members WHERE supervisor_id=$1 AND task_id=$2 AND org_id=$3
+ UNION SELECT m.id FROM task_swarm_members m JOIN subtree s ON m.supervisor_id=s.id
+ ), prev AS (
+ SELECT id, role, COALESCE(pending_wakeup, false) AS pending_wakeup, COALESCE(pending_wakeup_note, '') AS note
+ FROM task_swarm_members
+ WHERE id IN (SELECT id FROM subtree) AND status = 'paused'
+ FOR UPDATE
+ ), upd AS (
+ UPDATE task_swarm_members m
+ SET status='idle', pending_wakeup=false, pending_wakeup_note='', updated_at=now()
+ FROM prev
+ WHERE m.id = prev.id
+ RETURNING prev.id::text, prev.role, prev.pending_wakeup, prev.note
+ )
+ SELECT id, role, pending_wakeup, note FROM upd`, memberID, taskID, orgID)
+				if err != nil {
+					return err
+				}
+				defer rows.Close()
+				for rows.Next() {
+					var id, role, note string
+					var hadWakeup bool
+					if err := rows.Scan(&id, &role, &hadWakeup, &note); err != nil {
+						return err
+					}
+					if hadWakeup {
+						wakeups = append(wakeups, SwarmResumeWakeup{
+							MemberID: id,
+							Role:     role,
+							Note:     note,
+						})
+					}
+				}
+				if err := rows.Err(); err != nil {
+					return err
+				}
+			default:
+				rows, err := tx.Query(ctx, `WITH RECURSIVE subtree(id) AS (
  SELECT id FROM task_swarm_members WHERE supervisor_id=$1 AND task_id=$2 AND org_id=$3
  UNION SELECT m.id FROM task_swarm_members m JOIN subtree s ON m.supervisor_id=s.id
  ) UPDATE task_swarm_members SET status=$4, pending_wakeup=false,pending_wakeup_note='',updated_at=now()
- WHERE id IN (SELECT id FROM subtree) AND status NOT IN ('done','failed') AND ($4 <> 'idle' OR status='paused') RETURNING coalesce(chat_id::text,'')`, memberID, taskID, orgID, status)
-			if err != nil {
-				return err
-			}
-			cancelled, err = pgx.CollectRows(rows, pgx.RowTo[string])
-			if err != nil {
-				return err
+ WHERE id IN (SELECT id FROM subtree) AND status NOT IN ('done','failed') RETURNING coalesce(chat_id::text,'')`, memberID, taskID, orgID, status)
+				if err != nil {
+					return err
+				}
+				cancelled, err = pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					return err
+				}
 			}
 			if status == "done" {
 				var unread bool
@@ -950,7 +1078,7 @@ func (s *Store) UpdateSwarmMemberState(ctx context.Context, orgID, taskID, membe
 		return nil
 	})
 	if err != nil {
-		return TaskSwarmMember{}, err
+		return TaskSwarmMember{}, nil, err
 	}
 	if (status == "paused" || status == "done") && s.runCanceller != nil {
 		canceller := s.runCanceller
@@ -970,7 +1098,7 @@ func (s *Store) UpdateSwarmMemberState(ctx context.Context, orgID, taskID, membe
 			}()
 		}
 	}
-	return updated, nil
+	return updated, wakeups, nil
 }
 
 // SwarmResumeWakeup describes a swarm member whose active turn was interrupted
@@ -1090,14 +1218,22 @@ func (s *Store) SetTaskSwarmPausedWithWakeups(ctx context.Context, orgID, userID
 
 // SetSwarmMemberStatus updates a single swarm member's status after verifying write access.
 func (s *Store) SetSwarmMemberStatus(ctx context.Context, orgID, userID string, isAdmin bool, taskID, memberID, status string) (TaskSwarmMember, error) {
+	updated, _, err := s.SetSwarmMemberStatusWithWakeups(ctx, orgID, userID, isAdmin, taskID, memberID, status)
+	return updated, err
+}
+
+// SetSwarmMemberStatusWithWakeups updates a single swarm member's status after
+// verifying write access and returns any interrupted members that should be
+// redispatched when resuming from paused to idle.
+func (s *Store) SetSwarmMemberStatusWithWakeups(ctx context.Context, orgID, userID string, isAdmin bool, taskID, memberID, status string) (TaskSwarmMember, []SwarmResumeWakeup, error) {
 	task, err := s.GetTaskByID(ctx, orgID, userID, isAdmin, taskID)
 	if err != nil {
-		return TaskSwarmMember{}, err
+		return TaskSwarmMember{}, nil, err
 	}
 	if err := s.CheckTaskWritePermission(ctx, orgID, userID, isAdmin, task); err != nil {
-		return TaskSwarmMember{}, err
+		return TaskSwarmMember{}, nil, err
 	}
-	return s.UpdateSwarmMemberState(ctx, orgID, taskID, memberID, status, "", false)
+	return s.UpdateSwarmMemberStateWithWakeups(ctx, orgID, taskID, memberID, status, "", false)
 }
 
 // MarkSwarmMemberFailedIfWorking atomically transitions a member from 'working'
