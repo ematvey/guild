@@ -412,19 +412,15 @@ func TestWakeSwarmPeersIgnoresCodeMentionsAndClosedTasks(t *testing.T) {
 	}
 }
 
-func TestFormatSwarmLeadPromptSectionIncludesSizingJudgement(t *testing.T) {
+func TestSwarmLeadUsesConfiguredInstructions(t *testing.T) {
 	got := channels.FormatSwarmLeadPromptSection(&channels.AgentSwarm{
-		Label: "Research Swarm",
+		Label: "Research Swarm", Instructions: "Have a second analyst check the source data.",
 	}, "research-swarm-1", "research-lead-1")
 	for _, want := range []string{
 		"Swarm: Research Swarm",
 		"Swarm Instance: research-swarm-1",
 		"Your Lead Handle: @research-lead-1",
-		"Swarm sizing and judgement",
-		"Match swarm size to the task's complexity and risk",
-		"list_machines",
-		"without spawning a Verifier",
-		"Reserve independent Verifiers",
+		"Have a second analyst check the source data.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("FormatSwarmLeadPromptSection missing %q in:\n%s", want, got)
