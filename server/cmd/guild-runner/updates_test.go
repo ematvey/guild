@@ -20,6 +20,10 @@ import (
 
 // A test worker runs the actual runner entrypoint from the signed test binary.
 func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == "--launcher-info" {
+		main()
+		return
+	}
 	if os.Getenv("GUILD_RUNNER_TEST_WORKER") == "1" && os.Getenv("GUILD_RUNNER_WORKER_DIR") != "" {
 		connectorVersion = "2"
 		main()
@@ -147,4 +151,35 @@ func TestLauncherActivatesAndRollsBack(t *testing.T) {
 	}
 	launch("2", binary)
 	launch("3", []byte("broken"))
+}
+
+func TestLauncherUpgradePolicy(t *testing.T) {
+	keyed := launcherInfo{"42", "key"}
+	for _, tc := range []struct {
+		current, next launcherInfo
+		pin           string
+		want          bool
+	}{
+		{launcherInfo{"42", ""}, keyed, "", true},
+		{launcherInfo{"41", ""}, keyed, "", true},
+		{launcherInfo{"43", ""}, keyed, "", false},
+		{keyed, keyed, "", false},
+		{keyed, launcherInfo{"43", ""}, "", false},
+		{keyed, launcherInfo{"43", "other"}, "", false},
+		{keyed, launcherInfo{"43", "key"}, "42", false},
+		{keyed, launcherInfo{"43", "key"}, "", true},
+	} {
+		require.Equal(t, tc.want, shouldReplaceLauncher(tc.current, tc.next, tc.pin))
+	}
+}
+
+func TestInstallLauncherIdempotent(t *testing.T) {
+	dir := t.TempDir()
+	s := service{dir: dir, exe: filepath.Join(dir, "guild-runner.exe")}
+	changed, err := ensureLauncher(s)
+	require.NoError(t, err)
+	require.True(t, changed)
+	changed, err = ensureLauncher(s)
+	require.NoError(t, err)
+	require.False(t, changed)
 }

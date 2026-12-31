@@ -27,6 +27,10 @@ var connected = make(chan struct{})
 // The service entrypoint stays in place, including on Windows. It runs one
 // worker at a time and verifies every selected release again before execution.
 func handleUpdateCommand() bool {
+	if len(os.Args) == 2 && os.Args[1] == "--launcher-info" {
+		_ = json.NewEncoder(os.Stdout).Encode(launcherInfo{connectorVersion, connectorPublicKey})
+		return true
+	}
 	if len(os.Args) != 4 || os.Args[1] != "run" || os.Args[2] != "--config" {
 		return false
 	}

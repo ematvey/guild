@@ -3,7 +3,11 @@
 The installed `guild-runner run --config PATH` service has one stable launcher
 and one worker per registration. The launcher selects and verifies the worker
 on every start. This works on Windows without overwriting a running image.
-The launcher itself ships with the installation. A foreground runner launched
+The launcher itself ships with the installation. A trusted desktop attachment
+or standalone installation refreshes an older launcher on disk and can add a
+missing public key. A running service picks up this change on the next launch.
+An installation preserves existing keys, version pins and newer signed workers.
+A foreground runner launched
 without a registration file does not update itself.
 
 ## Sign a worker
