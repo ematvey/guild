@@ -690,6 +690,7 @@ func (s *Store) ClaimSwarmMemberForTurn(ctx context.Context, orgID, taskID, memb
 			`UPDATE task_swarm_members
 			 SET status = 'working',
 			     turn_count = turn_count + 1,
+			     admission_pending = TRUE,
 			     pending_wakeup = FALSE,
 			     pending_wakeup_note = '',
 			     pending_wakeup_caller_user_id = NULL,
@@ -887,6 +888,7 @@ func (s *Store) CompleteSwarmMemberTurnWithCaller(ctx context.Context, orgID, ta
 			`UPDATE task_swarm_members
 			 SET status = $4,
 			     chat_id = COALESCE($5, chat_id),
+			     admission_pending = FALSE,
 			     pending_wakeup = CASE WHEN $4 = 'paused' THEN pending_wakeup ELSE FALSE END,
 			     pending_wakeup_note = CASE WHEN $4 = 'paused' THEN pending_wakeup_note ELSE '' END,
 			     pending_wakeup_caller_user_id = CASE WHEN $4 = 'paused' THEN pending_wakeup_caller_user_id ELSE NULL END,

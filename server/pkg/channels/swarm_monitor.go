@@ -269,12 +269,13 @@ func (m *SwarmMonitor) WithClock(fn func() time.Time) *SwarmMonitor {
 }
 
 type workingSwarmCandidate struct {
-	member       TaskSwarmMember
-	callerUserID string
+	member           TaskSwarmMember
+	callerUserID     string
+	admissionPending bool
 }
 
-// SweepOnce probes all task_swarm_members in status = 'working' whose updated_at
-// is older than the startup grace window.
+// SweepOnce probes all task_swarm_members in status = 'working' whose stable
+// turn-claim boundary (last_activity_at) is older than the startup grace window.
 func (m *SwarmMonitor) SweepOnce(ctx context.Context) (reaped int, err error) {
 	if m == nil || m.store == nil || m.store.pool == nil || m.probe == nil {
 		return 0, nil
@@ -285,15 +286,15 @@ func (m *SwarmMonitor) SweepOnce(ctx context.Context) (reaped int, err error) {
 	}
 	cutoff := m.now().UTC().Add(-m.graceWindow)
 	rows, err := m.store.pool.Query(ctx,
-		`SELECT `+taskSwarmMemberSelect+`, COALESCE(ct.created_by_user_id::text, '')
+		`SELECT `+taskSwarmMemberSelect+`, COALESCE(ct.created_by_user_id::text, ''), COALESCE(m.admission_pending, FALSE)
 		 FROM task_swarm_members m
 		 JOIN channel_tasks ct ON ct.id = m.task_id
 		 LEFT JOIN profiles p ON p.id = m.profile_id
 		 WHERE m.status = 'working'
-		   AND m.updated_at < $1
+		   AND COALESCE(m.last_activity_at, m.updated_at) < $1
 		   AND ct.deleted_at IS NULL
 		   AND ct.swarm_paused = false
-		 ORDER BY m.updated_at ASC`,
+		 ORDER BY COALESCE(m.last_activity_at, m.updated_at) ASC`,
 		cutoff,
 	)
 	if err != nil {
@@ -330,6 +331,7 @@ func (m *SwarmMonitor) SweepOnce(ctx context.Context) (reaped int, err error) {
 			&c.member.UpdatedAt,
 			&c.member.DestinationMachine, &c.member.WorktreeBase, &c.member.SupervisorID, &c.member.DelegationID,
 			&c.callerUserID,
+			&c.admissionPending,
 		); err != nil {
 			return 0, err
 		}
@@ -340,6 +342,13 @@ func (m *SwarmMonitor) SweepOnce(ctx context.Context) (reaped int, err error) {
 	}
 
 	for _, c := range candidates {
+		// Recover claims where guild-server restarted after ClaimSwarmMemberForTurn
+		// committed but before RunProfile durably admitted a turn_commands row.
+		if c.admissionPending && m.reconcileUnadmittedClaim(ctx, c) {
+			reaped++
+			continue
+		}
+
 		// Reconcile any working member whose Restate turn already reached a terminal
 		// state in PostgreSQL (e.g. if guild-server restarted while the turn was in
 		// flight and lost the in-memory goroutine awaiting CompleteSwarmMemberTurn).
@@ -417,6 +426,90 @@ func (m *SwarmMonitor) SweepOnce(ctx context.Context) (reaped int, err error) {
 		}
 	}
 	return reaped, nil
+}
+
+// reconcileUnadmittedClaim recovers a working swarm member whose claim
+// committed before a server restart prevented RunProfile from durably admitting
+// a turn_commands row. If a matching turn_commands row actually exists (crash
+// between Submit and clearing admission_pending), it clears admission_pending
+// and lets normal terminal-turn reconciliation / probing handle it.
+func (m *SwarmMonitor) reconcileUnadmittedClaim(ctx context.Context, c workingSwarmCandidate) bool {
+	if m == nil || m.store == nil || m.store.pool == nil || !c.admissionPending {
+		return false
+	}
+	claimBoundary := c.member.LastActivityAt
+	if claimBoundary.IsZero() {
+		claimBoundary = c.member.CreatedAt
+	}
+	// Check whether a turn was actually admitted for this claim (with a 5s clock
+	// slack) before concluding admission never occurred.
+	var admitted bool
+	_ = m.store.pool.QueryRow(ctx,
+		`SELECT EXISTS (
+			SELECT 1 FROM turn_commands
+			WHERE org_id = $1::uuid
+			  AND request->'metadata'->>'task_id' = $2::text
+			  AND (
+			    COALESCE(request->'metadata'->>'swarm_member_id', '') = ''
+			    OR request->'metadata'->>'swarm_member_id' = $3::text
+			  )
+			  AND (
+			    created_at >= $4
+			    OR (status IN ('pending', 'submitted', 'running') AND finished_at IS NULL)
+			  )
+		)`,
+		c.member.OrgID, c.member.TaskID, c.member.ID, claimBoundary.Add(-5*time.Second),
+	).Scan(&admitted)
+	if admitted {
+		_, _ = m.store.pool.Exec(ctx,
+			`UPDATE task_swarm_members SET admission_pending = FALSE WHERE id = $1::uuid AND org_id = $2::uuid`,
+			c.member.ID, c.member.OrgID,
+		)
+		return false
+	}
+
+	chatID := ""
+	if c.member.ChatID != nil {
+		chatID = strings.TrimSpace(*c.member.ChatID)
+	}
+	updatedMember, hadPendingWakeup, pendingNote, pendingCallerUserID, pendingCallerIsAdmin, cerr := m.store.CompleteSwarmMemberTurnWithCaller(
+		ctx, c.member.OrgID, c.member.TaskID, c.member.ID, SwarmStatusIdle, chatID, c.member.TurnCount,
+	)
+	if cerr != nil {
+		return false
+	}
+	m.logger.Info("swarm monitor: recovered unadmitted swarm claim after restart",
+		"task_id", c.member.TaskID,
+		"member_id", c.member.ID,
+		"handle", c.member.Handle,
+		"member_status", updatedMember.Status,
+	)
+	if updatedMember.Status == SwarmStatusIdle && m.dispatcher != nil {
+		note := strings.TrimSpace(pendingNote)
+		if note == "" {
+			if hadPendingWakeup {
+				note = "New swarm updates arrived while your previous turn was restarting. Review the latest Task Message Board messages and continue."
+			} else {
+				note = "Retrying swarm turn after server restart before turn admission."
+			}
+		}
+		wakeupCallerUserID := c.callerUserID
+		wakeupCallerIsAdmin := true
+		if crypto.IsUUID(pendingCallerUserID) {
+			wakeupCallerUserID = pendingCallerUserID
+			wakeupCallerIsAdmin = pendingCallerIsAdmin
+		}
+		go m.dispatcher.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
+			OrgID:          c.member.OrgID,
+			TaskID:         c.member.TaskID,
+			MemberID:       c.member.ID,
+			CallerUserID:   wakeupCallerUserID,
+			CallerIsAdmin:  wakeupCallerIsAdmin,
+			TriggerSummary: note,
+			PostFinalText:  false,
+		})
+	}
+	return true
 }
 
 // reconcileTerminalTurn checks whether a working swarm member's bound chat

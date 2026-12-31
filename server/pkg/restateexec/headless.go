@@ -386,6 +386,16 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 	if err != nil {
 		return nil, nil, apiError(err)
 	}
+	if metadata != nil && a.Store != nil && a.Store.Pool != nil {
+		if memberID := strings.TrimSpace(metadata["swarm_member_id"]); crypto.IsUUID(memberID) {
+			_, _ = a.Store.Pool.Exec(ctx,
+				`UPDATE task_swarm_members
+				 SET admission_pending = FALSE
+				 WHERE id = $1::uuid AND org_id = $2::uuid`,
+				memberID, org,
+			)
+		}
+	}
 	return &command, profile, nil
 }
 
