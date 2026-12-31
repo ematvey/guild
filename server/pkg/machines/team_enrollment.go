@@ -70,5 +70,6 @@ func RedeemTeamEnrollmentTx(ctx context.Context, tx pgx.Tx, in TeamEnrollment) (
 			return "", 0, err
 		}
 	}
+	notifyTeamExecutorsSync(ctx, tx, orgID, in.MachineID)
 	return userID, generation, nil
 }

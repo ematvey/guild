@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"guild.dev/server/pkg/auth"
+	"guild.dev/server/pkg/bus/bustest"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/hub"
@@ -29,6 +30,13 @@ func TestTeamEnrollment(t *testing.T) {
 	exec(`INSERT INTO orgs(id,name) VALUES($1,'Example')`, org)
 	exec(`INSERT INTO users(id,org_id,email,password_hash,role) VALUES($1,$2,'alice@example.com','fixture','admin')`, admin, org)
 	exec(`INSERT INTO machines(machine_id,org_id,user_id) VALUES('existing',$1,$2)`, org, admin)
+	b, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(pool, b))
+	notifications := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(notifications.Close)
+	changes := make(chan string, 8)
+	defer notifications.Subscribe("guild_workspace_sync", func(_, payload string) { changes <- payload })()
+	require.NoError(t, b.Flush(ctx))
 	store := auth.NewStore(pool)
 	validator := &hubSessionValidatorAdapter{authStore: store}
 	access := connectorAccess{pool: pool, validator: validator, tickets: hub.NewTicketStore("", nil), user: func(h http.Handler) http.Handler { return h }}
@@ -66,6 +74,12 @@ func TestTeamEnrollment(t *testing.T) {
 	result := enroll(code, "fresh", 200)
 	require.Len(t, result, 2)
 	require.Equal(t, "fresh", result["machine_id"])
+	select {
+	case change := <-changes:
+		require.JSONEq(t, `{"resource":"team_executors","org_id":"`+org+`","entity_id":"fresh"}`, change)
+	case <-time.After(3 * time.Second):
+		t.Fatal("committed offline enrollment did not reach the workspace feed")
+	}
 	require.True(t, strings.HasPrefix(result["token"], "gmc_"))
 	enroll(code, "replay", 401)
 	var eligible bool

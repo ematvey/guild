@@ -56,6 +56,11 @@ func TestExecPolicyBaseRules(t *testing.T) {
 		{"ls\npwd", machines.DecisionPrompt},
 		{"echo hello > out.txt", machines.DecisionPrompt},
 		{"ls $(whoami)", machines.DecisionPrompt},
+		{"echo (Get-Date)", machines.DecisionPrompt},
+		{"echo @(Get-Date)", machines.DecisionPrompt},
+		{"echo {Get-Date}", machines.DecisionPrompt},
+		{"echo hello", machines.DecisionAllow},
+		{"shutdown (Get-Date)", machines.DecisionDeny},
 		// Forbidden segment inside a compound command STILL denies
 		{"date && shutdown -h now", machines.DecisionDeny},
 		{"ls\nreboot", machines.DecisionDeny},
