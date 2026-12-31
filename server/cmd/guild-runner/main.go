@@ -27,6 +27,7 @@ import (
 )
 
 type runnerConfig struct {
+	WorktreeRoots       []string
 	Personal            bool
 	HardwareFingerprint string
 	OSVersion           string
@@ -531,15 +532,19 @@ func (s *stringSliceFlag) Set(v string) error {
 	return nil
 }
 
-func parseRootSpec(spec string) string {
+func parseRootSpec(spec string) (folder string, isolationMode string) {
 	spec = strings.TrimSpace(spec)
+	isolationMode = "shared"
 	if idx := strings.LastIndex(spec, ":"); idx > 0 {
 		suffix := strings.ToLower(strings.TrimSpace(spec[idx+1:]))
-		if suffix == "worktree" || suffix == "rw" || suffix == "ro" {
+		if suffix == "worktree" {
+			isolationMode = "worktree"
+			spec = strings.TrimSpace(spec[:idx])
+		} else if suffix == "rw" || suffix == "ro" || suffix == "shared" {
 			spec = strings.TrimSpace(spec[:idx])
 		}
 	}
-	return spec
+	return spec, isolationMode
 }
 
 func enrollRunner(ctx context.Context, client *http.Client, serverURL, enrollToken, machineID, label string, roots []string, personal bool) (string, string, error) {
@@ -569,9 +574,10 @@ func enrollRunner(ctx context.Context, client *http.Client, serverURL, enrollTok
 	body := map[string]any{"code": strings.TrimSpace(enrollToken)}
 	if !personal {
 		path = "/api/v1/org/executors/enroll"
-		folders := make([]string, 0, len(roots))
+		folders := make([]machines.EnrollRootInput, 0, len(roots))
 		for _, root := range roots {
-			folders = append(folders, parseRootSpec(root))
+			folder, mode := parseRootSpec(root)
+			folders = append(folders, machines.EnrollRootInput{Folder: folder, IsolationMode: mode})
 		}
 		body["roots"] = folders
 		body["machine_id"] = machineID
@@ -637,7 +643,7 @@ func enrollRunner(ctx context.Context, client *http.Client, serverURL, enrollTok
 		return "", "", fmt.Errorf("register machine returned HTTP %d", regResp.StatusCode)
 	}
 	for _, rawRoot := range roots {
-		folder := parseRootSpec(rawRoot)
+		folder, _ := parseRootSpec(rawRoot)
 		if folder == "" {
 			continue
 		}
@@ -725,8 +731,18 @@ func runnerMain() error {
 	os.Unsetenv("GUILD_RUNNER_TOKEN")
 	resolvedMachineID := strings.TrimSpace(*machineID)
 	resolvedWorkdir := strings.TrimSpace(*workdir)
-	if resolvedWorkdir == "" && len(roots) > 0 {
-		resolvedWorkdir = parseRootSpec(roots[0])
+	var worktreeRoots []string
+	for _, spec := range roots {
+		folder, mode := parseRootSpec(spec)
+		if resolvedWorkdir == "" {
+			resolvedWorkdir = folder
+		}
+		if mode == "worktree" {
+			if *personal {
+				return errors.New("worktree isolation requires a Team Machine")
+			}
+			worktreeRoots = append(worktreeRoots, filepath.Clean(folder))
+		}
 	}
 
 	if enrollMode {
@@ -749,6 +765,7 @@ func runnerMain() error {
 		MachineLabel:   strings.TrimSpace(*machineLabel),
 		Token:          resolvedToken,
 		DefaultWorkdir: resolvedWorkdir,
+		WorktreeRoots:  worktreeRoots,
 		PollInterval:   time.Duration(max(5, *pollSec)) * time.Second,
 		EnabledHarness: strings.Split(*harnessesCSV, ","),
 		DiskMounts:     strings.Split(*mountsCSV, ","),

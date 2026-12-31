@@ -10,13 +10,19 @@ import (
 	"guild.dev/server/pkg/crypto"
 )
 
+type EnrollRootInput struct {
+	Folder        string `json:"folder"`
+	Label         string `json:"label,omitempty"`
+	IsolationMode string `json:"isolation_mode,omitempty"`
+}
+
 // TeamEnrollment carries host identity and approved folders. Authority,
 // ownership and scheduling policy come exclusively from the issued code.
 type TeamEnrollment struct {
-	Code      string   `json:"code"`
-	MachineID string   `json:"machine_id"`
-	Label     string   `json:"label"`
-	Roots     []string `json:"roots"`
+	Code      string            `json:"code"`
+	MachineID string            `json:"machine_id"`
+	Label     string            `json:"label"`
+	Roots     []EnrollRootInput `json:"roots"`
 }
 
 var teamMachineID = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]*$`)
@@ -28,12 +34,17 @@ func RedeemTeamEnrollmentTx(ctx context.Context, tx pgx.Tx, in TeamEnrollment) (
 	if !teamMachineID.MatchString(in.MachineID) || strings.ContainsRune(in.Label, 0) {
 		return "", 0, errBadRequest("invalid Machine identity")
 	}
-	for i, folder := range in.Roots {
-		folder = strings.TrimSpace(folder)
+	for i, root := range in.Roots {
+		folder := strings.TrimSpace(root.Folder)
+		if root.IsolationMode == "" {
+			in.Roots[i].IsolationMode = "shared"
+		} else if root.IsolationMode != "shared" && root.IsolationMode != "worktree" {
+			return "", 0, errBadRequest("invalid root isolation mode")
+		}
 		if !absoluteRoot.MatchString(folder) || strings.ContainsRune(folder, 0) || len(folder) > 1024 {
 			return "", 0, errBadRequest("invalid root folder")
 		}
-		in.Roots[i] = folder
+		in.Roots[i].Folder = folder
 	}
 	var orgID, userID, pool string
 	var generation int64
@@ -64,9 +75,13 @@ func RedeemTeamEnrollmentTx(ctx context.Context, tx pgx.Tx, in TeamEnrollment) (
 	if tag.RowsAffected() != 1 {
 		return "", 0, errConflict("machine_exists", "Machine ID already registered")
 	}
-	for _, folder := range in.Roots {
-		if _, err := tx.Exec(ctx, `INSERT INTO machine_roots(org_id,machine_id,label,folder)
-            VALUES($1,$2,$3,$4) ON CONFLICT (org_id,machine_id,folder) WHERE user_id IS NULL DO NOTHING`, orgID, in.MachineID, truncateUTF8(defaultRootLabel(folder), 120), folder); err != nil {
+	for _, root := range in.Roots {
+		label := strings.TrimSpace(root.Label)
+		if label == "" {
+			label = defaultRootLabel(root.Folder)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO machine_roots(org_id,machine_id,label,folder,isolation_mode)
+            VALUES($1,$2,$3,$4,$5) ON CONFLICT (org_id,machine_id,folder) WHERE user_id IS NULL DO NOTHING`, orgID, in.MachineID, truncateUTF8(label, 120), root.Folder, root.IsolationMode); err != nil {
 			return "", 0, err
 		}
 	}

@@ -21,7 +21,9 @@ environment from a secret store. Use a fresh token for each enrollment.
 - For a Team Machine, supply the one-use Team enrollment token issued by an
   administrator and run `guild-runner enroll --install --root /srv/projects`.
   The token determines pool, Team assignments and Channel access.
-- Repeat `--root` for additional folders. Omit `--install` to run in the
+- Repeat `--root` for additional folders. For Team Machines, use
+  `--root /srv/project:worktree` to give each chat a separate Git worktree
+  or an empty directory for a non-Git root. Omit `--install` to run in the
   foreground for this invocation. Record the Machine ID printed at enrollment.
 
 The service uses a systemd user unit on Linux, a LaunchAgent on macOS or a

@@ -566,6 +566,21 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 						}
 					}
 
+					workDir := strings.TrimSpace(runReq.WorkingDir)
+					if workDir == "" {
+						workDir = cfg.DefaultWorkdir
+					}
+					for _, wtRoot := range cfg.WorktreeRoots {
+						if workDir != "" && (filepath.Clean(workDir) == wtRoot || strings.HasPrefix(filepath.Clean(workDir), wtRoot+string(filepath.Separator))) {
+							if wtDir, wtErr := ensureChatWorktree(runCtx, wtRoot, runReq.ChatID); wtErr == nil {
+								runReq.WorkingDir = wtDir
+							} else {
+								emitHarnessEvent(requestID, map[string]any{"type": "error", "error": wtErr.Error()}, true)
+								return
+							}
+							break
+						}
+					}
 					res, runErr := sup.RunStream(runCtx, runReq, onEvent, onPerm)
 					if runErr != nil {
 						slog.Warn("harness acp stream failed", "stream_id", requestID, "chat_id", runReq.ChatID, "err", runErr)
@@ -784,6 +799,17 @@ func (link machineLink) dispatch(ctx context.Context, f wsMachineFrame) (string,
 		if strings.EqualFold(key, "folder") {
 			delete(args, key)
 		}
+	}
+	if mode, ok := args["isolation_mode"]; ok {
+		var isolation string
+		if json.Unmarshal(mode, &isolation) != nil || isolation != "worktree" || link.cfg.Personal {
+			return toolError(fmt.Errorf("invalid Team isolation mode"))
+		}
+		dir, err := ensureChatWorktree(ctx, f.Workdir, f.ChatID)
+		if err != nil {
+			return toolError(err)
+		}
+		f.Workdir = dir
 	}
 	args["folder"], _ = json.Marshal(f.Workdir)
 	payload, _ = json.Marshal(args)
@@ -1064,4 +1090,56 @@ func safeJoinUnder(baseDir, relPath string) (string, error) {
 		suffix = append(suffix, filepath.Base(probe))
 		probe = parent
 	}
+}
+
+var worktreeProvisionMu sync.Mutex
+
+// ensureChatWorktree provisions (or reuses) a per-chat isolated git worktree
+// (or isolated workspace directory for non-git roots) under <root>/.guild-worktrees/<chatID>.
+func ensureChatWorktree(ctx context.Context, rootDir, chatID string) (string, error) {
+	rootDir = filepath.Clean(strings.TrimSpace(rootDir))
+	if !validMachineRoot(rootDir) {
+		return "", fmt.Errorf("missing root directory for worktree isolation")
+	}
+	safeID := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			return r
+		}
+		return '_'
+	}, strings.TrimSpace(chatID))
+	if safeID == "" || safeID != chatID {
+		return "", fmt.Errorf("invalid chat ID for worktree")
+	}
+	wtBase := filepath.Join(rootDir, ".guild-worktrees")
+	wtDir := filepath.Join(wtBase, safeID)
+
+	worktreeProvisionMu.Lock()
+	defer worktreeProvisionMu.Unlock()
+
+	for _, dir := range []string{wtBase, wtDir} {
+		info, err := os.Lstat(dir)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("unsafe worktree directory")
+		}
+	}
+	if info, err := os.Stat(wtDir); err == nil && info.IsDir() {
+		return wtDir, nil
+	}
+	if err := os.MkdirAll(wtBase, 0o755); err != nil {
+		return "", fmt.Errorf("create worktree parent: %w", err)
+	}
+	if _, gitErr := os.Stat(filepath.Join(rootDir, ".git")); gitErr == nil {
+		cmd := exec.CommandContext(ctx, "git", "-C", rootDir, "worktree", "add", "--detach", wtDir, "HEAD")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return "", fmt.Errorf("git worktree add failed: %w: %s", err, strings.TrimSpace(string(out)))
+		}
+		return wtDir, nil
+	}
+	if err := os.MkdirAll(wtDir, 0o755); err != nil {
+		return "", fmt.Errorf("create isolated workspace dir: %w", err)
+	}
+	return wtDir, nil
 }

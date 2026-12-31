@@ -48,7 +48,7 @@ func TestTeamEnrollment(t *testing.T) {
 	}
 	enroll := func(code, id string, expected int) map[string]string {
 		t.Helper()
-		data, err := json.Marshal(machines.TeamEnrollment{Code: code, MachineID: id, Label: "Build", Roots: []string{"/build", "/build"}})
+		data, err := json.Marshal(machines.TeamEnrollment{Code: code, MachineID: id, Label: "Build", Roots: []machines.EnrollRootInput{{Folder: "/build", IsolationMode: "worktree"}, {Folder: "/build"}}})
 		require.NoError(t, err)
 		req := httptest.NewRequestWithContext(ctx, "POST", "/api/v1/org/executors/enroll", bytes.NewReader(data))
 		w := httptest.NewRecorder()
@@ -86,7 +86,7 @@ func TestTeamEnrollment(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM machines m JOIN machine_roots r USING(machine_id,org_id)
         WHERE m.machine_id='fresh' AND m.user_id=$1 AND m.org_id=$2 AND m.owner_kind='org'
           AND m.pool='build' AND m.allowed_teams=ARRAY['ops'] AND m.allow_channels
-          AND r.user_id IS NULL AND r.folder='/build')`, admin, org).Scan(&eligible))
+          AND r.user_id IS NULL AND r.folder='/build' AND r.isolation_mode='worktree')`, admin, org).Scan(&eligible))
 	require.True(t, eligible)
 	c, err := access.tickets.VerifyConnector(strings.TrimPrefix(result["token"], "gmc_"))
 	require.NoError(t, err)

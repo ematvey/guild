@@ -188,3 +188,30 @@ func TestHandleToolDispatch_ProjectReadRejectsOversizedFile(t *testing.T) {
 		t.Fatalf("expected oversized project_read to return isErr=true, got ok (%d bytes)", len(content))
 	}
 }
+
+func TestTeamWorktreeDispatch(t *testing.T) {
+	root := t.TempDir()
+	frame := wsMachineFrame{Name: "project_write", ChatID: "chat-a", Workdir: root, Args: json.RawMessage(`{"isolation_mode":"worktree","path":"sample.txt","content":"one","folder":"/ignored"}`)}
+	if msg, failed := (machineLink{}).dispatch(t.Context(), frame); failed {
+		t.Fatal(msg)
+	}
+	data, err := os.ReadFile(filepath.Join(root, ".guild-worktrees", "chat-a", "sample.txt"))
+	if err != nil || string(data) != "one" {
+		t.Fatalf("isolated write: %q %v", data, err)
+	}
+	frame.Name = "project_read"
+	frame.Args = json.RawMessage(`{"isolation_mode":"worktree","path":"sample.txt"}`)
+	if msg, failed := (machineLink{}).dispatch(t.Context(), frame); failed {
+		t.Fatal(msg)
+	}
+	for _, id := range []string{"chat-b", "", "../chat-a"} {
+		frame.ChatID = id
+		if _, failed := (machineLink{}).dispatch(t.Context(), frame); !failed {
+			t.Fatalf("chat %q read another chat's file", id)
+		}
+	}
+	frame.ChatID = "chat-a"
+	if _, failed := (machineLink{cfg: runnerConfig{Personal: true}}).dispatch(t.Context(), frame); !failed {
+		t.Fatal("personal connector accepted Team isolation")
+	}
+}

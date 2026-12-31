@@ -38,6 +38,7 @@ type MachineCallScope struct {
 	TurnID            string
 	MachineID         string
 	Folder            string
+	IsolationMode     string
 	ApprovalEventID   string
 	ExecPolicyAllowed bool
 	PreApproved       bool
@@ -351,13 +352,13 @@ func (h *ToolHandler) ToolDefinitions(allow, deny []string) []map[string]any {
 	return tools
 }
 
-func (h *ToolHandler) resolveApprovedRoot(ctx context.Context, orgID, userID, rootID string, channelOnly bool) (machineID, folder string, err error) {
+func (h *ToolHandler) resolveApprovedRoot(ctx context.Context, orgID, userID, rootID string, channelOnly bool) (machineID, folder, isolationMode string, err error) {
 	rootID = strings.TrimSpace(rootID)
 	if !crypto.IsUUID(rootID) {
-		return "", "", errors.New("root_id must be a valid approved folder UUID (call machine_list to see available root_id values)")
+		return "", "", "", errors.New("root_id must be a valid approved folder UUID (call machine_list to see available root_id values)")
 	}
 	err = h.pool.QueryRow(ctx,
-		`SELECT r.machine_id, r.folder
+		`SELECT r.machine_id, r.folder, COALESCE(r.isolation_mode, 'shared')
 		 FROM machine_roots r
 		 JOIN machines m ON m.machine_id = r.machine_id AND m.org_id = r.org_id
 		 WHERE r.id = $1::uuid AND r.org_id = $2 AND (
@@ -371,14 +372,14 @@ func (h *ToolHandler) resolveApprovedRoot(ctx context.Context, orgID, userID, ro
 		   ))
 		 )`,
 		rootID, orgID, userID, channelOnly,
-	).Scan(&machineID, &folder)
+	).Scan(&machineID, &folder, &isolationMode)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", "", errors.New("approved folder not found for this Member")
+		return "", "", "", errors.New("approved folder not found for this Member")
 	}
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
-	return machineID, folder, nil
+	return machineID, folder, isolationMode, nil
 }
 
 func (h *ToolHandler) execPolicyAllows(rawArgs json.RawMessage) bool {
@@ -445,7 +446,7 @@ func (h *ToolHandler) ExecuteToolWithPreApproval(
 		return h.execMachineList(ctx, orgID, userID, chatID, rootArg.RootID, rootArg.Path)
 	}
 
-	machineID, folder, err := h.resolveApprovedRoot(ctx, orgID, userID, rootArg.RootID, h.isChannelOriginatedChat(ctx, orgID, chatID))
+	machineID, folder, isolationMode, err := h.resolveApprovedRoot(ctx, orgID, userID, rootArg.RootID, h.isChannelOriginatedChat(ctx, orgID, chatID))
 	if err != nil {
 		return err.Error(), true
 	}
@@ -456,6 +457,7 @@ func (h *ToolHandler) ExecuteToolWithPreApproval(
 		TurnID:            turnID,
 		MachineID:         machineID,
 		Folder:            folder,
+		IsolationMode:     isolationMode,
 		ApprovalEventID:   receipt,
 		ExecPolicyAllowed: execAllowed,
 		PreApproved:       preApproved,
@@ -521,7 +523,7 @@ func (h *ToolHandler) execMachineList(ctx context.Context, orgID, userID, chatID
 		return marshalToolJSON(map[string]any{"machines": list}), false
 	}
 
-	machineID, folder, err := h.resolveApprovedRoot(ctx, orgID, userID, rootID, h.isChannelOriginatedChat(ctx, orgID, chatID))
+	machineID, folder, isolationMode, err := h.resolveApprovedRoot(ctx, orgID, userID, rootID, h.isChannelOriginatedChat(ctx, orgID, chatID))
 	if err != nil {
 		return err.Error(), true
 	}
@@ -533,12 +535,16 @@ func (h *ToolHandler) execMachineList(ctx context.Context, orgID, userID, chatID
 	} else {
 		rel = "."
 	}
+	listArgs := map[string]any{"list_dir": rel}
+	if isolationMode == "worktree" {
+		listArgs["isolation_mode"] = "worktree"
+	}
 	out, err := h.dispatcher.Dispatch(ctx, ToolDispatchRequest{
 		MachineID: machineID,
 		OrgID:     orgID,
 		ChatID:    chatID,
 		Tool:      daemonOpExec,
-		Args:      map[string]any{"list_dir": rel},
+		Args:      listArgs,
 		Workdir:   folder,
 		Timeout:   8 * time.Second,
 	})
@@ -582,12 +588,16 @@ func (h *ToolHandler) execMachineRead(ctx context.Context, scope *MachineCallSco
 		return "byte_limit must be >= 1", true
 	}
 
+	readArgs := map[string]any{"path": args.Path}
+	if scope.IsolationMode == "worktree" {
+		readArgs["isolation_mode"] = "worktree"
+	}
 	out, err := h.dispatcher.Dispatch(ctx, ToolDispatchRequest{
 		MachineID: scope.MachineID,
 		OrgID:     scope.OrgID,
 		ChatID:    scope.ChatID,
 		Tool:      daemonOpRead,
-		Args:      map[string]any{"path": args.Path},
+		Args:      readArgs,
 		Workdir:   scope.Folder,
 		Timeout:   8 * time.Second,
 	})
@@ -711,6 +721,9 @@ func (h *ToolHandler) execMachineWrite(ctx context.Context, scope *MachineCallSc
 		}
 	}
 
+	if scope.IsolationMode == "worktree" {
+		dispatchArgs["isolation_mode"] = "worktree"
+	}
 	out, err := h.dispatcher.Dispatch(ctx, ToolDispatchRequest{
 		MachineID: scope.MachineID,
 		OrgID:     scope.OrgID,
@@ -782,12 +795,16 @@ func (h *ToolHandler) execMachineEdit(ctx context.Context, scope *MachineCallSco
 		}
 	}
 
+	editReadArgs := map[string]any{"path": args.Path}
+	if scope.IsolationMode == "worktree" {
+		editReadArgs["isolation_mode"] = "worktree"
+	}
 	readOut, err := h.dispatcher.Dispatch(ctx, ToolDispatchRequest{
 		MachineID: scope.MachineID,
 		OrgID:     scope.OrgID,
 		ChatID:    scope.ChatID,
 		Tool:      daemonOpRead,
-		Args:      map[string]any{"path": args.Path},
+		Args:      editReadArgs,
 		Workdir:   scope.Folder,
 		Timeout:   8 * time.Second,
 	})
@@ -839,19 +856,23 @@ func (h *ToolHandler) execMachineEdit(ctx context.Context, scope *MachineCallSco
 	}
 
 	updatedB64 := base64.StdEncoding.EncodeToString([]byte(updated))
+	editWriteArgs := map[string]any{
+		"path":           args.Path,
+		"content":        updated,
+		"data_b64":       updatedB64,
+		"content_base64": updatedB64,
+	}
+	if scope.IsolationMode == "worktree" {
+		editWriteArgs["isolation_mode"] = "worktree"
+	}
 	writeOut, err := h.dispatcher.Dispatch(ctx, ToolDispatchRequest{
 		MachineID: scope.MachineID,
 		OrgID:     scope.OrgID,
 		ChatID:    scope.ChatID,
 		Tool:      daemonOpWrite,
-		Args: map[string]any{
-			"path":           args.Path,
-			"content":        updated,
-			"data_b64":       updatedB64,
-			"content_base64": updatedB64,
-		},
-		Workdir: scope.Folder,
-		Timeout: 10 * time.Second,
+		Args:      editWriteArgs,
+		Workdir:   scope.Folder,
+		Timeout:   10 * time.Second,
 	})
 	if err != nil {
 		return h.dispatchErrorText(err), true
@@ -922,18 +943,22 @@ func (h *ToolHandler) execMachineExec(ctx context.Context, scope *MachineCallSco
 		}
 	}
 
+	execArgs := map[string]any{
+		"cwd":        cwd,
+		"command":    args.Command,
+		"timeout_ms": timeoutMs,
+	}
+	if scope.IsolationMode == "worktree" {
+		execArgs["isolation_mode"] = "worktree"
+	}
 	out, err := h.dispatcher.Dispatch(ctx, ToolDispatchRequest{
 		MachineID: scope.MachineID,
 		OrgID:     scope.OrgID,
 		ChatID:    scope.ChatID,
 		Tool:      daemonOpExec,
-		Args: map[string]any{
-			"command":    args.Command,
-			"cwd":        cwd,
-			"timeout_ms": timeoutMs,
-		},
-		Workdir: scope.Folder,
-		Timeout: time.Duration(timeoutMs+2000) * time.Millisecond,
+		Args:      execArgs,
+		Workdir:   scope.Folder,
+		Timeout:   time.Duration(timeoutMs+2000) * time.Millisecond,
 	})
 	if err != nil {
 		return h.dispatchErrorText(err), true

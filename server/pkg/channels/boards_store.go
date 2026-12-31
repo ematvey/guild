@@ -708,7 +708,7 @@ func (s *Store) DeleteBoard(ctx context.Context, orgID, idOrKey string) error {
 		if tag.RowsAffected() == 0 {
 			return errNotFound("board not found")
 		}
-		return nil
+		return notifyTasksChanged(ctx, tx, orgID, nil, nil, "")
 	})
 	if err != nil {
 		return err

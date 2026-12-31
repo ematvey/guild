@@ -81,6 +81,12 @@ func mcpServersTopologyKey(servers []MCPServerConfig) string {
 		b.WriteString(s.Command)
 		b.WriteByte('|')
 		b.WriteString(strings.Join(s.Args, ","))
+		for _, h := range s.Headers {
+			b.WriteByte('|')
+			b.WriteString(h.Name)
+			b.WriteByte('=')
+			b.WriteString(h.Value)
+		}
 		b.WriteByte(';')
 	}
 	return b.String()
