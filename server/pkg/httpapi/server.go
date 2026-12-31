@@ -1256,6 +1256,12 @@ func NewApp(
 	channelsHandler.RegisterRoutes(apiMux)
 	channelsHandler.RegisterSwarmRoutes(apiMux)
 	channelsHandler.RegisterBoardRoutes(apiMux)
+	if internalKey != "" {
+		machinesHandler.WithRunnerSigningSecret(internalKey)
+		hubHandler.SetRunnerTokenVerifier(func(authHeader string) (string, string, bool) {
+			return machines.VerifyRunnerToken(internalKey, authHeader)
+		})
+	}
 	machinesHandler.RegisterRoutes(apiMux)
 	machinesHandler.RegisterAdminRoutes(apiMux, authHandler.RequireAdmin)
 	threadsHandler.RegisterRoutes(apiMux, authHandler.RequireUser)

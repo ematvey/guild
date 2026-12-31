@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -981,6 +982,90 @@ func (s *Store) CreateTeamEnrollmentToken(
 		Token:     secret,
 		ExpiresAt: expAt.UTC().Format(time.RFC3339Nano),
 	}, nil
+}
+
+// EnrollRootInput describes one approved folder root submitted during Team
+// Executor enrollment, including its isolation mode ('shared' or 'worktree').
+type EnrollRootInput struct {
+	Folder        string `json:"folder"`
+	Label         string `json:"label"`
+	IsolationMode string `json:"isolation_mode"`
+}
+
+// RedeemTeamEnrollmentToken atomically consumes an org Team Executor enrollment
+// token from pairing_tokens, registers the org-owned Team Executor with the
+// token's policy (org, pool, allowed_teams, allow_channels), and registers any
+// requested roots preserving their isolation_mode.
+func (s *Store) RedeemTeamEnrollmentToken(
+	ctx context.Context,
+	secret, machineID, label, requestedPool string,
+	roots []EnrollRootInput,
+) (*TeamExecutor, error) {
+	secret = strings.TrimSpace(secret)
+	if secret == "" {
+		return nil, errUnauthorized("missing enrollment token")
+	}
+	var (
+		orgID         string
+		creatorUserID string
+		tokPool       string
+		allowedTeams  []string
+		allowChannels bool
+	)
+	err := s.pool.QueryRow(ctx,
+		`UPDATE pairing_tokens SET used_at = now()
+		 WHERE secret_hash = $1
+		   AND owner_kind = 'org'
+		   AND used_at IS NULL
+		   AND expires_at > now()
+		 RETURNING org_id::text, user_id::text, COALESCE(pool, ''), COALESCE(allowed_teams, '{}'), COALESCE(allow_channels, FALSE)`,
+		crypto.SHA256HexString(secret),
+	).Scan(&orgID, &creatorUserID, &tokPool, &allowedTeams, &allowChannels)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errUnauthorized("invalid or expired enrollment token")
+	}
+	if err != nil {
+		return nil, err
+	}
+	pool := strings.TrimSpace(tokPool)
+	if pool == "" {
+		pool = strings.TrimSpace(requestedPool)
+	}
+	if strings.TrimSpace(machineID) == "" {
+		machineID = crypto.UUIDv7()
+	}
+	exec, err := s.RegisterTeamExecutor(ctx, orgID, creatorUserID, RegisterTeamExecutorInput{
+		MachineID:     strings.TrimSpace(machineID),
+		Label:         strings.TrimSpace(label),
+		Pool:          pool,
+		AllowedTeams:  allowedTeams,
+		AllowChannels: allowChannels,
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range roots {
+		folder := strings.TrimSpace(r.Folder)
+		if folder == "" {
+			continue
+		}
+		rootLabel := strings.TrimSpace(r.Label)
+		if rootLabel == "" {
+			rootLabel = filepath.Base(folder)
+		}
+		isoMode := strings.ToLower(strings.TrimSpace(r.IsolationMode))
+		if isoMode != "worktree" {
+			isoMode = "shared"
+		}
+		_, _ = s.pool.Exec(ctx,
+			`INSERT INTO machine_roots (id, org_id, user_id, machine_id, label, folder, isolation_mode)
+			 VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7)
+			 ON CONFLICT (org_id, machine_id, folder) DO UPDATE
+			   SET label = EXCLUDED.label, isolation_mode = EXCLUDED.isolation_mode`,
+			crypto.UUIDv7(), orgID, creatorUserID, exec.MachineID, rootLabel, folder, isoMode,
+		)
+	}
+	return exec, nil
 }
 
 // UpdateTeamExecutor updates configuration fields on an org-owned Team Executor.
