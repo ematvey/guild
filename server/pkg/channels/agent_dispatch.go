@@ -1063,7 +1063,8 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 					ev.Task.ID, ev.OrgID,
 				).Scan(&hasActiveDelegations)
 			}
-			if ownsTaskRun && ((swarm == nil && !hasActiveDelegations) || failed) {
+			pausedCancellation := leadFinalStatus == SwarmStatusPaused || current.SwarmPaused != 0
+			if ownsTaskRun && !pausedCancellation && ((swarm == nil && !hasActiveDelegations) || failed) {
 				nextStatus := "needs_review"
 				if failed {
 					nextStatus = "blocked"

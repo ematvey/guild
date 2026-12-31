@@ -352,12 +352,16 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 		}
 	}
 	modelOverride := ""
+	var projectID *string
 	if metadata != nil {
 		modelOverride = strings.TrimSpace(metadata["model"])
+		if pid := strings.TrimSpace(metadata["project_id"]); crypto.IsUUID(pid) {
+			projectID = &pid
+		}
 	}
 	command, err := a.Ingress.Submit(ctx, chat, SubmitRequest{
 		MessageID: crypto.UUIDv7(), OrgID: org, UserID: user, ChatID: chat, Kind: "headless_run",
-		Text: text, Principal: principal, ProfileID: &profile.ID, ModelOverride: modelOverride, AttachmentIDs: attachments, Unattended: unattended, Metadata: metadata,
+		Text: text, Principal: principal, ProfileID: &profile.ID, ProjectID: projectID, ModelOverride: modelOverride, AttachmentIDs: attachments, Unattended: unattended, Metadata: metadata,
 	})
 	if err != nil {
 		return nil, nil, apiError(err)
