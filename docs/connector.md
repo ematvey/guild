@@ -26,6 +26,13 @@ environment from a secret store. Use a fresh token for each enrollment.
   or an empty directory for a non-Git root. Omit `--install` to run in the
   foreground for this invocation. Record the Machine ID printed at enrollment.
 
+Foreground enrollment saves the scoped Machine credential and roots in
+`guild-runner/credentials.json` under the user's configuration directory.
+Unset `GUILD_RUNNER_TOKEN` and run `guild-runner` to reconnect. Use a distinct
+`--config PATH` or `GUILD_RUNNER_CONFIG` for each foreground registration.
+Pass `--config=""` to skip persistence. Installed services keep their own
+per-Machine configuration.
+
 The service uses a systemd user unit on Linux, a LaunchAgent on macOS or a
 login task on Windows. On a headless Linux server enable lingering for the
 service account if it must run after logout. The OS service manager supplies

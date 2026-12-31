@@ -663,6 +663,77 @@ func enrollRunner(ctx context.Context, client *http.Client, serverURL, enrollTok
 	return sessionTok, machineID, nil
 }
 
+type persistedRunnerCredentials struct {
+	Personal       bool     `json:"personal"`
+	ServerURL      string   `json:"server_url"`
+	MachineID      string   `json:"machine_id"`
+	MachineLabel   string   `json:"machine_label,omitempty"`
+	Token          string   `json:"token"`
+	DefaultWorkdir string   `json:"default_workdir,omitempty"`
+	WorktreeRoots  []string `json:"worktree_roots,omitempty"`
+}
+
+func defaultCredentialsPath() string {
+	if v := strings.TrimSpace(os.Getenv("GUILD_RUNNER_CONFIG")); v != "" {
+		return v
+	}
+	if dir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(dir) != "" {
+		return filepath.Join(dir, "guild-runner", "credentials.json")
+	}
+	return ""
+}
+
+func saveRunnerCredentials(path string, cfg runnerConfig) error {
+	if path == "" {
+		return nil
+	}
+	if !strings.HasPrefix(cfg.Token, "gmc_") {
+		return errors.New("expected a scoped connector credential")
+	}
+	raw, err := json.Marshal(persistedRunnerCredentials{
+		Personal:       cfg.Personal,
+		ServerURL:      cfg.ServerURL,
+		MachineID:      cfg.MachineID,
+		MachineLabel:   cfg.MachineLabel,
+		Token:          cfg.Token,
+		DefaultWorkdir: cfg.DefaultWorkdir,
+		WorktreeRoots:  cfg.WorktreeRoots,
+	})
+	if err != nil {
+		return err
+	}
+	return writePrivate(path, bytes.NewReader(raw), 0600)
+}
+
+func restoreRunnerCredentials(path string, cfg *runnerConfig) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var saved persistedRunnerCredentials
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(saved.Token, "gmc_") || saved.ServerURL == "" || saved.MachineID == "" {
+		return errors.New("invalid saved connector registration")
+	}
+	if (cfg.ServerURL != "" && strings.TrimRight(cfg.ServerURL, "/") != strings.TrimRight(saved.ServerURL, "/")) ||
+		(cfg.MachineID != "" && cfg.MachineID != saved.MachineID) || (cfg.Personal && !saved.Personal) || (saved.Personal && len(cfg.WorktreeRoots) > 0) {
+		return errors.New("saved connector registration does not match requested Machine")
+	}
+	cfg.Personal, cfg.ServerURL, cfg.MachineID, cfg.Token = saved.Personal, saved.ServerURL, saved.MachineID, saved.Token
+	if cfg.MachineLabel == "" {
+		cfg.MachineLabel = saved.MachineLabel
+	}
+	if cfg.DefaultWorkdir == "" {
+		cfg.DefaultWorkdir = saved.DefaultWorkdir
+	}
+	if len(cfg.WorktreeRoots) == 0 {
+		cfg.WorktreeRoots = saved.WorktreeRoots
+	}
+	return nil
+}
+
 func main() {
 	if handleUpdateCommand() {
 		return
@@ -721,6 +792,7 @@ func runnerMain() error {
 		mountsCSV    = fs.String("mounts", "/", "Comma-separated disk mount points to monitor")
 		pollSec      = fs.Int("poll-seconds", 30, "Telemetry poll interval in seconds")
 		listenAddr   = fs.String("listen", os.Getenv("GUILD_RUNNER_LISTEN"), "Optional local HTTP supervisor listen address (e.g. 127.0.0.1:9099)")
+		configPath   = fs.String("config", defaultCredentialsPath(), "Path to persist and load enrolled runner credentials")
 		roots        stringSliceFlag
 	)
 	fs.String("pool", "", "Team pool comes from the enrollment token")
@@ -745,9 +817,11 @@ func runnerMain() error {
 		}
 	}
 
+	resolvedServerURL := strings.TrimSpace(*serverURL)
+	resolvedLabel := strings.TrimSpace(*machineLabel)
 	if enrollMode {
 		enrollCtx, enrollCancel := context.WithTimeout(context.Background(), 30*time.Second)
-		sessTok, enrolledID, err := enrollRunner(enrollCtx, &http.Client{Timeout: 15 * time.Second}, *serverURL, resolvedToken, resolvedMachineID, *machineLabel, roots, *personal)
+		sessTok, enrolledID, err := enrollRunner(enrollCtx, &http.Client{Timeout: 15 * time.Second}, resolvedServerURL, resolvedToken, resolvedMachineID, resolvedLabel, roots, *personal)
 		enrollCancel()
 		if err != nil {
 			slog.Error("guild-runner enrollment failed", "err", err)
@@ -760,9 +834,9 @@ func runnerMain() error {
 
 	cfg := runnerConfig{
 		Personal:       *personal,
-		ServerURL:      strings.TrimSpace(*serverURL),
+		ServerURL:      resolvedServerURL,
 		MachineID:      resolvedMachineID,
-		MachineLabel:   strings.TrimSpace(*machineLabel),
+		MachineLabel:   resolvedLabel,
 		Token:          resolvedToken,
 		DefaultWorkdir: resolvedWorkdir,
 		WorktreeRoots:  worktreeRoots,
@@ -772,12 +846,20 @@ func runnerMain() error {
 		HTTPListenAddr: strings.TrimSpace(*listenAddr),
 	}
 
+	if !enrollMode && cfg.Token == "" && *configPath != "" {
+		if err := restoreRunnerCredentials(*configPath, &cfg); err != nil {
+			return fmt.Errorf("load connector registration: %w", err)
+		}
+	}
 	if *install {
 		return installService(cfg)
 	}
 	if enrollMode {
 		if err := exchangeCredential(&cfg); err != nil {
 			return err
+		}
+		if err := saveRunnerCredentials(*configPath, cfg); err != nil {
+			return fmt.Errorf("save connector registration: %w", err)
 		}
 	}
 	return serve(cfg)

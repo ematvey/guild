@@ -152,3 +152,25 @@ func TestConnectorSessionScope(t *testing.T) {
 	_, err = mintWSTicket(ctx, srv.Client(), srv.URL, cfg.Token)
 	require.Error(t, err)
 }
+
+func TestForegroundRegistration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "credentials.json")
+	cfg := runnerConfig{ServerURL: "https://guild.example.com", MachineID: "machine", Personal: true, Token: "member-token", DefaultWorkdir: t.TempDir()}
+	require.Error(t, saveRunnerCredentials(path, cfg))
+	require.NoFileExists(t, path)
+	cfg.Token = "gmc_test"
+	require.NoError(t, saveRunnerCredentials(path, cfg))
+	var resumed runnerConfig
+	require.NoError(t, restoreRunnerCredentials(path, &resumed))
+	require.Equal(t, cfg, resumed)
+	for _, other := range []runnerConfig{{ServerURL: "https://other.example.com"}, {MachineID: "other"}, {WorktreeRoots: []string{t.TempDir()}}} {
+		require.Error(t, restoreRunnerCredentials(path, &other))
+		require.Empty(t, other.Token)
+	}
+	cfg.Personal = false
+	cfg.WorktreeRoots = []string{cfg.DefaultWorkdir}
+	require.NoError(t, saveRunnerCredentials(path, cfg))
+	resumed = runnerConfig{}
+	require.NoError(t, restoreRunnerCredentials(path, &resumed))
+	require.Equal(t, cfg, resumed)
+}

@@ -208,6 +208,13 @@ func runExternalHarnessFakeACP() {
 				}
 
 				userText := strings.TrimSpace(strings.TrimSuffix(text, externalHarnessNoSubagentsGuardrail))
+				// The fake harness echoes and parses commands from the user message.
+				// A fresh session also receives an Agent Memory preamble.
+				if strings.HasPrefix(userText, "<system_instructions>\n") {
+					if instructions, message, ok := strings.Cut(userText, "\n</system_instructions>\n\n"); ok && strings.Contains(instructions, "## Agent Memory") {
+						userText = message
+					}
+				}
 				switch {
 				case strings.Contains(userText, "DO_SLOW"):
 					emit(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "working..."}})
@@ -563,11 +570,11 @@ func (b *testACPBridge) RunExternalHarnessStream(ctx context.Context, req Extern
 
 // TestExternalHarnessACPIntegration exercises the full external ACP harness
 // bridge through real Postgres + Restate + stdio fake ACP agent:
-// 1. Live streaming deltas, thoughts, tool_started/tool_completed, and settled
-//    assistant_message + tool_result events with real model & usage.
-// 2. Session resume after runner restart preserving real ACP session ID & model.
-// 3. Exact-call permissions: policy deny, user deny, and user approve.
-// 4. Mid-flight cancel and live steer.
+//  1. Live streaming deltas, thoughts, tool_started/tool_completed, and settled
+//     assistant_message + tool_result events with real model & usage.
+//  2. Session resume after runner restart preserving real ACP session ID & model.
+//  3. Exact-call permissions: policy deny, user deny, and user approve.
+//  4. Mid-flight cancel and live steer.
 func TestExternalHarnessACPIntegration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
 	defer cancel()

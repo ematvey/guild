@@ -834,14 +834,25 @@ func (s *Store) UpdateSwarmMemberState(ctx context.Context, orgID, taskID, membe
 	if err != nil {
 		return TaskSwarmMember{}, err
 	}
-	if (status == "paused" || status == "done") && updated.ChatID != nil && crypto.IsUUID(*updated.ChatID) && s.runCanceller != nil {
-		canceller := s.runCanceller
-		cid := *updated.ChatID
-		go func() {
-			cancelCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			canceller(cancelCtx, orgID, cid)
-		}()
+	if (status == "paused" || status == "done") && s.runCanceller != nil {
+		cid := ""
+		if updated.ChatID != nil && crypto.IsUUID(*updated.ChatID) {
+			cid = *updated.ChatID
+		} else if updated.Role == SwarmRoleLead {
+			var taskChatID *string
+			_ = s.pool.QueryRow(ctx, `SELECT chat_id::text FROM channel_tasks WHERE id = $1 AND org_id = $2`, taskID, orgID).Scan(&taskChatID)
+			if taskChatID != nil && crypto.IsUUID(*taskChatID) {
+				cid = *taskChatID
+			}
+		}
+		if cid != "" {
+			canceller := s.runCanceller
+			go func() {
+				cancelCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				canceller(cancelCtx, orgID, cid)
+			}()
+		}
 	}
 	return updated, nil
 }
