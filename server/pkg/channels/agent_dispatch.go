@@ -1000,6 +1000,10 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 			leadHadPendingWakeup = hadPending
 			leadPendingNote = note
 			leadFinalStatus = updatedLead.Status
+			// Retirement and pause cancel the runner. Only a failed claim owns a failure event or a task transition.
+			if failed && leadFinalStatus != SwarmStatusFailed {
+				return
+			}
 		} else {
 			d.logger.Warn("swarm lead completion rejected", "task_id", ev.Task.ID, "err", cerr)
 			return

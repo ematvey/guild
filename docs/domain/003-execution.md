@@ -301,3 +301,6 @@ Guild recognizes a structured Guild orchestration call by its server, registered
 tool, matching title and argument object. These calls follow the MCP permission
 path. Unknown execute requests without a parseable command fail closed.
 An empty final response in a channel or task comment carries no claim of success.
+
+A cancelled lead Turn records a failure only when its claim transitions to failed.
+Pause and retirement retain their committed status and do not emit a task failure.

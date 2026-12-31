@@ -1111,3 +1111,38 @@ func TestSwarmCancellationAfterRetirement(t *testing.T) {
 		})
 	}
 }
+
+func TestInitialLeadCancellationAfterRetirement(t *testing.T) {
+	for _, status := range []string{"paused", "done", "working"} {
+		t.Run(status, func(t *testing.T) {
+			s, org, user, _, _, profile, ch, _ := setupTasksFixture(t)
+			ctx := context.Background()
+			task, err := s.CreateTask(ctx, org, user, false, ch, channels.CreateTaskInput{Title: "Report", Status: "in_progress"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner := &recordingSwarmRunner{replyFn: func(call swarmRunCall) channels.HeadlessRunResult {
+				if status != "working" {
+					if _, err := s.UpdateSwarmMemberState(ctx, org, task.ID, call.Metadata["swarm_member_id"], status, "", false); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return channels.HeadlessRunResult{Status: "cancelled", ErrorMessage: "run interrupted"}
+			}}
+			channels.NewAgentDispatcher(s, nil, runner, nil).DispatchSwarmLead(ctx, channels.TaskRunEvent{OrgID: org, CallerUserID: user, ChannelID: ch, Task: *task, Profile: channels.ProfileCandidate{ID: profile, Slug: "lead"}}, channels.AgentSwarm{})
+			comments, err := s.ListTaskComments(ctx, org, user, false, task.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			failed := false
+			for _, comment := range comments {
+				if strings.Contains(comment.Body, "could not be completed") {
+					failed = true
+				}
+			}
+			if runner.count() != 1 || failed != (status == "working") {
+				t.Fatalf("runs=%d failure event=%v", runner.count(), failed)
+			}
+		})
+	}
+}
