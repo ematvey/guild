@@ -734,6 +734,45 @@ func (s *Store) ListMessages(ctx context.Context, orgID, userID string, isAdmin 
 	return msgs, hasMore, lastSeq, nil
 }
 
+// GetChannelMessage loads a single message (with reply metadata and attachments)
+// by ID inside channelID after verifying read access.
+func (s *Store) GetChannelMessage(ctx context.Context, orgID, userID string, isAdmin bool, channelID, messageID string) (*ChannelMessage, error) {
+	ok, err := s.CanAccess(ctx, orgID, userID, isAdmin, channelID)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errNotFound("no such channel")
+	}
+	row := s.pool.QueryRow(ctx, `
+		SELECT m.id::text, m.channel_id::text, m.seq, m.author_user_id::text, m.author_profile_id::text,
+		       m.author_label, m.author_avatar_url, m.body, m.parent_message_id::text,
+		       COALESCE(r.reply_count, 0) AS reply_count,
+		       r.last_reply_at,
+		       m.created_at
+		FROM channel_messages m
+		LEFT JOIN LATERAL (
+			SELECT COUNT(*)::int AS reply_count, MAX(rm.created_at) AS last_reply_at
+			FROM channel_messages rm
+			WHERE rm.channel_id = m.channel_id AND rm.parent_message_id = m.id
+		) r ON true
+		WHERE m.channel_id = $1 AND m.id = $2`,
+		channelID, messageID,
+	)
+	msg, err := scanChannelMessageWithReplies(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errNotFound("no such message")
+	}
+	if err != nil {
+		return nil, err
+	}
+	msgs := []ChannelMessage{msg}
+	if err := s.hydrateAttachments(ctx, channelID, msgs); err != nil {
+		return nil, err
+	}
+	return &msgs[0], nil
+}
+
 // ListMessagesAfter returns all messages (both top-level and thread replies) in
 // a channel with seq > afterSeq in ascending sequence order, for live WebSocket push.
 func (s *Store) ListMessagesAfter(ctx context.Context, orgID, userID string, isAdmin bool, channelID string, afterSeq int64, limit int) ([]ChannelMessage, error) {

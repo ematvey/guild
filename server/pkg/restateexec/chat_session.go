@@ -800,6 +800,35 @@ func (s *ChatSession) RegisterAPECChunk(ctx restate.ObjectContext, chunk agentlo
 	return nil
 }
 
+// FailAPECChunk releases a reserved background APEC chunk index and span after
+// a terminal summarization or persistence failure so subsequent turns can retry
+// the span without leaving a permanent gap in contiguous chunk indices.
+func (s *ChatSession) FailAPECChunk(ctx restate.ObjectContext, fail APECChunkFailure) error {
+	state, err := s.GetState(ctx)
+	if err != nil {
+		return err
+	}
+	if fail.Generation != state.APECHistoryGen {
+		return nil
+	}
+	if state.APECNextChunkIndex == fail.ChunkIndex+1 {
+		state.APECNextChunkIndex = fail.ChunkIndex
+	}
+	readyCovered := 0
+	for _, c := range state.APECReadyChunks {
+		readyCovered += c.CoveredMsgs
+	}
+	if fail.StartIdx < state.APECPendingEndIdx {
+		if fail.StartIdx > readyCovered {
+			state.APECPendingEndIdx = fail.StartIdx
+		} else {
+			state.APECPendingEndIdx = readyCovered
+		}
+	}
+	restate.Set(ctx, chatStateKey, state)
+	return nil
+}
+
 // ScheduleAPECBackground inspects the current raw tail and launches one
 // off-critical-path APECCompactionWorkflow when an uncovered ~12% span sits
 // behind the protected ~16% verbatim tail.
@@ -837,10 +866,11 @@ func (s *ChatSession) ScheduleAPECBackground(ctx restate.ObjectContext, req APEC
 	}
 	state.APECNextChunkIndex = nextIndex + 1
 	state.APECPendingEndIdx = plan.EndIdx
+	state.APECAttempt++
 	restate.Set(ctx, chatStateKey, state)
 
 	segment := slices.Clone(rawTail[plan.StartIdx:plan.EndIdx])
-	workflowID := fmt.Sprintf("apec:%s:g%d:%d", restate.Key(ctx), state.APECHistoryGen, nextIndex)
+	workflowID := fmt.Sprintf("apec:%s:g%d:%d:%d", restate.Key(ctx), state.APECHistoryGen, nextIndex, state.APECAttempt)
 	restate.WorkflowSend(ctx, apecService, workflowID, "Run").Send(APECBackgroundRequest{
 		Turn:       req.Turn,
 		ChunkIndex: nextIndex,

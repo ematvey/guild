@@ -175,22 +175,26 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 
 	// If any call in this step uses the cloud sandbox, ensure the sandbox actor
 	// once upfront so all sandbox calls in the step can execute in parallel.
+	// If provisioning fails, deliver it as is_error tool results for sandbox calls
+	// while allowing non-sandbox calls in the batch and the model loop to continue.
+	var sandboxEnsureErr error
 	if w.deps.Sandbox != nil && slices.ContainsFunc(calls, func(c agentloop.ToolCall) bool { return isSandboxTool(c.Name) }) {
 		current := result.Sandbox
 		ref, err := restate.Run(ctx, func(rc restate.RunContext) (SandboxRef, error) { return w.deps.Sandbox.Ensure(rc, in, current) },
 			restate.WithName("ensure-sandbox-actor"), restate.WithMaxRetryAttempts(1))
 		if err != nil {
-			return err
-		}
-		result.Sandbox = ref
-		saved, err := restate.Object[SandboxRef](ctx, chatService, in.ChatID, "RecordSandboxActivity").Request(ref)
-		if err != nil {
-			return err
-		}
-		result.Sandbox = saved
-		if current.ActorName != "" && current.ActorName != saved.ActorName {
-			_ = restate.RunVoid(ctx, func(rc restate.RunContext) error { return w.deps.Sandbox.Delete(rc, current) },
-				restate.WithName("delete-replaced-sandbox-actor"), restate.WithMaxRetryAttempts(1))
+			sandboxEnsureErr = err
+		} else {
+			result.Sandbox = ref
+			saved, err := restate.Object[SandboxRef](ctx, chatService, in.ChatID, "RecordSandboxActivity").Request(ref)
+			if err != nil {
+				return err
+			}
+			result.Sandbox = saved
+			if current.ActorName != "" && current.ActorName != saved.ActorName {
+				_ = restate.RunVoid(ctx, func(rc restate.RunContext) error { return w.deps.Sandbox.Delete(rc, current) },
+					restate.WithName("delete-replaced-sandbox-actor"), restate.WithMaxRetryAttempts(1))
+			}
 		}
 	}
 
@@ -341,6 +345,10 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 				}
 				break
 			}
+		}
+		if sandboxEnsureErr != nil && isSandboxTool(call.Name) {
+			outcomes[i] = toolError(fmt.Sprintf("sandbox unavailable: %v", sandboxEnsureErr))
+			continue
 		}
 		st, err := w.startTool(ctx, in, settings, catalog, result, step, call, stop, children)
 		approvalNotes[i] = st.approvalNote

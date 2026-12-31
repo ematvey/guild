@@ -121,6 +121,12 @@ func (w *APECCompactionWorkflow) Run(ctx restate.WorkflowContext, in APECBackgro
 		return res, terminal(err)
 	}, restate.WithName(fmt.Sprintf("apec-summarize-chunk-%d", in.ChunkIndex)), restate.WithMaxRetryAttempts(3))
 	if err != nil {
+		restate.ObjectSend(ctx, chatService, in.Turn.ChatID, "FailAPECChunk").Send(APECChunkFailure{
+			Generation: in.Generation,
+			ChunkIndex: in.ChunkIndex,
+			StartIdx:   int(in.StartSeq - 1),
+			EndIdx:     int(in.EndSeq),
+		})
 		return agentloop.APECChunk{}, err
 	}
 
@@ -129,6 +135,12 @@ func (w *APECCompactionWorkflow) Run(ctx restate.WorkflowContext, in APECBackgro
 			return store.SaveAPECChunk(rc, in.Turn.OrgID, in.Turn.ChatID, chunk)
 		}, restate.WithName(fmt.Sprintf("apec-save-chunk-%d", in.ChunkIndex)), restate.WithMaxRetryAttempts(3))
 		if saveErr != nil {
+			restate.ObjectSend(ctx, chatService, in.Turn.ChatID, "FailAPECChunk").Send(APECChunkFailure{
+				Generation: in.Generation,
+				ChunkIndex: in.ChunkIndex,
+				StartIdx:   int(in.StartSeq - 1),
+				EndIdx:     int(in.EndSeq),
+			})
 			return agentloop.APECChunk{}, saveErr
 		}
 		chunk = saved

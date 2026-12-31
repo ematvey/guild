@@ -141,6 +141,16 @@ type ChatState struct {
 	APECBaseChunkIndex int                        `json:"apec_base_chunk_index,omitempty"`
 	APECHistoryGen     int64                      `json:"apec_history_gen,omitempty"`
 	APECEvictedMsgs    int                        `json:"apec_evicted_msgs,omitempty"`
+	APECAttempt        int                        `json:"apec_attempt,omitempty"`
+}
+
+// APECChunkFailure reports a terminal background APEC summarization/save failure
+// back to ChatSession so the reserved span and chunk index can be retried.
+type APECChunkFailure struct {
+	Generation int64 `json:"generation,omitempty"`
+	ChunkIndex int   `json:"chunk_index"`
+	StartIdx   int   `json:"start_idx"`
+	EndIdx     int   `json:"end_idx"`
 }
 
 // APECCheckpoint records the mounted APEC prefix and evicted raw-message boundary

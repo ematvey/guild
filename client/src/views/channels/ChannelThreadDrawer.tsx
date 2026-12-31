@@ -88,7 +88,7 @@ function parseWindowMsgHash(): string | null {
 export function ChannelThreadDrawer({
   channelId,
   rootMessageId,
-  rootMessage,
+  rootMessage: rootMessageProp,
   viewer,
   hashTarget = null,
   onClose,
@@ -103,6 +103,8 @@ export function ChannelThreadDrawer({
   onOpenTask?: (taskId: string) => void;
 }) {
   const { replies, hasMore, loaded } = useChannelThreadReplies(rootMessageId);
+  const [fetchedRoot, setFetchedRoot] = useState<ChannelMessage | null>(null);
+  const rootMessage = rootMessageProp ?? (fetchedRoot?.id === rootMessageId ? fetchedRoot : null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [members, setMembers] = useState<ChannelMember[]>([]);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
@@ -169,10 +171,11 @@ export function ChannelThreadDrawer({
   // genuinely smaller server response does not loop.
   useEffect(() => {
     if (!channelId || !rootMessageId) return;
-    const needsFetch = !loaded || expectedReplyCount > replies.length;
+    const missingRoot = !rootMessage;
+    const needsFetch = !loaded || missingRoot || expectedReplyCount > replies.length;
     if (!needsFetch) return;
 
-    const fetchKey = `${channelId}:${rootMessageId}:${expectedReplyCount}`;
+    const fetchKey = `${channelId}:${rootMessageId}:${expectedReplyCount}:${missingRoot ? "noroot" : "root"}`;
     if (loaded && lastFetchedCountRef.current === fetchKey) return;
 
     let cancelled = false;
@@ -182,6 +185,9 @@ export function ChannelThreadDrawer({
       .then((page) => {
         if (cancelled) return;
         completed = true;
+        if (page.root_message) {
+          setFetchedRoot(page.root_message);
+        }
         applyChannelThreadReplies(rootMessageId, page.messages, page.has_more);
       })
       .catch(() => {
@@ -193,7 +199,7 @@ export function ChannelThreadDrawer({
         lastFetchedCountRef.current = null;
       }
     };
-  }, [channelId, rootMessageId, loaded, expectedReplyCount, replies.length]);
+  }, [channelId, rootMessageId, loaded, rootMessage, expectedReplyCount, replies.length]);
 
   const scrollAndHighlightMessage = useCallback(
     (target: string): boolean => {

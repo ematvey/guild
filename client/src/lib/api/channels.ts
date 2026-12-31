@@ -45,6 +45,7 @@ export interface ChannelMessagesPage {
   messages: ChannelMessage[];
   has_more: boolean;
   last_seq: number;
+  root_message?: ChannelMessage | null;
 }
 
 export interface ChannelMember {
@@ -110,6 +111,7 @@ export async function listChannelMessages(
     messages: res?.messages ?? [],
     has_more: Boolean(res?.has_more),
     last_seq: res?.last_seq ?? 0,
+    ...(res?.root_message !== undefined ? { root_message: res.root_message } : {}),
   };
 }
 

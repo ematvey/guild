@@ -425,3 +425,20 @@ func TestCoordinatorFeedbackDispatch(t *testing.T) {
 		}
 	}
 }
+
+func TestMatchMentionedProfiles_ExcludesStructuredMentionsFromPlainFallback(t *testing.T) {
+	profiles := []channels.ProfileCandidate{
+		{ID: "agent-a", Slug: "sam-a", Label: "Sam"},
+		{ID: "agent-b", Slug: "sam-b", Label: "Sam"},
+	}
+
+	got := channels.MatchMentionedProfiles("Hey [@Sam](/mention/agent/agent-a) please check", profiles)
+	if len(got) != 1 || got[0].ID != "agent-a" {
+		t.Fatalf("expected only agent-a for structured agent mention, got %+v", got)
+	}
+
+	gotPerson := channels.MatchMentionedProfiles("Hey [@Sam](/mention/person/member-a) please check", profiles)
+	if len(gotPerson) != 0 {
+		t.Fatalf("expected no agents for structured person mention, got %+v", gotPerson)
+	}
+}

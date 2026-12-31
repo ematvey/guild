@@ -340,12 +340,16 @@ func (h *Handler) handleListMessages(w http.ResponseWriter, r *http.Request) {
 
 	var (
 		msgs    []ChannelMessage
+		rootMsg *ChannelMessage
 		hasMore bool
 		lastSeq int64
 		err     error
 	)
 	if parentMessageID != "" {
 		msgs, hasMore, lastSeq, err = h.store.ListThreadReplies(r.Context(), c.OrgID, c.UserID, c.IsAdmin, id, parentMessageID, beforeSeq, limit)
+		if err == nil {
+			rootMsg, _ = h.store.GetChannelMessage(r.Context(), c.OrgID, c.UserID, c.IsAdmin, id, parentMessageID)
+		}
 	} else {
 		msgs, hasMore, lastSeq, err = h.store.ListMessages(r.Context(), c.OrgID, c.UserID, c.IsAdmin, id, beforeSeq, limit)
 	}
@@ -353,11 +357,15 @@ func (h *Handler) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"messages": msgs,
 		"has_more": hasMore,
 		"last_seq": lastSeq,
-	})
+	}
+	if rootMsg != nil {
+		resp["root_message"] = rootMsg
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h *Handler) handlePostMessage(w http.ResponseWriter, r *http.Request) {

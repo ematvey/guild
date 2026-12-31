@@ -1524,7 +1524,7 @@ func (s *Store) DeleteTask(ctx context.Context, orgID, userID string, isAdmin bo
 	if err := s.CheckPostPermission(ctx, orgID, userID, isAdmin, channelID); err != nil {
 		return err
 	}
-	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var projectID *string
 		err := tx.QueryRow(ctx,
 			`UPDATE channel_tasks
@@ -1541,6 +1541,10 @@ func (s *Store) DeleteTask(ctx context.Context, orgID, userID string, isAdmin bo
 		}
 		return notifyTasksChanged(ctx, tx, orgID, &channelID, projectID, taskID)
 	})
+	if err == nil {
+		s.cancelSwarmMemberRuns(orgID, taskID)
+	}
+	return err
 }
 
 // ClaimTaskByID atomically transitions a queued task to in_progress using CAS on status='queued'
@@ -1738,6 +1742,16 @@ func boardKeyTaken(ctx context.Context, tx pgx.Tx, orgID, candidate string, excl
 			EXISTS (SELECT 1 FROM boards WHERE org_id = $1::uuid AND UPPER(board_key) = UPPER($2) AND ($3::uuid IS NULL OR id <> $3::uuid))
 			OR EXISTS (SELECT 1 FROM channels WHERE org_id = $1 AND UPPER(board_key) = UPPER($2) AND ($4::uuid IS NULL OR id <> $4::uuid))
 			OR EXISTS (SELECT 1 FROM projects WHERE org_id = $1 AND UPPER(board_key) = UPPER($2) AND ($5::uuid IS NULL OR id <> $5::uuid))
+			OR EXISTS (
+				SELECT 1 FROM channel_tasks
+				WHERE org_id = $1
+				  AND deleted_at IS NULL
+				  AND task_key <> ''
+				  AND UPPER(split_part(task_key, '-', 1)) = UPPER($2)
+				  AND ($3::uuid IS NULL OR board_id IS DISTINCT FROM $3::uuid)
+				  AND ($4::uuid IS NULL OR channel_id IS DISTINCT FROM $4::uuid)
+				  AND ($5::uuid IS NULL OR project_id IS DISTINCT FROM $5::uuid)
+			)
 		)`,
 		orgID, candidate, excludeBoardID, excludeChannelID, excludeProjectID,
 	).Scan(&taken)

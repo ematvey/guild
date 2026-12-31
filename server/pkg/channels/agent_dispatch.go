@@ -1534,12 +1534,14 @@ func formatStructuredMentionsPlain(body string) string {
 }
 
 // MatchMentionedProfiles returns every unique ProfileCandidate mentioned by
-// inline structured mention [@Label](/mention/agent/<id>) or plain @Label/@Slug in body.
+// inline structured mention [@Label](/mention/agent/<id>) or plain @Label/@Slug
+// outside structured mention tokens in body.
 func MatchMentionedProfiles(body string, profiles []ProfileCandidate) []ProfileCandidate {
 	if !strings.Contains(body, "@") || len(profiles) == 0 {
 		return nil
 	}
 	structuredIDs := extractStructuredMentionIDs(body, "agent")
+	plainBody := structuredMentionRe.ReplaceAllString(body, " ")
 	var out []ProfileCandidate
 	seen := make(map[string]struct{})
 	for _, p := range profiles {
@@ -1547,7 +1549,7 @@ func MatchMentionedProfiles(body string, profiles []ProfileCandidate) []ProfileC
 			continue
 		}
 		_, matchedByID := structuredIDs[p.ID]
-		if matchedByID || bodyMentionsToken(body, p.Label) || bodyMentionsToken(body, p.Slug) {
+		if matchedByID || bodyMentionsToken(plainBody, p.Label) || bodyMentionsToken(plainBody, p.Slug) {
 			seen[p.ID] = struct{}{}
 			out = append(out, p)
 		}
