@@ -1031,14 +1031,20 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 			ActorProfileLabel: actorLabel,
 		}
 		shouldUpdate := false
-		if cid := strings.TrimSpace(res.ChatID); cid != "" && crypto.IsUUID(cid) && (current.ChatID == nil || *current.ChatID != cid) {
-			patch.ChatID = &cid
-			shouldUpdate = true
+		isNotifyOnly := rule != nil && rule.ExecutionMode == "notify_only"
+		ownsTaskRun := !isNotifyOnly && (leadMember != nil || rule == nil)
+		if ownsTaskRun {
+			if cid := strings.TrimSpace(res.ChatID); cid != "" && crypto.IsUUID(cid) && (current.ChatID == nil || *current.ChatID != cid) {
+				patch.ChatID = &cid
+				shouldUpdate = true
+			}
 		}
 		if current.Status == "in_progress" {
 			// Swarm tasks are orchestrated by their Swarm Lead across multiple worker/verifier turns;
 			// never force in_progress -> needs_review when the Lead's initial turn completes.
-			if swarm == nil || failed {
+			// Notify-only rules and independent column listeners never override task status unless
+			// an explicit AutoMoveToStatus is configured on the rule.
+			if ownsTaskRun && (swarm == nil || failed) {
 				nextStatus := "needs_review"
 				if failed {
 					nextStatus = "blocked"
@@ -1049,6 +1055,11 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 				}
 				patch.Status = &nextStatus
 				shouldUpdate = true
+			} else if !failed && rule != nil {
+				if target := normalizeBoardStatusSlug(rule.AutoMoveToStatus); target != "" && current.Status != target {
+					patch.Status = &target
+					shouldUpdate = true
+				}
 			}
 		} else if !failed && rule != nil && current.Status == ev.Task.Status {
 			if target := normalizeBoardStatusSlug(rule.AutoMoveToStatus); target != "" && current.Status != target {
@@ -1254,6 +1265,18 @@ func (d *AgentDispatcher) dispatchCommentWorkflowRules(ctx context.Context, ev T
 		}
 		seen[r.ProfileID] = struct{}{}
 		ruleCopy := r
+		if ruleCopy.ExecutionMode == "spawn_swarm_worker" {
+			runEv := TaskRunEvent{
+				OrgID:         ev.OrgID,
+				ChannelID:     derefStr(task.ChannelID),
+				CallerUserID:  ev.CallerUserID,
+				CallerIsAdmin: ev.CallerIsAdmin,
+				Profile:       *prof,
+				Task:          *task,
+			}
+			d.dispatchColumnSwarmWorker(ctx, runEv, &ruleCopy)
+			continue
+		}
 		d.runOneTaskComment(ctx, ev, task, *prof, comments, &ruleCopy)
 	}
 }
@@ -1758,7 +1781,6 @@ func bodyMentionsToken(body, target string) bool {
 	}
 	lowerBody := strings.ToLower(body)
 	needle := "@" + strings.ToLower(target)
-	allowDashAfter := strings.ContainsRune(target, '-')
 
 	offset := 0
 	for offset < len(lowerBody) {
@@ -1780,10 +1802,7 @@ func bodyMentionsToken(body, target string) bool {
 		afterOK := true
 		if endIdx < len(lowerBody) {
 			r, _ := utf8.DecodeRuneInString(lowerBody[endIdx:])
-			if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' {
-				afterOK = false
-			}
-			if !allowDashAfter && r == '-' {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' {
 				afterOK = false
 			}
 		}

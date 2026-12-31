@@ -27,6 +27,7 @@ export interface WorkspaceSyncState {
   teamExecutors: TeamExecutor[] | null;
   profileMemory: Record<string, AgentMemorySnapshot>;
   taskDetails: Record<string, TaskDetailSnapshot>;
+  taskDetailReconnectEpoch: number;
   boardStatuses: Record<string, BoardStatus[]>;
 }
 
@@ -36,6 +37,7 @@ const INITIAL_STATE: WorkspaceSyncState = {
   teamExecutors: null,
   profileMemory: {},
   taskDetails: {},
+  taskDetailReconnectEpoch: 0,
   boardStatuses: {},
 };
 
@@ -157,8 +159,21 @@ export function setSyncedBoardStatuses(scopeKey: string, statuses: BoardStatus[]
   }));
 }
 
+/** Clears cached task detail snapshots on socket reconnect so open/reopened drawers re-seed fresh state. */
+export function invalidateWorkspaceTaskDetails(): void {
+  workspaceSyncStore.update((prev) => ({
+    ...prev,
+    taskDetails: {},
+    taskDetailReconnectEpoch: prev.taskDetailReconnectEpoch + 1,
+  }));
+}
+
 export function useSyncedTaskDetail(taskId?: string | null): TaskDetailSnapshot | null {
   return workspaceSyncStore.use((s) => (taskId ? (s.taskDetails[taskId] ?? null) : null));
+}
+
+export function useTaskDetailReconnectEpoch(): number {
+  return workspaceSyncStore.use((s) => s.taskDetailReconnectEpoch);
 }
 
 export function useSyncedBoardStatuses(scopeKey?: string | null): BoardStatus[] | null {
