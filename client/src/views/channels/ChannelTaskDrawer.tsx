@@ -82,7 +82,9 @@ import { ResizeHandle, useResizableWidth } from "../../components/ResizeHandle";
 import { TaskReviewBar, TaskSwarmRoster } from "./TaskSwarmPanel";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import {
+  setSyncedBoardStatuses,
   setSyncedSwarms,
+  useSyncedBoardStatuses,
   useSyncedBoards,
   useSyncedSwarms,
   useSyncedTaskDetail,
@@ -115,7 +117,6 @@ import {
   channelTasksStore,
   removeChannelTask,
   upsertChannelTask,
-  useTasksRevision,
 } from "./channel-tasks-store";
 import { CompactMarkdownEditor } from "../spaces/editor/CompactMarkdownEditor";
 
@@ -435,7 +436,6 @@ export function ChannelTaskDrawer({
   const { profiles } = useWorkProfiles();
   const chats = chatsStore.use();
   const chatStatus = chatStatusStore.use();
-  const tasksRevision = useTasksRevision();
   const linkedChat = useMemo(
     () => (task?.chat_id ? (chats ?? []).find((c) => c.id === task.chat_id) ?? null : null),
     [chats, task?.chat_id],
@@ -664,10 +664,22 @@ export function ChannelTaskDrawer({
     };
   }, [taskId, commentsLoaded, comments, hashTarget, scrollAndHighlightItem]);
 
-  // Load board or channel custom statuses so the Status dropdown matches the board columns.
+  const boardStatusScopeKey = taskBoardId
+    ? `board:${taskBoardId}`
+    : effectiveChannelId
+      ? `channel:${effectiveChannelId}`
+      : null;
+  const syncedBoardStatuses = useSyncedBoardStatuses(boardStatusScopeKey);
+
+  // Seed board or channel custom statuses once per scope; live updates arrive
+  // over WebSocket via `workspace_sync(board_statuses)`.
   useEffect(() => {
-    if (!taskBoardId && !effectiveChannelId) {
+    if (!boardStatusScopeKey) {
       setBoardStatuses([]);
+      return;
+    }
+    if (syncedBoardStatuses !== null) {
+      setBoardStatuses(syncedBoardStatuses);
       return;
     }
     let cancelled = false;
@@ -676,6 +688,7 @@ export function ChannelTaskDrawer({
       : listBoardStatuses(effectiveChannelId!);
     void fetcher
       .then((list) => {
+        setSyncedBoardStatuses(boardStatusScopeKey, list);
         if (!cancelled) setBoardStatuses(list);
       })
       .catch(() => {
@@ -684,7 +697,7 @@ export function ChannelTaskDrawer({
     return () => {
       cancelled = true;
     };
-  }, [taskBoardId, effectiveChannelId, tasksRevision]);
+  }, [taskBoardId, effectiveChannelId, boardStatusScopeKey, syncedBoardStatuses]);
 
   const statusOptions = useMemo(() => {
     if (boardStatuses.length > 0) {

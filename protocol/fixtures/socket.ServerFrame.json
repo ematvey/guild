@@ -1317,5 +1317,11 @@
       "comments_with_dms": [],
       "swarm": null
     }
+  },
+  {
+    "type": "workspace_sync",
+    "resource": "board_statuses",
+    "entity_id": "board:018f0b7c-0000-7000-8000-000000000241",
+    "data": []
   }
 ]

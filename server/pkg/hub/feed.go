@@ -60,6 +60,7 @@ type SnapshotProviders struct {
 	TeamExecutors        func(ctx context.Context, orgID string) (json.RawMessage, error)
 	ProfileMemory        func(ctx context.Context, orgID, userID, userRole, profileID string) (json.RawMessage, bool, error)
 	TaskDetail           func(ctx context.Context, orgID, userID string, isAdmin bool, taskID string) (json.RawMessage, bool, error)
+	BoardStatuses        func(ctx context.Context, orgID, userID string, isAdmin bool, scopeKey string) (json.RawMessage, bool, error)
 	MemberConnections    func(ctx context.Context, orgID, userID string) (int, json.RawMessage, error)
 	MCPServerClients     func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	WorkProfiles         func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
@@ -1478,7 +1479,7 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 		}
 		if json.Unmarshal([]byte(payload), &msg) == nil && msg.OrgID != "" {
 			switch msg.Resource {
-			case "boards", "swarms", "team_executors", "profile_memory":
+			case "boards", "swarms", "team_executors", "profile_memory", "board_statuses":
 				f.broadcastWorkspaceSync(ctx, msg.OrgID, msg.Resource, msg.EntityID)
 			}
 		}
@@ -2094,6 +2095,43 @@ func (f *FeedForwarder) broadcastWorkspaceSync(ctx context.Context, orgID, resou
 			m.Sink.Send(ServerFrame{
 				Type:     "workspace_sync",
 				Resource: "profile_memory",
+				EntityID: entityID,
+				Data:     raw,
+			})
+		}
+
+	case "board_statuses":
+		if f.providers.BoardStatuses == nil || entityID == "" {
+			return
+		}
+		byUser := make(map[string]json.RawMessage)
+		for _, m := range members {
+			if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "workspace_sync") {
+				continue
+			}
+			raw, cached := byUser[m.UserID]
+			if !cached {
+				isAdmin := false
+				if u := m.CurrentUser(); u != nil && u.Role == "admin" {
+					isAdmin = true
+				}
+				snap, allowed, err := f.providers.BoardStatuses(pctx, orgID, m.UserID, isAdmin, entityID)
+				if err != nil || !allowed {
+					byUser[m.UserID] = nil
+					continue
+				}
+				if len(snap) == 0 || string(snap) == "null" {
+					snap = json.RawMessage("[]")
+				}
+				raw = snap
+				byUser[m.UserID] = raw
+			}
+			if raw == nil {
+				continue
+			}
+			m.Sink.Send(ServerFrame{
+				Type:     "workspace_sync",
+				Resource: "board_statuses",
 				EntityID: entityID,
 				Data:     raw,
 			})

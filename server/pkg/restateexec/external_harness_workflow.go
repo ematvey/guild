@@ -541,12 +541,14 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 		}
 		if len(attRefs) > 0 {
 			hydrated, _ := restate.Run(ctx, func(rc restate.RunContext) ([]acp.ContentBlock, error) {
-				const maxInlineAttachmentBytes = 4 * 1024 * 1024
+				const maxInlineAttachmentBytes = 1536 * 1024 // ~2 MiB base64
 				const maxInlineTextBytes = 256 * 1024
+				const maxTotalEncodedAttachmentBytes = 2 * 1024 * 1024 // leaves headroom under workerCallback 4 MiB body limit
 				attStore, hasHydrate := w.deps.Store.(interface {
 					HydrateAttachment(ctx context.Context, in SubmitRequest, id string) ([]byte, string, error)
 				})
 				var blocks []acp.ContentBlock
+				totalEncoded := 0
 				for _, ref := range attRefs {
 					var data []byte
 					mime := ref.ContentType
@@ -565,16 +567,18 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 						})
 						continue
 					}
-					if strings.HasPrefix(strings.ToLower(mime), "image/") && len(data) <= maxInlineAttachmentBytes {
+					b64Len := ((len(data) + 2) / 3) * 4
+					if strings.HasPrefix(strings.ToLower(mime), "image/") && len(data) <= maxInlineAttachmentBytes && totalEncoded+b64Len <= maxTotalEncodedAttachmentBytes {
 						blocks = append(blocks, acp.ContentBlock{
 							Type:     "image",
 							MimeType: mime,
 							Data:     base64.StdEncoding.EncodeToString(data),
 						})
+						totalEncoded += b64Len
 						continue
 					}
 					uri := fmt.Sprintf("guild://attachment/%s/%s", ref.ID, ref.Filename)
-					if utf8.Valid(data) && len(data) <= maxInlineTextBytes {
+					if utf8.Valid(data) && len(data) <= maxInlineTextBytes && totalEncoded+len(data) <= maxTotalEncodedAttachmentBytes {
 						blocks = append(blocks, acp.ContentBlock{
 							Type: "resource",
 							Resource: &acp.EmbeddedResource{
@@ -583,9 +587,10 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 								Text:     string(data),
 							},
 						})
+						totalEncoded += len(data)
 						continue
 					}
-					if len(data) <= maxInlineAttachmentBytes {
+					if len(data) <= maxInlineAttachmentBytes && totalEncoded+b64Len <= maxTotalEncodedAttachmentBytes {
 						blocks = append(blocks, acp.ContentBlock{
 							Type: "resource",
 							Resource: &acp.EmbeddedResource{
@@ -594,6 +599,7 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 								Blob:     base64.StdEncoding.EncodeToString(data),
 							},
 						})
+						totalEncoded += b64Len
 						continue
 					}
 					blocks = append(blocks, acp.ContentBlock{

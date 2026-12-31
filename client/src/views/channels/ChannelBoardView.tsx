@@ -68,13 +68,18 @@ import {
   type ChannelTaskStatus,
 } from "../../lib/api/channel-tasks";
 import { listSwarms, type AgentSwarm } from "../../lib/api/swarms";
-import { setSyncedSwarms, useSyncedSwarms } from "../../lib/workspace-sync-store";
+import {
+  setSyncedBoardStatuses,
+  setSyncedSwarms,
+  useSyncedBoardStatuses,
+  useSyncedSwarms,
+} from "../../lib/workspace-sync-store";
 import { registerSessionReset } from "../../lib/session-reset";
 import { chatStatusStore, projectsStore } from "../thread/chat-stores";
 import { isImeEnter } from "../thread/route";
 import { useWorkProfiles } from "../thread/work-profiles-store";
 import { useChannelList } from "./channels-store";
-import { removeChannelTask, upsertChannelTask, useTasksRevision } from "./channel-tasks-store";
+import { removeChannelTask, upsertChannelTask } from "./channel-tasks-store";
 import { BoardSettingsPage } from "./BoardSettingsPage";
 import {
   ColumnWorkflowDialog,
@@ -264,7 +269,6 @@ export function ChannelBoardView({
 }) {
   const { profiles } = useWorkProfiles();
   const chatStatus = chatStatusStore.use();
-  const tasksRevision = useTasksRevision();
   const activeWorkingChatIds = useMemo(() => {
     const set = new Set<string>();
     for (const [chatId, status] of Object.entries(chatStatus)) {
@@ -364,6 +368,14 @@ export function ChannelBoardView({
   }, [boardId, channelId]);
 
   const syncedSwarms = useSyncedSwarms();
+  const syncedBoardStatuses = useSyncedBoardStatuses(statusCacheKey);
+
+  useEffect(() => {
+    if (syncedBoardStatuses !== null && statusCacheKey) {
+      boardStatusesCache.set(statusCacheKey, syncedBoardStatuses);
+      setBoardStatuses(syncedBoardStatuses);
+    }
+  }, [syncedBoardStatuses, statusCacheKey]);
 
   useEffect(() => {
     if (syncedSwarms !== null) {
@@ -383,12 +395,19 @@ export function ChannelBoardView({
     };
   }, [syncedSwarms]);
 
+  // Seed board column definitions once per scope (initial paint); live updates
+  // arrive over WebSocket via `workspace_sync(board_statuses)`.
   const prevStatusCacheKeyRef = useRef<string | null>(statusCacheKey);
   useEffect(() => {
     const keyChanged = prevStatusCacheKeyRef.current !== statusCacheKey;
     prevStatusCacheKeyRef.current = statusCacheKey;
     if (!statusCacheKey) {
       setBoardStatuses([]);
+      return;
+    }
+    if (syncedBoardStatuses !== null) {
+      boardStatusesCache.set(statusCacheKey, syncedBoardStatuses);
+      setBoardStatuses(syncedBoardStatuses);
       return;
     }
     if (keyChanged) {
@@ -410,6 +429,7 @@ export function ChannelBoardView({
       .then((list) => {
         if (fetchEpoch !== boardStatusesCacheEpoch) return;
         boardStatusesCache.set(statusCacheKey, list);
+        setSyncedBoardStatuses(statusCacheKey, list);
         if (!cancelled) setBoardStatuses(list);
       })
       .catch(() => {
@@ -418,7 +438,7 @@ export function ChannelBoardView({
     return () => {
       cancelled = true;
     };
-  }, [boardId, channelId, statusCacheKey, tasksRevision]);
+  }, [boardId, channelId, statusCacheKey, syncedBoardStatuses]);
 
   const activeColumns = useMemo(() => {
     if (boardStatuses.length > 0) {

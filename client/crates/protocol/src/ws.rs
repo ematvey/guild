@@ -190,6 +190,7 @@ pub enum WorkspaceSyncResource {
     TeamExecutors,
     ProfileMemory,
     TaskDetail,
+    BoardStatuses,
 }
 
 /// Server → client. ThreadState is the only rendered-content source: both

@@ -28,6 +28,12 @@ func TurnStopSubject(turnID string) string {
 	return "guild.stop." + turnID
 }
 
+// ExternalHarnessSteerSubject returns the Core NATS request-reply subject used to
+// deliver live steering to a running external harness turn for chatID across replicas.
+func ExternalHarnessSteerSubject(chatID string) string {
+	return "guild.steer." + chatID
+}
+
 // MachineDispatchSubject returns the Core NATS subject for dispatching work to a paired machine.
 func MachineDispatchSubject(machineID string) string {
 	return "guild.machine." + machineID + ".dispatch"

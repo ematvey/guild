@@ -375,6 +375,23 @@ func prepareUpsertBoardStatus(in UpsertBoardStatusInput) (*preparedBoardStatus, 
 }
 
 func (s *Store) notifyBoardStatusesChanged(ctx context.Context, exec db.Querier, orgID, channelID, projectID, boardID string) error {
+	scopeKey := ""
+	if strings.TrimSpace(boardID) != "" {
+		scopeKey = "board:" + strings.TrimSpace(boardID)
+	} else if strings.TrimSpace(channelID) != "" {
+		scopeKey = "channel:" + strings.TrimSpace(channelID)
+	}
+	if scopeKey != "" {
+		syncRaw, err := json.Marshal(map[string]string{
+			"org_id":    orgID,
+			"resource":  "board_statuses",
+			"entity_id": scopeKey,
+		})
+		if err != nil {
+			return err
+		}
+		return db.Notify(ctx, exec, "guild_workspace_sync", string(syncRaw))
+	}
 	raw, err := json.Marshal(map[string]any{
 		"org_id":     orgID,
 		"channel_id": channelID,

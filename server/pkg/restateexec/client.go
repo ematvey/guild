@@ -109,11 +109,12 @@ func objectCommand[I any](ctx context.Context, c *IngressClient, service, key, m
 }
 
 type TurnRuntimeAdapter struct {
-	Ingress       *IngressClient
-	Store         *PGStore
-	LiveView      func(string) threads.LiveBuffers
-	SubscribeLive func(string) (agentloop.LiveChunk, <-chan agentloop.LiveChunk, func())
-	SyncChatTitle func(string)
+	Ingress          *IngressClient
+	Store            *PGStore
+	LiveView         func(string) threads.LiveBuffers
+	SubscribeLive    func(string) (agentloop.LiveChunk, <-chan agentloop.LiveChunk, func())
+	SyncChatTitle    func(string)
+	TrySteerExternal func(ctx context.Context, chatID, text string) bool
 }
 
 func (c *IngressClient) TurnStatus(ctx context.Context, turn string) (TurnStatus, error) {
@@ -209,6 +210,11 @@ func (a *TurnRuntimeAdapter) StopAndSend(ctx context.Context, _, _, chat, id str
 	return apiError(objectCommand(ctx, a.Ingress, chatService, chat, "StopAndSend", id))
 }
 func (a *TurnRuntimeAdapter) Steer(ctx context.Context, chat string, in SteerInput) error {
+	if a.TrySteerExternal != nil && strings.TrimSpace(in.Text) != "" {
+		if a.TrySteerExternal(ctx, chat, in.Text) {
+			return nil
+		}
+	}
 	return apiError(objectCommand(ctx, a.Ingress, chatService, chat, "EnqueueSteer", in))
 }
 func (a *TurnRuntimeAdapter) RecordApproval(ctx context.Context, chat, call string, approved bool) error {

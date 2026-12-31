@@ -842,7 +842,7 @@
     },
     "WorkspaceSyncResource": {
       "type": "string",
-      "enum": ["boards", "swarms", "team_executors", "profile_memory", "task_detail"]
+      "enum": ["boards", "swarms", "team_executors", "profile_memory", "task_detail", "board_statuses"]
     },
     "WorkspaceSync": {
       "description": "Org-scoped real-time snapshot push when boards, agent swarms, team executors, or agent memory change.",

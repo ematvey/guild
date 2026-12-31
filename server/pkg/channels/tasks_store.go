@@ -1297,9 +1297,8 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 		}
 		if resetSwarmBinding {
 			rows, qErr := tx.Query(ctx,
-				`UPDATE task_swarm_members
-				 SET status = 'removed', updated_at = now()
-				 WHERE org_id = $1 AND task_id = $2 AND status <> 'removed'
+				`DELETE FROM task_swarm_members
+				 WHERE org_id = $1 AND task_id = $2
 				 RETURNING COALESCE(chat_id::text, '')`,
 				orgID, t.ID,
 			)

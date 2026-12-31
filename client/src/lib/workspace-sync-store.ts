@@ -5,7 +5,7 @@
 
 import type { WorkspaceSyncResource } from "@guild/wire/types";
 import type { Board } from "./api/boards";
-import type { TaskComment, TaskSwarmState } from "./api/channel-tasks";
+import type { BoardStatus, TaskComment, TaskSwarmState } from "./api/channel-tasks";
 import type { TeamExecutor } from "./api/executors";
 import type { AgentSwarm } from "./api/swarms";
 import type { AgentMemorySnapshot } from "../views/org/runtime/runtime-api";
@@ -27,6 +27,7 @@ export interface WorkspaceSyncState {
   teamExecutors: TeamExecutor[] | null;
   profileMemory: Record<string, AgentMemorySnapshot>;
   taskDetails: Record<string, TaskDetailSnapshot>;
+  boardStatuses: Record<string, BoardStatus[]>;
 }
 
 const INITIAL_STATE: WorkspaceSyncState = {
@@ -35,6 +36,7 @@ const INITIAL_STATE: WorkspaceSyncState = {
   teamExecutors: null,
   profileMemory: {},
   taskDetails: {},
+  boardStatuses: {},
 };
 
 export const workspaceSyncStore = createStore<WorkspaceSyncState>(INITIAL_STATE);
@@ -89,6 +91,16 @@ export function applyWorkspaceSync(
           },
         };
       }
+      case "board_statuses": {
+        if (!entityId || !Array.isArray(data)) return prev;
+        return {
+          ...prev,
+          boardStatuses: {
+            ...prev.boardStatuses,
+            [entityId]: data as BoardStatus[],
+          },
+        };
+      }
       default:
         return prev;
     }
@@ -138,6 +150,21 @@ export function useSyncedProfileMemory(profileId?: string | null): AgentMemorySn
   return workspaceSyncStore.use((s) => (profileId ? (s.profileMemory[profileId] ?? null) : null));
 }
 
+export function setSyncedBoardStatuses(scopeKey: string, statuses: BoardStatus[]): void {
+  if (!scopeKey) return;
+  workspaceSyncStore.update((prev) => ({
+    ...prev,
+    boardStatuses: {
+      ...prev.boardStatuses,
+      [scopeKey]: statuses,
+    },
+  }));
+}
+
 export function useSyncedTaskDetail(taskId?: string | null): TaskDetailSnapshot | null {
   return workspaceSyncStore.use((s) => (taskId ? (s.taskDetails[taskId] ?? null) : null));
+}
+
+export function useSyncedBoardStatuses(scopeKey?: string | null): BoardStatus[] | null {
+  return workspaceSyncStore.use((s) => (scopeKey ? (s.boardStatuses[scopeKey] ?? null) : null));
 }

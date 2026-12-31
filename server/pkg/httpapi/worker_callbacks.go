@@ -839,7 +839,7 @@ func registerExternalHarnessCallbacks(
 	execPolicy *machines.ExecPolicy,
 	natsBus *bus.Bus,
 	logger *slog.Logger,
-) {
+) func(ctx context.Context, chatID, text string) bool {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -1372,6 +1372,33 @@ func registerExternalHarnessCallbacks(
 			defer func() { _ = stopSub.Unsubscribe() }()
 		}
 
+		var steerSub *nats.Subscription
+		if natsBus != nil && req.ChatID != "" {
+			if sub, subErr := natsBus.Subscribe(bus.ExternalHarnessSteerSubject(req.ChatID), func(m *nats.Msg) {
+				text := strings.TrimSpace(string(m.Data))
+				if text == "" {
+					_ = m.Respond([]byte("err"))
+					return
+				}
+				if err := liveHub.SendHarnessControl(machineID, req.OrgID, requestID, "steer", map[string]any{
+					"chat_id": req.ChatID,
+					"text":    text,
+				}); err != nil {
+					_ = m.Respond([]byte("err"))
+					return
+				}
+				_ = m.Respond([]byte("ok"))
+			}); subErr == nil {
+				steerSub = sub
+				flushCtx, flushCancel := context.WithTimeout(ctx, 200*time.Millisecond)
+				_ = natsBus.Flush(flushCtx)
+				flushCancel()
+			}
+		}
+		if steerSub != nil {
+			defer func() { _ = steerSub.Unsubscribe() }()
+		}
+
 		startPayload := map[string]any{
 			"stream_id":         requestID,
 			"chat_id":           req.ChatID,
@@ -1666,6 +1693,27 @@ func registerExternalHarnessCallbacks(
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+
+	return func(ctx context.Context, chatID, text string) bool {
+		chatID = strings.TrimSpace(chatID)
+		text = strings.TrimSpace(text)
+		if liveHub == nil || chatID == "" || text == "" {
+			return false
+		}
+		if active := lookupActive(chatID); active != nil {
+			return liveHub.SendHarnessControl(active.machineID, active.orgID, active.requestID, "steer", map[string]any{
+				"chat_id": chatID,
+				"text":    text,
+			}) == nil
+		}
+		if natsBus != nil {
+			reqCtx, cancel := context.WithTimeout(ctx, 1*time.Second)
+			defer cancel()
+			reply, err := natsBus.Request(reqCtx, bus.ExternalHarnessSteerSubject(chatID), []byte(text))
+			return err == nil && reply != nil && string(reply.Data) == "ok"
+		}
+		return false
+	}
 }
 
 type orchestratedRoutineService struct {

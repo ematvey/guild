@@ -158,7 +158,7 @@ afterEach(() => {
   mockListTaskComments.mockReset();
   mockGetBoard.mockReset().mockResolvedValue(null);
   mockListSwarms.mockReset().mockResolvedValue([]);
-  workspaceSyncStore.set({ boards: null, swarms: null, teamExecutors: null, profileMemory: {}, taskDetails: {} });
+  workspaceSyncStore.set({ boards: null, swarms: null, teamExecutors: null, profileMemory: {}, taskDetails: {}, boardStatuses: {} });
   window.localStorage?.clear?.();
   window.history.replaceState(null, "", "/");
 });
@@ -177,7 +177,7 @@ describe("ChannelTaskDrawer", () => {
   });
 
   it("applies live task_detail swarm roster and comments over WS without refetching on tasksRevision", async () => {
-    workspaceSyncStore.set({ boards: null, swarms: null, teamExecutors: null, profileMemory: {}, taskDetails: {} });
+    workspaceSyncStore.set({ boards: null, swarms: null, teamExecutors: null, profileMemory: {}, taskDetails: {}, boardStatuses: {} });
     const task = makeTask();
     mockGetTaskSwarm.mockResolvedValue(SWARM_STATE);
     mockListTaskComments.mockResolvedValue([]);
@@ -349,7 +349,7 @@ describe("ChannelTaskDrawer", () => {
   });
 
   it("dispatches hashchange on permalink click and applies board/swarms snapshots on workspace_sync without refetching", async () => {
-    workspaceSyncStore.set({ boards: null, swarms: null, teamExecutors: null, profileMemory: {}, taskDetails: {} });
+    workspaceSyncStore.set({ boards: null, swarms: null, teamExecutors: null, profileMemory: {}, taskDetails: {}, boardStatuses: {} });
     const task = makeTask();
     mockGetTaskSwarm.mockResolvedValue(SWARM_STATE);
     const comment: TaskComment = {

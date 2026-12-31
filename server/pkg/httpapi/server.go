@@ -1124,6 +1124,40 @@ func NewApp(
 		}
 		return raw, true, nil
 	}
+	providers.BoardStatuses = func(ctx context.Context, orgID, userID string, isAdmin bool, scopeKey string) (json.RawMessage, bool, error) {
+		if strings.HasPrefix(scopeKey, "board:") {
+			boardID := strings.TrimSpace(strings.TrimPrefix(scopeKey, "board:"))
+			if boardID == "" {
+				return nil, false, nil
+			}
+			if _, err := channelsStore.GetBoard(ctx, orgID, boardID); err != nil {
+				return nil, false, nil
+			}
+			rows, err := channelsStore.ListBoardStatusesByBoard(ctx, orgID, boardID)
+			if err != nil {
+				return nil, false, err
+			}
+			raw, err := json.Marshal(rows)
+			return raw, err == nil, err
+		}
+		if strings.HasPrefix(scopeKey, "channel:") {
+			channelID := strings.TrimSpace(strings.TrimPrefix(scopeKey, "channel:"))
+			if channelID == "" {
+				return nil, false, nil
+			}
+			ok, err := channelsStore.CanAccess(ctx, orgID, userID, isAdmin, channelID)
+			if err != nil || !ok {
+				return nil, false, nil
+			}
+			rows, err := channelsStore.ListBoardStatuses(ctx, orgID, channelID, "")
+			if err != nil {
+				return nil, false, err
+			}
+			raw, err := json.Marshal(rows)
+			return raw, err == nil, err
+		}
+		return nil, false, nil
+	}
 	providers.CanViewSpace = func(ctx context.Context, orgID, userID, spaceID string) (bool, error) {
 		if spacesSvc == nil {
 			return false, nil
@@ -1291,7 +1325,7 @@ func NewApp(
 			clientToolTimeout = time.Duration(cfg.ClientToolTimeoutMs) * time.Millisecond
 		}
 		registerWorkerCallbacks(internalMux, internalKey, adapter.Ingress, pool, authStore, rtStore, machineTools, mcpToolsHandler, pushNotifier, logger, skillsSvc, projectsStore, mcpAgg, clientToolTimeout, dispatchWG, opt.bus)
-		registerExternalHarnessCallbacks(internalMux, internalKey, cfg.APIURL, pool, liveHub, execPol, opt.bus, logger)
+		adapter.TrySteerExternal = registerExternalHarnessCallbacks(internalMux, internalKey, cfg.APIURL, pool, liveHub, execPol, opt.bus, logger)
 	}
 	root := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/internal/") {
