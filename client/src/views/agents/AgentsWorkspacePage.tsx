@@ -256,9 +256,6 @@ interface AgentDraft {
   available_in_work: boolean;
   is_default_thread: boolean;
   is_default_routine: boolean;
-  subagents_max_depth: number;
-  subagents_max_concurrent: number;
-  subagents_timeout_seconds: number;
   allowed_teams: string[];
 }
 
@@ -320,9 +317,6 @@ function emptyDraft(): AgentDraft {
     available_in_work: true,
     is_default_thread: false,
     is_default_routine: false,
-    subagents_max_depth: 2,
-    subagents_max_concurrent: 4,
-    subagents_timeout_seconds: 300,
     allowed_teams: [],
   };
 }
@@ -356,9 +350,6 @@ function draftFromProfile(p: ProfileRow): AgentDraft {
     available_in_work: Boolean(p.available_in_work),
     is_default_thread: Boolean(p.is_default_thread),
     is_default_routine: Boolean(p.is_default_routine),
-    subagents_max_depth: p.subagent_policy?.max_depth ?? 2,
-    subagents_max_concurrent: p.subagent_policy?.max_concurrent ?? 4,
-    subagents_timeout_seconds: p.subagent_policy?.default_timeout_seconds ?? 300,
     allowed_teams: Array.isArray(p.allowed_teams) ? p.allowed_teams : [],
   };
 }
@@ -366,8 +357,19 @@ function draftFromProfile(p: ProfileRow): AgentDraft {
 function buildPayload(draft: AgentDraft, base: ProfileRow | null): UpsertProfileInput {
   const label = draft.label.trim();
   const slug = normalizeHandle(draft.slug, label);
-  const toolAllowlist = parseList(draft.tool_allowlist_csv);
-  const toolDenylist = parseList(draft.tool_denylist_csv);
+  // Keep inherited permissions unset unless that control was edited.
+  const original = base ? draftFromProfile(base) : null;
+  const policy = { ...base?.mcp_policy };
+  if (draft.mcp_mode !== original?.mcp_mode) policy.mode = draft.mcp_mode || "all_allowed";
+  if (JSON.stringify(draft.mcp_integrations) !== JSON.stringify(original?.mcp_integrations))
+    policy.integrations = draft.mcp_integrations;
+  if (draft.tool_allowlist_csv !== original?.tool_allowlist_csv)
+    policy.tool_allowlist = parseList(draft.tool_allowlist_csv);
+  if (draft.tool_denylist_csv !== original?.tool_denylist_csv)
+    policy.tool_denylist = parseList(draft.tool_denylist_csv);
+  for (const key of ["include_machine_tools", "include_space_tools", "include_guild_history_tools"] as const) {
+    if (draft[key] !== original?.[key]) policy[key] = draft[key];
+  }
   return {
     slug,
     label,
@@ -376,25 +378,9 @@ function buildPayload(draft: AgentDraft, base: ProfileRow | null): UpsertProfile
     harness_id: base?.harness_id || undefined,
     model_route: draft.model_route.trim(),
     system_prompt: draft.system_prompt,
-    mcp_policy: {
-      ...(base?.mcp_policy ?? {}),
-      mode: draft.mcp_mode || "all_allowed",
-      integrations: draft.mcp_integrations,
-      tool_allowlist: toolAllowlist,
-      tool_denylist: toolDenylist,
-      include_machine_tools: draft.include_machine_tools,
-      include_space_tools: draft.include_space_tools,
-      include_guild_history_tools: draft.include_guild_history_tools,
-    },
+    mcp_policy: policy,
     egress_profile: base?.egress_profile,
-    subagent_policy: {
-      ...(base?.subagent_policy ?? {}),
-      enabled: base?.subagent_policy.enabled ?? false,
-      max_depth: draft.subagents_max_depth,
-      max_concurrent: draft.subagents_max_concurrent,
-      default_timeout_seconds: draft.subagents_timeout_seconds,
-      allowed_profiles: base?.subagent_policy.allowed_profiles ?? [],
-    },
+    subagent_policy: base?.subagent_policy ?? { enabled: false },
     allowed_teams: draft.allowed_teams,
     default_space_ids: draft.default_space_ids,
     runtime_kind: draft.runtime_kind,
