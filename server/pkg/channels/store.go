@@ -1325,10 +1325,16 @@ func (s *Store) MarkRead(ctx context.Context, orgID, userID string, isAdmin bool
 			return err
 		}
 		if _, err := tx.Exec(ctx,
-			`UPDATE channel_mentions
+			`UPDATE channel_mentions cm
 			 SET read_at = now()
-			 WHERE org_id = $1 AND mentioned_user_id = $2 AND channel_id = $3 AND read_at IS NULL`,
-			orgID, userID, channelID,
+			 FROM channel_messages m
+			 WHERE cm.message_id = m.id
+			   AND cm.org_id = $1
+			   AND cm.mentioned_user_id = $2
+			   AND cm.channel_id = $3
+			   AND cm.read_at IS NULL
+			   AND m.seq <= $4`,
+			orgID, userID, channelID, seq,
 		); err != nil {
 			return err
 		}

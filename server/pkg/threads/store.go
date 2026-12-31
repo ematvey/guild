@@ -185,8 +185,7 @@ func (s *Store) isLinkedInternalChat(ctx context.Context, orgID, chatID string) 
 				OR EXISTS (
 					SELECT 1 FROM channel_task_comments ctc
 					WHERE ctc.org_id = $2::uuid
-					  AND (ctc.metadata->>'chat_id' IN (SELECT id::text FROM ancestry)
-					       OR ctc.metadata->>'origin_chat_id' IN (SELECT id::text FROM ancestry))
+					  AND ctc.metadata->>'chat_id' IN (SELECT id::text FROM ancestry)
 				)
 				OR EXISTS (
 					SELECT 1 FROM thread_subscriptions ts
@@ -240,8 +239,7 @@ func (s *Store) canReadLinkedInternalChat(ctx context.Context, orgID, chatID, us
 					    OR EXISTS (
 					      SELECT 1 FROM channel_task_comments ctc
 					      WHERE ctc.org_id = $2::uuid AND ctc.task_id = ct.id
-					        AND (ctc.metadata->>'chat_id' IN (SELECT id::text FROM ancestry)
-					             OR ctc.metadata->>'origin_chat_id' IN (SELECT id::text FROM ancestry))
+					        AND ctc.metadata->>'chat_id' IN (SELECT id::text FROM ancestry)
 					    )
 					  )
 					  AND (
