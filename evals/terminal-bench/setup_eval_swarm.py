@@ -156,7 +156,10 @@ def _profile_specs(general_harness_id: str, machine_pool: str) -> list[dict[str,
             "available_in_work": True,
             "session_mode": "per_task",
             "system_prompt": (
-                "You are solving a Terminal-Bench task as a single autonomous agent on Guild's harness. "
+                "You are solving a Terminal-Bench task as a SINGLE autonomous agent on Guild's harness. "
+                "CRITICAL: DO NOT create board tasks (`channel_task_create`), DO NOT spawn workers or swarms "
+                "(`task_swarm_spawn_worker`, `spawn_subagent`), and DO NOT delegate. You MUST execute, debug, "
+                "and verify the entire solution yourself directly inside the container before posting your final reply. "
                 + guild_exec_note
                 + " Verify all requirements and edge cases inside the container before finishing."
             ),

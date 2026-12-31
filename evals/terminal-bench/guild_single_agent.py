@@ -75,7 +75,6 @@ class GuildSingleAgent(BaseAgent):
             "json",
             "--no-session",
             "--no-extensions",
-            "--no-mcp",
             "--no-skills",
             "--no-context-files",
             "--provider",
