@@ -41,6 +41,8 @@ type RunResult struct {
 // Defaults to ResolveAgentCommand; tests override this to spawn a fake ACP agent.
 type CommandFactory func(harness string) (CommandSpec, error)
 
+const defaultIdleSessionTTL = 5 * time.Minute
+
 type managedSession struct {
 	mu           sync.Mutex
 	chatID       string
@@ -50,6 +52,7 @@ type managedSession struct {
 	sessionID    string
 	options      SessionOptions
 	lastUsed     time.Time
+	inFlight     bool
 	cancelPrompt context.CancelFunc
 	steerQueue   []string
 	steerMu      sync.Mutex
@@ -59,9 +62,12 @@ type managedSession struct {
 // SessionManager manages live, reusable ACP sessions keyed by chatID.
 type SessionManager struct {
 	factory CommandFactory
+	idleTTL time.Duration
 
-	mu       sync.Mutex
-	sessions map[string]*managedSession
+	mu         sync.Mutex
+	sessions   map[string]*managedSession
+	stopReaper chan struct{}
+	stopOnce   sync.Once
 }
 
 // NewSessionManager creates a SessionManager. If factory is nil, ResolveAgentCommand is used.
@@ -69,9 +75,55 @@ func NewSessionManager(factory CommandFactory) *SessionManager {
 	if factory == nil {
 		factory = ResolveAgentCommand
 	}
-	return &SessionManager{
-		factory:  factory,
-		sessions: make(map[string]*managedSession),
+	m := &SessionManager{
+		factory:    factory,
+		idleTTL:    defaultIdleSessionTTL,
+		sessions:   make(map[string]*managedSession),
+		stopReaper: make(chan struct{}),
+	}
+	go m.reapIdleLoop()
+	return m
+}
+
+func (m *SessionManager) reapIdleLoop() {
+	ticker := time.NewTicker(1 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-m.stopReaper:
+			return
+		case <-ticker.C:
+			m.evictIdleSessions()
+		}
+	}
+}
+
+func (m *SessionManager) evictIdleSessions() {
+	ttl := m.idleTTL
+	if ttl <= 0 {
+		return
+	}
+	cutoff := time.Now().Add(-ttl)
+	var stale []*managedSession
+	m.mu.Lock()
+	for id, s := range m.sessions {
+		if s.mu.TryLock() {
+			idle := !s.inFlight && !s.lastUsed.IsZero() && s.lastUsed.Before(cutoff)
+			s.mu.Unlock()
+			if idle {
+				delete(m.sessions, id)
+				stale = append(stale, s)
+			}
+		}
+	}
+	m.mu.Unlock()
+	for _, s := range stale {
+		if s.client != nil {
+			_ = s.client.Close()
+		}
+		if s.tempAgentDir != "" {
+			_ = os.RemoveAll(s.tempAgentDir)
+		}
 	}
 }
 
@@ -100,8 +152,13 @@ func (m *SessionManager) Run(
 	}
 
 	sess.mu.Lock()
-	defer sess.mu.Unlock()
+	sess.inFlight = true
 	sess.lastUsed = time.Now()
+	defer func() {
+		sess.inFlight = false
+		sess.lastUsed = time.Now()
+		sess.mu.Unlock()
+	}()
 
 	// Re-apply requested model/mode/thought_level on BOTH fresh and resumed sessions
 	// so model selection is never dropped on resume.
@@ -312,6 +369,11 @@ func (m *SessionManager) SetOption(ctx context.Context, chatID, configID, value 
 
 // CloseAll terminates all managed ACP subprocesses cleanly.
 func (m *SessionManager) CloseAll() {
+	m.stopOnce.Do(func() {
+		if m.stopReaper != nil {
+			close(m.stopReaper)
+		}
+	})
 	m.mu.Lock()
 	all := make([]*managedSession, 0, len(m.sessions))
 	for id, s := range m.sessions {
@@ -322,6 +384,9 @@ func (m *SessionManager) CloseAll() {
 	for _, s := range all {
 		if s.client != nil {
 			_ = s.client.Close()
+		}
+		if s.tempAgentDir != "" {
+			_ = os.RemoveAll(s.tempAgentDir)
 		}
 	}
 }

@@ -164,6 +164,15 @@ type Store struct {
 	pool             *pgxpool.Pool
 	access           *access.Store
 	taskAutoDispatch TaskAutoDispatcher
+	runCanceller     func(ctx context.Context, orgID, chatID string)
+}
+
+// SetRunCanceller configures a callback to cancel active Restate turns for a
+// chat_id when a task swarm is paused, retired, closed, or deleted.
+func (s *Store) SetRunCanceller(fn func(ctx context.Context, orgID, chatID string)) {
+	if s != nil {
+		s.runCanceller = fn
+	}
 }
 
 // SetTaskAutoDispatcher configures automatic dispatch to column listeners and

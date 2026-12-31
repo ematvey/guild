@@ -824,6 +824,9 @@ func (s *Store) SetTaskSwarmPaused(ctx context.Context, orgID, userID string, is
 	if err != nil {
 		return TaskSwarmState{}, err
 	}
+	if paused {
+		s.cancelSwarmMemberRuns(orgID, taskID)
+	}
 	if err := s.CheckTaskWritePermission(ctx, orgID, userID, isAdmin, task); err != nil {
 		return TaskSwarmState{}, err
 	}
@@ -864,6 +867,9 @@ func (s *Store) SetTaskSwarmPaused(ctx context.Context, orgID, userID string, is
 	})
 	if err != nil {
 		return TaskSwarmState{}, err
+	}
+	if paused {
+		s.cancelSwarmMemberRuns(orgID, taskID)
 	}
 
 	return s.GetTaskSwarmInternal(ctx, orgID, taskID)
@@ -923,9 +929,9 @@ func (s *Store) MarkSwarmMemberFailedIfWorking(ctx context.Context, orgID, taskI
 	return updated, err
 }
 
-// RetireTaskSwarm marks all non-failed active workers on taskID as done.
+// RetireTaskSwarm marks all non-failed active workers on taskID as done and cancels active runs.
 func (s *Store) RetireTaskSwarm(ctx context.Context, orgID, taskID string) error {
-	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var channelID, projectID *string
 		if err := tx.QueryRow(ctx,
 			`SELECT channel_id::text, project_id::text
@@ -951,4 +957,40 @@ func (s *Store) RetireTaskSwarm(ctx context.Context, orgID, taskID string) error
 		}
 		return notifyTasksChanged(ctx, tx, orgID, channelID, projectID, taskID)
 	})
+	if err == nil {
+		s.cancelSwarmMemberRuns(orgID, taskID)
+	}
+	return err
+}
+
+// cancelSwarmMemberRuns best-effort cancels all active Restate turns bound to
+// swarm members of taskID so paused/retired/deleted/closed tasks never leak runs.
+func (s *Store) cancelSwarmMemberRuns(orgID, taskID string) {
+	if s == nil || s.runCanceller == nil || s.pool == nil || !crypto.IsUUID(taskID) {
+		return
+	}
+	canceller := s.runCanceller
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		rows, err := s.pool.Query(ctx,
+			`SELECT DISTINCT chat_id::text FROM task_swarm_members
+			 WHERE task_id = $1::uuid AND org_id = $2::uuid AND chat_id IS NOT NULL`,
+			taskID, orgID,
+		)
+		if err != nil {
+			return
+		}
+		var chatIDs []string
+		for rows.Next() {
+			var cid string
+			if scanErr := rows.Scan(&cid); scanErr == nil && crypto.IsUUID(cid) {
+				chatIDs = append(chatIDs, cid)
+			}
+		}
+		rows.Close()
+		for _, cid := range chatIDs {
+			canceller(ctx, orgID, cid)
+		}
+	}()
 }

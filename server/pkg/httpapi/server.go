@@ -730,6 +730,13 @@ func NewApp(
 		channelsHandler.WithTaskCommentTrigger(dispatcher.TaskCommentTrigger())
 		channelsHandler.WithSwarmDispatcher(dispatcher)
 		channelsStore.SetTaskAutoDispatcher(dispatcher.AutoDispatcher())
+		if stopper, ok := turnRuntime.(interface {
+			Stop(context.Context, string, string, string) error
+		}); ok {
+			channelsStore.SetRunCanceller(func(ctx context.Context, orgID, chatID string) {
+				_ = stopper.Stop(ctx, orgID, "", chatID)
+			})
+		}
 	}
 	machinesHandler.WithAlertPoster(&channelHarnessAlertPoster{store: channelsStore})
 

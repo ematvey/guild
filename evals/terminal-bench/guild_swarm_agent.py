@@ -200,6 +200,12 @@ class GuildSwarmAgent(BaseAgent):
 
                 if time.monotonic() >= deadline:
                     timed_out = True
+                    # Cancel the task on Guild so active swarm member turns are stopped
+                    # immediately before Harbor tears down the Docker container.
+                    try:
+                        await asyncio.to_thread(client.update_task, task_id, {"status": "cancelled"})
+                    except Exception:
+                        pass
                     break
                 await asyncio.sleep(self._poll_interval_sec)
 

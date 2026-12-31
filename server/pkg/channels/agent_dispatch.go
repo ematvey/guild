@@ -1371,7 +1371,7 @@ func (d *AgentDispatcher) runSubscribed(
 	if profileName == "" {
 		profileName = prof.Slug
 	}
-	prompt := formatChannelTriggerPrompt(chName, chTopic, ev.ChannelID, rootMessageID, contextMsgs, profileName, prof.SessionMode == "singleton")
+	prompt := formatChannelTriggerPrompt(chName, chTopic, ev.ChannelID, rootMessageID, ev.Message.ID, contextMsgs, profileName, prof.SessionMode == "singleton")
 	metadata := map[string]string{
 		"source":          "channel_subscription",
 		"internal":        "true",
@@ -1412,7 +1412,7 @@ func (d *AgentDispatcher) runOne(
 		profileName = prof.Slug
 	}
 
-	prompt := formatChannelTriggerPrompt(chName, chTopic, ev.ChannelID, rootMessageID, contextMsgs, profileName, prof.SessionMode == "singleton")
+	prompt := formatChannelTriggerPrompt(chName, chTopic, ev.ChannelID, rootMessageID, ev.Message.ID, contextMsgs, profileName, prof.SessionMode == "singleton")
 	metadata := map[string]string{
 		"source":          "channel_mention",
 		"internal":        "true",
@@ -1529,7 +1529,7 @@ func formatChannelCoordinationContext(channelID, rootMessageID string) string {
 	return b.String()
 }
 
-func formatChannelTriggerPrompt(channelName, channelTopic, channelID, rootMessageID string, messages []ChannelMessage, profileName string, singleton bool) string {
+func formatChannelTriggerPrompt(channelName, channelTopic, channelID, rootMessageID, triggerMessageID string, messages []ChannelMessage, profileName string, singleton bool) string {
 	var b strings.Builder
 	if singleton {
 		fmt.Fprintf(&b, "[conv: channel:%s:thread:%s · #%s]\n", channelID, rootMessageID, channelName)
@@ -1541,23 +1541,50 @@ func formatChannelTriggerPrompt(channelName, channelTopic, channelID, rootMessag
 	}
 	b.WriteString("\n")
 	b.WriteString(formatChannelCoordinationContext(channelID, rootMessageID))
-	if singleton {
-		b.WriteString("\nRecent messages in this thread:\n")
-	} else {
-		b.WriteString("\nConversation context:\n")
+
+	var prior []ChannelMessage
+	var trigger *ChannelMessage
+	for i := range messages {
+		if triggerMessageID != "" && messages[i].ID == triggerMessageID {
+			m := messages[i]
+			trigger = &m
+		} else {
+			prior = append(prior, messages[i])
+		}
 	}
-	for _, m := range messages {
-		speaker := strings.TrimSpace(m.AuthorLabel)
+	if trigger == nil && len(messages) > 0 {
+		m := messages[len(messages)-1]
+		trigger = &m
+		prior = messages[:len(messages)-1]
+	}
+
+	if len(prior) > 0 {
+		b.WriteString("\nEarlier channel messages (background context ONLY — already handled; do NOT re-act on or create duplicate tasks for these):\n")
+		for _, m := range prior {
+			speaker := strings.TrimSpace(m.AuthorLabel)
+			if speaker == "" {
+				speaker = "Member"
+			}
+			body := strings.TrimSpace(formatStructuredMentionsPlain(m.Body))
+			if runes := []rune(body); len(runes) > 300 {
+				body = string(runes[:300]) + "..."
+			}
+			fmt.Fprintf(&b, "[%s]: %s\n", speaker, body)
+		}
+	}
+	if trigger != nil {
+		speaker := strings.TrimSpace(trigger.AuthorLabel)
 		if speaker == "" {
 			speaker = "Member"
 		}
-		fmt.Fprintf(&b, "[%s]: %s\n", speaker, strings.TrimSpace(formatStructuredMentionsPlain(m.Body)))
+		b.WriteString("\nCurrent message that tagged you (ACT ONLY ON THIS MESSAGE):\n")
+		fmt.Fprintf(&b, "[%s]: %s\n", speaker, strings.TrimSpace(formatStructuredMentionsPlain(trigger.Body)))
 	}
 	fmt.Fprintf(&b, "\n%s\n", TaskReferenceFormattingRule)
 	if singleton {
-		fmt.Fprintf(&b, "\nRespond concisely and helpfully as %s to the conversation above.", profileName)
+		fmt.Fprintf(&b, "\nRespond concisely and helpfully as %s to the triggering message above.", profileName)
 	} else {
-		fmt.Fprintf(&b, "\nRespond concisely and helpfully as %s to the latest message.", profileName)
+		fmt.Fprintf(&b, "\nRespond concisely and helpfully as %s to the triggering message above (do NOT re-act on earlier messages).", profileName)
 	}
 	return b.String()
 }

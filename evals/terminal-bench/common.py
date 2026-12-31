@@ -292,6 +292,9 @@ class GuildClient:
     def get_task(self, task_id: str) -> dict[str, Any]:
         return self.request("GET", f"/api/v1/tasks/{task_id}")
 
+    def update_task(self, task_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.request("PATCH", f"/api/v1/tasks/{task_id}", body=payload)
+
     def get_task_swarm(self, task_id: str) -> dict[str, Any]:
         return self.request("GET", f"/api/v1/tasks/{task_id}/swarm")
 

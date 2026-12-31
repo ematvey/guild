@@ -1450,6 +1450,9 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 	if err != nil {
 		return nil, err
 	}
+	if existing.Status != updated.Status && isClosedTaskStatus(updated.Status) {
+		_ = s.RetireTaskSwarm(ctx, orgID, taskID)
+	}
 	if s.taskAutoDispatch != nil {
 		statusChanged := existing.Status != updated.Status
 		assigneeChanged := derefStr(existing.AssigneeType) != derefStr(updated.AssigneeType) ||
@@ -1495,7 +1498,7 @@ func (s *Store) DeleteTaskByID(ctx context.Context, orgID, userID string, isAdmi
 	if err := s.CheckTaskWritePermission(ctx, orgID, userID, isAdmin, &existing); err != nil {
 		return err
 	}
-	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx,
 			`UPDATE channel_tasks
 			 SET deleted_at = now(), updated_at = now()
@@ -1510,6 +1513,10 @@ func (s *Store) DeleteTaskByID(ctx context.Context, orgID, userID string, isAdmi
 		}
 		return notifyTasksChanged(ctx, tx, orgID, existing.ChannelID, existing.ProjectID, taskID)
 	})
+	if err == nil {
+		s.cancelSwarmMemberRuns(orgID, taskID)
+	}
+	return err
 }
 
 // DeleteTask soft-deletes a task on channelID's Task Board and notifies guild_channel_tasks.
