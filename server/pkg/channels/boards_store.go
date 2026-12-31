@@ -646,6 +646,24 @@ func (s *Store) UpdateBoard(ctx context.Context, orgID, idOrKey string, in Updat
 			}
 			return err
 		}
+		if !strings.EqualFold(boardKey, existing.BoardKey) {
+			if _, err := tx.Exec(ctx, `
+				UPDATE channels
+				SET board_key = $3,
+				    next_task_number = GREATEST(next_task_number, $4)
+				WHERE org_id = $1::uuid AND UPPER(board_key) = UPPER($2)
+			`, orgID, existing.BoardKey, boardKey, b.NextTaskNumber); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				UPDATE projects
+				SET board_key = $3,
+				    next_task_number = GREATEST(next_task_number, $4)
+				WHERE org_id = $1::uuid AND UPPER(board_key) = UPPER($2)
+			`, orgID, existing.BoardKey, boardKey, b.NextTaskNumber); err != nil {
+				return err
+			}
+		}
 		updated = b
 		return nil
 	})
