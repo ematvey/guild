@@ -198,6 +198,10 @@ An App is an HTML bundle with declared live data functions published by an Agent
 | Third-party cloud-hosted MCP proxies for private Org data | Org email, drive, and CRM credentials and payloads stay inside the Org's own deployment boundary |
 | Removing unmanaged skill folders on a paired Machine | Only folders carrying Guild's provenance file are managed by sync |
 
+## Machine connector releases
+
+The installed Machine connector accepts signed worker releases for its platform independently of the desktop. The personal Machine owner or a Team Machine's Org admin can request a version through the Machine socket. Local policy controls automatic and remote updates. The connector drains active work, verifies the release against a locally pinned key, and retains its previous worker until the candidate joins the Machine socket. See [Machine connector releases](../connector-updates.md).
+
 ## Desktop Releases
 
 A Release names signed desktop artifacts for one product version. GitHub Releases hosts six artifacts across four platforms. The running server's embedded `Version` and `Commit` identify the exact release it can offer; `GET /api/v1/releases` and `GET /api/v1/updates/latest.json` verify tag, commit, artifact names, sizes, digests, and signatures before serving URLs.
