@@ -269,6 +269,7 @@ func (m *SwarmMonitor) WithClock(fn func() time.Time) *SwarmMonitor {
 type workingSwarmCandidate struct {
 	member       TaskSwarmMember
 	callerUserID string
+	completedBy  string
 }
 
 // SweepOnce probes all task_swarm_members in status = 'working' whose updated_at
@@ -283,7 +284,12 @@ func (m *SwarmMonitor) SweepOnce(ctx context.Context) (reaped int, err error) {
 	}
 	cutoff := m.now().UTC().Add(-m.graceWindow)
 	rows, err := m.store.pool.Query(ctx,
-		`SELECT `+taskSwarmMemberSelect+`, COALESCE(ct.created_by_user_id::text, '')
+		`SELECT `+taskSwarmMemberSelect+`, COALESCE(ct.created_by_user_id::text, ''),
+         COALESCE((SELECT CASE WHEN r.status='succeeded' AND r.finished_at < $1 AND r.profile_id=m.profile_id
+           AND r.user_id=c.user_id AND NOT c.generating THEN c.user_id::text END
+           FROM agent_runs r JOIN chats c ON c.id=r.chat_id AND c.org_id=r.org_id AND c.deleted_at IS NULL
+           WHERE r.chat_id=m.chat_id AND r.org_id=m.org_id AND r.created_at>=m.last_activity_at
+             AND p.runtime_kind='guild' ORDER BY r.created_at DESC,r.id DESC LIMIT 1),'')
 		 FROM task_swarm_members m
 		 JOIN channel_tasks ct ON ct.id = m.task_id
 		 LEFT JOIN profiles p ON p.id = m.profile_id
@@ -327,7 +333,7 @@ func (m *SwarmMonitor) SweepOnce(ctx context.Context) (reaped int, err error) {
 			&c.member.CreatedAt,
 			&c.member.UpdatedAt,
 			&c.member.DestinationMachine, &c.member.WorktreeBase, &c.member.SupervisorID, &c.member.DelegationID,
-			&c.callerUserID,
+			&c.callerUserID, &c.completedBy,
 		); err != nil {
 			return 0, err
 		}
@@ -338,6 +344,21 @@ func (m *SwarmMonitor) SweepOnce(ctx context.Context) (reaped int, err error) {
 	}
 
 	for _, c := range candidates {
+		// A server restart can lose the dispatcher waiting for a durable hosted
+		// Turn. Only a successful run started after this claim can settle it.
+		// CompleteSwarmMemberTurn checks the turn number under the Task lock.
+		if c.completedBy != "" && m.dispatcher != nil {
+			w := c.member
+			updated, pending, note, err := m.store.CompleteSwarmMemberTurn(ctx, w.OrgID, w.TaskID, w.ID, SwarmStatusIdle, "", w.TurnCount)
+			if err != nil {
+				m.logger.Warn("hosted swarm completion recovery skipped", "member_id", w.ID, "err", err)
+				continue
+			}
+			if pending && updated.Status == SwarmStatusIdle {
+				go m.dispatcher.DispatchSwarmMember(ctx, SwarmDispatchEvent{OrgID: w.OrgID, TaskID: w.TaskID, MemberID: w.ID, CallerUserID: c.completedBy, TriggerSummary: note})
+			}
+			continue
+		}
 		res := m.probe.ProbeRun(ctx, c.member)
 		switch res.State {
 		case RunProbeStateAlive:
