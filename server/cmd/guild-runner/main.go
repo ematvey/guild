@@ -115,8 +115,6 @@ func (s *HarnessSupervisor) touchRun(runID string, pid int) {
 
 // RunRequest invokes or resumes an external ACP harness session for chat_id.
 type RunRequest struct {
-	Isolated        bool                  `json:"-"`
-	WorktreeBase    string                `json:"worktree_base,omitempty"`
 	ChatID          string                `json:"chat_id"`
 	Harness         string                `json:"harness"`
 	Model           string                `json:"model,omitempty"`
@@ -131,6 +129,8 @@ type RunRequest struct {
 	MCPServers      []acp.MCPServerConfig `json:"mcp_servers,omitempty"`
 	TimeoutMs         int                   `json:"timeout_ms,omitempty"`
 	MaxConcurrentRuns int                   `json:"max_concurrent_runs,omitempty"`
+	Isolated        bool                  `json:"-"`
+	WorktreeBase    string                `json:"worktree_base,omitempty"`
 }
 
 // RunResponse carries the external harness output and session identifier.
