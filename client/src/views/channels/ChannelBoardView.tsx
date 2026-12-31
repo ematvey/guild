@@ -675,24 +675,48 @@ export function ChannelBoardView({
     ...profiles.map((p) => ({ type: "profile" as const, id: p.id, label: p.label })),
     ...swarms.map((s) => ({ type: "swarm" as const, id: s.id, label: s.label })),
   ];
+  const selectedAssignee = assignees.find(
+    (a) => a.type === quickAssignee?.assignee_type && a.id === quickAssignee.assignee_id,
+  );
   const chooseAssignee = assignees.length > 0 && (
-    <select
-      aria-label="Assign new task"
-      className="h-7 max-w-28 bg-transparent text-xs"
-      disabled={creating}
-      value={quickAssignee ? quickAssignee.assignee_type + ":" + quickAssignee.assignee_id : ""}
-      onChange={(e) => {
-        const match = assignees.find((a) => a.type + ":" + a.id === e.target.value);
-        setQuickAssignee(match ? { assignee_type: match.type, assignee_id: match.id } : null);
-      }}
-    >
-      <option value="">Unassigned</option>
-      {assignees.map((a) => (
-        <option key={a.type + ":" + a.id} value={a.type + ":" + a.id}>
-          {a.label} · {a.type === "profile" ? "Agent" : "Swarm"}
-        </option>
-      ))}
-    </select>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-label="Assign new task"
+          disabled={creating}
+          className="h-7 min-w-0 max-w-28 gap-1 px-1.5 text-xs"
+        >
+          {selectedAssignee && (
+            <Icon
+              icon={selectedAssignee.type === "profile" ? Robot01Icon : UserGroupIcon}
+              className="size-3.5 shrink-0"
+              aria-hidden="true"
+            />
+          )}
+          <FadeText className="min-w-0">{selectedAssignee?.label ?? "Unassigned"}</FadeText>
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-64">
+        <DropdownMenuItem onSelect={() => setQuickAssignee(null)}>Unassigned</DropdownMenuItem>
+        {assignees.map((a) => (
+          <DropdownMenuItem
+            key={a.type + ":" + a.id}
+            onSelect={() => setQuickAssignee({ assignee_type: a.type, assignee_id: a.id })}
+          >
+            <Icon
+              icon={a.type === "profile" ? Robot01Icon : UserGroupIcon}
+              className="size-3.5 shrink-0"
+              aria-hidden="true"
+            />
+            <FadeText className="min-w-0 flex-1">{a.label}</FadeText>
+            <span className="text-xs text-muted-foreground">{a.type === "profile" ? "Agent" : "Swarm"}</span>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
   const handleQuickAddSubmit = async (status: ChannelTaskStatus, event?: FormEvent) => {
     event?.preventDefault();

@@ -23,7 +23,8 @@ describe("Task swarm choices", () => {
     const v = render(<ChannelBoardView tasks={[]} loaded onSelectTask={vi.fn()} />);
     const title = v.getByLabelText("New task in Queued");
     fireEvent.change(title, { target: { value: "Check counts" } });
-    fireEvent.change(v.getByLabelText("Assign new task"), { target: { value: "swarm:research" } });
+    fireEvent.pointerDown(v.getByLabelText("Assign new task"), { button: 0, ctrlKey: false });
+    fireEvent.click(await v.findByText("Research"));
     fireEvent.submit(title.closest("form")!);
     await waitFor(() =>
       expect(createTask).toHaveBeenCalledWith({
