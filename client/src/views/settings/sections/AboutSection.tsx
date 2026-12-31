@@ -7,6 +7,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { Skeleton } from "@guild/ui/components/skeleton";
 import { Button } from "@guild/ui/components/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import { setUpdateChannel, useUpdateStatus, type UpdateChannel } from "../../../lib/api/releases";
 import { PageHeader } from "../../../components/page-header";
 import { FactCard } from "../components/fact-card";
@@ -52,27 +53,25 @@ export function AboutSection() {
           <label htmlFor="update-channel" className="text-sm font-medium">
             Update channel
           </label>
-          <select
-            id="update-channel"
-            className="mt-2 h-9 w-full rounded-md border border-input bg-card px-3 text-sm"
+          <Select
             value={updates?.channel ?? ""}
             disabled={!updates || savingChannel || updates.phase === "installing"}
-            onChange={(event) => {
+            onValueChange={(value) => {
               setSavingChannel(true);
               setChannelError(null);
-              void setUpdateChannel(event.target.value as UpdateChannel)
+              void setUpdateChannel(value as UpdateChannel)
                 .catch(() => setChannelError("Could not save the update channel. Try again."))
                 .finally(() => setSavingChannel(false));
             }}
           >
-            {!updates && (
-              <option value="" disabled>
-                Loading channel…
-              </option>
-            )}
-            <option value="stable">Stable</option>
-            <option value="develop">Develop</option>
-          </select>
+            <SelectTrigger id="update-channel" className="mt-2 w-full">
+              <SelectValue placeholder="Loading channel…" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="stable">Stable</SelectItem>
+              <SelectItem value="develop">Develop</SelectItem>
+            </SelectContent>
+          </Select>
           <p className="mt-2 text-sm text-muted-foreground">
             Saved for this installation. Updates stop at your server’s version.
           </p>

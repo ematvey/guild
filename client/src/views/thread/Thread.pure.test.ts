@@ -287,7 +287,7 @@ describe("parseChatRoute / chatRoutePath", () => {
     // each panel tab owns a top-level URL; a tab root is no chat open, and
     // /new is the addressed scratch composer
     expect(parseChatRoute("/chats")).toMatchObject({ chatId: null, tab: "chats", newChat: false });
-    expect(parseChatRoute("/work")).toMatchObject({ chatId: null, tab: "chats", newChat: false });
+    expect(parseChatRoute("/work")).toMatchObject({ chatId: null, tasksPage: true, newChat: false });
     expect(parseChatRoute("/chats/new")).toMatchObject({ chatId: null, tab: "chats", newChat: true });
     expect(parseChatRoute("/work/new")).toMatchObject({ chatId: null, tab: "chats", newChat: true });
     expect(parseChatRoute("/settings")).toMatchObject({
@@ -1345,7 +1345,7 @@ describe("tabPaneLayout (route → sidebar/pane layout)", () => {
     }
     const byPath: [string, string][] = [
       ["/skills", "skillsPage"],
-      ["/agents", "agentsPage"],
+      ["/agents", "chat"],
       ["/activity", "agentsPage"],
       ["/settings/account", "settingsPage"],
       ["/chats", "chat"],

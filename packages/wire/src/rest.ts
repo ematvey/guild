@@ -1081,6 +1081,8 @@ export interface Chat {
   machine_online: boolean;
   /** What the chat's thread is. A chat with no thread row is a user chat. */
   type: ThreadType;
+  /** Internal system/task/swarm/agent-brain thread; never shown in personal sidebar. */
+  internal?: boolean;
   /** The user hid the chat from the sidebar; it still resolves. */
   archived: boolean;
   /** The user removed the chat; it drops out of every list. */
@@ -1305,14 +1307,20 @@ export type ChannelTaskStatus = string;
 /** One task on a Channel's or org's shared task board. */
 export interface ChannelTask {
   id: string;
+  task_number?: number;
+  task_key?: string;
+  board_id?: string | null;
   channel_id: string | null;
   project_id: string | null;
+  coordinator_profile_id?: string | null;
+  source_channel_id?: string | null;
   title: string;
   description: string;
   status: ChannelTaskStatus;
-  assignee_type: "member" | "profile" | null;
+  assignee_type: "member" | "profile" | "swarm" | null;
   assignee_id: string | null;
   assignee_label: string;
+  swarm_instance_slug?: string;
   claimed_by_type: "member" | "profile" | null;
   claimed_by_id: string | null;
   claimed_by_label: string;
@@ -1321,6 +1329,11 @@ export interface ChannelTask {
   blocked_by_task_id: string | null;
   source_message_id: string | null;
   chat_id: string | null;
+  chat_title?: string;
+  swarm_total?: number;
+  swarm_working?: number;
+  swarm_paused?: number;
+  swarm_failed?: number;
   position: number;
   created_by_user_id: string | null;
   created_by_label: string;

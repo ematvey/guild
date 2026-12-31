@@ -11,19 +11,29 @@ import {
   useState,
   type ComponentPropsWithoutRef,
   type KeyboardEvent,
+  type ReactNode,
   type RefObject,
 } from "react";
-import Markdown, { type Components } from "react-markdown";
+import type { Components } from "react-markdown";
 import {
+  Activity01Icon,
+  BubbleChatIcon,
+  Calendar03Icon,
   DashboardSquare01Icon,
   File01Icon,
   Folder01Icon,
   HashtagIcon,
+  InboxIcon,
+  KanbanIcon,
   Layers01Icon,
   LockIcon,
+  PackageIcon,
+  Plug01Icon,
   Robot01Icon,
+  Settings01Icon,
+  Task01Icon,
 } from "@hugeicons/core-free-icons";
-import { Icon } from "@guild/ui/components/icon";
+import { Icon, type IconData } from "@guild/ui/components/icon";
 import { Avatar } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
@@ -35,10 +45,18 @@ import {
 import type { WorkProfile } from "@guild/wire/rest";
 import { listChannelMembers, type ChannelMember, type ChannelSummary } from "../../lib/api/channels";
 import { listAccessPeople } from "../access/access-api";
-import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, chatUrlTransform, mdComponents } from "../markdown";
+import {
+  CHAT_MD_PLUGINS,
+  INLINE_ENTITY_ICON_CLASS,
+  INLINE_ENTITY_LINK_CLASS,
+  MessageMarkdown,
+  mdComponents,
+  navigateInternalGuildPath,
+  parseInternalGuildPath,
+} from "../markdown";
 import { useSpaces } from "../spaces/spaces-store";
 import { projectsStore } from "../thread/chat-stores";
-import { isImeEnter, writeAddress } from "../thread/route";
+import { isImeEnter } from "../thread/route";
 import { useWorkProfiles } from "../thread/work-profiles-store";
 import { useChannelList } from "./channels-store";
 
@@ -151,10 +169,7 @@ function escapeMarkdownLabel(label: string): string {
 
 /** Performs an in-app SPA navigation by updating history and notifying the route hook. */
 export function navigateInternalPath(path: string): void {
-  writeAddress(path);
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(new PopStateEvent("popstate"));
-  }
+  navigateInternalGuildPath(path);
 }
 
 /** Loads channel members with fallback to org access people when needed. */
@@ -843,7 +858,22 @@ function remarkChannelEntities() {
 
 const CHANNEL_MD_PLUGINS = [...CHAT_MD_PLUGINS, remarkChannelEntities];
 
-export type InternalGuildLinkKind = "project" | "space" | "space_doc" | "channel" | "app";
+export type InternalGuildLinkKind =
+  | "project"
+  | "space"
+  | "space_doc"
+  | "channel"
+  | "app"
+  | "task"
+  | "board"
+  | "thread"
+  | "agent"
+  | "skill"
+  | "routine"
+  | "attention"
+  | "connection"
+  | "activity"
+  | "settings";
 
 export interface InternalGuildLink {
   path: string;
@@ -852,43 +882,40 @@ export interface InternalGuildLink {
 
 const SPACE_DOC_RE = /^\/spaces\/[^/]+\/doc\/[^/]+\/?$/i;
 const PROJECT_DOC_RE = /^\/project\/[^/]+\/workspace\/doc\/[^/]+\/?$/i;
-const SPACE_RE = /^\/spaces\/[^/]+(?:\/.*)?$/i;
+const SPACE_RE = /^\/spaces(?:\/.*)?$/i;
 const PROJECT_RE = /^\/project\/[^/]+(?:\/.*)?$/i;
-const CHANNEL_RE = /^\/channels\/[^/]+(?:\/.*)?$/i;
-const APP_RE = /^\/apps\/[^/]+(?:\/.*)?$/i;
+const PROJECTS_RE = /^\/projects(?:\/.*)?$/i;
+const CHANNEL_RE = /^\/channels(?:\/.*)?$/i;
+const APP_RE = /^\/apps(?:\/.*)?$/i;
+const BOARD_TASK_RE = /^\/boards\/[^/]+\/tasks\/[^/]+\/?$/i;
+const BOARD_RE = /^\/boards(?:\/.*)?$/i;
+const TASK_RE = /^\/(?:task\/[^/]+|tasks|work)(?:\/.*)?$/i;
+const THREAD_RE = /^\/(?:thread\/[^/]+|chats)(?:\/.*)?$/i;
+const AGENT_RE = /^\/agents(?:\/.*)?$/i;
+const SKILL_RE = /^\/skills(?:\/.*)?$/i;
+const ROUTINE_RE = /^\/routines(?:\/.*)?$/i;
+const ATTENTION_RE = /^\/(?:attention|inbox)(?:\/.*)?$/i;
+const CONNECTION_RE = /^\/connections(?:\/.*)?$/i;
+const ACTIVITY_RE = /^\/(?:activity|runs|traces)(?:\/.*)?$/i;
 
 /** Parses an internal Guild pathname or same-origin URL for SPA navigation. */
 export function parseInternalGuildLink(href: string | undefined): InternalGuildLink | null {
-  if (!href) return null;
-  let url: URL;
-  if (href.startsWith("/") && !href.startsWith("//")) {
-    try {
-      url = new URL(href, "https://guild.invalid");
-    } catch {
-      return null;
-    }
-  } else if (/^https?:\/\//i.test(href)) {
-    try {
-      url = new URL(href);
-    } catch {
-      return null;
-    }
-    if (typeof window !== "undefined" && window.location?.origin && url.origin !== window.location.origin) {
-      return null;
-    }
-  } else {
+  const path = parseInternalGuildPath(href);
+  if (path === null) return null;
+  let pathname: string;
+  try {
+    pathname = new URL(path, "https://guild.invalid").pathname;
+  } catch {
     return null;
   }
 
-  const pathname = url.pathname;
-  const path = `${pathname}${url.search}${url.hash}`;
   if (SPACE_DOC_RE.test(pathname) || PROJECT_DOC_RE.test(pathname)) {
     return { path, kind: "space_doc" };
   }
   if (SPACE_RE.test(pathname)) {
     return { path, kind: "space" };
   }
-  if (PROJECT_RE.test(pathname)) {
+  if (PROJECT_RE.test(pathname) || PROJECTS_RE.test(pathname)) {
     return { path, kind: "project" };
   }
   if (CHANNEL_RE.test(pathname)) {
@@ -897,16 +924,53 @@ export function parseInternalGuildLink(href: string | undefined): InternalGuildL
   if (APP_RE.test(pathname)) {
     return { path, kind: "app" };
   }
-  return null;
+  if (BOARD_TASK_RE.test(pathname) || TASK_RE.test(pathname)) {
+    return { path, kind: "task" };
+  }
+  if (BOARD_RE.test(pathname)) {
+    return { path, kind: "board" };
+  }
+  if (THREAD_RE.test(pathname)) {
+    return { path, kind: "thread" };
+  }
+  if (AGENT_RE.test(pathname)) {
+    return { path, kind: "agent" };
+  }
+  if (SKILL_RE.test(pathname)) {
+    return { path, kind: "skill" };
+  }
+  if (ROUTINE_RE.test(pathname)) {
+    return { path, kind: "routine" };
+  }
+  if (ATTENTION_RE.test(pathname)) {
+    return { path, kind: "attention" };
+  }
+  if (CONNECTION_RE.test(pathname)) {
+    return { path, kind: "connection" };
+  }
+  if (ACTIVITY_RE.test(pathname)) {
+    return { path, kind: "activity" };
+  }
+  return { path, kind: "settings" };
 }
 
-const INTERNAL_LINK_ICONS = {
+const INTERNAL_LINK_ICONS: Record<InternalGuildLinkKind, IconData> = {
   project: Folder01Icon,
   space: Layers01Icon,
   space_doc: File01Icon,
   channel: HashtagIcon,
   app: DashboardSquare01Icon,
-} as const;
+  task: Task01Icon,
+  board: KanbanIcon,
+  thread: BubbleChatIcon,
+  agent: Robot01Icon,
+  skill: PackageIcon,
+  routine: Calendar03Icon,
+  attention: InboxIcon,
+  connection: Plug01Icon,
+  activity: Activity01Icon,
+  settings: Settings01Icon,
+};
 
 function AgentMentionCard({
   profile,
@@ -930,10 +994,7 @@ function AgentMentionCard({
           type="button"
           data-entity-kind="agent"
           data-entity-slug={slug}
-          className={
-            triggerClassName ??
-            "inline cursor-pointer font-medium text-blue-600 hover:underline focus:outline-none dark:text-blue-400"
-          }
+          className={triggerClassName ?? INLINE_ENTITY_LINK_CLASS}
         >
           {rawText}
         </button>
@@ -997,10 +1058,7 @@ function PersonMentionCard({
           type="button"
           data-entity-kind="person"
           data-entity-id={member.id}
-          className={
-            triggerClassName ??
-            "inline cursor-pointer font-medium text-blue-600 hover:underline focus:outline-none dark:text-blue-400"
-          }
+          className={triggerClassName ?? INLINE_ENTITY_LINK_CLASS}
         >
           {rawText}
         </button>
@@ -1126,7 +1184,7 @@ export function ChannelAuthorTrigger({
       member={member}
       rawText={authorLabel}
       onMention={onMention}
-      triggerClassName="inline cursor-pointer text-sm font-semibold text-foreground hover:underline focus:outline-none"
+      triggerClassName={`inline cursor-pointer ${className} text-foreground hover:underline focus:outline-none`}
     />
   );
 }
@@ -1137,9 +1195,12 @@ export interface ChannelMessageBodyProps {
   members?: ChannelMember[];
   onNavigatePath?: (path: string) => void;
   onMention?: (handle: string) => void;
+  onOpenTask?: (taskId: string) => void;
 }
 
 const MENTION_OBJECT_RE = /^\/mention\/(agent|person)\/([^/?#]+)$/i;
+const TASK_LINK_RE = /^\/task\/([^/?#]+)\/?$/i;
+const TASK_REF_LABEL_RE = /^((?:[A-Z][A-Z0-9]*-\d+|#\d+))(?:\s+([\s\S]+))?$/;
 
 function parseMentionObjectHref(href: string | undefined): { kind: "agent" | "person"; id: string } | null {
   if (!href) return null;
@@ -1151,8 +1212,55 @@ function parseMentionObjectHref(href: string | undefined): { kind: "agent" | "pe
   };
 }
 
-const INLINE_MENTION_CHIP_CLASS =
-  "inline cursor-pointer rounded bg-blue-500/10 px-1 py-0.5 font-medium text-blue-600 transition-colors hover:bg-blue-500/15 focus:outline-none dark:bg-blue-400/15 dark:text-blue-400 dark:hover:bg-blue-400/20";
+interface ParsedTaskLink {
+  taskId: string;
+  hash: string;
+}
+
+function parseTaskLinkHref(href: string | undefined): ParsedTaskLink | null {
+  if (!href) return null;
+  const trimmed = href.trim();
+  let url: URL;
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    try {
+      url = new URL(trimmed, "https://guild.invalid");
+    } catch {
+      return null;
+    }
+  } else if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      url = new URL(trimmed);
+    } catch {
+      return null;
+    }
+    if (typeof window !== "undefined" && window.location?.origin && url.origin !== window.location.origin) {
+      return null;
+    }
+  } else {
+    return null;
+  }
+  const m = TASK_LINK_RE.exec(url.pathname);
+  if (!m) return null;
+  let taskId = m[1]!;
+  try {
+    taskId = decodeURIComponent(taskId);
+  } catch {
+    // Keep raw segment if escape is malformed.
+  }
+  return { taskId, hash: url.hash };
+}
+
+function extractLinkText(children: ReactNode): string {
+  if (typeof children === "string" || typeof children === "number") {
+    return String(children);
+  }
+  if (Array.isArray(children)) {
+    return children.map(extractLinkText).join("");
+  }
+  return "";
+}
+
+const INLINE_MENTION_LINK_CLASS = INLINE_ENTITY_LINK_CLASS;
 
 /** Renders channel message Markdown with interactive `@` mentions, `#` channel links, and SPA internal links. */
 export function ChannelMessageBody({
@@ -1161,6 +1269,7 @@ export function ChannelMessageBody({
   members = [],
   onNavigatePath,
   onMention,
+  onOpenTask,
 }: ChannelMessageBodyProps) {
   const { profiles } = useWorkProfiles();
   const channels = useChannelList();
@@ -1171,6 +1280,53 @@ export function ChannelMessageBody({
     return {
       ...mdComponents,
       a: ({ node, href, children, ...rest }: ComponentPropsWithoutRef<"a"> & { node?: unknown }) => {
+        const taskRef = parseTaskLinkHref(href);
+        if (taskRef !== null) {
+          const { taskId: taskRefId, hash: taskHash } = taskRef;
+          const rawLabel = extractLinkText(children).trim();
+          const keyMatch = rawLabel ? TASK_REF_LABEL_RE.exec(rawLabel) : null;
+          const taskKey = keyMatch ? keyMatch[1] : null;
+          const taskTitle = keyMatch ? (keyMatch[2]?.trim() ?? "") : rawLabel;
+          const fallbackPath = `/tasks/${encodeURIComponent(taskRefId)}${taskHash}`;
+          return (
+            <a
+              {...rest}
+              href={fallbackPath}
+              data-task-ref={taskRefId}
+              onClick={(e) => {
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                  e.preventDefault();
+                  if (onOpenTask && !taskHash) {
+                    onOpenTask(taskRefId);
+                  } else {
+                    navigate(fallbackPath);
+                  }
+                }
+              }}
+              className={INLINE_ENTITY_LINK_CLASS}
+            >
+              <Icon
+                icon={Task01Icon}
+                className={INLINE_ENTITY_ICON_CLASS}
+                aria-hidden="true"
+              />
+              {taskKey && (
+                <span
+                  className={`font-mono text-[0.9em] tabular-nums ${
+                    taskTitle ? "mr-1 text-muted-foreground" : "text-foreground"
+                  }`}
+                >
+                  {taskKey}
+                </span>
+              )}
+              {taskTitle ? (
+                <span>{taskTitle}</span>
+              ) : !taskKey ? (
+                <span>{children}</span>
+              ) : null}
+            </a>
+          );
+        }
         const mentionObj = parseMentionObjectHref(href);
         if (mentionObj !== null) {
           const rawLabel =
@@ -1193,7 +1349,7 @@ export function ChannelMessageBody({
                 profile={profile}
                 rawText={display}
                 onMention={onMention}
-                triggerClassName={INLINE_MENTION_CHIP_CLASS}
+                triggerClassName={INLINE_MENTION_LINK_CLASS}
               />
             );
           }
@@ -1210,7 +1366,7 @@ export function ChannelMessageBody({
               member={member}
               rawText={display}
               onMention={onMention}
-              triggerClassName={INLINE_MENTION_CHIP_CLASS}
+              triggerClassName={INLINE_MENTION_LINK_CLASS}
             />
           );
         }
@@ -1229,10 +1385,10 @@ export function ChannelMessageBody({
                   navigate(internal.path);
                 }
               }}
-              className="inline-flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 align-baseline text-sm font-medium text-foreground/90 underline decoration-border underline-offset-2 transition-colors hover:bg-muted/60 hover:text-foreground"
+              className={INLINE_ENTITY_LINK_CLASS}
             >
-              <Icon icon={icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <span>{children}</span>
+              <Icon icon={icon} className={INLINE_ENTITY_ICON_CLASS} aria-hidden="true" />
+              {children}
             </a>
           );
         }
@@ -1288,14 +1444,14 @@ export function ChannelMessageBody({
               <span
                 data-entity-kind="broadcast"
                 title={lower === "channel" ? "Notifies everyone in this channel" : "Notifies active members in this channel"}
-                className="font-medium text-blue-600 dark:text-blue-400"
+                className="font-medium text-foreground"
               >
                 {rawText}
               </span>
             );
           }
           return (
-            <span className="font-medium text-blue-600 dark:text-blue-400">
+            <span className="font-medium text-foreground">
               {rawText}
             </span>
           );
@@ -1324,7 +1480,7 @@ export function ChannelMessageBody({
                   navigate(path);
                 }
               }}
-              className="font-medium text-blue-600 no-underline hover:underline dark:text-blue-400"
+              className={INLINE_ENTITY_LINK_CLASS}
             >
               {rawText}
             </a>
@@ -1334,21 +1490,17 @@ export function ChannelMessageBody({
         return <span {...rest}>{children}</span>;
       },
     };
-  }, [profiles, members, channels, navigate, onMention]);
+  }, [profiles, members, channels, navigate, onMention, onOpenTask]);
 
   if (body.trim() === "") return null;
   return (
-    <div
-      className={`${MD_CLASS} ${MD_TABLE_CLASS} [&_a[data-channel-entity-link]]:no-underline [&_a[data-channel-entity-link]:hover]:underline leading-[1.7] text-foreground ${className}`}
+    <MessageMarkdown
+      remarkPlugins={CHANNEL_MD_PLUGINS}
+      components={components}
+      className={className}
     >
-      <Markdown
-        remarkPlugins={CHANNEL_MD_PLUGINS}
-        components={components}
-        urlTransform={chatUrlTransform}
-      >
-        {body}
-      </Markdown>
-    </div>
+      {body}
+    </MessageMarkdown>
   );
 }
 
@@ -1359,7 +1511,7 @@ export interface ComposerHighlightSegment {
 }
 
 const COMPOSER_TOKEN_RE =
-  /\[[^\]\n]+\]\((\/(?:project|projects|spaces|channels|thread|apps)\/[^\s)]+)\)|(^|[\s(])(@[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*|#[a-zA-Z0-9][a-zA-Z0-9_-]*)/gu;
+  /\[[^\]\n]+\]\((\/(?:project|projects|spaces|channels|thread|apps|tasks|boards|agents|skills|routines|attention)\/[^\s)]+)\)|(^|[\s(])(@[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*|#[a-zA-Z0-9][a-zA-Z0-9_-]*)/gu;
 
 export function findComposerHighlightSpans(
   draft: string,
@@ -1372,7 +1524,7 @@ export function findComposerHighlightSpans(
   const spans: Array<{ start: number; end: number }> = [];
 
   // Match multi-word entity & mention names FIRST (longest match wins) so
-  // "@Factory Coder (Pi ACP)" or "@Matvey Ezhov" is one atomic span rather than
+  // "@Factory Coder (Pi ACP)" or "@Alice Example" is one atomic span rather than
   // getting truncated at the first space.
   const cleanEntityNames = Array.from(
     new Set(entityNames.map((n) => n.trim()).filter((n) => n.length > 0)),

@@ -106,27 +106,27 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 
 	// Sessions
 	mux.Handle("GET /api/v1/auth/me", h.RequireUser(http.HandlerFunc(h.handleMe)))
-	mux.Handle("POST /api/v1/auth/refresh", h.RequireUser(http.HandlerFunc(h.handleRefresh)))
-	mux.Handle("POST /api/v1/auth/logout", h.RequireUser(http.HandlerFunc(h.handleLogout)))
+	mux.Handle("POST /api/v1/auth/refresh", h.RequireSession(http.HandlerFunc(h.handleRefresh)))
+	mux.Handle("POST /api/v1/auth/logout", h.RequireSession(http.HandlerFunc(h.handleLogout)))
 
-	// Pairing
+	// Pairing (session-only: API keys cannot mint or manage device pairing secrets)
 	mux.HandleFunc("POST /api/v1/auth/pair", h.handlePair)
-	mux.Handle("POST /api/v1/auth/pairing-tokens", h.RequireUser(http.HandlerFunc(h.handleCreatePairingToken)))
-	mux.Handle("GET /api/v1/auth/pairing-tokens", h.RequireUser(http.HandlerFunc(h.handleListPairingTokens)))
-	mux.Handle("DELETE /api/v1/auth/pairing-tokens/{id}", h.RequireUser(http.HandlerFunc(h.handleDeletePairingToken)))
+	mux.Handle("POST /api/v1/auth/pairing-tokens", h.RequireSession(http.HandlerFunc(h.handleCreatePairingToken)))
+	mux.Handle("GET /api/v1/auth/pairing-tokens", h.RequireSession(http.HandlerFunc(h.handleListPairingTokens)))
+	mux.Handle("DELETE /api/v1/auth/pairing-tokens/{id}", h.RequireSession(http.HandlerFunc(h.handleDeletePairingToken)))
 
 	// Account preferences
 	mux.Handle("GET /api/v1/me/approval", h.RequireUser(http.HandlerFunc(h.handleGetApproval)))
 	mux.Handle("PUT /api/v1/me/approval", h.RequireUser(http.HandlerFunc(h.handlePutApproval)))
 	mux.Handle("PUT /api/v1/me/onboarded", h.RequireUser(http.HandlerFunc(h.handlePutOnboarded)))
 
-	// API keys (personal + org admin)
-	mux.Handle("GET /api/v1/api-keys", h.RequireUser(http.HandlerFunc(h.handleListPersonalAPIKeys)))
-	mux.Handle("POST /api/v1/api-keys", h.RequireUser(http.HandlerFunc(h.handleCreatePersonalAPIKey)))
-	mux.Handle("DELETE /api/v1/api-keys/{id}", h.RequireUser(http.HandlerFunc(h.handleDeletePersonalAPIKey)))
-	mux.Handle("GET /api/v1/admin/api-keys", h.RequireAdmin(http.HandlerFunc(h.handleListOrgAPIKeys)))
-	mux.Handle("POST /api/v1/admin/api-keys", h.RequireAdmin(http.HandlerFunc(h.handleCreateOrgAPIKey)))
-	mux.Handle("DELETE /api/v1/admin/api-keys/{id}", h.RequireAdmin(http.HandlerFunc(h.handleDeleteOrgAPIKey)))
+	// API keys (session-only: API keys cannot mint or revoke API keys)
+	mux.Handle("GET /api/v1/api-keys", h.RequireSession(http.HandlerFunc(h.handleListPersonalAPIKeys)))
+	mux.Handle("POST /api/v1/api-keys", h.RequireSession(http.HandlerFunc(h.handleCreatePersonalAPIKey)))
+	mux.Handle("DELETE /api/v1/api-keys/{id}", h.RequireSession(http.HandlerFunc(h.handleDeletePersonalAPIKey)))
+	mux.Handle("GET /api/v1/admin/api-keys", h.RequireAdminSession(http.HandlerFunc(h.handleListOrgAPIKeys)))
+	mux.Handle("POST /api/v1/admin/api-keys", h.RequireAdminSession(http.HandlerFunc(h.handleCreateOrgAPIKey)))
+	mux.Handle("DELETE /api/v1/admin/api-keys/{id}", h.RequireAdminSession(http.HandlerFunc(h.handleDeleteOrgAPIKey)))
 
 	// Read-only Admin Users & Teams (identity provider owns membership)
 	mux.Handle("GET /api/v1/admin/users", h.RequireAdmin(http.HandlerFunc(h.handleListUsers)))
@@ -149,11 +149,32 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("DELETE /api/v1/admin/teams/{id}/members/{userId}", idpOwnsTeams)
 }
 
-// AuthenticateRequest validates the Authorization: Bearer <token> header and returns the user.
+// AuthenticateRequest validates the Authorization: Bearer <token> header (session token
+// or personal Guild API key `gk_...` / `guild_...`) and returns the authenticated user.
 func (h *Handler) AuthenticateRequest(r *http.Request) (*User, string, error) {
 	token, err := bearerToken(r)
 	if err != nil {
 		return nil, "", err
+	}
+	if strings.HasPrefix(token, "gk_") || strings.HasPrefix(token, "guild_") {
+		keyID, err := h.store.ValidateAPIKey(r.Context(), token)
+		if err != nil {
+			return nil, "", err
+		}
+		if keyID == nil || keyID.UserID == "" {
+			return nil, "", errUnauthorized("personal api key required")
+		}
+		user, err := h.store.GetUser(r.Context(), keyID.UserID)
+		if err != nil || user == nil || user.OrgID != keyID.OrgID {
+			return nil, "", errUnauthorized("api key user is unavailable")
+		}
+		if !user.Active {
+			return nil, "", errAccountDeactivated()
+		}
+		if h.recheck != nil {
+			h.recheck.NoteActivity(user)
+		}
+		return user, token, nil
 	}
 	user, err := h.store.ValidateSession(r.Context(), token)
 	if err != nil {
@@ -168,7 +189,47 @@ func (h *Handler) AuthenticateRequest(r *http.Request) (*User, string, error) {
 	return user, token, nil
 }
 
-// RequireUser middleware authenticates a Bearer session token and stores *User in context.
+// RequireSession authenticates a Bearer session token only (rejecting API keys).
+func (h *Handler) RequireSession(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token, err := bearerToken(r)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if strings.HasPrefix(token, "gk_") || strings.HasPrefix(token, "guild_") {
+			writeError(w, errForbidden("session authentication required"))
+			return
+		}
+		user, err := h.store.ValidateSession(r.Context(), token)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if !user.Active {
+			writeError(w, errAccountDeactivated())
+			return
+		}
+		if h.recheck != nil {
+			h.recheck.NoteActivity(user)
+		}
+		next.ServeHTTP(w, r.WithContext(WithUser(r.Context(), user)))
+	})
+}
+
+// RequireAdminSession authenticates an admin Bearer session token only (rejecting API keys).
+func (h *Handler) RequireAdminSession(next http.Handler) http.Handler {
+	return h.RequireSession(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user := UserFromContext(r.Context())
+		if user == nil || user.Role != "admin" {
+			writeError(w, errForbidden("admin role required"))
+			return
+		}
+		next.ServeHTTP(w, r)
+	}))
+}
+
+// RequireUser middleware authenticates a Bearer session token or personal API key and stores *User in context.
 func (h *Handler) RequireUser(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, _, err := h.AuthenticateRequest(r)

@@ -1,7 +1,15 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { WorkspaceRail, WORKSPACE_RAIL_WIDTH, isDesktopShell, railShortcutModifier } from "./workspace-rail";
+import {
+  RAIL_MODES,
+  WorkspaceRail,
+  WORKSPACE_RAIL_WIDTH,
+  isDesktopShell,
+  railShortcutModifier,
+} from "./workspace-rail";
+import { RoutePage } from "../thread/surfaces/route-page";
+import { MobileShellContext, MobileShellHeaderLeading } from "../thread/surfaces/mobile-shell-context";
 import { ChatsPanel } from "./chats-panel";
 import { sidebarGrouping } from "../projects/projects";
 import type { ChannelSummary } from "../../lib/api/channels";
@@ -106,6 +114,47 @@ describe("WorkspaceRail", () => {
     } finally {
       delete win.__TAURI_INTERNALS__;
     }
+  });
+
+  it("uses crisp updated descriptions for Channels and Work rail modes", () => {
+    const byId = new Map(RAIL_MODES.map((m) => [m.id, m.description]));
+    expect(byId.get("channels")).toBe("Team rooms");
+    expect(byId.get("work")).toBe("Boards & tasks");
+  });
+});
+
+describe("RoutePage and MobileShellHeaderLeading", () => {
+  it("suppresses MobileNavBar when ownHeader is true and renders it when false", () => {
+    const onOpenDrawer = vi.fn();
+    const { rerender } = render(
+      <RoutePage title="Channels" onOpenDrawer={onOpenDrawer} ownHeader>
+        <div>Channel content</div>
+      </RoutePage>,
+    );
+    expect(screen.queryByRole("button", { name: "Open sidebar" })).toBeNull();
+
+    rerender(
+      <RoutePage title="Settings" onOpenDrawer={onOpenDrawer}>
+        <div>Settings content</div>
+      </RoutePage>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open sidebar" }));
+    expect(onOpenDrawer).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders mobile drawer trigger and macOS collapsed traffic-light inset from MobileShellContext", () => {
+    const openDrawer = vi.fn();
+    const { container } = render(
+      <MobileShellContext.Provider value={{ openDrawer, collapsedTrafficInset: true }}>
+        <MobileShellHeaderLeading />
+      </MobileShellContext.Provider>,
+    );
+    const spacer = container.querySelector("[data-traffic-inset]");
+    expect(spacer).toBeTruthy();
+    expect(spacer?.className).toContain("pl-[36px]");
+
+    fireEvent.click(screen.getByRole("button", { name: "Open sidebar" }));
+    expect(openDrawer).toHaveBeenCalledTimes(1);
   });
 });
 

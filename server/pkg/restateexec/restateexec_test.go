@@ -2388,3 +2388,35 @@ func TestSandboxResultFormatting(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildTurnSystemPromptInjectsRuntimeInstanceHandle(t *testing.T) {
+	in := TurnInput{
+		SubmitRequest: SubmitRequest{
+			Kind:       "headless_run",
+			Unattended: true,
+			Metadata: map[string]string{
+				"source":              "task_swarm_lead",
+				"swarm_instance_slug": "research-swarm-1",
+			},
+		},
+	}
+	settings := TurnSettings{
+		SystemPrompt: "Coordinate research workers.",
+		ChatTitle:    "research-swarm-1",
+	}
+	got := buildTurnSystemPromptForTurn(in, settings, false, nil)
+	require.Contains(t, got, `You are running as instance "research-swarm-1".`)
+
+	// Fallback to swarm_handle metadata when ChatTitle is empty.
+	inWorker := TurnInput{
+		SubmitRequest: SubmitRequest{
+			Kind: "headless_run",
+			Metadata: map[string]string{
+				"source":       "swarm_worker",
+				"swarm_handle": "factory-verifier-2",
+			},
+		},
+	}
+	gotWorker := buildTurnSystemPromptForTurn(inWorker, TurnSettings{SystemPrompt: "Verify changes."}, false, nil)
+	require.Contains(t, gotWorker, `You are running as instance "factory-verifier-2".`)
+}

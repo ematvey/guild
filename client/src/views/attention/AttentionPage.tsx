@@ -1,41 +1,53 @@
-// Linear-style split Inbox (`/attention`): unifies tasks needing review or
-// blocked, blocked chat threads awaiting approval/answers, channel `@mentions`,
-// and unread channels into a master-detail triage surface.
+// Inbox detail surface (`/attention`): displays the selected task, channel
+// `@mention`, unread channel, or blocked chat thread. The Inbox list and filter
+// strip live in the shared resizable `ThreadSidebar`.
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft02Icon,
   AtIcon,
   CheckmarkCircle02Icon,
   HashtagIcon,
+  InboxIcon,
   LockIcon,
   Message01Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
+import { useIsMobile } from "@guild/ui/hooks/use-mobile";
 import {
-  listChannelMentions,
   type ChannelMentionItem,
   type ChannelSummary,
 } from "../../lib/api/channels";
+import { listBoards, type Board } from "../../lib/api/boards";
 import { listAllTasks, type ChannelTask } from "../../lib/api/channel-tasks";
 import type { ChatSummary } from "../../lib/api/chats";
-import {
-  CAPTION_BUTTONS_INSET,
-  CAPTION_BUTTONS_INSET_MOBILE,
-  TOP_ROW,
-  titleBarDragDeep,
-} from "../../lib/titlebar";
+import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
+import { useWorkspaceSyncRevision } from "../../lib/workspace-sync-store";
 import { chatsStore, projectsStore } from "../thread/chat-stores";
+import { MobileShellHeaderLeading } from "../thread/surfaces/mobile-shell-context";
+import type { RouteHashTarget } from "../thread/route";
 import { useChannelList } from "../channels/channels-store";
-import { applyGlobalTasks, useAllTasks } from "../channels/channel-tasks-store";
-import { TaskStatusIcon, getTaskStatusMeta } from "../channels/ChannelBoardView";
+import {
+  applyGlobalTasks,
+  channelTasksStore,
+  useAllTasks,
+} from "../channels/channel-tasks-store";
+import { formatTaskIdentifier, getTaskStatusMeta } from "../channels/ChannelBoardView";
+import { ChannelMessageBody, navigateInternalPath } from "../channels/ChannelMentions";
 import { ChannelTaskDrawer } from "../channels/ChannelTaskDrawer";
+import {
+  markInboxMentionReadLocal,
+  refreshInboxMentions,
+  useInboxMentions,
+} from "./inbox-mentions-store";
 
-type InboxFilter = "all" | "tasks" | "mentions" | "chats";
+export { refreshInboxMentions };
 
-type InboxItem =
+export type InboxFilter = "all" | "tasks" | "mentions" | "chats";
+
+export type InboxItem =
   | {
       kind: "task";
       key: string;
@@ -69,14 +81,14 @@ type InboxItem =
       channel: ChannelSummary;
     };
 
-const FILTER_TABS: readonly { id: InboxFilter; label: string }[] = [
+export const INBOX_FILTER_TABS: readonly { id: InboxFilter; label: string }[] = [
   { id: "all", label: "All" },
   { id: "tasks", label: "Tasks" },
   { id: "mentions", label: "Mentions" },
   { id: "chats", label: "Chats" },
 ];
 
-function formatRelativeTime(iso: string | null | undefined): string {
+export function formatInboxRelativeTime(iso: string | null | undefined): string {
   if (!iso) return "";
   const ts = Date.parse(iso);
   if (Number.isNaN(ts)) return "";
@@ -102,23 +114,60 @@ function formatFullTimestamp(iso: string | null | undefined): string {
   );
 }
 
-export function AttentionPage({
-  onOpenChat,
-  onOpenChannel,
-}: {
-  onOpenChat: (chatId: string) => void;
-  onOpenChannel: (channelId: string, threadRootId?: string | null) => void;
-}) {
+function openChannelWithOptionalHash(
+  onOpenChannel: (channelId: string, threadRootId?: string | null) => void,
+  channelId: string,
+  threadRootId: string | null,
+  hash: string | null,
+): void {
+  if (!hash) {
+    onOpenChannel(channelId, threadRootId);
+    return;
+  }
+  const normalized = hash.startsWith("#") ? hash : `#${hash}`;
+  const base = `/channels/${encodeURIComponent(channelId)}`;
+  const path = threadRootId
+    ? `${base}/t/${encodeURIComponent(threadRootId)}${normalized}`
+    : `${base}${normalized}`;
+  navigateInternalPath(path);
+}
+
+function extractMessageHash(item: {
+  message_seq?: number | null;
+  seq?: number | null;
+  comment_id?: string | null;
+  message_id?: string | null;
+}): string | null {
+  const seq = item.message_seq ?? item.seq;
+  if (typeof seq === "number" && Number.isSafeInteger(seq) && seq >= 1) {
+    return `#msg-${seq}`;
+  }
+  if (item.comment_id) {
+    return `#comment-${encodeURIComponent(item.comment_id)}`;
+  }
+  if (item.message_id) {
+    return `#msg-${encodeURIComponent(item.message_id)}`;
+  }
+  return null;
+}
+
+function extractMessageSeq(item: { message_seq?: number | null; seq?: number | null }): number | null {
+  const seq = item.message_seq ?? item.seq;
+  return typeof seq === "number" && Number.isSafeInteger(seq) && seq >= 1 ? seq : null;
+}
+
+/** Shared Inbox data hook used by both `ThreadSidebar` and `AttentionPage`. */
+export function useInboxItems(filter: InboxFilter, active = true) {
   const chats = chatsStore.use();
   const projects = projectsStore.use();
   const channels = useChannelList();
   const { tasks: allTasks, loaded: globalLoaded } = useAllTasks();
-  const [mentions, setMentions] = useState<ChannelMentionItem[]>([]);
-  const [filter, setFilter] = useState<InboxFilter>("all");
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const { items: mentions, loaded: mentionsLoaded } = useInboxMentions();
+  const boardsSyncRevision = useWorkspaceSyncRevision("boards");
+  const [boards, setBoards] = useState<Board[]>([]);
 
   useEffect(() => {
-    if (globalLoaded) return;
+    if (!active || globalLoaded) return;
     let cancelled = false;
     void listAllTasks()
       .then((list) => {
@@ -130,21 +179,40 @@ export function AttentionPage({
     return () => {
       cancelled = true;
     };
-  }, [globalLoaded]);
+  }, [active, globalLoaded]);
 
   useEffect(() => {
+    if (!active) return;
+    if (!mentionsLoaded) {
+      refreshInboxMentions();
+    }
+  }, [active, mentionsLoaded]);
+
+  useEffect(() => {
+    if (!active) return;
     let cancelled = false;
-    void listChannelMentions()
-      .then((items) => {
-        if (!cancelled) setMentions(items);
-      })
-      .catch(() => {
-        if (!cancelled) setMentions([]);
-      });
+    const loadBoards = () => {
+      void listBoards()
+        .then((rows) => {
+          if (!cancelled) setBoards(Array.isArray(rows) ? rows : []);
+        })
+        .catch(() => {
+          /* ignore */
+        });
+    };
+    loadBoards();
+    window.addEventListener("guild:boards-changed", loadBoards);
     return () => {
       cancelled = true;
+      window.removeEventListener("guild:boards-changed", loadBoards);
     };
-  }, []);
+  }, [active, boardsSyncRevision]);
+
+  const boardById = useMemo(() => {
+    const map = new Map<string, Board>();
+    for (const b of boards) map.set(b.id, b);
+    return map;
+  }, [boards]);
 
   const projectById = useMemo(() => {
     const map = new Map<string, string>();
@@ -175,7 +243,7 @@ export function AttentionPage({
     }
 
     for (const chat of chats ?? []) {
-      if (chat.archived || chat.deleted || chat.blocked !== true) continue;
+      if (chat.archived || chat.deleted || chat.internal || chat.blocked !== true) continue;
       const isoTime = chat.last_activity_at || chat.created_at || "";
       list.push({
         kind: "chat",
@@ -221,197 +289,166 @@ export function AttentionPage({
     [allItems, filter],
   );
 
+  const getTaskSubtitle = useCallback(
+    (task: ChannelTask): string => {
+      const statusLabel = getTaskStatusMeta(task.status).label;
+      const taskBoardId = (task as ChannelTask & { board_id?: string | null }).board_id;
+      const board = taskBoardId ? boardById.get(taskBoardId) : undefined;
+      const taskIdent = formatTaskIdentifier(task);
+      if (board) {
+        const boardLabel = board.board_key ? `${board.board_key} ${board.name}` : board.name;
+        return taskIdent
+          ? `${boardLabel} / ${taskIdent} / ${statusLabel}`
+          : `${boardLabel} / ${statusLabel}`;
+      }
+      const projectName = task.project_id ? projectById.get(task.project_id) : undefined;
+      const channelName = task.channel_id ? channelById.get(task.channel_id)?.name : undefined;
+      const context = projectName || (channelName ? `#${channelName}` : "");
+      if (context && taskIdent) return `${context} / ${taskIdent} / ${statusLabel}`;
+      if (context) return `${statusLabel} · ${context}`;
+      return taskIdent ? `${taskIdent} / ${statusLabel}` : statusLabel;
+    },
+    [boardById, projectById, channelById],
+  );
+
+  return {
+    allItems,
+    filteredItems,
+    allTasks,
+    boardById,
+    chats,
+    channels,
+    globalLoaded,
+    mentionsLoaded,
+    getTaskSubtitle,
+  };
+}
+
+export function AttentionPage({
+  selectedItemKey = null,
+  onSelectItemKey,
+  filter = "all",
+  hashTarget = null,
+  onOpenInbox,
+  onOpenChat,
+  onOpenChannel,
+}: {
+  selectedItemKey?: string | null;
+  onSelectItemKey?: (key: string | null, opts?: { replace?: boolean }) => void;
+  filter?: InboxFilter;
+  hashTarget?: RouteHashTarget | null;
+  onOpenInbox?: () => void;
+  onOpenChat: (chatId: string, messageSeq?: number | null) => void;
+  onOpenChannel: (channelId: string, threadRootId?: string | null) => void;
+}) {
+  const isMobile = useIsMobile();
+  const [localSelectedKey, setLocalSelectedKey] = useState<string | null>(selectedItemKey);
+  const selectedKey = onSelectItemKey ? selectedItemKey : localSelectedKey;
+  const setSelectedKey = (key: string | null, opts?: { replace?: boolean }) => {
+    if (onSelectItemKey) {
+      onSelectItemKey(key, opts);
+    } else {
+      setLocalSelectedKey(key);
+    }
+  };
+
+  const {
+    filteredItems,
+    allTasks,
+    boardById,
+    chats,
+    channels,
+    globalLoaded,
+    mentionsLoaded,
+  } = useInboxItems(filter, true);
+
   const selectedItem = useMemo(
     () => (selectedKey ? (filteredItems.find((item) => item.key === selectedKey) ?? null) : null),
     [filteredItems, selectedKey],
   );
 
-  // Auto-select the first item on desktop when items exist and nothing is selected.
+  const handleOpenTaskPreservingBoard = useCallback(
+    (targetTaskId: string) => {
+      const target = (allTasks.find((t) => t.id === targetTaskId) ??
+        channelTasksStore.get().byId[targetTaskId]) as
+        | (ChannelTask & { board_id?: string | null })
+        | undefined;
+      if (target?.board_id) {
+        navigateInternalPath(
+          `/boards/${encodeURIComponent(target.board_id)}/tasks/${encodeURIComponent(targetTaskId)}`,
+        );
+      } else if (target?.channel_id) {
+        navigateInternalPath(
+          `/channels/${encodeURIComponent(target.channel_id)}/board/${encodeURIComponent(targetTaskId)}`,
+        );
+      } else {
+        navigateInternalPath(`/tasks/${encodeURIComponent(targetTaskId)}`);
+      }
+    },
+    [allTasks],
+  );
+
+  // Wait until both global tasks and mentions have loaded before pruning or
+  // auto-selecting so deep-linked URLs (`/attention/task:<id>`, `/attention/mention:<id>`)
+  // are never wiped on reload.
   useEffect(() => {
+    if (!globalLoaded || !mentionsLoaded) return;
+    if (selectedKey?.startsWith("chat:") && chats === null) return;
+    if (selectedKey?.startsWith("channel:") && channels === null) return;
     if (filteredItems.length === 0) {
-      if (selectedKey !== null) setSelectedKey(null);
+      if (selectedKey !== null) setSelectedKey(null, { replace: true });
       return;
     }
     const stillValid = selectedKey !== null && filteredItems.some((item) => item.key === selectedKey);
     if (stillValid) return;
     if (typeof window !== "undefined" && window.innerWidth >= 768) {
-      setSelectedKey(filteredItems[0]!.key);
+      setSelectedKey(filteredItems[0]!.key, { replace: true });
     } else if (selectedKey !== null) {
-      setSelectedKey(null);
+      setSelectedKey(null, { replace: true });
     }
-  }, [filteredItems, selectedKey]);
+  }, [globalLoaded, mentionsLoaded, chats, channels, filteredItems, selectedKey]);
 
-  const getTaskSubtitle = (task: ChannelTask): string => {
-    const statusLabel = getTaskStatusMeta(task.status).label;
-    const projectName = task.project_id ? projectById.get(task.project_id) : undefined;
-    const channelName = task.channel_id ? channelById.get(task.channel_id)?.name : undefined;
-    const context = projectName || (channelName ? `#${channelName}` : "");
-    return context ? `${statusLabel} · ${context}` : statusLabel;
+  const handleBackToInbox = () => {
+    setSelectedKey(null);
+    if (isMobile) onOpenInbox?.();
   };
 
+  const isLoading = !globalLoaded || !mentionsLoaded;
+
   return (
-    <div className="flex min-h-0 flex-1 overflow-hidden bg-background text-foreground">
-      {/* Left Inbox List Pane */}
-      <aside
-        aria-label="Inbox items"
-        className={`w-full shrink-0 flex-col border-r border-border/60 bg-sidebar/30 md:w-80 lg:w-96 ${
-          selectedItem ? "hidden md:flex" : "flex"
-        }`}
-      >
-        {/* 44px TOP_ROW header */}
-        <header
-          {...titleBarDragDeep}
-          className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET_MOBILE}`}
-        >
-          <div className="flex min-w-0 items-baseline gap-2">
-            <span className="font-semibold text-foreground">Inbox</span>
-            {allItems.length > 0 && (
-              <span className="text-xs tabular-nums text-muted-foreground">{allItems.length}</span>
-            )}
-          </div>
-        </header>
-
-        {/* Compact 36px filter strip */}
-        <nav
-          aria-label="Inbox filter"
-          className="flex h-9 shrink-0 items-center gap-1 border-b border-border/50 px-3"
-        >
-          {FILTER_TABS.map((tab) => {
-            const active = filter === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                aria-current={active ? "page" : undefined}
-                onClick={() => setFilter(tab.id)}
-                className={`relative px-2 py-1 text-xs transition-colors ${
-                  active
-                    ? "font-medium text-foreground after:absolute after:inset-x-2 after:-bottom-[5px] after:h-[2px] after:bg-foreground"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Scrollable item list */}
-        <div
-          data-scrollable
-          className="min-h-0 flex-1 overflow-y-auto overscroll-none divide-y divide-border/40"
-        >
-          {filteredItems.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-1.5 px-6 py-16 text-center">
+    <section
+      aria-label="Inbox detail"
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background text-foreground"
+    >
+      {selectedItem === null ? (
+        <>
+          <header
+            {...titleBarDragDeep}
+            className={`flex shrink-0 items-center gap-2 border-b border-border/50 px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
+          >
+            <MobileShellHeaderLeading />
+            <span className="text-sm font-semibold text-foreground md:hidden">Inbox</span>
+          </header>
+          {isLoading ? (
+            <div className="flex-1" />
+          ) : filteredItems.length > 0 ? (
+            <div className="m-auto flex max-w-sm flex-col items-center gap-2.5 px-6 text-center">
               <Icon
-                icon={CheckmarkCircle02Icon}
-                className="size-5 text-emerald-600 dark:text-emerald-400"
+                icon={InboxIcon}
+                className="size-6 text-muted-foreground"
                 aria-hidden="true"
               />
-              <p className="text-sm font-medium text-foreground">All caught up</p>
-              <p className="text-xs text-muted-foreground">
-                {filter === "all"
-                  ? "Nothing needs your attention right now."
-                  : `No ${filter} items right now.`}
+              <h2 className="text-base font-semibold text-foreground">Select an item</h2>
+              <p className="text-sm text-muted-foreground">
+                Pick an item from Inbox to review it here.
               </p>
+              {onOpenInbox && (
+                <Button type="button" variant="outline" size="sm" onClick={onOpenInbox} className="mt-1 md:hidden">
+                  Open Inbox
+                </Button>
+              )}
             </div>
           ) : (
-            filteredItems.map((item) => {
-              const selected = selectedItem?.key === item.key;
-              const relTime = formatRelativeTime(item.isoTime);
-
-              let iconNode: React.ReactNode;
-              let titleText: string;
-              let subtitleText: string;
-              let subtitleClass = "text-muted-foreground";
-
-              if (item.kind === "task") {
-                iconNode = <TaskStatusIcon status={item.task.status} className="size-4 shrink-0" />;
-                titleText = item.task.title;
-                subtitleText = getTaskSubtitle(item.task);
-              } else if (item.kind === "mention") {
-                iconNode = (
-                  <Icon
-                    icon={AtIcon}
-                    className="size-4 shrink-0 text-blue-600 dark:text-blue-400"
-                    aria-hidden="true"
-                  />
-                );
-                titleText = item.mention.excerpt.trim() || `Mention in #${item.mention.channel_name}`;
-                subtitleText = `#${item.mention.channel_name} · ${item.mention.author_label}`;
-              } else if (item.kind === "chat") {
-                iconNode = (
-                  <Icon
-                    icon={Message01Icon}
-                    className="size-4 shrink-0 text-amber-600 dark:text-amber-400"
-                    aria-hidden="true"
-                  />
-                );
-                titleText = item.chat.title?.trim() || "Untitled thread";
-                subtitleText = "Waiting for approval";
-                subtitleClass = "text-amber-600 dark:text-amber-400";
-              } else {
-                iconNode = (
-                  <Icon
-                    icon={item.channel.visibility === "private" ? LockIcon : HashtagIcon}
-                    className="size-4 shrink-0 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                );
-                titleText = item.channel.name;
-                subtitleText = `${item.channel.unread_count} unread ${
-                  item.channel.unread_count === 1 ? "message" : "messages"
-                }`;
-              }
-
-              return (
-                <button
-                  key={item.key}
-                  type="button"
-                  aria-current={selected ? "true" : undefined}
-                  onClick={() => setSelectedKey(item.key)}
-                  className={`flex w-full items-start gap-2.5 px-3.5 py-3 text-left transition-colors ${
-                    selected ? "bg-accent/50" : "hover:bg-accent/30"
-                  }`}
-                >
-                  <span className="mt-0.5 flex shrink-0 items-center justify-center">
-                    {iconNode}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-baseline justify-between gap-2">
-                      <FadeText className="min-w-0 flex-1 text-sm font-medium text-foreground">
-                        {titleText}
-                      </FadeText>
-                      {relTime && (
-                        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                          {relTime}
-                        </span>
-                      )}
-                    </div>
-                    <FadeText className={`mt-0.5 block text-xs ${subtitleClass}`}>
-                      {subtitleText}
-                    </FadeText>
-                  </div>
-                </button>
-              );
-            })
-          )}
-        </div>
-      </aside>
-
-      {/* Right Detail Pane */}
-      <section
-        aria-label="Inbox detail"
-        className={`min-h-0 min-w-0 flex-1 flex-col bg-background ${
-          selectedItem ? "flex" : "hidden md:flex"
-        }`}
-      >
-        {selectedItem === null ? (
-          <>
-            <header
-              {...titleBarDragDeep}
-              className={`flex shrink-0 items-center border-b border-border/50 px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
-            />
             <div className="m-auto flex max-w-sm flex-col items-center gap-2 px-6 text-center">
               <Icon
                 icon={CheckmarkCircle02Icon}
@@ -420,237 +457,293 @@ export function AttentionPage({
               />
               <h2 className="text-base font-semibold text-foreground">All caught up</h2>
               <p className="text-sm text-muted-foreground">
-                Nothing needs your attention right now.
+                {filter === "all"
+                  ? "Nothing needs your attention right now."
+                  : `No ${filter} items right now.`}
               </p>
             </div>
-          </>
-        ) : selectedItem.kind === "task" ? (
-          <ChannelTaskDrawer
-            taskId={selectedItem.task.id}
-            channelId={selectedItem.task.channel_id}
-            tasks={allTasks}
-            embedded
-            fullScreen
-            onClose={() => setSelectedKey(null)}
-            onOpenChat={onOpenChat}
-            onOpenSourceMessage={(msgId) => {
-              if (selectedItem.task.channel_id) {
-                onOpenChannel(selectedItem.task.channel_id, msgId);
+          )}
+        </>
+      ) : selectedItem.kind === "task" ? (
+        <ChannelTaskDrawer
+          taskId={selectedItem.task.id}
+          channelId={selectedItem.task.channel_id}
+          board={(() => {
+            const bId = (selectedItem.task as ChannelTask & { board_id?: string | null }).board_id;
+            return bId ? (boardById.get(bId) ?? null) : null;
+          })()}
+          tasks={allTasks}
+          loaded={globalLoaded}
+          hashTarget={hashTarget}
+          embedded={!isMobile}
+          onClose={handleBackToInbox}
+          onOpenTask={handleOpenTaskPreservingBoard}
+          onOpenChat={onOpenChat}
+          onOpenSourceMessage={(msgId) => {
+            if (selectedItem.task.channel_id) {
+              openChannelWithOptionalHash(
+                onOpenChannel,
+                selectedItem.task.channel_id,
+                msgId,
+                msgId ? `#msg-${encodeURIComponent(msgId)}` : null,
+              );
+            }
+          }}
+        />
+      ) : selectedItem.kind === "mention" ? (
+        <>
+          <header
+            {...titleBarDragDeep}
+            className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <MobileShellHeaderLeading />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="Back to inbox"
+                title="Back to inbox"
+                onClick={handleBackToInbox}
+                className="size-7 text-muted-foreground hover:text-foreground md:hidden"
+              >
+                <Icon icon={ArrowLeft02Icon} className="size-4" aria-hidden="true" />
+              </Button>
+              <Icon
+                icon={HashtagIcon}
+                className="size-4 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <FadeText className="min-w-0 font-semibold text-foreground">
+                {selectedItem.mention.channel_name}
+              </FadeText>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                markInboxMentionReadLocal(selectedItem.mention.id);
+                openChannelWithOptionalHash(
+                  onOpenChannel,
+                  selectedItem.mention.channel_id,
+                  selectedItem.mention.parent_message_id ?? null,
+                  extractMessageHash(
+                    selectedItem.mention as ChannelMentionItem & {
+                      message_seq?: number | null;
+                      seq?: number | null;
+                      comment_id?: string | null;
+                    },
+                  ),
+                );
+              }}
+              className="h-7 shrink-0 text-xs"
+            >
+              Open in channel
+            </Button>
+          </header>
+          <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
+            <div className="mx-auto flex w-full max-w-2xl flex-col gap-5 px-6 py-8">
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <Icon
+                  icon={AtIcon}
+                  className="size-4 shrink-0 text-blue-600 dark:text-blue-400"
+                  aria-hidden="true"
+                />
+                <span className="font-medium text-foreground">
+                  {selectedItem.mention.author_label}
+                </span>
+                <span>mentioned you in #{selectedItem.mention.channel_name}</span>
+                {selectedItem.mention.created_at && (
+                  <span>· {formatFullTimestamp(selectedItem.mention.created_at)}</span>
+                )}
+              </div>
+              <div className="rounded-lg border border-border/60 bg-muted/20 px-4 py-3.5 text-sm leading-relaxed text-foreground">
+                <ChannelMessageBody
+                  body={selectedItem.mention.excerpt.trim() || "No message preview available."}
+                />
+              </div>
+              <div>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    markInboxMentionReadLocal(selectedItem.mention.id);
+                    openChannelWithOptionalHash(
+                      onOpenChannel,
+                      selectedItem.mention.channel_id,
+                      selectedItem.mention.parent_message_id ?? null,
+                      extractMessageHash(
+                        selectedItem.mention as ChannelMentionItem & {
+                          message_seq?: number | null;
+                          seq?: number | null;
+                          comment_id?: string | null;
+                        },
+                      ),
+                    );
+                  }}
+                >
+                  {selectedItem.mention.parent_message_id
+                    ? "Open thread in channel"
+                    : `Open in #${selectedItem.mention.channel_name}`}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </>
+      ) : selectedItem.kind === "channel" ? (
+        <>
+          <header
+            {...titleBarDragDeep}
+            className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <MobileShellHeaderLeading />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="Back to inbox"
+                title="Back to inbox"
+                onClick={handleBackToInbox}
+                className="size-7 text-muted-foreground hover:text-foreground md:hidden"
+              >
+                <Icon icon={ArrowLeft02Icon} className="size-4" aria-hidden="true" />
+              </Button>
+              <Icon
+                icon={selectedItem.channel.visibility === "private" ? LockIcon : HashtagIcon}
+                className="size-4 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <FadeText className="min-w-0 font-semibold text-foreground">
+                {selectedItem.channel.name}
+              </FadeText>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => onOpenChannel(selectedItem.channel.id)}
+              className="h-7 shrink-0 text-xs"
+            >
+              Open #{selectedItem.channel.name}
+            </Button>
+          </header>
+          <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
+            <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 px-6 py-8">
+              <div className="space-y-1">
+                <h2 className="text-lg font-semibold text-foreground">
+                  #{selectedItem.channel.name}
+                </h2>
+                <p className="text-sm text-muted-foreground">
+                  {selectedItem.channel.unread_count} unread{" "}
+                  {selectedItem.channel.unread_count === 1 ? "message" : "messages"}
+                  {selectedItem.channel.last_message_at
+                    ? ` · Last activity ${formatFullTimestamp(selectedItem.channel.last_message_at)}`
+                    : ""}
+                </p>
+                {selectedItem.channel.topic?.trim() && (
+                  <p className="pt-2 text-sm text-foreground/85">{selectedItem.channel.topic}</p>
+                )}
+              </div>
+              <div>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => onOpenChannel(selectedItem.channel.id)}
+                >
+                  Open #{selectedItem.channel.name}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </>
+      ) : (
+        <>
+          <header
+            {...titleBarDragDeep}
+            className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <MobileShellHeaderLeading />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="Back to inbox"
+                title="Back to inbox"
+                onClick={handleBackToInbox}
+                className="size-7 text-muted-foreground hover:text-foreground md:hidden"
+              >
+                <Icon icon={ArrowLeft02Icon} className="size-4" aria-hidden="true" />
+              </Button>
+              <Icon
+                icon={Message01Icon}
+                className="size-4 shrink-0 text-amber-600 dark:text-amber-400"
+                aria-hidden="true"
+              />
+              <FadeText className="min-w-0 font-semibold text-foreground">
+                {selectedItem.chat.title?.trim() || "Untitled thread"}
+              </FadeText>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() =>
+                onOpenChat(
+                  selectedItem.chat.id,
+                  extractMessageSeq(
+                    selectedItem.chat as ChatSummary & {
+                      message_seq?: number | null;
+                      seq?: number | null;
+                    },
+                  ),
+                )
               }
-            }}
-          />
-        ) : selectedItem.kind === "mention" ? (
-          <>
-            <header
-              {...titleBarDragDeep}
-              className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
+              className="h-7 shrink-0 text-xs"
             >
-              <div className="flex min-w-0 items-center gap-2">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Back to inbox"
-                  title="Back to inbox"
-                  onClick={() => setSelectedKey(null)}
-                  className="size-7 text-muted-foreground hover:text-foreground md:hidden"
-                >
-                  <Icon icon={ArrowLeft02Icon} className="size-4" aria-hidden="true" />
-                </Button>
-                <Icon
-                  icon={HashtagIcon}
-                  className="size-4 shrink-0 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <FadeText className="min-w-0 font-semibold text-foreground">
-                  {selectedItem.mention.channel_name}
-                </FadeText>
-              </div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() =>
-                  onOpenChannel(
-                    selectedItem.mention.channel_id,
-                    selectedItem.mention.parent_message_id ?? null,
-                  )
-                }
-                className="h-7 shrink-0 text-xs"
-              >
-                Open in channel
-              </Button>
-            </header>
-            <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
-              <div className="mx-auto flex w-full max-w-2xl flex-col gap-5 px-6 py-8">
-                <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Icon
-                    icon={AtIcon}
-                    className="size-4 shrink-0 text-blue-600 dark:text-blue-400"
-                    aria-hidden="true"
-                  />
-                  <span className="font-medium text-foreground">
-                    {selectedItem.mention.author_label}
-                  </span>
-                  <span>mentioned you in #{selectedItem.mention.channel_name}</span>
-                  {selectedItem.mention.created_at && (
-                    <span>· {formatFullTimestamp(selectedItem.mention.created_at)}</span>
-                  )}
-                </div>
-                <div className="rounded-lg border border-border/60 bg-muted/20 px-4 py-3.5 text-sm leading-relaxed text-foreground whitespace-pre-wrap">
-                  {selectedItem.mention.excerpt.trim() || "No message preview available."}
-                </div>
-                <div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() =>
-                      onOpenChannel(
-                        selectedItem.mention.channel_id,
-                        selectedItem.mention.parent_message_id ?? null,
-                      )
-                    }
-                  >
-                    {selectedItem.mention.parent_message_id
-                      ? "Open thread in channel"
-                      : `Open in #${selectedItem.mention.channel_name}`}
-                  </Button>
-                </div>
-              </div>
-            </div>
-          </>
-        ) : selectedItem.kind === "channel" ? (
-          <>
-            <header
-              {...titleBarDragDeep}
-              className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
-            >
-              <div className="flex min-w-0 items-center gap-2">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Back to inbox"
-                  title="Back to inbox"
-                  onClick={() => setSelectedKey(null)}
-                  className="size-7 text-muted-foreground hover:text-foreground md:hidden"
-                >
-                  <Icon icon={ArrowLeft02Icon} className="size-4" aria-hidden="true" />
-                </Button>
-                <Icon
-                  icon={selectedItem.channel.visibility === "private" ? LockIcon : HashtagIcon}
-                  className="size-4 shrink-0 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <FadeText className="min-w-0 font-semibold text-foreground">
-                  {selectedItem.channel.name}
-                </FadeText>
-              </div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => onOpenChannel(selectedItem.channel.id)}
-                className="h-7 shrink-0 text-xs"
-              >
-                Open #{selectedItem.channel.name}
-              </Button>
-            </header>
-            <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
-              <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 px-6 py-8">
-                <div className="space-y-1">
-                  <h2 className="text-lg font-semibold text-foreground">
-                    #{selectedItem.channel.name}
-                  </h2>
-                  <p className="text-sm text-muted-foreground">
-                    {selectedItem.channel.unread_count} unread{" "}
-                    {selectedItem.channel.unread_count === 1 ? "message" : "messages"}
-                    {selectedItem.channel.last_message_at
-                      ? ` · Last activity ${formatFullTimestamp(selectedItem.channel.last_message_at)}`
-                      : ""}
-                  </p>
-                  {selectedItem.channel.topic?.trim() && (
-                    <p className="pt-2 text-sm text-foreground/85">{selectedItem.channel.topic}</p>
-                  )}
-                </div>
-                <div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => onOpenChannel(selectedItem.channel.id)}
-                  >
-                    Open #{selectedItem.channel.name}
-                  </Button>
-                </div>
-              </div>
-            </div>
-          </>
-        ) : (
-          <>
-            <header
-              {...titleBarDragDeep}
-              className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
-            >
-              <div className="flex min-w-0 items-center gap-2">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Back to inbox"
-                  title="Back to inbox"
-                  onClick={() => setSelectedKey(null)}
-                  className="size-7 text-muted-foreground hover:text-foreground md:hidden"
-                >
-                  <Icon icon={ArrowLeft02Icon} className="size-4" aria-hidden="true" />
-                </Button>
-                <Icon
-                  icon={Message01Icon}
-                  className="size-4 shrink-0 text-amber-600 dark:text-amber-400"
-                  aria-hidden="true"
-                />
-                <FadeText className="min-w-0 font-semibold text-foreground">
+              Open thread
+            </Button>
+          </header>
+          <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
+            <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 px-6 py-8">
+              <div className="space-y-1">
+                <h2 className="text-lg font-semibold text-foreground">
                   {selectedItem.chat.title?.trim() || "Untitled thread"}
-                </FadeText>
-              </div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => onOpenChat(selectedItem.chat.id)}
-                className="h-7 shrink-0 text-xs"
-              >
-                Open thread
-              </Button>
-            </header>
-            <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
-              <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 px-6 py-8">
-                <div className="space-y-1">
-                  <h2 className="text-lg font-semibold text-foreground">
-                    {selectedItem.chat.title?.trim() || "Untitled thread"}
-                  </h2>
-                  <p className="text-sm text-amber-600 dark:text-amber-400">
-                    Waiting for approval or answer
+                </h2>
+                <p className="text-sm text-amber-600 dark:text-amber-400">
+                  Waiting for approval or answer
+                </p>
+                {selectedItem.chat.last_activity_at && (
+                  <p className="text-xs text-muted-foreground">
+                    Last activity {formatFullTimestamp(selectedItem.chat.last_activity_at)}
                   </p>
-                  {selectedItem.chat.last_activity_at && (
-                    <p className="text-xs text-muted-foreground">
-                      Last activity {formatFullTimestamp(selectedItem.chat.last_activity_at)}
-                    </p>
-                  )}
-                </div>
-                <div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => onOpenChat(selectedItem.chat.id)}
-                  >
-                    Open thread
-                  </Button>
-                </div>
+                )}
+              </div>
+              <div>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() =>
+                    onOpenChat(
+                      selectedItem.chat.id,
+                      extractMessageSeq(
+                        selectedItem.chat as ChatSummary & {
+                          message_seq?: number | null;
+                          seq?: number | null;
+                        },
+                      ),
+                    )
+                  }
+                >
+                  Open thread
+                </Button>
               </div>
             </div>
-          </>
-        )}
-      </section>
-    </div>
+          </div>
+        </>
+      )}
+    </section>
   );
 }

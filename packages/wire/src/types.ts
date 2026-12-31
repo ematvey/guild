@@ -80,6 +80,21 @@ export type TurnPhase = "starting" | "recalling_memory" | "working" | "compactin
 /** Per-thread tool-approval mode (`default` = the member's account policy applies). */
 export type ThreadApprovalMode = "default" | "ask" | "approve_for_me" | "full_access";
 
+/** One unread `@mention` notification for a member in a Channel. */
+export interface ChannelMention {
+  id: Uuid;
+  channel_id: Uuid;
+  channel_name: string;
+  message_id: Uuid;
+  parent_message_id?: string | null;
+  author_label: string;
+  excerpt: string;
+  created_at: string;
+}
+
+/** Resource kind invalidated by a `workspace_sync` server frame. */
+export type WorkspaceSyncResource = "boards" | "swarms" | "team_executors" | "profile_memory";
+
 /** The 12 stream event variants. `live_frame.event` carries one. */
 export type StreamEvent =
   | { type: "delta"; content: string }
@@ -286,6 +301,10 @@ export type ServerFrame =
   | { type: "channel_messages"; channel_id: Uuid; messages: ChannelMessage[] }
   /** Authoritative snapshot of tasks on a Channel's shared task board, or all org-wide visible tasks when channel_id is null. */
   | { type: "channel_tasks"; channel_id: string | null; tasks: ChannelTask[] }
+  /** Unread `@mentions` for the signed-in member across Channels. */
+  | { type: "channel_mentions"; mentions: ChannelMention[] }
+  /** Org-scoped real-time invalidation notice when boards, agent swarms, team executors, or agent memory change. */
+  | { type: "workspace_sync"; resource: WorkspaceSyncResource; entity_id?: string }
   /** The member's personal OAuth and org-managed integration connections. */
   | {
       type: "member_connections";

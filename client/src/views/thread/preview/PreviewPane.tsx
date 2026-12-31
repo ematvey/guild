@@ -74,7 +74,7 @@ export function PreviewBody({ source }: { source: PreviewSource | null }) {
 
   if (view === "image") {
     return (
-      <div className="flex h-full items-center justify-center overflow-auto bg-secondary/40 p-4 pt-20">
+      <div data-scrollable className="flex h-full items-center justify-center overflow-auto bg-secondary/40 p-4 pt-20">
         <img src={source.url} alt={source.filename} className="max-h-full max-w-full object-contain" />
       </div>
     );
@@ -129,7 +129,7 @@ export function PreviewBody({ source }: { source: PreviewSource | null }) {
   }
   if (view === "text") {
     return (
-      <pre className="h-full overflow-auto whitespace-pre-wrap break-words px-5 pb-6 pt-20 text-sm text-foreground">
+      <pre data-scrollable className="h-full overflow-auto whitespace-pre-wrap break-words px-5 pb-6 pt-20 text-sm text-foreground">
         {text ?? "Opening…"}
       </pre>
     );
@@ -152,7 +152,7 @@ function InlinePreviewTabs({
   spaceMetaById: Record<string, SpaceDocResolvedMeta>;
 }) {
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+    <div data-scrollable className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
       {tabs.map((tab) => {
         const isActive = sameRef(active, tab.ref);
         const resolvedTitle =

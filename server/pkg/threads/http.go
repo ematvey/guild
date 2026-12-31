@@ -60,6 +60,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux, requireUser func(http.Handl
 	mux.Handle("GET /api/v1/threads", wrap(h.handleListThreads))
 	mux.Handle("GET /api/v1/threads/search", wrap(h.handleSearchThreads))
 	mux.Handle("GET /api/v1/threads/{id}", wrap(h.handleGetThread))
+	mux.Handle("GET /api/v1/chats/{chatID}/provenance", wrap(h.handleGetChatProvenance))
+	mux.Handle("GET /api/v1/threads/{chatID}/provenance", wrap(h.handleGetChatProvenance))
 	mux.Handle("GET /api/v1/threads/{id}/events", wrap(h.handleThreadEvents))
 	mux.Handle("GET /api/v1/threads/{id}/context", wrap(h.handleThreadContext))
 	mux.Handle("PATCH /api/v1/threads/{id}", wrap(h.handlePatchThread))

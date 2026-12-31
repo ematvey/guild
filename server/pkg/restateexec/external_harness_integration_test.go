@@ -207,8 +207,9 @@ func runExternalHarnessFakeACP() {
 					})
 				}
 
+				userText := strings.TrimSpace(strings.TrimSuffix(text, externalHarnessNoSubagentsGuardrail))
 				switch {
-				case strings.Contains(text, "DO_SLOW"):
+				case strings.Contains(userText, "DO_SLOW"):
 					emit(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "working..."}})
 					select {
 					case <-stopCh:
@@ -219,8 +220,8 @@ func runExternalHarnessFakeACP() {
 						return
 					}
 
-				case strings.Contains(text, "PERM_CMD:"):
-					cmdStr := strings.TrimSpace(strings.TrimPrefix(text, "PERM_CMD:"))
+				case strings.Contains(userText, "PERM_CMD:"):
+					cmdStr := strings.TrimSpace(strings.TrimPrefix(userText, "PERM_CMD:"))
 					callID := "tc-perm-" + crypto.SHA256HexString(cmdStr)[:8]
 					emit(map[string]any{
 						"sessionUpdate": "tool_call",
@@ -298,7 +299,7 @@ func runExternalHarnessFakeACP() {
 				default:
 					emit(map[string]any{
 						"sessionUpdate": "agent_thought_chunk",
-						"content":       map[string]any{"type": "text", "text": "plan for " + text},
+						"content":       map[string]any{"type": "text", "text": "plan for " + userText},
 					})
 					emit(map[string]any{
 						"sessionUpdate": "tool_call",
@@ -316,7 +317,7 @@ func runExternalHarnessFakeACP() {
 					})
 					emit(map[string]any{
 						"sessionUpdate": "agent_message_chunk",
-						"content":       map[string]any{"type": "text", "text": fmt.Sprintf("reply(%s|model=%s|mode=%s|thought=%s|loaded=%v)", text, mdl, md, th, wasLoaded)},
+						"content":       map[string]any{"type": "text", "text": fmt.Sprintf("reply(%s|model=%s|mode=%s|thought=%s|loaded=%v)", userText, mdl, md, th, wasLoaded)},
 					})
 					emit(map[string]any{
 						"sessionUpdate":    "usage_update",
@@ -888,4 +889,17 @@ func TestExternalHarnessACPIntegration(t *testing.T) {
 	resSteer := attachWorkflowEventually[TurnResult](t, env.Ingress(), turnService, msgSteer, 20*time.Second)
 	require.Equal(t, "completed", resSteer.Status, "steer turn error: %s", resSteer.Error)
 	require.Contains(t, resSteer.Text, "reply(STEERED_NOW|")
+}
+
+func TestInjectExternalHarnessGuardrail(t *testing.T) {
+	got := injectExternalHarnessGuardrail("Run benchmarks")
+	require.Contains(t, got, "Run benchmarks")
+	require.Contains(t, got, "Native harness subagents are disabled")
+	require.Contains(t, got, "task_swarm_spawn_worker")
+
+	// Idempotent if already present.
+	require.Equal(t, got, injectExternalHarnessGuardrail(got))
+
+	// Empty prompt still returns the guardrail.
+	require.Equal(t, externalHarnessNoSubagentsGuardrail, injectExternalHarnessGuardrail("   "))
 }

@@ -2495,7 +2495,18 @@ func TestFeedForwarderPushesHarnessesOnSyncNotifyRoleAndReconnect(t *testing.T) 
 	liveHub.RegisterMember(controlMember)
 	defer liveHub.UnregisterMember(adminID, "conn-control-1")
 
-	// Also register a Work surface socket to verify harnesses frames stay Control-only.
+	// Register an admin Work socket (receives harnesses) and a non-admin Work socket (receives empty []).
+	adminWorkSink := hub.NewSocketSink("work", nil)
+	adminWorkMember := &hub.LiveMember{
+		ConnID: "conn-work-admin-1",
+		UserID: adminID,
+		OrgID:  orgID,
+		Sink:   adminWorkSink,
+	}
+	adminWorkMember.SetUser(adminUser)
+	liveHub.RegisterMember(adminWorkMember)
+	defer liveHub.UnregisterMember(adminID, "conn-work-admin-1")
+
 	workUser := &auth.User{ID: memberID, OrgID: orgID, Email: "member@example.com", Role: "member"}
 	workSink := hub.NewSocketSink("work", nil)
 	workMember := &hub.LiveMember{
@@ -2519,9 +2530,13 @@ func TestFeedForwarderPushesHarnessesOnSyncNotifyRoleAndReconnect(t *testing.T) 
 		return out
 	}
 
-	// 1. Initial SyncMember pushes harnesses snapshot to Control socket, NOT Work socket.
+	// 1. Initial SyncMember pushes harnesses snapshot to admin Control and Work sockets,
+	//    while non-admin Work sockets receive only an empty list.
 	if err := feed.SyncMember(ctx, controlMember, adminUser, hub.SyncRequest{}); err != nil {
 		t.Fatalf("SyncMember(control): %v", err)
+	}
+	if err := feed.SyncMember(ctx, adminWorkMember, adminUser, hub.SyncRequest{}); err != nil {
+		t.Fatalf("SyncMember(work-admin): %v", err)
 	}
 	if err := feed.SyncMember(ctx, workMember, workUser, hub.SyncRequest{}); err != nil {
 		t.Fatalf("SyncMember(work): %v", err)
@@ -2530,20 +2545,27 @@ func TestFeedForwarderPushesHarnessesOnSyncNotifyRoleAndReconnect(t *testing.T) 
 	if len(got) != 1 || !strings.Contains(got[0], `"slug":"guild-general"`) {
 		t.Fatalf("expected initial harnesses frame on Control SyncMember, got %v", got)
 	}
-	if gotWork := drainHarnesses(workSink); len(gotWork) != 0 {
-		t.Fatalf("expected 0 harnesses frames on Work socket, got %v", gotWork)
+	gotAdminWork := drainHarnesses(adminWorkSink)
+	if len(gotAdminWork) != 1 || !strings.Contains(gotAdminWork[0], `"slug":"guild-general"`) {
+		t.Fatalf("expected initial harnesses frame on admin Work SyncMember, got %v", gotAdminWork)
+	}
+	for _, h := range drainHarnesses(workSink) {
+		if h != "[]" {
+			t.Fatalf("expected non-admin Work socket to receive empty harnesses, got %q", h)
+		}
 	}
 
-	// 2. Real PostgreSQL NOTIFY guild_harnesses pushes updated harnesses immediately.
+	// 2. Real PostgreSQL NOTIFY guild_harnesses pushes updated harnesses to admin Control and Work sockets.
 	currentHarnesses.Store(json.RawMessage(`[{"id":"h1","slug":"guild-general","label":"Guild General"},{"id":"h2","slug":"custom-py","label":"Custom Python"}]`))
 	if err := db.Notify(ctx, pool, "guild_harnesses", `{"org_id":"`+orgID+`","harness_id":"h2"}`); err != nil {
 		t.Fatalf("db.Notify: %v", err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	var notified []string
+	var notified, notifiedAdminWork []string
 	for time.Now().Before(deadline) {
 		notified = append(notified, drainHarnesses(controlSink)...)
-		if len(notified) > 0 {
+		notifiedAdminWork = append(notifiedAdminWork, drainHarnesses(adminWorkSink)...)
+		if len(notified) > 0 && len(notifiedAdminWork) > 0 {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
@@ -2551,8 +2573,13 @@ func TestFeedForwarderPushesHarnessesOnSyncNotifyRoleAndReconnect(t *testing.T) 
 	if len(notified) == 0 || !strings.Contains(notified[len(notified)-1], `"slug":"custom-py"`) {
 		t.Fatalf("expected updated harnesses frame on guild_harnesses NOTIFY, got %v", notified)
 	}
-	if gotWork := drainHarnesses(workSink); len(gotWork) != 0 {
-		t.Fatalf("expected Work socket not to receive harnesses NOTIFY, got %v", gotWork)
+	if len(notifiedAdminWork) == 0 || !strings.Contains(notifiedAdminWork[len(notifiedAdminWork)-1], `"slug":"custom-py"`) {
+		t.Fatalf("expected updated harnesses frame on admin Work socket on guild_harnesses NOTIFY, got %v", notifiedAdminWork)
+	}
+	for _, h := range drainHarnesses(workSink) {
+		if h != "[]" {
+			t.Fatalf("expected non-admin Work socket not to receive harness records on NOTIFY, got %q", h)
+		}
 	}
 
 	// 3. HandleRoleChange demotion clears harnesses on Control socket; promotion restores them.
@@ -2592,7 +2619,9 @@ func TestFeedForwarderPushesAdminProfilesToControlOnlyOnSyncNotifyRoleAndReconne
 
 	orgID := crypto.UUIDv7()
 	adminID := crypto.UUIDv7()
+	memberID := crypto.UUIDv7()
 	adminUser := &auth.User{ID: adminID, OrgID: orgID, Email: "admin@example.com", Role: "admin"}
+	memberUser := &auth.User{ID: memberID, OrgID: orgID, Email: "member@example.com", Role: "member"}
 
 	var currentAdminProfiles atomic.Value
 	currentAdminProfiles.Store(json.RawMessage(`[{"id":"p1","slug":"default","label":"Default","system_prompt":"Be concise."}]`))
@@ -2604,7 +2633,10 @@ func TestFeedForwarderPushesAdminProfilesToControlOnlyOnSyncNotifyRoleAndReconne
 		WorkProfiles: func(_ context.Context, _, _ string) (json.RawMessage, error) {
 			return currentWorkProfiles.Load().(json.RawMessage), nil
 		},
-		AdminProfiles: func(_ context.Context, _, _ string) (json.RawMessage, error) {
+		AdminProfiles: func(_ context.Context, _, uid string) (json.RawMessage, error) {
+			if uid != adminID {
+				return json.RawMessage("[]"), nil
+			}
 			return currentAdminProfiles.Load().(json.RawMessage), nil
 		},
 	}, nil)
@@ -2633,6 +2665,17 @@ func TestFeedForwarderPushesAdminProfilesToControlOnlyOnSyncNotifyRoleAndReconne
 	liveHub.RegisterMember(workMember)
 	defer liveHub.UnregisterMember(adminID, "conn-work-profiles-1")
 
+	memberWorkSink := hub.NewSocketSink("work", nil)
+	memberWorkMember := &hub.LiveMember{
+		ConnID: "conn-work-member-profiles-1",
+		UserID: memberID,
+		OrgID:  orgID,
+		Sink:   memberWorkSink,
+	}
+	memberWorkMember.SetUser(memberUser)
+	liveHub.RegisterMember(memberWorkMember)
+	defer liveHub.UnregisterMember(memberID, "conn-work-member-profiles-1")
+
 	drainAdminProfiles := func(s *hub.SocketSink) []string {
 		var out []string
 		items, _, _, _, _, _ := s.Drain()
@@ -2644,31 +2687,43 @@ func TestFeedForwarderPushesAdminProfilesToControlOnlyOnSyncNotifyRoleAndReconne
 		return out
 	}
 
-	// 1. SyncMember pushes admin_profiles strictly to Control socket, never Work socket.
+	// 1. SyncMember pushes admin_profiles to admin Control and Work sockets,
+	//    while non-admin Work sockets never receive admin profile details.
 	if err := feed.SyncMember(ctx, controlMember, adminUser, hub.SyncRequest{}); err != nil {
 		t.Fatalf("SyncMember(control): %v", err)
 	}
 	if err := feed.SyncMember(ctx, workMember, adminUser, hub.SyncRequest{}); err != nil {
 		t.Fatalf("SyncMember(work): %v", err)
 	}
+	if err := feed.SyncMember(ctx, memberWorkMember, memberUser, hub.SyncRequest{}); err != nil {
+		t.Fatalf("SyncMember(member-work): %v", err)
+	}
 	got := drainAdminProfiles(controlSink)
 	if len(got) != 1 || !strings.Contains(got[0], `"system_prompt"`) {
 		t.Fatalf("expected initial admin_profiles frame on Control socket, got %v", got)
 	}
-	if gotWork := drainAdminProfiles(workSink); len(gotWork) != 0 {
-		t.Fatalf("expected Work socket never to receive admin_profiles, got %v", gotWork)
+	gotWork := drainAdminProfiles(workSink)
+	if len(gotWork) != 1 || !strings.Contains(gotWork[0], `"system_prompt"`) {
+		t.Fatalf("expected initial admin_profiles frame on admin Work socket, got %v", gotWork)
+	}
+	for _, p := range drainAdminProfiles(memberWorkSink) {
+		if p != "[]" {
+			t.Fatalf("expected non-admin Work socket not to receive admin_profiles records, got %q", p)
+		}
 	}
 
-	// 2. Real PostgreSQL NOTIFY guild_execution_profiles pushes updated admin_profiles to Control socket.
+	// 2. Real PostgreSQL NOTIFY guild_execution_profiles pushes updated admin_profiles to admin Control and Work sockets.
 	currentAdminProfiles.Store(json.RawMessage(`[{"id":"p1","slug":"default","label":"Default"},{"id":"p2","slug":"researcher","label":"Researcher"}]`))
 	if err := db.Notify(ctx, pool, "guild_execution_profiles", `{"org_id":"`+orgID+`"}`); err != nil {
 		t.Fatalf("db.Notify: %v", err)
 	}
 	deadline := time.Now().Add(3 * time.Second)
-	var notified []string
+	var notified, notifiedWork []string
 	for time.Now().Before(deadline) {
 		notified = append(notified, drainAdminProfiles(controlSink)...)
-		if len(notified) > 0 && strings.Contains(notified[len(notified)-1], `"slug":"researcher"`) {
+		notifiedWork = append(notifiedWork, drainAdminProfiles(workSink)...)
+		if len(notified) > 0 && strings.Contains(notified[len(notified)-1], `"slug":"researcher"`) &&
+			len(notifiedWork) > 0 && strings.Contains(notifiedWork[len(notifiedWork)-1], `"slug":"researcher"`) {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
@@ -2676,8 +2731,13 @@ func TestFeedForwarderPushesAdminProfilesToControlOnlyOnSyncNotifyRoleAndReconne
 	if len(notified) == 0 || !strings.Contains(notified[len(notified)-1], `"slug":"researcher"`) {
 		t.Fatalf("expected updated admin_profiles frame on guild_execution_profiles NOTIFY, got %v", notified)
 	}
-	if gotWork := drainAdminProfiles(workSink); len(gotWork) != 0 {
-		t.Fatalf("expected Work socket never to receive admin_profiles NOTIFY, got %v", gotWork)
+	if len(notifiedWork) == 0 || !strings.Contains(notifiedWork[len(notifiedWork)-1], `"slug":"researcher"`) {
+		t.Fatalf("expected updated admin_profiles frame on admin Work socket on guild_execution_profiles NOTIFY, got %v", notifiedWork)
+	}
+	for _, p := range drainAdminProfiles(memberWorkSink) {
+		if p != "[]" {
+			t.Fatalf("expected non-admin Work socket not to receive admin_profiles records on NOTIFY, got %q", p)
+		}
 	}
 
 	// 3. HandleRoleChange demotion clears admin_profiles on Control socket; promotion restores them.
@@ -3094,7 +3154,9 @@ func TestFeedForwarderPushesAdminLLMConfigToControlOnlyOnSyncNotifyRoleAndReconn
 
 	orgID := crypto.UUIDv7()
 	adminID := crypto.UUIDv7()
+	memberID := crypto.UUIDv7()
 	adminUser := &auth.User{ID: adminID, OrgID: orgID, Email: "admin@example.com", Role: "admin"}
+	memberUser := &auth.User{ID: memberID, OrgID: orgID, Email: "member@example.com", Role: "member"}
 
 	type llmSnap struct {
 		providers json.RawMessage
@@ -3108,7 +3170,10 @@ func TestFeedForwarderPushesAdminLLMConfigToControlOnlyOnSyncNotifyRoleAndReconn
 
 	liveHub := hub.NewLiveHub()
 	feed := hub.NewFeedForwarder(liveHub, nil, notifyHub, hub.SnapshotProviders{
-		AdminLLMConfig: func(_ context.Context, _, _ string) (json.RawMessage, json.RawMessage, error) {
+		AdminLLMConfig: func(_ context.Context, _, uid string) (json.RawMessage, json.RawMessage, error) {
+			if uid != adminID {
+				return json.RawMessage("[]"), json.RawMessage("[]"), nil
+			}
 			s := current.Load().(llmSnap)
 			return s.providers, s.routes, nil
 		},
@@ -3138,6 +3203,17 @@ func TestFeedForwarderPushesAdminLLMConfigToControlOnlyOnSyncNotifyRoleAndReconn
 	liveHub.RegisterMember(workMember)
 	defer liveHub.UnregisterMember(adminID, "conn-work-llm-1")
 
+	memberWorkSink := hub.NewSocketSink("work", nil)
+	memberWorkMember := &hub.LiveMember{
+		ConnID: "conn-work-member-llm-1",
+		UserID: memberID,
+		OrgID:  orgID,
+		Sink:   memberWorkSink,
+	}
+	memberWorkMember.SetUser(memberUser)
+	liveHub.RegisterMember(memberWorkMember)
+	defer liveHub.UnregisterMember(memberID, "conn-work-member-llm-1")
+
 	drainAdminLLMConfig := func(s *hub.SocketSink) []hub.ServerFrame {
 		var out []hub.ServerFrame
 		items, _, _, _, _, _ := s.Drain()
@@ -3149,22 +3225,32 @@ func TestFeedForwarderPushesAdminLLMConfigToControlOnlyOnSyncNotifyRoleAndReconn
 		return out
 	}
 
-	// 1. SyncMember pushes admin_llm_config strictly to Control socket, never Work socket.
+	// 1. SyncMember pushes admin_llm_config to admin Control and Work sockets,
+	//    while non-admin Work sockets never receive provider or route records.
 	if err := feed.SyncMember(ctx, controlMember, adminUser, hub.SyncRequest{}); err != nil {
 		t.Fatalf("SyncMember(control): %v", err)
 	}
 	if err := feed.SyncMember(ctx, workMember, adminUser, hub.SyncRequest{}); err != nil {
 		t.Fatalf("SyncMember(work): %v", err)
 	}
+	if err := feed.SyncMember(ctx, memberWorkMember, memberUser, hub.SyncRequest{}); err != nil {
+		t.Fatalf("SyncMember(member-work): %v", err)
+	}
 	got := drainAdminLLMConfig(controlSink)
 	if len(got) != 1 || !strings.Contains(string(got[0].Providers), `"openai"`) || !strings.Contains(string(got[0].Routes), `"monthly_spend_limit_usd":100`) {
 		t.Fatalf("expected initial admin_llm_config frame on Control socket, got %+v", got)
 	}
-	if gotWork := drainAdminLLMConfig(workSink); len(gotWork) != 0 {
-		t.Fatalf("expected Work socket never to receive admin_llm_config, got %+v", gotWork)
+	gotWork := drainAdminLLMConfig(workSink)
+	if len(gotWork) != 1 || !strings.Contains(string(gotWork[0].Providers), `"openai"`) || !strings.Contains(string(gotWork[0].Routes), `"monthly_spend_limit_usd":100`) {
+		t.Fatalf("expected initial admin_llm_config frame on admin Work socket, got %+v", gotWork)
+	}
+	for _, f := range drainAdminLLMConfig(memberWorkSink) {
+		if string(f.Providers) != "[]" || string(f.Routes) != "[]" {
+			t.Fatalf("expected non-admin Work socket not to receive admin_llm_config records, got %+v", f)
+		}
 	}
 
-	// 2. Real PostgreSQL NOTIFY guild_admin_llm_config pushes updated config to Control socket only.
+	// 2. Real PostgreSQL NOTIFY guild_admin_llm_config pushes updated config to admin Control and Work sockets, never non-admin sockets.
 	current.Store(llmSnap{
 		providers: json.RawMessage(`[{"id":"p1","provider":"anthropic","protocol":"anthropic","base_url":"https://anthropic.example.com/v1","has_key":true}]`),
 		routes:    json.RawMessage(`[{"model":"gpt-5","provider":"anthropic","enabled":true,"monthly_spend_limit_usd":500,"max_output_tokens":16384}]`),
@@ -3173,10 +3259,12 @@ func TestFeedForwarderPushesAdminLLMConfigToControlOnlyOnSyncNotifyRoleAndReconn
 		t.Fatalf("db.Notify: %v", err)
 	}
 	deadline := time.Now().Add(3 * time.Second)
-	var notified []hub.ServerFrame
+	var notified, notifiedWork []hub.ServerFrame
 	for time.Now().Before(deadline) {
 		notified = append(notified, drainAdminLLMConfig(controlSink)...)
-		if len(notified) > 0 && strings.Contains(string(notified[len(notified)-1].Routes), `"monthly_spend_limit_usd":500`) {
+		notifiedWork = append(notifiedWork, drainAdminLLMConfig(workSink)...)
+		if len(notified) > 0 && strings.Contains(string(notified[len(notified)-1].Routes), `"monthly_spend_limit_usd":500`) &&
+			len(notifiedWork) > 0 && strings.Contains(string(notifiedWork[len(notifiedWork)-1].Routes), `"monthly_spend_limit_usd":500`) {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
@@ -3184,8 +3272,11 @@ func TestFeedForwarderPushesAdminLLMConfigToControlOnlyOnSyncNotifyRoleAndReconn
 	if len(notified) == 0 || !strings.Contains(string(notified[len(notified)-1].Routes), `"monthly_spend_limit_usd":500`) {
 		t.Fatalf("expected updated admin_llm_config frame on guild_admin_llm_config NOTIFY, got %+v", notified)
 	}
-	if gotWork := drainAdminLLMConfig(workSink); len(gotWork) != 0 {
-		t.Fatalf("expected Work socket never to receive admin_llm_config NOTIFY, got %+v", gotWork)
+	if len(notifiedWork) == 0 || !strings.Contains(string(notifiedWork[len(notifiedWork)-1].Routes), `"monthly_spend_limit_usd":500`) {
+		t.Fatalf("expected updated admin_llm_config frame on admin Work socket on guild_admin_llm_config NOTIFY, got %+v", notifiedWork)
+	}
+	if gotMember := drainAdminLLMConfig(memberWorkSink); len(gotMember) != 0 {
+		t.Fatalf("expected non-admin Work socket never to receive admin_llm_config NOTIFY, got %+v", gotMember)
 	}
 
 	// 3. HandleRoleChange demotion clears admin_llm_config; promotion restores it.

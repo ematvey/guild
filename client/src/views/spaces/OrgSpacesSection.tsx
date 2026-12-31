@@ -268,6 +268,56 @@ export function OrgSpacesSection({
   const rerankRouteKnown = rerankRoute === "" || sortedRerankRoutes.some((r) => routeValue(r) === rerankRoute);
   const contextRouteKnown = contextRoute === "" || sortedContextRoutes.some((r) => routeValue(r) === contextRoute);
 
+  const isDirty = useMemo(() => {
+    if (!settings) return false;
+    const savedEmbeddingRoute = settings.embedding_model_route || "";
+    const savedEmbeddingDims = String(settings.embedding_dimensions || 0);
+    const savedVisionRoute = settings.vision_model_route || "";
+    const savedRerankRoute = settings.rerank_model_route || "";
+    const savedContextRoute = settings.context_model_route || "";
+    const savedOcrMode = normalizeOCRMode(settings.ocr_mode);
+    const savedMinScore =
+      settings.min_relevance_score > 0
+        ? String(Math.round(settings.min_relevance_score * 1000) / 1000)
+        : "0";
+    const savedCaption = Boolean(settings.caption_embedded_images);
+    const savedPolicy: SpaceCreationPolicy = settings.creation_policy === "members" ? "members" : "admins";
+    const savedMaxFileMb = String(
+      Math.max(1, Math.round((settings.max_file_size_bytes || 50 * BYTES_PER_MB) / BYTES_PER_MB)),
+    );
+    const savedQuotaGb =
+      settings.storage_quota_bytes > 0
+        ? String(Math.round((settings.storage_quota_bytes / BYTES_PER_GB) * 10) / 10)
+        : "0";
+    return (
+      embeddingRoute !== savedEmbeddingRoute ||
+      embeddingDims !== savedEmbeddingDims ||
+      visionRoute !== savedVisionRoute ||
+      rerankRoute !== savedRerankRoute ||
+      contextRoute !== savedContextRoute ||
+      ocrMode !== savedOcrMode ||
+      minRelevanceScore !== savedMinScore ||
+      captionEmbeddedImages !== savedCaption ||
+      creationPolicy !== savedPolicy ||
+      maxFileMb !== savedMaxFileMb ||
+      quotaGb !== savedQuotaGb
+    );
+  }, [
+    settings,
+    embeddingRoute,
+    embeddingDims,
+    visionRoute,
+    rerankRoute,
+    contextRoute,
+    ocrMode,
+    minRelevanceScore,
+    captionEmbeddedImages,
+    creationPolicy,
+    maxFileMb,
+    quotaGb,
+  ]);
+  formDirtyRef.current = isDirty;
+
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     const dimsNum = Math.max(0, Number.parseInt(embeddingDims.trim() || "0", 10) || 0);
@@ -758,7 +808,21 @@ export function OrgSpacesSection({
               )}
 
               <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
-                <Button type="submit" size="sm" disabled={saving} className="text-sm">
+                {isDirty && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={saving}
+                    onClick={() => {
+                      if (settings) hydrateForm(settings);
+                    }}
+                    className="text-sm"
+                  >
+                    Revert
+                  </Button>
+                )}
+                <Button type="submit" size="sm" disabled={saving || !isDirty} className="text-sm">
                   {saving ? <Spinner className="size-3.5" /> : <Icon icon={FloppyDiskIcon} className="size-3.5" />}
                   Save Settings
                 </Button>
@@ -803,7 +867,7 @@ export function OrgSpacesSection({
               />
             </div>
           ) : (
-            <div className="overflow-x-auto rounded-xl border border-border bg-card">
+            <div data-scrollable className="overflow-x-auto rounded-xl border border-border bg-card">
               <table className="w-full border-collapse text-left">
                 <thead>
                   <tr className="border-b border-border bg-muted/30 text-sm font-semibold uppercase tracking-wide text-muted-foreground">

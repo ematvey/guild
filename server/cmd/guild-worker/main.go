@@ -270,8 +270,9 @@ type turnTelemetry struct {
 }
 
 var (
-	_ restateexec.Telemetry     = (*turnTelemetry)(nil)
-	_ restateexec.TraceObserver = (*turnTelemetry)(nil)
+	_ restateexec.Telemetry                    = (*turnTelemetry)(nil)
+	_ restateexec.TraceObserver                = (*turnTelemetry)(nil)
+	_ restateexec.ExternalHarnessTraceObserver = (*turnTelemetry)(nil)
 )
 
 func (t *turnTelemetry) Traceparent(rootID, spanID string) string {
@@ -477,6 +478,113 @@ func (t *turnTelemetry) ToolCallEnded(_ context.Context, trace restateexec.ToolC
 		StartedAt:     started,
 		FinishedAt:    finished,
 	})
+}
+
+func (t *turnTelemetry) ExternalHarnessStepEnded(ctx context.Context, trace restateexec.ExternalHarnessTrace) {
+	if t == nil || t.emitter == nil || !t.emitter.Enabled() {
+		return
+	}
+	rootTraceID, trigger, _, email, agentID := turnTraceMeta(trace.Turn)
+	model := trace.Model
+	respModel := trace.ResponseModel
+	if respModel == "" {
+		respModel = trace.Usage.Model
+	}
+	if respModel == "" {
+		respModel = model
+	}
+	name := "chat"
+	switch {
+	case trace.Provider != "" && model != "":
+		name = "chat " + trace.Provider + " " + model
+	case trace.Provider != "":
+		name = "chat " + trace.Provider
+	case model != "":
+		name = "chat " + model
+	}
+	finished := trace.FinishedAt
+	if finished.IsZero() {
+		finished = time.Now().UTC()
+	}
+	started := trace.StartedAt
+	if started.IsZero() {
+		started = finished
+	}
+	var inputJSON, langfuseInputJSON, systemJSON, outputJSON string
+	if t.emitter.TracePayloads() {
+		var reqMsgs []agentloop.ModelMessage
+		if trace.Prompt != "" {
+			reqMsgs = []agentloop.ModelMessage{{Role: "user", Text: trace.Prompt}}
+		}
+		inputJSON, langfuseInputJSON, systemJSON, _ = formatChatInput(reqMsgs, trace.SystemPrompt, nil)
+		outputJSON = formatExternalHarnessOutput(trace.ResponseText, trace.Thinking, trace.ToolCalls)
+	}
+	status := "completed"
+	if trace.Failed {
+		status = "failed"
+	}
+	t.emitter.RecordSpan(telemetry.SpanInput{
+		TraceID:            rootTraceID,
+		SpanID:             trace.SpanID,
+		ParentSpanID:       trace.ParentSpanID,
+		RunID:              trace.Turn.MessageID,
+		OperationName:      "chat",
+		Name:               name,
+		OrgID:              trace.Turn.OrgID,
+		UserID:             trace.Turn.UserID,
+		UserEmail:          email,
+		AgentID:            agentID,
+		AgentName:          trace.Turn.ProfileSlug,
+		SessionID:          trace.Turn.ChatID,
+		ThreadID:           trace.Turn.ChatID,
+		RoutineID:          trace.Turn.RoutineID,
+		Trigger:            trigger,
+		Status:             status,
+		Failed:             trace.Failed,
+		ErrorMessage:       trace.Error,
+		RequestModel:       model,
+		ResponseModel:      respModel,
+		InputTokens:        trace.Usage.InputTokens,
+		OutputTokens:       trace.Usage.OutputTokens,
+		CacheReadTokens:    trace.Usage.CachedTokens,
+		CacheWriteTokens:   trace.Usage.CacheWriteTokens,
+		CostUSD:            trace.CostUSD,
+		Input:              inputJSON,
+		Output:             outputJSON,
+		SystemInstructions: systemJSON,
+		LangfuseInput:      langfuseInputJSON,
+		LangfuseOutput:     outputJSON,
+		ToolExecutor:       trace.Provider,
+		StartedAt:          started,
+		FinishedAt:         finished,
+	})
+	for i, tc := range trace.ToolCalls {
+		callID := strings.TrimSpace(tc.CallID)
+		if callID == "" {
+			callID = fmt.Sprintf("%s-tc-%d", trace.SpanID, i)
+		}
+		toolName := strings.TrimSpace(tc.Name)
+		if toolName == "" {
+			toolName = strings.TrimSpace(tc.Kind)
+		}
+		if toolName == "" {
+			toolName = "acp_tool"
+		}
+		t.ToolCallEnded(ctx, restateexec.ToolCallTrace{
+			Turn:         trace.Turn,
+			SpanID:       trace.SpanID + ":tool:" + callID,
+			ParentSpanID: trace.ParentSpanID,
+			Call: agentloop.ToolCall{
+				ID:        callID,
+				Name:      toolName,
+				Arguments: tc.Arguments,
+			},
+			Executor:   trace.Provider,
+			Output:     agentloop.ToolResult{Content: tc.Content, IsError: tc.IsError},
+			StartedAt:  started,
+			FinishedAt: finished,
+		})
+	}
 }
 
 type traceMessage struct {
@@ -691,6 +799,65 @@ func formatChatOutput(text, thinking string, calls []agentloop.ToolCall) string 
 	for budget >= 256 {
 		msgs[0].Parts = shrinkTraceParts(parts, budget)
 		if raw, err := json.Marshal(msgs); err == nil && len(raw) <= maxTracePayloadBytes {
+			return string(raw)
+		}
+		budget /= 2
+	}
+	return ""
+}
+
+func formatExternalHarnessOutput(text, thinking string, calls []restateexec.ExternalHarnessToolRecord) string {
+	assistantParts := make([]map[string]any, 0, 2+len(calls))
+	if thinking != "" {
+		assistantParts = append(assistantParts, map[string]any{"type": "reasoning", "content": thinking})
+	}
+	if text != "" {
+		assistantParts = append(assistantParts, map[string]any{"type": "text", "content": text})
+	}
+	for _, tc := range calls {
+		assistantParts = append(assistantParts, map[string]any{
+			"type":      "tool_call",
+			"id":        tc.CallID,
+			"name":      tc.Name,
+			"arguments": tc.Arguments,
+		})
+	}
+	msgs := make([]traceMessage, 0, 1+len(calls))
+	if len(assistantParts) > 0 {
+		msgs = append(msgs, traceMessage{Role: "assistant", Parts: assistantParts})
+	}
+	for _, tc := range calls {
+		if tc.Content == "" && !tc.IsError {
+			continue
+		}
+		part := map[string]any{
+			"type":     "tool_call_response",
+			"id":       tc.CallID,
+			"name":     tc.Name,
+			"response": tc.Content,
+		}
+		if tc.IsError {
+			part["is_error"] = true
+		}
+		msgs = append(msgs, traceMessage{Role: "tool", Parts: []map[string]any{part}})
+	}
+	if len(msgs) == 0 {
+		return ""
+	}
+	if raw, err := json.Marshal(msgs); err == nil && len(raw) <= maxTracePayloadBytes {
+		return string(raw)
+	}
+	budget := maxTracePayloadBytes / 2
+	for budget >= 256 {
+		perMsg := max(budget/len(msgs), 256)
+		shrunk := make([]traceMessage, len(msgs))
+		for i, m := range msgs {
+			shrunk[i] = traceMessage{
+				Role:  m.Role,
+				Parts: shrinkTraceParts(m.Parts, perMsg),
+			}
+		}
+		if raw, err := json.Marshal(shrunk); err == nil && len(raw) <= maxTracePayloadBytes {
 			return string(raw)
 		}
 		budget /= 2

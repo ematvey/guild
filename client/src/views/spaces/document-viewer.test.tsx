@@ -74,6 +74,7 @@ vi.mock("sonner", () => ({
 }));
 
 import { DocumentViewer } from "./DocumentViewer";
+import { MobileShellContext } from "../thread/surfaces/mobile-shell-context";
 
 function makeSpace(overrides: Partial<SpaceSummary> = {}): SpaceSummary {
   return {
@@ -673,5 +674,22 @@ describe("DocumentViewer", () => {
       expect(label.className).toContain("overflow-hidden");
       expect(label.className).toContain("whitespace-nowrap");
     }
+  });
+
+  it("renders MobileShellHeaderLeading inside its header for mobile drawer access and macOS collapsed inset", async () => {
+    apiMocks.getSpaceDocument.mockResolvedValue(makeDetail());
+    const openDrawer = vi.fn();
+
+    const { container } = render(
+      <MobileShellContext.Provider value={{ openDrawer, collapsedTrafficInset: true }}>
+        <DocumentViewer spaceId="space-1" docId="doc-1" mode="view" onNavigate={vi.fn()} />
+      </MobileShellContext.Provider>,
+    );
+
+    await screen.findByRole("heading", { name: "Architecture" });
+    const spacer = container.querySelector("[data-traffic-inset]");
+    expect(spacer?.className).toContain("pl-[36px]");
+    fireEvent.click(screen.getByRole("button", { name: "Open sidebar" }));
+    expect(openDrawer).toHaveBeenCalledTimes(1);
   });
 });

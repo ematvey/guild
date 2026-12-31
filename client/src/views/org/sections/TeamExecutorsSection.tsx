@@ -1,5 +1,5 @@
-// Control Center → Team Executors (`/org/executors`): manages non-personal
-// headless runners (`guild-runner`) enrolled over outbound `/api/v1/ws` and
+// Control Center → Team Machines (`/org/executors`): manages non-personal
+// headless machines (`guild-runner`) enrolled over outbound `/api/v1/ws` and
 // assigned to Teams with `worktree` or `shared` isolation.
 
 import { useCallback, useEffect, useState } from "react";
@@ -46,6 +46,7 @@ import {
   type TeamExecutor,
 } from "../../../lib/api/executors";
 import { serverUrl } from "../../../lib/session";
+import { useWorkspaceSyncRevision } from "../../../lib/workspace-sync-store";
 
 function parseTeamsInput(raw: string): string[] {
   return raw
@@ -109,14 +110,16 @@ export function TeamExecutorsSection() {
       setExecutors(list);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load team executors");
+      setError(err instanceof Error ? err.message : "Failed to load team machines");
       setExecutors((prev) => prev ?? []);
     }
   }, []);
 
+  const executorsSyncRev = useWorkspaceSyncRevision("team_executors");
+
   useEffect(() => {
     void loadExecutors();
-  }, [loadExecutors]);
+  }, [loadExecutors, executorsSyncRev]);
 
   const openEnrollDialog = () => {
     setGeneratedToken(null);
@@ -208,9 +211,9 @@ export function TeamExecutorsSection() {
         prev ? prev.map((item) => (item.machine_id === updated.machine_id ? updated : item)) : prev,
       );
       setEditing(null);
-      toast.success("Executor updated");
+      toast.success("Machine updated");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to update executor");
+      toast.error(err instanceof Error ? err.message : "Failed to update machine");
     } finally {
       setSavingEdit(false);
     }
@@ -223,9 +226,9 @@ export function TeamExecutorsSection() {
       await deleteTeamExecutor(deleting.machine_id);
       setExecutors((prev) => (prev ? prev.filter((item) => item.machine_id !== deleting.machine_id) : prev));
       setDeleting(null);
-      toast.success("Executor removed");
+      toast.success("Machine removed");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to delete executor");
+      toast.error(err instanceof Error ? err.message : "Failed to remove machine");
     } finally {
       setDeletingBusy(false);
     }
@@ -234,8 +237,8 @@ export function TeamExecutorsSection() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Team Executors"
-        description="Non-personal headless runners (guild-runner) that connect outbound over /api/v1/ws and serve team channels and threads with worktree or shared root isolation."
+        title="Team Machines"
+        description="Non-personal headless machines (guild-runner) that connect outbound over /api/v1/ws and serve team channels and threads with worktree or shared root isolation."
         actions={
           <Button type="button" size="sm" onClick={openEnrollDialog}>
             <Icon icon={Add01Icon} className="size-4" aria-hidden="true" />
@@ -253,11 +256,11 @@ export function TeamExecutorsSection() {
       {executors === null ? (
         <SkeletonRows rows={3} />
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-border/60">
+        <div data-scrollable className="overflow-x-auto rounded-lg border border-border/60">
           <table className="w-full border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-border/60 text-xs font-medium text-muted-foreground">
-                <th className="px-4 py-2.5 font-medium">Runner / Pool</th>
+                <th className="px-4 py-2.5 font-medium">Machine / Pool</th>
                 <th className="px-4 py-2.5 font-medium">Teams &amp; Channels</th>
                 <th className="px-4 py-2.5 font-medium">Roots &amp; Isolation</th>
                 <th className="px-4 py-2.5 font-medium">Exec policy</th>
@@ -271,7 +274,7 @@ export function TeamExecutorsSection() {
                   <td colSpan={6} className="p-0">
                     <EmptyState
                       icon={ServerStack01Icon}
-                      title="No team executors connected"
+                      title="No team machines connected"
                       hint="Enroll a headless guild-runner host on a build box, VPC devbox, or GPU server to run shared team workloads without personal machines."
                       action={
                         <Button type="button" variant="outline" size="sm" onClick={openEnrollDialog}>
@@ -402,7 +405,7 @@ export function TeamExecutorsSection() {
       <Dialog open={enrollOpen} onOpenChange={setEnrollOpen}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
-            <DialogTitle>Enroll a Team Executor</DialogTitle>
+            <DialogTitle>Enroll a Team Machine</DialogTitle>
             <DialogDescription>
               Generate a one-time enrollment token and run guild-runner as an unprivileged service user on the target
               host. It dials out over WebSocket to{" "}
@@ -488,7 +491,7 @@ export function TeamExecutorsSection() {
                     {copied ? "Copied" : "Copy"}
                   </Button>
                 </div>
-                <pre className="overflow-x-auto rounded-lg border border-border/60 bg-muted/40 p-3 font-mono text-xs leading-relaxed text-foreground">
+                <pre data-scrollable className="overflow-x-auto rounded-lg border border-border/60 bg-muted/40 p-3 font-mono text-xs leading-relaxed text-foreground">
                   {buildEnrollCommand(generatedToken.token, enrollPool)}
                 </pre>
                 <p className="text-xs text-muted-foreground">
@@ -526,13 +529,13 @@ export function TeamExecutorsSection() {
         </DialogContent>
       </Dialog>
 
-      {/* Edit Team Executor dialog */}
+      {/* Edit Team Machine dialog */}
       <Dialog open={editing !== null} onOpenChange={(open) => !open && setEditing(null)}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
-            <DialogTitle>Edit Team Executor</DialogTitle>
+            <DialogTitle>Edit Team Machine</DialogTitle>
             <DialogDescription>
-              Update pool routing, team access, concurrency limits, and execution policy for this runner.
+              Update pool routing, team access, concurrency limits, and execution policy for this machine.
             </DialogDescription>
           </DialogHeader>
 
@@ -627,9 +630,9 @@ export function TeamExecutorsSection() {
       <AlertDialog open={deleting !== null} onOpenChange={(open) => !open && setDeleting(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Remove team executor?</AlertDialogTitle>
+            <AlertDialogTitle>Remove team machine?</AlertDialogTitle>
             <AlertDialogDescription>
-              {deleting ? executorDisplayName(deleting) : "This runner"} will be disconnected immediately and removed
+              {deleting ? executorDisplayName(deleting) : "This machine"} will be disconnected immediately and removed
               from the organization registry along with its configured roots.
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -642,7 +645,7 @@ export function TeamExecutorsSection() {
                 void handleConfirmDelete();
               }}
             >
-              {deletingBusy ? "Removing…" : "Remove executor"}
+              {deletingBusy ? "Removing…" : "Remove machine"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

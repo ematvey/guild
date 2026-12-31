@@ -44,6 +44,16 @@ import { deleteApp, getAppDetail, type AppDetail } from "./apps-api";
 import { groupUnavailableFunctions, unavailableGroupMessage } from "./unavailable";
 import { AppFrame } from "./AppFrame";
 import { AccessPanel } from "../access/AccessPanel";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@guild/ui/components/alert-dialog";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
 import { FadeText } from "@guild/ui/components/fade-text";
 
@@ -193,7 +203,7 @@ function AppRow({
                 src={app.owner_avatar_url}
                 name={app.owner_label}
                 alt={app.owner_label}
-                className="size-5 text-sm"
+                className="size-5 text-3xs"
               />
               <FadeText>{app.owner_label}</FadeText>
             </span>
@@ -254,6 +264,7 @@ function AppHeader({
   onOpenTeamSim: () => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [contextPoint, setContextPoint] = useState<ContextMenuPoint | null>(null);
   const act = async (work: () => Promise<unknown>) => {
@@ -273,7 +284,7 @@ function AppHeader({
   const metadata = (
     <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
       <span className="flex min-w-0 items-center gap-1.5">
-        <Avatar src={app.owner_avatar_url} name={app.owner_label} alt={app.owner_label} className="size-5 text-sm" />
+        <Avatar src={app.owner_avatar_url} name={app.owner_label} alt={app.owner_label} className="size-5 text-3xs" />
         <FadeText className="font-medium text-foreground">{app.owner_label}</FadeText>
       </span>
       {app.agent_name !== null && <span>with {app.agent_name}</span>}
@@ -324,13 +335,7 @@ function AppHeader({
           <DropdownMenuSeparator />
           <DropdownMenuItem
             className="text-destructive focus:text-destructive"
-            onSelect={() => {
-              if (!window.confirm(`Delete ${app.name}? Everyone it is shared with loses it.`)) return;
-              void act(async () => {
-                await deleteApp(app.id);
-                onDeleted();
-              });
-            }}
+            onSelect={() => setDeleteOpen(true)}
           >
             <Icon icon={Delete02Icon} className="size-4" /> Delete
           </DropdownMenuItem>
@@ -364,6 +369,42 @@ function AppHeader({
       >
         {menuItems}
       </PointerContextMenu>
+      <AlertDialog
+        open={deleteOpen}
+        onOpenChange={(open) => {
+          if (!busy) setDeleteOpen(open);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete “{app.name}”?</AlertDialogTitle>
+            <AlertDialogDescription>Everyone it is shared with loses access to it.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={busy}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={(e) => {
+                e.preventDefault();
+                if (busy) return;
+                void act(async () => {
+                  try {
+                    await deleteApp(app.id);
+                    setDeleteOpen(false);
+                    onDeleted();
+                  } catch (err) {
+                    setDeleteOpen(false);
+                    throw err;
+                  }
+                });
+              }}
+            >
+              {busy ? "Deleting…" : "Delete"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   );
   return (
@@ -479,7 +520,7 @@ function OpenApp({
   const isOwner = me !== null && app.owner_user_id === me.id;
   const admin = me?.role === "admin";
   const canDelete = isOwner || (management && admin);
-  const canShare = isOwner || (app.can_edit && (!admin || management));
+  const canShare = isOwner || app.can_edit || (admin && management);
   const canSimulateTeams = isOwner || app.can_edit || Boolean(admin);
   const [accessOpen, setAccessOpen] = useState(false);
   const [teamSimOpen, setTeamSimOpen] = useState(false);
@@ -500,7 +541,7 @@ function OpenApp({
         onOpenTeamSim={() => setTeamSimOpen(true)}
       />
       <Dialog open={accessOpen} onOpenChange={setAccessOpen}>
-        <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto" aria-describedby={undefined}>
+        <DialogContent data-scrollable className="max-h-[85vh] max-w-2xl overflow-y-auto" aria-describedby={undefined}>
           <DialogHeader>
             <DialogTitle>Sharing</DialogTitle>
           </DialogHeader>
@@ -514,7 +555,7 @@ function OpenApp({
         </DialogContent>
       </Dialog>
       <Dialog open={teamSimOpen} onOpenChange={setTeamSimOpen}>
-        <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto" aria-describedby={undefined}>
+        <DialogContent data-scrollable className="max-h-[85vh] max-w-2xl overflow-y-auto" aria-describedby={undefined}>
           <DialogHeader>
             <DialogTitle>Team access simulation</DialogTitle>
           </DialogHeader>
@@ -709,7 +750,7 @@ export function AppsPage({
             src={row.original.owner_avatar_url}
             name={row.original.owner_label}
             alt={row.original.owner_label}
-            className="size-5 text-sm"
+            className="size-5 text-3xs"
           />
           <FadeText>{row.original.owner_label}</FadeText>
         </span>
@@ -727,7 +768,7 @@ export function AppsPage({
     },
   ];
   return (
-    <section className="min-h-0 flex-1 overflow-y-auto overscroll-none">
+    <section data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
       <div className="work-page-content py-6 sm:py-10">
         <PageHeader title="Apps" description="Browse apps published to this workspace." />
         <DataTable

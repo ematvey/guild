@@ -26,6 +26,7 @@ import {
 import { formatBytes } from "../../lib/format";
 import { openExternal } from "../../lib/open-external";
 import { HAS_SHELL } from "../../lib/session";
+import { registerSessionReset } from "../../lib/session-reset";
 import { FileTypeIcon } from "../spaces/SpaceSidebar";
 
 const INLINE_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
@@ -49,6 +50,18 @@ function isDirectUrl(url: string): boolean {
 const BLOB_CACHE_MAX = 64;
 const blobCache = new Map<string, string>();
 const blobInflight = new Map<string, Promise<string | null>>();
+let blobCacheGen = 0;
+
+function clearChannelAttachmentBlobCache(): void {
+  blobCacheGen += 1;
+  for (const objectUrl of blobCache.values()) {
+    URL.revokeObjectURL(objectUrl);
+  }
+  blobCache.clear();
+  blobInflight.clear();
+}
+
+registerSessionReset(clearChannelAttachmentBlobCache);
 
 function getCachedBlobUrl(url: string): Promise<string | null> {
   const hit = blobCache.get(url);
@@ -59,8 +72,13 @@ function getCachedBlobUrl(url: string): Promise<string | null> {
   }
   const existing = blobInflight.get(url);
   if (existing) return existing;
+  const gen = blobCacheGen;
   const req = fetchChannelAttachmentBlobUrl(url)
     .then((objectUrl) => {
+      if (gen !== blobCacheGen) {
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+        return null;
+      }
       if (objectUrl) {
         while (blobCache.size >= BLOB_CACHE_MAX) {
           const oldest = blobCache.keys().next().value;

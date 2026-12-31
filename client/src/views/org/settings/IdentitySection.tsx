@@ -937,7 +937,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <h3 className="text-sm font-semibold text-foreground">{provider.name}</h3>
-                          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-muted-foreground">
+                          <code className="font-mono text-[0.9em] text-foreground">
                             {provider.slug}
                           </code>
                           <span aria-hidden="true" className="text-muted-foreground">
@@ -1197,7 +1197,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-medium text-foreground">{token.name}</span>
-                          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-muted-foreground">
+                          <code className="font-mono text-[0.9em] text-foreground">
                             {token.token_prefix}
                           </code>
                           <span aria-hidden="true" className="text-muted-foreground">
@@ -1241,7 +1241,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
 
       {/* Add / Edit Provider Dialog */}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+        <DialogContent data-scrollable className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>{editingProvider ? `Edit ${editingProvider.name}` : "Add identity provider"}</DialogTitle>
             <DialogDescription>

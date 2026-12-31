@@ -48,27 +48,38 @@ afterEach(() => {
   clearWorkspaceIdentity();
 });
 
+function channelTrigger() {
+  return screen.getByRole("combobox", { name: "Update channel" });
+}
+
+async function selectChannel(label: "Stable" | "Develop") {
+  const trigger = channelTrigger();
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  const option = await screen.findByRole("option", { name: label });
+  fireEvent.click(option);
+}
+
 describe("installation update channel", () => {
   it("changes the native preference, clears the old offer, and restores the selection on remount", async () => {
     native.status = { ...native.status, phase: "ready", pending_version: "0.6.127" };
     const first = render(<AboutSection />);
-    await waitFor(() => expect((screen.getByLabelText("Update channel") as HTMLSelectElement).value).toBe("stable"));
+    await waitFor(() => expect(channelTrigger().textContent).toBe("Stable"));
     expect(screen.getByText("Version 0.6.127 is ready to install.")).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("Update channel"), { target: { value: "develop" } });
-    await waitFor(() => expect((screen.getByLabelText("Update channel") as HTMLSelectElement).value).toBe("develop"));
+    await selectChannel("Develop");
+    await waitFor(() => expect(channelTrigger().textContent).toBe("Develop"));
     expect(native.invoke).toHaveBeenCalledWith("set_update_channel", { channel: "develop" });
     expect(screen.queryByText("Version 0.6.127 is ready to install.")).toBeNull();
     first.unmount();
     render(<AboutSection />);
-    await waitFor(() => expect((screen.getByLabelText("Update channel") as HTMLSelectElement).value).toBe("develop"));
+    await waitFor(() => expect(channelTrigger().textContent).toBe("Develop"));
   });
   it("keeps the saved channel and shows an error when persistence fails", async () => {
     render(<AboutSection />);
-    await waitFor(() => expect((screen.getByLabelText("Update channel") as HTMLSelectElement).value).toBe("stable"));
+    await waitFor(() => expect(channelTrigger().textContent).toBe("Stable"));
     native.failSave = true;
-    fireEvent.change(screen.getByLabelText("Update channel"), { target: { value: "develop" } });
+    await selectChannel("Develop");
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Could not save"));
-    expect((screen.getByLabelText("Update channel") as HTMLSelectElement).value).toBe("stable");
+    expect(channelTrigger().textContent).toBe("Stable");
   });
   it("a pushed channel change wins over an older initial native snapshot", async () => {
     let resolve!: (value: unknown) => void;
@@ -86,6 +97,6 @@ describe("installation update channel", () => {
       push();
       resolve({ channel: "stable", phase: "idle", pending_version: null, message: null });
     });
-    expect((screen.getByLabelText("Update channel") as HTMLSelectElement).value).toBe("develop");
+    expect(channelTrigger().textContent).toBe("Develop");
   });
 });

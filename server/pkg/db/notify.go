@@ -46,6 +46,8 @@ var DefaultNotifyChannels = []string{
 	"guild_channels",
 	"guild_channel_messages",
 	"guild_channel_tasks",
+	"guild_channel_mentions",
+	"guild_workspace_sync",
 	"guild_member_connections",
 	"guild_mcp_server_clients",
 	"guild_admin_integrations",

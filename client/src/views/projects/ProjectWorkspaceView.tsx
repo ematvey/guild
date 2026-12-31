@@ -70,20 +70,26 @@ import {
   type LocalProjectFolder,
 } from "../../lib/api/projects";
 import { createSpace, type SpaceSummary } from "../../lib/api/spaces";
-import { listAllTasks } from "../../lib/api/channel-tasks";
+import { listAllTasks, type ChannelTask } from "../../lib/api/channel-tasks";
 import { readDraft, removeDraft, scopedDraftStorage, writeDraft } from "../../lib/drafts";
 import { useMachines } from "../../lib/machines-store";
 import type { DraftAttachment } from "../../lib/outgoing-command";
 import { relativeTime } from "../../lib/relative-time";
 import { apiUrl, shareableUrl } from "../../lib/session";
+import { registerSessionReset } from "../../lib/session-reset";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { AccessPanel } from "../access/AccessPanel";
 import { listAccessPeople } from "../access/access-api";
 import { ChannelBoardView, type TaskAssigneePerson } from "../channels/ChannelBoardView";
+import { navigateInternalPath } from "../channels/ChannelMentions";
+import type { RouteHashTarget, TasksLayoutMode, TasksQuickFilter } from "../thread/route";
 import { ChannelTaskDrawer } from "../channels/ChannelTaskDrawer";
-import { applyProjectTasks, useProjectTasks } from "../channels/channel-tasks-store";
+import { applyProjectTasks, channelTasksStore, useProjectTasks } from "../channels/channel-tasks-store";
+import { MessageMarkdown } from "../markdown";
+import { CompactMarkdownEditor } from "../spaces/editor/CompactMarkdownEditor";
 import type { SpacesRoute } from "../spaces/spaces-route";
 import { useSpaces } from "../spaces/spaces-store";
+import { MobileShellHeaderLeading } from "../thread/surfaces/mobile-shell-context";
 import { APPROVAL_MODES } from "../thread/approval";
 import { AttachmentFileChip, AttachmentImageThumb, modalityOf } from "../thread/attachments";
 import type { StartProjectChatOptions } from "../thread/ChatPanel";
@@ -299,9 +305,14 @@ export interface ProjectWorkspaceViewProps {
   chatId?: string | null;
   view?: "overview" | "tasks";
   taskId?: string | null;
+  hashTarget?: RouteHashTarget | null;
+  tasksView?: TasksLayoutMode;
+  tasksFilter?: TasksQuickFilter;
   onChangeView?: (view: "overview" | "tasks") => void;
   onOpenTask?: (taskId: string) => void;
   onCloseTask?: () => void;
+  onTasksViewChange?: (view: TasksLayoutMode) => void;
+  onTasksFilterChange?: (filter: TasksQuickFilter) => void;
   onNavigateSpace?: (next: SpacesRoute, opts?: { replace?: boolean }) => void;
   onOpenChat: (chatId: string) => void;
   onNewChat: (project: PickedProject) => void;
@@ -316,15 +327,30 @@ export interface ProjectWorkspaceViewProps {
 const projectDraftText = new Map<string, string>();
 const projectDraftAttachments = new Map<string, DraftAttachment[]>();
 
+registerSessionReset(() => {
+  projectDraftText.clear();
+  for (const attachments of projectDraftAttachments.values()) {
+    for (const att of attachments) {
+      if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
+    }
+  }
+  projectDraftAttachments.clear();
+});
+
 export function ProjectWorkspaceView({
   projectId,
   email = "",
   chatId = null,
   view = "overview",
   taskId = null,
+  hashTarget = null,
+  tasksView,
+  tasksFilter = "all",
   onChangeView,
   onOpenTask,
   onCloseTask,
+  onTasksViewChange,
+  onTasksFilterChange,
   onNavigateSpace,
   onOpenChat,
   onNewChat,
@@ -336,11 +362,6 @@ export function ProjectWorkspaceView({
   const archivedProjects = archivedProjectsStore.use();
   const { tasks: projectTasks, loaded: projectTasksLoaded } = useProjectTasks(projectId);
   const [taskPeople, setTaskPeople] = useState<TaskAssigneePerson[]>([]);
-  const [taskFullScreen, setTaskFullScreen] = useState(false);
-
-  useEffect(() => {
-    if (!taskId || view !== "tasks") setTaskFullScreen(false);
-  }, [taskId, view]);
 
   useEffect(() => {
     if (projectTasksLoaded) return;
@@ -831,7 +852,10 @@ export function ProjectWorkspaceView({
           {...titleBarDragDeep}
           className={`flex ${TOP_ROW} shrink-0 items-center justify-between gap-3 px-3 sm:px-4 ${CAPTION_BUTTONS_INSET}`}
         >
-          <Skeleton className="h-4 w-36" />
+          <div className="flex min-w-0 items-center gap-1.5">
+            <MobileShellHeaderLeading />
+            <Skeleton className="h-4 w-36" />
+          </div>
         </div>
         <div className="work-page-content py-12">
           <Skeleton className="h-7 w-48" />
@@ -847,13 +871,34 @@ export function ProjectWorkspaceView({
 
   if (!project) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-        <p className="text-sm text-muted-foreground">This project is unavailable.</p>
-        {onBackToProjects && (
-          <Button variant="outline" size="sm" onClick={onBackToProjects}>
-            Back to Projects
-          </Button>
-        )}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+        <header
+          {...titleBarDragDeep}
+          className={`flex ${TOP_ROW} shrink-0 items-center justify-between gap-3 border-b border-border/50 px-3 sm:px-4 ${CAPTION_BUTTONS_INSET}`}
+        >
+          <div className="flex min-w-0 items-center gap-1.5 text-sm">
+            <MobileShellHeaderLeading />
+            {onBackToProjects ? (
+              <button
+                type="button"
+                onClick={onBackToProjects}
+                className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
+              >
+                Projects
+              </button>
+            ) : (
+              <span className="shrink-0 text-muted-foreground">Projects</span>
+            )}
+          </div>
+        </header>
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+          <p className="text-sm text-muted-foreground">This project is unavailable.</p>
+          {onBackToProjects && (
+            <Button variant="outline" size="sm" onClick={onBackToProjects}>
+              Back to Projects
+            </Button>
+          )}
+        </div>
       </div>
     );
   }
@@ -878,11 +923,11 @@ export function ProjectWorkspaceView({
     setDetailsOpen(true);
   };
 
-  const saveInstructions = async () => {
+  const saveInstructions = async (nextInstructions = instructionsDraft) => {
     if (!canEdit || savingMeta) return;
     setSavingMeta(true);
     try {
-      await updateProject(project.id, { instructions: instructionsDraft });
+      await updateProject(project.id, { instructions: nextInstructions });
       setInstructionsOpen(false);
       toast.success("Project instructions saved");
     } catch (err) {
@@ -1042,7 +1087,7 @@ export function ProjectWorkspaceView({
     <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background">
       <div
         className={`min-h-0 min-w-0 flex-1 flex-col ${
-          taskDrawerOpen ? (taskFullScreen ? "hidden" : "hidden md:flex") : "flex"
+          taskDrawerOpen ? "hidden" : "flex"
         }`}
       >
       {/* Unified top bar on Project Home (liquid-glass overlay on Overview, in-flow bar on Tasks) */}
@@ -1057,17 +1102,18 @@ export function ProjectWorkspaceView({
         } flex ${TOP_ROW} shrink-0 items-center justify-between gap-2 px-3 sm:gap-3 sm:px-4 ${taskDrawerOpen ? "" : CAPTION_BUTTONS_INSET}`}
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
+          <MobileShellHeaderLeading />
           <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-sm">
             {onBackToProjects && (
               <>
                 <button
                   type="button"
                   onClick={onBackToProjects}
-                  className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
+                  className="hidden shrink-0 text-muted-foreground transition-colors hover:text-foreground sm:inline"
                 >
                   Projects
                 </button>
-                <span aria-hidden="true" className="shrink-0 text-muted-foreground/50">
+                <span aria-hidden="true" className="hidden shrink-0 text-muted-foreground/50 sm:inline">
                   /
                 </span>
               </>
@@ -1139,6 +1185,10 @@ export function ProjectWorkspaceView({
           members={taskPeople}
           selectedTaskId={taskId}
           onSelectTask={(nextTaskId) => onOpenTask?.(nextTaskId)}
+          layout={tasksView}
+          onLayoutChange={onTasksViewChange}
+          filter={tasksFilter}
+          onFilterChange={onTasksFilterChange}
         />
       ) : (
       /* Main full-width content surface */
@@ -1322,6 +1372,7 @@ export function ProjectWorkspaceView({
                   )}
                   <Textarea
                     ref={composerRef}
+                    data-scrollable
                     rows={1}
                     value={homePrompt}
                     onChange={(e) => {
@@ -1934,9 +1985,33 @@ export function ProjectWorkspaceView({
         <ChannelTaskDrawer
           taskId={taskId}
           tasks={projectTasks}
-          fullScreen={taskFullScreen}
-          onToggleFullScreen={() => setTaskFullScreen((v) => !v)}
+          loaded={projectTasksLoaded}
+          hashTarget={hashTarget}
           onClose={() => onCloseTask?.()}
+          onOpenTask={(nextTaskId) => {
+            if (onOpenTask && projectTasks.some((t) => t.id === nextTaskId)) {
+              onOpenTask(nextTaskId);
+              return;
+            }
+            const known = channelTasksStore.get().byId[nextTaskId] as
+              | (ChannelTask & { board_id?: string | null })
+              | undefined;
+            if (known?.board_id) {
+              navigateInternalPath(
+                `/boards/${encodeURIComponent(known.board_id)}/tasks/${encodeURIComponent(nextTaskId)}`,
+              );
+            } else if (known?.channel_id) {
+              navigateInternalPath(
+                `/channels/${encodeURIComponent(known.channel_id)}/board/${encodeURIComponent(nextTaskId)}`,
+              );
+            } else if (known?.project_id) {
+              navigateInternalPath(
+                `/project/${encodeURIComponent(known.project_id)}/tasks/${encodeURIComponent(nextTaskId)}`,
+              );
+            } else {
+              navigateInternalPath(`/tasks/${encodeURIComponent(nextTaskId)}`);
+            }
+          }}
           onOpenChat={onOpenChat}
         />
       )}
@@ -2016,13 +2091,24 @@ export function ProjectWorkspaceView({
           </DialogHeader>
           {canEdit && !isArchived ? (
             <>
-              <Textarea
-                autoFocus
-                value={instructionsDraft}
-                onChange={(e) => setInstructionsDraft(e.target.value)}
-                placeholder="Describe goals, conventions, tone, or standing rules for agents working in this project…"
-                className="min-h-52 resize-y text-sm leading-relaxed"
-              />
+              <div
+                data-scrollable
+                className="max-h-72 overflow-y-auto overscroll-none rounded-lg border border-border/70 bg-background px-3 py-2"
+              >
+                <CompactMarkdownEditor
+                  docKey={`project-instructions:${project.id}`}
+                  value={instructionsDraft}
+                  onChange={setInstructionsDraft}
+                  onSaveImmediate={(md) => {
+                    setInstructionsDraft(md);
+                    void saveInstructions(md);
+                  }}
+                  editable={!savingMeta}
+                  placeholder="Describe goals, conventions, tone, or standing rules for agents working in this project… (type '/' for formatting)"
+                  ariaLabel="Project instructions"
+                  minHeightClassName="min-h-40"
+                />
+              </div>
               <div className="flex justify-end gap-2">
                 <Button variant="ghost" size="sm" onClick={() => setInstructionsOpen(false)} disabled={savingMeta}>
                   Cancel
@@ -2033,8 +2119,14 @@ export function ProjectWorkspaceView({
               </div>
             </>
           ) : (
-            <div className="max-h-72 overflow-y-auto whitespace-pre-wrap rounded-lg border border-border/70 bg-muted/20 p-3 text-sm leading-relaxed text-foreground/90">
-              {project.instructions || "No instructions have been added to this project yet."}
+            <div data-scrollable className="max-h-72 overflow-y-auto overscroll-none rounded-lg border border-border/70 bg-muted/20 p-3">
+              {project.instructions?.trim() ? (
+                <MessageMarkdown>{project.instructions}</MessageMarkdown>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  No instructions have been added to this project yet.
+                </p>
+              )}
             </div>
           )}
         </DialogContent>

@@ -1,5 +1,4 @@
-import Markdown from "react-markdown";
-import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, mdComponents, WRAP_ANYWHERE } from "../markdown";
+import { MessageMarkdown } from "../markdown";
 import { useCallback, useEffect, useState } from "react";
 import {
   Add01Icon,
@@ -635,11 +634,13 @@ function RoutineDetail({
   };
 
   const handleDelete = async () => {
+    if (deleting) return;
     setDeleting(true);
     setActionError(null);
     try {
       await deleteMemberRoutine(routineId);
       removeFallback(routineId);
+      setConfirmDelete(false);
       toast.success("Routine deleted");
       onNavigate({ view: "agent", agentId, tab: "routines" });
     } catch (err) {
@@ -692,11 +693,7 @@ function RoutineDetail({
             <>
               {run.status !== "succeeded" && <RunStatusBadge status={run.status} />}
               {(run.error_message || run.summary) && (
-                <div className={`${MD_CLASS} ${MD_TABLE_CLASS} ${WRAP_ANYWHERE}`}>
-                  <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>
-                    {run.error_message || run.summary || ""}
-                  </Markdown>
-                </div>
+                <MessageMarkdown>{run.error_message || run.summary || ""}</MessageMarkdown>
               )}
               {run.chat_id && (
                 <Button variant="outline" size="sm" onClick={() => onOpenChat(run.chat_id!)}>
@@ -863,11 +860,7 @@ function RoutineDetail({
 
         <div className="space-y-2">
           <h2 className="text-muted-foreground">Prompt</h2>
-          <div className={`space-y-3 leading-relaxed ${MD_CLASS} ${MD_TABLE_CLASS} ${WRAP_ANYWHERE}`}>
-            <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>
-              {routine.prompt}
-            </Markdown>
-          </div>
+          <MessageMarkdown>{routine.prompt}</MessageMarkdown>
         </div>
 
         {actionError !== null && (
@@ -932,7 +925,12 @@ function RoutineDetail({
         </section>
       </div>
 
-      <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+      <AlertDialog
+        open={confirmDelete}
+        onOpenChange={(open) => {
+          if (!deleting) setConfirmDelete(open);
+        }}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete scheduled task?</AlertDialogTitle>
@@ -943,7 +941,13 @@ function RoutineDetail({
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={() => void handleDelete()} disabled={deleting}>
+            <AlertDialogAction
+              onClick={(e) => {
+                e.preventDefault();
+                void handleDelete();
+              }}
+              disabled={deleting}
+            >
               {deleting ? "Deleting…" : "Delete"}
             </AlertDialogAction>
           </AlertDialogFooter>

@@ -218,6 +218,7 @@ type TurnSettings struct {
 	Principal            *runtime.PrincipalInfo
 	ProfileID            string
 	ProfileSlug          string
+	ChatTitle            string
 	SubagentRole         string
 	RuntimeKind          string
 	SessionMode          string

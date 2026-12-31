@@ -5,6 +5,7 @@
 // 2. User-controlled collapsible Folders/Sections inside the Chats sidebar, where
 //    starting a new thread in a folder defaults to that folder's last used working folder.
 
+import { registerSessionReset } from "./session-reset";
 import { createStore } from "./store";
 
 export interface WorkingFolderRef {
@@ -23,6 +24,7 @@ export interface ChatFolder {
 }
 
 interface WorkingFoldersState {
+  scopeKey: string | null;
   recents: WorkingFolderRef[];
   active: WorkingFolderRef | null;
   folders: ChatFolder[];
@@ -32,11 +34,27 @@ interface WorkingFoldersState {
 
 const RECENTS_KEY = "guild:recent-working-folders:v1";
 const FOLDERS_KEY = "guild:chat-folders:v1";
+const PROJECTS_MIGRATED_KEY = "guild:working-folders:projects-migrated:v1";
 const MAX_RECENTS = 8;
+
+const INITIAL_STATE: WorkingFoldersState = {
+  scopeKey: null,
+  recents: [],
+  active: null,
+  folders: [],
+  pendingFolderId: null,
+};
+
+/** Active session/workspace scope (`${orgId}:${userId}`), or null before hydration. */
+let activeScopeKey: string | null = null;
+
+function scopedKey(base: string): string {
+  return activeScopeKey ? `${base}:${activeScopeKey}` : base;
+}
 
 function loadRecents(): WorkingFolderRef[] {
   try {
-    const raw = localStorage.getItem(RECENTS_KEY);
+    const raw = localStorage.getItem(scopedKey(RECENTS_KEY));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.slice(0, MAX_RECENTS) : [];
@@ -46,8 +64,9 @@ function loadRecents(): WorkingFolderRef[] {
 }
 
 function saveRecents(recents: WorkingFolderRef[]): void {
+  if (activeScopeKey === null) return;
   try {
-    localStorage.setItem(RECENTS_KEY, JSON.stringify(recents.slice(0, MAX_RECENTS)));
+    localStorage.setItem(scopedKey(RECENTS_KEY), JSON.stringify(recents.slice(0, MAX_RECENTS)));
   } catch {
     /* ignore storage errors */
   }
@@ -55,7 +74,7 @@ function saveRecents(recents: WorkingFolderRef[]): void {
 
 function loadFolders(): ChatFolder[] {
   try {
-    const raw = localStorage.getItem(FOLDERS_KEY);
+    const raw = localStorage.getItem(scopedKey(FOLDERS_KEY));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -65,19 +84,44 @@ function loadFolders(): ChatFolder[] {
 }
 
 function saveFolders(folders: ChatFolder[]): void {
+  if (activeScopeKey === null) return;
   try {
-    localStorage.setItem(FOLDERS_KEY, JSON.stringify(folders));
+    localStorage.setItem(scopedKey(FOLDERS_KEY), JSON.stringify(folders));
   } catch {
     /* ignore storage errors */
   }
 }
 
-const store = createStore<WorkingFoldersState>({
-  recents: loadRecents(),
-  active: null,
-  folders: loadFolders(),
-  pendingFolderId: null,
-});
+const store = createStore<WorkingFoldersState>(INITIAL_STATE);
+
+/** Rehydrates working folders and chat folders for the active session/workspace scope. */
+export function hydrateWorkingFolders(scopeKey: string): void {
+  const normalized = scopeKey.trim() || null;
+  if (normalized === activeScopeKey) return;
+  activeScopeKey = normalized;
+  store.set({
+    scopeKey: normalized,
+    recents: normalized ? loadRecents() : [],
+    active: null,
+    folders: normalized ? loadFolders() : [],
+    pendingFolderId: null,
+  });
+}
+
+/** Clears in-memory working-folder state and resets the active session scope. */
+export function resetWorkingFolders(): void {
+  activeScopeKey = null;
+  try {
+    localStorage.removeItem(RECENTS_KEY);
+    localStorage.removeItem(FOLDERS_KEY);
+    localStorage.removeItem(PROJECTS_MIGRATED_KEY);
+  } catch {
+    /* ignore storage errors */
+  }
+  store.reset();
+}
+
+registerSessionReset(resetWorkingFolders);
 
 export function useWorkingFolders() {
   return store.use();
@@ -212,6 +256,61 @@ export function updateFolderLastWorkingFolder(chatId: string, ref: WorkingFolder
     saveFolders(folders);
     return { ...s, folders };
   });
+}
+
+/**
+ * One-time, idempotent migration converting legacy Projects (and their chats)
+ * into user-controlled Chat Folders. Guarded by a localStorage flag so it runs
+ * at most once per browser and never resurrects deleted or renamed folders.
+ */
+export function migrateProjectsToFolders(
+  projects: ReadonlyArray<{ id: string; name: string }>,
+  chats: ReadonlyArray<{ id: string; project_id?: string | null }>,
+): boolean {
+  if (activeScopeKey === null) return false;
+  const migratedKey = scopedKey(PROJECTS_MIGRATED_KEY);
+  try {
+    if (localStorage.getItem(migratedKey) === "1") return false;
+  } catch {
+    return false;
+  }
+
+  let migrated = false;
+  store.update((s) => {
+    const existingNames = new Set(s.folders.map((f) => f.name.trim().toLowerCase()));
+    const existingIds = new Set(s.folders.map((f) => f.id));
+    const added: ChatFolder[] = [];
+
+    for (const project of projects) {
+      const nameKey = project.name.trim().toLowerCase();
+      const folderId = `proj-${project.id}`;
+      if (existingNames.has(nameKey) || existingIds.has(folderId)) continue;
+      existingNames.add(nameKey);
+      existingIds.add(folderId);
+
+      const chatIds = chats.filter((c) => c.project_id === project.id).map((c) => c.id);
+      added.push({
+        id: folderId,
+        name: project.name,
+        chatIds,
+        collapsed: false,
+      });
+    }
+
+    try {
+      localStorage.setItem(migratedKey, "1");
+    } catch {
+      /* ignore storage errors */
+    }
+
+    if (added.length === 0) return s;
+    migrated = true;
+    const folders = [...s.folders, ...added];
+    saveFolders(folders);
+    return { ...s, folders };
+  });
+
+  return migrated;
 }
 
 /** Compact display label for a folder path (basename or short trailing segments). */

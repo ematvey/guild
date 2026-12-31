@@ -23,6 +23,16 @@ import {
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@guild/ui/components/alert-dialog";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { Input } from "@guild/ui/components/input";
@@ -251,7 +261,33 @@ function SharedConnectionEditorRow({
   const [headerName, setHeaderName] = useState("Authorization");
   const [headerValue, setHeaderValue] = useState("");
   const [saving, setSaving] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+
+  const initialTeamsText = (conn.allowed_teams ?? []).join(", ");
+  const initialUrlOverride = conn.url_override ?? "";
+  const busy = saving || deleting;
+  const dirty =
+    label !== conn.label ||
+    enabled !== conn.enabled ||
+    ceiling !== conn.ceiling ||
+    audienceMode !== conn.audience_mode ||
+    (audienceMode === "teams" && teamsText !== initialTeamsText) ||
+    allowAutonomous !== conn.allow_autonomous ||
+    urlOverride !== initialUrlOverride ||
+    headerValue.trim() !== "";
+
+  const revert = () => {
+    setLabel(conn.label);
+    setEnabled(conn.enabled);
+    setCeiling(conn.ceiling);
+    setAudienceMode(conn.audience_mode);
+    setTeamsText(initialTeamsText);
+    setAllowAutonomous(conn.allow_autonomous);
+    setUrlOverride(initialUrlOverride);
+    setHeaderName("Authorization");
+    setHeaderValue("");
+  };
 
   useEffect(() => {
     if (expanded) return;
@@ -262,6 +298,8 @@ function SharedConnectionEditorRow({
     setTeamsText((conn.allowed_teams ?? []).join(", "));
     setAllowAutonomous(conn.allow_autonomous);
     setUrlOverride(conn.url_override ?? "");
+    setHeaderName("Authorization");
+    setHeaderValue("");
   }, [conn, expanded]);
 
   const save = async () => {
@@ -295,10 +333,11 @@ function SharedConnectionEditorRow({
   };
 
   const remove = async () => {
-    if (!window.confirm(`Delete shared connection "${conn.label || conn.name}" (${conn.name})?`)) return;
+    if (deleting) return;
     setDeleting(true);
     try {
       await deleteSharedConnection(slug, conn.name);
+      setConfirmDeleteOpen(false);
       toast.success(`Deleted shared connection "${conn.name}"`);
       await onChanged();
     } catch (e) {
@@ -468,22 +507,58 @@ function SharedConnectionEditorRow({
           </Field>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <Button type="button" size="sm" onClick={() => void save()} disabled={saving}>
-              {saving ? "Saving…" : "Save connection"}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" size="sm" onClick={() => void save()} disabled={!dirty || busy}>
+                {saving ? "Saving…" : "Save connection"}
+              </Button>
+              {dirty && (
+                <Button type="button" size="sm" variant="outline" onClick={revert} disabled={busy}>
+                  Revert
+                </Button>
+              )}
+            </div>
             <Button
               type="button"
               size="sm"
               variant="ghost"
               className="text-destructive hover:text-destructive"
-              onClick={() => void remove()}
-              disabled={deleting}
+              onClick={() => setConfirmDeleteOpen(true)}
+              disabled={busy}
             >
               <Icon icon={Delete02Icon} className="size-3.5" /> {deleting ? "Deleting…" : "Delete"}
             </Button>
           </div>
         </div>
       )}
+
+      <AlertDialog
+        open={confirmDeleteOpen}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setConfirmDeleteOpen(false);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete shared connection “{conn.label || conn.name}”?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This removes the shared credential tier ({conn.name}) from this integration. This cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-white"
+              disabled={deleting}
+              onClick={(e) => {
+                e.preventDefault();
+                void remove();
+              }}
+            >
+              {deleting ? "Deleting…" : "Delete"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
@@ -659,7 +734,7 @@ export function ConnectionsTab({
   siblings?: IntegrationRow[];
   onChanged: () => Promise<void>;
   onOpenSibling?: (slug: string) => void;
-  onDelete?: () => Promise<void>;
+  onDelete?: () => void | Promise<void>;
   onTestConnection?: () => Promise<void>;
   testingConnection?: boolean;
 }) {
@@ -771,6 +846,35 @@ export function ConnectionsTab({
   const callbackUrl = `${serverUrl().replace(/\/$/, "")}/oauth/mcp/callback`;
   const hasStoredClientSecret = Boolean(ma?.secret_keys?.includes("oauth_client_secret"));
   const trackKind = integrationTrackKind(row);
+
+  const revertBase = () => {
+    setLabel(row.label);
+    setUrl(row.url);
+    setBaseDirty(false);
+  };
+
+  const revertMemberAuth = () => {
+    const nextMa = row.member_auth;
+    const allowed = isMemberAuthAllowed(row);
+    const modes = getSupportedMemberAuthModes(row);
+    setMaEnabled(allowed && Boolean(nextMa?.enabled));
+    setMaMethod(
+      nextMa?.enabled && nextMa.method
+        ? nextMa.method
+        : nextMa?.method && modes.includes(nextMa.method)
+          ? nextMa.method
+          : (modes[0] ?? getDefaultMemberAuthMethod(row)),
+    );
+    setMaUrlOverride(nextMa?.url_override ?? "");
+    setMaTokenHeader(nextMa?.token_header ?? "");
+    setMaTokenPrefix(nextMa?.token_prefix ?? "");
+    setOauthClientId(nextMa?.oauth_config?.client_id ?? "");
+    setOauthScopes((nextMa?.oauth_config?.scopes ?? []).join(" "));
+    setOauthAuthUrl(nextMa?.oauth_config?.authorization_url ?? "");
+    setOauthTokenUrl(nextMa?.oauth_config?.token_url ?? "");
+    setOauthClientSecret("");
+    setMemberDirty(false);
+  };
 
   const saveBase = async () => {
     if (!url.trim()) {
@@ -1176,9 +1280,16 @@ export function ConnectionsTab({
             and Shared integrations never collide.
           </p>
         </div>
-        <Button type="button" size="sm" onClick={() => void saveBase()} disabled={savingBase}>
-          {savingBase ? "Saving…" : "Save endpoint"}
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button type="button" size="sm" onClick={() => void saveBase()} disabled={savingBase || !baseDirty}>
+            {savingBase ? "Saving…" : "Save endpoint"}
+          </Button>
+          {baseDirty && (
+            <Button type="button" variant="outline" size="sm" onClick={revertBase} disabled={savingBase}>
+              Revert
+            </Button>
+          )}
+        </div>
       </section>
 
       {/* 2. Member Auth credentials */}
@@ -1354,9 +1465,16 @@ export function ConnectionsTab({
             </div>
           )}
 
-          <Button type="button" size="sm" onClick={() => void saveMemberAuth()} disabled={savingMember}>
-            {savingMember ? "Saving…" : "Save Member Auth"}
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button type="button" size="sm" onClick={() => void saveMemberAuth()} disabled={savingMember || !memberDirty}>
+              {savingMember ? "Saving…" : "Save Member Auth"}
+            </Button>
+            {memberDirty && (
+              <Button type="button" variant="outline" size="sm" onClick={revertMemberAuth} disabled={savingMember}>
+                Revert
+              </Button>
+            )}
+          </div>
         </section>
       )}
 

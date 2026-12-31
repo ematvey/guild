@@ -511,4 +511,26 @@ describe("chat stores", () => {
     expect(chatPaginationStore.get().awaitingActiveSync).toBe(false);
     expect(chatPaginationStore.get().awaitingArchivedSync).toBe(false);
   });
+
+  it("never adds internal threads to chatsStore, archivedChatsStore, or hydratedChatRows", () => {
+    applyChatList([row("personal-1", "2026-11-02T00:00:00Z")], { hasMore: true });
+    applyArchivedChatList([row("arch-1", "2026-11-01T00:00:00Z", { archived: true })], { hasMore: true });
+
+    // Pushing an internal active chat_row must not enter chatsStore or hydratedChatRows.
+    applyChatRow(row("swarm-lead-1", "2026-11-03T00:00:00Z", { internal: true, title: "research-swarm-2" }));
+    expect(chatsStore.get()?.map((c) => c.id)).toEqual(["personal-1"]);
+    expect(archivedChatsStore.get()?.map((c) => c.id)).toEqual(["arch-1"]);
+
+    // Pushing an internal archived chat_row must not enter archivedChatsStore either.
+    applyChatRow(
+      row("swarm-worker-1", "2026-11-03T00:00:00Z", { internal: true, archived: true, title: "fm-implementer-2" }),
+    );
+    expect(chatsStore.get()?.map((c) => c.id)).toEqual(["personal-1"]);
+    expect(archivedChatsStore.get()?.map((c) => c.id)).toEqual(["arch-1"]);
+
+    // Viewing an internal thread via setAddressedChatId must not retain it across list pushes.
+    setAddressedChatId("swarm-lead-1");
+    applyChatList([row("personal-1", "2026-11-02T00:00:00Z")], { hasMore: true });
+    expect(chatsStore.get()?.map((c) => c.id)).toEqual(["personal-1"]);
+  });
 });

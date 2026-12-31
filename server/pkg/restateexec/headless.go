@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/restatedev/sdk-go"
 
 	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/crypto"
@@ -96,30 +97,63 @@ func deterministicAgentThreadTitle(slug, chatID string) string {
 	return fmt.Sprintf("%s-%04d", base, h.Sum32()%10000)
 }
 
+func isInternalRunSource(src string) bool {
+	switch strings.TrimSpace(src) {
+	case "channel", "channel_mention", "channel_subscription", "channel_task",
+		"task_comment", "task_swarm", "task_swarm_lead", "swarm_worker",
+		"coordinator_feedback", "task_coordinator_feedback", "routine", "headless_run":
+		return true
+	default:
+		return false
+	}
+}
+
 func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slug, text string, attachments []string, unattended bool, metadata map[string]string, principal *runtime.PrincipalInfo) (*threads.TurnCommand, *runtime.ProfileRow, error) {
 	profile, err := a.Store.Runtime.GetProfileBySlug(ctx, org, slug)
 	if err != nil {
 		return nil, nil, err
 	}
-	if chat == "" && metadata != nil {
+	if strings.TrimSpace(user) != "" && len(profile.AllowedTeams) > 0 {
+		caller, err := a.Store.GatewayCaller(ctx, SubmitRequest{
+			OrgID:     org,
+			UserID:    user,
+			Principal: principal,
+		})
+		if err != nil {
+			if term := restate.AsTerminalError(err); term != nil && term.Code() == 403 {
+				return nil, nil, runtime.ErrForbidden(term.Message())
+			}
+			return nil, nil, err
+		}
+		if !teamAllowed(profile.AllowedTeams, caller) {
+			return nil, nil, runtime.ErrForbidden("profile access denied")
+		}
+	}
+	forceNewSession := false
+	perTaskSession := false
+	if metadata != nil {
+		forceNewSession = strings.EqualFold(strings.TrimSpace(metadata["force_new_session"]), "true")
+		perTaskSession = strings.EqualFold(strings.TrimSpace(metadata["session_mode"]), "per_task")
+	}
+	if forceNewSession {
+		chat = ""
+	}
+	if chat == "" && !forceNewSession && metadata != nil {
 		if target := strings.TrimSpace(metadata["target_chat_id"]); crypto.IsUUID(target) {
 			chat = target
 		}
 	}
-	if chat == "" && profile.SessionMode == "singleton" {
+	if chat == "" && !forceNewSession && !perTaskSession && profile.SessionMode == "singleton" {
 		if profile.SingletonChatID != nil && *profile.SingletonChatID != "" {
 			chat = *profile.SingletonChatID
 		} else {
-			row, err := a.Store.Threads.CreateChat(ctx, org, user, nil, nil)
-			if err != nil {
-				return nil, nil, err
-			}
 			// Singleton agent threads are internal operational logs — never pollute a human's personal Chats sidebar.
 			title := strings.TrimSpace(profile.Label)
 			if title == "" {
 				title = profile.Slug
 			}
-			if _, err := a.Store.Pool.Exec(ctx, `UPDATE chats SET internal = TRUE, title = $2 WHERE id = $1`, row.ID, title); err != nil {
+			row, err := a.Store.Threads.CreateInternalChat(ctx, org, user, title, &profile.ID)
+			if err != nil {
 				return nil, nil, err
 			}
 			bound, err := a.Store.Runtime.SetProfileSingletonChatID(ctx, org, profile.ID, row.ID)
@@ -133,18 +167,77 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 		if len(attachments) != 0 {
 			return nil, nil, runtime.ErrBadRequest("attachment_ids require an existing thread_id owning those attachments")
 		}
-		row, err := a.Store.Threads.CreateChat(ctx, org, user, nil, nil)
-		if err != nil {
-			return nil, nil, err
+		src := ""
+		if metadata != nil {
+			src = strings.TrimSpace(metadata["source"])
 		}
-		chat = row.ID
-		title := nextAgentThreadTitle(ctx, a.Store.Pool, profile.ID, profile.Slug, chat)
-		isInternal := metadata["source"] == "channel" || metadata["internal"] == "true"
+		isInternal := metadata != nil && (strings.EqualFold(strings.TrimSpace(metadata["internal"]), "true") || isInternalRunSource(src))
 		if isInternal {
-			if _, err := a.Store.Pool.Exec(ctx, `UPDATE chats SET internal = TRUE, title = $2 WHERE id = $1`, chat, title); err != nil {
+			title := ""
+			if metadata != nil && (src == "task_swarm_lead" || src == "channel_task") {
+				if preHandle := strings.TrimSpace(metadata["swarm_handle"]); preHandle != "" && !strings.EqualFold(preHandle, strings.TrimSpace(profile.Slug)) {
+					title = preHandle
+				}
+			}
+			if title == "" {
+				title = nextAgentThreadTitle(ctx, a.Store.Pool, profile.ID, profile.Slug, crypto.UUIDv7())
+			}
+			row, err := a.Store.Threads.CreateInternalChat(ctx, org, user, title, &profile.ID)
+			if err != nil {
 				return nil, nil, err
 			}
+			chat = row.ID
+			// Bind the execution thread immediately so live UI clicks open the Swarm Lead / Worker
+			// thread from second 0 (never waiting for the turn to finish or falling back to Coordinator).
+			if metadata != nil {
+				if memberID := strings.TrimSpace(metadata["swarm_member_id"]); crypto.IsUUID(memberID) {
+					if src == "task_swarm_lead" {
+						// Sync the Lead's handle with its generated monotonic instance title
+						// (e.g. "research-lead-1") when initially registered as the bare profile slug.
+						_, _ = a.Store.Pool.Exec(ctx,
+							`UPDATE task_swarm_members m
+							 SET chat_id = $2::uuid,
+							     handle = CASE
+							       WHEN lower(m.handle) = lower($3)
+							        AND NOT EXISTS (
+							          SELECT 1 FROM task_swarm_members o
+							          WHERE o.org_id = m.org_id AND o.task_id = m.task_id AND o.id <> m.id AND lower(o.handle) = lower($4)
+							        )
+							       THEN $4
+							       ELSE m.handle
+							     END,
+							     updated_at = now()
+							 WHERE m.id = $1::uuid AND m.org_id = $5::uuid`,
+							memberID, chat, strings.TrimSpace(profile.Slug), title, org)
+					} else {
+						_, _ = a.Store.Pool.Exec(ctx,
+							`UPDATE task_swarm_members SET chat_id = $2::uuid, updated_at = now() WHERE id = $1::uuid AND org_id = $3::uuid`,
+							memberID, chat, org)
+					}
+				}
+				if src == "task_swarm_lead" {
+					if strings.EqualFold(strings.TrimSpace(metadata["swarm_handle"]), strings.TrimSpace(profile.Slug)) {
+						cp := make(map[string]string, len(metadata))
+						for k, v := range metadata {
+							cp[k] = v
+						}
+						cp["swarm_handle"] = title
+						metadata = cp
+					}
+					if taskID := strings.TrimSpace(metadata["task_id"]); crypto.IsUUID(taskID) {
+						_, _ = a.Store.Pool.Exec(ctx,
+							`UPDATE channel_tasks SET chat_id = $2::uuid, updated_at = now() WHERE id = $1::uuid AND org_id = $3::uuid`,
+							taskID, chat, org)
+					}
+				}
+			}
 		} else {
+			row, err := a.Store.Threads.CreateChat(ctx, org, user, nil, nil)
+			if err != nil {
+				return nil, nil, err
+			}
+			chat = row.ID
+			title := nextAgentThreadTitle(ctx, a.Store.Pool, profile.ID, profile.Slug, chat)
 			if _, err := a.Store.Pool.Exec(ctx, `UPDATE chats SET title = $2 WHERE id = $1 AND COALESCE(title, '') = ''`, chat, title); err != nil {
 				return nil, nil, err
 			}

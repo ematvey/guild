@@ -220,7 +220,7 @@ function AuditLogTable({
   }
 
   return (
-    <div className="overflow-x-auto">
+    <div data-scrollable className="overflow-x-auto">
       <table className="w-full border-collapse text-left text-sm">
         <thead>
           <tr className="border-b border-border text-muted-foreground">

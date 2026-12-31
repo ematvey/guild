@@ -232,15 +232,23 @@ func runFakeACPAgent() {
 						return
 					}
 
-				case strings.Contains(promptText, "NEED_PERM"):
+				case strings.Contains(promptText, "NEED_PERM"), strings.Contains(promptText, "NEED_SUBAGENT_PERM"):
 					callID := "tc-perm-1"
+					toolTitle := "shell_exec"
+					toolKind := "execute"
+					toolInput := map[string]any{"command": "rm -rf /tmp/demo"}
+					if strings.Contains(promptText, "NEED_SUBAGENT_PERM") {
+						toolTitle = "invoke_subagent"
+						toolKind = "other"
+						toolInput = map[string]any{"role": "coder"}
+					}
 					emitUpdate(map[string]any{
 						"sessionUpdate": "tool_call",
 						"toolCallId":    callID,
-						"title":         "shell_exec",
-						"kind":          "execute",
+						"title":         toolTitle,
+						"kind":          toolKind,
 						"status":        "pending",
-						"rawInput":      map[string]any{"command": "rm -rf /tmp/demo"},
+						"rawInput":      toolInput,
 					})
 					permReqID := "perm-99"
 					waitCh := make(chan rpcMessage, 1)
@@ -256,9 +264,9 @@ func runFakeACPAgent() {
 							"sessionId": sid,
 							"toolCall": map[string]any{
 								"toolCallId": callID,
-								"title":      "shell_exec",
-								"kind":       "execute",
-								"rawInput":   map[string]any{"command": "rm -rf /tmp/demo"},
+								"title":      toolTitle,
+								"kind":       toolKind,
+								"rawInput":   toolInput,
 							},
 							"options": []map[string]any{
 								{"optionId": "allow_once_id", "name": "Allow once", "kind": "allow_once"},

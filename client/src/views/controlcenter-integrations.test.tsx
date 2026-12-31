@@ -319,7 +319,26 @@ describe("Control Center optional tool ceilings and locked Connection tab", () =
     // Unlock to edit
     fireEvent.click(screen.getByRole("button", { name: /Unlock to edit/ }));
     fireEvent.click(screen.getByRole("button", { name: /Primary Tier/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Save connection" }));
+
+    // Save connection stays disabled while clean and Revert is hidden
+    const saveBtn = screen.getByRole("button", { name: "Save connection" }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Revert" })).toBeNull();
+
+    // Editing a field marks the row dirty and shows Revert
+    const labelInput = screen.getByDisplayValue("Primary Tier") as HTMLInputElement;
+    fireEvent.change(labelInput, { target: { value: "Primary Tier Edited" } });
+    expect(saveBtn.disabled).toBe(false);
+    const revertBtn = screen.getByRole("button", { name: "Revert" });
+    fireEvent.click(revertBtn);
+    expect(labelInput.value).toBe("Primary Tier");
+    expect(saveBtn.disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Revert" })).toBeNull();
+
+    // Re-edit and save
+    fireEvent.change(labelInput, { target: { value: "Primary Tier Updated" } });
+    expect(saveBtn.disabled).toBe(false);
+    fireEvent.click(saveBtn);
 
     await waitFor(() => {
       const putCall = fetchSpy.mock.calls.find(
@@ -329,6 +348,7 @@ describe("Control Center optional tool ceilings and locked Connection tab", () =
       expect(putCall).toBeTruthy();
       const body = JSON.parse(String(putCall?.[1]?.body));
       expect(body.ceiling).toBe("");
+      expect(body.label).toBe("Primary Tier Updated");
     });
   });
 

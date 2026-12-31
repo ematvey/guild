@@ -156,6 +156,10 @@ export function LLMGatewaySection() {
   const [issuedKey, setIssuedKey] = useState<string | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<OrgAPIKeyRow | null>(null);
   const [revokingKey, setRevokingKey] = useState(false);
+  const [deleteProviderTarget, setDeleteProviderTarget] = useState<LLMProviderRow | null>(null);
+  const [deletingProvider, setDeletingProvider] = useState(false);
+  const [deleteRouteTarget, setDeleteRouteTarget] = useState<LLMModelRouteRow | null>(null);
+  const [deletingRoute, setDeletingRoute] = useState(false);
 
   const loadOrgKeys = useCallback(async () => {
     try {
@@ -361,6 +365,38 @@ export function LLMGatewaySection() {
     }
   };
 
+  const confirmDeleteProvider = async () => {
+    if (!deleteProviderTarget || deletingProvider) return;
+    setDeletingProvider(true);
+    const target = deleteProviderTarget;
+    try {
+      await deleteLLMProvider(target.provider);
+      if (editingProvider === target.provider) resetProviderForm();
+      setDeleteProviderTarget(null);
+      toast.success(`Deleted provider "${target.provider}"`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDeletingProvider(false);
+    }
+  };
+
+  const confirmDeleteRoute = async () => {
+    if (!deleteRouteTarget || deletingRoute) return;
+    setDeletingRoute(true);
+    const target = deleteRouteTarget;
+    try {
+      await deleteLLMRoute(target.model);
+      if (editingRouteModel === target.model) resetRouteForm();
+      setDeleteRouteTarget(null);
+      toast.success(`Deleted model route "${target.model}"`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDeletingRoute(false);
+    }
+  };
+
   if (!llmConfigLoaded) return <SkeletonRows rows={5} />;
 
   const editingProviderRow = editingProvider ? (providers ?? []).find((p) => p.provider === editingProvider) : null;
@@ -419,11 +455,7 @@ export function LLMGatewaySection() {
                     size="sm"
                     aria-label={`Delete provider ${p.provider}`}
                     className="text-destructive"
-                    onClick={async () => {
-                      if (!window.confirm(`Delete provider "${p.provider}"?`)) return;
-                      await deleteLLMProvider(p.provider);
-                      if (editingProvider === p.provider) resetProviderForm();
-                    }}
+                    onClick={() => setDeleteProviderTarget(p)}
                   >
                     <Icon icon={Delete02Icon} className="size-3.5" />
                   </Button>
@@ -515,7 +547,7 @@ export function LLMGatewaySection() {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono font-medium text-foreground">{r.alias || r.model}</span>
                     {r.alias && r.alias !== r.model && (
-                      <code className="rounded bg-muted px-1 py-0.5 font-mono text-sm text-muted-foreground">
+                      <code className="font-mono text-[0.9em] text-foreground">
                         {r.model}
                       </code>
                     )}
@@ -603,11 +635,7 @@ export function LLMGatewaySection() {
                     size="sm"
                     aria-label={`Delete route ${r.model}`}
                     className="text-destructive"
-                    onClick={async () => {
-                      if (!window.confirm(`Delete model route "${r.model}"?`)) return;
-                      await deleteLLMRoute(r.model);
-                      if (editingRouteModel === r.model) resetRouteForm();
-                    }}
+                    onClick={() => setDeleteRouteTarget(r)}
                   >
                     <Icon icon={Delete02Icon} className="size-3.5" />
                   </Button>
@@ -718,7 +746,7 @@ export function LLMGatewaySection() {
               <Icon icon={ShieldCheckIcon} className="size-4 text-muted-foreground" /> Organization API keys
             </div>
             <p className="mt-1 text-sm text-muted-foreground">
-              Mint org-wide <code className="rounded bg-muted px-1 py-0.5 text-sm">gk_…</code> keys for shared
+              Mint org-wide <code className="font-mono text-[0.9em] text-foreground">gk_…</code> keys for shared
               workloads, CI, and external clients, or revoke existing workspace keys.
             </p>
           </div>
@@ -739,7 +767,7 @@ export function LLMGatewaySection() {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium text-foreground">{k.name}</span>
                     <span className="text-sm text-muted-foreground">· {k.user_id ? "Member" : "Org-wide"}</span>
-                    <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-muted-foreground">
+                    <code className="font-mono text-[0.9em] text-foreground">
                       {k.prefix}…
                     </code>
                   </div>
@@ -775,9 +803,9 @@ export function LLMGatewaySection() {
           <DialogHeader>
             <DialogTitle>Mint organization API key</DialogTitle>
             <DialogDescription>
-              Org-wide <code className="rounded bg-muted px-1 py-0.5 text-sm">gk_…</code> keys authenticate against{" "}
-              <code className="rounded bg-muted px-1 py-0.5 text-sm">/v1/*</code> and{" "}
-              <code className="rounded bg-muted px-1 py-0.5 text-sm">/mcp</code> at the workspace level.
+              Org-wide <code className="font-mono text-[0.9em] text-foreground">gk_…</code> keys authenticate against{" "}
+              <code className="font-mono text-[0.9em] text-foreground">/v1/*</code> and{" "}
+              <code className="font-mono text-[0.9em] text-foreground">/mcp</code> at the workspace level.
             </DialogDescription>
           </DialogHeader>
           <Input
@@ -820,7 +848,12 @@ export function LLMGatewaySection() {
         </DialogContent>
       </Dialog>
 
-      <AlertDialog open={revokeTarget !== null} onOpenChange={() => setRevokeTarget(null)}>
+      <AlertDialog
+        open={revokeTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !revokingKey) setRevokeTarget(null);
+        }}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Revoke “{revokeTarget?.name}”?</AlertDialogTitle>
@@ -830,13 +863,75 @@ export function LLMGatewaySection() {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={revokingKey}>Cancel</AlertDialogCancel>
             <AlertDialogAction
               className="bg-destructive text-white"
               disabled={revokingKey}
-              onClick={() => void confirmRevokeKey()}
+              onClick={(e) => {
+                e.preventDefault();
+                void confirmRevokeKey();
+              }}
             >
               {revokingKey ? "Revoking…" : "Revoke"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={deleteProviderTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !deletingProvider) setDeleteProviderTarget(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete provider “{deleteProviderTarget?.provider}”?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Routes targeting this upstream provider will stop working until reassigned. This cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deletingProvider}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-white"
+              disabled={deletingProvider}
+              onClick={(e) => {
+                e.preventDefault();
+                void confirmDeleteProvider();
+              }}
+            >
+              {deletingProvider ? "Deleting…" : "Delete"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={deleteRouteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !deletingRoute) setDeleteRouteTarget(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete model route “{deleteRouteTarget?.model}”?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Clients and profiles requesting this model ID will no longer resolve through the LLM Gateway. This cannot
+              be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deletingRoute}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-white"
+              disabled={deletingRoute}
+              onClick={(e) => {
+                e.preventDefault();
+                void confirmDeleteRoute();
+              }}
+            >
+              {deletingRoute ? "Deleting…" : "Delete"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

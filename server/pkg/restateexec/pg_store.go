@@ -299,9 +299,14 @@ func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings,
 	}
 	var out TurnSettings
 	if profile != nil {
+		sessionMode := profile.SessionMode
+		if in.Metadata != nil && (strings.EqualFold(strings.TrimSpace(in.Metadata["force_new_session"]), "true") ||
+			strings.EqualFold(strings.TrimSpace(in.Metadata["session_mode"]), "per_task")) {
+			sessionMode = "per_task"
+		}
 		out = TurnSettings{Model: model, Protocol: agentloop.OpenAIChat, SystemPrompt: profile.SystemPrompt, EgressProfile: profile.EgressProfile,
 			Principal: resolvedPrincipal, ProfileID: profile.ID, ProfileSlug: profile.Slug, SubagentRole: subagentRole,
-			RuntimeKind: profile.RuntimeKind, SessionMode: profile.SessionMode,
+			RuntimeKind: profile.RuntimeKind, SessionMode: sessionMode,
 			ExternalHarness: profile.ExternalHarness, MachinePool: profile.MachinePool,
 			CanInvoke: profile.CanInvoke,
 			PricePerMTokInUSD: pricePerMTokInUSD, PricePerMTokOutUSD: pricePerMTokOutUSD,
@@ -321,6 +326,12 @@ func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings,
 			PricePerMTokInUSD:  pricePerMTokInUSD,
 			PricePerMTokOutUSD: pricePerMTokOutUSD,
 			Policy:             profileToolPolicy(runtime.MCPPolicy{Mode: "all_allowed"}, in),
+		}
+	}
+	if crypto.IsUUID(in.ChatID) {
+		var chatTitle string
+		if titleErr := s.Pool.QueryRow(ctx, `SELECT COALESCE(title, '') FROM chats WHERE id = $1::uuid`, in.ChatID).Scan(&chatTitle); titleErr == nil {
+			out.ChatTitle = strings.TrimSpace(chatTitle)
 		}
 	}
 	out.ApprovalPolicyPrompt, _, err = org.NewStore(s.Pool, nil).GetKV(ctx, in.OrgID, "assistant_approval_policy_prompt")
@@ -555,7 +566,7 @@ func setRunningTx(ctx context.Context, tx pgx.Tx, in SubmitRequest, invocation s
 		if in.Kind == "subagent_result" {
 			ev = systemEvent(in.MessageID, in.Text)
 		} else {
-			ev = userEvent(in.MessageID, in.Text, in.AttachmentIDs, in.SpaceRefs...)
+			ev = turnUserEvent(in)
 		}
 		if err := appendEvents(ctx, tx, in.ChatID, []Event{ev}); err != nil {
 			return err

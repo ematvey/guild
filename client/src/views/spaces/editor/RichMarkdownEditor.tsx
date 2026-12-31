@@ -45,10 +45,15 @@ export interface TocHeading {
 }
 
 export interface RichMarkdownEditorProps {
-  spaceId: string;
+  spaceId?: string;
   docId: string;
   initialMarkdown: string;
   editable: boolean;
+  /** Compact inline-field mode: omits left gutter chrome, space uploads, and wiki-links. */
+  compact?: boolean;
+  ariaLabel?: string;
+  minHeightClassName?: string;
+  className?: string;
   rawSourceMode?: boolean;
   includeDeleted?: boolean;
   spaceDocs?: WikiDocItem[];
@@ -241,10 +246,14 @@ function looksLikeMarkdown(text: string): boolean {
 }
 
 export function RichMarkdownEditor({
-  spaceId,
+  spaceId = "",
   docId,
   initialMarkdown,
   editable,
+  compact = false,
+  ariaLabel,
+  minHeightClassName,
+  className,
   rawSourceMode = false,
   includeDeleted = false,
   spaceDocs = [],
@@ -257,6 +266,9 @@ export function RichMarkdownEditor({
   onRegisterImageDropHandler,
   onImageDropHandled,
 }: RichMarkdownEditorProps) {
+  const allowSpaceAssets = Boolean(spaceId) && !compact;
+  const allowSpaceAssetsRef = useRef(allowSpaceAssets);
+  allowSpaceAssetsRef.current = allowSpaceAssets;
   const [rawMarkdown, setRawMarkdown] = useState(initialMarkdown);
   const [slashTrigger, setSlashTrigger] = useState<SlashTriggerMatch | null>(null);
   const [wikiTrigger, setWikiTrigger] = useState<WikiLinkTriggerMatch | null>(null);
@@ -321,16 +333,18 @@ export function RichMarkdownEditor({
       return;
     }
 
-    const wiki = findWikiLinkTrigger(ed);
-    if (wiki) {
-      if (dismissedWikiFromRef.current !== wiki.range.from) {
-        dismissedWikiFromRef.current = null;
-        setWikiTrigger(wiki);
-      } else {
-        setWikiTrigger(null);
+    if (allowSpaceAssetsRef.current) {
+      const wiki = findWikiLinkTrigger(ed);
+      if (wiki) {
+        if (dismissedWikiFromRef.current !== wiki.range.from) {
+          dismissedWikiFromRef.current = null;
+          setWikiTrigger(wiki);
+        } else {
+          setWikiTrigger(null);
+        }
+        setSlashTrigger(null);
+        return;
       }
-      setSlashTrigger(null);
-      return;
     }
     dismissedWikiFromRef.current = null;
     setWikiTrigger(null);
@@ -460,25 +474,39 @@ export function RichMarkdownEditor({
   const editor = useEditor({
     extensions: createSpaceMarkdownExtensions(placeholder, {
       includeDeleted,
-      onReplaceImage: async (file) => {
-        const uploaded = await uploadSpaceImageAsset(spaceIdRef.current, file, docIdRef.current);
-        return { assetUrl: uploaded.assetUrl, filename: uploaded.filename };
-      },
+      onReplaceImage:
+        compact || !spaceId
+          ? undefined
+          : async (file) => {
+              const targetSpaceId = spaceIdRef.current;
+              if (!targetSpaceId) {
+                throw new Error("Space image replacement is unavailable outside a space.");
+              }
+              const uploaded = await uploadSpaceImageAsset(targetSpaceId, file, docIdRef.current);
+              return { assetUrl: uploaded.assetUrl, filename: uploaded.filename };
+            },
     }),
     content: initialMarkdown,
     contentType: "markdown",
     editable,
     editorProps: {
       attributes: {
-        class: "guild-tiptap focus:outline-none",
+        class: compact
+          ? `guild-tiptap guild-tiptap-compact outline-none focus:outline-none ${minHeightClassName ?? ""}`.trim()
+          : "guild-tiptap outline-none focus:outline-none",
         spellcheck: "true",
+        ...(ariaLabel ? { "aria-label": ariaLabel } : {}),
       },
       handleKeyDown: (_view: EditorView, event: KeyboardEvent) => {
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
-          event.preventDefault();
-          const current = editorRef.current?.getMarkdown() ?? rawMarkdownRef.current;
-          onSaveRef.current?.(current);
-          return true;
+          if (onSaveRef.current) {
+            event.preventDefault();
+            event.stopPropagation();
+            const current = editorRef.current?.getMarkdown() ?? rawMarkdownRef.current;
+            onSaveRef.current(current);
+            return true;
+          }
+          return false;
         }
         if (wikiKeyHandlerRef.current?.(event)) return true;
         if (slashKeyHandlerRef.current?.(event)) return true;
@@ -489,11 +517,13 @@ export function RichMarkdownEditor({
         const clipboard = event.clipboardData;
         if (!clipboard) return false;
 
-        const imageFiles = extractImageFiles(clipboard.files, clipboard.items);
-        if (imageFiles.length > 0) {
-          event.preventDefault();
-          void uploadAndInsertImages(imageFiles);
-          return true;
+        if (allowSpaceAssetsRef.current) {
+          const imageFiles = extractImageFiles(clipboard.files, clipboard.items);
+          if (imageFiles.length > 0) {
+            event.preventDefault();
+            void uploadAndInsertImages(imageFiles);
+            return true;
+          }
         }
 
         const html = clipboard.getData("text/html");
@@ -508,7 +538,7 @@ export function RichMarkdownEditor({
         return false;
       },
       handleDrop: (view: EditorView, event: DragEvent, _slice, moved: boolean) => {
-        if (moved || !editableRef.current) return false;
+        if (moved || !editableRef.current || !allowSpaceAssetsRef.current) return false;
         const allCount = event.dataTransfer?.files?.length ?? 0;
         const imageFiles = extractImageFiles(event.dataTransfer?.files, event.dataTransfer?.items);
         if (imageFiles.length === 0 || (allCount > 0 && imageFiles.length !== allCount)) return false;
@@ -727,17 +757,22 @@ export function RichMarkdownEditor({
   }, [wikiTrigger]);
 
   return (
-    <div ref={containerRef} className="relative flex min-h-0 flex-1 flex-col sm:-ml-8 sm:pl-8">
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="image/*"
-        multiple
-        tabIndex={-1}
-        aria-hidden="true"
-        onChange={handleFileInputChange}
-        className="hidden"
-      />
+    <div
+      ref={containerRef}
+      className={`relative flex min-h-0 flex-1 flex-col ${compact ? "" : "sm:-ml-8 sm:pl-8"} ${className ?? ""}`.trim()}
+    >
+      {allowSpaceAssets && (
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          tabIndex={-1}
+          aria-hidden="true"
+          onChange={handleFileInputChange}
+          className="hidden"
+        />
+      )}
 
       {uploadingCount > 0 && (
         <div
@@ -770,7 +805,7 @@ export function RichMarkdownEditor({
         <textarea
           ref={rawTextareaRef}
           data-scrollable
-          aria-label="Markdown source"
+          aria-label={ariaLabel ?? "Markdown source"}
           value={rawMarkdown}
           readOnly={!editable}
           onChange={handleRawChange}
@@ -783,36 +818,42 @@ export function RichMarkdownEditor({
         <>
           {editor && (
             <>
-              <BlockGutterMenu
-                editor={editor}
-                containerRef={containerRef}
-                editable={editable}
-                disabled={slashTrigger !== null || wikiTrigger !== null}
-                onTriggerImageUpload={handleTriggerImageUpload}
-              />
+              {!compact && (
+                <BlockGutterMenu
+                  editor={editor}
+                  containerRef={containerRef}
+                  editable={editable}
+                  disabled={slashTrigger !== null || wikiTrigger !== null}
+                  onTriggerImageUpload={handleTriggerImageUpload}
+                />
+              )}
               <TableControls
                 editor={editor}
                 containerRef={containerRef}
                 editable={editable}
                 disabled={slashTrigger !== null || wikiTrigger !== null}
               />
-              <BubbleFormatBar editor={editor} disabled={slashTrigger !== null || wikiTrigger !== null} />
+              <BubbleFormatBar editor={editor} disabled={!editable || slashTrigger !== null || wikiTrigger !== null} />
               <SlashCommandMenu
                 editor={editor}
                 trigger={slashTrigger}
                 onClose={closeSlashMenu}
-                onTriggerImageUpload={handleTriggerImageUpload}
+                onTriggerImageUpload={allowSpaceAssets ? handleTriggerImageUpload : undefined}
+                allowImageUpload={allowSpaceAssets}
+                allowWikiLinks={allowSpaceAssets}
                 keyHandlerRef={slashKeyHandlerRef}
               />
-              <WikiLinkMenu
-                editor={editor}
-                spaceId={spaceId}
-                trigger={wikiTrigger}
-                docs={spaceDocs}
-                currentDocId={docId}
-                onClose={closeWikiMenu}
-                keyHandlerRef={wikiKeyHandlerRef}
-              />
+              {allowSpaceAssets && (
+                <WikiLinkMenu
+                  editor={editor}
+                  spaceId={spaceId}
+                  trigger={wikiTrigger}
+                  docs={spaceDocs}
+                  currentDocId={docId}
+                  onClose={closeWikiMenu}
+                  keyHandlerRef={wikiKeyHandlerRef}
+                />
+              )}
             </>
           )}
           <EditorContent editor={editor} className="min-h-0 flex-1" />

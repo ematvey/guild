@@ -33,7 +33,7 @@ import {
   type SkillMe,
   type SkillSourceFile,
 } from "./skills-api";
-import { MD_CLASS, MD_TABLE_CLASS, mdComponents } from "../markdown";
+import { MESSAGE_BODY_CLASS, mdComponents } from "../markdown";
 import { FileTree } from "./FileTree";
 import { buildFileTree, bundleFilePaths, isMarkdownPath } from "./skill-files";
 import { ApiError } from "../../lib/api/request";
@@ -411,7 +411,7 @@ export function SkillDetail({
       No text preview — this file is binary or larger than 256 KiB. Download the bundle to read it.
     </p>
   ) : currentPath !== "SKILL.md" && isMarkdownPath(currentPath) ? (
-    <div className={`px-4 py-3 text-base text-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`}>
+    <div className={`px-4 py-3 ${MESSAGE_BODY_CLASS}`}>
       <Markdown remarkPlugins={[remarkGfm]} components={mdComponents}>
         {extraBody!}
       </Markdown>
@@ -419,7 +419,7 @@ export function SkillDetail({
   ) : currentPath !== "SKILL.md" ? (
     <pre className="whitespace-pre-wrap px-3.5 py-3 font-mono text-sm text-foreground">{extraBody}</pre>
   ) : !rawSkillMd ? (
-    <div className={`px-4 py-3 text-base text-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`}>
+    <div className={`px-4 py-3 ${MESSAGE_BODY_CLASS}`}>
       <Markdown remarkPlugins={[remarkGfm]} components={mdComponents}>
         {skillMdPreviewBody(source.skill_md)}
       </Markdown>
@@ -428,7 +428,7 @@ export function SkillDetail({
     <pre className="whitespace-pre-wrap px-3.5 py-3 font-mono text-sm text-foreground">{source.skill_md}</pre>
   );
   const viewer = (
-    <div className="max-h-[55vh] min-w-0 flex-1 overflow-y-auto rounded-lg border border-border bg-card">
+    <div data-scrollable className="max-h-[55vh] min-w-0 flex-1 overflow-y-auto rounded-lg border border-border bg-card">
       <div className="sticky top-0 z-10 flex items-center gap-2 border-b border-border bg-card px-3.5 py-2 text-sm font-medium text-muted-foreground">
         <FadeText>{currentPath}</FadeText>
         <span className="flex-1" />
@@ -635,7 +635,7 @@ export function SkillDetail({
           <SectionHeading label="Files" count={fileCount} />
           {files !== null && files.length > 1 ? (
             <div className="flex items-start gap-3.5">
-              <div className="max-h-[55vh] w-[230px] shrink-0 overflow-y-auto rounded-lg border border-border bg-card p-1.5">
+              <div data-scrollable className="max-h-[55vh] w-[230px] shrink-0 overflow-y-auto rounded-lg border border-border bg-card p-1.5">
                 <FileTree nodes={tree} selected={currentPath} onSelect={(path) => onSelectFile?.(path)} />
               </div>
               {viewer}
@@ -646,7 +646,7 @@ export function SkillDetail({
 
           {/* Versions: full-width table */}
           <SectionHeading label="Versions" count={detail.versions.length} />
-          <div className="overflow-x-auto rounded-lg border border-border bg-card">
+          <div data-scrollable className="overflow-x-auto rounded-lg border border-border bg-card">
             <table className="w-full border-collapse text-sm">
               <thead>
                 <tr className="text-left text-sm font-medium text-muted-foreground">

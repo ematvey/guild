@@ -913,6 +913,19 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 		if err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO agent_memory_files (id, org_id, profile_id, path, title, content, updated_by)
+			VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7)
+			ON CONFLICT (profile_id, path) DO NOTHING
+		`,
+			crypto.UUIDv7(), out.OrgID, out.ID,
+			MemoryIndexPath,
+			"Memory",
+			"# Memory\n\nDurable notes, conventions, and lessons learned across tasks.\n",
+			"system",
+		); err != nil {
+			return err
+		}
 		notifyPayload, _ := json.Marshal(map[string]string{"org_id": in.OrgID})
 		return db.Notify(ctx, tx, "guild_execution_profiles", string(notifyPayload))
 	})

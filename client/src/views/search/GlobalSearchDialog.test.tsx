@@ -84,9 +84,9 @@ describe("GlobalSearchPalette", () => {
     }
     expect(screen.getAllByRole("option")[4]?.getAttribute("aria-selected")).toBe("true");
 
-    // Pressing Enter opens the highlighted chat and closes the palette.
+    // Pressing Enter opens the highlighted chat in one route transition (no separate onOpenChange pushRoute).
     fireEvent.keyDown(input, { key: "Enter" });
-    expect(props.onOpenChange).toHaveBeenCalledWith(false);
+    expect(props.onOpenChange).not.toHaveBeenCalled();
     expect(props.onOpenChat).toHaveBeenCalledWith("c-1");
   });
 

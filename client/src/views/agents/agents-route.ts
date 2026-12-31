@@ -181,7 +181,13 @@ export function parseAgentsRoute(url: string): AgentsRoute | null {
   if (head === "threads") return { view: "agent", agentId, tab: "threads" };
   if (head === "routines") {
     return rest[1]
-      ? { view: "agent", agentId, tab: "routines", routineId: rest[1] }
+      ? {
+          view: "agent",
+          agentId,
+          tab: "routines",
+          routineId: rest[1],
+          ...(rest[2] === "runs" && rest[3] ? { routineRunId: rest[3] } : {}),
+        }
       : { view: "agent", agentId, tab: "routines" };
   }
   if (head === "activity")

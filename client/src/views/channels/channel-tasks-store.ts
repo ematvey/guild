@@ -12,6 +12,8 @@ export interface ChannelTasksStoreState {
   globalLoaded: boolean;
   loadedChannels: Record<string, boolean>;
   loadedProjects: Record<string, boolean>;
+  loadedBoardIds: Record<string, boolean>;
+  revision: number;
 }
 
 const INITIAL_STATE: ChannelTasksStoreState = {
@@ -19,6 +21,8 @@ const INITIAL_STATE: ChannelTasksStoreState = {
   globalLoaded: false,
   loadedChannels: {},
   loadedProjects: {},
+  loadedBoardIds: {},
+  revision: 0,
 };
 
 const EMPTY_TASKS: ChannelTask[] = [];
@@ -43,6 +47,7 @@ export function applyGlobalTasks(tasks: ChannelTask[]): void {
     ...prev,
     byId: nextById,
     globalLoaded: true,
+    revision: prev.revision + 1,
   }));
 }
 
@@ -65,6 +70,7 @@ export function applyChannelTasks(channelId: string, tasks: ChannelTask[]): void
         ...prev.loadedChannels,
         [channelId]: true,
       },
+      revision: prev.revision + 1,
     };
   });
 }
@@ -88,6 +94,30 @@ export function applyProjectTasks(projectId: string, tasks: ChannelTask[]): void
         ...prev.loadedProjects,
         [projectId]: true,
       },
+    };
+  });
+}
+
+/** Replaces the task list for one board, pruning cached tasks removed from that board while preserving other scopes. */
+export function applyBoardTasks(boardId: string, tasks: ChannelTask[]): void {
+  channelTasksStore.update((prev) => {
+    const nextById: Record<string, ChannelTask> = {};
+    for (const [id, existing] of Object.entries(prev.byId)) {
+      if (existing.board_id !== boardId) {
+        nextById[id] = existing;
+      }
+    }
+    for (const task of tasks) {
+      nextById[task.id] = task;
+    }
+    return {
+      ...prev,
+      byId: nextById,
+      loadedBoardIds: {
+        ...prev.loadedBoardIds,
+        [boardId]: true,
+      },
+      revision: prev.revision + 1,
     };
   });
 }
@@ -119,12 +149,38 @@ export function removeChannelTask(channelIdOrTaskId: string, maybeTaskId?: strin
   });
 }
 
+/** Marks cached task scopes stale so reconnects re-fetch without wiping rendered tasks. */
+export function invalidateTaskLoadFlags(): void {
+  channelTasksStore.update((prev) => {
+    if (
+      !prev.globalLoaded &&
+      Object.keys(prev.loadedChannels).length === 0 &&
+      Object.keys(prev.loadedProjects).length === 0 &&
+      Object.keys(prev.loadedBoardIds).length === 0
+    ) {
+      return prev;
+    }
+    return {
+      ...prev,
+      globalLoaded: false,
+      loadedChannels: {},
+      loadedProjects: {},
+      loadedBoardIds: {},
+    };
+  });
+}
+
 /** Resets all task state (called on sign-out / workspace switch). */
 export function resetChannelTasksStore(): void {
   channelTasksStore.reset();
 }
 
 registerSessionReset(resetChannelTasksStore);
+
+/** Subscribes to the live tasks snapshot revision counter (bumped on each WS `channel_tasks` frame). */
+export function useTasksRevision(): number {
+  return channelTasksStore.use((s) => s.revision);
+}
 
 /** Subscribes to all visible tasks and global load flag. */
 export function useAllTasks(): {
@@ -180,4 +236,11 @@ export function useProjectTasks(projectId: string | null): {
     tasks,
     loaded: Boolean(state.loadedProjects[projectId] || state.globalLoaded),
   };
+}
+
+/** Subscribes to whether a board's tasks have been hydrated (directly or via global snapshot). */
+export function useBoardTasksLoaded(boardId: string | null): boolean {
+  return channelTasksStore.use((s) =>
+    boardId ? Boolean(s.loadedBoardIds[boardId] || s.globalLoaded) : false,
+  );
 }

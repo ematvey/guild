@@ -242,7 +242,7 @@ export function ToolsTab({
       {filteredTools.length === 0 ? (
         <p className="py-8 text-center text-sm text-muted-foreground">No tools match the current filter.</p>
       ) : (
-        <div className="overflow-x-auto">
+        <div data-scrollable className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-border text-muted-foreground">

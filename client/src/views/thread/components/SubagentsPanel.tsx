@@ -10,6 +10,7 @@ import {
 import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
+import { FadeText } from "@guild/ui/components/fade-text";
 import { Input } from "@guild/ui/components/input";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { Spinner } from "@guild/ui/components/spinner";
@@ -214,7 +215,7 @@ export function SubagentsPanel({
         </button>
 
         {expanded && (
-          <div className="mt-1 space-y-1.5 pb-1">
+          <div data-scrollable className="mt-1 max-h-48 space-y-1.5 overflow-y-auto overscroll-none pb-1">
             {subagents.map((sub) => {
               const isActive = isActiveSubagentStatus(sub.status);
               const isSteeringThis = steerTargetId === sub.id;
@@ -307,16 +308,16 @@ export function SubagentsPanel({
                   </div>
 
                   {preview && (
-                    <p
-                      className={`mt-1 line-clamp-1 ${
+                    <FadeText
+                      as="p"
+                      className={`mt-1 ${
                         sub.status === "failed" || sub.status === "timed_out"
                           ? "text-destructive"
                           : "text-muted-foreground"
                       }`}
-                      title={preview}
                     >
                       {preview}
-                    </p>
+                    </FadeText>
                   )}
 
                   {isActive && isSteeringThis && !readOnly && (

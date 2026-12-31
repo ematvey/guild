@@ -64,6 +64,12 @@ type InitializeResult struct {
 	AgentCapabilities AgentCapabilities `json:"agentCapabilities,omitempty"`
 }
 
+// HTTPHeader represents a name/value HTTP header in ACP McpServerHttp configuration.
+type HTTPHeader struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
 // MCPServerConfig describes an MCP server passed to session/new or session/load.
 // Supports stdio, http, sse, or ACP-native ("type": "acp") servers.
 type MCPServerConfig struct {
@@ -73,7 +79,7 @@ type MCPServerConfig struct {
 	Args    []string          `json:"args,omitempty"`
 	Env     map[string]string `json:"env,omitempty"`
 	URL     string            `json:"url,omitempty"`
-	Headers map[string]string `json:"headers,omitempty"`
+	Headers []HTTPHeader      `json:"headers,omitempty"`
 }
 
 type SessionNewParams struct {
@@ -229,9 +235,11 @@ type Event struct {
 func SessionOptionsFromResult(res SessionNewResult) SessionOptions {
 	var opts SessionOptions
 	opts.ConfigOptions = append(opts.ConfigOptions, res.ConfigOptions...)
+	hasModelOption := false
 	for _, co := range res.ConfigOptions {
 		switch {
 		case co.Category == "model" || co.ID == "model":
+			hasModelOption = true
 			if co.CurrentValue != "" {
 				opts.Model = co.CurrentValue
 			}
@@ -245,8 +253,32 @@ func SessionOptionsFromResult(res SessionNewResult) SessionOptions {
 			}
 		}
 	}
-	if opts.Model == "" && res.Models != nil {
-		opts.Model = res.Models.CurrentModelID
+	if res.Models != nil {
+		if opts.Model == "" {
+			opts.Model = res.Models.CurrentModelID
+		}
+		if !hasModelOption && len(res.Models.AvailableModels) > 0 {
+			values := make([]ConfigOptionValue, 0, len(res.Models.AvailableModels))
+			for _, m := range res.Models.AvailableModels {
+				if m.ModelID == "" {
+					continue
+				}
+				values = append(values, ConfigOptionValue{
+					Value:       m.ModelID,
+					Name:        m.Name,
+					Description: m.Description,
+				})
+			}
+			if len(values) > 0 {
+				opts.ConfigOptions = append(opts.ConfigOptions, ConfigOption{
+					ID:           "model",
+					Name:         "Model",
+					Category:     "model",
+					CurrentValue: res.Models.CurrentModelID,
+					Options:      values,
+				})
+			}
+		}
 	}
 	if opts.Mode == "" && res.Modes != nil {
 		opts.Mode = res.Modes.CurrentModeID

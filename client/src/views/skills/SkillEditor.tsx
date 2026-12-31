@@ -27,7 +27,7 @@ import { Input } from "@guild/ui/components/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import { SkeletonForm, SkeletonText } from "@guild/ui/components/skeleton";
 import { Textarea } from "@guild/ui/components/textarea";
-import { MD_CLASS, mdComponents } from "../markdown";
+import { MESSAGE_BODY_CLASS, mdComponents } from "../markdown";
 import { diffLines, type DiffLine } from "./skill-diff";
 import { FileTree } from "./FileTree";
 import { buildFileTree, filePathError, isMarkdownPath } from "./skill-files";
@@ -410,7 +410,7 @@ export function SkillEditor({ mode, slug, onBack, onSaved, file = "SKILL.md", on
         </Button>
         <FadeText className="font-semibold">{mode === "create" ? "New skill" : `Edit ${slug}`}</FadeText>
       </div>
-      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 pb-3">
+      <div data-scrollable className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-none px-3 pb-3">
         <div className="flex items-end gap-2">
           <label className="flex-1">
             <span className="mb-1 block text-sm text-muted-foreground">Slug</span>
@@ -462,7 +462,8 @@ export function SkillEditor({ mode, slug, onBack, onSaved, file = "SKILL.md", on
         <div className="flex min-h-0 flex-1 items-start gap-3">
           <aside className="flex w-56 shrink-0 flex-col gap-1.5">
             <div
-              className="max-h-[55vh] overflow-y-auto rounded-lg border border-border bg-card p-1.5"
+              data-scrollable
+              className="max-h-[55vh] overflow-y-auto overscroll-none rounded-lg border border-border bg-card p-1.5"
               aria-label="Bundle files"
             >
               <FileTree nodes={tree} selected={currentPath} onSelect={(path) => setSelectedPath(path)} />
@@ -562,7 +563,8 @@ export function SkillEditor({ mode, slug, onBack, onSaved, file = "SKILL.md", on
             )}
             {markdown && pane === "preview" ? (
               <div
-                className={`min-h-64 flex-1 overflow-y-auto rounded-md border border-border p-3 text-base ${MD_CLASS}`}
+                data-scrollable
+                className={`min-h-64 flex-1 overflow-y-auto overscroll-none rounded-md border border-border p-3 ${MESSAGE_BODY_CLASS}`}
               >
                 {currentContent.trim() === "" ? (
                   <p className="text-muted-foreground">Nothing to preview yet.</p>
@@ -627,7 +629,7 @@ function FileDiff({ change }: { change: ReviewChange }) {
         <span className="font-medium">{change.path}</span>
         <span className="text-sm text-muted-foreground">· {statusLabel}</span>
       </div>
-      <div className="max-h-72 overflow-y-auto py-1 font-mono text-sm leading-relaxed" data-scrollable>
+      <div className="max-h-72 overflow-y-auto overscroll-none py-1 font-mono text-sm leading-relaxed" data-scrollable>
         {shown.map((line, i) => (
           <div key={i} className={`whitespace-pre-wrap px-3 ${diffLineClass(line.type)}`}>
             {line.type === "add" ? "+ " : line.type === "del" ? "- " : "  "}
@@ -679,7 +681,7 @@ function ReviewDialog({
               : `Publishing bumps ${slug} to the next version — nothing is written until you approve.`}
           </DialogDescription>
         </DialogHeader>
-        <div className="flex max-h-[50vh] flex-col gap-2 overflow-y-auto" data-scrollable>
+        <div className="flex max-h-[50vh] flex-col gap-2 overflow-y-auto overscroll-none" data-scrollable>
           <div className="rounded-md border border-border px-2.5 py-2 text-sm">
             <p>
               <span className="text-muted-foreground">Slug: </span>

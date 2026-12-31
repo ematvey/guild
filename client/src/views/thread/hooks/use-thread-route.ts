@@ -34,11 +34,23 @@ export function routePath(resolved: ChatRoute): string {
         ? "/projects/archived"
         : "/projects"
     : resolved.attentionPage
-      ? "/attention"
+      ? resolved.attentionItemKey
+        ? `/attention/${encodeURIComponent(resolved.attentionItemKey)}`
+        : "/attention"
       : resolved.tasksPage
-        ? resolved.tasksTaskId
-          ? `/tasks/${encodeURIComponent(resolved.tasksTaskId)}`
-          : "/tasks"
+        ? resolved.tasksBoardNew
+          ? "/boards/new"
+          : resolved.tasksBoardId
+            ? resolved.tasksBoardSettings
+              ? resolved.tasksBoardSettingsColumn
+                ? `/boards/${encodeURIComponent(resolved.tasksBoardId)}/settings/${encodeURIComponent(resolved.tasksBoardSettingsColumn)}`
+                : `/boards/${encodeURIComponent(resolved.tasksBoardId)}/settings`
+              : resolved.tasksTaskId
+                ? `/boards/${encodeURIComponent(resolved.tasksBoardId)}/tasks/${encodeURIComponent(resolved.tasksTaskId)}`
+                : `/boards/${encodeURIComponent(resolved.tasksBoardId)}`
+            : resolved.tasksTaskId
+              ? `/tasks/${encodeURIComponent(resolved.tasksTaskId)}`
+              : "/tasks"
         : resolved.agentsPage
           ? resolved.agentsProfileId
             ? `/agents/${encodeURIComponent(resolved.agentsProfileId)}`
@@ -75,18 +87,31 @@ export function routePath(resolved: ChatRoute): string {
   for (const [key, value] of new URLSearchParams(previewQuery(resolved))) {
     query.set(key, value);
   }
-  if (
+  const hash =
     resolved.chatId !== null &&
     typeof resolved.messageSeq === "number" &&
     Number.isSafeInteger(resolved.messageSeq) &&
     resolved.messageSeq >= 1
-  ) {
-    query.set("seq", String(resolved.messageSeq));
+      ? `#msg-${resolved.messageSeq}`
+      : resolved.chatId === null && resolved.hashTarget && resolved.hashTarget.value
+        ? `#${resolved.hashTarget.kind}-${encodeURIComponent(resolved.hashTarget.value)}`
+        : "";
+  if (resolved.attentionPage && resolved.attentionFilter) {
+    query.set("filter", resolved.attentionFilter);
+  }
+  const onTaskBoardSurface =
+    (resolved.tasksPage && !resolved.tasksBoardSettings && !resolved.tasksBoardNew) ||
+    resolved.projectView === "tasks" ||
+    (resolved.channels?.view === "board" && !resolved.channels.settingsOpen);
+  if (onTaskBoardSurface) {
+    if (resolved.tasksView) query.set("view", resolved.tasksView);
+    if (resolved.tasksFilter) query.set("filter", resolved.tasksFilter);
   }
   if (resolved.searchOpen) query.set("search", "1");
   if (resolved.historyFilter && !isOrgRoute(resolved)) query.set("history", resolved.historyFilter);
   const surfacePath = isOrgRoute(resolved) ? ORG_PREFIX + pathname : pathname;
-  return query.size === 0 ? surfacePath : `${surfacePath}?${query}`;
+  const base = query.size === 0 ? surfacePath : `${surfacePath}?${query}`;
+  return `${base}${hash}`;
 }
 
 /** Applies one navigation to the history stack: a new entry, or a rewrite of
@@ -106,18 +131,25 @@ export function commitRoute(
  *  addresses are canonical (`canonicalRoute`): every route that is not is
  *  rewritten in place as soon as it is entered. */
 export function useThreadRoute({ role }: { role: string }) {
-  const [route, setRoute] = useState<ChatRoute>(() => parseChatRoute(window.location.pathname, window.location.search));
+  const [route, setRoute] = useState<ChatRoute>(() =>
+    parseChatRoute(window.location.pathname, window.location.search, window.location.hash),
+  );
   // The route every navigation patches. A push writes it before React
   // re-renders, so two navigations in one handler compose.
   const routeRef = useRef(route);
   routeRef.current = route;
-  // Browser back/forward: re-derive the whole route from the URL. The
-  // chatId effect takes care of (re)loading or clearing the thread, and the
-  // settings/device surfaces follow the parsed route.
+  // Browser back/forward and hash navigation: re-derive the whole route from
+  // the URL. The chatId effect takes care of (re)loading or clearing the
+  // thread, and the settings/device surfaces follow the parsed route.
   useEffect(() => {
-    const onPop = () => setRoute(parseChatRoute(window.location.pathname, window.location.search));
-    window.addEventListener("popstate", onPop);
-    return () => window.removeEventListener("popstate", onPop);
+    const onLocationChange = () =>
+      setRoute(parseChatRoute(window.location.pathname, window.location.search, window.location.hash));
+    window.addEventListener("popstate", onLocationChange);
+    window.addEventListener("hashchange", onLocationChange);
+    return () => {
+      window.removeEventListener("popstate", onLocationChange);
+      window.removeEventListener("hashchange", onLocationChange);
+    };
   }, []);
 
   // Every navigation goes through here: history and route state move
@@ -125,27 +157,32 @@ export function useThreadRoute({ role }: { role: string }) {
   // stable, so callbacks built on it keep their identity across renders.
   const pushRoute = useCallback<PushRoute>((next, options) => {
     const resolved = applyRoutePatch(routeRef.current, next);
-    commitRoute(window.history, `${window.location.pathname}${window.location.search}`, resolved, options);
+    commitRoute(
+      window.history,
+      `${window.location.pathname}${window.location.search}${window.location.hash}`,
+      resolved,
+      options,
+    );
     routeRef.current = resolved;
     setRoute(resolved);
   }, []);
 
   // Every address normalisation in one place: the route moves to the page it
   // shows and the entry is rewritten, so reload and back/forward never land
-  // on the non-canonical address again.
+  // on the non-canonical address again (including legacy aliases such as
+  // /tasks?board=<id>, /work, /boards, /inbox, /task/<id>,
+  // /agents/<id>/routines, and /thread/<id>?seq=<n>).
   useEffect(() => {
     const pathname = window.location.pathname;
     const patch = canonicalRoute(route, { role, hasEngine: HAS_ENGINE, pathname: withoutOrgPrefix(pathname) });
     if (patch !== null) {
       pushRoute(patch, { replace: true });
-    } else if (
-      pathname !== routePath(route).split("?")[0] &&
-      (pathname.startsWith(ORG_PREFIX + "/") ||
-        pathname === ORG_PREFIX ||
-        pathname.startsWith("/control") ||
-        isOrgRoute(route))
-    ) {
-      pushRoute({}, { replace: true });
+      return;
+    }
+    const currentUrl = `${pathname}${window.location.search}${window.location.hash}`;
+    const canonicalUrl = routePath(route);
+    if (currentUrl !== canonicalUrl) {
+      writeAddress(canonicalUrl, { replace: true });
     }
   }, [route, role, pushRoute]);
 

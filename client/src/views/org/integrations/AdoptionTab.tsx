@@ -369,7 +369,7 @@ export function AdoptionTab({
           <h3 className="text-sm font-semibold text-amber-600 dark:text-amber-400">
             Not connected or expired · required members ({needingAction.length})
           </h3>
-          <div className="overflow-x-auto">
+          <div data-scrollable className="overflow-x-auto">
             <table className="w-full border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-border text-muted-foreground">
@@ -399,7 +399,7 @@ export function AdoptionTab({
               ? `Optional team members (${otherRows.length})`
               : `Connected members (${otherRows.length})`}
           </h3>
-          <div className="overflow-x-auto">
+          <div data-scrollable className="overflow-x-auto">
             <table className="w-full border-collapse text-left text-sm">
               {needingAction.length === 0 && (
                 <thead>
@@ -525,7 +525,7 @@ export function OrgComplianceView({
       {/* By integration breakdown */}
       <section className="space-y-3">
         <h2 className="text-sm font-semibold text-foreground">By required integration</h2>
-        <div className="overflow-x-auto">
+        <div data-scrollable className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-border text-muted-foreground">
@@ -621,7 +621,7 @@ export function OrgComplianceView({
             </p>
           )
         ) : (
-          <div className="overflow-x-auto">
+          <div data-scrollable className="overflow-x-auto">
             <table className="w-full border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-border text-muted-foreground">

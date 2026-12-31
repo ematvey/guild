@@ -1,12 +1,14 @@
 // Shared markdown rendering for thread content and the skill editor's
 // read-only preview: the body styling classes plus the link/image anchor
-// components (links open externally; model-controlled images render as
-// placeholders instead of loading) and the Generated UI blocks.
+// components (internal Guild links navigate via SPA; external links open
+// externally; model-controlled images render as placeholders instead of
+// loading) and the Generated UI blocks.
 
 import type { ComponentPropsWithoutRef } from "react";
 import { Layers01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
-import { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
+import { cn } from "@guild/ui/lib/utils";
+import Markdown, { defaultUrlTransform, type Components, type Options, type UrlTransform } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import { openExternal } from "../lib/open-external";
@@ -19,6 +21,71 @@ import { useOptionalPreview } from "./thread/preview/PreviewContext";
 const UUID_PATTERN = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const SPACE_DOC_PATH_RE = new RegExp(`^/spaces/(${UUID_PATTERN})/doc/(${UUID_PATTERN})/?$`, "i");
 const PROJECT_DOC_PATH_RE = new RegExp(`^/project/(${UUID_PATTERN})/workspace/doc/(${UUID_PATTERN})/?$`, "i");
+export const INTERNAL_GUILD_PATH_RE =
+  /^\/(?:task\/[^/]+|tasks|boards|work|channels|thread\/[^/]+|chats|agents|project\/[^/]+|projects|spaces|apps|skills|routines|attention|inbox|connections|settings|org|control|activity|runs|traces|onboard|device|install)(?:\/.*)?$/i;
+
+/**
+ * Parses a same-origin or relative internal Guild route path (preserving query
+ * parameters and `#hash` fragments) for in-app SPA navigation.
+ */
+export function parseInternalGuildPath(href: string | undefined): string | null {
+  if (!href) return null;
+  let url: URL;
+  if (href.startsWith("/") && !href.startsWith("//")) {
+    try {
+      url = new URL(href, "https://guild.invalid");
+    } catch {
+      return null;
+    }
+  } else if (/^https?:\/\//i.test(href)) {
+    try {
+      url = new URL(href);
+    } catch {
+      return null;
+    }
+    if (typeof window !== "undefined" && window.location?.origin && url.origin !== window.location.origin) {
+      return null;
+    }
+  } else {
+    return null;
+  }
+
+  if (!INTERNAL_GUILD_PATH_RE.test(url.pathname)) return null;
+  return `${url.pathname}${url.search}${url.hash}`;
+}
+
+export function navigateInternalGuildPath(path: string): void {
+  if (typeof window === "undefined") return;
+  const prevPathname = window.location.pathname;
+  const prevSearch = window.location.search;
+  const prevHash = window.location.hash;
+  const prevUrl = `${prevPathname}${prevSearch}${prevHash}`;
+
+  let nextPathname = prevPathname;
+  let nextSearch = prevSearch;
+  let nextHash = prevHash;
+  try {
+    const parsed = new URL(path, window.location.origin || "https://guild.invalid");
+    nextPathname = parsed.pathname;
+    nextSearch = parsed.search;
+    nextHash = parsed.hash;
+  } catch {
+    // Keep defaults if path cannot be parsed.
+  }
+
+  const nextUrl = `${nextPathname}${nextSearch}${nextHash}`;
+  if (nextUrl !== prevUrl) {
+    window.history.pushState(null, "", path);
+  }
+  window.dispatchEvent(new PopStateEvent("popstate"));
+  if (nextPathname === prevPathname && nextHash !== "" && (nextHash !== prevHash || nextUrl === prevUrl)) {
+    const hashEvt =
+      typeof HashChangeEvent === "function"
+        ? new HashChangeEvent("hashchange", { oldURL: prevUrl, newURL: nextUrl })
+        : new Event("hashchange");
+    window.dispatchEvent(hashEvt);
+  }
+}
 
 export interface SpaceDocCitation {
   id: string;
@@ -87,30 +154,62 @@ export const chatUrlTransform: UrlTransform = (url, key) => {
   return defaultUrlTransform(url);
 };
 
+/** Shared inline link styling for in-message entity widgets (task refs, doc citations, mentions, entity links).
+ *  Uses `inline` flow with zero background/border/padding so long labels wrap naturally with surrounding prose
+ *  and never offset line-height. */
+export const INLINE_ENTITY_LINK_CLASS =
+  "inline cursor-pointer font-medium text-foreground underline decoration-foreground/25 decoration-1 underline-offset-[3px] transition-colors hover:decoration-foreground/70 focus:outline-none";
+
+/** Shared inline icon styling paired with `INLINE_ENTITY_LINK_CLASS`. */
+export const INLINE_ENTITY_ICON_CLASS =
+  "inline size-[0.95em] align-[-0.15em] mr-1 text-muted-foreground";
+
 function MarkdownAnchor({ node: _node, href, children, ...rest }: ComponentPropsWithoutRef<"a"> & { node?: unknown }) {
   const openPreview = useOptionalPreview();
   const citation = parseSpaceDocCitation(href);
+  const internalPath = parseInternalGuildPath(href);
   if (citation !== null) {
     return (
       <a
         {...rest}
-        href={href}
+        href={internalPath ?? href}
         data-space-citation="true"
         onClick={(e) => {
-          if (openPreview && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
-            e.preventDefault();
-            openPreview({
-              kind: "space_doc",
-              id: citation.id,
-              ...(citation.chunk !== undefined ? { chunk: citation.chunk } : {}),
-              ...(citation.page !== undefined ? { page: citation.page } : {}),
-            });
+          if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+            if (openPreview) {
+              e.preventDefault();
+              openPreview({
+                kind: "space_doc",
+                id: citation.id,
+                ...(citation.chunk !== undefined ? { chunk: citation.chunk } : {}),
+                ...(citation.page !== undefined ? { page: citation.page } : {}),
+              });
+            } else if (internalPath !== null) {
+              e.preventDefault();
+              navigateInternalGuildPath(internalPath);
+            }
           }
         }}
-        className="inline-flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 align-baseline text-sm font-medium text-foreground/90 underline decoration-border underline-offset-2 transition-colors hover:bg-muted/60 hover:text-foreground"
+        className={INLINE_ENTITY_LINK_CLASS}
       >
-        <Icon icon={Layers01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <span>{children}</span>
+        <Icon icon={Layers01Icon} className={INLINE_ENTITY_ICON_CLASS} aria-hidden="true" />
+        {children}
+      </a>
+    );
+  }
+  if (internalPath !== null) {
+    return (
+      <a
+        {...rest}
+        href={internalPath}
+        onClick={(e) => {
+          if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+            e.preventDefault();
+            navigateInternalGuildPath(internalPath);
+          }
+        }}
+      >
+        {children}
       </a>
     );
   }
@@ -155,8 +254,9 @@ function fencedCode(node: HastNode | undefined): { className: string; text: stri
 /// lines.
 export const CHAT_MD_PLUGINS = [remarkGfm, remarkBreaks];
 
-/// Anchor for markdown content: every link routes through `openExternal`.
-/// Images load by the deployment's remote-image policy.
+/// Anchor for markdown content: internal Guild routes navigate via SPA,
+/// external links route through `openExternal`. Images load by the
+/// deployment's remote-image policy.
 export const mdComponents: Components = {
   // A fenced `openui` block is Generated UI: it renders as components.
   pre: ({ node, children, ...rest }) => {
@@ -184,17 +284,19 @@ export const mdComponents: Components = {
   // the container width and wrap properly, while genuinely wide tables still
   // scroll horizontally inside the chat column.
   table: ({ node: _node, children, ...rest }) => (
-    <div className="my-2 w-full max-w-full overflow-x-auto">
+    <div data-scrollable className="my-2 w-full max-w-full overflow-x-auto">
       <table {...rest}>{children}</table>
     </div>
   ),
 };
 
 /// Markdown body class shared by text blocks, tool-card excerpts and the
-/// skill editor's preview.
+/// skill editor's preview. Font-size-agnostic so callers choose their step
+/// from docs/type-scale.md (e.g. `text-base` for reading prose, `text-sm` for
+/// chrome/excerpts) without colliding with MD_CLASS.
 export const MD_CLASS =
-  "text-sm [overflow-wrap:anywhere] " +
-  "[&_a:not([data-space-citation])]:underline [&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-3 [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.875em] [&_h1,&_h2,&_h3]:pt-1 [&_h1,&_h2,&_h3]:font-semibold [&_hr]:my-4 [&_hr]:border-border [&_li]:ml-0 [&_ol]:list-decimal [&_ol]:space-y-1.5 [&_ol]:pl-7 [&_ul]:space-y-1.5 [&_ul]:pl-7 [&_pre]:my-4 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3 [&_pre]:text-[0.875em] [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_pre_code]:text-[1em] [&_ul]:list-disc";
+  "[overflow-wrap:anywhere] " +
+  "[&_a:not([data-space-citation])]:underline [&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-3 [&_code]:font-mono [&_code]:text-[0.9em] [&_h1,&_h2,&_h3]:pt-1 [&_h1,&_h2,&_h3]:font-semibold [&_hr]:my-4 [&_hr]:border-border [&_li]:ml-0 [&_ol]:list-decimal [&_ol]:space-y-1.5 [&_ol]:pl-7 [&_ul]:space-y-1.5 [&_ul]:pl-7 [&_pre]:my-4 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3 [&_pre]:text-[0.875em] [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_pre_code]:text-[1em] [&_ul]:list-disc";
 // Long unbreakable tokens (inline code, URLs) must wrap inside the message
 // column, never widen it into a horizontal page scroll. overflow-wrap
 // inherits, so the one declaration at the top of MD_CLASS covers every
@@ -209,3 +311,34 @@ export const WRAP_ANYWHERE = "[overflow-wrap:anywhere]";
 /// and hostnames wrap instead of blowing out column widths.
 export const MD_TABLE_CLASS =
   "[&_table]:w-full [&_table]:border-collapse [&_table]:text-[0.9375em] [&_table]:[overflow-wrap:break-word] [&_th]:border-b-2 [&_th]:border-border [&_th]:px-3 [&_th]:py-1.5 [&_th]:text-left [&_th]:font-semibold [&_th_code]:[overflow-wrap:anywhere] [&_td]:border-t [&_td]:border-border [&_td]:px-3 [&_td]:py-1.5 [&_td]:align-top [&_td_code]:[overflow-wrap:anywhere] [&_td_a]:[overflow-wrap:anywhere] [&_tbody_tr:nth-child(even)]:bg-muted/40";
+
+/// Unified message prose container shared by Chats (`thread-pane.tsx`) and
+/// Channels / Task Comments (`ChannelMentions.tsx`) so typography, spacing,
+/// inline code, lists, and tables stay 100% synchronized from one source.
+export const MESSAGE_BODY_CLASS = `guild-message-body max-w-none space-y-4 text-base leading-[1.85] ${MD_CLASS} ${MD_TABLE_CLASS}`;
+
+export interface MessageMarkdownProps {
+  children: string;
+  className?: string;
+  remarkPlugins?: Options["remarkPlugins"];
+  components?: Components;
+}
+
+export function MessageMarkdown({
+  children,
+  className,
+  remarkPlugins = CHAT_MD_PLUGINS,
+  components = mdComponents,
+}: MessageMarkdownProps) {
+  return (
+    <div className={cn(MESSAGE_BODY_CLASS, className)}>
+      <Markdown
+        remarkPlugins={remarkPlugins}
+        components={components}
+        urlTransform={chatUrlTransform}
+      >
+        {children}
+      </Markdown>
+    </div>
+  );
+}

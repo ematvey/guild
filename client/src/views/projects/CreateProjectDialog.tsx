@@ -9,12 +9,12 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { Input } from "@guild/ui/components/input";
-import { Textarea } from "@guild/ui/components/textarea";
 import { toast } from "sonner";
 import { addMachineRoot, type MachineInfo } from "../../lib/api/machines";
 import { createProject, type Project } from "../../lib/api/projects";
 import { createSpace, listSpaces, type SpaceSummary } from "../../lib/api/spaces";
 import { useMachines } from "../../lib/machines-store";
+import { CompactMarkdownEditor } from "../spaces/editor/CompactMarkdownEditor";
 import { useSpaces } from "../spaces/spaces-store";
 import { LinkPickerList } from "./LinkPicker";
 import { RemotePathSpecifier } from "./RemotePathSpecifier";
@@ -212,7 +212,7 @@ export function CreateProjectDialog({
           if (!next && !busy) onOpenChange(false);
         }}
       >
-        <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-xl">
+        <DialogContent data-scrollable className="max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-xl">
           <DialogHeader>
             <DialogTitle>New project</DialogTitle>
             <DialogDescription>
@@ -334,18 +334,21 @@ export function CreateProjectDialog({
             </div>
 
             <div className="space-y-1.5">
-              <label htmlFor="new-project-instructions" className="text-sm font-medium text-muted-foreground">
-                Instructions
-              </label>
-              <Textarea
-                id="new-project-instructions"
-                rows={3}
-                value={instructions}
-                onChange={(e) => setInstructions(e.target.value)}
-                placeholder="Standing guidance for agents in this project (optional)"
-                disabled={busy}
-                className="resize-none text-sm leading-relaxed"
-              />
+              <span className="text-sm font-medium text-muted-foreground">Instructions</span>
+              <div
+                data-scrollable
+                className="max-h-48 overflow-y-auto overscroll-none rounded-md border border-input bg-background px-3 py-2"
+              >
+                <CompactMarkdownEditor
+                  docKey="create-project:instructions"
+                  value={instructions}
+                  onChange={setInstructions}
+                  editable={!busy}
+                  placeholder="Standing guidance for agents in this project (optional)"
+                  ariaLabel="Project instructions"
+                  minHeightClassName="min-h-20"
+                />
+              </div>
             </div>
             <div className="flex justify-end gap-2 pt-1">
               <Button type="button" variant="ghost" size="sm" onClick={() => onOpenChange(false)} disabled={busy}>
@@ -365,7 +368,7 @@ export function CreateProjectDialog({
           if (!next) closePicker();
         }}
       >
-        <DialogContent className="min-w-0 max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-lg">
+        <DialogContent data-scrollable className="min-w-0 max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-lg">
           {picker === "space" && (
             <>
               <DialogHeader className="min-w-0">

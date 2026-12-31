@@ -28,7 +28,7 @@ import {
   Unlink01Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon, type IconData } from "@guild/ui/components/icon";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 export interface BubbleFormatBarProps {
   editor: Editor;
@@ -178,16 +178,91 @@ function ToolbarButton({
   );
 }
 
+const BUBBLE_MENU_OPTIONS = { placement: "top", offset: 10 } as const;
+
 export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarProps) {
   const [turnIntoOpen, setTurnIntoOpen] = useState(false);
   const [linkMode, setLinkMode] = useState(false);
   const [linkUrl, setLinkUrl] = useState("");
   const [, setTick] = useState(0);
   const barRef = useRef<HTMLDivElement | null>(null);
+  const pointerInsideBarRef = useRef(false);
+  const pointerResetCleanupRef = useRef<(() => void) | null>(null);
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
+  const isEditable = editor.isEditable;
 
-  // Re-render toolbar active states on editor transactions.
+  const markPointerInsideBar = useCallback(() => {
+    pointerResetCleanupRef.current?.();
+    pointerInsideBarRef.current = true;
+    const reset = () => {
+      pointerInsideBarRef.current = false;
+      window.removeEventListener("mouseup", reset, true);
+      window.clearTimeout(timerId);
+      if (pointerResetCleanupRef.current === reset) {
+        pointerResetCleanupRef.current = null;
+      }
+    };
+    const timerId = window.setTimeout(reset, 0);
+    window.addEventListener("mouseup", reset, { once: true, capture: true });
+    pointerResetCleanupRef.current = reset;
+  }, []);
+
   useEffect(() => {
-    const bump = () => setTick((t) => t + 1);
+    return () => {
+      pointerResetCleanupRef.current?.();
+    };
+  }, []);
+
+  const onHideRef = useRef<() => void>(() => {});
+  onHideRef.current = () => {
+    setTurnIntoOpen(false);
+    setLinkMode(false);
+  };
+
+  const bubbleMenuOptions = useMemo(
+    () => ({
+      ...BUBBLE_MENU_OPTIONS,
+      onHide: () => {
+        onHideRef.current();
+      },
+    }),
+    [],
+  );
+
+  const hideBubbleMenu = useCallback(() => {
+    if (editor.isDestroyed) return;
+    try {
+      const view = editor.view;
+      const tr = editor.state?.tr;
+      if (view && tr) {
+        view.dispatch(tr.setMeta("guildBubbleFormatBar", "hide"));
+      }
+    } catch {
+      // Editor view may not be mounted yet or already torn down.
+    }
+  }, [editor]);
+
+  const canEdit = useCallback(() => !disabledRef.current && editor.isEditable, [editor]);
+
+  const shouldShow = useCallback(
+    ({ editor: ed, state }: { editor: Editor; state: Editor["state"] }) => {
+      if (disabledRef.current || !ed.isEditable) return false;
+      if (state.selection instanceof NodeSelection) return false;
+      if (ed.isActive("codeBlock")) return false;
+      return !state.selection.empty;
+    },
+    [],
+  );
+
+  // Re-render toolbar active states on editor transactions (skipping
+  // BubbleMenu's own meta-only option-update dispatches).
+  useEffect(() => {
+    const bump = (payload?: { transaction?: { docChanged?: boolean; selectionSet?: boolean; storedMarksSet?: boolean } }) => {
+      const tr = payload?.transaction;
+      if (tr && !tr.docChanged && !tr.selectionSet && !tr.storedMarksSet) return;
+      setTick((t) => t + 1);
+    };
     editor.on("selectionUpdate", bump);
     editor.on("transaction", bump);
     return () => {
@@ -210,28 +285,89 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
     };
   }, [editor]);
 
-  // Close "Turn into" dropdown on outside click or Escape.
+  // Reset popovers and hide the bubble overlay when disabled or read-only.
   useEffect(() => {
-    if (!turnIntoOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (barRef.current && !barRef.current.contains(e.target as Node)) {
-        setTurnIntoOpen(false);
+    if (disabled || !isEditable) {
+      setTurnIntoOpen(false);
+      setLinkMode(false);
+      hideBubbleMenu();
+    }
+  }, [disabled, hideBubbleMenu, isEditable]);
+
+  // Close popovers and dismiss the bubble overlay when the editor loses focus
+  // to anything outside the bar (e.g., keyboard Tab out of ProseMirror, or
+  // clicking outside after an earlier toolbar button left preventHide armed).
+  useEffect(() => {
+    const onEditorBlur = (payload?: { event?: FocusEvent }) => {
+      const nextTarget = (payload?.event?.relatedTarget as Node | null) ?? null;
+      if (nextTarget && barRef.current?.contains(nextTarget)) return;
+      if (!nextTarget) {
+        if (pointerInsideBarRef.current) return;
+        const activeEl = document.activeElement;
+        if (activeEl && barRef.current?.contains(activeEl)) return;
       }
+      setTurnIntoOpen(false);
+      setLinkMode(false);
+      hideBubbleMenu();
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+    editor.on("blur", onEditorBlur);
+    return () => {
+      editor.off("blur", onEditorBlur);
+    };
+  }, [editor, hideBubbleMenu]);
+
+  // Close "Turn into" dropdown and link input on outside click.
+  useEffect(() => {
+    if (!turnIntoOpen && !linkMode) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (barRef.current && target && !barRef.current.contains(target)) {
         setTurnIntoOpen(false);
+        setLinkMode(false);
+        let editorDom: Node | null = null;
+        try {
+          editorDom = editor.view?.dom ?? null;
+        } catch {
+          editorDom = null;
+        }
+        if (!editorDom?.contains(target)) {
+          hideBubbleMenu();
+        }
       }
     };
     document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
     };
-  }, [turnIntoOpen]);
+  }, [editor, hideBubbleMenu, linkMode, turnIntoOpen]);
+
+  // Intercept Escape in window capture phase (before Radix DismissableLayer's
+  // document listener) so closing the Turn-into popover or link input never
+  // dismisses a parent Dialog.
+  useEffect(() => {
+    if (disabled || !isEditable || (!turnIntoOpen && !linkMode)) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (disabledRef.current || !editor.isEditable) {
+        setTurnIntoOpen(false);
+        setLinkMode(false);
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      setTurnIntoOpen(false);
+      setLinkMode(false);
+      editor.commands.focus();
+    };
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, { capture: true });
+    };
+  }, [disabled, editor, isEditable, linkMode, turnIntoOpen]);
 
   const openLinkInput = () => {
+    if (!canEdit()) return;
     const existing = editor.getAttributes("link").href;
     setLinkUrl(typeof existing === "string" ? existing : "");
     setTurnIntoOpen(false);
@@ -239,6 +375,10 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
   };
 
   const applyLink = () => {
+    if (!canEdit()) {
+      setLinkMode(false);
+      return;
+    }
     const trimmed = linkUrl.trim();
     if (!trimmed) {
       editor.chain().focus().unsetLink().run();
@@ -258,16 +398,33 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
       editor={editor}
       pluginKey="guildBubbleFormatBar"
       updateDelay={80}
-      options={{ placement: "top", offset: 10 }}
-      shouldShow={({ editor: ed, state }) => {
-        if (disabled || !ed.isEditable) return false;
-        if (state.selection instanceof NodeSelection) return false;
-        if (ed.isActive("codeBlock")) return false;
-        return !state.selection.empty;
-      }}
+      options={bubbleMenuOptions}
+      shouldShow={shouldShow}
     >
       <div
         ref={barRef}
+        onMouseDown={() => {
+          if (linkMode || turnIntoOpen) {
+            markPointerInsideBar();
+          }
+        }}
+        onBlur={(e) => {
+          const nextTarget = e.relatedTarget as Node | null;
+          if (nextTarget && barRef.current?.contains(nextTarget)) return;
+          if (nextTarget) {
+            let editorDom: Node | null = null;
+            try {
+              editorDom = editor.view?.dom ?? null;
+            } catch {
+              editorDom = null;
+            }
+            if (editorDom?.contains(nextTarget)) return;
+          }
+          if (!nextTarget && pointerInsideBarRef.current) return;
+          setTurnIntoOpen(false);
+          setLinkMode(false);
+          hideBubbleMenu();
+        }}
         className="relative flex items-center gap-0.5 rounded-lg border border-border bg-card p-1 text-foreground shadow-lg"
       >
         {linkMode ? (
@@ -284,7 +441,12 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
               onChange={(e) => setLinkUrl(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Escape") {
+                  if (disabledRef.current || !editor.isEditable) {
+                    setLinkMode(false);
+                    return;
+                  }
                   e.preventDefault();
+                  e.stopPropagation();
                   setLinkMode(false);
                   editor.commands.focus();
                 }
@@ -298,6 +460,7 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
               type="submit"
               title="Apply link"
               aria-label="Apply link"
+              onMouseDown={(e) => e.preventDefault()}
               className="inline-flex size-7 items-center justify-center rounded-md bg-secondary text-foreground hover:bg-accent"
             >
               <Icon icon={Tick02Icon} className="size-3.5" aria-hidden="true" />
@@ -307,7 +470,12 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
                 type="button"
                 title="Remove link"
                 aria-label="Remove link"
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
+                  if (!canEdit()) {
+                    setLinkMode(false);
+                    return;
+                  }
                   editor.chain().focus().unsetLink().run();
                   setLinkMode(false);
                 }}
@@ -320,6 +488,7 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
               type="button"
               title="Cancel"
               aria-label="Cancel"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
                 setLinkMode(false);
                 editor.commands.focus();
@@ -340,6 +509,7 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
                 aria-expanded={turnIntoOpen}
                 onMouseDown={(e) => {
                   e.preventDefault();
+                  if (!canEdit()) return;
                   setTurnIntoOpen((open) => !open);
                 }}
                 className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-sm font-medium whitespace-nowrap transition-colors ${
@@ -369,6 +539,10 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
                         aria-checked={active}
                         onMouseDown={(e) => {
                           e.preventDefault();
+                          if (!canEdit()) {
+                            setTurnIntoOpen(false);
+                            return;
+                          }
                           opt.apply(editor);
                           setTurnIntoOpen(false);
                         }}
@@ -395,35 +569,50 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
             <ToolbarButton
               label="Bold"
               active={editor.isActive("bold")}
-              onClick={() => editor.chain().focus().toggleBold().run()}
+              onClick={() => {
+                if (!canEdit()) return;
+                editor.chain().focus().toggleBold().run();
+              }}
             >
               <Icon icon={TextBoldIcon} className="size-3.5" aria-hidden="true" />
             </ToolbarButton>
             <ToolbarButton
               label="Italic"
               active={editor.isActive("italic")}
-              onClick={() => editor.chain().focus().toggleItalic().run()}
+              onClick={() => {
+                if (!canEdit()) return;
+                editor.chain().focus().toggleItalic().run();
+              }}
             >
               <Icon icon={TextItalicIcon} className="size-3.5" aria-hidden="true" />
             </ToolbarButton>
             <ToolbarButton
               label="Strikethrough"
               active={editor.isActive("strike")}
-              onClick={() => editor.chain().focus().toggleStrike().run()}
+              onClick={() => {
+                if (!canEdit()) return;
+                editor.chain().focus().toggleStrike().run();
+              }}
             >
               <Icon icon={TextStrikethroughIcon} className="size-3.5" aria-hidden="true" />
             </ToolbarButton>
             <ToolbarButton
               label="Inline code"
               active={editor.isActive("code")}
-              onClick={() => editor.chain().focus().toggleCode().run()}
+              onClick={() => {
+                if (!canEdit()) return;
+                editor.chain().focus().toggleCode().run();
+              }}
             >
               <Icon icon={CodeIcon} className="size-3.5" aria-hidden="true" />
             </ToolbarButton>
             <ToolbarButton
               label="Highlight"
               active={editor.isActive("highlight")}
-              onClick={() => editor.chain().focus().toggleHighlight().run()}
+              onClick={() => {
+                if (!canEdit()) return;
+                editor.chain().focus().toggleHighlight().run();
+              }}
             >
               <Icon icon={HighlighterIcon} className="size-3.5" aria-hidden="true" />
             </ToolbarButton>

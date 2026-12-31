@@ -2,6 +2,7 @@
 // stop-and-send, withdraw, compact), attachments, and the chat's agent binding.
 
 import { HAS_ENGINE } from "../session";
+import { registerSessionReset } from "../session-reset";
 import { clientId, machineId } from "../machine-rpc";
 import type { MessageAttachmentMeta } from "../thread-events";
 import type { Chat, ChatTree, SpaceRef, SubagentNode, ThreadType, UpdateChatRequest } from "@guild/wire/rest";
@@ -39,6 +40,48 @@ export type { ChatTree };
 
 /** One node of the chat's thread subtree, with its latest run status. */
 export type ChatSubagentNode = SubagentNode;
+
+export interface ChatProvenanceBoard {
+  id: string;
+  board_key: string;
+  name: string;
+}
+
+export interface ChatProvenanceTask {
+  id: string;
+  task_key?: string;
+  task_number?: number;
+  title: string;
+  board_id?: string | null;
+  channel_id?: string | null;
+  project_id?: string | null;
+}
+
+export interface ChatProvenanceNode {
+  id: string;
+  label: string;
+  subtitle?: string;
+}
+
+export interface ChatProvenanceResponse {
+  board?: ChatProvenanceBoard | null;
+  task?: ChatProvenanceTask | null;
+  swarm_instance_slug?: string;
+  ancestors: ChatProvenanceNode[];
+  current: ChatProvenanceNode;
+}
+
+/** Resolves a thread's permanent server-side provenance hierarchy (Board -> Task -> Ancestors -> Current). */
+export async function getChatProvenance(chatId: string): Promise<ChatProvenanceResponse | null> {
+  try {
+    return await request<ChatProvenanceResponse>(
+      "GET",
+      `/api/v1/chats/${encodeURIComponent(chatId)}/provenance`,
+    );
+  } catch {
+    return null;
+  }
+}
 
 /** The caller's active chats; null when the list cannot be read (distinct
  *  from a legitimately empty list). */
@@ -253,6 +296,8 @@ export function clearAttachmentBlobCache(): void {
   attachmentBlobRefs.clear();
   attachmentBlobInflight.clear();
 }
+
+registerSessionReset(clearAttachmentBlobCache);
 
 /** Fetches a tool artifact as a blob URL for the download card
  * (authed, same mechanism as attachmentBlobUrl). */

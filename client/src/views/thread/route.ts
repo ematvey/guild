@@ -87,6 +87,13 @@ export interface ConnectionDetailRef {
   scope?: string;
 }
 export type ProjectsDirectoryTab = "all" | "shared" | "archived";
+export type TasksLayoutMode = "list" | "board";
+export type TasksQuickFilter = "all" | "active" | "needs_review" | "agents" | "unassigned";
+export type AttentionFilter = "all" | "tasks" | "mentions" | "chats";
+export interface RouteHashTarget {
+  kind: "msg" | "comment" | "event";
+  value: string;
+}
 
 export interface ChatRoute {
   chatId: string | null;
@@ -103,9 +110,22 @@ export interface ChatRoute {
   connectionsPage?: boolean;
   connectionDetail?: ConnectionDetailRef | null;
   attentionPage?: boolean;
-  /** Global Tasks surface (`/tasks` and `/tasks/<task_id>`). */
+  attentionItemKey?: string | null;
+  /** Active Inbox/Attention filter (`?filter=tasks|mentions|chats`). */
+  attentionFilter?: Exclude<AttentionFilter, "all">;
   tasksPage?: boolean;
+  /** Selected top-level Board (`/boards/<id>`, or legacy `/tasks?board=<id>`). */
+  tasksBoardId?: string | null;
+  /** New Board creation surface (`/boards/new`). */
+  tasksBoardNew?: boolean;
   tasksTaskId?: string | null;
+  /** Board Settings surface (`/boards/<id>/settings[/<column_slug>]`). */
+  tasksBoardSettings?: boolean;
+  tasksBoardSettingsColumn?: string | null;
+  /** Board vs List layout on Tasks / Boards / Project Tasks (`?view=board|list`). */
+  tasksView?: TasksLayoutMode;
+  /** Quick filter tab on Tasks / Boards / Project Tasks (`?filter=active|needs_review|agents|unassigned`). */
+  tasksFilter?: Exclude<TasksQuickFilter, "all">;
   agentsPage?: boolean;
   agentsProfileId?: string | null;
   searchOpen?: boolean;
@@ -141,9 +161,12 @@ export interface ChatRoute {
   preview?: PreviewRef | null;
   /** The preview pane fills the window (`?preview=…&full=1`). */
   previewFull?: boolean;
-  /** Optional target message sequence (`?seq=<n>`) to scroll into view and
-   *  highlight when opening a thread from search. */
+  /** Optional target message sequence (`#msg-<n>`, with legacy `?seq=<n>`
+   *  fallback) to scroll into view and highlight when opening a thread. */
   messageSeq?: number | null;
+  /** Optional deep-link hash anchor (`#msg-<id>`, `#comment-<id>`, `#event-<id>`)
+   *  for non-thread surfaces (channels, tasks, attention). */
+  hashTarget?: RouteHashTarget | null;
 }
 
 /** One file or space document in the thread's preview pane. */
@@ -294,28 +317,27 @@ const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
       usage,
     };
   }
-  // The inbox surface is gone: agent-initiated threads live in the chat
-  // list. Old /inbox links land on Chats.
-  if (parts[0] === "inbox") {
-    return {
-      chatId: null,
-      projectId: null,
-      overlay: null,
-      skills: null,
-      agents: null,
-      tab: "chats",
-      newChat: false,
-      settingsSection: null,
-      settingsDetail: null,
-      usage,
-    };
-  }
   // The agents surface owns its whole address space (/agents, /activity,
   // /runs/<id>): parse it before the chat prefixes.
   const query = search.replace(/^\?/, "");
   const agents = parseAgentsRoute(query === "" ? pathname : `${pathname}?${query}`);
   if (agents !== null) {
-    // Legacy /org/agents or /control/agents directory redirects to Profiles.
+    // Non-org `/agents/<id>/routines[...]` aliases personal routines (`/routines/<id>[...]`).
+    if (!orgPrefixed && agents.view === "agent" && agents.tab === "routines") {
+      return {
+        chatId: null,
+        projectId: null,
+        overlay: null,
+        skills: null,
+        agents: { ...agents, personalRoutines: true },
+        tab: "chats",
+        newChat: false,
+        settingsSection: null,
+        settingsDetail: null,
+        usage,
+      };
+    }
+    // Legacy /org/agents or /control/agents directory redirects to Org settings.
     if (orgPrefixed && (agents.view === "directory" || (agents.view === "agent" && !agents.personalRoutines))) {
       return {
         chatId: null,
@@ -596,27 +618,118 @@ function parseProjectsRoute(pathname: string): { matched: boolean; tab: Projects
   return { matched: false, tab: "all" };
 }
 
-function parseAttentionRoute(pathname: string): boolean {
-  return pathname.replace(/\/+$/, "") === "/attention";
+function parseAttentionRoute(
+  pathname: string,
+): { matched: false } | { matched: true; itemKey: string | null; invalid?: true } {
+  if (/^\/(?:attention|inbox)\/?$/.test(pathname)) {
+    return { matched: true, itemKey: null };
+  }
+  const prefix = pathname.startsWith("/attention/")
+    ? "/attention/"
+    : pathname.startsWith("/inbox/")
+      ? "/inbox/"
+      : null;
+  if (!prefix) {
+    return { matched: false };
+  }
+  const rest = pathname.slice(prefix.length).replace(/\/+$/, "");
+  const parts = rest.split("/").filter(Boolean);
+  if (parts.length === 1) {
+    const itemKey = decodeSegment(parts[0]!);
+    if (!itemKey) return { matched: true, itemKey: null, invalid: true };
+    return { matched: true, itemKey };
+  }
+  return { matched: true, itemKey: null, invalid: true };
 }
 
 function parseTasksRoute(
   pathname: string,
-): { matched: false } | { matched: true; taskId: string | null; invalid?: true } {
+  search = "",
+):
+  | { matched: false }
+  | {
+      matched: true;
+      boardId: string | null;
+      boardNew: boolean;
+      taskId: string | null;
+      settings: boolean;
+      settingsColumn: string | null;
+      invalid?: true;
+    } {
+  const queryBoard = new URLSearchParams(search).get("board");
+  const legacyBoardId = queryBoard && queryBoard.trim() !== "" ? queryBoard.trim() : null;
+  if (/^\/work\/?$/.test(pathname)) {
+    return { matched: true, boardId: legacyBoardId, boardNew: false, taskId: null, settings: false, settingsColumn: null };
+  }
   if (/^\/tasks\/?$/.test(pathname)) {
-    return { matched: true, taskId: null };
+    return { matched: true, boardId: legacyBoardId, boardNew: false, taskId: null, settings: false, settingsColumn: null };
   }
-  if (!pathname.startsWith("/tasks/")) {
-    return { matched: false };
+  if (pathname.startsWith("/tasks/") || pathname.startsWith("/task/")) {
+    const prefix = pathname.startsWith("/tasks/") ? "/tasks/" : "/task/";
+    const rest = pathname.slice(prefix.length).replace(/\/+$/, "");
+    const parts = rest.split("/").filter(Boolean);
+    if (parts.length === 1) {
+      const taskId = decodeSegment(parts[0]!);
+      if (!taskId) {
+        return { matched: true, boardId: null, boardNew: false, taskId: null, settings: false, settingsColumn: null, invalid: true };
+      }
+      return { matched: true, boardId: legacyBoardId, boardNew: false, taskId, settings: false, settingsColumn: null };
+    }
+    return { matched: true, boardId: null, boardNew: false, taskId: null, settings: false, settingsColumn: null, invalid: true };
   }
-  const rest = pathname.slice("/tasks/".length).replace(/\/+$/, "");
-  const parts = rest.split("/").filter(Boolean);
-  if (parts.length === 1) {
-    const taskId = decodeSegment(parts[0]!);
-    if (!taskId) return { matched: true, taskId: null, invalid: true };
-    return { matched: true, taskId };
+  if (/^\/boards\/?$/.test(pathname)) {
+    return { matched: true, boardId: null, boardNew: false, taskId: null, settings: false, settingsColumn: null };
   }
-  return { matched: true, taskId: null, invalid: true };
+  if (pathname.startsWith("/boards/")) {
+    const rest = pathname.slice("/boards/".length).replace(/\/+$/, "");
+    const parts = rest.split("/").filter(Boolean);
+    const boardId = parts[0] ? decodeSegment(parts[0]) : null;
+    if (!boardId) {
+      return { matched: true, boardId: null, boardNew: false, taskId: null, settings: false, settingsColumn: null, invalid: true };
+    }
+    if (boardId === "new") {
+      return {
+        matched: true,
+        boardId: null,
+        boardNew: true,
+        taskId: null,
+        settings: false,
+        settingsColumn: null,
+        ...(parts.length > 1 ? { invalid: true as const } : {}),
+      };
+    }
+    if (parts.length === 1) {
+      return { matched: true, boardId, boardNew: false, taskId: null, settings: false, settingsColumn: null };
+    }
+    if (parts[1] === "tasks") {
+      if (parts.length === 2) {
+        return { matched: true, boardId, boardNew: false, taskId: null, settings: false, settingsColumn: null };
+      }
+      if (parts.length === 3) {
+        const taskId = decodeSegment(parts[2]!);
+        if (!taskId) {
+          return { matched: true, boardId, boardNew: false, taskId: null, settings: false, settingsColumn: null, invalid: true };
+        }
+        return { matched: true, boardId, boardNew: false, taskId, settings: false, settingsColumn: null };
+      }
+      return { matched: true, boardId, boardNew: false, taskId: null, settings: false, settingsColumn: null, invalid: true };
+    }
+    if (parts[1] === "settings") {
+      if (parts.length === 2) {
+        return { matched: true, boardId, boardNew: false, taskId: null, settings: true, settingsColumn: null };
+      }
+      if (parts.length === 3) {
+        const col = decodeSegment(parts[2]!);
+        if (!col) {
+          return { matched: true, boardId, boardNew: false, taskId: null, settings: true, settingsColumn: null, invalid: true };
+        }
+        return { matched: true, boardId, boardNew: false, taskId: null, settings: true, settingsColumn: col };
+      }
+      return { matched: true, boardId, boardNew: false, taskId: null, settings: true, settingsColumn: null, invalid: true };
+    }
+    return { matched: true, boardId, boardNew: false, taskId: null, settings: false, settingsColumn: null, invalid: true };
+  }
+  return { matched: false };
 }
 
 function parseWorkspaceAgentsRoute(
@@ -639,13 +752,32 @@ function parseWorkspaceAgentsRoute(
   return { matched: false };
 }
 
-export const parseChatRoute = (pathname: string, search = ""): ChatRoute => {
+const parseMessageSeqHash = (hash: string): number | undefined => {
+  const match = /^#?(?:msg-)?(\d+)$/.exec(hash.trim());
+  if (!match) return undefined;
+  const n = Number.parseInt(match[1]!, 10);
+  return Number.isSafeInteger(n) && n >= 1 ? n : undefined;
+};
+
+const parseHashTarget = (hash: string): RouteHashTarget | undefined => {
+  const match = /^#?(msg|comment|event)-(.+)$/i.exec(hash.trim());
+  if (!match) return undefined;
+  const decoded = decodeSegment(match[2]!);
+  if (!decoded || decoded.trim() === "") return undefined;
+  return {
+    kind: match[1]!.toLowerCase() as RouteHashTarget["kind"],
+    value: decoded,
+  };
+};
+
+export const parseChatRoute = (pathname: string, search = "", hash = ""): ChatRoute => {
   const projRoute = parseProjectsRoute(pathname);
   const projectsPage = projRoute.matched;
   const connRoute = parseConnectionsRoute(pathname);
   const connectionsPage = connRoute.matched;
-  const attentionPage = parseAttentionRoute(pathname);
-  const tasksRoute = parseTasksRoute(pathname);
+  const attentionRoute = parseAttentionRoute(pathname);
+  const attentionPage = attentionRoute.matched;
+  const tasksRoute = parseTasksRoute(pathname, search);
   const tasksPage = tasksRoute.matched;
   const agentsRoute = parseWorkspaceAgentsRoute(pathname);
   const agentsPage = agentsRoute.matched;
@@ -655,8 +787,31 @@ export const parseChatRoute = (pathname: string, search = ""): ChatRoute => {
   );
   const query = new URLSearchParams(search);
   const filter = query.get("history");
-  const rawSeq = parsePreviewInt(query.get("seq"));
+  const rawAttentionFilter = query.get("filter");
+  const attentionFilter: Exclude<AttentionFilter, "all"> | undefined =
+    attentionPage &&
+    (rawAttentionFilter === "tasks" || rawAttentionFilter === "mentions" || rawAttentionFilter === "chats")
+      ? rawAttentionFilter
+      : undefined;
+  const onTaskBoardSurface =
+    (tasksPage && !(tasksRoute.matched && (tasksRoute.settings || tasksRoute.boardNew))) ||
+    route.projectView === "tasks" ||
+    (route.channels?.view === "board" && !route.channels.settingsOpen);
+  const rawView = query.get("view");
+  const tasksView: TasksLayoutMode | undefined =
+    onTaskBoardSurface && (rawView === "board" || rawView === "list") ? rawView : undefined;
+  const rawTasksFilter = query.get("filter");
+  const tasksFilter: Exclude<TasksQuickFilter, "all"> | undefined =
+    onTaskBoardSurface &&
+    (rawTasksFilter === "active" ||
+      rawTasksFilter === "needs_review" ||
+      rawTasksFilter === "agents" ||
+      rawTasksFilter === "unassigned")
+      ? rawTasksFilter
+      : undefined;
+  const rawSeq = parseMessageSeqHash(hash) ?? parsePreviewInt(query.get("seq"));
   const messageSeq = route.chatId !== null && rawSeq !== undefined && rawSeq >= 1 ? rawSeq : undefined;
+  const hashTarget = route.chatId === null ? parseHashTarget(hash) : undefined;
   return {
     ...route,
     ...(projectsPage ? { projectsPage: true, ...(projRoute.tab !== "all" ? { projectsTab: projRoute.tab } : {}) } : {}),
@@ -664,8 +819,19 @@ export const parseChatRoute = (pathname: string, search = ""): ChatRoute => {
     ...(connRoute.matched && connRoute.detail ? { connectionDetail: connRoute.detail } : {}),
     ...(connRoute.matched && connRoute.invalid ? { invalid: true as const } : {}),
     ...(attentionPage ? { attentionPage: true } : {}),
+    ...(attentionRoute.matched && attentionRoute.itemKey ? { attentionItemKey: attentionRoute.itemKey } : {}),
+    ...(attentionFilter ? { attentionFilter } : {}),
+    ...(attentionRoute.matched && attentionRoute.invalid ? { invalid: true as const } : {}),
     ...(tasksPage ? { tasksPage: true } : {}),
+    ...(tasksRoute.matched && tasksRoute.boardId ? { tasksBoardId: tasksRoute.boardId } : {}),
+    ...(tasksRoute.matched && tasksRoute.boardNew ? { tasksBoardNew: true } : {}),
     ...(tasksRoute.matched && tasksRoute.taskId ? { tasksTaskId: tasksRoute.taskId } : {}),
+    ...(tasksRoute.matched && tasksRoute.settings ? { tasksBoardSettings: true } : {}),
+    ...(tasksRoute.matched && tasksRoute.settingsColumn
+      ? { tasksBoardSettingsColumn: tasksRoute.settingsColumn }
+      : {}),
+    ...(tasksView ? { tasksView } : {}),
+    ...(tasksFilter ? { tasksFilter } : {}),
     ...(tasksRoute.matched && tasksRoute.invalid ? { invalid: true as const } : {}),
     ...(agentsPage ? { agentsPage: true } : {}),
     ...(agentsRoute.matched && agentsRoute.profileId ? { agentsProfileId: agentsRoute.profileId } : {}),
@@ -673,6 +839,7 @@ export const parseChatRoute = (pathname: string, search = ""): ChatRoute => {
     ...(query.get("search") === "1" ? { searchOpen: true } : {}),
     ...(filter === "chats" || filter === "tasks" ? { historyFilter: filter } : {}),
     ...(messageSeq !== undefined ? { messageSeq } : {}),
+    ...(hashTarget !== undefined ? { hashTarget } : {}),
   };
 };
 
@@ -755,8 +922,16 @@ export interface RoutePatch {
   connectionsPage?: boolean;
   connectionDetail?: ConnectionDetailRef | null;
   attentionPage?: boolean;
+  attentionItemKey?: string | null;
+  attentionFilter?: AttentionFilter | null;
   tasksPage?: boolean;
+  tasksBoardId?: string | null;
+  tasksBoardNew?: boolean;
   tasksTaskId?: string | null;
+  tasksBoardSettings?: boolean;
+  tasksBoardSettingsColumn?: string | null;
+  tasksView?: TasksLayoutMode | null;
+  tasksFilter?: TasksQuickFilter | null;
   agentsPage?: boolean;
   agentsProfileId?: string | null;
   searchOpen?: boolean;
@@ -779,6 +954,7 @@ export interface RoutePatch {
   preview?: PreviewRef | null;
   previewFull?: boolean;
   messageSeq?: number | null;
+  hashTarget?: RouteHashTarget | null;
 }
 
 /** Leaves any chat, project and overlay: the base a top-level surface
@@ -804,26 +980,39 @@ export const CHAT_ROOT = {
 export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute => {
   const opensSpaces = next.spaces !== undefined && next.spaces !== null;
   const opensChannels = next.channels !== undefined && next.channels !== null;
+  const opensProjectsPage =
+    next.projectsPage === true || (next.projectsTab !== undefined && next.projectsTab !== null);
+  const opensConnectionsPage =
+    next.connectionsPage === true || (next.connectionDetail !== undefined && next.connectionDetail !== null);
+  const opensAttentionPage =
+    next.attentionPage === true || (next.attentionItemKey !== undefined && next.attentionItemKey !== null);
   const opensTasks =
-    next.tasksPage === true || (next.tasksTaskId !== undefined && next.tasksTaskId !== null);
+    next.tasksPage === true ||
+    next.tasksBoardNew === true ||
+    (next.tasksTaskId !== undefined && next.tasksTaskId !== null) ||
+    (next.tasksBoardId !== undefined && next.tasksBoardId !== null) ||
+    next.tasksBoardSettings === true;
   const opensAgentsPage =
     next.agentsPage === true || (next.agentsProfileId !== undefined && next.agentsProfileId !== null);
+  const opensWorkspacePage =
+    opensProjectsPage || opensConnectionsPage || opensAttentionPage || opensTasks || opensAgentsPage;
+  const opensSettings = next.tab === "settings";
   const chatId =
     "chatId" in next
       ? (next.chatId as string | null)
-      : opensSpaces || opensChannels || opensTasks || opensAgentsPage
+      : opensSpaces || opensChannels || opensWorkspacePage || opensSettings
         ? null
         : route.chatId;
   const projectId =
     "projectId" in next
       ? (next.projectId as string | null)
-      : opensSpaces || opensChannels || opensTasks || opensAgentsPage
+      : opensSpaces || opensChannels || opensWorkspacePage || opensSettings
         ? null
         : route.projectId;
   const ov =
     "overlay" in next
       ? (next.overlay as ChatOverlay)
-      : opensSpaces || opensChannels || opensTasks || opensAgentsPage
+      : opensSpaces || opensChannels || opensWorkspacePage
         ? null
         : route.overlay;
   // The skills page is replaced by anything that names a chat or opens a
@@ -837,12 +1026,12 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
     "skills" in next
       ? (next.skills as SkillsRoute | null)
       : "chatId" in next ||
+          "tab" in next ||
           (next.overlay !== undefined && next.overlay !== null) ||
           opensApps ||
           opensSpaces ||
           opensChannels ||
-          opensTasks ||
-          opensAgentsPage
+          opensWorkspacePage
         ? null
         : route.skills;
   // The agents surface is chat-independent too: naming an agents route
@@ -851,11 +1040,12 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
     "agents" in next
       ? (next.agents as AgentsRoute | null)
       : "chatId" in next ||
+          "tab" in next ||
           (next.overlay !== undefined && next.overlay !== null) ||
           opensApps ||
           opensSpaces ||
           opensChannels ||
-          opensTasks
+          opensWorkspacePage
         ? null
         : route.agents;
   // The Apps page is chat-independent like the others.
@@ -867,7 +1057,7 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
           opensOther ||
           opensSpaces ||
           opensChannels ||
-          opensTasks ||
+          opensWorkspacePage ||
           "tab" in next
         ? null
         : (route.apps ?? null);
@@ -881,10 +1071,7 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
           opensApps ||
           opensChannels ||
           "tab" in next ||
-          next.projectsPage === true ||
-          next.connectionsPage === true ||
-          next.attentionPage === true ||
-          opensTasks
+          opensWorkspacePage
         ? null
         : (route.spaces ?? null);
   // The Channels surface is chat-independent like Spaces and Apps.
@@ -897,116 +1084,61 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
           opensApps ||
           opensSpaces ||
           "tab" in next ||
-          next.projectsPage === true ||
-          next.connectionsPage === true ||
-          next.attentionPage === true ||
-          opensTasks
+          opensWorkspacePage
         ? null
         : (route.channels ?? null);
-  // A surface owns the whole address, so the tab is the chat root's — the
-  // parse of a surface URL agrees. Keeping the tab the surface was opened
-  // from would leave route state that the URL does not spell.
-  const onSurface = sk !== null || ag !== null || ap !== null || sp !== null || ch !== null;
-  const tab = onSurface ? "chats" : (next.tab ?? (projectId ? "chats" : route.tab));
-  // The scratch composer is chatless: it drops with any open thread,
-  // overlay, skills page, agents page, apps page, spaces page, or channels
-  // page, and never rides on Settings.
-  const newChat =
-    ("newChat" in next ? !!next.newChat : route.newChat) &&
-    chatId === null &&
-    ov === null &&
-    sk === null &&
-    ag === null &&
-    ap === null &&
-    sp === null &&
-    ch === null &&
-    tab !== "settings";
-  // The Settings tab owns its section in the URL: a navigation naming a
-  // section/detail carries it, one leaving the tab drops it, and a
-  // section pick resets the sub-page unless the pick names one too. The
-  // device dialog keeps the section (an overlay close restores it; the
-  // dialog's URL detours through /chats regardless).
-  const settingsSection =
-    "settingsSection" in next
-      ? (next.settingsSection as string | null)
-      : tab === "settings" && sk === null && ag === null && ap === null && sp === null && ch === null
-        ? route.settingsSection
-        : null;
-  const settingsDetail =
-    "settingsDetail" in next
-      ? (next.settingsDetail as string | null)
-      : "settingsSection" in next
-        ? null
-        : tab === "settings" && sk === null && ag === null && ap === null && sp === null && ch === null
-          ? route.settingsDetail
-          : null;
-  // The preview pane belongs to a thread: naming another chat closes it, and
-  // a patch that does not mention it keeps the one that is open.
-  const preview =
-    chatId === null
-      ? null
-      : "preview" in next
-        ? (next.preview as PreviewRef | null)
-        : "chatId" in next && next.chatId !== route.chatId
-          ? null
-          : (route.preview ?? null);
-  const previewFull = preview !== null && ("previewFull" in next ? !!next.previewFull : route.previewFull === true);
+  const onNamedSurface = sk !== null || ag !== null || ap !== null || sp !== null || ch !== null;
   const projectsPage =
     next.projectsPage ??
-    (next.projectsTab !== undefined && next.projectsTab !== null
+    (opensProjectsPage
       ? true
       : route.projectsPage &&
         !(
           "chatId" in next ||
+          ("projectId" in next && next.projectId !== null) ||
           "tab" in next ||
           opensOther ||
-          onSurface ||
+          onNamedSurface ||
           ov !== null ||
-          next.connectionsPage === true ||
-          next.attentionPage === true ||
-          opensTasks
+          opensConnectionsPage ||
+          opensAttentionPage ||
+          opensTasks ||
+          opensAgentsPage
         ));
-  const projectsTab: ProjectsDirectoryTab | undefined = !projectsPage
-    ? undefined
-    : "projectsTab" in next
-      ? next.projectsTab && next.projectsTab !== "all"
-        ? next.projectsTab
-        : undefined
-      : next.projectsPage === true && !route.projectsPage
-        ? undefined
-        : route.projectsTab;
   const connectionsPage =
     next.connectionsPage ??
-    (route.connectionsPage &&
-      !(
-        "chatId" in next ||
-        "tab" in next ||
-        opensOther ||
-        onSurface ||
-        ov !== null ||
-        next.projectsPage === true ||
-        next.attentionPage === true ||
-        opensTasks
-      ));
-  const connectionDetail = !connectionsPage
-    ? null
-    : "connectionDetail" in next
-      ? (next.connectionDetail ?? null)
-      : (route.connectionDetail ?? null);
+    (opensConnectionsPage
+      ? true
+      : route.connectionsPage &&
+        !(
+          "chatId" in next ||
+          ("projectId" in next && next.projectId !== null) ||
+          "tab" in next ||
+          opensOther ||
+          onNamedSurface ||
+          ov !== null ||
+          opensProjectsPage ||
+          opensAttentionPage ||
+          opensTasks ||
+          opensAgentsPage
+        ));
   const attentionPage =
     next.attentionPage ??
-    (route.attentionPage &&
-      !(
-        "chatId" in next ||
-        "tab" in next ||
-        opensOther ||
-        onSurface ||
-        ov !== null ||
-        next.projectsPage === true ||
-        next.connectionsPage === true ||
-        opensTasks ||
-        opensAgentsPage
-      ));
+    (opensAttentionPage
+      ? true
+      : route.attentionPage &&
+        !(
+          "chatId" in next ||
+          ("projectId" in next && next.projectId !== null) ||
+          "tab" in next ||
+          opensOther ||
+          onNamedSurface ||
+          ov !== null ||
+          opensProjectsPage ||
+          opensConnectionsPage ||
+          opensTasks ||
+          opensAgentsPage
+        ));
   const tasksPage =
     next.tasksPage ??
     (opensTasks
@@ -1017,20 +1149,13 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
           ("projectId" in next && next.projectId !== null) ||
           "tab" in next ||
           opensOther ||
-          onSurface ||
+          onNamedSurface ||
           ov !== null ||
-          next.projectsPage === true ||
-          next.connectionsPage === true ||
-          next.attentionPage === true ||
+          opensProjectsPage ||
+          opensConnectionsPage ||
+          opensAttentionPage ||
           opensAgentsPage
         ));
-  const tasksTaskId = !tasksPage
-    ? null
-    : "tasksTaskId" in next
-      ? (next.tasksTaskId ?? null)
-      : next.tasksPage === true && !route.tasksPage
-        ? null
-        : (route.tasksTaskId ?? null);
   const agentsPage =
     next.agentsPage ??
     (opensAgentsPage
@@ -1041,13 +1166,132 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
           ("projectId" in next && next.projectId !== null) ||
           "tab" in next ||
           opensOther ||
-          onSurface ||
+          onNamedSurface ||
           ov !== null ||
-          next.projectsPage === true ||
-          next.connectionsPage === true ||
-          next.attentionPage === true ||
+          opensProjectsPage ||
+          opensConnectionsPage ||
+          opensAttentionPage ||
           opensTasks
         ));
+  // A surface (including top-level workspace pages) owns the whole address, so
+  // the tab is the chat root's — the parse of a surface URL agrees. Keeping
+  // the tab the surface was opened from would leave route state that the URL
+  // does not spell.
+  const onWorkspacePage = Boolean(projectsPage || connectionsPage || attentionPage || tasksPage || agentsPage);
+  const onSurface = onNamedSurface || onWorkspacePage;
+  const tab = onSurface ? "chats" : (next.tab ?? (projectId ? "chats" : route.tab));
+  // The scratch composer is chatless: it drops with any open thread,
+  // overlay, or top-level surface, and never rides on Settings.
+  const newChat =
+    ("newChat" in next ? !!next.newChat : route.newChat) &&
+    chatId === null &&
+    ov === null &&
+    !onSurface &&
+    tab !== "settings";
+  // The Settings tab owns its section in the URL: a navigation naming a
+  // section/detail carries it, one leaving the tab drops it, and a
+  // section pick resets the sub-page unless the pick names one too. The
+  // device dialog keeps the section (an overlay close restores it; the
+  // dialog's URL detours through /chats regardless).
+  const settingsSection = onSurface
+    ? null
+    : "settingsSection" in next
+      ? (next.settingsSection as string | null)
+      : tab === "settings"
+        ? route.settingsSection
+        : null;
+  const settingsDetail = onSurface
+    ? null
+    : "settingsDetail" in next
+      ? (next.settingsDetail as string | null)
+      : "settingsSection" in next
+        ? null
+        : tab === "settings"
+          ? route.settingsDetail
+          : null;
+  // The preview pane belongs to a thread: naming another chat closes it, and
+  // a patch that does not mention it keeps the one that is open.
+  const preview =
+    chatId === null || opensSettings
+      ? null
+      : "preview" in next
+        ? (next.preview as PreviewRef | null)
+        : "chatId" in next && next.chatId !== route.chatId
+          ? null
+          : (route.preview ?? null);
+  const previewFull = preview !== null && ("previewFull" in next ? !!next.previewFull : route.previewFull === true);
+  const projectsTab: ProjectsDirectoryTab | undefined = !projectsPage
+    ? undefined
+    : "projectsTab" in next
+      ? next.projectsTab && next.projectsTab !== "all"
+        ? next.projectsTab
+        : undefined
+      : next.projectsPage === true && !route.projectsPage
+        ? undefined
+        : route.projectsTab;
+  const connectionDetail = !connectionsPage
+    ? null
+    : "connectionDetail" in next
+      ? (next.connectionDetail ?? null)
+      : (route.connectionDetail ?? null);
+  const attentionItemKey = !attentionPage
+    ? null
+    : "attentionItemKey" in next
+      ? (next.attentionItemKey ?? null)
+      : (route.attentionItemKey ?? null);
+  const attentionFilter: Exclude<AttentionFilter, "all"> | undefined = !attentionPage
+    ? undefined
+    : "attentionFilter" in next
+      ? next.attentionFilter && next.attentionFilter !== "all"
+        ? next.attentionFilter
+        : undefined
+      : next.attentionPage === true && !route.attentionPage
+        ? undefined
+        : route.attentionFilter;
+  const tasksBoardNew = !tasksPage
+    ? false
+    : "tasksBoardNew" in next
+      ? Boolean(next.tasksBoardNew)
+      : "tasksBoardId" in next ||
+          ("tasksTaskId" in next && next.tasksTaskId !== null && next.tasksTaskId !== undefined) ||
+          next.tasksBoardSettings === true ||
+          next.tasksPage === true
+        ? false
+        : Boolean(route.tasksBoardNew);
+  const tasksBoardId =
+    !tasksPage || tasksBoardNew
+      ? null
+      : "tasksBoardId" in next
+        ? (next.tasksBoardId ?? null)
+        : next.tasksPage === true && !route.tasksPage
+          ? null
+          : (route.tasksBoardId ?? null);
+  const switchedBoard = "tasksBoardId" in next && (next.tasksBoardId ?? null) !== (route.tasksBoardId ?? null);
+  const tasksBoardSettings =
+    !tasksPage || !tasksBoardId || tasksBoardNew
+      ? false
+      : "tasksBoardSettings" in next
+        ? Boolean(next.tasksBoardSettings)
+        : "tasksTaskId" in next && next.tasksTaskId !== null && next.tasksTaskId !== undefined
+          ? false
+          : switchedBoard
+            ? false
+            : Boolean(route.tasksBoardSettings);
+  const tasksBoardSettingsColumn = !tasksBoardSettings
+    ? null
+    : "tasksBoardSettingsColumn" in next
+      ? (next.tasksBoardSettingsColumn ?? null)
+      : switchedBoard
+        ? null
+        : (route.tasksBoardSettingsColumn ?? null);
+  const tasksTaskId =
+    !tasksPage || tasksBoardSettings || tasksBoardNew
+      ? null
+      : "tasksTaskId" in next
+        ? (next.tasksTaskId ?? null)
+        : switchedBoard || (next.tasksPage === true && !route.tasksPage)
+          ? null
+          : (route.tasksTaskId ?? null);
   const agentsProfileId = !agentsPage
     ? null
     : "agentsProfileId" in next
@@ -1109,6 +1353,62 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
         : "chatId" in next && next.chatId !== route.chatId
           ? null
           : (route.messageSeq ?? null);
+  const onTaskBoardSurface =
+    (tasksPage && !tasksBoardSettings && !tasksBoardNew) ||
+    projectView === "tasks" ||
+    (ch?.view === "board" && !ch.settingsOpen);
+  const tasksView: TasksLayoutMode | undefined = !onTaskBoardSurface
+    ? undefined
+    : "tasksView" in next
+      ? (next.tasksView ?? undefined)
+      : route.tasksView;
+  const tasksFilter: Exclude<TasksQuickFilter, "all"> | undefined = !onTaskBoardSurface
+    ? undefined
+    : "tasksFilter" in next
+      ? next.tasksFilter && next.tasksFilter !== "all"
+        ? next.tasksFilter
+        : undefined
+      : switchedBoard
+        ? undefined
+        : route.tasksFilter;
+  const primaryEntityChanged =
+    tab !== route.tab ||
+    Boolean(projectsPage) !== Boolean(route.projectsPage) ||
+    Boolean(connectionsPage) !== Boolean(route.connectionsPage) ||
+    Boolean(attentionPage) !== Boolean(route.attentionPage) ||
+    Boolean(tasksPage) !== Boolean(route.tasksPage) ||
+    Boolean(agentsPage) !== Boolean(route.agentsPage) ||
+    (sk !== null) !== (route.skills !== null) ||
+    (ag !== null) !== (route.agents !== null) ||
+    (ap !== null) !== ((route.apps ?? null) !== null) ||
+    (sp !== null) !== ((route.spaces ?? null) !== null) ||
+    (ch !== null) !== ((route.channels ?? null) !== null) ||
+    projectId !== route.projectId ||
+    (projectView ?? null) !== (route.projectView ?? null) ||
+    (projectTaskId ?? null) !== (route.projectTaskId ?? null) ||
+    (attentionItemKey ?? null) !== (route.attentionItemKey ?? null) ||
+    (tasksBoardId ?? null) !== (route.tasksBoardId ?? null) ||
+    Boolean(tasksBoardNew) !== Boolean(route.tasksBoardNew) ||
+    (tasksTaskId ?? null) !== (route.tasksTaskId ?? null) ||
+    Boolean(tasksBoardSettings) !== Boolean(route.tasksBoardSettings) ||
+    (agentsProfileId ?? null) !== (route.agentsProfileId ?? null) ||
+    (settingsSection ?? null) !== (route.settingsSection ?? null) ||
+    (settingsDetail ?? null) !== (route.settingsDetail ?? null) ||
+    (sp?.spaceId ?? null) !== (route.spaces?.spaceId ?? null) ||
+    (sp?.docId ?? null) !== (route.spaces?.docId ?? null) ||
+    (ch?.channelId ?? null) !== (route.channels?.channelId ?? null) ||
+    (ch?.view ?? "messages") !== (route.channels?.view ?? "messages") ||
+    (ch?.threadRootId ?? null) !== (route.channels?.threadRootId ?? null) ||
+    (ch?.taskId ?? null) !== (route.channels?.taskId ?? null) ||
+    Boolean(ch?.settingsOpen) !== Boolean(route.channels?.settingsOpen);
+  const hashTarget: RouteHashTarget | null =
+    chatId !== null
+      ? null
+      : "hashTarget" in next
+        ? (next.hashTarget ?? null)
+        : primaryEntityChanged
+          ? null
+          : (route.hashTarget ?? null);
   return {
     chatId,
     projectId,
@@ -1119,13 +1419,22 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
     ...(connectionsPage ? { connectionsPage: true } : {}),
     ...(connectionDetail ? { connectionDetail } : {}),
     ...(attentionPage ? { attentionPage: true } : {}),
+    ...(attentionItemKey ? { attentionItemKey } : {}),
+    ...(attentionFilter ? { attentionFilter } : {}),
     ...(tasksPage ? { tasksPage: true } : {}),
+    ...(tasksBoardId ? { tasksBoardId } : {}),
+    ...(tasksBoardNew ? { tasksBoardNew: true } : {}),
     ...(tasksTaskId ? { tasksTaskId } : {}),
+    ...(tasksBoardSettings ? { tasksBoardSettings: true } : {}),
+    ...(tasksBoardSettingsColumn ? { tasksBoardSettingsColumn } : {}),
+    ...(tasksView ? { tasksView } : {}),
+    ...(tasksFilter ? { tasksFilter } : {}),
     ...(agentsPage ? { agentsPage: true } : {}),
     ...(agentsProfileId ? { agentsProfileId } : {}),
     ...(searchOpen ? { searchOpen: true } : {}),
     ...(historyFilter ? { historyFilter } : {}),
     ...(messageSeq !== null ? { messageSeq } : {}),
+    ...(hashTarget !== null ? { hashTarget } : {}),
     overlay: ov,
     skills: sk,
     agents: ag,

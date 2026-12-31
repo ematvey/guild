@@ -49,9 +49,11 @@ export function formatGuildAssetUrl(spaceId: string, assetId: string): string {
 
 const blobUrlCache = new Map<string, string>();
 const inFlightRequests = new Map<string, Promise<string>>();
+let sessionEpoch = 0;
 
 /** Revokes and clears all cached asset object URLs. Registered with sign-out reset. */
 export function clearSpaceAssetCache(): void {
+  sessionEpoch += 1;
   for (const blobUrl of blobUrlCache.values()) {
     try {
       URL.revokeObjectURL(blobUrl);
@@ -85,14 +87,31 @@ export function fetchSpaceAssetBlobUrl(
     ? `/api/v1/spaces/${spaceId}/assets/${assetId}?include_deleted=true`
     : `/api/v1/spaces/${spaceId}/assets/${assetId}`;
 
+  const epoch = sessionEpoch;
   const promise = (async () => {
     const res = await requestResponse("GET", path);
+    if (epoch !== sessionEpoch) {
+      throw new Error("Space asset fetch discarded after session reset");
+    }
     const blob = await res.blob();
+    if (epoch !== sessionEpoch) {
+      throw new Error("Space asset fetch discarded after session reset");
+    }
     const objectUrl = URL.createObjectURL(blob);
+    if (epoch !== sessionEpoch) {
+      try {
+        URL.revokeObjectURL(objectUrl);
+      } catch {
+        // Ignore environments without revokeObjectURL support.
+      }
+      throw new Error("Space asset fetch discarded after session reset");
+    }
     blobUrlCache.set(requestKey, objectUrl);
     return objectUrl;
   })().finally(() => {
-    inFlightRequests.delete(requestKey);
+    if (inFlightRequests.get(requestKey) === promise) {
+      inFlightRequests.delete(requestKey);
+    }
   });
 
   inFlightRequests.set(requestKey, promise);

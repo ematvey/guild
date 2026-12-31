@@ -194,7 +194,7 @@ export function WikiLinkMenu({
         <span>Link to document</span>
         <span className="font-mono text-sm">[[</span>
       </div>
-      <div ref={listRef} className="max-h-60 space-y-0.5 overflow-y-auto p-1.5">
+      <div ref={listRef} data-scrollable className="max-h-60 space-y-0.5 overflow-y-auto p-1.5">
         {filtered.length === 0 ? (
           <div className="px-3 py-3 text-sm text-muted-foreground">
             {docs.length <= 1 ? "No other documents in this space" : "No matching documents"}

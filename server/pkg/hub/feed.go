@@ -54,6 +54,7 @@ type SnapshotProviders struct {
 	ChannelState         func(ctx context.Context, orgID, userID, channelID string) (channel json.RawMessage, messages json.RawMessage, hasMore bool, err error)
 	ChannelMessages      func(ctx context.Context, orgID, userID, channelID string, afterSeq int64) (json.RawMessage, error)
 	ChannelTasks         func(ctx context.Context, orgID, userID, channelID string) (json.RawMessage, error)
+	ChannelMentions      func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	MemberConnections    func(ctx context.Context, orgID, userID string) (int, json.RawMessage, error)
 	MCPServerClients     func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	WorkProfiles         func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
@@ -149,9 +150,14 @@ func NewFeedForwarder(
 		}
 	}
 	hub.OnMachineStatus = func(machineID, userID, orgID string, online bool) {
-		f.pushMachineStatus(userID, machineID, online)
-		if orgID != "" && userID != "" {
-			f.pushWorkspaceParts(context.Background(), orgID, userID, []string{"machines"})
+		if userID != "" {
+			f.pushMachineStatus(userID, machineID, online)
+			if orgID != "" {
+				f.pushWorkspaceParts(context.Background(), orgID, userID, []string{"machines"})
+			}
+		}
+		if orgID != "" {
+			f.broadcastWorkspaceSync(orgID, "team_executors", machineID)
 		}
 	}
 	hub.OnLiveResetCallback = func(ctx context.Context, chatID string) {
@@ -183,6 +189,11 @@ func (f *FeedForwarder) SetChannelMessageProvider(fn func(ctx context.Context, o
 // SetChannelTasksProvider configures the provider for channel_tasks snapshots on sync and live notify.
 func (f *FeedForwarder) SetChannelTasksProvider(fn func(ctx context.Context, orgID, userID, channelID string) (json.RawMessage, error)) {
 	f.providers.ChannelTasks = fn
+}
+
+// SetChannelMentionsProvider configures the provider for channel_mentions snapshots on connect, reconnect, and live notify.
+func (f *FeedForwarder) SetChannelMentionsProvider(fn func(ctx context.Context, orgID, userID string) (json.RawMessage, error)) {
+	f.providers.ChannelMentions = fn
 }
 
 func (f *FeedForwarder) syncChannelToMember(ctx context.Context, member *LiveMember, channelID string) error {
@@ -944,6 +955,22 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 					}
 				}
 			}
+			// Fan out chat_status to all other authorized sockets currently viewing chatID
+			// (e.g., non-admin teammates or org admins watching a shared internal/swarm thread).
+			orgID := msg.OrgID
+			if orgID == "" {
+				orgID, _, _ = f.chatOwner(ctx, msg.ChatID)
+			}
+			if orgID != "" {
+				for _, m := range f.hub.MembersOfOrg(orgID) {
+					if m == nil || m.Sink == nil || m.UserID == msg.UserID || !m.Sink.MatchesChat(msg.ChatID) {
+						continue
+					}
+					if f.memberCanViewChat(ctx, m, msg.ChatID) {
+						m.Sink.Send(statusFrame)
+					}
+				}
+			}
 			f.pushThreadStateUpdate(ctx, msg.ChatID)
 		}
 	case "guild_context_usage":
@@ -958,11 +985,7 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 		}
 		if json.Unmarshal([]byte(payload), &msg) == nil && msg.ChatID != "" {
 			frame := ContextUsageFrame(msg.ChatID, msg.Tokens, msg.ContextLimit, msg.SessionID, msg.Model)
-			for _, sink := range f.hub.MemberSinksOfUser(msg.UserID) {
-				if sink.MatchesChat(msg.ChatID) {
-					sink.Send(frame)
-				}
-			}
+			f.sendChatViewFrame(ctx, msg.OrgID, msg.UserID, msg.ChatID, frame)
 		}
 	case "guild_workspace":
 		var msg struct {
@@ -1049,10 +1072,15 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 			MachineID string `json:"machine_id"`
 			Online    bool   `json:"online"`
 		}
-		if json.Unmarshal([]byte(payload), &msg) == nil && msg.UserID != "" && msg.MachineID != "" {
-			f.pushMachineStatus(msg.UserID, msg.MachineID, msg.Online)
+		if json.Unmarshal([]byte(payload), &msg) == nil && msg.MachineID != "" {
+			if msg.UserID != "" {
+				f.pushMachineStatus(msg.UserID, msg.MachineID, msg.Online)
+				if msg.OrgID != "" {
+					f.pushWorkspaceParts(ctx, msg.OrgID, msg.UserID, []string{"machines"})
+				}
+			}
 			if msg.OrgID != "" {
-				f.pushWorkspaceParts(ctx, msg.OrgID, msg.UserID, []string{"machines"})
+				f.broadcastWorkspaceSync(msg.OrgID, "team_executors", msg.MachineID)
 			}
 		}
 	case "guild_workspace_identity":
@@ -1367,6 +1395,57 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 				})
 			}
 		}
+	case "guild_channel_mentions":
+		var msg struct {
+			OrgID   string   `json:"org_id"`
+			UserID  string   `json:"user_id"`
+			UserIDs []string `json:"user_ids"`
+		}
+		if json.Unmarshal([]byte(payload), &msg) == nil && msg.OrgID != "" && f.providers.ChannelMentions != nil {
+			seen := make(map[string]struct{})
+			var targets []string
+			addTarget := func(uid string) {
+				uid = strings.TrimSpace(uid)
+				if uid == "" {
+					return
+				}
+				if _, dup := seen[uid]; dup {
+					return
+				}
+				seen[uid] = struct{}{}
+				targets = append(targets, uid)
+			}
+			addTarget(msg.UserID)
+			for _, uid := range msg.UserIDs {
+				addTarget(uid)
+			}
+			if len(targets) == 0 {
+				targets = f.hub.MemberUsersOfOrg(msg.OrgID)
+			}
+			for _, uid := range targets {
+				if len(f.hub.MemberSinksOfUser(uid)) == 0 {
+					continue
+				}
+				if raw, err := f.providers.ChannelMentions(ctx, msg.OrgID, uid); err == nil {
+					if len(raw) == 0 || string(raw) == "null" {
+						raw = json.RawMessage("[]")
+					}
+					f.sendToUser(uid, ServerFrame{Type: "channel_mentions", Mentions: raw})
+				}
+			}
+		}
+	case "guild_workspace_sync":
+		var msg struct {
+			OrgID    string `json:"org_id"`
+			Resource string `json:"resource"`
+			EntityID string `json:"entity_id"`
+		}
+		if json.Unmarshal([]byte(payload), &msg) == nil && msg.OrgID != "" {
+			switch msg.Resource {
+			case "boards", "swarms", "team_executors", "profile_memory":
+				f.broadcastWorkspaceSync(msg.OrgID, msg.Resource, msg.EntityID)
+			}
+		}
 	case "guild_member_connections":
 		var msg struct {
 			OrgID  string `json:"org_id"`
@@ -1430,6 +1509,9 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 		}
 	case "guild_harnesses":
 		orgID := parseOrgNotifyPayload(payload)
+		if orgID == "" {
+			break
+		}
 		if f.providers.Harnesses != nil {
 			for _, m := range f.hub.MembersOfOrg(orgID) {
 				if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "harnesses") {
@@ -1771,7 +1853,7 @@ func (f *FeedForwarder) PushThreadState(ctx context.Context, chatID string) {
 	if err != nil || sess == nil {
 		return
 	}
-	if !f.hasChatViewers(sess.OrgID, sess.UserID, chatID) {
+	if !f.hasChatViewers(ctx, sess.OrgID, sess.UserID, chatID) {
 		return
 	}
 	bufs := f.liveBuffers(ctx, chatID)
@@ -1786,12 +1868,21 @@ func (f *FeedForwarder) PushThreadState(ctx context.Context, chatID string) {
 	f.hub.BroadcastLiveFrame(sess.OrgID, sess.UserID, chatID, ThreadStateFrame(capture))
 }
 
-func (f *FeedForwarder) hasChatViewers(orgID, ownerUserID, chatID string) bool {
+func (f *FeedForwarder) hasChatViewers(ctx context.Context, orgID, ownerUserID, chatID string) bool {
 	for _, m := range f.hub.MembersOfOrg(orgID) {
-		if !m.Sink.MatchesChat(chatID) {
+		if m == nil || m.Sink == nil || !m.Sink.MatchesChat(chatID) {
+			continue
+		}
+		if f.hub != nil && f.hub.CanViewChat != nil {
+			if f.hub.CanViewChat(ctx, m.OrgID, m.UserID, m.CurrentRole(), chatID) {
+				return true
+			}
 			continue
 		}
 		if m.UserID == ownerUserID || m.CurrentRole() == "admin" {
+			return true
+		}
+		if f.memberCanViewChat(ctx, m, chatID) {
 			return true
 		}
 	}
@@ -1806,7 +1897,7 @@ func (f *FeedForwarder) pushThreadStateUpdate(ctx context.Context, chatID string
 	if err != nil || sess == nil {
 		return
 	}
-	if f.hasChatViewers(sess.OrgID, sess.UserID, chatID) {
+	if f.hasChatViewers(ctx, sess.OrgID, sess.UserID, chatID) {
 		bufs := f.liveBuffers(ctx, chatID)
 		compAvail := f.providers.CompactionOpen != nil && f.providers.CompactionOpen(ctx, chatID)
 		if capture, err := f.store.CaptureThreadState(ctx, sess.OrgID, chatID, nil, bufs, compAvail); err == nil {
@@ -1834,10 +1925,53 @@ func (f *FeedForwarder) pushContextUsageFromDB(ctx context.Context, chatID strin
 		return
 	}
 	frame := ContextUsageFrame(chatID, occ.Tokens, occ.ContextLimit, occ.SessionID, occ.Model)
-	for _, sink := range f.hub.MemberSinksOfUser(sess.UserID) {
-		if sink.MatchesChat(chatID) {
-			sink.Send(frame)
+	f.sendChatViewFrame(ctx, sess.OrgID, sess.UserID, chatID, frame)
+}
+
+func (f *FeedForwarder) sendChatViewFrame(ctx context.Context, orgID, ownerUserID, chatID string, frame ServerFrame) {
+	sent := make(map[*SocketSink]struct{})
+	if ownerUserID != "" {
+		for _, sink := range f.hub.MemberSinksOfUser(ownerUserID) {
+			if sink.MatchesChat(chatID) {
+				sink.Send(frame)
+				sent[sink] = struct{}{}
+			}
 		}
+	}
+	if orgID == "" {
+		orgID, _, _ = f.chatOwner(ctx, chatID)
+	}
+	if orgID == "" {
+		return
+	}
+	for _, m := range f.hub.MembersOfOrg(orgID) {
+		if m == nil || m.Sink == nil || !m.Sink.MatchesChat(chatID) {
+			continue
+		}
+		if _, already := sent[m.Sink]; already {
+			continue
+		}
+		if f.memberCanViewChat(ctx, m, chatID) {
+			m.Sink.Send(frame)
+			sent[m.Sink] = struct{}{}
+		}
+	}
+}
+
+func (f *FeedForwarder) broadcastWorkspaceSync(orgID, resource, entityID string) {
+	if orgID == "" || resource == "" {
+		return
+	}
+	frame := ServerFrame{
+		Type:     "workspace_sync",
+		Resource: resource,
+		EntityID: entityID,
+	}
+	for _, m := range f.hub.MembersOfOrg(orgID) {
+		if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "workspace_sync") {
+			continue
+		}
+		m.Sink.Send(frame)
 	}
 }
 
@@ -2123,6 +2257,32 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 			return nil
 		})
 	}
+	if f.providers.ChannelTasks != nil && sinkAllows(sink, "channel_tasks") {
+		run("channel_tasks", func(pctx context.Context) error {
+			raw, err := f.providers.ChannelTasks(pctx, orgID, userID, "")
+			if err != nil {
+				return err
+			}
+			if len(raw) == 0 || string(raw) == "null" {
+				raw = json.RawMessage("[]")
+			}
+			sink.Send(ServerFrame{Type: "channel_tasks", ChannelID: "", Tasks: raw})
+			return nil
+		})
+	}
+	if f.providers.ChannelMentions != nil && sinkAllows(sink, "channel_mentions") {
+		run("channel_mentions", func(pctx context.Context) error {
+			raw, err := f.providers.ChannelMentions(pctx, orgID, userID)
+			if err != nil {
+				return err
+			}
+			if len(raw) == 0 || string(raw) == "null" {
+				raw = json.RawMessage("[]")
+			}
+			sink.Send(ServerFrame{Type: "channel_mentions", Mentions: raw})
+			return nil
+		})
+	}
 	if f.providers.MemberConnections != nil && sinkAllows(sink, "member_connections") {
 		run("member_connections", func(pctx context.Context) error {
 			missing, conns, err := f.providers.MemberConnections(pctx, orgID, userID)
@@ -2304,6 +2464,12 @@ func (f *FeedForwarder) memberCanViewChat(ctx context.Context, member *LiveMembe
 	if f.hub != nil && f.hub.CanViewChat != nil {
 		return f.hub.CanViewChat(ctx, member.OrgID, member.UserID, member.CurrentRole(), chatID)
 	}
+	if f.store != nil {
+		if u := member.CurrentUser(); u != nil {
+			_, err := f.store.GetChat(ctx, member.OrgID, chatID, u)
+			return err == nil
+		}
+	}
 	orgID, ownerUserID, ok := f.chatOwner(ctx, chatID)
 	if !ok || orgID != member.OrgID {
 		return false
@@ -2328,7 +2494,7 @@ func (f *FeedForwarder) pushTreeForChat(ctx context.Context, chatID string) {
 			targets = append(targets, m)
 			continue
 		}
-		if m.CurrentRole() == "admin" && m.Sink.MatchesChat(chatID) {
+		if m.Sink.MatchesChat(chatID) && (m.CurrentRole() == "admin" || f.memberCanViewChat(ctx, m, chatID)) {
 			targets = append(targets, m)
 		}
 	}
@@ -2469,6 +2635,14 @@ func (f *FeedForwarder) handleReconnect() {
 		// Republish workspace identity, member profile, sidebar lists, and domain catalogs,
 		// respecting per-member scoping and Work vs Control surface allowlists.
 		f.pushWorkspaceAndCatalogsToMember(ctx, m, false)
+		if sinkAllows(m.Sink, "workspace_sync") {
+			for _, res := range []string{"boards", "swarms", "team_executors", "profile_memory"} {
+				m.Sink.Send(ServerFrame{
+					Type:     "workspace_sync",
+					Resource: res,
+				})
+			}
+		}
 
 		// Refresh active Activity subscriptions with per-member authorization.
 		if q := m.Sink.ActivityListQuery(); q != nil && sinkAllows(m.Sink, "activity_list") {

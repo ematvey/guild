@@ -11,8 +11,9 @@ import { chatProjectOf, type PickedProject } from "../projects/projects";
 import { titleBarDrag } from "../../lib/titlebar";
 import { ThreadOverlays } from "./ThreadOverlays";
 import { agentDeleting, busyFrom, pruneStopping, threadAccess, threadFacts } from "./status";
-import { CHAT_ROOT, type ChatRoute } from "./route";
+import { CHAT_ROOT, parseChatRoute, type ChatRoute } from "./route";
 import type { PushRoute } from "./hooks/use-thread-route";
+import { navigateInternalGuildPath } from "../markdown";
 import { ThreadPane } from "./thread-pane";
 import { GenuiHostContext, type GenuiHost } from "../genui/actions";
 import { ThreadHeader } from "./thread-header";
@@ -35,6 +36,15 @@ import { useScrollPin } from "./hooks/use-scroll-pin";
 import { PreviewPane, type PreviewTab } from "./preview/PreviewPane";
 import { PreviewProvider, type OpenPreview } from "./preview/PreviewContext";
 import type { PreviewRef } from "./route";
+import { applyGlobalTasks, useAllTasks } from "../channels/channel-tasks-store";
+import { listAllTasks } from "../../lib/api/channel-tasks";
+import {
+  buildThreadProvenance,
+  provenanceFromServer,
+  type ThreadLinkedBoard,
+  type ThreadLinkedTask,
+} from "./provenance";
+import { getChatProvenance, type ChatProvenanceResponse } from "../../lib/api/chats";
 
 export interface StartProjectChatOptions {
   prompt: string;
@@ -153,6 +163,7 @@ export const ChatPanel = memo(function ChatPanel({
     prependVersion,
     earlierAnchor,
     childTree,
+    childTrees,
     stopping,
     setStopping,
     pendingSend,
@@ -430,12 +441,13 @@ export const ChatPanel = memo(function ChatPanel({
   const chatArchived = facts.archived;
   // Another member's chat an admin reads: every write is the owner's.
   const foreignChat = facts.owned === false;
+  const renameSeed = listedChat?.title ?? activeChat?.title ?? "";
   const renameOpenChat = useCallback(
     async (title: string) => {
-      if (!title || title === activeChat?.title || !viewChatId) return;
+      if (!title || title === renameSeed || !viewChatId) return;
       await renameChat(viewChatId, title);
     },
-    [viewChatId, activeChat, renameChat],
+    [viewChatId, renameSeed, renameChat],
   );
   // The header menu's archive: the open chat navigates back to the chats
   // list after archiving (an archived thread is a dead end for sending).
@@ -464,6 +476,104 @@ export const ChatPanel = memo(function ChatPanel({
       }
     },
     [viewChatId, moveChatToProject, pushRoute],
+  );
+  const { tasks: allTasks, loaded: allTasksLoaded } = useAllTasks();
+  useEffect(() => {
+    if (allTasksLoaded || !viewChatId) return;
+    let cancelled = false;
+    void listAllTasks()
+      .then((list) => {
+        if (!cancelled) applyGlobalTasks(list);
+      })
+      .catch(() => {
+        /* ignore */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [allTasksLoaded, viewChatId]);
+  const [serverProvenanceState, setServerProvenanceState] = useState<{
+    chatId: string;
+    data: ChatProvenanceResponse | null;
+    loaded: boolean;
+  } | null>(null);
+  useEffect(() => {
+    if (!viewChatId) {
+      setServerProvenanceState(null);
+      return;
+    }
+    let cancelled = false;
+    setServerProvenanceState({ chatId: viewChatId, data: null, loaded: false });
+    void getChatProvenance(viewChatId).then((res) => {
+      if (!cancelled) {
+        setServerProvenanceState({ chatId: viewChatId, data: res, loaded: true });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [viewChatId]);
+
+  const fallbackProvenance = useMemo(
+    () =>
+      buildThreadProvenance({
+        chatId: viewChatId,
+        title: activeTitle,
+        childTree,
+        childTrees,
+        subagentTrees,
+        chats,
+        archivedChats,
+        tasks: allTasks,
+      }),
+    [viewChatId, activeTitle, childTree, childTrees, subagentTrees, chats, archivedChats, allTasks],
+  );
+  const threadProvenance = useMemo(() => {
+    if (viewChatId && serverProvenanceState?.chatId === viewChatId && serverProvenanceState.loaded) {
+      if (serverProvenanceState.data) {
+        return provenanceFromServer(serverProvenanceState.data);
+      }
+    }
+    return fallbackProvenance;
+  }, [viewChatId, serverProvenanceState, fallbackProvenance]);
+  const handleOpenProvenanceBoard = useCallback(
+    (board: ThreadLinkedBoard) => {
+      pushRoute({
+        ...CHAT_ROOT,
+        tasksPage: true,
+        tasksBoardId: board.id,
+        tasksTaskId: null,
+        tasksBoardSettings: false,
+        tasksBoardSettingsColumn: null,
+      });
+    },
+    [pushRoute],
+  );
+  const handleOpenProvenanceTask = useCallback(
+    (task: ThreadLinkedTask) => {
+      pushRoute({
+        ...CHAT_ROOT,
+        tasksPage: true,
+        tasksBoardId: task.boardId ?? null,
+        tasksTaskId: task.id,
+        tasksBoardSettings: false,
+        tasksBoardSettingsColumn: null,
+      });
+    },
+    [pushRoute],
+  );
+  const handleNavigateMentionPath = useCallback(
+    (href: string) => {
+      const parsed = parseChatRoute(href);
+      if (parsed.projectId) {
+        pushRoute({ ...CHAT_ROOT, projectId: parsed.projectId });
+      } else if (parsed.spaces) {
+        pushRoute({ ...CHAT_ROOT, spaces: parsed.spaces });
+      } else {
+        navigateInternalGuildPath(href);
+      }
+    },
+    [pushRoute],
   );
   const projectMachineLabel = null;
 
@@ -660,7 +770,8 @@ export const ChatPanel = memo(function ChatPanel({
         {...titleBarDrag}
         className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${hasTopHeader && !isMobile && !sidebarCollapsed ? "-mt-[44px]" : ""}`}
         onDragOver={(e) => {
-          if (routePage || ![...e.dataTransfer.types].includes("Files")) return;
+          if (routePage || access === "readonly" || access === "unknown" || ![...e.dataTransfer.types].includes("Files"))
+            return;
           e.preventDefault();
           setDragOver(true);
         }}
@@ -669,7 +780,7 @@ export const ChatPanel = memo(function ChatPanel({
           if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragOver(false);
         }}
         onDrop={(e) => {
-          if (routePage) return;
+          if (routePage || access === "readonly" || access === "unknown") return;
           const files = Array.from(e.dataTransfer.files ?? []);
           if (files.length === 0) return;
           e.preventDefault();
@@ -712,18 +823,18 @@ export const ChatPanel = memo(function ChatPanel({
                   if (!isMobile) onExpandSidebar();
                 }}
                 titleLoading={threadLoading && blocks.length === 0}
-                childTree={childTree}
-                isChildThread={facts.type === "subagent" || facts.type === "routine"}
+                provenance={threadProvenance}
+                onOpenBoard={handleOpenProvenanceBoard}
+                onOpenTask={handleOpenProvenanceTask}
                 showMenu={
                   !!viewChatId &&
-                  (listedChat !== undefined || foreignChat) &&
-                  facts.type === "user" &&
                   !facts.deleted &&
-                  !assistantInbox
+                  !assistantInbox &&
+                  (listedChat !== undefined || foreignChat || threadProvenance !== null)
                 }
-                foreign={foreignChat}
+                foreign={foreignChat || listedChat === undefined}
                 archived={chatArchived}
-                renameSeed={activeChat?.title ?? ""}
+                renameSeed={renameSeed}
                 onOpenChat={onOpenChat}
                 onRename={renameOpenChat}
                 onArchiveToggle={headerArchive}
@@ -751,6 +862,8 @@ export const ChatPanel = memo(function ChatPanel({
                     expandSeq={targetSeq}
                     loading={threadLoading}
                     viewChatId={viewChatId}
+                    readOnly={access === "readonly"}
+                    threadType={facts.type}
                     navigating={navigating}
                     hasMore={hasMore}
                     loadingEarlier={loadingEarlier}
@@ -766,6 +879,7 @@ export const ChatPanel = memo(function ChatPanel({
                     originAsThreadLink={childTree?.type === "user"}
                     onOpenChat={onOpenChat}
                     onOpenChildChat={openChildChat}
+                    onNavigatePath={handleNavigateMentionPath}
                     scroll={{
                       pane,
                       onScroll: scroll.onScroll,

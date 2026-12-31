@@ -12,6 +12,16 @@ import {
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@guild/ui/components/alert-dialog";
 import { Button } from "@guild/ui/components/button";
 import { EmptyState } from "@guild/ui/components/empty-state";
 import { Input } from "@guild/ui/components/input";
@@ -150,6 +160,8 @@ export function ProfilesSection({
 }) {
   const { profiles, loaded } = useAdminProfiles();
   const [localDetail, setLocalDetail] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ProfileRow | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const activeDetail = onDetailChange ? detail : localDetail;
   const setDetail = useCallback(
@@ -165,18 +177,54 @@ export function ProfilesSection({
     return profiles.find((p) => p.id === activeDetail || p.slug === activeDetail) ?? null;
   }, [activeDetail, profiles, loaded]);
 
-  const handleDelete = async (profile: ProfileRow) => {
-    if (!window.confirm(`Delete execution profile "${profile.label || profile.slug}"?`)) return;
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || deleting) return;
+    const profile = deleteTarget;
+    setDeleting(true);
     try {
       await deleteProfile(profile.id);
+      setDeleteTarget(null);
       toast.success("Profile deleted", { description: profile.label || profile.slug });
       if (activeDetail === profile.id || activeDetail === profile.slug) setDetail(null);
     } catch (cause) {
       toast.error("Could not delete profile", {
         description: cause instanceof Error ? cause.message : String(cause),
       });
+    } finally {
+      setDeleting(false);
     }
   };
+
+  const deleteDialog = (
+    <AlertDialog
+      open={deleteTarget !== null}
+      onOpenChange={(open) => {
+        if (!open && !deleting) setDeleteTarget(null);
+      }}
+    >
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Delete execution profile?</AlertDialogTitle>
+          <AlertDialogDescription>
+            This permanently deletes &ldquo;{deleteTarget?.label || deleteTarget?.slug}&rdquo;.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
+          <AlertDialogAction
+            disabled={deleting}
+            onClick={(e) => {
+              e.preventDefault();
+              void handleConfirmDelete();
+            }}
+            className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+          >
+            {deleting ? "Deleting…" : "Delete"}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
 
   if (activeDetail !== null) {
     if (!loaded) {
@@ -210,15 +258,18 @@ export function ProfilesSection({
     }
 
     return (
-      <ProfileEditor
-        key={editingProfile?.id ?? "new"}
-        existing={editingProfile}
-        onBack={() => setDetail(null)}
-        onSaved={async () => {
-          setDetail(null);
-        }}
-        onDelete={editingProfile ? () => void handleDelete(editingProfile) : undefined}
-      />
+      <>
+        <ProfileEditor
+          key={editingProfile?.id ?? "new"}
+          existing={editingProfile}
+          onBack={() => setDetail(null)}
+          onSaved={async () => {
+            setDetail(null);
+          }}
+          onDelete={editingProfile ? () => setDeleteTarget(editingProfile) : undefined}
+        />
+        {deleteDialog}
+      </>
     );
   }
 
@@ -271,7 +322,7 @@ export function ProfilesSection({
                   >
                     {profile.label || profile.slug}
                   </FadeText>
-                  <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-muted-foreground">
+                  <code className="font-mono text-sm text-muted-foreground">
                     {profile.slug}
                   </code>
                   <span className="font-mono text-sm text-muted-foreground">rev {profile.revision}</span>
@@ -320,7 +371,7 @@ export function ProfilesSection({
                   size="sm"
                   aria-label={`Delete ${profile.label || profile.slug}`}
                   className="text-destructive hover:text-destructive"
-                  onClick={() => void handleDelete(profile)}
+                  onClick={() => setDeleteTarget(profile)}
                 >
                   <Icon icon={Delete02Icon} className="size-3.5" />
                 </Button>
@@ -329,6 +380,7 @@ export function ProfilesSection({
           ))}
         </div>
       )}
+      {deleteDialog}
     </section>
   );
 }
@@ -366,6 +418,15 @@ export function buildProfileUpsertPayload(
         default_timeout_seconds: clampInt(draft.subagents_timeout_seconds, 300, 30, 900),
       },
       allowed_teams: parseList(draft.allowed_teams_csv),
+      ...(existing?.default_space_ids !== undefined ? { default_space_ids: existing.default_space_ids } : {}),
+      ...(existing?.runtime_kind !== undefined ? { runtime_kind: existing.runtime_kind } : {}),
+      ...(existing?.session_mode !== undefined ? { session_mode: existing.session_mode } : {}),
+      ...(existing?.can_invoke !== undefined ? { can_invoke: existing.can_invoke } : {}),
+      ...(existing?.external_harness !== undefined ? { external_harness: existing.external_harness } : {}),
+      ...(existing?.machine_pool !== undefined ? { machine_pool: existing.machine_pool } : {}),
+      ...(existing?.dream_enabled !== undefined ? { dream_enabled: existing.dream_enabled } : {}),
+      ...(existing?.dream_interval_hours !== undefined ? { dream_interval_hours: existing.dream_interval_hours } : {}),
+      ...(existing?.dream_min_events !== undefined ? { dream_min_events: existing.dream_min_events } : {}),
       available_in_work: draft.available_in_work,
       is_default_thread: draft.is_default_thread,
       is_default_routine: draft.is_default_routine,

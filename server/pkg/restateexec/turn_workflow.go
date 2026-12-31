@@ -95,6 +95,17 @@ func userEvent(id, text string, ids []string, spaceRefs ...SpaceRef) Event {
 	}
 	return Event{ID: id, Type: "user_message", Payload: payload}
 }
+func turnUserEvent(in SubmitRequest) Event {
+	ev := userEvent(in.MessageID, in.Text, in.AttachmentIDs, in.SpaceRefs...)
+	if in.Kind != "" && in.Kind != "user_message" {
+		ev.Payload["automated"] = true
+		ev.Payload["trigger_source"] = in.Kind
+	} else if in.SubagentID != "" {
+		ev.Payload["automated"] = true
+		ev.Payload["trigger_source"] = "subagent"
+	}
+	return ev
+}
 func userMessage(text string, ids []string) agentloop.ModelMessage {
 	msg := agentloop.ModelMessage{Role: "user", Text: text}
 	for _, id := range ids {
@@ -203,7 +214,7 @@ func (w *TurnWorkflow) Run(ctx restate.WorkflowContext, in TurnInput) (TurnResul
 		if in.Kind == "subagent_result" {
 			err = w.deps.events(ctx, in.ChatID, "persist-subagent-result", systemEvent(in.MessageID, in.Text))
 		} else {
-			err = w.deps.events(ctx, in.ChatID, "persist-user-message", userEvent(in.MessageID, in.Text, in.AttachmentIDs, in.SpaceRefs...))
+			err = w.deps.events(ctx, in.ChatID, "persist-user-message", turnUserEvent(in.SubmitRequest))
 		}
 		if err == nil {
 			var msg agentloop.ModelMessage
@@ -706,19 +717,39 @@ func ResolvePromptAudience(in TurnInput, settings TurnSettings) agentloop.Prompt
 	if in.SubagentID != "" || in.Kind == "async_subagent" {
 		return agentloop.AudienceSubagent
 	}
-	if in.RoutineID != "" || in.Unattended {
+	if in.RoutineID != "" || in.Kind == "routine" || (in.Metadata != nil && strings.TrimSpace(in.Metadata["source"]) == "routine") {
 		return agentloop.AudienceRoutine
 	}
-	if settings.SessionMode == "singleton" || in.Kind == "subagent_result" || in.Kind == "headless_run" {
-		return agentloop.AudienceChannelAgent
-	}
 	if in.Metadata != nil {
-		switch in.Metadata["source"] {
-		case "channel_mention", "channel_subscription", "channel_task", "task_comment":
+		switch strings.TrimSpace(in.Metadata["source"]) {
+		case "channel", "channel_mention", "channel_subscription", "channel_task",
+			"task_comment", "task_swarm", "task_swarm_lead", "swarm_worker",
+			"coordinator_feedback", "task_coordinator_feedback":
 			return agentloop.AudienceChannelAgent
 		}
 	}
+	if settings.SessionMode == "singleton" || in.Kind == "subagent_result" || (in.Kind == "headless_run" && in.Unattended) {
+		return agentloop.AudienceChannelAgent
+	}
+	if in.Unattended {
+		return agentloop.AudienceRoutine
+	}
 	return agentloop.AudienceUserChat
+}
+
+func runtimeInstanceHandle(in TurnInput, settings TurnSettings) string {
+	if title := strings.TrimSpace(settings.ChatTitle); title != "" {
+		return title
+	}
+	if in.Metadata != nil {
+		if handle := strings.TrimSpace(in.Metadata["swarm_handle"]); handle != "" {
+			return handle
+		}
+		if slug := strings.TrimSpace(in.Metadata["swarm_instance_slug"]); slug != "" {
+			return slug
+		}
+	}
+	return ""
 }
 
 func buildTurnSystemPromptForTurn(in TurnInput, settings TurnSettings, hasSandbox bool, tools []agentloop.ToolDef) string {
@@ -750,6 +781,9 @@ func buildTurnSystemPromptForTurn(in TurnInput, settings TurnSettings, hasSandbo
 	}
 	if p := strings.TrimSpace(settings.SystemPrompt); p != "" {
 		base = base + "\n\n## Profile Role\n" + p
+	}
+	if inst := runtimeInstanceHandle(in, settings); inst != "" {
+		base = base + fmt.Sprintf("\n\n## Runtime Instance\nYou are running as instance %q.", inst)
 	}
 	if mem := strings.TrimSpace(settings.AgentMemoryContext); mem != "" {
 		base = base + "\n\n" + mem

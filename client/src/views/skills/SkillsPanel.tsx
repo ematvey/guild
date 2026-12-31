@@ -231,8 +231,11 @@ export function SkillsPanel({
   const setQuery = (q: string) => onNavigate(withCatalogQuery(route, { q }), { replace: true });
   const setFilterKind = (filter: SkillFilterKind) => onNavigate(withCatalogQuery(route, { filter }));
   const setSortKey = (sort: SkillSortKey) => onNavigate(withCatalogQuery(route, { sort }));
-  const toCatalog = (next: Omit<SkillsRoute, "catalog" | "file">): SkillsRoute =>
-    route.catalog === undefined ? next : { ...next, catalog: route.catalog };
+  const toCatalog = (next: Omit<SkillsRoute, "catalog" | "file">): SkillsRoute => ({
+    ...(route.management ? { management: true as const } : {}),
+    ...next,
+    ...(route.catalog === undefined ? {} : { catalog: route.catalog }),
+  });
   const installedSlugs = new Set((installs ?? []).map((i) => i.slug));
   const search = filterSkills(skills ?? [], query);
   const kind = filterByKind(search, filterKind, { installedSlugs, me });
@@ -267,7 +270,16 @@ export function SkillsPanel({
           onManage={() => onNavigate({ ...route, management: true })}
           onBack={() => onNavigate(toCatalog({ view: "catalog", slug: null, editor: null }))}
           onOpenSkill={(slug) => onNavigate(toCatalog({ view: "catalog", slug, editor: null }))}
-          onEdit={(slug) => onNavigate(toCatalog({ view: "catalog", slug, editor: slug }))}
+          onEdit={(slug) =>
+            onNavigate(
+              toCatalog({
+                view: "catalog",
+                slug,
+                editor: slug,
+                ...(route.management ? { management: true } : {}),
+              }),
+            )
+          }
           file={file}
           onSelectFile={(path) => onNavigate(withSkillFile(route, path))}
         />
@@ -390,97 +402,99 @@ export function SkillsPanel({
           {route.management && tab === "activity" && <ActivityFeed />}
           {tab === "machine" && HAS_ENGINE && <LocalSkills />}
           {tab === "catalog" && (
-            <div
-              className={
-                route.management
-                  ? "min-w-0 divide-y divide-border rounded-xl border border-border bg-card"
-                  : "grid gap-3 lg:grid-cols-2"
-              }
-            >
-              {route.management && (
-                <div className="flex flex-wrap items-center gap-2 px-4 py-3 sm:px-5">
-                  {searchField}
-                  {catalogFilters}
-                </div>
-              )}
-              {skills === null && [0, 1, 2, 3, 4, 5].map((i) => <SkeletonRows key={i} rows={1} />)}
-              {skills !== null &&
-                filtered.map((item) => {
-                  const row = skillRow(item, installs?.find((i) => i.slug === item.slug) ?? null);
-                  return (
-                    <div
-                      key={row.slug}
-                      role="button"
-                      tabIndex={0}
-                      aria-label={`Open skill ${row.slug}`}
-                      className={
-                        route.management
-                          ? "cursor-pointer px-4 py-3 outline-none hover:bg-accent focus-visible:bg-accent sm:px-5"
-                          : "cursor-pointer rounded-xl border border-border bg-card p-4 outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-                      }
-                      onClick={() => onNavigate({ view: "catalog", slug: row.slug, editor: null })}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          onNavigate({ view: "catalog", slug: row.slug, editor: null });
-                        }
-                      }}
-                    >
+            <>
+              <div
+                className={
+                  route.management
+                    ? "min-w-0 divide-y divide-border rounded-xl border border-border bg-card"
+                    : "grid gap-3 lg:grid-cols-2"
+                }
+              >
+                {route.management && (
+                  <div className="flex flex-wrap items-center gap-2 px-4 py-3 sm:px-5">
+                    {searchField}
+                    {catalogFilters}
+                  </div>
+                )}
+                {skills === null && [0, 1, 2, 3, 4, 5].map((i) => <SkeletonRows key={i} rows={1} />)}
+                {skills !== null &&
+                  filtered.map((item) => {
+                    const row = skillRow(item, installs?.find((i) => i.slug === item.slug) ?? null);
+                    return (
                       <div
+                        key={row.slug}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`Open skill ${row.slug}`}
                         className={
                           route.management
-                            ? "flex flex-col justify-between gap-2 sm:flex-row sm:items-start sm:gap-3"
-                            : "flex flex-col gap-3"
+                            ? "cursor-pointer px-4 py-3 outline-none hover:bg-accent focus-visible:bg-accent sm:px-5"
+                            : "cursor-pointer rounded-xl border border-border bg-card p-4 outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
                         }
+                        onClick={() => onNavigate(toCatalog({ view: "catalog", slug: row.slug, editor: null }))}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            onNavigate(toCatalog({ view: "catalog", slug: row.slug, editor: null }));
+                          }
+                        }}
                       >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-sm font-semibold">{row.slug}</span>
-                            {row.gated && (
-                              <span
-                                className="inline-flex items-center gap-1 text-sm text-muted-foreground"
-                                title="Publishing updates is limited to the owner/team and admins"
-                              >
-                                <Icon icon={SquareLock02Icon} className="size-3.5" /> {row.gatedLabel}
-                              </span>
-                            )}
-                            {row.installed && (
-                              <span className="text-sm text-muted-foreground" title="You have this installed">
-                                · ✓ {row.pin ?? "latest"}
-                              </span>
-                            )}
-                            {row.updateTo !== null && (
-                              <span className="text-sm text-muted-foreground">· update → {row.updateTo}</span>
-                            )}
+                        <div
+                          className={
+                            route.management
+                              ? "flex flex-col justify-between gap-2 sm:flex-row sm:items-start sm:gap-3"
+                              : "flex flex-col gap-3"
+                          }
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-sm font-semibold">{row.slug}</span>
+                              {row.gated && (
+                                <span
+                                  className="inline-flex items-center gap-1 text-sm text-muted-foreground"
+                                  title="Publishing updates is limited to the owner/team and admins"
+                                >
+                                  <Icon icon={SquareLock02Icon} className="size-3.5" /> {row.gatedLabel}
+                                </span>
+                              )}
+                              {row.installed && (
+                                <span className="text-sm text-muted-foreground" title="You have this installed">
+                                  · ✓ {row.pin ?? "latest"}
+                                </span>
+                              )}
+                              {row.updateTo !== null && (
+                                <span className="text-sm text-muted-foreground">· update → {row.updateTo}</span>
+                              )}
+                            </div>
+                            <p className="mt-0.5 line-clamp-3 text-sm text-muted-foreground">
+                              {stripMarkdown(row.description)}
+                            </p>
                           </div>
-                          <p className="mt-0.5 line-clamp-3 text-sm text-muted-foreground">
-                            {stripMarkdown(row.description)}
-                          </p>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-3 text-sm text-muted-foreground">
-                          {row.ownerLabel !== "" && (
-                            <span className="flex min-w-0 items-center gap-1.5">
-                              <Avatar
-                                src={row.ownerAvatar}
-                                name={row.ownerKind === "user" ? row.ownerLabel : undefined}
-                                className="size-5 text-3xs"
-                              />
-                              <FadeText className="hidden max-w-32 md:inline">{row.ownerLabel}</FadeText>
+                          <div className="flex shrink-0 items-center gap-3 text-sm text-muted-foreground">
+                            {row.ownerLabel !== "" && (
+                              <span className="flex min-w-0 items-center gap-1.5">
+                                <Avatar
+                                  src={row.ownerAvatar}
+                                  name={row.ownerKind === "user" ? row.ownerLabel : undefined}
+                                  className="size-5 text-3xs"
+                                />
+                                <FadeText className="hidden max-w-32 md:inline">{row.ownerLabel}</FadeText>
+                              </span>
+                            )}
+                            <span className="min-w-[90px] whitespace-nowrap text-right">
+                              <span className="font-medium text-foreground">{row.latestVersion}</span>
+                              {" · "}
+                              {count(row.installsCount, "install")}
                             </span>
-                          )}
-                          <span className="min-w-[90px] whitespace-nowrap text-right">
-                            <span className="font-medium text-foreground">{row.latestVersion}</span>
-                            {" · "}
-                            {count(row.installsCount, "install")}
-                          </span>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  );
-                })}
-            </div>
+                    );
+                  })}
+              </div>
+              {empty !== null && <p className="py-1.5 text-muted-foreground">{empty}</p>}
+            </>
           )}
-          {empty !== null && <p className="py-1.5 text-muted-foreground">{empty}</p>}
         </div>
       </div>
     </div>

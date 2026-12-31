@@ -1,0 +1,613 @@
+package channels
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+	"guild.dev/server/pkg/crypto"
+)
+
+const (
+	defaultAgentSwarmMaxTurns = 30
+	maxAgentSwarmMaxTurns     = 200
+	maxAgentSwarmLabelRunes   = 120
+	maxAgentSwarmSlugLen      = 64
+)
+
+var reSwarmSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+// SwarmProfileSummary is a compact profile representation hydrated onto an AgentSwarm.
+type SwarmProfileSummary struct {
+	ID          string `json:"id"`
+	Slug        string `json:"slug"`
+	Label       string `json:"label"`
+	RoleSummary string `json:"role_summary"`
+	RuntimeKind string `json:"runtime_kind"`
+	Harness     string `json:"harness"`
+	ModelRoute  string `json:"model_route"`
+}
+
+// AgentSwarm is a reusable org-level composition of agents with a designated
+// Swarm Lead and a list of Participant agents the lead can spawn on demand.
+type AgentSwarm struct {
+	ID                    string                `json:"id"`
+	OrgID                 string                `json:"org_id"`
+	Slug                  string                `json:"slug"`
+	Label                 string                `json:"label"`
+	Description           string                `json:"description"`
+	LeadProfileID         *string               `json:"lead_profile_id"`
+	LeadProfile           *SwarmProfileSummary  `json:"lead_profile,omitempty"`
+	ParticipantProfileIDs []string              `json:"participant_profile_ids"`
+	Participants          []SwarmProfileSummary `json:"participants"`
+	Instructions          string                `json:"instructions"`
+	MaxTurns              int                   `json:"max_turns"`
+	MachinePool           string                `json:"machine_pool"`
+	NextInstanceSeq       int64                 `json:"next_instance_seq"`
+	CreatedAt             time.Time             `json:"created_at"`
+	UpdatedAt             time.Time             `json:"updated_at"`
+}
+
+// CreateAgentSwarmInput holds parameters for creating an org-level AgentSwarm.
+type CreateAgentSwarmInput struct {
+	Slug                  string   `json:"slug"`
+	Label                 string   `json:"label"`
+	Description           string   `json:"description"`
+	LeadProfileID         *string  `json:"lead_profile_id"`
+	ParticipantProfileIDs []string `json:"participant_profile_ids"`
+	Instructions          string   `json:"instructions"`
+	MaxTurns              int      `json:"max_turns"`
+	MachinePool           string   `json:"machine_pool"`
+}
+
+// UpdateAgentSwarmInput holds optional patch fields for updating an org-level AgentSwarm.
+type UpdateAgentSwarmInput struct {
+	Slug                  *string   `json:"slug,omitempty"`
+	Label                 *string   `json:"label,omitempty"`
+	Description           *string   `json:"description,omitempty"`
+	LeadProfileID         *string   `json:"lead_profile_id,omitempty"`
+	ClearLeadProfile      bool      `json:"clear_lead_profile,omitempty"`
+	ParticipantProfileIDs *[]string `json:"participant_profile_ids,omitempty"`
+	Instructions          *string   `json:"instructions,omitempty"`
+	MaxTurns              *int      `json:"max_turns,omitempty"`
+	MachinePool           *string   `json:"machine_pool,omitempty"`
+}
+
+const agentSwarmSelectCols = `
+	id::text,
+	org_id::text,
+	slug,
+	label,
+	description,
+	lead_profile_id::text,
+	COALESCE(participant_profile_ids, '{}'::uuid[])::text[],
+	instructions,
+	max_turns,
+	COALESCE(machine_pool, ''),
+	next_instance_seq,
+	created_at,
+	updated_at
+`
+
+func scanAgentSwarm(row pgx.Row) (AgentSwarm, error) {
+	var sw AgentSwarm
+	err := row.Scan(
+		&sw.ID,
+		&sw.OrgID,
+		&sw.Slug,
+		&sw.Label,
+		&sw.Description,
+		&sw.LeadProfileID,
+		&sw.ParticipantProfileIDs,
+		&sw.Instructions,
+		&sw.MaxTurns,
+		&sw.MachinePool,
+		&sw.NextInstanceSeq,
+		&sw.CreatedAt,
+		&sw.UpdatedAt,
+	)
+	if sw.ParticipantProfileIDs == nil {
+		sw.ParticipantProfileIDs = []string{}
+	}
+	sw.Participants = []SwarmProfileSummary{}
+	return sw, err
+}
+
+func slugifySwarmLabel(label string) string {
+	var b strings.Builder
+	lastDash := true
+	for _, r := range strings.ToLower(strings.TrimSpace(label)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			lastDash = false
+		} else if !lastDash && b.Len() > 0 {
+			b.WriteByte('-')
+			lastDash = true
+		}
+		if b.Len() >= maxAgentSwarmSlugLen {
+			break
+		}
+	}
+	slug := strings.Trim(b.String(), "-")
+	if slug == "" {
+		return "swarm"
+	}
+	if len(slug) > maxAgentSwarmSlugLen {
+		slug = strings.TrimRight(slug[:maxAgentSwarmSlugLen], "-")
+	}
+	return slug
+}
+
+func normalizeSwarmSlug(raw, fallbackLabel string) (string, error) {
+	slug := strings.ToLower(strings.TrimSpace(raw))
+	if slug == "" {
+		slug = slugifySwarmLabel(fallbackLabel)
+	}
+	if !reSwarmSlug.MatchString(slug) {
+		return "", errBadRequest("slug must start with a lowercase letter or digit and contain only lowercase letters, digits, hyphens, or underscores (max 64 chars)")
+	}
+	return slug, nil
+}
+
+func clampSwarmMaxTurns(n int) int {
+	if n <= 0 {
+		return defaultAgentSwarmMaxTurns
+	}
+	if n > maxAgentSwarmMaxTurns {
+		return maxAgentSwarmMaxTurns
+	}
+	return n
+}
+
+func normalizeParticipantProfileIDs(ids []string) ([]string, error) {
+	if len(ids) == 0 {
+		return []string{}, nil
+	}
+	seen := make(map[string]struct{}, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if !crypto.IsUUID(id) {
+			return nil, errBadRequest("invalid participant_profile_id: " + id)
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out, nil
+}
+
+func (s *Store) verifyOrgProfilesExist(ctx context.Context, orgID string, profileIDs []string) error {
+	if len(profileIDs) == 0 {
+		return nil
+	}
+	uniq := make(map[string]struct{}, len(profileIDs))
+	list := make([]string, 0, len(profileIDs))
+	for _, id := range profileIDs {
+		if _, ok := uniq[id]; !ok {
+			uniq[id] = struct{}{}
+			list = append(list, id)
+		}
+	}
+	var count int
+	if err := s.pool.QueryRow(ctx, `
+		SELECT COUNT(*)
+		FROM profiles
+		WHERE org_id = $1::uuid AND id = ANY($2::uuid[])
+	`, orgID, list).Scan(&count); err != nil {
+		return err
+	}
+	if count != len(list) {
+		return errBadRequest("one or more referenced profiles were not found in this organization")
+	}
+	return nil
+}
+
+func (s *Store) hydrateAgentSwarms(ctx context.Context, orgID string, swarms []AgentSwarm) error {
+	if len(swarms) == 0 {
+		return nil
+	}
+	idSet := make(map[string]struct{})
+	for i := range swarms {
+		if swarms[i].LeadProfileID != nil && *swarms[i].LeadProfileID != "" {
+			idSet[*swarms[i].LeadProfileID] = struct{}{}
+		}
+		for _, pid := range swarms[i].ParticipantProfileIDs {
+			if pid != "" {
+				idSet[pid] = struct{}{}
+			}
+		}
+	}
+	if len(idSet) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(idSet))
+	for id := range idSet {
+		ids = append(ids, id)
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT
+			p.id::text,
+			p.slug,
+			COALESCE(NULLIF(p.label, ''), p.slug, ''),
+			COALESCE(p.description, ''),
+			COALESCE(p.runtime_kind, 'guild'),
+			COALESCE(NULLIF(p.external_harness, ''), h.slug, ''),
+			COALESCE(p.model_route, '')
+		FROM profiles p
+		LEFT JOIN harnesses h ON h.id = p.harness_id
+		WHERE p.org_id = $1::uuid AND p.id = ANY($2::uuid[])
+	`, orgID, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	byID := make(map[string]SwarmProfileSummary, len(ids))
+	for rows.Next() {
+		var ps SwarmProfileSummary
+		if err := rows.Scan(
+			&ps.ID,
+			&ps.Slug,
+			&ps.Label,
+			&ps.RoleSummary,
+			&ps.RuntimeKind,
+			&ps.Harness,
+			&ps.ModelRoute,
+		); err != nil {
+			return err
+		}
+		byID[ps.ID] = ps
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	for i := range swarms {
+		if swarms[i].LeadProfileID != nil {
+			if ps, ok := byID[*swarms[i].LeadProfileID]; ok {
+				cp := ps
+				swarms[i].LeadProfile = &cp
+			}
+		}
+		participants := make([]SwarmProfileSummary, 0, len(swarms[i].ParticipantProfileIDs))
+		for _, pid := range swarms[i].ParticipantProfileIDs {
+			if ps, ok := byID[pid]; ok {
+				participants = append(participants, ps)
+			}
+		}
+		swarms[i].Participants = participants
+	}
+	return nil
+}
+
+// ListAgentSwarms returns all Agent Swarms configured for an organization, hydrated with profile summaries.
+func (s *Store) ListAgentSwarms(ctx context.Context, orgID string) ([]AgentSwarm, error) {
+	if !crypto.IsUUID(orgID) {
+		return nil, errBadRequest("invalid org id")
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+agentSwarmSelectCols+`
+		FROM agent_swarms
+		WHERE org_id = $1::uuid
+		ORDER BY created_at ASC, id ASC
+	`, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []AgentSwarm{}
+	for rows.Next() {
+		sw, err := scanAgentSwarm(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sw)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.hydrateAgentSwarms(ctx, orgID, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// GetAgentSwarm fetches a single Agent Swarm by ID for an organization.
+func (s *Store) GetAgentSwarm(ctx context.Context, orgID, swarmID string) (*AgentSwarm, error) {
+	if !crypto.IsUUID(orgID) || !crypto.IsUUID(swarmID) {
+		return nil, errBadRequest("invalid org or swarm id")
+	}
+	sw, err := scanAgentSwarm(s.pool.QueryRow(ctx, `
+		SELECT `+agentSwarmSelectCols+`
+		FROM agent_swarms
+		WHERE org_id = $1::uuid AND id = $2::uuid
+	`, orgID, swarmID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errNotFound("swarm not found")
+	}
+	if err != nil {
+		return nil, err
+	}
+	slice := []AgentSwarm{sw}
+	if err := s.hydrateAgentSwarms(ctx, orgID, slice); err != nil {
+		return nil, err
+	}
+	return &slice[0], nil
+}
+
+// GetAgentSwarmBySlug fetches a single Agent Swarm by slug for an organization.
+func (s *Store) GetAgentSwarmBySlug(ctx context.Context, orgID, slug string) (*AgentSwarm, error) {
+	if !crypto.IsUUID(orgID) {
+		return nil, errBadRequest("invalid org id")
+	}
+	slug = strings.ToLower(strings.TrimSpace(slug))
+	if slug == "" {
+		return nil, errBadRequest("slug is required")
+	}
+	sw, err := scanAgentSwarm(s.pool.QueryRow(ctx, `
+		SELECT `+agentSwarmSelectCols+`
+		FROM agent_swarms
+		WHERE org_id = $1::uuid AND slug = $2
+	`, orgID, slug))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errNotFound("swarm not found")
+	}
+	if err != nil {
+		return nil, err
+	}
+	slice := []AgentSwarm{sw}
+	if err := s.hydrateAgentSwarms(ctx, orgID, slice); err != nil {
+		return nil, err
+	}
+	return &slice[0], nil
+}
+
+// CreateAgentSwarm creates a new org-level Agent Swarm.
+func (s *Store) CreateAgentSwarm(ctx context.Context, orgID, userID string, in CreateAgentSwarmInput) (*AgentSwarm, error) {
+	if !crypto.IsUUID(orgID) {
+		return nil, errBadRequest("invalid org id")
+	}
+	label := strings.TrimSpace(in.Label)
+	if label == "" {
+		return nil, errBadRequest("label is required")
+	}
+	if utf8.RuneCountInString(label) > maxAgentSwarmLabelRunes {
+		return nil, errBadRequest(fmt.Sprintf("label exceeds %d characters", maxAgentSwarmLabelRunes))
+	}
+	slug, err := normalizeSwarmSlug(in.Slug, label)
+	if err != nil {
+		return nil, err
+	}
+
+	if in.LeadProfileID == nil || strings.TrimSpace(*in.LeadProfileID) == "" {
+		return nil, errBadRequest("a swarm must have a lead agent")
+	}
+	trimmedLead := strings.TrimSpace(*in.LeadProfileID)
+	if !crypto.IsUUID(trimmedLead) {
+		return nil, errBadRequest("invalid lead_profile_id")
+	}
+	leadID := &trimmedLead
+	profileIDsToCheck := []string{trimmedLead}
+
+	participants, err := normalizeParticipantProfileIDs(in.ParticipantProfileIDs)
+	if err != nil {
+		return nil, err
+	}
+	profileIDsToCheck = append(profileIDsToCheck, participants...)
+
+	if err := s.verifyOrgProfilesExist(ctx, orgID, profileIDsToCheck); err != nil {
+		return nil, err
+	}
+
+	maxTurns := clampSwarmMaxTurns(in.MaxTurns)
+	var createdBy *string
+	if crypto.IsUUID(userID) {
+		createdBy = &userID
+	}
+
+	sw, err := scanAgentSwarm(s.pool.QueryRow(ctx, `
+		INSERT INTO agent_swarms (
+			org_id, slug, label, description, lead_profile_id,
+			participant_profile_ids, instructions, max_turns, machine_pool, created_by_user_id
+		)
+		VALUES ($1::uuid, $2, $3, $4, $5::uuid, $6::uuid[], $7, $8, $9, $10::uuid)
+		RETURNING `+agentSwarmSelectCols,
+		orgID,
+		slug,
+		label,
+		strings.TrimSpace(in.Description),
+		leadID,
+		participants,
+		strings.TrimSpace(in.Instructions),
+		maxTurns,
+		strings.TrimSpace(in.MachinePool),
+		createdBy,
+	))
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, errConflict("slug_taken", "a swarm with this slug already exists")
+		}
+		return nil, err
+	}
+	slice := []AgentSwarm{sw}
+	if err := s.hydrateAgentSwarms(ctx, orgID, slice); err != nil {
+		return nil, err
+	}
+	notifyWorkspaceSync(ctx, s.pool, orgID, "swarms", sw.ID)
+	return &slice[0], nil
+}
+
+// UpdateAgentSwarm patches an existing org-level Agent Swarm.
+func (s *Store) UpdateAgentSwarm(ctx context.Context, orgID, swarmID string, in UpdateAgentSwarmInput) (*AgentSwarm, error) {
+	existing, err := s.GetAgentSwarm(ctx, orgID, swarmID)
+	if err != nil {
+		return nil, err
+	}
+
+	slug := existing.Slug
+	label := existing.Label
+	description := existing.Description
+	leadID := existing.LeadProfileID
+	participants := existing.ParticipantProfileIDs
+	instructions := existing.Instructions
+	maxTurns := existing.MaxTurns
+	machinePool := existing.MachinePool
+
+	if in.Label != nil {
+		trimmed := strings.TrimSpace(*in.Label)
+		if trimmed == "" {
+			return nil, errBadRequest("label cannot be empty")
+		}
+		if utf8.RuneCountInString(trimmed) > maxAgentSwarmLabelRunes {
+			return nil, errBadRequest(fmt.Sprintf("label exceeds %d characters", maxAgentSwarmLabelRunes))
+		}
+		label = trimmed
+	}
+	if in.Slug != nil {
+		normalized, err := normalizeSwarmSlug(*in.Slug, label)
+		if err != nil {
+			return nil, err
+		}
+		slug = normalized
+	}
+	if in.Description != nil {
+		description = strings.TrimSpace(*in.Description)
+	}
+	if in.Instructions != nil {
+		instructions = strings.TrimSpace(*in.Instructions)
+	}
+	if in.MaxTurns != nil {
+		maxTurns = clampSwarmMaxTurns(*in.MaxTurns)
+	}
+	if in.MachinePool != nil {
+		machinePool = strings.TrimSpace(*in.MachinePool)
+	}
+
+	var profileIDsToCheck []string
+	if in.ClearLeadProfile {
+		return nil, errBadRequest("a swarm must have a lead agent")
+	}
+	if in.LeadProfileID != nil {
+		trimmed := strings.TrimSpace(*in.LeadProfileID)
+		if trimmed == "" {
+			return nil, errBadRequest("a swarm must have a lead agent")
+		}
+		if !crypto.IsUUID(trimmed) {
+			return nil, errBadRequest("invalid lead_profile_id")
+		}
+		leadID = &trimmed
+		profileIDsToCheck = append(profileIDsToCheck, trimmed)
+	}
+	if leadID == nil || strings.TrimSpace(*leadID) == "" {
+		return nil, errBadRequest("a swarm must have a lead agent")
+	}
+
+	if in.ParticipantProfileIDs != nil {
+		normalized, err := normalizeParticipantProfileIDs(*in.ParticipantProfileIDs)
+		if err != nil {
+			return nil, err
+		}
+		participants = normalized
+		profileIDsToCheck = append(profileIDsToCheck, participants...)
+	}
+
+	if err := s.verifyOrgProfilesExist(ctx, orgID, profileIDsToCheck); err != nil {
+		return nil, err
+	}
+
+	sw, err := scanAgentSwarm(s.pool.QueryRow(ctx, `
+		UPDATE agent_swarms
+		SET slug = $3,
+		    label = $4,
+		    description = $5,
+		    lead_profile_id = $6::uuid,
+		    participant_profile_ids = $7::uuid[],
+		    instructions = $8,
+		    max_turns = $9,
+		    machine_pool = $10,
+		    updated_at = now()
+		WHERE org_id = $1::uuid AND id = $2::uuid
+		RETURNING `+agentSwarmSelectCols,
+		orgID,
+		swarmID,
+		slug,
+		label,
+		description,
+		leadID,
+		participants,
+		instructions,
+		maxTurns,
+		machinePool,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errNotFound("swarm not found")
+	}
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, errConflict("slug_taken", "a swarm with this slug already exists")
+		}
+		return nil, err
+	}
+	slice := []AgentSwarm{sw}
+	if err := s.hydrateAgentSwarms(ctx, orgID, slice); err != nil {
+		return nil, err
+	}
+	notifyWorkspaceSync(ctx, s.pool, orgID, "swarms", sw.ID)
+	return &slice[0], nil
+}
+
+// DeleteAgentSwarm deletes an org-level Agent Swarm.
+func (s *Store) DeleteAgentSwarm(ctx context.Context, orgID, swarmID string) error {
+	if !crypto.IsUUID(orgID) || !crypto.IsUUID(swarmID) {
+		return errBadRequest("invalid org or swarm id")
+	}
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM agent_swarms
+		WHERE org_id = $1::uuid AND id = $2::uuid
+	`, orgID, swarmID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return errNotFound("swarm not found")
+	}
+	notifyWorkspaceSync(ctx, s.pool, orgID, "swarms", swarmID)
+	return nil
+}
+
+// NextSwarmInstanceSlug atomically increments next_instance_seq for a swarm and
+// returns the monotonically numbered instance slug (e.g. "delivery-swarm-1").
+func (s *Store) NextSwarmInstanceSlug(ctx context.Context, orgID, swarmID string) (string, error) {
+	if !crypto.IsUUID(orgID) || !crypto.IsUUID(swarmID) {
+		return "", errBadRequest("invalid org or swarm id")
+	}
+	var slug string
+	var seq int64
+	err := s.pool.QueryRow(ctx, `
+		UPDATE agent_swarms
+		SET next_instance_seq = next_instance_seq + 1,
+		    updated_at = now()
+		WHERE org_id = $1::uuid AND id = $2::uuid
+		RETURNING slug, next_instance_seq
+	`, orgID, swarmID).Scan(&slug, &seq)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", errNotFound("swarm not found")
+	}
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s-%d", slug, seq), nil
+}

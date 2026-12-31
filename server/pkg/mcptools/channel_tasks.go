@@ -12,25 +12,63 @@ import (
 type ChannelTasksStore interface {
 	ListTasks(ctx context.Context, orgID, userID string, isAdmin bool, channelID string) ([]channels.ChannelTask, error)
 	ListVisibleTasks(ctx context.Context, orgID, userID string, isAdmin bool, filter channels.ListTasksFilter) ([]channels.ChannelTask, error)
+	ResolveTaskID(ctx context.Context, orgID, idOrKey string) (string, error)
 	CreateTask(ctx context.Context, orgID, userID string, isAdmin bool, channelID string, in channels.CreateTaskInput) (*channels.ChannelTask, error)
 	ClaimTask(ctx context.Context, orgID, userID string, isAdmin bool, channelID, taskID string, in channels.ClaimTaskInput) (*channels.ChannelTask, error)
 	ClaimTaskByID(ctx context.Context, orgID, userID string, isAdmin bool, taskID string, in channels.ClaimTaskInput) (*channels.ChannelTask, error)
 	UpdateTask(ctx context.Context, orgID, userID string, isAdmin bool, channelID, taskID string, patch channels.UpdateTaskPatch) (*channels.ChannelTask, error)
 	UpdateTaskByID(ctx context.Context, orgID, userID string, isAdmin bool, taskID string, patch channels.UpdateTaskPatch) (*channels.ChannelTask, error)
-	ListRecentTopLevelMessages(ctx context.Context, channelID string, limit int) ([]channels.ChannelMessage, error)
-	ListAllThreadReplies(ctx context.Context, channelID, parentMessageID string, limit int) ([]channels.ChannelMessage, error)
+	CanAccess(ctx context.Context, orgID, userID string, isAdmin bool, channelID string) (bool, error)
+	CheckPostPermission(ctx context.Context, orgID, userID string, isAdmin bool, channelID string) error
+	GetTaskByID(ctx context.Context, orgID, userID string, isAdmin bool, taskID string) (*channels.ChannelTask, error)
+	CheckTaskWritePermission(ctx context.Context, orgID, userID string, isAdmin bool, task *channels.ChannelTask) error
+	ListRecentTopLevelMessages(ctx context.Context, orgID, channelID string, limit int) ([]channels.ChannelMessage, error)
+	ListAllThreadReplies(ctx context.Context, orgID, channelID, parentMessageID string, limit int) ([]channels.ChannelMessage, error)
 	PostAgentMessage(ctx context.Context, orgID, channelID, parentMessageID, profileID, profileName, body string) (*channels.ChannelMessage, error)
+	RecordMentions(ctx context.Context, orgID, channelID, messageID, authorUserID, body string) ([]string, error)
 	PostAgentTaskComment(ctx context.Context, orgID, taskID, profileID, profileLabel, body string) (channels.TaskComment, error)
+	ListAgentSwarms(ctx context.Context, orgID string) ([]channels.AgentSwarm, error)
+	ListBoards(ctx context.Context, orgID, filterProfileID string) ([]channels.Board, error)
+	GetBoard(ctx context.Context, orgID, idOrKey string) (*channels.Board, error)
+}
+
+// taskOriginMetadataStore is an optional extension of ChannelTasksStore
+// implemented by channels.Store for attaching chat/message provenance metadata.
+type taskOriginMetadataStore interface {
+	LatestChatMessageSeq(ctx context.Context, chatID string) int64
+	PostAgentTaskCommentWithMetadata(ctx context.Context, orgID, taskID, profileID, profileLabel, body string, metadata map[string]any) (channels.TaskComment, error)
+	PostAgentTaskCommentWithSenderAndMetadata(ctx context.Context, orgID, taskID, profileID, profileLabel, senderMemberID, senderHandle, body string, metadata map[string]any) (channels.TaskComment, error)
+	EnrichRecentTaskEventsMetadata(ctx context.Context, orgID, taskID, actorProfileID string, metadata map[string]any)
+}
+
+func buildActorChatOriginMetadata(ctx context.Context, store taskOriginMetadataStore, actorChatID string) map[string]any {
+	cid := strings.TrimSpace(actorChatID)
+	if !crypto.IsUUID(cid) {
+		return nil
+	}
+	meta := map[string]any{
+		"chat_id":        cid,
+		"origin_chat_id": cid,
+	}
+	if seq := store.LatestChatMessageSeq(ctx, cid); seq > 0 {
+		meta["message_seq"] = seq
+		meta["origin_message_seq"] = seq
+	}
+	return meta
 }
 
 func channelTaskToolDefinitions() []toolDefinition {
 	return []toolDefinition{
 		{
 			Name:        "channel_tasks_list",
-			Description: "List visible tasks across the org, optionally filtered by channel_id, project_id, status, mine, or needs_review.",
+			Description: "List visible tasks across the org, optionally filtered by board_id, channel_id, project_id, status, mine, or needs_review.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
+					"board_id": map[string]any{
+						"type":        "string",
+						"description": "Optional UUID or board_key (e.g. 'RES') of a Task Board to filter tasks by.",
+					},
 					"channel_id": map[string]any{
 						"type":        "string",
 						"description": "Optional UUID of a Channel to filter tasks by.",
@@ -57,11 +95,15 @@ func channelTaskToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "channel_task_create",
-			Description: "Create a new task, optionally linked to a Channel, a Project, both, or standalone.",
+			Description: "Create a new task on a Task Board (or linked to a Channel / Project). Coordinators should first call list_boards to choose the right board, create the task with board_id + source_channel_id + source_message_id, and assign a Swarm (assignee_type='swarm') for multi-step workflows or an individual Agent Profile (assignee_type='profile') for small single-agent tasks rather than claiming tasks themselves.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"title"},
 				"properties": map[string]any{
+					"board_id": map[string]any{
+						"type":        "string",
+						"description": "Optional UUID or board_key (e.g. 'RES') of the Task Board from list_boards.",
+					},
 					"channel_id": map[string]any{
 						"type":        "string",
 						"description": "Optional UUID of the Channel.",
@@ -69,6 +111,10 @@ func channelTaskToolDefinitions() []toolDefinition {
 					"project_id": map[string]any{
 						"type":        "string",
 						"description": "Optional UUID of the Project.",
+					},
+					"source_channel_id": map[string]any{
+						"type":        "string",
+						"description": "Optional UUID of the originating Channel where humans requested this task (used to report status updates back).",
 					},
 					"title": map[string]any{
 						"type":        "string",
@@ -85,12 +131,12 @@ func channelTaskToolDefinitions() []toolDefinition {
 					},
 					"assignee_type": map[string]any{
 						"type":        "string",
-						"enum":        []string{"member", "profile"},
-						"description": "Optional assignee kind ('member' or 'profile').",
+						"enum":        []string{"member", "profile", "swarm"},
+						"description": "Optional assignee kind: 'swarm' for multi-step workflows delegated to an Agent Swarm, 'profile' for small single-agent tasks, or 'member' for a human teammate.",
 					},
 					"assignee_id": map[string]any{
 						"type":        "string",
-						"description": "Optional UUID of the assigned Member or Work Profile.",
+						"description": "Optional UUID of the assigned Member, Work Profile, or Agent Swarm (when assignee_type is 'swarm', a swarm slug from list_swarms is also accepted).",
 					},
 					"parent_task_id": map[string]any{
 						"type":        "string",
@@ -102,7 +148,7 @@ func channelTaskToolDefinitions() []toolDefinition {
 					},
 					"source_message_id": map[string]any{
 						"type":        "string",
-						"description": "Optional UUID of a Channel message promoted into this task (requires channel_id).",
+						"description": "Optional UUID of the originating Channel message promoted into this task (requires source_channel_id or channel_id).",
 					},
 				},
 			},
@@ -124,7 +170,7 @@ func channelTaskToolDefinitions() []toolDefinition {
 					},
 					"task_id": map[string]any{
 						"type":        "string",
-						"description": "UUID of the queued task to claim.",
+						"description": "UUID or task key (e.g. 'RES-1') of the queued task to claim.",
 					},
 					"claimed_by_type": map[string]any{
 						"type":        "string",
@@ -144,7 +190,7 @@ func channelTaskToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "channel_task_update",
-			Description: "Update fields (title, description, status, assignee, project/channel link, subtask/blocker links, or position) on a task, with optional optimistic CAS on expected_claim_version.",
+			Description: "Update fields (title, description, status, assignee, project/channel link, subtask/blocker links, or position) on a task, with optional optimistic CAS on expected_claim_version. Assign multi-step workflows to an Agent Swarm (assignee_type='swarm') or small tasks to an individual Agent Profile (assignee_type='profile') rather than claiming tasks yourself.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"task_id"},
@@ -159,7 +205,7 @@ func channelTaskToolDefinitions() []toolDefinition {
 					},
 					"task_id": map[string]any{
 						"type":        "string",
-						"description": "UUID of the task to update.",
+						"description": "UUID or task key (e.g. 'RES-1') of the task to update.",
 					},
 					"title": map[string]any{
 						"type":        "string",
@@ -176,12 +222,12 @@ func channelTaskToolDefinitions() []toolDefinition {
 					},
 					"assignee_type": map[string]any{
 						"type":        "string",
-						"enum":        []string{"member", "profile", ""},
-						"description": "Updated assignee kind ('member', 'profile', or '' to unassign).",
+						"enum":        []string{"member", "profile", "swarm", ""},
+						"description": "Updated assignee kind ('swarm' for multi-step workflows, 'profile' for small single-agent tasks, 'member' for a human teammate, or '' to unassign).",
 					},
 					"assignee_id": map[string]any{
 						"type":        "string",
-						"description": "Updated assignee UUID (or '' to unassign).",
+						"description": "Updated assignee UUID, or a swarm slug when assignee_type is 'swarm' (or '' to unassign).",
 					},
 					"parent_task_id": map[string]any{
 						"type":        "string",
@@ -251,11 +297,32 @@ func channelTaskToolDefinitions() []toolDefinition {
 				"properties": map[string]any{
 					"task_id": map[string]any{
 						"type":        "string",
-						"description": "UUID of the Task.",
+						"description": "UUID or task key (e.g. 'RES-1') of the Task.",
 					},
 					"body": map[string]any{
 						"type":        "string",
 						"description": "Plain Markdown comment body.",
+					},
+				},
+			},
+		},
+		{
+			Name:        "list_swarms",
+			Description: "List the organization's configured Agent Swarms (id, slug, label, description, lead_profile, participants, max_turns) so you can discover available swarms and assign multi-step tasks with assignee_type='swarm'.",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+			},
+		},
+		{
+			Name:        "list_boards",
+			Description: "List available Task Boards (id, board_key, name, description, task_count, member_profiles, member_swarms) so Coordinators can choose the right board before creating tasks with channel_task_create.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"all": map[string]any{
+						"type":        "boolean",
+						"description": "When true, return all organization boards. Defaults to false (first queries boards where the calling agent participates, falling back to all org boards if none explicitly list the profile).",
 					},
 				},
 			},
@@ -267,6 +334,14 @@ func (h *Handler) callChannelTasksList(ctx context.Context, actor *ActorIdentity
 	if h.deps.ChannelTasks == nil {
 		return toolError("channel tasks store is not configured")
 	}
+	boardID := strings.TrimSpace(strArg(args, "board_id"))
+	if boardID != "" && !crypto.IsUUID(boardID) {
+		board, err := h.deps.ChannelTasks.GetBoard(ctx, actor.OrgID, boardID)
+		if err != nil {
+			return toolError("invalid board_id: " + err.Error())
+		}
+		boardID = board.ID
+	}
 	channelID := strings.TrimSpace(strArg(args, "channel_id"))
 	if channelID != "" && !crypto.IsUUID(channelID) {
 		return toolError("invalid channel_id UUID")
@@ -276,6 +351,7 @@ func (h *Handler) callChannelTasksList(ctx context.Context, actor *ActorIdentity
 		return toolError("invalid project_id UUID")
 	}
 	filter := channels.ListTasksFilter{
+		BoardID:     boardID,
 		ChannelID:   channelID,
 		ProjectID:   projectID,
 		Status:      strings.TrimSpace(strArg(args, "status")),
@@ -302,6 +378,10 @@ func (h *Handler) callChannelTaskCreate(ctx context.Context, actor *ActorIdentit
 	if projectID != "" && !crypto.IsUUID(projectID) {
 		return toolError("invalid project_id UUID")
 	}
+	sourceChannelID := strings.TrimSpace(strArg(args, "source_channel_id"))
+	if sourceChannelID != "" && !crypto.IsUUID(sourceChannelID) {
+		return toolError("invalid source_channel_id UUID")
+	}
 	in := channels.CreateTaskInput{
 		Title:             strArg(args, "title"),
 		Description:       strArg(args, "description"),
@@ -309,16 +389,32 @@ func (h *Handler) callChannelTaskCreate(ctx context.Context, actor *ActorIdentit
 		ActorProfileID:    actor.ProfileID,
 		ActorProfileLabel: actor.ProfileLabel,
 	}
+	if rawBoardID := strings.TrimSpace(strArg(args, "board_id")); rawBoardID != "" {
+		board, err := h.deps.ChannelTasks.GetBoard(ctx, actor.OrgID, rawBoardID)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		bid := board.ID
+		in.BoardID = &bid
+	}
 	if channelID != "" {
 		in.ChannelID = &channelID
 	}
 	if projectID != "" {
 		in.ProjectID = &projectID
 	}
+	if sourceChannelID != "" {
+		in.SourceChannelID = &sourceChannelID
+	}
+	if pid := strings.TrimSpace(actor.ProfileID); pid != "" {
+		in.CoordinatorProfileID = &pid
+	}
 	if v := strings.TrimSpace(strArg(args, "assignee_type")); v != "" {
 		in.AssigneeType = &v
 	}
 	if v := strings.TrimSpace(strArg(args, "assignee_id")); v != "" {
+		in.AssigneeID = &v
+	} else if v := strings.TrimSpace(strArg(args, "assignee_swarm_id")); v != "" {
 		in.AssigneeID = &v
 	}
 	if v := strings.TrimSpace(strArg(args, "parent_task_id")); v != "" {
@@ -330,7 +426,13 @@ func (h *Handler) callChannelTaskCreate(ctx context.Context, actor *ActorIdentit
 	if v := strings.TrimSpace(strArg(args, "source_message_id")); v != "" {
 		in.SourceMessageID = &v
 	}
-	if actor.ChatID != "" && crypto.IsUUID(actor.ChatID) {
+	// Only bind task.chat_id to the creator's chat when the creator is executing the task itself.
+	// When a Coordinator creates a task for a Swarm or another agent, task.chat_id stays empty
+	// until the assigned Swarm Lead / worker creates its own execution thread (origin_chat_id on
+	// the created-task event still preserves the link back to the Coordinator's message).
+	isSelfAssigned := in.AssigneeType != nil && *in.AssigneeType == "profile" &&
+		in.AssigneeID != nil && *in.AssigneeID == actor.ProfileID
+	if isSelfAssigned && actor.ChatID != "" && crypto.IsUUID(actor.ChatID) {
 		cid := actor.ChatID
 		in.ChatID = &cid
 	}
@@ -338,6 +440,11 @@ func (h *Handler) callChannelTaskCreate(ctx context.Context, actor *ActorIdentit
 	task, err := h.deps.ChannelTasks.CreateTask(ctx, actor.OrgID, actor.UserID, isAdmin, channelID, in)
 	if err != nil {
 		return toolError(err.Error())
+	}
+	if originStore, ok := h.deps.ChannelTasks.(taskOriginMetadataStore); ok && actor.ChatID != "" {
+		if meta := buildActorChatOriginMetadata(ctx, originStore, actor.ChatID); len(meta) > 0 {
+			originStore.EnrichRecentTaskEventsMetadata(ctx, actor.OrgID, task.ID, actor.ProfileID, meta)
+		}
 	}
 	return toolJSON(task)
 }
@@ -350,9 +457,10 @@ func (h *Handler) callChannelTaskClaim(ctx context.Context, actor *ActorIdentity
 	if channelID != "" && !crypto.IsUUID(channelID) {
 		return toolError("invalid channel_id UUID")
 	}
-	taskID := strings.TrimSpace(strArg(args, "task_id"))
-	if !crypto.IsUUID(taskID) {
-		return toolError("valid task_id UUID is required")
+	rawTaskID := strings.TrimSpace(strArg(args, "task_id"))
+	taskID, err := h.deps.ChannelTasks.ResolveTaskID(ctx, actor.OrgID, rawTaskID)
+	if err != nil {
+		return toolError(err.Error())
 	}
 	claimedByType := strings.TrimSpace(strArg(args, "claimed_by_type"))
 	claimedByID := strings.TrimSpace(strArg(args, "claimed_by_id"))
@@ -372,10 +480,7 @@ func (h *Handler) callChannelTaskClaim(ctx context.Context, actor *ActorIdentity
 		in.ChatID = &cid
 	}
 	isAdmin := strings.EqualFold(strings.TrimSpace(actor.Role), "admin")
-	var (
-		task *channels.ChannelTask
-		err  error
-	)
+	var task *channels.ChannelTask
 	if channelID != "" {
 		task, err = h.deps.ChannelTasks.ClaimTask(ctx, actor.OrgID, actor.UserID, isAdmin, channelID, taskID, in)
 	} else {
@@ -395,9 +500,10 @@ func (h *Handler) callChannelTaskUpdate(ctx context.Context, actor *ActorIdentit
 	if channelID != "" && !crypto.IsUUID(channelID) {
 		return toolError("invalid channel_id UUID")
 	}
-	taskID := strings.TrimSpace(strArg(args, "task_id"))
-	if !crypto.IsUUID(taskID) {
-		return toolError("valid task_id UUID is required")
+	rawTaskID := strings.TrimSpace(strArg(args, "task_id"))
+	taskID, err := h.deps.ChannelTasks.ResolveTaskID(ctx, actor.OrgID, rawTaskID)
+	if err != nil {
+		return toolError(err.Error())
 	}
 	patch := channels.UpdateTaskPatch{
 		ActorProfileID:    actor.ProfileID,
@@ -460,10 +566,7 @@ func (h *Handler) callChannelTaskUpdate(ctx context.Context, actor *ActorIdentit
 		patch.ExpectedClaimVersion = &v
 	}
 	isAdmin := strings.EqualFold(strings.TrimSpace(actor.Role), "admin")
-	var (
-		task *channels.ChannelTask
-		err  error
-	)
+	var task *channels.ChannelTask
 	if channelID != "" {
 		task, err = h.deps.ChannelTasks.UpdateTask(ctx, actor.OrgID, actor.UserID, isAdmin, channelID, taskID, patch)
 	} else {
@@ -471,6 +574,11 @@ func (h *Handler) callChannelTaskUpdate(ctx context.Context, actor *ActorIdentit
 	}
 	if err != nil {
 		return toolError(err.Error())
+	}
+	if originStore, ok := h.deps.ChannelTasks.(taskOriginMetadataStore); ok && actor.ChatID != "" {
+		if meta := buildActorChatOriginMetadata(ctx, originStore, actor.ChatID); len(meta) > 0 {
+			originStore.EnrichRecentTaskEventsMetadata(ctx, actor.OrgID, task.ID, actor.ProfileID, meta)
+		}
 	}
 	return toolJSON(task)
 }
@@ -499,18 +607,23 @@ func (h *Handler) callChannelReadMessages(ctx context.Context, actor *ActorIdent
 	if parentID != "" && !crypto.IsUUID(parentID) {
 		return toolError("invalid parent_message_id UUID")
 	}
+	isAdmin := strings.EqualFold(strings.TrimSpace(actor.Role), "admin")
+	allowed, err := h.deps.ChannelTasks.CanAccess(ctx, actor.OrgID, actor.UserID, isAdmin, channelID)
+	if err != nil {
+		return toolError(err.Error())
+	}
+	if !allowed {
+		return toolError("no such channel")
+	}
 	limit := 30
 	if v, ok := int64Arg(args, "limit"); ok && v > 0 {
 		limit = int(min(v, 100))
 	}
-	var (
-		msgs []channels.ChannelMessage
-		err  error
-	)
+	var msgs []channels.ChannelMessage
 	if parentID != "" {
-		msgs, err = h.deps.ChannelTasks.ListAllThreadReplies(ctx, channelID, parentID, limit)
+		msgs, err = h.deps.ChannelTasks.ListAllThreadReplies(ctx, actor.OrgID, channelID, parentID, limit)
 	} else {
-		msgs, err = h.deps.ChannelTasks.ListRecentTopLevelMessages(ctx, channelID, limit)
+		msgs, err = h.deps.ChannelTasks.ListRecentTopLevelMessages(ctx, actor.OrgID, channelID, limit)
 	}
 	if err != nil {
 		return toolError(err.Error())
@@ -534,6 +647,10 @@ func (h *Handler) callChannelPostMessage(ctx context.Context, actor *ActorIdenti
 	if body == "" {
 		return toolError("body is required")
 	}
+	isAdmin := strings.EqualFold(strings.TrimSpace(actor.Role), "admin")
+	if err := h.deps.ChannelTasks.CheckPostPermission(ctx, actor.OrgID, actor.UserID, isAdmin, channelID); err != nil {
+		return toolError(err.Error())
+	}
 	label := strings.TrimSpace(actor.ProfileLabel)
 	if label == "" {
 		label = strings.TrimSpace(actor.Email)
@@ -545,6 +662,9 @@ func (h *Handler) callChannelPostMessage(ctx context.Context, actor *ActorIdenti
 	if err != nil {
 		return toolError(err.Error())
 	}
+	if msg != nil && strings.Contains(msg.Body, "@") {
+		_, _ = h.deps.ChannelTasks.RecordMentions(ctx, actor.OrgID, channelID, msg.ID, "", msg.Body)
+	}
 	return toolJSON(msg)
 }
 
@@ -552,9 +672,10 @@ func (h *Handler) callTaskCommentPost(ctx context.Context, actor *ActorIdentity,
 	if h.deps.ChannelTasks == nil {
 		return toolError("channel tasks store is not configured")
 	}
-	taskID := strings.TrimSpace(strArg(args, "task_id"))
-	if !crypto.IsUUID(taskID) {
-		return toolError("valid task_id UUID is required")
+	rawTaskID := strings.TrimSpace(strArg(args, "task_id"))
+	taskID, err := h.deps.ChannelTasks.ResolveTaskID(ctx, actor.OrgID, rawTaskID)
+	if err != nil {
+		return toolError(err.Error())
 	}
 	body := strings.TrimSpace(strArg(args, "body"))
 	if body == "" {
@@ -567,9 +688,156 @@ func (h *Handler) callTaskCommentPost(ctx context.Context, actor *ActorIdentity,
 	if label == "" {
 		label = "Agent"
 	}
-	comment, err := h.deps.ChannelTasks.PostAgentTaskComment(ctx, actor.OrgID, taskID, actor.ProfileID, label, body)
+	var senderMemberID, senderHandle string
+	isActiveSwarmMember := false
+	if cid := strings.TrimSpace(actor.ChatID); crypto.IsUUID(cid) {
+		var member *channels.TaskSwarmMember
+		if h.deps.TaskSwarm != nil {
+			member, _ = h.deps.TaskSwarm.LookupSwarmMemberByChatID(ctx, actor.OrgID, cid)
+		} else if lookup, ok := h.deps.ChannelTasks.(interface {
+			LookupSwarmMemberByChatID(ctx context.Context, orgID, chatID string) (*channels.TaskSwarmMember, error)
+		}); ok {
+			member, _ = lookup.LookupSwarmMemberByChatID(ctx, actor.OrgID, cid)
+		}
+		if member != nil && member.TaskID == taskID {
+			senderMemberID = member.ID
+			senderHandle = member.Handle
+			isActiveSwarmMember = true
+		}
+	}
+	if !isActiveSwarmMember {
+		isAdmin := strings.EqualFold(strings.TrimSpace(actor.Role), "admin")
+		task, gerr := h.deps.ChannelTasks.GetTaskByID(ctx, actor.OrgID, actor.UserID, isAdmin, taskID)
+		if gerr != nil {
+			return toolError(gerr.Error())
+		}
+		if werr := h.deps.ChannelTasks.CheckTaskWritePermission(ctx, actor.OrgID, actor.UserID, isAdmin, task); werr != nil {
+			return toolError(werr.Error())
+		}
+	}
+	var comment channels.TaskComment
+	if originStore, ok := h.deps.ChannelTasks.(taskOriginMetadataStore); ok {
+		var meta map[string]any
+		if actor.ChatID != "" {
+			meta = buildActorChatOriginMetadata(ctx, originStore, actor.ChatID)
+		}
+		comment, err = originStore.PostAgentTaskCommentWithSenderAndMetadata(
+			ctx, actor.OrgID, taskID, actor.ProfileID, label, senderMemberID, senderHandle, body, meta,
+		)
+	} else {
+		comment, err = h.deps.ChannelTasks.PostAgentTaskComment(ctx, actor.OrgID, taskID, actor.ProfileID, label, body)
+	}
 	if err != nil {
 		return toolError(err.Error())
 	}
 	return toolJSON(comment)
+}
+
+func (h *Handler) callListSwarms(ctx context.Context, actor *ActorIdentity) map[string]any {
+	if h.deps.ChannelTasks == nil {
+		return toolError("channel tasks store is not configured")
+	}
+	swarms, err := h.deps.ChannelTasks.ListAgentSwarms(ctx, actor.OrgID)
+	if err != nil {
+		return toolError(err.Error())
+	}
+	type swarmSummary struct {
+		ID           string                         `json:"id"`
+		Slug         string                         `json:"slug"`
+		Label        string                         `json:"label"`
+		Description  string                         `json:"description"`
+		LeadProfile  *channels.SwarmProfileSummary  `json:"lead_profile,omitempty"`
+		Participants []channels.SwarmProfileSummary `json:"participants"`
+		MaxTurns     int                            `json:"max_turns"`
+	}
+	out := make([]swarmSummary, 0, len(swarms))
+	for _, sw := range swarms {
+		out = append(out, swarmSummary{
+			ID:           sw.ID,
+			Slug:         sw.Slug,
+			Label:        sw.Label,
+			Description:  sw.Description,
+			LeadProfile:  sw.LeadProfile,
+			Participants: sw.Participants,
+			MaxTurns:     sw.MaxTurns,
+		})
+	}
+	return toolJSON(map[string]any{"swarms": out})
+}
+
+func (h *Handler) callListBoards(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
+	if h.deps.ChannelTasks == nil {
+		return toolError("channel tasks store is not configured")
+	}
+	showAll := boolArgVal(args, "all")
+	var (
+		boards []channels.Board
+		err    error
+	)
+	profileID := strings.TrimSpace(actor.ProfileID)
+	if !showAll && profileID != "" {
+		boards, err = h.deps.ChannelTasks.ListBoards(ctx, actor.OrgID, profileID)
+		if err == nil && len(boards) == 0 {
+			boards, err = h.deps.ChannelTasks.ListBoards(ctx, actor.OrgID, "")
+		}
+	} else {
+		boards, err = h.deps.ChannelTasks.ListBoards(ctx, actor.OrgID, "")
+	}
+	if err != nil {
+		return toolError(err.Error())
+	}
+
+	type boardProfileItem struct {
+		ID    string `json:"id"`
+		Slug  string `json:"slug"`
+		Label string `json:"label"`
+	}
+	type boardSwarmItem struct {
+		ID               string `json:"id"`
+		Slug             string `json:"slug"`
+		Label            string `json:"label"`
+		LeadLabel        string `json:"lead_label,omitempty"`
+		ParticipantCount int    `json:"participant_count"`
+	}
+	type boardSummary struct {
+		ID             string             `json:"id"`
+		BoardKey       string             `json:"board_key"`
+		Name           string             `json:"name"`
+		Description    string             `json:"description"`
+		TaskCount      int                `json:"task_count"`
+		MemberProfiles []boardProfileItem `json:"member_profiles"`
+		MemberSwarms   []boardSwarmItem   `json:"member_swarms"`
+	}
+
+	out := make([]boardSummary, 0, len(boards))
+	for _, b := range boards {
+		profs := make([]boardProfileItem, 0, len(b.MemberProfiles))
+		for _, p := range b.MemberProfiles {
+			profs = append(profs, boardProfileItem{
+				ID:    p.ID,
+				Slug:  p.Slug,
+				Label: p.Label,
+			})
+		}
+		swarms := make([]boardSwarmItem, 0, len(b.MemberSwarms))
+		for _, sw := range b.MemberSwarms {
+			swarms = append(swarms, boardSwarmItem{
+				ID:               sw.ID,
+				Slug:             sw.Slug,
+				Label:            sw.Label,
+				LeadLabel:        sw.LeadLabel,
+				ParticipantCount: sw.ParticipantCount,
+			})
+		}
+		out = append(out, boardSummary{
+			ID:             b.ID,
+			BoardKey:       b.BoardKey,
+			Name:           b.Name,
+			Description:    b.Description,
+			TaskCount:      b.TaskCount,
+			MemberProfiles: profs,
+			MemberSwarms:   swarms,
+		})
+	}
+	return toolJSON(map[string]any{"boards": out})
 }

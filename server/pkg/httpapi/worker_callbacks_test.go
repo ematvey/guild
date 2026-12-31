@@ -15,12 +15,14 @@ import (
 	"time"
 
 	"guild.dev/server/pkg/access"
+	"guild.dev/server/pkg/acp"
 	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/apps"
 	"guild.dev/server/pkg/auth"
 	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/hub"
 	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/mcptools"
@@ -695,5 +697,689 @@ func TestWorkerCallbacks_CloudProjectSpaceResolutionAndNoMachineBinding(t *testi
 	}
 	if !strings.Contains(searchRes.Content, projDoc.ID) || !strings.Contains(searchRes.Content, taggedDoc.ID) {
 		t.Fatalf("expected both project doc (%s) and tagged doc (%s) in search results, got: %s", projDoc.ID, taggedDoc.ID, searchRes.Content)
+	}
+}
+
+func TestExternalHarnessMCPToken_MintVerifyAndGuildToolsResolver(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := db.ApplyAllMigrations(ctx, pool, logger); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	userID := crypto.UUIDv7()
+	chatID := crypto.UUIDv7()
+	harnessID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'HMCP Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, display_name, password_hash, role) VALUES ($1, $2, 'alice@example.com', 'Alice Example', '', 'admin')`,
+		userID, orgID,
+	); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO harnesses (id, org_id, slug, label, image_ref, builtin, enabled) VALUES ($1, $2, 'claude', 'Claude', '', false, true)`,
+		harnessID, orgID,
+	); err != nil {
+		t.Fatalf("insert harness: %v", err)
+	}
+	rtStore := runtime.NewStore(pool)
+	falseVal := false
+	prof, err := rtStore.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:           orgID,
+		Slug:            "coder",
+		Label:           "Coder Agent",
+		HarnessID:       harnessID,
+		ModelRoute:      "default",
+		AvailableInWork: true,
+		MCPPolicy: runtime.MCPPolicy{
+			Mode:              "all",
+			IncludeSpaceTools: &falseVal,
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO chats (id, org_id, user_id, profile_id, title) VALUES ($1, $2, $3, $4, 'Custom Chat Title')`,
+		chatID, orgID, userID, prof.ID,
+	); err != nil {
+		t.Fatalf("insert chat: %v", err)
+	}
+
+	const secret = "test-internal-hmcp-secret"
+	tok, err := mintExternalHarnessMCPToken(secret, orgID, userID, chatID, prof.ID, 30*time.Minute)
+	if err != nil {
+		t.Fatalf("mintExternalHarnessMCPToken: %v", err)
+	}
+	if !strings.HasPrefix(tok, "guild-hmcp.") {
+		t.Fatalf("expected guild-hmcp. prefix, got %q", tok)
+	}
+	claims, ok := verifyExternalHarnessMCPToken(secret, "Bearer "+tok)
+	if !ok {
+		t.Fatal("expected valid token to verify")
+	}
+	if claims.OrgID != orgID || claims.UserID != userID || claims.ChatID != chatID || claims.ProfileID != prof.ID {
+		t.Fatalf("unexpected claims: %+v", claims)
+	}
+	if _, ok := verifyExternalHarnessMCPToken("wrong-secret", "Bearer "+tok); ok {
+		t.Fatal("expected wrong secret to fail verification")
+	}
+	if _, ok := verifyExternalHarnessMCPToken(secret, "Bearer "+tok+"tampered"); ok {
+		t.Fatal("expected tampered token to fail verification")
+	}
+	// Verify ACP MCPServerConfig JSON matches McpServerHttp schema headers: [{name, value}].
+	cfgJSON, err := json.Marshal(acp.MCPServerConfig{
+		Name:    "guild",
+		Type:    "http",
+		URL:     "https://guild.example.com/api/v1/internal/guild-tools",
+		Headers: []acp.HTTPHeader{{Name: "Authorization", Value: "Bearer " + tok}},
+	})
+	if err != nil {
+		t.Fatalf("marshal MCPServerConfig: %v", err)
+	}
+	if !strings.Contains(string(cfgJSON), `"headers":[{"name":"Authorization","value":"Bearer guild-hmcp.`) {
+		t.Fatalf("unexpected MCPServerConfig JSON: %s", string(cfgJSON))
+	}
+
+	// Verify /api/v1/internal/guild-tools resolves HMAC token without Substrate.
+	cfg := &config.Config{
+		DevMode:     true,
+		APIURL:      "https://guild.example.com",
+		InternalKey: secret,
+	}
+	app := NewApp(cfg, BuildInfo{}, pool, s3.NewMemoryStore(), make([]byte, 32), logger)
+	defer app.Close(context.Background())
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/guild-tools", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec := httptest.NewRecorder()
+	app.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("guild-tools tools/list status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	// Space tools were disabled by profile MCPPolicy; ensure spaces_search is excluded while other guild tools work.
+	if strings.Contains(body, `"spaces_search"`) {
+		t.Fatalf("expected spaces_search disabled by profile MCPPolicy, got %s", body)
+	}
+	if !strings.Contains(body, `"tools"`) {
+		t.Fatalf("expected tools/list result, got %s", body)
+	}
+}
+
+func TestExternalHarnessHeadlessAutoApproveAndMachineSelection(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := db.ApplyAllMigrations(ctx, pool, logger); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	userID := crypto.UUIDv7()
+	headlessChatID := crypto.UUIDv7()
+	interactiveChatID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Harness Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, display_name, password_hash, role) VALUES ($1, $2, 'alice@example.com', 'Alice Example', '', 'admin')`,
+		userID, orgID,
+	); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO chats (id, org_id, user_id, internal) VALUES ($1, $2, $3, true)`,
+		headlessChatID, orgID, userID,
+	); err != nil {
+		t.Fatalf("insert headless chat: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO chats (id, org_id, user_id, internal) VALUES ($1, $2, $3, false)`,
+		interactiveChatID, orgID, userID,
+	); err != nil {
+		t.Fatalf("insert interactive chat: %v", err)
+	}
+
+	// Verify isHeadlessExternalRun helper.
+	if !isHeadlessExternalRun(ctx, pool, restateexec.ExternalHarnessRequest{ChatID: interactiveChatID, Metadata: map[string]string{"internal": "true"}}) {
+		t.Fatal("expected internal=true metadata to be headless")
+	}
+	for _, src := range []string{
+		"channel", "channel_mention", "channel_subscription", "channel_task",
+		"task_comment", "task_swarm", "task_swarm_lead", "swarm_worker",
+		"coordinator_feedback", "task_coordinator_feedback", "routine", "headless_run",
+	} {
+		if !isHeadlessExternalRun(ctx, pool, restateexec.ExternalHarnessRequest{ChatID: interactiveChatID, Metadata: map[string]string{"source": src}}) {
+			t.Fatalf("expected source=%q to be headless", src)
+		}
+	}
+	if !isHeadlessExternalRun(ctx, pool, restateexec.ExternalHarnessRequest{ChatID: headlessChatID}) {
+		t.Fatal("expected chats.internal=true to be headless")
+	}
+	if isHeadlessExternalRun(ctx, pool, restateexec.ExternalHarnessRequest{ChatID: interactiveChatID}) {
+		t.Fatal("expected normal interactive chat not to be headless")
+	}
+
+	healthyHarnessJSON := `[{"harness":"claude","installed":true,"status":"healthy","signed_in":true,"models":["claude-sonnet-4-6"]}]`
+	personalMachID := "mach-personal-1"
+	sharedMachID := "mach-org-shared-1"
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO machines (machine_id, org_id, user_id, owner_kind, allow_channels, label, harness_status_json, last_seen_at)
+		VALUES ($1, $2, $3, 'member', false, 'Personal Laptop', $4::jsonb, now())`,
+		personalMachID, orgID, userID, healthyHarnessJSON,
+	); err != nil {
+		t.Fatalf("insert personal machine: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO machines (machine_id, org_id, user_id, owner_kind, allow_channels, label, harness_status_json, last_seen_at)
+		VALUES ($1, $2, NULL, 'org', true, 'Shared Org Runner', $3::jsonb, now() - interval '1 minute')`,
+		sharedMachID, orgID, healthyHarnessJSON,
+	); err != nil {
+		t.Fatalf("insert shared org machine: %v", err)
+	}
+
+	liveHub := hub.NewLiveHub()
+	personalSink := hub.NewSocketSink("", nil)
+	personalMember := &hub.LiveMember{ConnID: "conn-personal", OrgID: orgID, UserID: userID, Sink: personalSink}
+	if _, err := liveHub.RegisterMachine(personalMember, personalMachID, "inst-p"); err != nil {
+		t.Fatalf("RegisterMachine personal: %v", err)
+	}
+	defer liveHub.UnregisterMachine(personalMachID, personalMember.ConnID)
+
+	execPolicy, err := machines.LoadExecPolicy("../../assets/exec_policy_base.rules", nil)
+	if err != nil {
+		t.Fatalf("LoadExecPolicy: %v", err)
+	}
+
+	const key = "ext-harness-test-key"
+	const apiURL = "https://guild.example.com"
+	mux := http.NewServeMux()
+	registerExternalHarnessCallbacks(mux, key, apiURL, pool, liveHub, execPolicy, nil, logger)
+
+	postExternalRun := func(reqBody restateexec.ExternalHarnessRequest) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest(http.MethodPost, restateexec.ExternalHarnessRunPath, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Guild-Internal-Key", key)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. With only personal machine online, a headless run MUST NOT land on it.
+	rec := postExternalRun(restateexec.ExternalHarnessRequest{
+		OrgID:    orgID,
+		UserID:   userID,
+		ChatID:   headlessChatID,
+		TurnID:   crypto.UUIDv7(),
+		Harness:  "claude",
+		Prompt:   "run background task",
+		Metadata: map[string]string{"source": "channel_task"},
+	})
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when only personal machine is online for headless run, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Bring the shared org machine online. Headless run MUST select it, attach guild MCP server,
+	//    and auto-approve non-denied permissions WITHOUT creating thread_events or dispatch_approvals.
+	sharedSink := hub.NewSocketSink("", nil)
+	sharedMember := &hub.LiveMember{ConnID: "conn-shared", OrgID: orgID, Sink: sharedSink}
+	if _, err := liveHub.RegisterMachine(sharedMember, sharedMachID, "inst-s"); err != nil {
+		t.Fatalf("RegisterMachine shared: %v", err)
+	}
+	defer liveHub.UnregisterMachine(sharedMachID, sharedMember.ConnID)
+
+	nextFrame := func(sink *hub.SocketSink) hub.ServerFrame {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		for {
+			items, _, _, _, _, _ := sink.Drain()
+			if len(items) > 0 {
+				return items[0].Frame
+			}
+			select {
+			case <-sink.Wake():
+			case <-deadline:
+				t.Fatal("timed out waiting for outbound hub frame")
+			}
+		}
+	}
+
+	runDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		runDone <- postExternalRun(restateexec.ExternalHarnessRequest{
+			OrgID:    orgID,
+			UserID:   userID,
+			ChatID:   headlessChatID,
+			TurnID:   crypto.UUIDv7(),
+			Harness:  "claude",
+			Prompt:   "run background task",
+			Metadata: map[string]string{"source": "swarm_worker"},
+		})
+	}()
+
+	startFrame := nextFrame(sharedSink)
+	if startFrame.Type != "machine_request" || startFrame.Op != "harness_acp_start" {
+		t.Fatalf("expected harness_acp_start on shared org machine, got %+v", startFrame)
+	}
+	var startPayload struct {
+		StreamID   string                `json:"stream_id"`
+		MCPServers []acp.MCPServerConfig `json:"mcp_servers"`
+	}
+	if err := json.Unmarshal(startFrame.Payload, &startPayload); err != nil {
+		t.Fatalf("unmarshal startPayload: %v", err)
+	}
+	if len(startPayload.MCPServers) != 1 || startPayload.MCPServers[0].Name != "guild" || startPayload.MCPServers[0].Type != "http" ||
+		startPayload.MCPServers[0].URL != apiURL+"/api/v1/internal/guild-tools" || len(startPayload.MCPServers[0].Headers) != 1 ||
+		startPayload.MCPServers[0].Headers[0].Name != "Authorization" {
+		t.Fatalf("unexpected mcp_servers in startPayload: %+v", startPayload.MCPServers)
+	}
+	if _, ok := verifyExternalHarnessMCPToken(key, startPayload.MCPServers[0].Headers[0].Value); !ok {
+		t.Fatalf("expected valid HMAC MCP token in Authorization header, got %q", startPayload.MCPServers[0].Headers[0].Value)
+	}
+
+	// Acknowledge harness_acp_start.
+	liveHub.ResolveMachineResponse(sharedMember, startFrame.RequestID, true, json.RawMessage(`{"started":true}`), "")
+
+	// Send a permission_request on the shared org machine for a headless run.
+	permFrame, _ := json.Marshal(externalHarnessStreamFrame{
+		Type:         "permission_request",
+		PermissionID: "perm-headless-1",
+		Request: &acp.PermissionRequest{
+			SessionID: "sess-1",
+			ToolCall: acp.PermissionToolCall{
+				ToolCallID: "tc-headless-1",
+				Title:      "write_file",
+				Kind:       "edit",
+				RawInput:   json.RawMessage(`{"path":"foo.txt"}`),
+			},
+		},
+	})
+	liveHub.DeliverHarnessEvent(sharedMember, startPayload.StreamID, permFrame)
+
+	ctrlFrame := nextFrame(sharedSink)
+	if ctrlFrame.Type != "harness_control" || ctrlFrame.Op != "permission_response" {
+		t.Fatalf("expected permission_response harness_control, got %+v", ctrlFrame)
+	}
+	var permResp struct {
+		PermissionID string `json:"permission_id"`
+		Approved     bool   `json:"approved"`
+		Reason       string `json:"reason"`
+	}
+	if err := json.Unmarshal(ctrlFrame.Payload, &permResp); err != nil {
+		t.Fatalf("unmarshal permission_response: %v", err)
+	}
+	if !permResp.Approved || permResp.PermissionID != "perm-headless-1" {
+		t.Fatalf("expected headless run on shared org machine to auto-approve, got %+v", permResp)
+	}
+
+	// Verify approval_request and auto_approved approval_decision audit events WERE written to
+	// thread_events, while NO interactive dispatch_approvals row was inserted.
+	var reqCount, decCount, appCount int
+	var decApproved, decAutoApproved bool
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM thread_events WHERE chat_id = $1::uuid AND type = 'approval_request'`, headlessChatID).Scan(&reqCount)
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM thread_events WHERE chat_id = $1::uuid AND type = 'approval_decision'`, headlessChatID).Scan(&decCount)
+	_ = pool.QueryRow(ctx, `SELECT COALESCE((payload->>'approved')::boolean, false), COALESCE((payload->>'auto_approved')::boolean, false) FROM thread_events WHERE chat_id = $1::uuid AND type = 'approval_decision' ORDER BY seq DESC LIMIT 1`, headlessChatID).Scan(&decApproved, &decAutoApproved)
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM dispatch_approvals WHERE chat_id = $1::uuid`, headlessChatID).Scan(&appCount)
+	if reqCount != 1 || decCount != 1 || !decApproved || !decAutoApproved || appCount != 0 {
+		t.Fatalf("expected 1 approval_request + 1 auto_approved approval_decision and 0 dispatch_approvals, got reqCount=%d decCount=%d approved=%v auto_approved=%v appCount=%d",
+			reqCount, decCount, decApproved, decAutoApproved, appCount)
+	}
+
+	// Send an unparseable execute permission_request -> MUST fail closed (denied, never auto-approved).
+	badExecFrame, _ := json.Marshal(externalHarnessStreamFrame{
+		Type:         "permission_request",
+		PermissionID: "perm-headless-unparseable-exec",
+		Request: &acp.PermissionRequest{
+			SessionID: "sess-1",
+			ToolCall: acp.PermissionToolCall{
+				ToolCallID: "tc-headless-bad-exec",
+				Title:      "shell",
+				Kind:       "execute",
+				RawInput:   json.RawMessage(`{"unknown_field":123}`),
+			},
+		},
+	})
+	liveHub.DeliverHarnessEvent(sharedMember, startPayload.StreamID, badExecFrame)
+	badCtrlFrame := nextFrame(sharedSink)
+	var badPermResp struct {
+		PermissionID string `json:"permission_id"`
+		Approved     bool   `json:"approved"`
+		Reason       string `json:"reason"`
+	}
+	if err := json.Unmarshal(badCtrlFrame.Payload, &badPermResp); err != nil {
+		t.Fatalf("unmarshal bad exec permission_response: %v", err)
+	}
+	if badPermResp.Approved || badPermResp.PermissionID != "perm-headless-unparseable-exec" {
+		t.Fatalf("expected unparseable execute permission request to fail closed (denied), got %+v", badPermResp)
+	}
+
+	// Complete the run cleanly.
+	doneFrame, _ := json.Marshal(externalHarnessStreamFrame{
+		Type:   "completed",
+		Result: &acp.RunResult{SessionID: "sess-1", Text: "done", StopReason: "end_turn"},
+	})
+	liveHub.DeliverHarnessEvent(sharedMember, startPayload.StreamID, doneFrame)
+	runRec := <-runDone
+	if runRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for completed external harness run, got %d body=%s", runRec.Code, runRec.Body.String())
+	}
+}
+
+func TestExtractACPCommandVariants(t *testing.T) {
+	cases := []struct {
+		name string
+		kind string
+		args any
+		want string
+	}{
+		{
+			name: "command with args slice",
+			kind: "execute",
+			args: map[string]any{"command": "rm", "args": []any{"-rf", "/"}},
+			want: "rm -rf /",
+		},
+		{
+			name: "command with args string",
+			kind: "execute",
+			args: map[string]any{"command": "rm", "args": "-rf /"},
+			want: "rm -rf /",
+		},
+		{
+			name: "argv slice",
+			kind: "execute",
+			args: map[string]any{"argv": []any{"bash", "-c", "rm -rf /"}},
+			want: "bash -c rm -rf /",
+		},
+		{
+			name: "nested input map",
+			kind: "execute",
+			args: map[string]any{"input": map[string]any{"cmd": "curl https://example.com"}},
+			want: "curl https://example.com",
+		},
+		{
+			name: "unparseable execute returns empty",
+			kind: "execute",
+			args: map[string]any{"foo": 42},
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := extractACPCommand(tc.kind, tc.args); got != tc.want {
+				t.Fatalf("extractACPCommand = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestExternalHarnessResolveMachineOwnershipAndAllowedTeams(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := db.ApplyAllMigrations(ctx, pool, logger); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	bobID := crypto.UUIDv7()
+	teamID := crypto.UUIDv7()
+	bobChatID := crypto.UUIDv7()
+	aliceChatID := crypto.UUIDv7()
+	healthyJSON := `[{"harness":"claude","installed":true,"status":"healthy","signed_in":true,"models":["claude-sonnet-4-6"]}]`
+
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO orgs (id, name) VALUES ($1, 'Security Org')`, []any{orgID}},
+		{`INSERT INTO users (id, org_id, email, display_name, password_hash, role) VALUES ($1, $3, 'alice@example.com', 'Alice', '', 'member'), ($2, $3, 'bob@example.com', 'Bob', '', 'member')`, []any{aliceID, bobID, orgID}},
+		{`INSERT INTO teams (id, org_id, name) VALUES ($1, $2, 'gpu-ops')`, []any{teamID, orgID}},
+		{`INSERT INTO team_members (team_id, user_id) VALUES ($1, $2)`, []any{teamID, aliceID}},
+		{`INSERT INTO chats (id, org_id, user_id, internal) VALUES ($1, $3, $4, false), ($2, $3, $5, false)`, []any{aliceChatID, bobChatID, orgID, aliceID, bobID}},
+		// Alice's personal machine
+		{`INSERT INTO machines (machine_id, org_id, user_id, owner_kind, allow_channels, label, harness_status_json, last_seen_at) VALUES ('mach-alice', $1, $2, 'member', false, 'Alice Laptop', $3::jsonb, now())`, []any{orgID, aliceID, healthyJSON}},
+		// Org machine restricted to gpu-ops team
+		{`INSERT INTO machines (machine_id, org_id, user_id, owner_kind, allow_channels, allowed_teams, label, harness_status_json, last_seen_at) VALUES ('mach-gpu-team', $1, NULL, 'org', true, ARRAY['gpu-ops'], 'GPU Team Box', $2::jsonb, now())`, []any{orgID, healthyJSON}},
+	} {
+		if _, err := pool.Exec(ctx, q.sql, q.args...); err != nil {
+			t.Fatalf("seed %q: %v", q.sql, err)
+		}
+	}
+
+	liveHub := hub.NewLiveHub()
+	aliceSink := hub.NewSocketSink("", nil)
+	aliceConn := &hub.LiveMember{ConnID: "c-alice", OrgID: orgID, UserID: aliceID, Sink: aliceSink}
+	_, _ = liveHub.RegisterMachine(aliceConn, "mach-alice", "inst-a")
+	defer liveHub.UnregisterMachine("mach-alice", aliceConn.ConnID)
+
+	gpuSink := hub.NewSocketSink("", nil)
+	gpuConn := &hub.LiveMember{ConnID: "c-gpu", OrgID: orgID, Sink: gpuSink}
+	_, _ = liveHub.RegisterMachine(gpuConn, "mach-gpu-team", "inst-g")
+	defer liveHub.UnregisterMachine("mach-gpu-team", gpuConn.ConnID)
+
+	const key = "sec-key"
+	mux := http.NewServeMux()
+	registerExternalHarnessCallbacks(mux, key, "https://guild.example.com", pool, liveHub, nil, nil, logger)
+
+	postRun := func(reqBody restateexec.ExternalHarnessRequest) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest(http.MethodPost, restateexec.ExternalHarnessRunPath, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Guild-Internal-Key", key)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Bob (not in gpu-ops, doesn't own mach-alice) MUST NOT access Alice's personal machine or gpu-ops org machine!
+	recBob := postRun(restateexec.ExternalHarnessRequest{
+		OrgID:     orgID,
+		UserID:    bobID,
+		ChatID:    bobChatID,
+		TurnID:    crypto.UUIDv7(),
+		Harness:   "claude",
+		MachineID: "mach-alice",
+		Prompt:    "try alice machine",
+	})
+	if recBob.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when Bob targets Alice's personal machine, got %d body=%s", recBob.Code, recBob.Body.String())
+	}
+
+	recBobTeam := postRun(restateexec.ExternalHarnessRequest{
+		OrgID:     orgID,
+		UserID:    bobID,
+		ChatID:    bobChatID,
+		TurnID:    crypto.UUIDv7(),
+		Harness:   "claude",
+		MachineID: "mach-gpu-team",
+		Prompt:    "try restricted org team machine",
+	})
+	if recBobTeam.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when Bob targets gpu-ops org machine outside allowed_teams, got %d body=%s", recBobTeam.Code, recBobTeam.Body.String())
+	}
+}
+
+func TestExternalHarnessMCPTokenPolicyEnforcement(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := db.ApplyAllMigrations(ctx, pool, logger); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	orgAID := crypto.UUIDv7()
+	orgBID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	harnessAID := crypto.UUIDv7()
+	harnessBID := crypto.UUIDv7()
+	chatID := crypto.UUIDv7()
+
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO orgs (id, name) VALUES ($1, 'Policy Org A'), ($2, 'Policy Org B')`, []any{orgAID, orgBID}},
+		{`INSERT INTO users (id, org_id, email, display_name, password_hash, role) VALUES ($1, $2, 'alice@example.com', 'Alice', '', 'admin')`, []any{aliceID, orgAID}},
+		{`INSERT INTO harnesses (id, org_id, slug, label, image_ref, builtin, enabled) VALUES ($1, $2, 'claude', 'Claude', '', false, true), ($3, $4, 'claude', 'Claude', '', false, true)`, []any{harnessAID, orgAID, harnessBID, orgBID}},
+		{`INSERT INTO chats (id, org_id, user_id, title) VALUES ($1, $2, $3, 'Policy Thread')`, []any{chatID, orgAID, aliceID}},
+	} {
+		if _, err := pool.Exec(ctx, q.sql, q.args...); err != nil {
+			t.Fatalf("seed %q: %v", q.sql, err)
+		}
+	}
+
+	rtStore := runtime.NewStore(pool)
+	denyProf, err := rtStore.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:           orgAID,
+		Slug:            "deny-post",
+		Label:           "Deny Post",
+		HarnessID:       harnessAID,
+		ModelRoute:      "default",
+		AvailableInWork: true,
+		MCPPolicy: runtime.MCPPolicy{
+			Mode:         "all",
+			ToolDenylist: []string{"channel_post_message"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile denyProf: %v", err)
+	}
+	allowProf, err := rtStore.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:           orgAID,
+		Slug:            "allow-tasks-only",
+		Label:           "Allow Tasks Only",
+		HarnessID:       harnessAID,
+		ModelRoute:      "default",
+		AvailableInWork: true,
+		MCPPolicy: runtime.MCPPolicy{
+			Mode:          "all",
+			ToolAllowlist: []string{"channel_tasks_list"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile allowProf: %v", err)
+	}
+	noneProf, err := rtStore.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:           orgAID,
+		Slug:            "mode-none",
+		Label:           "Mode None",
+		HarnessID:       harnessAID,
+		ModelRoute:      "default",
+		AvailableInWork: true,
+		MCPPolicy: runtime.MCPPolicy{
+			Mode: "none",
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile noneProf: %v", err)
+	}
+	orgBProf, err := rtStore.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:           orgBID,
+		Slug:            "org-b-profile",
+		Label:           "Org B Profile",
+		HarnessID:       harnessBID,
+		ModelRoute:      "default",
+		AvailableInWork: true,
+		MCPPolicy:       runtime.MCPPolicy{Mode: "all"},
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile orgBProf: %v", err)
+	}
+
+	const secret = "test-external-policy-secret"
+	cfg := &config.Config{
+		DevMode:     true,
+		APIURL:      "https://guild.example.com",
+		InternalKey: secret,
+	}
+	app := NewApp(cfg, BuildInfo{}, pool, s3.NewMemoryStore(), make([]byte, 32), logger)
+	defer app.Close(context.Background())
+
+	callGuildTools := func(profileID, method string, params any) *httptest.ResponseRecorder {
+		t.Helper()
+		tok, err := mintExternalHarnessMCPToken(secret, orgAID, aliceID, chatID, profileID, 30*time.Minute)
+		if err != nil {
+			t.Fatalf("mint token: %v", err)
+		}
+		payload := map[string]any{"jsonrpc": "2.0", "id": 1, "method": method}
+		if params != nil {
+			payload["params"] = params
+		}
+		raw, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/guild-tools", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		app.handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. ToolDenylist blocks channel_post_message in tools/list and tools/call, while allowing channel_tasks_list.
+	rec := callGuildTools(denyProf.ID, "tools/list", nil)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"channel_post_message"`) || !strings.Contains(rec.Body.String(), `"channel_tasks_list"`) {
+		t.Fatalf("unexpected ToolDenylist tools/list status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = callGuildTools(denyProf.ID, "tools/call", map[string]any{"name": "channel_post_message", "arguments": map[string]any{}})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "not permitted by actor tool policy") {
+		t.Fatalf("expected denied tools/call error for channel_post_message, got status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = callGuildTools(denyProf.ID, "tools/call", map[string]any{"name": "channel_tasks_list", "arguments": map[string]any{}})
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"error":`) {
+		t.Fatalf("expected channel_tasks_list permitted under ToolDenylist, got status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 2. ToolAllowlist allows only channel_tasks_list and rejects list_boards.
+	rec = callGuildTools(allowProf.ID, "tools/list", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"channel_tasks_list"`) || strings.Contains(rec.Body.String(), `"list_boards"`) {
+		t.Fatalf("unexpected ToolAllowlist tools/list status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = callGuildTools(allowProf.ID, "tools/call", map[string]any{"name": "list_boards", "arguments": map[string]any{}})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "not permitted by actor tool policy") {
+		t.Fatalf("expected list_boards rejected under ToolAllowlist, got status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 3. MCPPolicy.Mode == "none" hides all tools and denies tools/call.
+	rec = callGuildTools(noneProf.ID, "tools/list", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mode=none tools/list HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	var noneList struct {
+		Result struct {
+			Tools []any `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &noneList); err != nil {
+		t.Fatalf("decode mode=none tools/list: %v", err)
+	}
+	if len(noneList.Result.Tools) != 0 {
+		t.Fatalf("expected 0 tools under MCPPolicy.Mode=none, got %d: %s", len(noneList.Result.Tools), rec.Body.String())
+	}
+	rec = callGuildTools(noneProf.ID, "tools/call", map[string]any{"name": "channel_tasks_list", "arguments": map[string]any{}})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "not permitted by actor tool policy") {
+		t.Fatalf("expected channel_tasks_list denied under MCPPolicy.Mode=none, got status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Cross-org profile mismatch is rejected with 401 Unauthorized.
+	rec = callGuildTools(orgBProf.ID, "tools/list", nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 Unauthorized for cross-org profile mismatch, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 5. Deactivated user fails closed with 401 Unauthorized.
+	if _, err := pool.Exec(ctx, `UPDATE users SET active = false WHERE id = $1`, aliceID); err != nil {
+		t.Fatalf("deactivate user: %v", err)
+	}
+	rec = callGuildTools(allowProf.ID, "tools/list", nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 Unauthorized for deactivated external harness user, got %d body=%s", rec.Code, rec.Body.String())
 	}
 }

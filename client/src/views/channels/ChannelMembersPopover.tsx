@@ -2,7 +2,7 @@
 // trigger opening a clean Agents & People list that inserts `@` mentions into
 // the composer, plus a Manage access footer action.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Robot01Icon, Settings01Icon, UserMultiple02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Avatar } from "@guild/ui/components/avatar";
@@ -37,10 +37,24 @@ export function ChannelMembersPopover({
   const [members, setMembers] = useState<ChannelMember[]>([]);
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState(false);
+  const [openRefreshTick, setOpenRefreshTick] = useState(0);
+  const prevChannelIdRef = useRef(channelId);
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (nextOpen && !open) {
+      setOpenRefreshTick((n) => n + 1);
+    }
+    setOpen(nextOpen);
+  };
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
+    const channelChanged = prevChannelIdRef.current !== channelId;
+    prevChannelIdRef.current = channelId;
+    if (channelChanged) {
+      setMembers([]);
+      setLoading(true);
+    }
     void listChannelMembers(channelId)
       .then((list) => {
         if (!cancelled) {
@@ -50,32 +64,32 @@ export function ChannelMembersPopover({
       })
       .catch(() => {
         if (!cancelled) {
-          setMembers([]);
+          if (channelChanged) setMembers([]);
           setLoading(false);
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [channelId, memberCount, refreshKey]);
+  }, [channelId, memberCount, refreshKey, openRefreshTick]);
 
   const previewMembers = members.slice(0, 3);
   const displayCount = members.length > 0 ? members.length : memberCount;
 
   return (
-    <DropdownMenu open={open} onOpenChange={setOpen}>
+    <DropdownMenu open={open} onOpenChange={handleOpenChange}>
       <DropdownMenuTrigger asChild>
         <button
           type="button"
           aria-label="Channel people and agents"
           title="People & agents"
-          className="flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted-foreground outline-none transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-0"
+          className="flex shrink-0 items-center rounded-md px-2 py-1 text-xs text-muted-foreground outline-none transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-0"
         >
           {previewMembers.length > 0 ? (
             <>
-              <span className="hidden items-center gap-1 sm:flex" aria-hidden="true">
+              <span className="hidden items-center -space-x-1.5 sm:flex" aria-hidden="true">
                 {previewMembers.map((member) => (
-                  <span key={member.id} className="inline-flex rounded-full bg-background">
+                  <span key={member.id} className="inline-flex rounded-full bg-background ring-2 ring-background">
                     <Avatar
                       src={member.avatar_url}
                       name={member.label}
@@ -90,7 +104,11 @@ export function ChannelMembersPopover({
           ) : (
             <Icon icon={UserMultiple02Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
           )}
-          {displayCount > 0 && <span className="tabular-nums">{displayCount}</span>}
+          {displayCount > 0 && (
+            <span className={`${previewMembers.length > 0 ? "ml-1.5 sm:ml-2" : "ml-1.5"} tabular-nums`}>
+              {displayCount}
+            </span>
+          )}
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-72 p-1">

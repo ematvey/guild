@@ -1,0 +1,313 @@
+package acp
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// TestHelperFakeThoughtACPAgent is invoked as a subprocess by manager tests when
+// GO_WANT_FAKE_THOUGHT_ACP_AGENT=1 is set in the environment.
+func TestHelperFakeThoughtACPAgent(t *testing.T) {
+	if os.Getenv("GO_WANT_FAKE_THOUGHT_ACP_AGENT") != "1" {
+		return
+	}
+	runFakeThoughtACPAgent()
+	os.Exit(0)
+}
+
+func fakeThoughtCommandFactory(t *testing.T, initialThought string, advertisedLevels []string) CommandFactory {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	return func(harness string) (CommandSpec, error) {
+		return CommandSpec{
+			Binary: exe,
+			Args:   []string{"-test.run=^TestHelperFakeThoughtACPAgent$"},
+			Env: []string{
+				"GO_WANT_FAKE_THOUGHT_ACP_AGENT=1",
+				"FAKE_HARNESS=" + harness,
+				"FAKE_INITIAL_THOUGHT=" + initialThought,
+				"FAKE_THOUGHT_OPTIONS=" + strings.Join(advertisedLevels, ","),
+			},
+		}, nil
+	}
+}
+
+func runFakeThoughtACPAgent() {
+	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	enc := json.NewEncoder(os.Stdout)
+	var writeMu sync.Mutex
+	send := func(v any) {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = enc.Encode(v)
+	}
+
+	currentThought := os.Getenv("FAKE_INITIAL_THOUGHT")
+	if currentThought == "" {
+		currentThought = "high"
+	}
+	var thoughtOptions []ConfigOptionValue
+	for _, raw := range strings.Split(os.Getenv("FAKE_THOUGHT_OPTIONS"), ",") {
+		v := strings.TrimSpace(raw)
+		if v != "" {
+			thoughtOptions = append(thoughtOptions, ConfigOptionValue{Value: v})
+		}
+	}
+
+	sessionID := "acp-thought-sess-001"
+	setConfigCalls := 0
+
+	buildConfigOptions := func() []ConfigOption {
+		return []ConfigOption{
+			{ID: "model", Category: "model", CurrentValue: "default-model", Options: []ConfigOptionValue{{Value: "default-model"}}},
+			{ID: "thought_level", Category: "thought_level", CurrentValue: currentThought, Options: thoughtOptions},
+		}
+	}
+
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var msg rpcMessage
+		if err := json.Unmarshal([]byte(line), &msg); err != nil {
+			continue
+		}
+
+		switch msg.Method {
+		case "initialize":
+			send(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg.ID,
+				"result": map[string]any{
+					"protocolVersion": 1,
+					"agentInfo":       map[string]any{"name": "fake-thought-acp", "version": "1.0"},
+					"agentCapabilities": map[string]any{
+						"loadSession": true,
+					},
+				},
+			})
+
+		case "session/new":
+			send(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg.ID,
+				"result": map[string]any{
+					"sessionId":     sessionID,
+					"configOptions": buildConfigOptions(),
+				},
+			})
+
+		case "session/load":
+			var p SessionLoadParams
+			_ = json.Unmarshal(msg.Params, &p)
+			sessionID = p.SessionID
+			send(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg.ID,
+				"result": map[string]any{
+					"sessionId":     p.SessionID,
+					"configOptions": buildConfigOptions(),
+				},
+			})
+
+		case "session/set_config_option":
+			var p SetConfigOptionParams
+			_ = json.Unmarshal(msg.Params, &p)
+			setConfigCalls++
+			if p.ConfigID == "thought_level" {
+				currentThought = p.Value
+			}
+			send(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg.ID,
+				"result": map[string]any{
+					"configOptions": buildConfigOptions(),
+				},
+			})
+
+		case "session/prompt":
+			send(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "session/update",
+				"params": map[string]any{
+					"sessionId": sessionID,
+					"update": map[string]any{
+						"sessionUpdate": "agent_message_chunk",
+						"content": map[string]any{
+							"type": "text",
+							"text": fmt.Sprintf("thought=%s|setCalls=%d", currentThought, setConfigCalls),
+						},
+					},
+				},
+			})
+			send(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg.ID,
+				"result":  map[string]any{"stopReason": "end_turn"},
+			})
+		}
+	}
+}
+
+func TestAgyDefaultThoughtLevelMedium(t *testing.T) {
+	t.Run("defaults high to medium when unset on agy", func(t *testing.T) {
+		mgr := NewSessionManager(fakeThoughtCommandFactory(t, "high", []string{"low", "medium", "high", "xhigh"}))
+		defer mgr.CloseAll()
+
+		res, err := mgr.Run(t.Context(), RunOptions{
+			ChatID:  "chat-agy-default-high",
+			Harness: "agy",
+			Prompt:  "ping",
+		}, nil, nil)
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if res.Options.ThoughtLevel != "medium" {
+			t.Fatalf("expected Options.ThoughtLevel = %q, got %q", "medium", res.Options.ThoughtLevel)
+		}
+		if res.Text != "thought=medium|setCalls=1" {
+			t.Fatalf("expected thought=medium|setCalls=1, got %q", res.Text)
+		}
+	})
+
+	t.Run("defaults xhigh to medium when unset on agy", func(t *testing.T) {
+		mgr := NewSessionManager(fakeThoughtCommandFactory(t, "xhigh", []string{"low", "medium", "high", "xhigh"}))
+		defer mgr.CloseAll()
+
+		res, err := mgr.Run(t.Context(), RunOptions{
+			ChatID:          "chat-agy-default-xhigh",
+			Harness:         "agy",
+			ResumeSessionID: "acp-resumed-xhigh",
+			Prompt:          "ping",
+		}, nil, nil)
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if res.Options.ThoughtLevel != "medium" {
+			t.Fatalf("expected Options.ThoughtLevel = %q, got %q", "medium", res.Options.ThoughtLevel)
+		}
+		if res.Text != "thought=medium|setCalls=1" {
+			t.Fatalf("expected thought=medium|setCalls=1, got %q", res.Text)
+		}
+	})
+
+	t.Run("respects explicit high override on agy", func(t *testing.T) {
+		mgr := NewSessionManager(fakeThoughtCommandFactory(t, "high", []string{"low", "medium", "high", "xhigh"}))
+		defer mgr.CloseAll()
+
+		res, err := mgr.Run(t.Context(), RunOptions{
+			ChatID:       "chat-agy-explicit-high",
+			Harness:      "agy",
+			ThoughtLevel: "high",
+			Prompt:       "ping",
+		}, nil, nil)
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if res.Options.ThoughtLevel != "high" {
+			t.Fatalf("expected Options.ThoughtLevel = %q, got %q", "high", res.Options.ThoughtLevel)
+		}
+		if res.Text != "thought=high|setCalls=0" {
+			t.Fatalf("expected thought=high|setCalls=0, got %q", res.Text)
+		}
+	})
+
+	t.Run("respects explicit low override on agy", func(t *testing.T) {
+		mgr := NewSessionManager(fakeThoughtCommandFactory(t, "high", []string{"low", "medium", "high"}))
+		defer mgr.CloseAll()
+
+		res, err := mgr.Run(t.Context(), RunOptions{
+			ChatID:       "chat-agy-explicit-low",
+			Harness:      "agy",
+			ThoughtLevel: "low",
+			Prompt:       "ping",
+		}, nil, nil)
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if res.Options.ThoughtLevel != "low" {
+			t.Fatalf("expected Options.ThoughtLevel = %q, got %q", "low", res.Options.ThoughtLevel)
+		}
+		if res.Text != "thought=low|setCalls=1" {
+			t.Fatalf("expected thought=low|setCalls=1, got %q", res.Text)
+		}
+	})
+
+	t.Run("does not set medium if not advertised", func(t *testing.T) {
+		mgr := NewSessionManager(fakeThoughtCommandFactory(t, "high", []string{"low", "high"}))
+		defer mgr.CloseAll()
+
+		res, err := mgr.Run(t.Context(), RunOptions{
+			ChatID:  "chat-agy-no-medium",
+			Harness: "agy",
+			Prompt:  "ping",
+		}, nil, nil)
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if res.Options.ThoughtLevel != "high" {
+			t.Fatalf("expected Options.ThoughtLevel = %q, got %q", "high", res.Options.ThoughtLevel)
+		}
+		if res.Text != "thought=high|setCalls=0" {
+			t.Fatalf("expected thought=high|setCalls=0, got %q", res.Text)
+		}
+	})
+
+	t.Run("does not override non-agy harness", func(t *testing.T) {
+		mgr := NewSessionManager(fakeThoughtCommandFactory(t, "high", []string{"low", "medium", "high"}))
+		defer mgr.CloseAll()
+
+		res, err := mgr.Run(t.Context(), RunOptions{
+			ChatID:  "chat-claude-high",
+			Harness: "claude",
+			Prompt:  "ping",
+		}, nil, nil)
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if res.Options.ThoughtLevel != "high" {
+			t.Fatalf("expected Options.ThoughtLevel = %q, got %q", "high", res.Options.ThoughtLevel)
+		}
+		if res.Text != "thought=high|setCalls=0" {
+			t.Fatalf("expected thought=high|setCalls=0, got %q", res.Text)
+		}
+	})
+}
+
+func TestResolveAgentCommandAgyOmitsProcessPerSession(t *testing.T) {
+	home := t.TempDir()
+	binDir := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", binDir)
+
+	agyBin := filepath.Join(binDir, "agy")
+	if err := os.WriteFile(agyBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	spec, err := ResolveAgentCommand("agy")
+	if err != nil {
+		t.Fatalf("ResolveAgentCommand(agy): %v", err)
+	}
+	if !slices.Equal(spec.Args, []string{"acp"}) {
+		t.Fatalf("expected agy args [acp], got %v", spec.Args)
+	}
+	if slices.Contains(spec.Args, "--process-per-session") {
+		t.Fatalf("agy args must not include --process-per-session: %v", spec.Args)
+	}
+	if !slices.Contains(spec.Env, "AGY_DISABLE_SUBAGENTS=1") {
+		t.Fatalf("agy env missing AGY_DISABLE_SUBAGENTS=1: %v", spec.Env)
+	}
+}

@@ -13,6 +13,7 @@ import { ArrowLeft02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../lib/titlebar";
 import { FadeText } from "@guild/ui/components/fade-text";
+import { MobileShellHeaderLeading } from "../views/thread/surfaces/mobile-shell-context";
 
 export function PageHeader({
   title,
@@ -61,6 +62,7 @@ export function PageHeader({
                 : "flex flex-wrap items-center gap-3 pb-3"
           }
         >
+          {work && compact && <MobileShellHeaderLeading />}
           {work && compact && backLink && (
             <nav aria-label="Breadcrumb" className="flex shrink-0 items-center gap-1.5">
               {backLink}

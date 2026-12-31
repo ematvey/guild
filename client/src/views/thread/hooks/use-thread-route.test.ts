@@ -145,7 +145,7 @@ describe("canonicalRoute", () => {
   });
 
   it("rewrites a surface address the parser read past, and the old chat alias", () => {
-    expect(fix("/agents/a1/bogus")).toBe("/org/profiles");
+    expect(fix("/agents/a1/bogus")).toBe("/org/workspace");
     expect(fix("/sessions/c1")).toBe("/org/chats/c1");
   });
 
@@ -222,11 +222,11 @@ describe("unified app and Organization settings addresses", () => {
   it("normalizes legacy control and admin settings links into /org/*", () => {
     expect(routePath(parseChatRoute("/settings/users/new"))).toBe("/org/users/new");
     expect(routePath(parseChatRoute("/control/settings/users/new"))).toBe("/org/users/new");
-    expect(routePath(parseChatRoute("/control/agents/a1/settings"))).toBe("/org/profiles");
+    expect(routePath(parseChatRoute("/control/agents/a1/settings"))).toBe("/org/workspace");
     expect(isControlRoute(parseChatRoute("/control"))).toBe(true);
-    expect(routePath(parseChatRoute("/control"))).toBe("/org/profiles");
-    expect(routePath(parseChatRoute("/org"))).toBe("/org/profiles");
-    expect(routePath(parseChatRoute("/org/"))).toBe("/org/profiles");
+    expect(routePath(parseChatRoute("/control"))).toBe("/org/workspace");
+    expect(routePath(parseChatRoute("/org"))).toBe("/org/workspace");
+    expect(routePath(parseChatRoute("/org/"))).toBe("/org/workspace");
     for (const name of ["models", "sso", "security", "assistant", "telemetry", "general", "registry"]) {
       const route = parseChatRoute(`/settings/${name}`);
       const patch = canonicalRoute(route, { role: "admin", hasEngine: false, pathname: `/settings/${name}` });
@@ -253,7 +253,7 @@ describe("unified app and Organization settings addresses", () => {
   it("keeps personal routines and member settings in the main app", () => {
     expect(routePath(parseChatRoute("/routines/a1/r1"))).toBe("/routines/a1/r1");
     expect(routePath(parseChatRoute("/routines/a1/r1/runs/run1"))).toBe("/routines/a1/r1/runs/run1");
-    expect(routePath(parseChatRoute("/agents/a1/routines/r1"))).toBe("/org/agents/a1/routines/r1");
+    expect(routePath(parseChatRoute("/agents/a1/routines/r1"))).toBe("/routines/a1/r1");
     expect(routePath(parseChatRoute("/settings/appearance"))).toBe("/settings/appearance");
     expect(routePath(parseChatRoute("/settings/gateway"))).toBe("/settings/gateway");
     expect(
@@ -281,11 +281,19 @@ it("round-trips Work Projects, search and the chat history filter", () => {
   expect(routePath(applyRoutePatch(projects, { chatId: "c1" }))).toBe("/thread/c1?history=tasks");
 });
 
-it("round-trips matched message ?seq= on thread routes and drops it on chat switch", () => {
-  const jumped = parseChatRoute("/thread/c1", "?seq=42");
-  expect(jumped.messageSeq).toBe(42);
-  expect(routePath(jumped)).toBe("/thread/c1?seq=42");
-  expect(routePath(applyRoutePatch(jumped, { chatId: "c2" }))).toBe("/thread/c2");
-  expect(routePath(applyRoutePatch(jumped, { chatId: "c2", messageSeq: 99 }))).toBe("/thread/c2?seq=99");
+it("round-trips matched message #msg-<seq> hash on thread routes, falls back to legacy ?seq=, and drops it on chat switch", () => {
+  const fromHash = parseChatRoute("/thread/c1", "", "#msg-42");
+  expect(fromHash.messageSeq).toBe(42);
+  expect(routePath(fromHash)).toBe("/thread/c1#msg-42");
+  expect(parseChatRoute("/thread/c1", "", "#7").messageSeq).toBe(7);
+
+  const fromLegacyQuery = parseChatRoute("/thread/c1", "?seq=42");
+  expect(fromLegacyQuery.messageSeq).toBe(42);
+  expect(routePath(fromLegacyQuery)).toBe("/thread/c1#msg-42");
+  expect(parseChatRoute("/thread/c1", "?seq=12", "#msg-42").messageSeq).toBe(42);
+
+  expect(routePath(applyRoutePatch(fromHash, { chatId: "c2" }))).toBe("/thread/c2");
+  expect(routePath(applyRoutePatch(fromHash, { chatId: "c2", messageSeq: 99 }))).toBe("/thread/c2#msg-99");
   expect(parseChatRoute("/chats", "?seq=42").messageSeq).toBeUndefined();
+  expect(parseChatRoute("/chats", "", "#msg-42").messageSeq).toBeUndefined();
 });

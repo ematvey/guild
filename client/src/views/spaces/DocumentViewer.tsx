@@ -11,7 +11,7 @@
 //   - Slide-over drawers for Version History and RAG & Details (Chunks,
 //     Extracted Text, Backlinks & Info).
 
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   Album02Icon,
@@ -95,6 +95,7 @@ import { relativeTime } from "../../lib/relative-time";
 import { AccessIcon } from "./access-pill";
 import { extractImageOnlyDropFiles, isImageOnlyDrag } from "./editor/space-asset-url";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
+import { MobileShellHeaderLeading } from "../thread/surfaces/mobile-shell-context";
 import { RagDetailsDrawer, type RagDrawerTab, VersionHistoryDrawer } from "./DocumentDrawers";
 import type { TocHeading, WikiDocItem } from "./editor/RichMarkdownEditor";
 import {
@@ -186,6 +187,7 @@ export interface DocumentViewerProps {
   onRestored?: (doc: SpaceDocument) => void;
   onUpdated?: () => void;
   headerActions?: React.ReactNode;
+  spaceBanner?: React.ReactNode;
 }
 
 function CitedChunkChip({ chunk, onClear }: { chunk: SpaceChunk; onClear: () => void }) {
@@ -232,10 +234,14 @@ function HighlightedCodePre({ text, cited }: { text: string; cited: string | nul
   }, [match]);
 
   if (!match) {
-    return <pre className="overflow-x-auto p-4 font-mono text-sm leading-relaxed text-foreground">{text}</pre>;
+    return (
+      <pre data-scrollable className="overflow-x-auto overscroll-none p-4 font-mono text-sm leading-relaxed text-foreground">
+        {text}
+      </pre>
+    );
   }
   return (
-    <pre className="overflow-x-auto p-4 font-mono text-sm leading-relaxed text-foreground">
+    <pre data-scrollable className="overflow-x-auto overscroll-none p-4 font-mono text-sm leading-relaxed text-foreground">
       {text.slice(0, match.start)}
       <mark ref={markRef} className="rounded-xs bg-amber-400/25 text-inherit ring-1 ring-amber-500/50">
         {text.slice(match.start, match.end)}
@@ -323,12 +329,14 @@ function DocumentSkeleton({
   sidebarCollapsed,
   onToggleSidebar,
   onBack,
+  spaceBanner,
 }: {
   isProject: boolean;
   rootTitle: string;
   sidebarCollapsed: boolean;
   onToggleSidebar?: () => void;
   onBack?: () => void;
+  spaceBanner?: React.ReactNode;
 }) {
   return (
     <div aria-busy="true" className="relative flex min-h-0 flex-1 flex-col bg-background">
@@ -338,6 +346,7 @@ function DocumentSkeleton({
         className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-background px-3 sm:px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
       >
         <div className="flex min-w-0 items-center gap-1.5">
+          <MobileShellHeaderLeading />
           {onBack && (
             <button
               type="button"
@@ -364,6 +373,7 @@ function DocumentSkeleton({
           <Skeleton className="hidden h-3.5 w-32 md:block" />
         </div>
       </div>
+      {spaceBanner}
       <div className="min-h-0 flex-1 overflow-hidden">
         <div className="mx-auto w-full max-w-3xl space-y-6 px-4 py-8 sm:px-10 sm:py-12">
           <Skeleton className="h-7 w-2/5" />
@@ -405,6 +415,7 @@ export function DocumentViewer({
   onRestored,
   onUpdated,
   headerActions,
+  spaceBanner,
 }: DocumentViewerProps) {
   const me = useMemberProfile();
   const effectiveIsAdmin = isAdmin !== undefined ? isAdmin : me?.role === "admin";
@@ -1055,6 +1066,27 @@ export function DocumentViewer({
   const isEditMode = Boolean(canEnterEditMode && mode === "edit" && !navigating);
   isEditModeRef.current = isEditMode;
   const isEditableMarkdown = Boolean(kind === "markdown" && isEditMode);
+
+  const titleTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const titleBeforeFocusRef = useRef<string | null>(null);
+  const syncTitleHeight = useCallback(() => {
+    const el = titleTextareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, []);
+
+  useLayoutEffect(() => {
+    syncTitleHeight();
+  }, [titleDraft, isEditableMarkdown, doc?.id, syncTitleHeight]);
+
+  useEffect(() => {
+    const el = titleTextareaRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => syncTitleHeight());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [isEditableMarkdown, doc?.id, syncTitleHeight]);
 
   // When transitioning View <-> Edit mode, flush pending edits when leaving Edit
   // mode and hydrate cleanly from the saved draft or published document when entering.
@@ -1922,6 +1954,7 @@ export function DocumentViewer({
         sidebarCollapsed={sidebarCollapsed}
         onToggleSidebar={onToggleSidebar}
         onBack={onBack}
+        spaceBanner={spaceBanner}
       />
     );
   }
@@ -1929,21 +1962,23 @@ export function DocumentViewer({
   if (error || !detail || !doc) {
     return (
       <div className="flex min-h-0 flex-1 flex-col bg-background">
-        {onBack && (
-          <div
-            {...titleBarDragDeep}
-            className={`flex shrink-0 items-center border-b border-border/70 px-3 md:hidden ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
-          >
+        <header
+          {...titleBarDragDeep}
+          className={`flex shrink-0 items-center gap-1.5 border-b border-border/70 px-3 sm:px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
+        >
+          <MobileShellHeaderLeading />
+          {onBack && (
             <button
               type="button"
               onClick={onBack}
-              className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground"
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground md:hidden"
             >
               <Icon icon={ArrowLeft02Icon} className="size-4" />
               <FadeText>{rootTitle}</FadeText>
             </button>
-          </div>
-        )}
+          )}
+        </header>
+        {spaceBanner}
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center sm:p-8">
           <Icon icon={AlertCircleIcon} className="size-6 text-destructive" />
           <p className="text-base font-semibold text-foreground">Document unavailable</p>
@@ -2187,8 +2222,9 @@ export function DocumentViewer({
         }}
         className={`flex shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border/70 bg-background px-3 sm:px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
       >
-        {/* Left: Mobile back / Desktop sidebar toggle + Breadcrumbs + Title + Chevron Menu */}
+        {/* Left: Mobile drawer / macOS traffic-light spacer + Mobile back / Desktop sidebar toggle + Breadcrumbs + Title + Chevron Menu */}
         <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+          <MobileShellHeaderLeading />
           {onBack && (
             <button
               type="button"
@@ -2416,6 +2452,8 @@ export function DocumentViewer({
 
       <div className="relative flex min-h-0 flex-1 flex-col">
         {navigating && <NavigationProgress label="Loading document" />}
+
+        {spaceBanner}
 
         {/* Trash Banner (read-only view for soft-deleted page) */}
         {isDocTrashed && (
@@ -2653,24 +2691,42 @@ export function DocumentViewer({
 
                   {/* Borderless inline page title — owned independently of body content */}
                   {isEditableMarkdown ? (
-                    <input
-                      type="text"
+                    <textarea
+                      ref={titleTextareaRef}
+                      rows={1}
                       aria-label="Page title"
                       value={titleDraft}
                       maxLength={240}
                       placeholder="Untitled"
-                      onChange={(e) => handleMarkdownTitleChange(e.target.value)}
+                      onFocus={() => {
+                        titleBeforeFocusRef.current = titleDraft;
+                      }}
+                      onChange={(e) => {
+                        const next = e.target.value.replace(/[\r\n]+/g, " ");
+                        handleMarkdownTitleChange(next);
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === "Enter") {
                           e.preventDefault();
                           const pm = editorSurfaceRef.current?.querySelector<HTMLElement>(".guild-tiptap");
-                          pm?.focus();
+                          if (pm) {
+                            pm.focus();
+                          } else {
+                            e.currentTarget.blur();
+                          }
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          const revertTitle = titleBeforeFocusRef.current ?? lastSavedDraftTitleRef.current ?? doc.title;
+                          if (revertTitle !== titleDraft) {
+                            handleMarkdownTitleChange(revertTitle);
+                          }
+                          e.currentTarget.blur();
                         }
                       }}
-                      className="guild-inline-title mb-4 w-full text-2xl placeholder:text-muted-foreground/40"
+                      className="guild-inline-title mb-4 block w-full resize-none overflow-hidden whitespace-pre-wrap break-words text-2xl outline-none placeholder:text-muted-foreground/40"
                     />
                   ) : (
-                    <h1 className="guild-inline-title mb-4 text-2xl">{doc.title}</h1>
+                    <h1 className="guild-inline-title mb-4 break-words text-2xl">{doc.title}</h1>
                   )}
 
                   {/* Lazy-loaded TipTap Rich Markdown Editor */}
@@ -2875,7 +2931,7 @@ export function DocumentViewer({
               </div>
             </div>
 
-            <div data-scrollable className="relative min-h-0 flex-1 overflow-auto p-6 sm:p-10">
+            <div data-scrollable className="relative min-h-0 flex-1 overflow-auto overscroll-none p-6 sm:p-10">
               {!imageUrl && <NavigationProgress label="Loading image" />}
               <div className="flex min-h-full items-center justify-center">
                 {imageUrl ? (
@@ -2895,7 +2951,7 @@ export function DocumentViewer({
         ) : kind === "code" ? (
           <div className="flex min-h-0 flex-1 flex-col">
             {activeHighlightChunk && <CitedChunkChip chunk={activeHighlightChunk} onClear={clearCitation} />}
-            <div data-scrollable className="min-h-0 flex-1 overflow-auto px-4 py-6 sm:px-8 sm:py-8">
+            <div data-scrollable className="min-h-0 flex-1 overflow-auto overscroll-none px-4 py-6 sm:px-8 sm:py-8">
               <div className="mx-auto min-w-0 max-w-4xl space-y-4">
                 <div className="overflow-hidden rounded-xl border border-border bg-card">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-muted/25 px-4 py-2">
@@ -2946,7 +3002,7 @@ export function DocumentViewer({
           /* Office Documents (Word, PowerPoint, RTF, ODT) */
           <div className="flex min-h-0 flex-1 flex-col">
             {activeHighlightChunk && <CitedChunkChip chunk={activeHighlightChunk} onClear={clearCitation} />}
-            <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-10 sm:py-10">
+            <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none px-4 py-6 sm:px-10 sm:py-10">
               <div className="mx-auto min-w-0 max-w-3xl space-y-6">
                 {/* Discreet Original File Strip */}
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-muted/20 px-4 py-2.5 text-sm text-muted-foreground">

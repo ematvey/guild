@@ -69,8 +69,8 @@ import { Input } from "@guild/ui/components/input";
 import { NavigationProgress, Skeleton, SkeletonRows } from "@guild/ui/components/skeleton";
 import { Textarea } from "@guild/ui/components/textarea";
 import { Spinner } from "@guild/ui/components/spinner";
-import { PageHeader } from "../../components/page-header";
-import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
+import { CAPTION_BUTTONS_INSET, RAIL_TRAFFIC_LIGHTS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
+import { MobileShellHeaderLeading } from "../thread/surfaces/mobile-shell-context";
 import {
   createSpace,
   createSpaceFolder,
@@ -116,7 +116,9 @@ import {
   INTERNAL_DOC_DRAG_MIME,
   MoveToFolderDialog,
   type MoveTarget,
+  notifySpaceWorkspaceChanged,
   SpaceSidebar,
+  subscribeSpaceWorkspaceChanged,
 } from "./SpaceSidebar";
 import { SPACES_HOME, type SpaceDocPanel, type SpacesFilter, type SpacesRoute } from "./spaces-route";
 import {
@@ -654,6 +656,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchSeqRef = useRef(0);
 
   const activeFilter: "all" | "editable" = route.filter === "editable" ? "editable" : "all";
   const activeSpaces = useMemo(() => spaces.filter((s) => !s.deleted_at), [spaces]);
@@ -688,25 +691,9 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
     setQueryInput((prev) => (prev.trim() === nextQ ? prev : nextQ));
   }, [route.q]);
 
-  // Cmd/Ctrl+K focuses the global space search input.
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        const active = document.activeElement;
-        if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
-          if (active !== searchInputRef.current) return;
-        }
-        e.preventDefault();
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
-
   // Execute global hybrid RAG search whenever query settles.
   const runSearch = useCallback(async (q: string) => {
+    const seq = ++searchSeqRef.current;
     const trimmed = q.trim();
     if (trimmed.length < 2) {
       setSearchResult(null);
@@ -718,11 +705,13 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
     setSearchError(null);
     try {
       const res = await searchSpaces({ query: trimmed, limit: 15 });
+      if (searchSeqRef.current !== seq) return;
       setSearchResult(res);
     } catch (err: unknown) {
+      if (searchSeqRef.current !== seq) return;
       setSearchError(err instanceof Error ? err.message : "Search failed.");
     } finally {
-      setSearching(false);
+      if (searchSeqRef.current === seq) setSearching(false);
     }
   }, []);
 
@@ -896,50 +885,53 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
+      <header
+        {...titleBarDragDeep}
+        className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-background px-3 sm:px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
+      >
+        <div className="flex min-w-0 items-center gap-1.5">
+          <MobileShellHeaderLeading />
+          <h1 className="text-sm font-semibold text-foreground">Spaces</h1>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          {canCreate && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="New space"
+              title="New space"
+              onClick={() => setCreateOpen(true)}
+              className="size-8"
+            >
+              <Icon icon={Add01Icon} className="size-4" />
+            </Button>
+          )}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="Spaces options"
+                title="Spaces options"
+                className="size-8 text-muted-foreground hover:text-foreground"
+              >
+                <Icon icon={MoreHorizontalIcon} className="size-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-48">
+              <DropdownMenuItem onSelect={toggleShowDeleted} className="text-sm">
+                <Icon icon={Delete02Icon} className="size-3.5" />
+                <span>Show deleted</span>
+                {showDeleted && <Icon icon={Tick02Icon} className="ml-auto size-3.5" />}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </header>
       <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
-        <PageHeader
-          variant="work"
-          title="Spaces"
-          actions={
-            <div className="flex items-center gap-1">
-              {canCreate && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  aria-label="New space"
-                  title="New space"
-                  onClick={() => setCreateOpen(true)}
-                >
-                  <Icon icon={Add01Icon} />
-                </Button>
-              )}
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    aria-label="Spaces options"
-                    title="Spaces options"
-                    className="text-muted-foreground hover:text-foreground"
-                  >
-                    <Icon icon={MoreHorizontalIcon} />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-48">
-                  <DropdownMenuItem onSelect={toggleShowDeleted} className="text-sm">
-                    <Icon icon={Delete02Icon} className="size-3.5" />
-                    <span>Show deleted</span>
-                    {showDeleted && <Icon icon={Tick02Icon} className="ml-auto size-3.5" />}
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-          }
-        />
-
-        <div className="work-page-content space-y-6 pb-14">
+        <div className="work-page-content space-y-6 pt-6 pb-14">
           <p className="text-sm text-muted-foreground">
             Write pages, organize documents, and search shared knowledge with citations.
           </p>
@@ -980,7 +972,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
               />
               <div className="absolute right-2.5 top-1/2 flex -translate-y-1/2 items-center gap-1.5">
                 {searching && <Spinner className="size-4 text-muted-foreground" />}
-                {queryInput ? (
+                {queryInput && (
                   <button
                     type="button"
                     aria-label="Clear search"
@@ -994,10 +986,6 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                   >
                     <Icon icon={Cancel01Icon} className="size-4" />
                   </button>
-                ) : (
-                  <kbd className="pointer-events-none hidden select-none items-center gap-0.5 rounded-md border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-sm text-muted-foreground sm:inline-flex">
-                    ⌘K
-                  </kbd>
                 )}
               </div>
             </form>
@@ -1506,40 +1494,43 @@ export function SpaceWorkspaceSkeleton({
   return (
     <div aria-busy="true" className="relative flex h-full min-h-0 flex-1 overflow-hidden bg-background">
       <NavigationProgress label={label} />
-      <aside
-        aria-hidden="true"
-        className={`${
-          hasOpenDoc ? "hidden md:flex" : "flex w-full md:flex"
-        } min-h-0 shrink-0 flex-col border-r border-border bg-sidebar/40 md:w-[264px]`}
-      >
-        <div
-          {...titleBarDragDeep}
-          className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 ${TOP_ROW}`}
+      {isProject && (
+        <aside
+          aria-hidden="true"
+          className={`${
+            hasOpenDoc ? "hidden md:flex" : "flex w-full md:flex"
+          } min-h-0 shrink-0 flex-col border-r border-border bg-sidebar/40 md:w-[264px]`}
         >
-          <Skeleton className="h-4 w-32" />
-        </div>
-        <div className="space-y-3 px-3 py-4">
-          <Skeleton className="h-3 w-14" />
-          <Skeleton className="h-3.5 w-4/5" />
-          <Skeleton className="h-3.5 w-3/5" />
-          <Skeleton className="h-3.5 w-2/3" />
-          <Skeleton className="h-3.5 w-1/2" />
-        </div>
-      </aside>
+          <div
+            {...titleBarDragDeep}
+            className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 ${TOP_ROW}`}
+          >
+            <Skeleton className="h-4 w-32" />
+          </div>
+          <div className="space-y-3 px-3 py-4">
+            <Skeleton className="h-3 w-14" />
+            <Skeleton className="h-3.5 w-4/5" />
+            <Skeleton className="h-3.5 w-3/5" />
+            <Skeleton className="h-3.5 w-2/3" />
+            <Skeleton className="h-3.5 w-1/2" />
+          </div>
+        </aside>
+      )}
       <div
         aria-hidden="true"
         className={
-          hasOpenDoc
+          !isProject || hasOpenDoc
             ? "flex min-h-0 min-w-0 flex-1 flex-col bg-background"
             : "hidden min-h-0 min-w-0 flex-col bg-background md:flex md:flex-1"
         }
       >
         <div
           {...(!isProject ? titleBarDragDeep : {})}
-          className={`flex shrink-0 items-center border-b border-border/70 px-4 ${
+          className={`flex shrink-0 items-center gap-1.5 border-b border-border/70 px-3 sm:px-4 ${
             isProject ? "h-11" : `${TOP_ROW} ${CAPTION_BUTTONS_INSET}`
           }`}
         >
+          {!isProject && <MobileShellHeaderLeading />}
           <Skeleton className="h-3.5 w-36" />
         </div>
         <div className="min-h-0 flex-1 overflow-hidden">
@@ -1645,6 +1636,7 @@ export function SpaceWorkspace({
   const [newFolderParentId, setNewFolderParentId] = useState<string | null | undefined>(undefined);
   const [renamingFolder, setRenamingFolder] = useState<SpaceFolder | null>(null);
   const [deletingFolder, setDeletingFolder] = useState<SpaceFolder | null>(null);
+  const [deletingFolderBusy, setDeletingFolderBusy] = useState(false);
   const [overviewMoveTarget, setOverviewMoveTarget] = useState<MoveTarget | null>(null);
   const [overviewContext, setOverviewContext] = useState<
     | { kind: "folder"; folder: SpaceFolder; point: ContextMenuPoint }
@@ -1700,6 +1692,7 @@ export function SpaceWorkspace({
         if (docPrefetch) await docPrefetch;
         if (seq !== workspaceFetchSeqRef.current || epoch !== getSpacesCacheEpoch()) return;
         setCachedSpaceWorkspace(spaceId, showDeleted, res, epoch);
+        notifySpaceWorkspaceChanged(spaceId);
         if (opts?.resetSearchOnCommit) {
           setFilterText("");
           setInSpaceHits(null);
@@ -1821,6 +1814,17 @@ export function SpaceWorkspace({
       }
     });
   }, [spaceId, isProject, docId, folderId, showDeleted, activeRoute.showDeleted, onBack, onNavigate]);
+
+  // Keep synchronized when ActiveSpaceSidebarPanel (in ThreadSidebar) mutates the same space.
+  useEffect(() => {
+    return subscribeSpaceWorkspaceChanged((changedSpaceId) => {
+      if (changedSpaceId !== spaceId) return;
+      const latest = getCachedSpaceWorkspace(spaceId, showDeleted);
+      if (latest) {
+        setDetail(latest);
+      }
+    });
+  }, [spaceId, showDeleted]);
 
   const workspaceFrozen = navigating || isSwitchingSpace;
   const folders = detail?.folders ?? [];
@@ -2093,6 +2097,7 @@ export function SpaceWorkspace({
               }),
             };
       setCachedSpaceWorkspace(prev.space.id, showDeleted, next);
+      notifySpaceWorkspaceChanged(prev.space.id);
       return next;
     });
 
@@ -2342,7 +2347,8 @@ export function SpaceWorkspace({
   };
 
   const handleDeleteFolder = async () => {
-    if (workspaceFrozen || !deletingFolder) return;
+    if (workspaceFrozen || !deletingFolder || deletingFolderBusy) return;
+    setDeletingFolderBusy(true);
     try {
       await deleteSpaceFolder(spaceId, deletingFolder.id);
       const wasActive = folderId === deletingFolder.id;
@@ -2354,6 +2360,8 @@ export function SpaceWorkspace({
       toast.error("Could not delete folder", {
         description: err instanceof Error ? err.message : String(err),
       });
+    } finally {
+      setDeletingFolderBusy(false);
     }
   };
 
@@ -2363,23 +2371,34 @@ export function SpaceWorkspace({
 
   if (error || !detail || !space) {
     return (
-      <div className="flex h-full min-h-0 flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-        <Icon icon={AlertCircleIcon} className="size-6 text-destructive" />
-        <p className="text-base font-semibold text-foreground">
-          {isProject ? "Workspace unavailable" : "Space not found"}
-        </p>
-        <p className="max-w-sm text-sm text-muted-foreground">
-          {error ??
-            (isProject
-              ? "This workspace could not be loaded or you may no longer have access."
-              : "This space may have been deleted or you may no longer have access.")}
-        </p>
-        {onBack && (
-          <Button type="button" variant="outline" size="sm" onClick={onBack}>
-            <Icon icon={ArrowLeft02Icon} className="size-4" />
-            {isProject ? "Back" : "All spaces"}
-          </Button>
+      <div className="flex h-full min-h-0 flex-1 flex-col bg-background">
+        {!isProject && (
+          <header
+            {...titleBarDragDeep}
+            className={`flex shrink-0 items-center gap-1.5 border-b border-border/70 px-3 sm:px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
+          >
+            <MobileShellHeaderLeading />
+            <span className="text-sm font-semibold text-foreground">Spaces</span>
+          </header>
         )}
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+          <Icon icon={AlertCircleIcon} className="size-6 text-destructive" />
+          <p className="text-base font-semibold text-foreground">
+            {isProject ? "Workspace unavailable" : "Space not found"}
+          </p>
+          <p className="max-w-sm text-sm text-muted-foreground">
+            {error ??
+              (isProject
+                ? "This workspace could not be loaded or you may no longer have access."
+                : "This space may have been deleted or you may no longer have access.")}
+          </p>
+          {onBack && (
+            <Button type="button" variant="outline" size="sm" onClick={onBack}>
+              <Icon icon={ArrowLeft02Icon} className="size-4" />
+              {isProject ? "Back" : "All spaces"}
+            </Button>
+          )}
+        </div>
       </div>
     );
   }
@@ -2405,6 +2424,50 @@ export function SpaceWorkspace({
   const readmeDoc = overviewDocs.find((d) => isReadmeDocument(d)) ?? null;
   const accessLabel = resolveAccessSummary(space);
 
+  const trashedSpaceBanner = isSpaceTrashed ? (
+    <div
+      role="status"
+      className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-destructive/25 bg-destructive/5 px-4 py-2 text-sm text-foreground"
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        <Icon icon={Delete02Icon} className="size-4 shrink-0 text-destructive" aria-hidden="true" />
+        <span className="min-w-0">
+          This space is in trash
+          {space.deleted_at ? ` · Deleted ${relativeTime(space.deleted_at)}` : ""}
+          {space.deleted_by_name ? ` by ${space.deleted_by_name}` : ""}
+        </span>
+      </div>
+      <div className="flex shrink-0 items-center gap-2">
+        {space.can_manage && !workspaceFrozen && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={restoringSpace}
+            onClick={() => void handleRestoreSpace()}
+            className="h-7 gap-1.5 px-2.5 text-sm"
+          >
+            {restoringSpace ? <Spinner className="size-3.5" /> : <Icon icon={RotateCcwIcon} className="size-3.5" />}
+            Restore space
+          </Button>
+        )}
+        {canPermanentlyDeleteSpace && (
+          <Button
+            type="button"
+            variant="destructive"
+            size="sm"
+            disabled={permanentDeletingSpace}
+            onClick={() => setPermanentDeleteSpaceOpen(true)}
+            className="h-7 gap-1.5 px-2.5 text-sm"
+          >
+            <Icon icon={Delete02Icon} className="size-3.5" />
+            Delete permanently
+          </Button>
+        )}
+      </div>
+    </div>
+  ) : null;
+
   return (
     <div
       className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background"
@@ -2418,50 +2481,6 @@ export function SpaceWorkspace({
       onDrop={(e) => void handleDrop(e)}
     >
       {navigating && <NavigationProgress label={isProject ? "Loading workspace" : "Loading space"} />}
-      {/* Trashed Space Banner */}
-      {isSpaceTrashed && (
-        <div
-          role="status"
-          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-destructive/25 bg-destructive/5 px-4 py-2 text-sm text-foreground"
-        >
-          <div className="flex min-w-0 items-center gap-2">
-            <Icon icon={Delete02Icon} className="size-4 shrink-0 text-destructive" aria-hidden="true" />
-            <span className="min-w-0">
-              This space is in trash
-              {space.deleted_at ? ` · Deleted ${relativeTime(space.deleted_at)}` : ""}
-              {space.deleted_by_name ? ` by ${space.deleted_by_name}` : ""}
-            </span>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            {space.can_manage && !workspaceFrozen && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={restoringSpace}
-                onClick={() => void handleRestoreSpace()}
-                className="h-7 gap-1.5 px-2.5 text-sm"
-              >
-                {restoringSpace ? <Spinner className="size-3.5" /> : <Icon icon={RotateCcwIcon} className="size-3.5" />}
-                Restore space
-              </Button>
-            )}
-            {canPermanentlyDeleteSpace && (
-              <Button
-                type="button"
-                variant="destructive"
-                size="sm"
-                disabled={permanentDeletingSpace}
-                onClick={() => setPermanentDeleteSpaceOpen(true)}
-                className="h-7 gap-1.5 px-2.5 text-sm"
-              >
-                <Icon icon={Delete02Icon} className="size-3.5" />
-                Delete permanently
-              </Button>
-            )}
-          </div>
-        </div>
-      )}
 
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {/* Hidden file & folder upload inputs */}
@@ -2519,67 +2538,69 @@ export function SpaceWorkspace({
           </div>
         )}
 
-        {/* Resizable Collapsible Notion/Confluence Sidebar */}
-        <SpaceSidebar
-          space={displayedSpace}
-          displayTitle={effectiveTitle}
-          surface={surface}
-          folders={folders}
-          documents={documents}
-          selectedFolderId={displayedFolderId}
-          selectedDocId={displayedDocId}
-          hasOpenDoc={hasOpenDoc}
-          collapsed={sidebarCollapsed}
-          onToggleCollapsed={() => setSidebarCollapsed((c) => !c)}
-          expandedFolders={expandedFolders}
-          onToggleFolderExpanded={(fid) => setExpandedFolders((prev) => ({ ...prev, [fid]: !prev[fid] }))}
-          onEnsureFolderExpanded={(fid) => setExpandedFolders((prev) => (prev[fid] ? prev : { ...prev, [fid]: true }))}
-          onSetAllFoldersExpanded={handleSetAllFoldersExpanded}
-          filterText={filterText}
-          onFilterTextChange={setFilterText}
-          debouncedFilter={debouncedFilter}
-          inSpaceHits={inSpaceHits}
-          inSpaceSearching={inSpaceSearching}
-          childrenFolders={childrenFolders}
-          childrenDocs={childrenDocs}
-          uploadProgress={uploadProgress}
-          creatingPage={creatingPage}
-          onBack={onBack}
-          onNavigate={onNavigate}
-          onOpenShare={!isProject && !workspaceFrozen ? () => setShareOpen(true) : undefined}
-          onOpenEditSpace={!isProject && !workspaceFrozen ? () => setEditSpaceOpen(true) : undefined}
-          onOpenDeleteSpace={!isProject && !workspaceFrozen ? () => setDeleteSpaceOpen(true) : undefined}
-          onCreateInstantPage={(fid) => void handleCreateInstantPage(fid)}
-          onTriggerUploadFiles={triggerUploadFiles}
-          onTriggerUploadFolder={triggerUploadFolder}
-          onOpenNewFolder={(pid) => {
-            if (!workspaceFrozen) setNewFolderParentId(pid);
-          }}
-          onRenameFolder={(f) => {
-            if (!workspaceFrozen) setRenamingFolder(f);
-          }}
-          onDeleteFolder={(f) => {
-            if (!workspaceFrozen) setDeletingFolder(f);
-          }}
-          onMoveDocument={(targetDocId, targetFolderId) => void handleMoveDocument(targetDocId, targetFolderId)}
-          onReorderItem={(payload) => void handleReorderTreeItem(payload)}
-          onDeleteDocument={(doc) => void handleDeleteDocument(doc)}
-          onReplaceDocument={triggerReplaceDocument}
-          showDeleted={activeRoute.showDeleted}
-          onToggleShowDeleted={!workspaceFrozen ? handleToggleShowDeleted : undefined}
-          isAdmin={isAdmin && !workspaceFrozen}
-          onRestoreDocument={(doc) => void handleRestoreDocument(doc)}
-          onPermanentDeleteDocument={(doc) => {
-            if (!workspaceFrozen) setPermanentDeleteDocTarget(doc);
-          }}
-          onRestoreSpace={!isProject && !workspaceFrozen ? () => void handleRestoreSpace() : undefined}
-          onPermanentDeleteSpace={!isProject && !workspaceFrozen ? () => setPermanentDeleteSpaceOpen(true) : undefined}
-        />
+        {/* Project-embedded tree sidebar only; standalone Spaces mount their tree inside ThreadSidebar */}
+        {isProject && (
+          <SpaceSidebar
+            space={displayedSpace}
+            displayTitle={effectiveTitle}
+            surface={surface}
+            folders={folders}
+            documents={documents}
+            selectedFolderId={displayedFolderId}
+            selectedDocId={displayedDocId}
+            hasOpenDoc={hasOpenDoc}
+            collapsed={sidebarCollapsed}
+            onToggleCollapsed={() => setSidebarCollapsed((c) => !c)}
+            expandedFolders={expandedFolders}
+            onToggleFolderExpanded={(fid) => setExpandedFolders((prev) => ({ ...prev, [fid]: !prev[fid] }))}
+            onEnsureFolderExpanded={(fid) => setExpandedFolders((prev) => (prev[fid] ? prev : { ...prev, [fid]: true }))}
+            onSetAllFoldersExpanded={handleSetAllFoldersExpanded}
+            filterText={filterText}
+            onFilterTextChange={setFilterText}
+            debouncedFilter={debouncedFilter}
+            inSpaceHits={inSpaceHits}
+            inSpaceSearching={inSpaceSearching}
+            childrenFolders={childrenFolders}
+            childrenDocs={childrenDocs}
+            uploadProgress={uploadProgress}
+            creatingPage={creatingPage}
+            onBack={onBack}
+            onNavigate={onNavigate}
+            onOpenShare={undefined}
+            onOpenEditSpace={undefined}
+            onOpenDeleteSpace={undefined}
+            onCreateInstantPage={(fid) => void handleCreateInstantPage(fid)}
+            onTriggerUploadFiles={triggerUploadFiles}
+            onTriggerUploadFolder={triggerUploadFolder}
+            onOpenNewFolder={(pid) => {
+              if (!workspaceFrozen) setNewFolderParentId(pid);
+            }}
+            onRenameFolder={(f) => {
+              if (!workspaceFrozen) setRenamingFolder(f);
+            }}
+            onDeleteFolder={(f) => {
+              if (!workspaceFrozen) setDeletingFolder(f);
+            }}
+            onMoveDocument={(targetDocId, targetFolderId) => void handleMoveDocument(targetDocId, targetFolderId)}
+            onReorderItem={(payload) => void handleReorderTreeItem(payload)}
+            onDeleteDocument={(doc) => void handleDeleteDocument(doc)}
+            onReplaceDocument={triggerReplaceDocument}
+            showDeleted={activeRoute.showDeleted}
+            onToggleShowDeleted={!workspaceFrozen ? handleToggleShowDeleted : undefined}
+            isAdmin={isAdmin && !workspaceFrozen}
+            onRestoreDocument={(doc) => void handleRestoreDocument(doc)}
+            onPermanentDeleteDocument={(doc) => {
+              if (!workspaceFrozen) setPermanentDeleteDocTarget(doc);
+            }}
+            onRestoreSpace={undefined}
+            onPermanentDeleteSpace={undefined}
+          />
+        )}
 
-        {/* Main Canvas (full-width detail on mobile when doc is open; hidden on mobile when browsing tree) */}
+        {/* Main Canvas */}
         <main
           className={
-            hasOpenDoc
+            !isProject || hasOpenDoc
               ? "flex min-h-0 min-w-0 flex-1 flex-col bg-background"
               : "hidden min-h-0 min-w-0 flex-col bg-background md:flex md:flex-1"
           }
@@ -2601,8 +2622,8 @@ export function SpaceWorkspace({
               showDeleted={activeRoute.showDeleted}
               isAdmin={isAdmin}
               spaceDeleted={isSpaceTrashed}
-              sidebarCollapsed={sidebarCollapsed}
-              onToggleSidebar={() => setSidebarCollapsed((c) => !c)}
+              sidebarCollapsed={isProject ? sidebarCollapsed : false}
+              onToggleSidebar={isProject ? () => setSidebarCollapsed((c) => !c) : undefined}
               onOpenShare={!isProject && !workspaceFrozen ? () => setShareOpen(true) : undefined}
               onBack={() => onNavigate({ spaceId: displayedSpaceId, folderId: displayedFolderId, docId: null })}
               onNavigate={onNavigate}
@@ -2610,6 +2631,7 @@ export function SpaceWorkspace({
               onRestored={() => void fetchWorkspace()}
               onUpdated={() => void fetchWorkspace()}
               headerActions={headerActions}
+              spaceBanner={trashedSpaceBanner}
             />
           ) : (
             <div className="flex min-h-0 flex-1 flex-col">
@@ -2618,14 +2640,15 @@ export function SpaceWorkspace({
                 {...titleBarDragDeep}
                 className={`flex shrink-0 items-center gap-1.5 border-b border-border/70 px-3 sm:px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
               >
-                {sidebarCollapsed && (
+                {!isProject && <MobileShellHeaderLeading />}
+                {isProject && sidebarCollapsed && (
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon"
                     onClick={() => setSidebarCollapsed(false)}
-                    title={isProject ? "Show workspace tree" : "Show space tree"}
-                    aria-label={isProject ? "Show workspace tree" : "Show space tree"}
+                    title="Show workspace tree"
+                    aria-label="Show workspace tree"
                     className="size-7 shrink-0 text-muted-foreground hover:text-foreground"
                   >
                     <Icon icon={ArrowRightDoubleIcon} className="size-4" />
@@ -2792,8 +2815,10 @@ export function SpaceWorkspace({
                 {headerActions && <div className="ml-auto flex shrink-0 items-center gap-2">{headerActions}</div>}
               </header>
 
+              {trashedSpaceBanner}
+
               {/* Folder Overview / Auto-Displayed README */}
-              <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-6 py-8 sm:px-10 sm:py-10">
+              <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none px-6 py-8 sm:px-10 sm:py-10">
                 <div className="mx-auto max-w-[var(--work-column-width,56rem)] space-y-8">
                   {/* Calm Folder Title & Quick Actions */}
                   <div className="flex flex-wrap items-start justify-between gap-4">
@@ -3317,7 +3342,12 @@ export function SpaceWorkspace({
           onSubmit={handleRenameFolder}
         />
 
-        <AlertDialog open={deletingFolder !== null} onOpenChange={(open) => !open && setDeletingFolder(null)}>
+        <AlertDialog
+          open={deletingFolder !== null}
+          onOpenChange={(open) => {
+            if (!open && !deletingFolderBusy) setDeletingFolder(null);
+          }}
+        >
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>Delete folder “{deletingFolder?.name}”?</AlertDialogTitle>
@@ -3326,21 +3356,864 @@ export function SpaceWorkspace({
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
-              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogCancel disabled={deletingFolderBusy}>Cancel</AlertDialogCancel>
               <AlertDialogAction
+                disabled={deletingFolderBusy}
                 onClick={(e) => {
                   e.preventDefault();
                   void handleDeleteFolder();
                 }}
                 className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
               >
-                Delete folder
+                {deletingFolderBusy ? "Deleting…" : "Delete folder"}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
       </div>
     </div>
+  );
+}
+
+// --- Embedded Active Space Sidebar Panel (mounted inside ThreadSidebar) ---
+
+export function ActiveSpaceSidebarPanel({
+  spaceId,
+  folderId = null,
+  docId = null,
+  showDeleted = false,
+  trailingHeaderActions,
+  onBackToSpaces,
+  onNavigate,
+}: {
+  spaceId: string;
+  folderId?: string | null;
+  docId?: string | null;
+  showDeleted?: boolean;
+  trailingHeaderActions?: ReactNode;
+  onBackToSpaces: () => void;
+  onNavigate: (next: SpaceWorkspaceNavigateTarget, opts?: { replace?: boolean }) => void;
+}) {
+  const me = useMemberProfile();
+  const isAdmin = me?.role === "admin";
+  const { spaces } = useSpaces();
+  const fallbackSpaceName = useMemo(
+    () => spaces.find((s) => s.id === spaceId)?.name ?? "Space",
+    [spaces, spaceId],
+  );
+
+  const [detail, setDetail] = useState<SpaceDetail | null>(() => getCachedSpaceWorkspace(spaceId, showDeleted));
+  const [loadFailed, setLoadFailed] = useState(false);
+  const detailRef = useRef<SpaceDetail | null>(detail);
+  detailRef.current = detail;
+  const fetchSeqRef = useRef(0);
+
+  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
+  const [filterText, setFilterText] = useState("");
+  const debouncedFilter = useDebounced(filterText.trim(), 300);
+  const [inSpaceHits, setInSpaceHits] = useState<SpaceSearchHit[] | null>(null);
+  const [inSpaceSearching, setInSpaceSearching] = useState(false);
+
+  const [shareOpen, setShareOpen] = useState(false);
+  const [editSpaceOpen, setEditSpaceOpen] = useState(false);
+  const [deleteSpaceOpen, setDeleteSpaceOpen] = useState(false);
+  const [deletingSpace, setDeletingSpace] = useState(false);
+  const [permanentDeleteSpaceOpen, setPermanentDeleteSpaceOpen] = useState(false);
+  const [permanentDeletingSpace, setPermanentDeletingSpace] = useState(false);
+  const [permanentDeleteDocTarget, setPermanentDeleteDocTarget] = useState<SpaceDocument | null>(null);
+  const [permanentDeletingDoc, setPermanentDeletingDoc] = useState(false);
+  const [creatingPage, setCreatingPage] = useState(false);
+  const [newFolderParentId, setNewFolderParentId] = useState<string | null | undefined>(undefined);
+  const [renamingFolder, setRenamingFolder] = useState<SpaceFolder | null>(null);
+  const [deletingFolder, setDeletingFolder] = useState<SpaceFolder | null>(null);
+  const [deletingFolderBusy, setDeletingFolderBusy] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number; current: string } | null>(null);
+
+  const uploadTargetFolderRef = useRef<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceDocInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceTargetDocRef = useRef<SpaceDocument | null>(null);
+
+  useEffect(() => {
+    const el = folderInputRef.current;
+    if (el) {
+      el.setAttribute("webkitdirectory", "");
+      el.setAttribute("directory", "");
+    }
+  }, []);
+
+  const fetchWorkspace = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
+    const epoch = getSpacesCacheEpoch();
+    try {
+      const res = showDeleted ? await getSpace(spaceId, { includeDeleted: true }) : await getSpace(spaceId);
+      if (seq !== fetchSeqRef.current || epoch !== getSpacesCacheEpoch()) return;
+      setCachedSpaceWorkspace(spaceId, showDeleted, res, epoch);
+      notifySpaceWorkspaceChanged(spaceId);
+      setLoadFailed(false);
+      setDetail(res);
+    } catch {
+      if (seq !== fetchSeqRef.current || epoch !== getSpacesCacheEpoch()) return;
+      setLoadFailed(true);
+    }
+  }, [spaceId, showDeleted]);
+
+  useEffect(() => {
+    setShareOpen(false);
+    setEditSpaceOpen(false);
+    setDeleteSpaceOpen(false);
+    setPermanentDeleteSpaceOpen(false);
+    setPermanentDeleteDocTarget(null);
+    setNewFolderParentId(undefined);
+    setRenamingFolder(null);
+    setDeletingFolder(null);
+  }, [spaceId]);
+
+  useEffect(() => {
+    setFilterText("");
+    setInSpaceHits(null);
+    setLoadFailed(false);
+    const cached = getCachedSpaceWorkspace(spaceId, showDeleted);
+    setDetail(cached);
+    if (!cached || !isCachedSpaceWorkspaceFresh(spaceId, showDeleted)) {
+      void fetchWorkspace();
+    }
+    return () => {
+      fetchSeqRef.current += 1;
+    };
+  }, [spaceId, showDeleted, fetchWorkspace]);
+
+  useEffect(() => {
+    return subscribeSpaceEvents((event) => {
+      if (event.space_id !== spaceId) return;
+      if (event.kind === "space_deleted" && !(showDeleted && event.space?.deleted_at)) {
+        setDetail(null);
+        setLoadFailed(true);
+        return;
+      }
+      setDetail((prev) => (prev ? mergeSpaceEventWorkspace(prev, event, { showDeleted }) : prev));
+    });
+  }, [spaceId, showDeleted]);
+
+  useEffect(() => {
+    return subscribeSpaceWorkspaceChanged((changedSpaceId) => {
+      if (changedSpaceId !== spaceId) return;
+      const latest = getCachedSpaceWorkspace(spaceId, showDeleted);
+      if (latest) {
+        setLoadFailed(false);
+        setDetail(latest);
+      }
+    });
+  }, [spaceId, showDeleted]);
+
+  const space = detail?.space ?? null;
+  const folders = detail?.folders ?? [];
+  const documents = detail?.documents ?? [];
+  const activeDocuments = useMemo(() => documents.filter((d) => !d.deleted_at), [documents]);
+  const isSpaceTrashed = Boolean(space?.deleted_at);
+  const canEditActive = Boolean(space?.can_edit && !isSpaceTrashed);
+
+  useEffect(() => {
+    if (debouncedFilter.length < 2) {
+      setInSpaceHits(null);
+      setInSpaceSearching(false);
+      return;
+    }
+    let dead = false;
+    setInSpaceSearching(true);
+    searchSpaces({ query: debouncedFilter, space_ids: [spaceId], limit: 8 })
+      .then((res) => {
+        if (!dead) setInSpaceHits(res.hits);
+      })
+      .catch(() => {
+        if (!dead) setInSpaceHits(null);
+      })
+      .finally(() => {
+        if (!dead) setInSpaceSearching(false);
+      });
+    return () => {
+      dead = true;
+    };
+  }, [debouncedFilter, spaceId]);
+
+  const folderById = useMemo(() => {
+    const map = new Map<string, SpaceFolder>();
+    for (const f of folders) map.set(f.id, f);
+    return map;
+  }, [folders]);
+
+  const activeDoc = useMemo(
+    () => (docId ? (documents.find((d) => d.id === docId) ?? null) : null),
+    [documents, docId],
+  );
+  const activeFolderId = folderId ?? activeDoc?.folder_id ?? null;
+
+  useEffect(() => {
+    if (!activeFolderId) return;
+    const chain: string[] = [];
+    let cur: string | null = activeFolderId;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      const f = folderById.get(cur);
+      if (!f) break;
+      chain.push(f.id);
+      cur = f.parent_id;
+    }
+    if (chain.length === 0) return;
+    setExpandedFolders((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const id of chain) {
+        if (!next[id]) {
+          next[id] = true;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [activeFolderId, folderById]);
+
+  const needle = filterText.trim().toLowerCase();
+  const matchingFolderIds = useMemo(() => {
+    if (!needle) return null;
+    const set = new Set<string>();
+    const markAncestors = (fid: string | null) => {
+      let cur = fid;
+      while (cur && !set.has(cur)) {
+        set.add(cur);
+        cur = folderById.get(cur)?.parent_id ?? null;
+      }
+    };
+    for (const f of folders) {
+      if (f.name.toLowerCase().includes(needle)) markAncestors(f.id);
+    }
+    for (const d of activeDocuments) {
+      if (`${d.title} ${d.filename}`.toLowerCase().includes(needle)) markAncestors(d.folder_id);
+    }
+    return set;
+  }, [needle, folders, activeDocuments, folderById]);
+
+  const childrenFolders = useCallback(
+    (parentId: string | null) =>
+      folders
+        .filter((f) => (f.parent_id ?? null) === parentId)
+        .filter((f) => !matchingFolderIds || matchingFolderIds.has(f.id))
+        .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.name.localeCompare(b.name)),
+    [folders, matchingFolderIds],
+  );
+
+  const childrenDocs = useCallback(
+    (targetFolderId: string | null) =>
+      activeDocuments
+        .filter((d) => (d.folder_id ?? null) === targetFolderId)
+        .filter((d) => !needle || `${d.title} ${d.filename}`.toLowerCase().includes(needle))
+        .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.title.localeCompare(b.title)),
+    [activeDocuments, needle],
+  );
+
+  const uploadItems = async (items: DroppedFileItem[], targetFolderId: string | null) => {
+    if (!canEditActive || items.length === 0) return;
+    setUploadProgress({ done: 0, total: items.length, current: items[0].file.name });
+    let succeeded = 0;
+    let lastDocId: string | null = null;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      setUploadProgress({ done: i, total: items.length, current: item.file.name });
+      try {
+        const uploaded = await uploadSpaceDocument(spaceId, item.file, {
+          folderId: targetFolderId,
+          relativePath: item.relativePath,
+        });
+        succeeded++;
+        lastDocId = uploaded.id;
+      } catch (err: unknown) {
+        toast.error(`Failed to upload ${item.file.name}`, {
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    setUploadProgress(null);
+    await fetchWorkspace();
+    if (succeeded > 0) {
+      toast.success(`Uploaded ${count(succeeded, "file")}`);
+      if (items.length === 1 && lastDocId) {
+        onNavigate({ spaceId, docId: lastDocId, folderId: null });
+      }
+    }
+  };
+
+  const handleCreateInstantPage = async (targetFolderId: string | null) => {
+    if (!canEditActive || creatingPage) return;
+    setCreatingPage(true);
+    try {
+      const created = await createSpaceMarkdown(spaceId, {
+        title: "Untitled",
+        folder_id: targetFolderId,
+        content: "",
+      });
+      if (targetFolderId) {
+        setExpandedFolders((prev) => ({ ...prev, [targetFolderId]: true }));
+      }
+      await fetchWorkspace();
+      onNavigate({ spaceId, docId: created.id, folderId: null, mode: "edit" });
+    } catch (err: unknown) {
+      toast.error("Could not create page", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setCreatingPage(false);
+    }
+  };
+
+  const handleMoveDocument = async (targetDocId: string, targetFolderId: string | null) => {
+    try {
+      await updateSpaceDocument(spaceId, targetDocId, {
+        folder_id: targetFolderId,
+        move_to_root: targetFolderId === null,
+      });
+      await fetchWorkspace();
+      const folderName = targetFolderId ? folderById.get(targetFolderId)?.name : space?.name;
+      toast.success(folderName ? `Moved to ${folderName}` : "Document moved");
+    } catch (err: unknown) {
+      toast.error("Could not move document", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handleReorderTreeItem = async (payload: {
+    kind: "folder" | "document";
+    id: string;
+    targetParentId: string | null;
+    orderedIds: string[];
+  }) => {
+    const orderMap = new Map<string, number>();
+    payload.orderedIds.forEach((id, idx) => {
+      orderMap.set(id, (idx + 1) * 10);
+    });
+    setDetail((prev) => {
+      if (!prev) return prev;
+      const next =
+        payload.kind === "folder"
+          ? {
+              ...prev,
+              folders: prev.folders.map((f) => {
+                const nextParent = f.id === payload.id ? payload.targetParentId : f.parent_id;
+                const nextOrder = orderMap.get(f.id);
+                if (nextParent === f.parent_id && nextOrder === undefined) return f;
+                return { ...f, parent_id: nextParent, sort_order: nextOrder ?? f.sort_order };
+              }),
+            }
+          : {
+              ...prev,
+              documents: prev.documents.map((d) => {
+                const nextFolder = d.id === payload.id ? payload.targetParentId : d.folder_id;
+                const nextOrder = orderMap.get(d.id);
+                if (nextFolder === d.folder_id && nextOrder === undefined) return d;
+                return { ...d, folder_id: nextFolder, sort_order: nextOrder ?? d.sort_order };
+              }),
+            };
+      setCachedSpaceWorkspace(prev.space.id, showDeleted, next);
+      notifySpaceWorkspaceChanged(prev.space.id);
+      return next;
+    });
+    try {
+      await reorderSpaceTreeItem(spaceId, {
+        kind: payload.kind,
+        id: payload.id,
+        target_parent_id: payload.targetParentId,
+        ordered_ids: payload.orderedIds,
+      });
+      await fetchWorkspace();
+    } catch (err: unknown) {
+      await fetchWorkspace();
+      toast.error("Could not reorder item", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handleRestoreDocument = async (doc: SpaceDocument) => {
+    try {
+      await restoreSpaceDocument(spaceId, doc.id);
+      await fetchWorkspace();
+      toast.success("Page restored", { description: doc.title });
+    } catch (err: unknown) {
+      toast.error("Could not restore page", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handleDeleteDocument = async (doc: SpaceDocument) => {
+    try {
+      await deleteSpaceDocument(spaceId, doc.id);
+      if (docId === doc.id) {
+        onNavigate(
+          doc.folder_id ? { spaceId, folderId: doc.folder_id, docId: null } : { spaceId, folderId: null, docId: null },
+          { replace: true },
+        );
+      }
+      await fetchWorkspace();
+      toast.success("Moved to trash", {
+        description: doc.title,
+        action: {
+          label: "Undo",
+          onClick: () => void handleRestoreDocument(doc),
+        },
+      });
+    } catch (err: unknown) {
+      toast.error("Could not move page to trash", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handlePermanentDeleteDocument = async () => {
+    if (!permanentDeleteDocTarget) return;
+    const target = permanentDeleteDocTarget;
+    setPermanentDeletingDoc(true);
+    try {
+      await deleteSpaceDocument(spaceId, target.id, { permanent: true });
+      setPermanentDeleteDocTarget(null);
+      if (docId === target.id) {
+        onNavigate(
+          target.folder_id
+            ? { spaceId, folderId: target.folder_id, docId: null }
+            : { spaceId, folderId: null, docId: null },
+          { replace: true },
+        );
+      }
+      await fetchWorkspace();
+      toast.success("Permanently deleted", { description: target.title });
+    } catch (err: unknown) {
+      toast.error("Could not permanently delete page", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setPermanentDeletingDoc(false);
+    }
+  };
+
+  const handleToggleShowDeleted = () => {
+    const nextShowDeleted = !showDeleted;
+    if (!nextShowDeleted && isSpaceTrashed) {
+      onNavigate({ spaceId: null, folderId: null, docId: null, showDeleted: false });
+      return;
+    }
+    if (!nextShowDeleted && activeDoc?.deleted_at) {
+      onNavigate({ spaceId, folderId: activeDoc.folder_id ?? null, docId: null, showDeleted: false });
+      return;
+    }
+    onNavigate({ spaceId, folderId: folderId ?? null, docId: docId ?? null, showDeleted: nextShowDeleted });
+  };
+
+  const handleSetAllFoldersExpanded = (expanded: boolean) => {
+    if (!expanded) {
+      setExpandedFolders({});
+      return;
+    }
+    const next: Record<string, boolean> = {};
+    for (const f of folders) next[f.id] = true;
+    setExpandedFolders(next);
+  };
+
+  const handleReplaceSidebarDocument = async (file: File) => {
+    const target = replaceTargetDocRef.current;
+    replaceTargetDocRef.current = null;
+    if (!target) return;
+    try {
+      await replaceSpaceDocument(spaceId, target.id, file);
+      await fetchWorkspace();
+      toast.success(`Replaced "${target.title}"`, { description: "Re-indexing in the background." });
+    } catch (err: unknown) {
+      toast.error("Could not replace file", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handleUpdateSpace = async (values: { name: string; description: string }) => {
+    await updateSpace(spaceId, { name: values.name, description: values.description });
+    await fetchWorkspace();
+    toast.success("Space updated");
+  };
+
+  const handleDeleteSpace = async () => {
+    setDeletingSpace(true);
+    try {
+      await deleteSpace(spaceId);
+      setDeleteSpaceOpen(false);
+      toast.success("Moved to trash", { description: space?.name });
+      onBackToSpaces();
+    } catch (err: unknown) {
+      toast.error("Could not move space to trash", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setDeletingSpace(false);
+    }
+  };
+
+  const handleRestoreSpace = async () => {
+    try {
+      await restoreSpace(spaceId);
+      await fetchWorkspace();
+      toast.success("Space restored", { description: space?.name });
+    } catch (err: unknown) {
+      toast.error("Could not restore space", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handlePermanentDeleteSpace = async () => {
+    setPermanentDeletingSpace(true);
+    try {
+      await deleteSpace(spaceId, { permanent: true });
+      setPermanentDeleteSpaceOpen(false);
+      toast.success("Space permanently deleted", { description: space?.name });
+      onBackToSpaces();
+    } catch (err: unknown) {
+      toast.error("Could not permanently delete space", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setPermanentDeletingSpace(false);
+    }
+  };
+
+  const handleCreateFolder = async (name: string) => {
+    const folder = await createSpaceFolder(spaceId, { name, parent_id: newFolderParentId ?? null });
+    await fetchWorkspace();
+    if (folder.parent_id) {
+      setExpandedFolders((prev) => ({ ...prev, [folder.parent_id!]: true }));
+    }
+    onNavigate({ spaceId, folderId: folder.id, docId: null });
+    toast.success("Folder created");
+  };
+
+  const handleRenameFolder = async (name: string) => {
+    if (!renamingFolder) return;
+    await updateSpaceFolder(spaceId, renamingFolder.id, { name });
+    await fetchWorkspace();
+    toast.success("Folder renamed");
+  };
+
+  const handleDeleteFolder = async () => {
+    if (!deletingFolder || deletingFolderBusy) return;
+    setDeletingFolderBusy(true);
+    try {
+      await deleteSpaceFolder(spaceId, deletingFolder.id);
+      const wasActive = folderId === deletingFolder.id;
+      setDeletingFolder(null);
+      await fetchWorkspace();
+      if (wasActive) onNavigate({ spaceId, folderId: null, docId: null }, { replace: true });
+      toast.success("Folder deleted");
+    } catch (err: unknown) {
+      toast.error("Could not delete folder", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setDeletingFolderBusy(false);
+    }
+  };
+
+  if (!space) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div
+          {...titleBarDragDeep}
+          className={`flex shrink-0 items-center justify-between gap-1 border-b border-border/40 px-2.5 ${TOP_ROW} ${RAIL_TRAFFIC_LIGHTS_INSET}`}
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-0.5">
+            <button
+              type="button"
+              onClick={onBackToSpaces}
+              className="shrink-0 rounded-md px-1 py-0.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
+            >
+              Spaces
+            </button>
+            <span aria-hidden="true" className="shrink-0 px-0.5 text-xs text-muted-foreground/60">
+              /
+            </span>
+            <FadeText className="min-w-0 flex-1 px-1 text-sm font-semibold text-sidebar-foreground" fadeWidth={12}>
+              {fallbackSpaceName}
+            </FadeText>
+          </div>
+          {trailingHeaderActions}
+        </div>
+        {loadFailed ? (
+          <div className="px-3 py-6 text-sm text-muted-foreground">
+            <p className="font-medium text-foreground/80">Space unavailable</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              This space could not be loaded or you no longer have access.
+            </p>
+            <button
+              type="button"
+              onClick={onBackToSpaces}
+              className="mt-3 text-xs font-medium text-foreground underline underline-offset-4 hover:text-foreground/80"
+            >
+              Back to spaces
+            </button>
+          </div>
+        ) : (
+          <div className="p-2">
+            <SkeletonRows rows={4} className="[&>div]:h-8 [&>div]:px-2" />
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const accessLabel = resolveAccessSummary(space);
+
+  return (
+    <>
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          const files = Array.from(e.target.files ?? []).map((file) => ({ file }));
+          e.target.value = "";
+          if (files.length > 0) void uploadItems(files, uploadTargetFolderRef.current ?? activeFolderId);
+        }}
+      />
+      <input
+        ref={folderInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          const files = Array.from(e.target.files ?? []).map((file) => ({
+            file,
+            relativePath: (file as File & { webkitRelativePath?: string }).webkitRelativePath || undefined,
+          }));
+          e.target.value = "";
+          if (files.length > 0) void uploadItems(files, uploadTargetFolderRef.current ?? activeFolderId);
+        }}
+      />
+      <input
+        ref={replaceDocInputRef}
+        type="file"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (f) void handleReplaceSidebarDocument(f);
+        }}
+      />
+
+      <SpaceSidebar
+        embedded
+        trailingHeaderActions={trailingHeaderActions}
+        space={space}
+        displayTitle={space.name}
+        surface="space"
+        folders={folders}
+        documents={documents}
+        selectedFolderId={folderId}
+        selectedDocId={docId}
+        hasOpenDoc={docId !== null}
+        collapsed={false}
+        onToggleCollapsed={() => {}}
+        expandedFolders={expandedFolders}
+        onToggleFolderExpanded={(fid) => setExpandedFolders((prev) => ({ ...prev, [fid]: !prev[fid] }))}
+        onEnsureFolderExpanded={(fid) => setExpandedFolders((prev) => (prev[fid] ? prev : { ...prev, [fid]: true }))}
+        onSetAllFoldersExpanded={handleSetAllFoldersExpanded}
+        filterText={filterText}
+        onFilterTextChange={setFilterText}
+        debouncedFilter={debouncedFilter}
+        inSpaceHits={inSpaceHits}
+        inSpaceSearching={inSpaceSearching}
+        childrenFolders={childrenFolders}
+        childrenDocs={childrenDocs}
+        uploadProgress={uploadProgress}
+        creatingPage={creatingPage}
+        onBack={onBackToSpaces}
+        onNavigate={onNavigate}
+        onOpenShare={() => setShareOpen(true)}
+        onOpenEditSpace={() => setEditSpaceOpen(true)}
+        onOpenDeleteSpace={() => setDeleteSpaceOpen(true)}
+        onCreateInstantPage={(fid) => void handleCreateInstantPage(fid)}
+        onTriggerUploadFiles={(fid) => {
+          uploadTargetFolderRef.current = fid;
+          fileInputRef.current?.click();
+        }}
+        onTriggerUploadFolder={(fid) => {
+          uploadTargetFolderRef.current = fid;
+          folderInputRef.current?.click();
+        }}
+        onOpenNewFolder={(pid) => setNewFolderParentId(pid)}
+        onRenameFolder={(f) => setRenamingFolder(f)}
+        onDeleteFolder={(f) => setDeletingFolder(f)}
+        onMoveDocument={(targetDocId, targetFolderId) => void handleMoveDocument(targetDocId, targetFolderId)}
+        onReorderItem={(payload) => void handleReorderTreeItem(payload)}
+        onDeleteDocument={(doc) => void handleDeleteDocument(doc)}
+        onReplaceDocument={(doc) => {
+          replaceTargetDocRef.current = doc;
+          replaceDocInputRef.current?.click();
+        }}
+        showDeleted={showDeleted}
+        onToggleShowDeleted={handleToggleShowDeleted}
+        isAdmin={isAdmin}
+        onRestoreDocument={(doc) => void handleRestoreDocument(doc)}
+        onPermanentDeleteDocument={(doc) => setPermanentDeleteDocTarget(doc)}
+        onRestoreSpace={() => void handleRestoreSpace()}
+        onPermanentDeleteSpace={() => setPermanentDeleteSpaceOpen(true)}
+      />
+
+      <SpaceShareDialog
+        open={shareOpen}
+        onOpenChange={setShareOpen}
+        spaceId={space.id}
+        spaceName={space.name}
+        canManage={space.can_manage}
+        agentWritable={space.agent_writable ?? false}
+        accessSummary={accessLabel}
+        onSaved={() => void fetchWorkspace()}
+      />
+
+      <SpaceFormDialog
+        open={editSpaceOpen}
+        onOpenChange={setEditSpaceOpen}
+        initial={{ name: space.name, description: space.description }}
+        onSubmit={handleUpdateSpace}
+      />
+
+      <AlertDialog open={deleteSpaceOpen} onOpenChange={setDeleteSpaceOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Move “{space.name}” to trash?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This space will be hidden from members and search. You can restore it anytime from Show deleted. Only
+              organization admins can permanently delete it.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deletingSpace}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={deletingSpace}
+              onClick={(e) => {
+                e.preventDefault();
+                void handleDeleteSpace();
+              }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {deletingSpace && <Spinner className="size-3.5" />}
+              Move to trash
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={permanentDeleteSpaceOpen} onOpenChange={setPermanentDeleteSpaceOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Permanently delete space?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently erases all pages, files, versions, and search indexes and cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={permanentDeletingSpace}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={permanentDeletingSpace}
+              onClick={(e) => {
+                e.preventDefault();
+                void handlePermanentDeleteSpace();
+              }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {permanentDeletingSpace && <Spinner className="size-3.5" />}
+              Delete permanently
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={permanentDeleteDocTarget !== null}
+        onOpenChange={(open) => !open && setPermanentDeleteDocTarget(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Permanently delete “{permanentDeleteDocTarget?.title}”?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently erases this page, all of its versions, and its search index entries and cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={permanentDeletingDoc}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={permanentDeletingDoc}
+              onClick={(e) => {
+                e.preventDefault();
+                void handlePermanentDeleteDocument();
+              }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {permanentDeletingDoc && <Spinner className="size-3.5" />}
+              Delete permanently
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <FolderDialog
+        open={newFolderParentId !== undefined}
+        onOpenChange={(open) => {
+          if (!open) setNewFolderParentId(undefined);
+        }}
+        title="New folder"
+        submitLabel="Create folder"
+        onSubmit={handleCreateFolder}
+      />
+
+      <FolderDialog
+        open={renamingFolder !== null}
+        onOpenChange={(open) => {
+          if (!open) setRenamingFolder(null);
+        }}
+        title="Rename folder"
+        initialName={renamingFolder?.name ?? ""}
+        submitLabel="Rename"
+        onSubmit={handleRenameFolder}
+      />
+
+      <AlertDialog
+        open={deletingFolder !== null}
+        onOpenChange={(open) => {
+          if (!open && !deletingFolderBusy) setDeletingFolder(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete folder “{deletingFolder?.name}”?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This deletes the folder and any subfolders or documents inside it.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deletingFolderBusy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={deletingFolderBusy}
+              onClick={(e) => {
+                e.preventDefault();
+                void handleDeleteFolder();
+              }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {deletingFolderBusy ? "Deleting…" : "Delete folder"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
   );
 }
 

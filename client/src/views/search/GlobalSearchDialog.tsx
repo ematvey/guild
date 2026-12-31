@@ -20,30 +20,41 @@ import {
   Folder01Icon,
   FolderAddIcon,
   HashtagIcon,
+  InboxIcon,
+  KanbanIcon,
   LaptopPhoneSyncIcon,
   Layers01Icon,
   LockIcon,
   PackageIcon,
   PencilEdit02Icon,
   Plug01Icon,
+  Robot01Icon,
   Search01Icon,
   Settings01Icon,
+  Task01Icon,
+  UserGroupIcon,
 } from "@hugeicons/core-free-icons";
 import { Icon, type IconData } from "@guild/ui/components/icon";
 import { Dialog, DialogContent, DialogTitle } from "@guild/ui/components/dialog";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { Spinner } from "@guild/ui/components/spinner";
+import type { WorkProfile } from "@guild/wire/rest";
 import { modKey } from "../../components/hotkey-hint";
+import { listBoards, type Board } from "../../lib/api/boards";
+import type { ChannelTask } from "../../lib/api/channel-tasks";
 import type { ChannelSummary } from "../../lib/api/channels";
 import type { ChatSummary } from "../../lib/api/chats";
 import { searchGlobal, type GlobalSearchHit, type GlobalSearchKind } from "../../lib/api/search";
+import { listSwarms, type AgentSwarm } from "../../lib/api/swarms";
 import { relativeTime } from "../../lib/relative-time";
 import { HAS_SHELL } from "../../lib/session";
+import { useAllTasks } from "../channels/channel-tasks-store";
 import { useChannelList } from "../channels/channels-store";
 import { byRecentActivity } from "../projects/projects";
 import { projectsStore, useSidebarRows } from "../thread/chat-stores";
 import { CHAT_ROOT, isImeEnter, type ConnectionDetailRef, type RoutePatch } from "../thread/route";
+import { useWorkProfiles } from "../thread/work-profiles-store";
 
 const SEARCH_DEBOUNCE_MS = 140;
 const RECENT_CHATS_ALL_LIMIT = 7;
@@ -54,10 +65,13 @@ export type SearchFilterTab =
   | "all"
   | "chats"
   | "channels"
+  | "tasks"
+  | "boards"
+  | "agents"
   | "spaces"
   | "projects"
   | "apps"
-  | "tasks"
+  | "routines"
   | "skills"
   | "connections"
   | "actions";
@@ -72,10 +86,13 @@ const FILTER_TABS: readonly FilterTabSpec[] = [
   { id: "all", label: "All" },
   { id: "chats", label: "Chats", kinds: ["chat"] },
   { id: "channels", label: "Channels" },
+  { id: "tasks", label: "Tasks" },
+  { id: "boards", label: "Boards" },
+  { id: "agents", label: "Agents" },
   { id: "spaces", label: "Spaces", kinds: ["space", "space_doc"] },
   { id: "projects", label: "Projects", kinds: ["project"] },
   { id: "apps", label: "Apps", kinds: ["app"] },
-  { id: "tasks", label: "Tasks", kinds: ["routine"] },
+  { id: "routines", label: "Routines", kinds: ["routine"] },
   { id: "skills", label: "Skills", kinds: ["skill"] },
   { id: "connections", label: "Connections", kinds: ["connection"] },
   { id: "actions", label: "Actions" },
@@ -142,6 +159,41 @@ function matchesChannel(channel: ChannelSummary, normalizedQuery: string): boole
   const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
   if (tokens.length === 0) return true;
   const haystack = `#${channel.name} ${channel.name} ${channel.topic}`.toLocaleLowerCase();
+  return tokens.every((tok) => haystack.includes(tok));
+}
+
+function formatTaskKey(task: Pick<ChannelTask, "task_key" | "task_number">): string {
+  if (task.task_key && task.task_key.trim() !== "") return task.task_key.trim();
+  if (typeof task.task_number === "number" && task.task_number > 0) return `#${task.task_number}`;
+  return "";
+}
+
+function matchesTask(task: ChannelTask, normalizedQuery: string): boolean {
+  const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return true;
+  const key = formatTaskKey(task);
+  const haystack = `${key} ${task.title} ${task.description ?? ""}`.toLocaleLowerCase();
+  return tokens.every((tok) => haystack.includes(tok));
+}
+
+function matchesBoard(board: Board, normalizedQuery: string): boolean {
+  const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return true;
+  const haystack = `${board.board_key} ${board.name} ${board.description ?? ""}`.toLocaleLowerCase();
+  return tokens.every((tok) => haystack.includes(tok));
+}
+
+function matchesProfile(profile: WorkProfile, normalizedQuery: string): boolean {
+  const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return true;
+  const haystack = `${profile.label} ${profile.slug} @${profile.slug} ${profile.description ?? ""}`.toLocaleLowerCase();
+  return tokens.every((tok) => haystack.includes(tok));
+}
+
+function matchesSwarm(swarm: AgentSwarm, normalizedQuery: string): boolean {
+  const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return true;
+  const haystack = `${swarm.label} ${swarm.slug} @${swarm.slug} ${swarm.description ?? ""}`.toLocaleLowerCase();
   return tokens.every((tok) => haystack.includes(tok));
 }
 
@@ -240,6 +292,8 @@ export function GlobalSearchPalette({
   const { chats, grouping, archivedRows } = useSidebarRows();
   const projects = projectsStore.use();
   const channels = useChannelList();
+  const { tasks: allTasks } = useAllTasks();
+  const { profiles } = useWorkProfiles();
   const loadingChats = chats === null;
 
   const [query, setQuery] = useState("");
@@ -249,6 +303,8 @@ export function GlobalSearchPalette({
   const [serverCounts, setServerCounts] = useState<Partial<Record<GlobalSearchKind, number>>>({});
   const [searching, setSearching] = useState(false);
   const [previewHasMore, setPreviewHasMore] = useState(false);
+  const [boards, setBoards] = useState<Board[]>([]);
+  const [swarms, setSwarms] = useState<AgentSwarm[]>([]);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listboxRef = useRef<HTMLDivElement | null>(null);
@@ -260,6 +316,28 @@ export function GlobalSearchPalette({
   useEffect(() => {
     const frame = requestAnimationFrame(() => inputRef.current?.focus());
     return () => cancelAnimationFrame(frame);
+  }, []);
+
+  // Load Boards and Agent Swarms when the palette opens for client-side indexing.
+  useEffect(() => {
+    let cancelled = false;
+    void listBoards()
+      .then((rows) => {
+        if (!cancelled && Array.isArray(rows)) setBoards(rows);
+      })
+      .catch(() => {
+        /* ignore */
+      });
+    void listSwarms()
+      .then((rows) => {
+        if (!cancelled && Array.isArray(rows)) setSwarms(rows);
+      })
+      .catch(() => {
+        /* ignore */
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const trimmedQuery = query.trim();
@@ -301,6 +379,9 @@ export function GlobalSearchPalette({
     };
   }, [trimmedQuery]);
 
+  // Non-routing dialog triggers (e.g. New project modal) still need an explicit
+  // search close; routing callbacks (`onOpenChat`, `onOpenProject`, `onNewChat`)
+  // clear `searchOpen: false` inside their single destination `pushRoute`.
   const closeAnd = useCallback(
     (fn: () => void) => {
       onOpenChange(false);
@@ -337,7 +418,7 @@ export function GlobalSearchPalette({
         icon: PencilEdit02Icon,
         shortcut: newChatShortcut,
         featured: true,
-        onSelect: () => closeAnd(onNewChat),
+        onSelect: () => onNewChat(),
       },
       {
         id: "new-project",
@@ -353,7 +434,7 @@ export function GlobalSearchPalette({
         keywords: "knowledge documents rag wiki files spaces",
         icon: Layers01Icon,
         featured: true,
-        onSelect: () => onNavigate({ ...CHAT_ROOT, searchOpen: false, spaces: { spaceId: null } }),
+        onSelect: () => onNavigate({ ...CHAT_ROOT, tab: "chats", searchOpen: false, spaces: { spaceId: null } }),
       },
       {
         id: "go-settings",
@@ -374,6 +455,65 @@ export function GlobalSearchPalette({
           }),
       },
       {
+        id: "go-tasks",
+        title: "Open Tasks / Boards",
+        keywords: "tasks boards kanban work backlog issues",
+        icon: Task01Icon,
+        onSelect: () =>
+          onNavigate({
+            ...CHAT_ROOT,
+            tab: "chats",
+            searchOpen: false,
+            tasksPage: true,
+            tasksBoardId: null,
+            tasksTaskId: null,
+            tasksBoardSettings: false,
+            tasksBoardSettingsColumn: null,
+          }),
+      },
+      {
+        id: "go-agents",
+        title: "Open Agents",
+        keywords: "agents profiles swarms assistants",
+        icon: Robot01Icon,
+        onSelect: () =>
+          onNavigate({
+            ...CHAT_ROOT,
+            tab: "chats",
+            searchOpen: false,
+            agentsPage: true,
+            agentsProfileId: null,
+          }),
+      },
+      {
+        id: "go-inbox",
+        title: "Open Inbox",
+        keywords: "inbox attention notifications mentions unread approvals review",
+        icon: InboxIcon,
+        onSelect: () =>
+          onNavigate({
+            ...CHAT_ROOT,
+            searchOpen: false,
+            tab: "chats",
+            agents: null,
+            attentionPage: true,
+            attentionItemKey: null,
+          }),
+      },
+      {
+        id: "go-channels",
+        title: "Open Channels",
+        keywords: "channels rooms team chat discussions",
+        icon: HashtagIcon,
+        onSelect: () =>
+          onNavigate({
+            ...CHAT_ROOT,
+            tab: "chats",
+            searchOpen: false,
+            channels: { channelId: null },
+          }),
+      },
+      {
         id: "go-projects",
         title: "Browse Projects",
         keywords: "folders repositories workspaces projects",
@@ -385,7 +525,7 @@ export function GlobalSearchPalette({
         title: "Open Apps",
         keywords: "dashboards tools web apps",
         icon: DashboardSquare01Icon,
-        onSelect: () => onNavigate({ ...CHAT_ROOT, searchOpen: false, apps: { appId: null } }),
+        onSelect: () => onNavigate({ ...CHAT_ROOT, tab: "chats", searchOpen: false, apps: { appId: null } }),
       },
       {
         id: "go-connections",
@@ -404,8 +544,8 @@ export function GlobalSearchPalette({
       },
       {
         id: "go-routines",
-        title: "Scheduled tasks",
-        keywords: "routines cron schedule automation tasks",
+        title: "Open Routines",
+        keywords: "routines scheduled cron automation",
         icon: Calendar03Icon,
         onSelect: () => openRoutine(),
       },
@@ -417,6 +557,7 @@ export function GlobalSearchPalette({
         onSelect: () =>
           onNavigate({
             ...CHAT_ROOT,
+            tab: "chats",
             searchOpen: false,
             skills: { view: "catalog", slug: null, editor: null },
           }),
@@ -463,11 +604,11 @@ export function GlobalSearchPalette({
           const seq = readMetaNumber(meta, "seq");
           const matchType = readMetaString(meta, "match_type");
           const targetSeq = matchType !== "title" && seq !== null && seq >= 1 ? seq : null;
-          closeAnd(() => onOpenChat(hit.id, targetSeq));
+          onOpenChat(hit.id, targetSeq);
           return;
         }
         case "project":
-          closeAnd(() => onOpenProject(hit.id));
+          onOpenProject(hit.id);
           return;
         case "space":
           onNavigate({ ...CHAT_ROOT, searchOpen: false, spaces: { spaceId: hit.id } });
@@ -538,6 +679,32 @@ export function GlobalSearchPalette({
     [activeChannels, normalizedQuery],
   );
 
+  const boardsById = useMemo(() => {
+    const map = new Map<string, Board>();
+    for (const board of boards) map.set(board.id, board);
+    return map;
+  }, [boards]);
+
+  const matchedTasks = useMemo(
+    () => (normalizedQuery === "" ? allTasks : allTasks.filter((task) => matchesTask(task, normalizedQuery))),
+    [allTasks, normalizedQuery],
+  );
+
+  const matchedBoards = useMemo(
+    () => (normalizedQuery === "" ? boards : boards.filter((board) => matchesBoard(board, normalizedQuery))),
+    [boards, normalizedQuery],
+  );
+
+  const matchedProfiles = useMemo(
+    () => (normalizedQuery === "" ? profiles : profiles.filter((profile) => matchesProfile(profile, normalizedQuery))),
+    [profiles, normalizedQuery],
+  );
+
+  const matchedSwarms = useMemo(
+    () => (normalizedQuery === "" ? swarms : swarms.filter((swarm) => matchesSwarm(swarm, normalizedQuery))),
+    [swarms, normalizedQuery],
+  );
+
   const sections = useMemo<PaletteSection[]>(() => {
     const out: PaletteSection[] = [];
     const pushSection = (id: string, label: string, items: PaletteItem[]) => {
@@ -565,7 +732,97 @@ export function GlobalSearchPalette({
       previewKindLabel: ch.visibility === "private" ? "Private channel" : "Channel",
       actionLabel: "Open channel",
       ts: ch.last_message_at ?? undefined,
-      onSelect: () => onNavigate({ ...CHAT_ROOT, searchOpen: false, channels: { channelId: ch.id } }),
+      onSelect: () => onNavigate({ ...CHAT_ROOT, tab: "chats", searchOpen: false, channels: { channelId: ch.id } }),
+    });
+
+    const taskToItem = (task: ChannelTask): PaletteItem => {
+      const taskKey = formatTaskKey(task);
+      const boardId = task.board_id ?? null;
+      const board = boardId ? boardsById.get(boardId) : undefined;
+      const subtitle = board ? board.name : task.status.replace(/_/g, " ");
+      return {
+        key: `task:${task.id}`,
+        section: "tasks",
+        icon: Task01Icon,
+        title: taskKey ? `${taskKey} ${task.title}` : task.title,
+        subtitle: subtitle || undefined,
+        preview: task.description.trim() || undefined,
+        previewKindLabel: taskKey ? `Task · ${taskKey}` : "Task",
+        actionLabel: "Open task",
+        ts: task.updated_at || task.created_at,
+        onSelect: () =>
+          onNavigate({
+            ...CHAT_ROOT,
+            tab: "chats",
+            searchOpen: false,
+            tasksPage: true,
+            tasksBoardId: boardId,
+            tasksTaskId: task.id,
+            tasksBoardSettings: false,
+            tasksBoardSettingsColumn: null,
+          }),
+      };
+    };
+
+    const boardToItem = (board: Board): PaletteItem => ({
+      key: `board:${board.id}`,
+      section: "boards",
+      icon: KanbanIcon,
+      title: board.name,
+      subtitle: board.board_key || undefined,
+      preview: board.description.trim() || undefined,
+      previewKindLabel: board.board_key ? `Board · ${board.board_key}` : "Board",
+      actionLabel: "Open board",
+      ts: board.updated_at || board.created_at,
+      onSelect: () =>
+        onNavigate({
+          ...CHAT_ROOT,
+          tab: "chats",
+          searchOpen: false,
+          tasksPage: true,
+          tasksBoardId: board.id,
+          tasksTaskId: null,
+          tasksBoardSettings: false,
+          tasksBoardSettingsColumn: null,
+        }),
+    });
+
+    const profileToItem = (profile: WorkProfile): PaletteItem => ({
+      key: `agent:${profile.id}`,
+      section: "agents",
+      icon: Robot01Icon,
+      title: profile.label.trim() || profile.slug,
+      subtitle: profile.slug ? `@${profile.slug}` : undefined,
+      preview: profile.description.trim() || undefined,
+      previewKindLabel: "Agent",
+      actionLabel: "Open agent",
+      onSelect: () =>
+        onNavigate({
+          ...CHAT_ROOT,
+          tab: "chats",
+          searchOpen: false,
+          agentsPage: true,
+          agentsProfileId: profile.id,
+        }),
+    });
+
+    const swarmToItem = (swarm: AgentSwarm): PaletteItem => ({
+      key: `swarm:${swarm.id}`,
+      section: "agents",
+      icon: UserGroupIcon,
+      title: swarm.label.trim() || swarm.slug,
+      subtitle: swarm.slug ? `@${swarm.slug}` : undefined,
+      preview: swarm.description.trim() || undefined,
+      previewKindLabel: "Swarm",
+      actionLabel: "Open swarm",
+      onSelect: () =>
+        onNavigate({
+          ...CHAT_ROOT,
+          tab: "chats",
+          searchOpen: false,
+          agentsPage: true,
+          agentsProfileId: `swarm:${swarm.id}`,
+        }),
     });
 
     const chatToItem = (chat: ChatSummary): PaletteItem => {
@@ -576,13 +833,13 @@ export function GlobalSearchPalette({
         icon: chat.type === "routine" ? Calendar03Icon : BubbleChatIcon,
         title: displayTitle === "" ? "New thread" : displayTitle,
         untitled: displayTitle === "",
-        previewKindLabel: chat.type === "routine" ? "Scheduled task thread" : "Thread",
+        previewKindLabel: chat.type === "routine" ? "Routine thread" : "Thread",
         actionLabel: "Open thread",
         ts: chat.last_activity_at ?? chat.created_at,
         projectBadge: Boolean(chat.project_id),
         archivedBadge: Boolean(chat.archived),
         active: chat.id === chatId,
-        onSelect: () => closeAnd(() => onOpenChat(chat.id)),
+        onSelect: () => onOpenChat(chat.id),
       };
     };
 
@@ -613,6 +870,34 @@ export function GlobalSearchPalette({
         pushSection("channels", "Channels", activeChannels.map(channelToItem));
         return out;
       }
+      if (tab === "tasks") {
+        if (allTasks.length > 0) {
+          pushSection("tasks", "Tasks", allTasks.slice(0, 14).map(taskToItem));
+        } else {
+          const openTasksAction = quickActions.find((a) => a.id === "go-tasks");
+          if (openTasksAction) pushSection("actions", "Shortcut", [actionToItem(openTasksAction)]);
+        }
+        return out;
+      }
+      if (tab === "boards") {
+        if (boards.length > 0) {
+          pushSection("boards", "Boards", boards.slice(0, 14).map(boardToItem));
+        } else {
+          const openTasksAction = quickActions.find((a) => a.id === "go-tasks");
+          if (openTasksAction) pushSection("actions", "Shortcut", [actionToItem(openTasksAction)]);
+        }
+        return out;
+      }
+      if (tab === "agents") {
+        const agentItems = [...profiles.map(profileToItem), ...swarms.map(swarmToItem)].slice(0, 14);
+        if (agentItems.length > 0) {
+          pushSection("agents", "Agents & swarms", agentItems);
+        } else {
+          const openAgentsAction = quickActions.find((a) => a.id === "go-agents");
+          if (openAgentsAction) pushSection("actions", "Shortcut", [actionToItem(openAgentsAction)]);
+        }
+        return out;
+      }
       if (tab === "projects") {
         const liveProjItems: PaletteItem[] = (projects ?? []).slice(0, 12).map((p) => ({
           key: `project:${p.id}`,
@@ -623,7 +908,7 @@ export function GlobalSearchPalette({
           preview: p.description || undefined,
           previewKindLabel: "Project",
           actionLabel: "Open project",
-          onSelect: () => closeAnd(() => onOpenProject(p.id)),
+          onSelect: () => onOpenProject(p.id),
         }));
         pushSection("projects", "Projects", liveProjItems);
         return out;
@@ -631,7 +916,7 @@ export function GlobalSearchPalette({
       const tabActionMap: Partial<Record<SearchFilterTab, string>> = {
         spaces: "go-spaces",
         apps: "go-apps",
-        tasks: "go-routines",
+        routines: "go-routines",
         skills: "go-skills",
         connections: "go-connections",
       };
@@ -663,6 +948,41 @@ export function GlobalSearchPalette({
         matchedChannels
           .slice(0, tab === "all" ? 5 : matchedChannels.length)
           .map(channelToItem),
+      );
+    }
+
+    // 1c. Tasks (instant local match from channelTasksStore).
+    if (includeTab("tasks")) {
+      pushSection(
+        "tasks",
+        "Tasks",
+        matchedTasks
+          .slice(0, tab === "all" ? 5 : matchedTasks.length)
+          .map(taskToItem),
+      );
+    }
+
+    // 1d. Boards (instant local match from listBoards).
+    if (includeTab("boards")) {
+      pushSection(
+        "boards",
+        "Boards",
+        matchedBoards
+          .slice(0, tab === "all" ? 5 : matchedBoards.length)
+          .map(boardToItem),
+      );
+    }
+
+    // 1e. Agents & Swarms (instant local match from workProfilesStore + listSwarms).
+    if (includeTab("agents")) {
+      const combinedAgents = [
+        ...matchedProfiles.map(profileToItem),
+        ...matchedSwarms.map(swarmToItem),
+      ];
+      pushSection(
+        "agents",
+        "Agents & swarms",
+        combinedAgents.slice(0, tab === "all" ? 5 : combinedAgents.length),
       );
     }
 
@@ -769,22 +1089,22 @@ export function GlobalSearchPalette({
       );
     }
 
-    // 6. Scheduled tasks (Routines).
-    if (includeTab("tasks")) {
+    // 6. Routines (scheduled automations).
+    if (includeTab("routines")) {
       pushSection(
-        "tasks",
-        "Scheduled tasks",
+        "routines",
+        "Routines",
         serverHits
           .filter((h) => h.kind === "routine")
           .map((hit) => ({
             key: `routine:${hit.id}`,
-            section: "tasks",
+            section: "routines",
             icon: Calendar03Icon,
             title: hit.title,
             subtitle: hit.subtitle,
             preview: hit.preview || hit.snippet || undefined,
-            previewKindLabel: "Scheduled task",
-            actionLabel: "Open task",
+            previewKindLabel: "Routine",
+            actionLabel: "Open routine",
             onSelect: () => openHit(hit),
           })),
       );
@@ -840,6 +1160,15 @@ export function GlobalSearchPalette({
     recentChats,
     activeChannels,
     matchedChannels,
+    allTasks,
+    matchedTasks,
+    boards,
+    boardsById,
+    matchedBoards,
+    profiles,
+    matchedProfiles,
+    swarms,
+    matchedSwarms,
     projects,
     serverHits,
     liveChatsById,
@@ -933,6 +1262,16 @@ export function GlobalSearchPalette({
     if (spec.id === "channels") {
       return matchedChannels.length > 0 ? matchedChannels.length : null;
     }
+    if (spec.id === "tasks") {
+      return matchedTasks.length > 0 ? matchedTasks.length : null;
+    }
+    if (spec.id === "boards") {
+      return matchedBoards.length > 0 ? matchedBoards.length : null;
+    }
+    if (spec.id === "agents") {
+      const total = matchedProfiles.length + matchedSwarms.length;
+      return total > 0 ? total : null;
+    }
     if (!spec.kinds) return null;
     const sum = spec.kinds.reduce((acc, kind) => acc + (serverCounts[kind] ?? 0), 0);
     return sum > 0 ? sum : null;
@@ -992,6 +1331,7 @@ export function GlobalSearchPalette({
           id={listboxId}
           role="listbox"
           aria-label="Search results"
+          data-scrollable
           className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-none px-2 py-2"
         >
           {sections.map((section, sectionIdx) => (
@@ -1091,7 +1431,7 @@ export function GlobalSearchPalette({
 
           {!searching && normalizedQuery === "" && flatItems.length === 0 && (
             <div className="px-4 py-10 text-center text-sm text-muted-foreground">
-              Type to search across chats, spaces, projects, apps, tasks, skills, and connections.
+              Type to search across chats, channels, tasks, boards, agents, spaces, projects, apps, routines, skills, and connections.
             </div>
           )}
         </div>
@@ -1184,6 +1524,7 @@ export function GlobalSearchPalette({
       <div
         role="tablist"
         aria-label="Filter search results"
+        data-scrollable
         className="flex shrink-0 items-center gap-1 overflow-x-auto border-t border-border/70 px-3 py-2"
       >
         {FILTER_TABS.map((spec) => {

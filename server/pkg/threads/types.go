@@ -69,6 +69,7 @@ type ChatRow struct {
 	ProjectMachineLabel *string `json:"project_machine_label,omitempty"`
 	MachineOnline       bool    `json:"machine_online"`
 	Type                string  `json:"type"`
+	Internal            bool    `json:"internal,omitempty"`
 	Archived            bool    `json:"archived"`
 	Deleted             bool    `json:"deleted"`
 	PinnedAt            *string `json:"pinned_at,omitempty"`

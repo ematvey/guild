@@ -1820,12 +1820,10 @@ func (h *LiveHub) BroadcastLiveFrame(orgID, ownerUserID, chatID string, frame Se
 				continue
 			}
 			role := m.CurrentRole()
-			if ownerUserID != "" {
-				if m.UserID != ownerUserID && role != "admin" {
+			if canView == nil {
+				if ownerUserID == "" || (m.UserID != ownerUserID && role != "admin") {
 					continue
 				}
-			} else if canView == nil {
-				continue
 			}
 			candidates = append(candidates, candidate{
 				orgID:  m.OrgID,

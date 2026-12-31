@@ -9,6 +9,7 @@
 import {
   type DragEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useMemo,
@@ -55,7 +56,12 @@ import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { Spinner } from "@guild/ui/components/spinner";
-import { CAPTION_BUTTONS_INSET_MOBILE, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
+import {
+  CAPTION_BUTTONS_INSET_MOBILE,
+  RAIL_TRAFFIC_LIGHTS_INSET,
+  TOP_ROW,
+  titleBarDragDeep,
+} from "../../lib/titlebar";
 import {
   Dialog,
   DialogContent,
@@ -84,6 +90,24 @@ import { classifyDocument, isDelimitedFile, isIndexingStatus, normalizedExt, str
 import type { SpaceWorkspaceNavigateTarget } from "./SpacesPage";
 
 export const INTERNAL_DOC_DRAG_MIME = "application/x-guild-space-doc";
+
+type SpaceWorkspaceSyncListener = (spaceId: string) => void;
+const spaceWorkspaceSyncListeners = new Set<SpaceWorkspaceSyncListener>();
+
+/** Notifies mounted SpaceWorkspace / ActiveSpaceSidebarPanel instances that the
+ *  cached SpaceDetail for `spaceId` changed locally (optimistic reorder or API mutation). */
+export function notifySpaceWorkspaceChanged(spaceId: string): void {
+  for (const listener of spaceWorkspaceSyncListeners) {
+    listener(spaceId);
+  }
+}
+
+export function subscribeSpaceWorkspaceChanged(listener: SpaceWorkspaceSyncListener): () => void {
+  spaceWorkspaceSyncListeners.add(listener);
+  return () => {
+    spaceWorkspaceSyncListeners.delete(listener);
+  };
+}
 const SIDEBAR_WIDTH_STORAGE_KEY = "guild.spaceSidebarWidth";
 const SIDEBAR_MIN_WIDTH = 220;
 const SIDEBAR_MAX_WIDTH = 480;
@@ -409,7 +433,7 @@ export function MoveToFolderDialog({
         </div>
 
         {/* Hierarchical folder tree */}
-        <div data-scrollable className="max-h-72 min-h-40 overflow-y-auto px-3 py-2.5">
+        <div data-scrollable className="max-h-72 min-h-40 overflow-y-auto overscroll-none px-3 py-2.5">
           {rootMatches && (
             <button
               type="button"
@@ -456,6 +480,11 @@ export interface SpaceSidebarProps {
   space: SpaceSummary;
   displayTitle?: string;
   surface?: "space" | "project";
+  /** When true, mounts directly inside ThreadSidebar's contextual column without
+   *  creating a second `<aside>`, resize handle, or redundant `←` back button. */
+  embedded?: boolean;
+  /** Optional trailing controls for the embedded header (e.g. mobile drawer close button). */
+  trailingHeaderActions?: ReactNode;
   folders: SpaceFolder[];
   documents: SpaceDocument[];
   selectedFolderId?: string | null;
@@ -509,6 +538,8 @@ export function SpaceSidebar({
   space,
   displayTitle,
   surface = "space",
+  embedded = false,
+  trailingHeaderActions,
   folders,
   documents,
   selectedFolderId,
@@ -1182,7 +1213,7 @@ export function SpaceSidebar({
                 )}
 
                 {canEdit && (
-                  <div className="flex shrink-0 items-center gap-0.5 transition-opacity md:pointer-events-none md:absolute md:right-1 md:top-1/2 md:-translate-y-1/2 md:rounded-md md:bg-sidebar-accent/95 md:px-0.5 md:opacity-0 md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:group-focus-within:pointer-events-auto md:group-focus-within:opacity-100 md:has-[[data-state=open]]:pointer-events-auto md:has-[[data-state=open]]:opacity-100">
+                  <div className="flex shrink-0 items-center gap-0.5 transition-opacity md:pointer-events-none md:absolute md:right-1 md:top-1/2 md:-translate-y-1/2 md:rounded-md md:bg-sidebar-accent/95 md:px-0.5 md:opacity-0 md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:group-focus-within:pointer-events-auto md:group-focus-within:opacity-100 md:has-[[data-state=open]]:pointer-events-auto md:has-[[data-state=open]]:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100">
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <button
@@ -1301,7 +1332,7 @@ export function SpaceSidebar({
                 </button>
 
                 {(canEdit || classifyDocument(doc) !== "markdown") && (
-                  <div className="flex shrink-0 items-center transition-opacity md:pointer-events-none md:absolute md:right-1 md:top-1/2 md:-translate-y-1/2 md:rounded-md md:bg-sidebar-accent/95 md:opacity-0 md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:group-focus-within:pointer-events-auto md:group-focus-within:opacity-100 md:has-[[data-state=open]]:pointer-events-auto md:has-[[data-state=open]]:opacity-100">
+                  <div className="flex shrink-0 items-center transition-opacity md:pointer-events-none md:absolute md:right-1 md:top-1/2 md:-translate-y-1/2 md:rounded-md md:bg-sidebar-accent/95 md:opacity-0 md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:group-focus-within:pointer-events-auto md:group-focus-within:opacity-100 md:has-[[data-state=open]]:pointer-events-auto md:has-[[data-state=open]]:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100">
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <button
@@ -1344,12 +1375,9 @@ export function SpaceSidebar({
       ? "flex min-h-0 w-full flex-col bg-sidebar/40 md:hidden"
       : "relative flex min-h-0 w-full flex-col bg-sidebar/40 md:shrink-0 md:border-r md:border-border";
 
-  return (
-    <aside
-      style={{ ["--sidebar-w" as string]: `${sidebarWidth}px` }}
-      className={`${asideClass} md:w-[var(--sidebar-w)]`}
-    >
-      {/* Unified Top Bar (pixel-aligned with main rail & DocumentViewer; draggable on desktop) */}
+  const content = (
+    <>
+      {/* Unified Top Bar (pixel-aligned with WorkspaceRail & main pane; draggable on desktop) */}
       <div
         {...titleBarDragDeep}
         onDragOver={handleRootDragOver}
@@ -1362,31 +1390,64 @@ export function SpaceSidebar({
               }
             : undefined
         }
-        className={`flex shrink-0 items-center justify-between gap-1 border-b border-border/70 px-2 transition-colors ${TOP_ROW} ${
-          !hasOpenDoc ? CAPTION_BUTTONS_INSET_MOBILE : ""
-        } ${dropIndicator?.targetType === "root" ? "bg-primary/10 ring-1 ring-inset ring-primary/50" : ""}`}
+        className={`flex shrink-0 items-center justify-between gap-1 ${
+          embedded
+            ? `border-b border-border/40 px-2.5 ${RAIL_TRAFFIC_LIGHTS_INSET}`
+            : `border-b border-border/70 px-2 ${!hasOpenDoc ? CAPTION_BUTTONS_INSET_MOBILE : ""}`
+        } transition-colors ${TOP_ROW} ${
+          dropIndicator?.targetType === "root" ? "bg-primary/10 ring-1 ring-inset ring-primary/50" : ""
+        }`}
       >
         <div className="flex min-w-0 flex-1 items-center gap-0.5">
-          {onBack && (
-            <button
-              type="button"
-              onClick={onBack}
-              title={isProject ? `Back to ${sidebarTitle}` : "All spaces"}
-              aria-label={isProject ? `Back to ${sidebarTitle}` : "Back to all spaces"}
-              className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground pointer-coarse:size-9"
-            >
-              <Icon icon={ArrowLeft02Icon} className="size-4" />
-            </button>
-          )}
+          {embedded ? (
+            <>
+              {onBack && (
+                <>
+                  <button
+                    type="button"
+                    onClick={onBack}
+                    className="shrink-0 rounded-md px-1 py-0.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
+                  >
+                    Spaces
+                  </button>
+                  <span aria-hidden="true" className="shrink-0 px-0.5 text-xs text-muted-foreground/60">
+                    /
+                  </span>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => onNavigate({ spaceId: space.id, folderId: null, docId: null })}
+                title={space.description ? `${sidebarTitle} — ${space.description}` : sidebarTitle}
+                className="min-w-0 rounded-md px-1 py-0.5 text-left text-sm font-semibold tracking-tight text-sidebar-foreground transition-colors hover:bg-sidebar-accent/70"
+              >
+                <FadeText fadeWidth={12}>{sidebarTitle}</FadeText>
+              </button>
+            </>
+          ) : (
+            <>
+              {onBack && (
+                <button
+                  type="button"
+                  onClick={onBack}
+                  title={isProject ? `Back to ${sidebarTitle}` : "All spaces"}
+                  aria-label={isProject ? `Back to ${sidebarTitle}` : "Back to all spaces"}
+                  className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground pointer-coarse:size-9"
+                >
+                  <Icon icon={ArrowLeft02Icon} className="size-4" />
+                </button>
+              )}
 
-          <button
-            type="button"
-            onClick={() => onNavigate({ spaceId: space.id, folderId: null, docId: null })}
-            title={!isProject && space.description ? `${sidebarTitle} — ${space.description}` : sidebarTitle}
-            className="min-w-0 rounded-md px-1.5 py-1 text-left font-semibold tracking-tight text-foreground transition-colors hover:bg-sidebar-accent/70"
-          >
-            <FadeText fadeWidth={14}>{isProject ? "Workspace" : sidebarTitle}</FadeText>
-          </button>
+              <button
+                type="button"
+                onClick={() => onNavigate({ spaceId: space.id, folderId: null, docId: null })}
+                title={!isProject && space.description ? `${sidebarTitle} — ${space.description}` : sidebarTitle}
+                className="min-w-0 rounded-md px-1.5 py-1 text-left font-semibold tracking-tight text-foreground transition-colors hover:bg-sidebar-accent/70"
+              >
+                <FadeText fadeWidth={14}>{isProject ? "Workspace" : sidebarTitle}</FadeText>
+              </button>
+            </>
+          )}
 
           {hasHeaderMenu && (
             <DropdownMenu>
@@ -1428,15 +1489,18 @@ export function SpaceSidebar({
             <Icon icon={Search01Icon} className="size-4" />
           </button>
 
-          <button
-            type="button"
-            onClick={onToggleCollapsed}
-            title={isProject ? "Hide workspace tree" : "Hide space tree"}
-            aria-label={isProject ? "Hide workspace tree" : "Hide space tree"}
-            className="hidden size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground md:inline-flex"
-          >
-            <Icon icon={ArrowLeftDoubleIcon} className="size-4" />
-          </button>
+          {!embedded && (
+            <button
+              type="button"
+              onClick={onToggleCollapsed}
+              title={isProject ? "Hide workspace tree" : "Hide space tree"}
+              aria-label={isProject ? "Hide workspace tree" : "Hide space tree"}
+              className="hidden size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground md:inline-flex"
+            >
+              <Icon icon={ArrowLeftDoubleIcon} className="size-4" />
+            </button>
+          )}
+          {embedded && trailingHeaderActions}
         </div>
       </div>
 
@@ -1512,7 +1576,7 @@ export function SpaceSidebar({
               }
             : undefined
         }
-        className="min-h-0 flex-1 overflow-y-auto px-2 py-2"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-none px-2 py-2"
       >
         <div className="mb-1 flex items-center justify-between gap-1 px-1.5">
           <span className="text-sm font-medium text-muted-foreground/75">Pages</span>
@@ -1647,7 +1711,7 @@ export function SpaceSidebar({
                           </FadeText>
                         </button>
 
-                        <div className="flex shrink-0 items-center transition-opacity md:pointer-events-none md:absolute md:right-1 md:top-1/2 md:-translate-y-1/2 md:rounded-md md:bg-sidebar-accent/95 md:opacity-0 md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:group-focus-within:pointer-events-auto md:group-focus-within:opacity-100 md:has-[[data-state=open]]:pointer-events-auto md:has-[[data-state=open]]:opacity-100">
+                        <div className="flex shrink-0 items-center transition-opacity md:pointer-events-none md:absolute md:right-1 md:top-1/2 md:-translate-y-1/2 md:rounded-md md:bg-sidebar-accent/95 md:opacity-0 md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:group-focus-within:pointer-events-auto md:group-focus-within:opacity-100 md:has-[[data-state=open]]:pointer-events-auto md:has-[[data-state=open]]:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100">
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
                               <button
@@ -1716,16 +1780,18 @@ export function SpaceSidebar({
         )}
       </div>
 
-      {/* Desktop Pointer-Drag Resize Handle */}
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label={isProject ? "Resize workspace sidebar" : "Resize space sidebar"}
-        onPointerDown={startResize}
-        className={`absolute inset-y-0 -right-0.5 z-20 hidden w-1.5 cursor-col-resize transition-colors hover:bg-primary/30 md:block ${
-          resizing ? "bg-primary/40" : ""
-        }`}
-      />
+      {/* Desktop Pointer-Drag Resize Handle (only for standalone aside mode) */}
+      {!embedded && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={isProject ? "Resize workspace sidebar" : "Resize space sidebar"}
+          onPointerDown={startResize}
+          className={`absolute inset-y-0 -right-0.5 z-20 hidden w-1.5 cursor-col-resize transition-colors hover:bg-primary/30 md:block ${
+            resizing ? "bg-primary/40" : ""
+          }`}
+        />
+      )}
 
       <PointerContextMenu point={contextMenu?.point ?? null} onClose={() => setContextMenu(null)} className="min-w-52">
         {contextMenu?.kind === "space" ? (
@@ -1770,6 +1836,19 @@ export function SpaceSidebar({
           commitReorder({ kind: moveTarget.kind, id: moveTarget.id }, destParentId, null, null);
         }}
       />
+    </>
+  );
+
+  if (embedded) {
+    return <div className="flex min-h-0 flex-1 flex-col">{content}</div>;
+  }
+
+  return (
+    <aside
+      style={{ ["--sidebar-w" as string]: `${sidebarWidth}px` }}
+      className={`${asideClass} md:w-[var(--sidebar-w)]`}
+    >
+      {content}
     </aside>
   );
 }

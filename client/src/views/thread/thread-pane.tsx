@@ -16,12 +16,23 @@ import Markdown from "react-markdown";
 import { ArrowDown02Icon, ArrowRight01Icon, CornerUpLeftIcon, FlashIcon, Folder01Icon, Layers01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
-import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, chatUrlTransform, mdComponents, WRAP_ANYWHERE } from "../markdown";
+import { cn } from "@guild/ui/lib/utils";
+import {
+  CHAT_MD_PLUGINS,
+  INLINE_ENTITY_ICON_CLASS,
+  INLINE_ENTITY_LINK_CLASS,
+  MESSAGE_BODY_CLASS,
+  chatUrlTransform,
+  mdComponents,
+  navigateInternalGuildPath,
+  WRAP_ANYWHERE,
+} from "../markdown";
 import { FRAME_ROW_CLASS, FrameToggleContext } from "../frame";
 import { LivePhaseRow, WorkedForBlock, groupTranscriptEntries, viewEntries, type ViewEntry } from "../worked-for-block";
 import { RunningSubagents } from "../agents/RunningSubagents";
 import { SubagentClosedRecord, SubagentResultRecord, SubagentSpawnRecord } from "../agents/subagent-blocks";
-import type { ChatSubagentNode } from "../../lib/api/chats";
+import type { ChatSubagentNode, ThreadType } from "../../lib/api/chats";
+import { archivedChatsStore, chatsStore } from "./chat-stores";
 import type { TurnPhase } from "../../lib/thread-events";
 import type { RenderBlock } from "../../lib/thread-reducer";
 import {
@@ -49,6 +60,9 @@ const TRIGGER_SOURCE_LABELS: Record<string, string> = {
   channel_mention: "Channel mention",
   channel_subscription: "Channel trigger",
   routine: "Routine trigger",
+  subagent: "Subagent dispatch",
+  async_subagent: "Subagent dispatch",
+  headless_run: "Automated trigger",
   cron: "Scheduled trigger",
   board: "Board trigger",
   webhook: "Webhook trigger",
@@ -62,6 +76,7 @@ const TRIGGER_SOURCE_LABELS: Record<string, string> = {
  *  compact muted trigger blocks rather than human user chat bubbles. */
 export function detectAutomatedTrigger(
   block: Pick<RenderBlock, "text" | "automated" | "triggerSource">,
+  opts?: { threadType?: ThreadType },
 ): { label: string } | null {
   if (block.triggerSource) {
     const key = block.triggerSource.toLowerCase();
@@ -76,28 +91,35 @@ export function detectAutomatedTrigger(
     return { label: "Automated trigger" };
   }
   const text = block.text.trimStart();
-  if (!text) return null;
-  const convMatch = /^\[conv:\s*channel:[^\]]*?(?:·\s*(#[^\]]+))?\]/.exec(text);
-  if (convMatch) {
-    return { label: convMatch[1] ? `Channel trigger · ${convMatch[1].trim()}` : "Channel trigger" };
+  if (text) {
+    const convMatch = /^\[conv:\s*channel:[^\]]*?(?:·\s*(#[^\]]+))?\]/.exec(text);
+    if (convMatch) {
+      return { label: convMatch[1] ? `Channel trigger · ${convMatch[1].trim()}` : "Channel trigger" };
+    }
+    if (/^You have been assigned a task\b/.test(text)) {
+      return { label: "Task dispatch" };
+    }
+    if (/^You were mentioned in channel #/.test(text)) {
+      return { label: "Channel mention" };
+    }
+    if (/^You were mentioned in a comment on task\b/.test(text)) {
+      return { label: "Task comment trigger" };
+    }
+    if (/^\[worker:[^\]]+\]/.test(text)) {
+      return { label: "Worker trigger" };
+    }
+    if (/^\[(Routine|Scheduled)\b/i.test(text) || /^Scheduled routine:/i.test(text)) {
+      return { label: "Routine trigger" };
+    }
+    if (/^\[(Automated|System|Board|Trigger)\b/i.test(text)) {
+      return { label: "Automated trigger" };
+    }
   }
-  if (/^You have been assigned a task\b/.test(text)) {
-    return { label: "Task dispatch" };
-  }
-  if (/^You were mentioned in channel #/.test(text)) {
-    return { label: "Channel mention" };
-  }
-  if (/^You were mentioned in a comment on task\b/.test(text)) {
-    return { label: "Task comment trigger" };
-  }
-  if (/^\[worker:[^\]]+\]/.test(text)) {
-    return { label: "Worker trigger" };
-  }
-  if (/^\[(Routine|Scheduled)\b/i.test(text) || /^Scheduled routine:/i.test(text)) {
+  if (opts?.threadType === "routine") {
     return { label: "Routine trigger" };
   }
-  if (/^\[(Automated|System|Board|Trigger)\b/i.test(text)) {
-    return { label: "Automated trigger" };
+  if (opts?.threadType === "subagent") {
+    return { label: "Subagent dispatch" };
   }
   return null;
 }
@@ -111,12 +133,14 @@ function AutomatedTriggerBlock({
   label,
   highlighted,
   mentionableSpaces,
+  onNavigatePath,
 }: {
   block: RenderBlock;
   turnId: string;
   label: string;
   highlighted: boolean;
   mentionableSpaces: readonly MentionableSpace[];
+  onNavigatePath?: (path: string) => void;
 }) {
   const lines = block.text.split("\n");
   const isLong = lines.length > 4 || block.text.length > 280;
@@ -163,7 +187,7 @@ function AutomatedTriggerBlock({
               isLong && !expanded ? "line-clamp-3" : ""
             }`}
           >
-            <UserMessageText text={block.text} items={mentionableSpaces} />
+            <UserMessageText text={block.text} items={mentionableSpaces} onNavigatePath={onNavigatePath} />
           </div>
         )}
         {block.attachments && block.attachments.length > 0 && (
@@ -188,7 +212,15 @@ function AutomatedTriggerBlock({
 
 /** Renders user message text with inline `@Space` / `@Project` mentions styled
  *  as plain inline links with an icon (no pill background or border). */
-function UserMessageText({ text, items }: { text: string; items: readonly MentionableSpace[] }) {
+function UserMessageText({
+  text,
+  items,
+  onNavigatePath,
+}: {
+  text: string;
+  items: readonly MentionableSpace[];
+  onNavigatePath?: (path: string) => void;
+}) {
   const matches = useMemo(() => findInlineSpaceMentions(text, items), [text, items]);
   if (matches.length === 0) {
     return <div className="whitespace-pre-wrap">{text}</div>;
@@ -212,18 +244,21 @@ function UserMessageText({ text, items }: { text: string; items: readonly Mentio
         onClick={(e) => {
           if (e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
             e.preventDefault();
-            window.history.pushState(null, "", href);
-            window.dispatchEvent(new PopStateEvent("popstate"));
+            if (onNavigatePath) {
+              onNavigatePath(href);
+            } else {
+              navigateInternalGuildPath(href);
+            }
           }
         }}
-        className="inline-flex items-center gap-1 align-baseline font-medium text-foreground underline decoration-foreground/30 underline-offset-4 transition-colors hover:decoration-foreground"
+        className={INLINE_ENTITY_LINK_CLASS}
       >
         {isProject ? (
-          <Icon icon={Folder01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <Icon icon={Folder01Icon} className={INLINE_ENTITY_ICON_CLASS} aria-hidden="true" />
         ) : (
-          <Icon icon={Layers01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <Icon icon={Layers01Icon} className={INLINE_ENTITY_ICON_CLASS} aria-hidden="true" />
         )}
-        <span>{m.item.name}</span>
+        {m.item.name}
       </a>,
     );
     cursor = m.end;
@@ -361,8 +396,8 @@ const TextBlock = memo(function TextBlock({
       <div
         className={
           inWorkRun
-            ? `guild-message-body max-w-none space-y-2.5 text-base leading-[1.75] text-muted-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`
-            : `guild-message-body max-w-none space-y-4 text-base leading-[1.85] transition-colors duration-200 ${intermediate ? "text-muted-foreground" : ""} ${MD_CLASS} ${MD_TABLE_CLASS}`
+            ? cn(MESSAGE_BODY_CLASS, "space-y-2.5 text-muted-foreground")
+            : cn(MESSAGE_BODY_CLASS, "transition-colors duration-200", intermediate && "text-muted-foreground")
         }
       >
         <GenuiPlacementContext.Provider value={placement}>
@@ -445,6 +480,7 @@ export function ThreadPane({
   blocks,
   loading,
   viewChatId,
+  threadType,
   navigating,
   hasMore,
   loadingEarlier,
@@ -460,6 +496,7 @@ export function ThreadPane({
   originAsThreadLink = false,
   onOpenChat,
   onOpenChildChat,
+  onNavigatePath,
   scroll,
   readOnly = false,
   highlightedSeq = null,
@@ -468,6 +505,9 @@ export function ThreadPane({
   blocks: RenderBlock[];
   loading: boolean;
   viewChatId: string | null;
+  /** Thread kind (`"user"`, `"routine"`, `"subagent"`), used to render
+   *  historical routine/subagent trigger prompts distinctly from human bubbles. */
+  threadType?: ThreadType;
   /** No model is configured: the scratch view says so. */
   navigating: boolean;
   hasMore: boolean;
@@ -486,6 +526,7 @@ export function ThreadPane({
   originAsThreadLink?: boolean;
   onOpenChat: (chatId: string) => void;
   onOpenChildChat: (chatId: string) => void;
+  onNavigatePath?: (path: string) => void;
   scroll: ThreadPaneScroll;
   readOnly?: boolean;
   /** Message sequence currently highlighted after jumping from search. */
@@ -493,6 +534,14 @@ export function ThreadPane({
   /** Message sequence that should auto-expand a collapsed worked-for run. */
   expandSeq?: number | null;
 }) {
+  const storeThreadType = chatsStore.use((list) =>
+    viewChatId ? list?.find((c) => c.id === viewChatId)?.type : undefined,
+  );
+  const archivedThreadType = archivedChatsStore.use((list) =>
+    viewChatId ? list?.find((c) => c.id === viewChatId)?.type : undefined,
+  );
+  const effectiveThreadType = threadType ?? storeThreadType ?? archivedThreadType;
+
   const displayEntries = useDisplayEntries(blocks, busy);
   const isStopping = !!(viewChatId && stopping[viewChatId]);
   const working = busy && !blocked;
@@ -753,7 +802,7 @@ export function ThreadPane({
       if (e.b.kind === "user") {
         const isHighlighted = highlightedSeq !== null && e.b.seq === highlightedSeq;
         const turnId = userTurnId(e.b);
-        const automated = detectAutomatedTrigger(e.b);
+        const automated = detectAutomatedTrigger(e.b, { threadType: effectiveThreadType });
         if (automated) {
           return (
             <AutomatedTriggerBlock
@@ -763,6 +812,7 @@ export function ThreadPane({
               label={automated.label}
               highlighted={isHighlighted}
               mentionableSpaces={mentionableSpaces}
+              onNavigatePath={onNavigatePath}
             />
           );
         }
@@ -780,7 +830,7 @@ export function ThreadPane({
             <div
               className={`rounded-2xl bg-[var(--chat-user-message,var(--secondary))] px-4 py-2.5 text-base leading-[1.85] ${WRAP_ANYWHERE}`}
             >
-              {e.b.text && <UserMessageText text={e.b.text} items={mentionableSpaces} />}
+              {e.b.text && <UserMessageText text={e.b.text} items={mentionableSpaces} onNavigatePath={onNavigatePath} />}
               {e.b.attachments && e.b.attachments.length > 0 && (
                 <div className="mt-1 flex max-w-full flex-wrap items-start justify-end gap-2">
                   {e.b.attachments
@@ -888,6 +938,7 @@ export function ThreadPane({
     blocks,
     onOpenChildChat,
     onOpenChat,
+    onNavigatePath,
     originLink,
     originAsThreadLink,
     firstTextKey,
@@ -898,6 +949,7 @@ export function ThreadPane({
     expandSeq,
     revealKey,
     mentionableSpaces,
+    effectiveThreadType,
   ]);
 
   if (blocks.length === 0) {

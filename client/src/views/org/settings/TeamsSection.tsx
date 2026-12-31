@@ -226,9 +226,26 @@ function TeamOnboardingCard({ teamName }: { teamName: string }) {
           </p>
         </div>
         {options && options.length > 0 && (
-          <Button type="button" size="sm" disabled={saving || !dirty} onClick={() => void save()}>
-            {saving ? "Saving…" : "Save"}
-          </Button>
+          <div className="flex items-center gap-2">
+            {dirty && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={saving}
+                onClick={() => {
+                  setSelected(savedSelected);
+                  setUserEdited(false);
+                  setError(null);
+                }}
+              >
+                Revert
+              </Button>
+            )}
+            <Button type="button" size="sm" disabled={saving || !dirty} onClick={() => void save()}>
+              {saving ? "Saving…" : "Save"}
+            </Button>
+          </div>
         )}
       </div>
 
@@ -256,7 +273,7 @@ function TeamOnboardingCard({ teamName }: { teamName: string }) {
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <FadeText className="font-medium text-foreground">{opt.label || opt.name}</FadeText>
-                      <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-muted-foreground">
+                      <code className="font-mono text-[0.9em] text-foreground">
                         {opt.name}
                       </code>
                     </div>

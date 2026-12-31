@@ -1,0 +1,1070 @@
+package channels_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"guild.dev/server/pkg/access"
+	"guild.dev/server/pkg/channels"
+	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/testutil"
+)
+
+type recordingSwarmRunner struct {
+	mu      sync.Mutex
+	calls   []swarmRunCall
+	replyFn func(call swarmRunCall) channels.HeadlessRunResult
+}
+
+type swarmRunCall struct {
+	ProfileSlug string
+	Prompt      string
+	Metadata    map[string]string
+}
+
+func (r *recordingSwarmRunner) RunProfile(_ context.Context, _, _, profileSlug, prompt string, metadata map[string]string) (channels.HeadlessRunResult, error) {
+	cp := make(map[string]string, len(metadata))
+	for k, v := range metadata {
+		cp[k] = v
+	}
+	call := swarmRunCall{ProfileSlug: profileSlug, Prompt: prompt, Metadata: cp}
+	r.mu.Lock()
+	r.calls = append(r.calls, call)
+	fn := r.replyFn
+	r.mu.Unlock()
+	if fn != nil {
+		return fn(call), nil
+	}
+	return channels.HeadlessRunResult{Status: "completed", FinalText: "ack from " + metadata["swarm_handle"]}, nil
+}
+
+func (r *recordingSwarmRunner) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.calls)
+}
+
+func (r *recordingSwarmRunner) snapshot() []swarmRunCall {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]swarmRunCall, len(r.calls))
+	copy(out, r.calls)
+	return out
+}
+
+func waitForCount(t *testing.T, r *recordingSwarmRunner, want int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if r.count() >= want {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %d runs; got %d", want, r.count())
+}
+
+func TestDesignATaskSwarmRosterSteeringDMsAndReview(t *testing.T) {
+	store, orgID, aliceID, _, _, profileID, channelID, _ := setupTasksFixture(t)
+	ctx := context.Background()
+
+	task, err := store.CreateTask(ctx, orgID, aliceID, false, channelID, channels.CreateTaskInput{
+		Title:       "Optimize vLLM decoding",
+		Description: "Explore attention and KV-cache speedups.",
+		Status:      "in_progress",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	// 1. Register Lead + 2 Workers (verifying auto-numbered handle uniqueness).
+	lead, err := store.EnsureSwarmLead(ctx, orgID, task.ID, profileID, "")
+	if err != nil {
+		t.Fatalf("EnsureSwarmLead: %v", err)
+	}
+	if lead.Role != channels.SwarmRoleLead {
+		t.Fatalf("expected lead role, got %q", lead.Role)
+	}
+
+	w1, err := store.AddSwarmMember(ctx, orgID, task.ID, channels.AddSwarmMemberInput{
+		ProfileID: profileID,
+		Handle:    "worker",
+		Role:      channels.SwarmRoleWorker,
+		Brief:     "Profile FlashAttention-3 kernel",
+	})
+	if err != nil {
+		t.Fatalf("AddSwarmMember w1: %v", err)
+	}
+	w2, err := store.AddSwarmMember(ctx, orgID, task.ID, channels.AddSwarmMemberInput{
+		ProfileID: profileID,
+		Handle:    "worker", // duplicate handle should auto-number to worker-2
+		Role:      channels.SwarmRoleWorker,
+		Brief:     "Test FP8 KV-cache layout",
+	})
+	if err != nil {
+		t.Fatalf("AddSwarmMember w2: %v", err)
+	}
+	if w1.Handle != "worker" || w2.Handle != "worker-2" {
+		t.Fatalf("unexpected handles: w1=%q w2=%q", w1.Handle, w2.Handle)
+	}
+
+	// 2. Threaded reply & peer-to-peer DM visibility filtering.
+	rootComment, err := store.PostSwarmMessage(ctx, orgID, task.ID, channels.PostSwarmMessageInput{
+		ProfileID:      profileID,
+		SenderMemberID: w1.ID,
+		SenderHandle:   w1.Handle,
+		Body:           "Baseline replay: 142 tok/s.",
+	})
+	if err != nil {
+		t.Fatalf("PostSwarmMessage root: %v", err)
+	}
+	replyComment, err := store.PostSwarmMessage(ctx, orgID, task.ID, channels.PostSwarmMessageInput{
+		ProfileID:       profileID,
+		SenderMemberID:  w2.ID,
+		SenderHandle:    w2.Handle,
+		ParentCommentID: rootComment.ID,
+		Body:            "Reproduced on gpu-2.",
+	})
+	if err != nil {
+		t.Fatalf("PostSwarmMessage reply: %v", err)
+	}
+	if replyComment.ParentCommentID == nil || *replyComment.ParentCommentID != rootComment.ID {
+		t.Fatalf("expected parent_comment_id=%s, got %v", rootComment.ID, replyComment.ParentCommentID)
+	}
+
+	dm, err := store.PostSwarmMessage(ctx, orgID, task.ID, channels.PostSwarmMessageInput{
+		ProfileID:         profileID,
+		SenderMemberID:    w1.ID,
+		SenderHandle:      w1.Handle,
+		RecipientMemberID: w2.ID,
+		RecipientHandle:   w2.Handle,
+		Body:              "Skip MoE path — never executes in replay.",
+	})
+	if err != nil {
+		t.Fatalf("PostSwarmMessage dm: %v", err)
+	}
+
+	publicComments, err := store.ListTaskCommentsFiltered(ctx, orgID, aliceID, false, task.ID, false)
+	if err != nil {
+		t.Fatalf("ListTaskCommentsFiltered public: %v", err)
+	}
+	for _, c := range publicComments {
+		if c.ID == dm.ID {
+			t.Fatalf("DM leaked into default public task comments")
+		}
+	}
+	allComments, err := store.ListTaskCommentsFiltered(ctx, orgID, aliceID, false, task.ID, true)
+	if err != nil {
+		t.Fatalf("ListTaskCommentsFiltered includeDMs: %v", err)
+	}
+	foundDM := false
+	for _, c := range allComments {
+		if c.ID == dm.ID {
+			foundDM = true
+		}
+	}
+	if !foundDM {
+		t.Fatalf("expected DM in includeDMs=true listing")
+	}
+
+	// 3. Human steering: plain message wakes ONLY Lead; @worker-2 wakes ONLY worker-2.
+	runner := &recordingSwarmRunner{}
+	dispatcher := channels.NewAgentDispatcher(store, nil, runner, nil)
+
+	plainHuman, err := store.PostTaskComment(ctx, orgID, aliceID, false, task.ID, "Keep p99 latency under 15ms.")
+	if err != nil {
+		t.Fatalf("PostTaskComment plain: %v", err)
+	}
+	dispatcher.HandleTaskCommentMention(ctx, channels.TaskCommentTriggerEvent{
+		OrgID:        orgID,
+		TaskID:       task.ID,
+		CallerUserID: aliceID,
+		Comment:      plainHuman,
+	})
+	waitForCount(t, runner, 1)
+	if got := runner.snapshot()[0].Metadata["swarm_handle"]; got != lead.Handle {
+		t.Fatalf("expected plain steering to wake lead %q, got %q", lead.Handle, got)
+	}
+
+	targetedHuman, err := store.PostTaskComment(ctx, orgID, aliceID, false, task.ID, "@worker-2 try FP8 on attention projection.")
+	if err != nil {
+		t.Fatalf("PostTaskComment targeted: %v", err)
+	}
+	dispatcher.HandleTaskCommentMention(ctx, channels.TaskCommentTriggerEvent{
+		OrgID:        orgID,
+		TaskID:       task.ID,
+		CallerUserID: aliceID,
+		Comment:      targetedHuman,
+	})
+	waitForCount(t, runner, 2)
+	if got := runner.snapshot()[1].Metadata["swarm_handle"]; got != "worker-2" {
+		t.Fatalf("expected @worker-2 steering to wake worker-2, got %q", got)
+	}
+
+	// 4. Peer DM wake: DM from w1 -> w2 wakes ONLY w2.
+	dispatcher.WakeSwarmPeersForMessage(ctx, orgID, task.ID, aliceID, false, dm)
+	waitForCount(t, runner, 3)
+	if got := runner.snapshot()[2].Metadata["swarm_handle"]; got != "worker-2" {
+		t.Fatalf("expected peer DM to wake worker-2, got %q", got)
+	}
+
+	// 5. Pause swarm blocks dispatches; HTTP review endpoint handles request_changes & approve.
+	if _, err := store.SetTaskSwarmPaused(ctx, orgID, aliceID, false, task.ID, true); err != nil {
+		t.Fatalf("SetTaskSwarmPaused: %v", err)
+	}
+	dispatcher.WakeSwarmPeersForMessage(ctx, orgID, task.ID, aliceID, false, dm)
+	time.Sleep(80 * time.Millisecond)
+	if runner.count() != 3 {
+		t.Fatalf("expected paused swarm to skip dispatch, got %d runs", runner.count())
+	}
+	if _, err := store.SetTaskSwarmPaused(ctx, orgID, aliceID, false, task.ID, false); err != nil {
+		t.Fatalf("resume swarm: %v", err)
+	}
+
+	mux := http.NewServeMux()
+	h := channels.NewHandler(
+		store,
+		func(next http.Handler) http.Handler { return next },
+		func(context.Context) (channels.Caller, bool) {
+			return channels.Caller{OrgID: orgID, UserID: aliceID, IsAdmin: false}, true
+		},
+	).WithSwarmDispatcher(dispatcher).WithTaskCommentTrigger(dispatcher.TaskCommentTrigger())
+	h.RegisterRoutes(mux)
+
+	// Move task to needs_review then request_changes -> moves to in_progress & wakes lead.
+	needsReview := "needs_review"
+	if _, err := store.UpdateTaskByID(ctx, orgID, aliceID, false, task.ID, channels.UpdateTaskPatch{Status: &needsReview}); err != nil {
+		t.Fatalf("set needs_review: %v", err)
+	}
+	reqBody, _ := json.Marshal(map[string]any{"action": "request_changes", "feedback": "Add p99 latency table."})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/tasks/"+task.ID+"/review", bytes.NewReader(reqBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("review request_changes status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	waitForCount(t, runner, 4)
+	if got := runner.snapshot()[3].Metadata["swarm_handle"]; got != lead.Handle {
+		t.Fatalf("expected request_changes to wake lead %q, got %q", lead.Handle, got)
+	}
+
+	// Approve -> moves task to done and retires active swarm members.
+	approveBody, _ := json.Marshal(map[string]any{"action": "approve"})
+	rec2 := httptest.NewRecorder()
+	mux.ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/api/v1/tasks/"+task.ID+"/review", bytes.NewReader(approveBody)))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("review approve status=%d body=%s", rec2.Code, rec2.Body.String())
+	}
+	swarmState, err := store.GetTaskSwarm(ctx, orgID, aliceID, false, task.ID)
+	if err != nil {
+		t.Fatalf("GetTaskSwarm: %v", err)
+	}
+	for _, m := range swarmState.Members {
+		if m.Status != channels.SwarmStatusDone {
+			t.Fatalf("expected retired member %s status=done, got %q", m.Handle, m.Status)
+		}
+	}
+}
+
+func TestWakeSwarmPeersIgnoresCodeMentionsAndClosedTasks(t *testing.T) {
+	store, orgID, aliceID, _, _, profileID, channelID, _ := setupTasksFixture(t)
+	ctx := context.Background()
+
+	task, err := store.CreateTask(ctx, orgID, aliceID, false, channelID, channels.CreateTaskInput{
+		Title:       "Verify swarm peer wakeup guards",
+		Description: "Ensure backtick-quoted handles and closed tasks do not re-wake peers.",
+		Status:      "in_progress",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	lead, err := store.EnsureSwarmLead(ctx, orgID, task.ID, profileID, "")
+	if err != nil {
+		t.Fatalf("EnsureSwarmLead: %v", err)
+	}
+	w1, err := store.AddSwarmMember(ctx, orgID, task.ID, channels.AddSwarmMemberInput{
+		ProfileID: profileID,
+		Handle:    "worker",
+		Role:      channels.SwarmRoleWorker,
+		Brief:     "First worker",
+	})
+	if err != nil {
+		t.Fatalf("AddSwarmMember w1: %v", err)
+	}
+	w2, err := store.AddSwarmMember(ctx, orgID, task.ID, channels.AddSwarmMemberInput{
+		ProfileID: profileID,
+		Handle:    "worker", // auto-numbered to worker-2
+		Role:      channels.SwarmRoleWorker,
+		Brief:     "Second worker",
+	})
+	if err != nil {
+		t.Fatalf("AddSwarmMember w2: %v", err)
+	}
+	if w1.Handle != "worker" || w2.Handle != "worker-2" {
+		t.Fatalf("unexpected handles: w1=%q w2=%q", w1.Handle, w2.Handle)
+	}
+
+	runner := &recordingSwarmRunner{}
+	dispatcher := channels.NewAgentDispatcher(store, nil, runner, nil)
+
+	// 1. Backtick-quoted `@worker-2` in a narrative board post must NOT wake worker-2.
+	quotedInline, err := store.PostSwarmMessage(ctx, orgID, task.ID, channels.PostSwarmMessageInput{
+		ProfileID:      profileID,
+		SenderMemberID: lead.ID,
+		SenderHandle:   lead.Handle,
+		Body:           "Summary: `@worker-2` reported Branch B completed with 142 tok/s.",
+	})
+	if err != nil {
+		t.Fatalf("PostSwarmMessage quotedInline: %v", err)
+	}
+	dispatcher.WakeSwarmPeersForMessage(ctx, orgID, task.ID, aliceID, false, quotedInline)
+
+	// Fenced code block containing @worker-2 must also NOT wake worker-2.
+	quotedFence, err := store.PostSwarmMessage(ctx, orgID, task.ID, channels.PostSwarmMessageInput{
+		ProfileID:      profileID,
+		SenderMemberID: lead.ID,
+		SenderHandle:   lead.Handle,
+		Body:           "Logs:\n```\n@worker-2 finished run\n```\nNo further action needed.",
+	})
+	if err != nil {
+		t.Fatalf("PostSwarmMessage quotedFence: %v", err)
+	}
+	dispatcher.WakeSwarmPeersForMessage(ctx, orgID, task.ID, aliceID, false, quotedFence)
+
+	time.Sleep(100 * time.Millisecond)
+	if got := runner.count(); got != 0 {
+		t.Fatalf("expected backtick/fenced @worker-2 mentions not to wake peers, got %d runs", got)
+	}
+
+	// 2. Unquoted @worker-2 DOES wake worker-2.
+	directMention, err := store.PostSwarmMessage(ctx, orgID, task.ID, channels.PostSwarmMessageInput{
+		ProfileID:      profileID,
+		SenderMemberID: lead.ID,
+		SenderHandle:   lead.Handle,
+		Body:           "@worker-2 please check the FP8 kernel results.",
+	})
+	if err != nil {
+		t.Fatalf("PostSwarmMessage directMention: %v", err)
+	}
+	dispatcher.WakeSwarmPeersForMessage(ctx, orgID, task.ID, aliceID, false, directMention)
+	waitForCount(t, runner, 1)
+	if got := runner.snapshot()[0].Metadata["swarm_handle"]; got != "worker-2" {
+		t.Fatalf("expected unquoted @worker-2 to wake worker-2, got %q", got)
+	}
+
+	// Wait briefly for worker-2's state to return to idle after completing its turn.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		m, lerr := store.LookupSwarmMemberByID(ctx, orgID, task.ID, w2.ID)
+		if lerr == nil && m != nil && m.Status == channels.SwarmStatusIdle {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// 3. Messages posted on a blocked or done task must NOT wake swarm members.
+	for _, closedStatus := range []string{"blocked", "done"} {
+		st := closedStatus
+		if _, err := store.UpdateTaskByID(ctx, orgID, aliceID, false, task.ID, channels.UpdateTaskPatch{Status: &st}); err != nil {
+			t.Fatalf("set status=%s: %v", closedStatus, err)
+		}
+
+		pubMsg, err := store.PostSwarmMessage(ctx, orgID, task.ID, channels.PostSwarmMessageInput{
+			ProfileID:      profileID,
+			SenderMemberID: lead.ID,
+			SenderHandle:   lead.Handle,
+			Body:           "@worker-2 please double check after " + closedStatus,
+		})
+		if err != nil {
+			t.Fatalf("PostSwarmMessage (%s): %v", closedStatus, err)
+		}
+		dispatcher.WakeSwarmPeersForMessage(ctx, orgID, task.ID, aliceID, false, pubMsg)
+
+		dmMsg, err := store.PostSwarmMessage(ctx, orgID, task.ID, channels.PostSwarmMessageInput{
+			ProfileID:         profileID,
+			SenderMemberID:    lead.ID,
+			SenderHandle:      lead.Handle,
+			RecipientMemberID: w2.ID,
+			RecipientHandle:   w2.Handle,
+			Body:              "DM on " + closedStatus + " task",
+		})
+		if err != nil {
+			t.Fatalf("PostSwarmMessage DM (%s): %v", closedStatus, err)
+		}
+		dispatcher.WakeSwarmPeersForMessage(ctx, orgID, task.ID, aliceID, false, dmMsg)
+
+		time.Sleep(100 * time.Millisecond)
+		if got := runner.count(); got != 1 {
+			t.Fatalf("expected no wakeups when task status=%s, got %d total runs", closedStatus, got)
+		}
+	}
+}
+
+func TestFormatSwarmLeadPromptSectionIncludesSizingJudgement(t *testing.T) {
+	got := channels.FormatSwarmLeadPromptSection(&channels.AgentSwarm{
+		Label: "Research Swarm",
+	}, "research-swarm-1", "research-lead-1")
+	for _, want := range []string{
+		"Swarm: Research Swarm",
+		"Swarm Instance: research-swarm-1",
+		"Your Lead Handle: @research-lead-1",
+		"Swarm sizing and judgement",
+		"Match swarm size to the task's complexity and risk",
+		"list_machines",
+		"without spawning a Verifier",
+		"Reserve independent Verifiers",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("FormatSwarmLeadPromptSection missing %q in:\n%s", want, got)
+		}
+	}
+}
+
+func TestSwarmLeadHandleDistinctFromSwarmInstanceSlug(t *testing.T) {
+	store, orgID, aliceID, _, _, profileID, channelID, _ := setupTasksFixture(t)
+	ctx := context.Background()
+
+	runner := &recordingSwarmRunner{}
+	dispatcher := channels.NewAgentDispatcher(store, nil, runner, nil)
+	store.SetTaskAutoDispatcher(dispatcher.AutoDispatcher())
+
+	swarm, err := store.CreateAgentSwarm(ctx, orgID, aliceID, channels.CreateAgentSwarmInput{
+		Slug:                  "research-swarm",
+		Label:                 "Research Swarm",
+		Description:           "Research coordination swarm.",
+		LeadProfileID:         &profileID,
+		ParticipantProfileIDs: []string{profileID},
+		MaxTurns:              20,
+	})
+	if err != nil {
+		t.Fatalf("CreateAgentSwarm: %v", err)
+	}
+
+	task, err := store.CreateTask(ctx, orgID, aliceID, false, channelID, channels.CreateTaskInput{
+		Title:        "Benchmark attention kernels",
+		AssigneeType: strPtr("swarm"),
+		AssigneeID:   strPtr(swarm.Slug),
+	})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if task.SwarmInstanceSlug != "research-swarm-1" {
+		t.Fatalf("expected task swarm_instance_slug=research-swarm-1, got %q", task.SwarmInstanceSlug)
+	}
+
+	waitForCount(t, runner, 1)
+	call := runner.snapshot()[0]
+	if call.Metadata["swarm_instance_slug"] != "research-swarm-1" {
+		t.Fatalf("expected metadata swarm_instance_slug=research-swarm-1, got %q", call.Metadata["swarm_instance_slug"])
+	}
+	if call.Metadata["swarm_handle"] == "research-swarm-1" {
+		t.Fatalf("lead swarm_handle must not be tagged as swarm_instance_slug %q", call.Metadata["swarm_handle"])
+	}
+	if !strings.Contains(call.Prompt, "Swarm Instance: research-swarm-1") {
+		t.Errorf("prompt missing Swarm Instance line:\n%s", call.Prompt)
+	}
+	if !strings.Contains(call.Prompt, "Your Lead Handle: @"+call.Metadata["swarm_handle"]) {
+		t.Errorf("prompt missing Your Lead Handle line:\n%s", call.Prompt)
+	}
+
+	state, err := store.GetTaskSwarmInternal(ctx, orgID, task.ID)
+	if err != nil {
+		t.Fatalf("GetTaskSwarmInternal: %v", err)
+	}
+	if len(state.Members) != 1 || state.Members[0].Role != channels.SwarmRoleLead {
+		t.Fatalf("expected 1 lead member, got %+v", state.Members)
+	}
+	if state.Members[0].Handle == "research-swarm-1" {
+		t.Fatalf("task_swarm_members.handle must not equal swarm_instance_slug (%q)", state.Members[0].Handle)
+	}
+	wantHandle := state.Members[0].ProfileSlug + "-1"
+	if state.Members[0].Handle != wantHandle {
+		t.Fatalf("expected pre-allocated monotonic lead handle=%q, got %q", wantHandle, state.Members[0].Handle)
+	}
+	if call.Metadata["swarm_handle"] != wantHandle {
+		t.Fatalf("expected metadata swarm_handle=%q, got %q", wantHandle, call.Metadata["swarm_handle"])
+	}
+}
+
+func TestSwarmConcurrencyCASAndPendingWakeup(t *testing.T) {
+	store, orgID, aliceID, _, _, profileID, channelID, _ := setupTasksFixture(t)
+	ctx := context.Background()
+
+	task, err := store.CreateTask(ctx, orgID, aliceID, false, channelID, channels.CreateTaskInput{
+		Title:  "Verify atomic CAS and pending_wakeup coalescing",
+		Status: "in_progress",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	lead, err := store.EnsureSwarmLead(ctx, orgID, task.ID, profileID, "")
+	if err != nil {
+		t.Fatalf("EnsureSwarmLead: %v", err)
+	}
+
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var mu sync.Mutex
+	active := 0
+	maxConcurrent := 0
+	turnCount := 0
+	runner := &recordingSwarmRunner{
+		replyFn: func(call swarmRunCall) channels.HeadlessRunResult {
+			mu.Lock()
+			active++
+			if active > maxConcurrent {
+				maxConcurrent = active
+			}
+			turnCount++
+			curTurn := turnCount
+			mu.Unlock()
+
+			if curTurn == 1 {
+				close(firstStarted)
+				<-releaseFirst
+			}
+
+			mu.Lock()
+			active--
+			mu.Unlock()
+			return channels.HeadlessRunResult{Status: "completed", FinalText: "turn done"}
+		},
+	}
+	dispatcher := channels.NewAgentDispatcher(store, nil, runner, nil)
+
+	// Launch first turn on Lead.
+	done1 := make(chan struct{})
+	go func() {
+		defer close(done1)
+		dispatcher.DispatchSwarmMember(ctx, channels.SwarmDispatchEvent{
+			OrgID:          orgID,
+			TaskID:         task.ID,
+			MemberID:       lead.ID,
+			CallerUserID:   aliceID,
+			TriggerSummary: "First wakeup",
+			PostFinalText:  false,
+		})
+	}()
+	<-firstStarted
+
+	// While Lead is working, send two concurrent wakeups: neither may double-dispatch;
+	// instead they coalesce into pending_wakeup = true.
+	var wg sync.WaitGroup
+	for _, note := range []string{"Second wakeup while busy", "Third wakeup while busy"} {
+		wg.Add(1)
+		go func(summary string) {
+			defer wg.Done()
+			dispatcher.DispatchSwarmMember(ctx, channels.SwarmDispatchEvent{
+				OrgID:          orgID,
+				TaskID:         task.ID,
+				MemberID:       lead.ID,
+				CallerUserID:   aliceID,
+				TriggerSummary: summary,
+				PostFinalText:  false,
+			})
+		}(note)
+	}
+	wg.Wait()
+
+	mBusy, err := store.LookupSwarmMemberByID(ctx, orgID, task.ID, lead.ID)
+	if err != nil || mBusy == nil {
+		t.Fatalf("LookupSwarmMemberByID: %v", err)
+	}
+	if !mBusy.PendingWakeup {
+		t.Fatalf("expected pending_wakeup=true while Lead is working")
+	}
+	if runner.count() != 1 {
+		t.Fatalf("expected exactly 1 active run while busy, got %d", runner.count())
+	}
+
+	// Release the first turn -> Lead completes and immediately dispatches the coalesced queued wakeup!
+	close(releaseFirst)
+	<-done1
+	waitForCount(t, runner, 2)
+
+	mu.Lock()
+	gotMaxConcurrent := maxConcurrent
+	mu.Unlock()
+	if gotMaxConcurrent != 1 {
+		t.Fatalf("expected maxConcurrent=1 (atomic CAS), got %d", gotMaxConcurrent)
+	}
+	secondCall := runner.snapshot()[1]
+	if !strings.Contains(secondCall.Prompt, "Second wakeup while busy") && !strings.Contains(secondCall.Prompt, "Third wakeup while busy") {
+		t.Fatalf("expected coalesced trigger note in queued wakeup prompt, got:\n%s", secondCall.Prompt)
+	}
+}
+
+func TestSwarmParallelWorkersSameProfileAndLeadWakeup(t *testing.T) {
+	store, orgID, aliceID, _, _, profileID, channelID, _ := setupTasksFixture(t)
+	ctx := context.Background()
+
+	task, err := store.CreateTask(ctx, orgID, aliceID, false, channelID, channels.CreateTaskInput{
+		Title:  "Parallel workers sharing profile",
+		Status: "in_progress",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	lead, err := store.EnsureSwarmLead(ctx, orgID, task.ID, profileID, "")
+	if err != nil {
+		t.Fatalf("EnsureSwarmLead: %v", err)
+	}
+	w1, err := store.AddSwarmMember(ctx, orgID, task.ID, channels.AddSwarmMemberInput{
+		ProfileID: profileID,
+		Handle:    "worker-a",
+		Role:      channels.SwarmRoleWorker,
+		Brief:     "Branch A",
+	})
+	if err != nil {
+		t.Fatalf("AddSwarmMember w1: %v", err)
+	}
+	w2, err := store.AddSwarmMember(ctx, orgID, task.ID, channels.AddSwarmMemberInput{
+		ProfileID: profileID,
+		Handle:    "worker-b",
+		Role:      channels.SwarmRoleWorker,
+		Brief:     "Branch B",
+	})
+	if err != nil {
+		t.Fatalf("AddSwarmMember w2: %v", err)
+	}
+
+	// Worker A explicitly calls PostSwarmMessage (simulating task_swarm_post without @lead).
+	// Worker B relies on PostFinalText auto-post. Both share the same profileID!
+	runner := &recordingSwarmRunner{
+		replyFn: func(call swarmRunCall) channels.HeadlessRunResult {
+			switch call.Metadata["swarm_handle"] {
+			case "worker-a":
+				_, _ = store.PostSwarmMessage(ctx, orgID, task.ID, channels.PostSwarmMessageInput{
+					ProfileID:      profileID,
+					SenderMemberID: w1.ID,
+					SenderHandle:   w1.Handle,
+					Body:           "Branch A posted via task_swarm_post",
+				})
+				return channels.HeadlessRunResult{Status: "completed", FinalText: "Branch A final text"}
+			case "worker-b":
+				return channels.HeadlessRunResult{Status: "completed", FinalText: "Branch B final text"}
+			default:
+				return channels.HeadlessRunResult{Status: "completed", FinalText: "Lead reviewed"}
+			}
+		},
+	}
+	dispatcher := channels.NewAgentDispatcher(store, nil, runner, nil)
+
+	// Run Worker A first (posts via task_swarm_post without @lead) -> MUST still wake Lead!
+	dispatcher.DispatchSwarmMember(ctx, channels.SwarmDispatchEvent{
+		OrgID:          orgID,
+		TaskID:         task.ID,
+		MemberID:       w1.ID,
+		CallerUserID:   aliceID,
+		TriggerSummary: "Run branch A",
+		PostFinalText:  true,
+	})
+	waitForCount(t, runner, 2) // worker-a + Lead wakeup
+	if got := runner.snapshot()[1].Metadata["swarm_handle"]; got != lead.Handle {
+		t.Fatalf("expected worker-a (via task_swarm_post) to wake Lead %q, got %q", lead.Handle, got)
+	}
+
+	// Wait for Lead to return to idle before running Worker B.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		m, _ := store.LookupSwarmMemberByID(ctx, orgID, task.ID, lead.ID)
+		if m != nil && m.Status == channels.SwarmStatusIdle {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Run Worker B (same profileID as Worker A) -> Worker A's comment MUST NOT silence Worker B's PostFinalText!
+	dispatcher.DispatchSwarmMember(ctx, channels.SwarmDispatchEvent{
+		OrgID:          orgID,
+		TaskID:         task.ID,
+		MemberID:       w2.ID,
+		CallerUserID:   aliceID,
+		TriggerSummary: "Run branch B",
+		PostFinalText:  true,
+	})
+	waitForCount(t, runner, 4) // worker-b + Lead wakeup
+
+	comments, err := store.ListTaskComments(ctx, orgID, aliceID, false, task.ID)
+	if err != nil {
+		t.Fatalf("ListTaskComments: %v", err)
+	}
+	foundB := false
+	for _, c := range comments {
+		if strings.Contains(c.Body, "Branch B final text") && c.SenderMemberID != nil && *c.SenderMemberID == w2.ID {
+			foundB = true
+		}
+	}
+	if !foundB {
+		t.Fatalf("expected Worker B final text to be auto-posted (not silenced by Worker A sharing profileID); comments=%+v", comments)
+	}
+}
+
+func TestTaskUpdatedAtBumpsAndManualSwarmRunAndBoardIDFilter(t *testing.T) {
+	store, orgID, aliceID, _, _, profileID, channelID, _ := setupTasksFixture(t)
+	ctx := context.Background()
+
+	board, err := store.CreateBoard(ctx, orgID, aliceID, channels.CreateBoardInput{
+		BoardKey: "SWM",
+		Name:     "Swarm Ops",
+	})
+	if err != nil {
+		t.Fatalf("CreateBoard: %v", err)
+	}
+	swarm, err := store.CreateAgentSwarm(ctx, orgID, aliceID, channels.CreateAgentSwarmInput{
+		Slug:                  "ops-swarm",
+		Label:                 "Ops Swarm",
+		Description:           "Ops execution swarm.",
+		LeadProfileID:         &profileID,
+		ParticipantProfileIDs: []string{profileID},
+	})
+	if err != nil {
+		t.Fatalf("CreateAgentSwarm: %v", err)
+	}
+
+	task, err := store.CreateTask(ctx, orgID, aliceID, false, channelID, channels.CreateTaskInput{
+		BoardID:      &board.ID,
+		Title:        "Verify manual swarm run and updated_at bumps",
+		AssigneeType: strPtr("swarm"),
+		AssigneeID:   strPtr(swarm.ID),
+		Status:       "queued",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	otherTask, err := store.CreateTask(ctx, orgID, aliceID, false, channelID, channels.CreateTaskInput{
+		Title: "Unrelated task without board",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask otherTask: %v", err)
+	}
+
+	// Verify updated_at bumps on comment, swarm post, add member, fail working, retire, and record event.
+	getUpdatedAt := func() time.Time {
+		t.Helper()
+		cur, err := store.GetTaskByID(ctx, orgID, aliceID, true, task.ID)
+		if err != nil {
+			t.Fatalf("GetTaskByID: %v", err)
+		}
+		return cur.UpdatedAt
+	}
+	prev := getUpdatedAt()
+	time.Sleep(5 * time.Millisecond)
+	if _, err := store.PostTaskCommentThreaded(ctx, orgID, aliceID, true, task.ID, "Human comment", ""); err != nil {
+		t.Fatalf("PostTaskCommentThreaded: %v", err)
+	}
+	if cur := getUpdatedAt(); !cur.After(prev) {
+		t.Fatalf("expected PostTaskCommentThreaded to bump updated_at: prev=%v cur=%v", prev, cur)
+	} else {
+		prev = cur
+	}
+	time.Sleep(5 * time.Millisecond)
+	w, err := store.AddSwarmMember(ctx, orgID, task.ID, channels.AddSwarmMemberInput{
+		ProfileID: profileID,
+		Handle:    "bump-worker",
+		Role:      channels.SwarmRoleWorker,
+	})
+	if err != nil {
+		t.Fatalf("AddSwarmMember: %v", err)
+	}
+	if cur := getUpdatedAt(); !cur.After(prev) {
+		t.Fatalf("expected AddSwarmMember to bump updated_at: prev=%v cur=%v", prev, cur)
+	} else {
+		prev = cur
+	}
+	time.Sleep(5 * time.Millisecond)
+	if _, err := store.PostSwarmMessage(ctx, orgID, task.ID, channels.PostSwarmMessageInput{
+		ProfileID:      profileID,
+		SenderMemberID: w.ID,
+		SenderHandle:   w.Handle,
+		Body:           "Swarm update",
+	}); err != nil {
+		t.Fatalf("PostSwarmMessage: %v", err)
+	}
+	if cur := getUpdatedAt(); !cur.After(prev) {
+		t.Fatalf("expected PostSwarmMessage to bump updated_at: prev=%v cur=%v", prev, cur)
+	} else {
+		prev = cur
+	}
+	time.Sleep(5 * time.Millisecond)
+	store.RecordTaskEvent(ctx, orgID, task.ID, &aliceID, nil, "", "recorded custom event")
+	if cur := getUpdatedAt(); !cur.After(prev) {
+		t.Fatalf("expected RecordTaskEvent to bump updated_at: prev=%v cur=%v", prev, cur)
+	}
+
+	// Verify HTTP GET /api/v1/tasks?board_id=... and manual POST /run on assignee_type=swarm.
+	runner := &recordingSwarmRunner{}
+	dispatcher := channels.NewAgentDispatcher(store, nil, runner, nil)
+	mux := http.NewServeMux()
+	h := channels.NewHandler(
+		store,
+		func(next http.Handler) http.Handler { return next },
+		func(context.Context) (channels.Caller, bool) {
+			return channels.Caller{OrgID: orgID, UserID: aliceID, IsAdmin: true}, true
+		},
+	).WithTaskRunner(dispatcher.TaskRunner()).WithSwarmDispatcher(dispatcher)
+	h.RegisterRoutes(mux)
+
+	// Valid board_id UUID returns only tasks on that board.
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/tasks?board_id="+board.ID, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/tasks?board_id=uuid status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var listResp struct {
+		Tasks []channels.ChannelTask `json:"tasks"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode tasks: %v", err)
+	}
+	if len(listResp.Tasks) != 1 || listResp.Tasks[0].ID != task.ID || listResp.Tasks[0].ID == otherTask.ID {
+		t.Fatalf("expected only board task %s, got %+v", task.ID, listResp.Tasks)
+	}
+
+	// Invalid board_id returns 400.
+	recBad := httptest.NewRecorder()
+	mux.ServeHTTP(recBad, httptest.NewRequest(http.MethodGet, "/api/v1/tasks?board_id=NO_SUCH_BOARD", nil))
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid board_id, got %d body=%s", recBad.Code, recBad.Body.String())
+	}
+
+	// Manual run on swarm-assigned task dispatches via Swarm Lead flow.
+	recRun := httptest.NewRecorder()
+	mux.ServeHTTP(recRun, httptest.NewRequest(http.MethodPost, "/api/v1/tasks/"+task.ID+"/run", nil))
+	if recRun.Code != http.StatusAccepted {
+		t.Fatalf("POST /api/v1/tasks/%s/run status=%d body=%s", task.ID, recRun.Code, recRun.Body.String())
+	}
+	waitForCount(t, runner, 1)
+	if got := runner.snapshot()[0].Metadata["source"]; got != "task_swarm_lead" {
+		t.Fatalf("expected manual swarm run to use task_swarm_lead flow, got source=%q", got)
+	}
+}
+
+func TestSwarmLeadTurnEndCommentStampsSenderMemberIDAndDoesNotSuppressSameProfileWorker(t *testing.T) {
+	store, orgID, aliceID, _, _, profileID, channelID, _ := setupTasksFixture(t)
+	ctx := context.Background()
+
+	task, err := store.CreateTask(ctx, orgID, aliceID, false, channelID, channels.CreateTaskInput{
+		Title:  "Lead and same-profile worker overlap",
+		Status: "in_progress",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	lead, err := store.EnsureSwarmLead(ctx, orgID, task.ID, profileID, "")
+	if err != nil {
+		t.Fatalf("EnsureSwarmLead: %v", err)
+	}
+	worker, err := store.AddSwarmMember(ctx, orgID, task.ID, channels.AddSwarmMemberInput{
+		ProfileID: profileID,
+		Handle:    "same-prof-worker",
+		Role:      channels.SwarmRoleWorker,
+		Brief:     "Run deep benchmark",
+	})
+	if err != nil {
+		t.Fatalf("AddSwarmMember: %v", err)
+	}
+
+	workerStarted := make(chan struct{})
+	allowWorkerFinish := make(chan struct{})
+	var leadCalls int
+
+	runner := &recordingSwarmRunner{
+		replyFn: func(call swarmRunCall) channels.HeadlessRunResult {
+			switch call.Metadata["swarm_handle"] {
+			case lead.Handle:
+				leadCalls++
+				if leadCalls == 1 {
+					// Wait until the same-profile worker has started so Lead finishes AFTER worker.runStartedAt.
+					<-workerStarted
+					return channels.HeadlessRunResult{Status: "completed", FinalText: "Lead initial kickoff summary."}
+				}
+				return channels.HeadlessRunResult{Status: "completed", FinalText: "Lead follow-up acknowledgment."}
+			case worker.Handle:
+				close(workerStarted)
+				<-allowWorkerFinish
+				return channels.HeadlessRunResult{Status: "completed", FinalText: "Worker final benchmark findings."}
+			default:
+				return channels.HeadlessRunResult{Status: "completed", FinalText: "ok"}
+			}
+		},
+	}
+	dispatcher := channels.NewAgentDispatcher(store, nil, runner, nil)
+
+	leadDone := make(chan struct{})
+	go func() {
+		defer close(leadDone)
+		dispatcher.HandleTaskRun(ctx, channels.TaskRunEvent{
+			OrgID:         orgID,
+			CallerUserID:  aliceID,
+			CallerIsAdmin: true,
+			Task:          *task,
+			Profile: channels.ProfileCandidate{
+				ID:    profileID,
+				Slug:  "worker",
+				Label: "Worker",
+			},
+		})
+	}()
+
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		dispatcher.DispatchSwarmMember(ctx, channels.SwarmDispatchEvent{
+			OrgID:          orgID,
+			TaskID:         task.ID,
+			MemberID:       worker.ID,
+			CallerUserID:   aliceID,
+			CallerIsAdmin:  true,
+			TriggerSummary: "Run deep benchmark",
+			PostFinalText:  true,
+		})
+	}()
+
+	// Wait for Lead's initial turn to complete and post its turn-end comment while worker is still running.
+	select {
+	case <-leadDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for Lead HandleTaskRun to finish")
+	}
+
+	// Verify Lead's turn-end comment carries sender_member_id=lead.ID and sender_handle=lead.Handle.
+	commentsAfterLead, err := store.ListTaskComments(ctx, orgID, aliceID, true, task.ID)
+	if err != nil {
+		t.Fatalf("ListTaskComments after lead: %v", err)
+	}
+	foundLeadComment := false
+	for _, c := range commentsAfterLead {
+		if strings.Contains(c.Body, "Lead initial kickoff summary.") {
+			if c.SenderMemberID == nil || *c.SenderMemberID != lead.ID {
+				t.Fatalf("expected Lead turn-end comment to carry sender_member_id=%s, got %+v", lead.ID, c)
+			}
+			if c.SenderHandle != lead.Handle {
+				t.Fatalf("expected Lead turn-end comment to carry sender_handle=%q, got %q", lead.Handle, c.SenderHandle)
+			}
+			foundLeadComment = true
+		}
+	}
+	if !foundLeadComment {
+		t.Fatalf("expected Lead turn-end comment to be posted; comments=%+v", commentsAfterLead)
+	}
+
+	// Now let the same-profile worker finish; its PostFinalText MUST NOT be suppressed by Lead's comment!
+	close(allowWorkerFinish)
+	select {
+	case <-workerDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for same-profile worker to finish")
+	}
+
+	commentsFinal, err := store.ListTaskComments(ctx, orgID, aliceID, true, task.ID)
+	if err != nil {
+		t.Fatalf("ListTaskComments final: %v", err)
+	}
+	foundWorkerComment := false
+	for _, c := range commentsFinal {
+		if strings.Contains(c.Body, "Worker final benchmark findings.") && c.SenderMemberID != nil && *c.SenderMemberID == worker.ID {
+			foundWorkerComment = true
+		}
+	}
+	if !foundWorkerComment {
+		t.Fatalf("expected same-profile worker PostFinalText to be posted (not suppressed by Lead's turn-end comment); comments=%+v", commentsFinal)
+	}
+}
+
+func TestAddTaskSwarmMemberEnforcesProfileAllowedTeams(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	adminID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	bobID := crypto.UUIDv7()
+	teamID := crypto.UUIDv7()
+	harnessID := crypto.UUIDv7()
+	restrictedProfileID := crypto.UUIDv7()
+
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, []any{orgID}},
+		{`INSERT INTO users (id, org_id, email, password_hash, role, display_name) VALUES ($1, $2, 'admin@example.com', 'hash', 'admin', 'Admin')`, []any{adminID, orgID}},
+		{`INSERT INTO users (id, org_id, email, password_hash, role, display_name) VALUES ($1, $2, 'alice@example.com', 'hash', 'member', 'Alice')`, []any{aliceID, orgID}},
+		{`INSERT INTO users (id, org_id, email, password_hash, role, display_name) VALUES ($1, $2, 'bob@example.com', 'hash', 'member', 'Bob')`, []any{bobID, orgID}},
+		{`INSERT INTO teams (id, org_id, name) VALUES ($1, $2, 'Engineering')`, []any{teamID, orgID}},
+		{`INSERT INTO team_members (team_id, user_id) VALUES ($1, $2)`, []any{teamID, aliceID}},
+		{`INSERT INTO harnesses (id, org_id, slug, label, image_ref) VALUES ($1, $2, 'codex', 'Codex', 'guild.example.com/codex:latest')`, []any{harnessID, orgID}},
+		{`INSERT INTO profiles (id, org_id, slug, label, harness_id, allowed_teams) VALUES ($1, $2, 'eng-only', 'Engineering Only', $3, ARRAY['Engineering'])`, []any{restrictedProfileID, orgID, harnessID}},
+	} {
+		if _, err := pool.Exec(ctx, q.sql, q.args...); err != nil {
+			t.Fatalf("exec %q: %v", q.sql, err)
+		}
+	}
+
+	store := channels.NewStore(pool)
+	ch, err := store.Create(ctx, orgID, aliceID, "shared-swarm", "", []access.Input{
+		{SubjectKind: access.SubjectOrg, Level: access.LevelRead},
+	})
+	if err != nil {
+		t.Fatalf("Create channel: %v", err)
+	}
+	task, err := store.CreateTask(ctx, orgID, aliceID, false, ch.ID, channels.CreateTaskInput{
+		Title: "Team-restricted profile test",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	var activeCaller channels.Caller
+	handler := channels.NewHandler(
+		store,
+		func(next http.Handler) http.Handler { return next },
+		func(context.Context) (channels.Caller, bool) { return activeCaller, true },
+	)
+	mux := http.NewServeMux()
+	handler.RegisterRoutes(mux)
+
+	postMember := func(caller channels.Caller, payload map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		activeCaller = caller
+		raw, _ := json.Marshal(payload)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/tasks/"+task.ID+"/swarm/members", bytes.NewReader(raw)))
+		return rec
+	}
+
+	bobCaller := channels.Caller{OrgID: orgID, UserID: bobID, IsAdmin: false}
+	aliceCaller := channels.Caller{OrgID: orgID, UserID: aliceID, IsAdmin: false}
+	adminCaller := channels.Caller{OrgID: orgID, UserID: adminID, IsAdmin: true}
+
+	// Non-admin Bob (not in Engineering) gets 403 Forbidden by profile_id and by profile_slug.
+	if rec := postMember(bobCaller, map[string]any{"profile_id": restrictedProfileID, "start": false}); rec.Code != http.StatusForbidden {
+		t.Fatalf("Bob add restricted profile by ID: expected 403, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := postMember(bobCaller, map[string]any{"profile_slug": "eng-only", "start": false}); rec.Code != http.StatusForbidden {
+		t.Fatalf("Bob add restricted profile by slug: expected 403, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Authorized Engineering team member Alice succeeds.
+	if rec := postMember(aliceCaller, map[string]any{"profile_id": restrictedProfileID, "handle": "alice-eng", "start": false}); rec.Code != http.StatusCreated {
+		t.Fatalf("Alice add restricted profile: expected 201, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Org Admin succeeds.
+	if rec := postMember(adminCaller, map[string]any{"profile_slug": "eng-only", "handle": "admin-eng", "start": false}); rec.Code != http.StatusCreated {
+		t.Fatalf("Admin add restricted profile: expected 201, got %d body=%s", rec.Code, rec.Body.String())
+	}
+}

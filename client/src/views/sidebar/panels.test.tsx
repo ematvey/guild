@@ -227,7 +227,8 @@ describe("panels", () => {
     expect(html).not.toContain('aria-label="Close sidebar"');
     expect(html).toContain("Organization settings");
     expect(html).toContain("Acme Corp");
-    expect(html).toContain("Profiles");
+    expect(html).toContain("Team Machines");
+    expect(html).not.toContain("Profiles");
     expect(html).toContain("Integrations");
     expect(html).toContain("Models &amp; LLM");
     expect(html).toContain("Workspace");

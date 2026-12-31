@@ -30,9 +30,11 @@ import {
   Progress03Icon,
   Robot01Icon,
   Search01Icon,
+  Settings01Icon,
   Task01Icon,
   Tick02Icon,
   UserAdd01Icon,
+  UserGroupIcon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Avatar } from "@guild/ui/components/avatar";
@@ -49,22 +51,35 @@ import {
 } from "@guild/ui/components/dropdown-menu";
 import { toast } from "sonner";
 import {
+  createBoardTask,
+  listBoardStatusesByBoard,
+  upsertBoardStatusByBoard,
+  type Board,
+} from "../../lib/api/boards";
+import {
   createTask,
-  deleteBoardStatus,
   deleteTask,
   listBoardStatuses,
   updateTask,
   upsertBoardStatus,
   type BoardStatus,
   type ChannelTask,
+  type ChannelTaskAssigneeType,
   type ChannelTaskStatus,
 } from "../../lib/api/channel-tasks";
-import { projectsStore } from "../thread/chat-stores";
+import { listSwarms, type AgentSwarm } from "../../lib/api/swarms";
+import { useWorkspaceSyncRevision } from "../../lib/workspace-sync-store";
+import { registerSessionReset } from "../../lib/session-reset";
+import { chatStatusStore, projectsStore } from "../thread/chat-stores";
 import { isImeEnter } from "../thread/route";
 import { useWorkProfiles } from "../thread/work-profiles-store";
-import { chatsStore } from "../thread/chat-stores";
 import { useChannelList } from "./channels-store";
-import { removeChannelTask, upsertChannelTask } from "./channel-tasks-store";
+import { removeChannelTask, upsertChannelTask, useTasksRevision } from "./channel-tasks-store";
+import { BoardSettingsPage } from "./BoardSettingsPage";
+import {
+  ColumnWorkflowDialog,
+  type BoardStatusWithWorkflow,
+} from "./ColumnWorkflowDialog";
 
 export interface TaskAssigneePerson {
   id: string;
@@ -139,6 +154,12 @@ export function getTaskStatusMeta(status: ChannelTaskStatus): TaskStatusMeta {
   };
 }
 
+export function formatTaskIdentifier(task: Pick<ChannelTask, "task_key" | "task_number">): string {
+  if (task.task_key?.trim()) return task.task_key.trim();
+  if (task.task_number && task.task_number > 0) return `#${task.task_number}`;
+  return "";
+}
+
 export function TaskStatusIcon({
   status,
   className = "size-3.5",
@@ -175,35 +196,87 @@ function isEditableElement(target: EventTarget | null): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
 
+function formatSwarmSummary(swarm: AgentSwarm): string {
+  const parts: string[] = [];
+  if (swarm.lead_profile?.label) {
+    parts.push(swarm.lead_profile.label);
+  }
+  const participantCount =
+    swarm.participants?.length || swarm.participant_profile_ids?.length || 0;
+  if (participantCount > 0) {
+    parts.push(`${participantCount} ${participantCount === 1 ? "participant" : "participants"}`);
+  }
+  if (parts.length > 0) return parts.join(" · ");
+  return swarm.slug ? `@${swarm.slug}` : "";
+}
+
+let boardStatusesCacheEpoch = 0;
+const boardStatusesCache = new Map<string, BoardStatus[]>();
+registerSessionReset(() => {
+  boardStatusesCacheEpoch += 1;
+  boardStatusesCache.clear();
+});
+
 export function ChannelBoardView({
   channelId = null,
   projectId = null,
+  boardId = null,
+  board = null,
+  boardsById,
+  onBoardUpdated,
+  onBoardDeleted,
   tasks,
   loaded,
   members = [],
   selectedTaskId = null,
   onSelectTask,
+  layout: layoutProp,
+  onLayoutChange,
+  filter: filterProp,
+  onFilterChange,
+  settingsOpen,
+  settingsColumnSlug,
+  onOpenSettings,
+  onCloseSettings,
+  onSelectSettingsColumn,
 }: {
   channelId?: string | null;
   projectId?: string | null;
+  boardId?: string | null;
+  board?: Board | null;
+  boardsById?: Record<string, Board>;
+  onBoardUpdated?: (updated: Board) => void;
+  onBoardDeleted?: (deletedId: string) => void;
   tasks: ChannelTask[];
   loaded: boolean;
   members?: TaskAssigneePerson[];
   selectedTaskId?: string | null;
   onSelectTask: (taskId: string) => void;
+  layout?: LayoutMode;
+  onLayoutChange?: (next: LayoutMode) => void;
+  filter?: QuickFilter;
+  onFilterChange?: (next: QuickFilter) => void;
+  settingsOpen?: boolean;
+  settingsColumnSlug?: string | null;
+  onOpenSettings?: (columnSlug?: string | null) => void;
+  onCloseSettings?: () => void;
+  onSelectSettingsColumn?: (columnSlug: string | null) => void;
 }) {
   const { profiles } = useWorkProfiles();
-  const chats = chatsStore.use();
+  const chatStatus = chatStatusStore.use();
+  const tasksRevision = useTasksRevision();
   const activeWorkingChatIds = useMemo(() => {
     const set = new Set<string>();
-    for (const c of chats ?? []) {
-      if (c.generating || c.working) set.add(c.id);
+    for (const [chatId, status] of Object.entries(chatStatus)) {
+      if (status?.generating || status?.working) set.add(chatId);
     }
     return set;
-  }, [chats]);
+  }, [chatStatus]);
   const channels = useChannelList();
   const projects = projectsStore.use();
-  const isGlobalMode = !channelId && !projectId;
+  const isGlobalMode = !channelId && !projectId && !boardId;
+  const hasBoardConfig = Boolean(boardId || channelId);
+  const statusCacheKey = boardId ? `board:${boardId}` : channelId ? `channel:${channelId}` : null;
 
   const channelNamesById = useMemo(() => {
     const map = new Map<string, string>();
@@ -221,6 +294,11 @@ export function ChannelBoardView({
     (task: ChannelTask): string | null => {
       if (!isGlobalMode) return null;
       const parts: string[] = [];
+      const taskBoardId = (task as ChannelTask & { board_id?: string | null }).board_id;
+      if (taskBoardId && boardsById?.[taskBoardId]) {
+        const b = boardsById[taskBoardId];
+        parts.push(b.board_key ? `${b.board_key} ${b.name}` : b.name);
+      }
       if (task.channel_id) {
         const chName = channelNamesById.get(task.channel_id);
         if (chName) parts.push(`#${chName}`);
@@ -231,10 +309,10 @@ export function ChannelBoardView({
       }
       return parts.length > 0 ? parts.join(" · ") : null;
     },
-    [isGlobalMode, channelNamesById, projectNamesById],
+    [isGlobalMode, boardsById, channelNamesById, projectNamesById],
   );
 
-  const [layout, setLayout] = useState<LayoutMode>(() => {
+  const [localLayout, setLocalLayout] = useState<LayoutMode>(() => {
     try {
       const saved = localStorage.getItem(LAYOUT_STORAGE_KEY);
       if (saved === "board" || saved === "list") return saved;
@@ -243,7 +321,16 @@ export function ChannelBoardView({
     }
     return "list";
   });
-  const [filter, setFilter] = useState<QuickFilter>("all");
+  const layout: LayoutMode = layoutProp ?? localLayout;
+  const [localFilter, setLocalFilter] = useState<QuickFilter>("all");
+  const filter: QuickFilter = filterProp ?? localFilter;
+  const setFilter = useCallback(
+    (next: QuickFilter) => {
+      if (onFilterChange) onFilterChange(next);
+      else setLocalFilter(next);
+    },
+    [onFilterChange],
+  );
   const [searchQuery, setSearchQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Partial<Record<ChannelTaskStatus, boolean>>>({});
 
@@ -254,21 +341,71 @@ export function ChannelBoardView({
   const [draggingTaskId, setDraggingTaskId] = useState<string | null>(null);
   const [dragOverStatus, setDragOverStatus] = useState<ChannelTaskStatus | null>(null);
 
-  const [boardStatuses, setBoardStatuses] = useState<BoardStatus[]>([]);
+  const [boardStatuses, setBoardStatuses] = useState<BoardStatus[]>(() =>
+    statusCacheKey ? boardStatusesCache.get(statusCacheKey) ?? [] : [],
+  );
+  const [swarms, setSwarms] = useState<AgentSwarm[]>([]);
   const [addingColumn, setAddingColumn] = useState(false);
   const [newColumnLabel, setNewColumnLabel] = useState("");
   const [savingColumn, setSavingColumn] = useState(false);
+  const [workflowDialogColumnSlug, setWorkflowDialogColumnSlug] = useState<string | null>(null);
+  const [localShowBoardSettings, setLocalShowBoardSettings] = useState(false);
+  const [localBoardSettingsInitialSlug, setLocalBoardSettingsInitialSlug] = useState<string | null>(null);
+  const showBoardSettings = settingsOpen !== undefined ? settingsOpen : localShowBoardSettings;
+  const boardSettingsInitialSlug =
+    settingsColumnSlug !== undefined ? settingsColumnSlug : localBoardSettingsInitialSlug;
 
   const quickInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!channelId) {
+    setLocalShowBoardSettings(false);
+    setWorkflowDialogColumnSlug(null);
+    setLocalBoardSettingsInitialSlug(null);
+  }, [boardId, channelId]);
+
+  const swarmsSyncRev = useWorkspaceSyncRevision("swarms");
+
+  useEffect(() => {
+    let cancelled = false;
+    void listSwarms()
+      .then((rows) => {
+        if (!cancelled) setSwarms(Array.isArray(rows) ? rows : []);
+      })
+      .catch(() => {
+        if (!cancelled) setSwarms([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [swarmsSyncRev]);
+
+  const prevStatusCacheKeyRef = useRef<string | null>(statusCacheKey);
+  useEffect(() => {
+    const keyChanged = prevStatusCacheKeyRef.current !== statusCacheKey;
+    prevStatusCacheKeyRef.current = statusCacheKey;
+    if (!statusCacheKey) {
       setBoardStatuses([]);
       return;
     }
+    if (keyChanged) {
+      const cached = boardStatusesCache.get(statusCacheKey);
+      if (cached) {
+        setBoardStatuses(cached);
+      } else {
+        setBoardStatuses([]);
+      }
+    }
     let cancelled = false;
-    void listBoardStatuses(channelId)
+    const fetchEpoch = boardStatusesCacheEpoch;
+    const fetcher = boardId
+      ? listBoardStatusesByBoard(boardId)
+      : channelId
+        ? listBoardStatuses(channelId)
+        : Promise.resolve([]);
+    void fetcher
       .then((list) => {
+        if (fetchEpoch !== boardStatusesCacheEpoch) return;
+        boardStatusesCache.set(statusCacheKey, list);
         if (!cancelled) setBoardStatuses(list);
       })
       .catch(() => {
@@ -277,11 +414,12 @@ export function ChannelBoardView({
     return () => {
       cancelled = true;
     };
-  }, [channelId]);
+  }, [boardId, channelId, statusCacheKey, tasksRevision]);
 
   const activeColumns = useMemo(() => {
     if (boardStatuses.length > 0) {
       return boardStatuses.map((bs) => {
+        const wf = bs as BoardStatusWithWorkflow;
         const base = getTaskStatusMeta(bs.slug);
         return {
           ...base,
@@ -289,63 +427,141 @@ export function ChannelBoardView({
           label: bs.label || base.label,
           color: bs.color || "muted",
           position: bs.position,
+          description: wf.description ?? "",
+          workflowRules: wf.workflow_rules ?? [],
           listenerProfileIds: bs.listener_profile_ids ?? [],
           listeners: bs.listeners ?? [],
+          raw: wf,
         };
       });
     }
-    return CHANNEL_TASK_COLUMNS.map((c, idx) => ({
-      ...c,
-      color: "muted",
-      position: (idx + 1) * 1000,
-      listenerProfileIds: [] as string[],
-      listeners: [] as { id: string; slug: string; label: string }[],
-    }));
-  }, [boardStatuses]);
-
-  const handleToggleColumnListener = useCallback(
-    async (
-      col: { status: string; label: string; color: string; position: number; listenerProfileIds: string[] },
-      profileId: string,
-    ) => {
-      if (!channelId) return;
-      const has = col.listenerProfileIds.includes(profileId);
-      const nextIds = has
-        ? col.listenerProfileIds.filter((id) => id !== profileId)
-        : [...col.listenerProfileIds, profileId];
-      try {
-        const updated = await upsertBoardStatus(channelId, {
-          slug: col.status,
-          label: col.label,
-          color: col.color,
-          position: col.position,
-          listener_profile_ids: nextIds,
+    const baseCols = CHANNEL_TASK_COLUMNS.map((c, idx) => {
+      const raw: BoardStatusWithWorkflow = {
+        slug: c.status,
+        label: c.label,
+        color: "muted",
+        position: (idx + 1) * 1000,
+        listener_profile_ids: [],
+        listeners: [],
+        description: "",
+        workflow_rules: [],
+      };
+      return {
+        ...c,
+        color: "muted",
+        position: raw.position,
+        description: "",
+        workflowRules: raw.workflow_rules ?? [],
+        listenerProfileIds: [] as string[],
+        listeners: [] as { id: string; slug: string; label: string }[],
+        raw,
+      };
+    });
+    const knownSlugs = new Set(baseCols.map((c) => c.status));
+    for (const t of tasks) {
+      if (t.status && !knownSlugs.has(t.status)) {
+        knownSlugs.add(t.status);
+        const meta = getTaskStatusMeta(t.status);
+        const raw: BoardStatusWithWorkflow = {
+          slug: t.status,
+          label: meta.label,
+          color: "muted",
+          position: (baseCols.length + 1) * 1000,
+          listener_profile_ids: [],
+          listeners: [],
+          description: "",
+          workflow_rules: [],
+        };
+        baseCols.push({
+          ...meta,
+          status: t.status,
+          color: "muted",
+          position: raw.position,
+          description: "",
+          workflowRules: [],
+          listenerProfileIds: [],
+          listeners: [],
+          raw,
         });
-        setBoardStatuses(updated);
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : "Could not update column listeners.");
+      }
+    }
+    return baseCols;
+  }, [boardStatuses, tasks]);
+
+  const workflowDialogColumn: BoardStatusWithWorkflow | null = useMemo(() => {
+    if (!workflowDialogColumnSlug) return null;
+    const found = activeColumns.find((c) => c.status === workflowDialogColumnSlug);
+    return found?.raw ?? null;
+  }, [activeColumns, workflowDialogColumnSlug]);
+
+  const allColumnOptions = useMemo(
+    () => activeColumns.map((c) => ({ slug: c.status, label: c.label })),
+    [activeColumns],
+  );
+
+  const handleOpenBoardSettings = useCallback(
+    (columnSlug?: string) => {
+      if (onOpenSettings) {
+        onOpenSettings(columnSlug ?? null);
+      } else {
+        setLocalBoardSettingsInitialSlug(columnSlug ?? null);
+        setLocalShowBoardSettings(true);
       }
     },
-    [channelId],
+    [onOpenSettings],
+  );
+
+  const applyBoardStatusesUpdate = useCallback(
+    (capturedCacheKey: string | null, capturedEpoch: number, updated: BoardStatus[]) => {
+      if (capturedEpoch !== boardStatusesCacheEpoch) return;
+      if (capturedCacheKey) {
+        boardStatusesCache.set(capturedCacheKey, updated);
+      }
+      if (prevStatusCacheKeyRef.current === capturedCacheKey) {
+        setBoardStatuses(updated);
+      }
+    },
+    [],
   );
 
   const handleAddColumnSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!channelId || savingColumn) return;
+    if (!hasBoardConfig || savingColumn) return;
     const label = newColumnLabel.trim();
     if (!label) return;
+    const saveBoardId = boardId;
+    const saveChannelId = channelId;
+    const saveCacheKey = statusCacheKey;
+    const saveEpoch = boardStatusesCacheEpoch;
     setSavingColumn(true);
     try {
       const maxPos = activeColumns.reduce((acc, c) => Math.max(acc, c.position), 0);
-      const updated = await upsertBoardStatus(channelId, {
+      const payload = {
         label,
         color: "blue",
         position: maxPos + 500,
         listener_profile_ids: [],
-      });
-      setBoardStatuses(updated);
-      setNewColumnLabel("");
-      setAddingColumn(false);
+      };
+      let updated: BoardStatus[];
+      if (saveBoardId) {
+        const slug = label
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "_")
+          .replace(/^_+|_+$/g, "")
+          .slice(0, 48) || `col_${Date.now()}`;
+        await upsertBoardStatusByBoard(saveBoardId, slug, { ...payload, slug });
+        updated = await listBoardStatusesByBoard(saveBoardId);
+      } else {
+        updated = await upsertBoardStatus(saveChannelId!, payload);
+      }
+      if (saveCacheKey && saveEpoch === boardStatusesCacheEpoch) {
+        boardStatusesCache.set(saveCacheKey, updated);
+      }
+      if (prevStatusCacheKeyRef.current === saveCacheKey && saveEpoch === boardStatusesCacheEpoch) {
+        setBoardStatuses(updated);
+        setNewColumnLabel("");
+        setAddingColumn(false);
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not add status.");
     } finally {
@@ -353,21 +569,9 @@ export function ChannelBoardView({
     }
   };
 
-  const handleDeleteColumn = useCallback(
-    async (slug: string) => {
-      if (!channelId) return;
-      try {
-        const updated = await deleteBoardStatus(channelId, slug);
-        setBoardStatuses(updated);
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : "Could not remove status.");
-      }
-    },
-    [channelId],
-  );
-
   const switchLayout = (next: LayoutMode) => {
-    setLayout(next);
+    setLocalLayout(next);
+    onLayoutChange?.(next);
     try {
       localStorage.setItem(LAYOUT_STORAGE_KEY, next);
     } catch {
@@ -392,6 +596,14 @@ export function ChannelBoardView({
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (isEditableElement(event.target)) return;
+      if (
+        showBoardSettings ||
+        workflowDialogColumnSlug !== null ||
+        Boolean(selectedTaskId) ||
+        Boolean(document.querySelector('[role="dialog"], [role="alertdialog"]'))
+      ) {
+        return;
+      }
       if (event.key === "c" || event.key === "C") {
         event.preventDefault();
         openQuickAdd("queued");
@@ -399,18 +611,25 @@ export function ChannelBoardView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [openQuickAdd]);
+  }, [openQuickAdd, showBoardSettings, workflowDialogColumnSlug, selectedTaskId]);
 
   const filteredTasks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return tasks.filter((task) => {
       if (filter === "active" && task.status === "done") return false;
       if (filter === "needs_review" && task.status !== "needs_review") return false;
-      if (filter === "agents" && task.assignee_type !== "profile") return false;
+      if (
+        filter === "agents" &&
+        task.assignee_type !== "profile" &&
+        task.assignee_type !== "swarm"
+      ) {
+        return false;
+      }
       if (filter === "unassigned" && task.assignee_id !== null) return false;
       if (q) {
         const ctx = getContextLabel(task) ?? "";
-        const hay = `${task.title} ${task.description} ${task.assignee_label} ${ctx}`.toLowerCase();
+        const taskIdent = formatTaskIdentifier(task);
+        const hay = `${taskIdent} ${task.title} ${task.description} ${task.assignee_label} ${task.swarm_instance_slug ?? ""} ${ctx}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -445,13 +664,18 @@ export function ChannelBoardView({
     if (!trimmed || creating) return;
     setCreating(true);
     try {
-      const created = await createTask({
-        title: trimmed,
-        status,
-        ...(channelId ? { channel_id: channelId } : {}),
-        ...(projectId ? { project_id: projectId } : {}),
-      });
+      const created = boardId
+        ? await createBoardTask(boardId, { title: trimmed, status })
+        : await createTask({
+            title: trimmed,
+            status,
+            ...(channelId ? { channel_id: channelId } : {}),
+            ...(projectId ? { project_id: projectId } : {}),
+          });
       upsertChannelTask(created);
+      if (boardId) {
+        window.dispatchEvent(new Event("guild:boards-changed"));
+      }
       setQuickTitle("");
       requestAnimationFrame(() => quickInputRef.current?.focus());
     } catch (err) {
@@ -490,13 +714,19 @@ export function ChannelBoardView({
   const handleAssign = useCallback(
     async (
       task: ChannelTask,
-      assignee_type: "member" | "profile" | null,
+      assignee_type: ChannelTaskAssigneeType,
       assignee_id: string | null,
       assignee_label: string,
     ) => {
       if (task.assignee_type === assignee_type && task.assignee_id === assignee_id) return;
       const previous = task;
-      upsertChannelTask({ ...task, assignee_type, assignee_id, assignee_label });
+      upsertChannelTask({
+        ...task,
+        assignee_type,
+        assignee_id,
+        assignee_label,
+        swarm_instance_slug: assignee_type === "swarm" ? task.swarm_instance_slug : undefined,
+      });
       try {
         const updated = await updateTask(task.id, { assignee_type, assignee_id });
         upsertChannelTask(updated);
@@ -554,60 +784,226 @@ export function ChannelBoardView({
     void handleMoveStatus(task, status);
   };
 
-  const renderAssigneePicker = (task: ChannelTask, compact = false) => {
-    const hasAssignee = Boolean(task.assignee_id && task.assignee_label);
+  const renderSwarmStatus = (task: ChannelTask) => {
+    const total = task.swarm_total ?? 0;
+    const working = task.swarm_working ?? 0;
+    const paused = task.swarm_paused ?? 0;
+    const failed = task.swarm_failed ?? 0;
+    const chatWorking = Boolean(task.chat_id && activeWorkingChatIds.has(task.chat_id));
+    const hasAssignedOrChat = Boolean(task.assignee_id || task.chat_id);
+    if (total === 0 && !chatWorking && !hasAssignedOrChat) return null;
+
+    let dotClass = "bg-muted-foreground/45";
+    let label = total > 1 ? `${total} idle` : "Idle";
+    let textClass = "text-muted-foreground/75";
+    if (working > 0 || chatWorking) {
+      dotClass = "animate-pulse bg-blue-500";
+      label = working > 1 ? `${working} working` : "Working";
+      textClass = "text-blue-600 dark:text-blue-400";
+    } else if (failed > 0) {
+      dotClass = "bg-destructive";
+      label = failed > 1 ? `${failed} failed` : "Failed";
+      textClass = "text-destructive";
+    } else if (paused > 0) {
+      dotClass = "bg-amber-500";
+      label = paused > 1 ? `${paused} paused` : "Paused";
+      textClass = "text-amber-600 dark:text-amber-400";
+    }
+
+    const tooltip =
+      total > 0
+        ? `Swarm: ${total} member${total === 1 ? "" : "s"} (${working} working, ${paused} paused, ${failed} failed)`
+        : chatWorking
+          ? "Agent is working"
+          : "Agent is idle";
+
+    return (
+      <span
+        title={tooltip}
+        className={`inline-flex shrink-0 items-center gap-1 text-xs font-medium ${textClass}`}
+      >
+        <span className={`size-1.5 rounded-full ${dotClass}`} />
+        <span>{label}</span>
+      </span>
+    );
+  };
+
+  const renderAssigneePicker = (
+    task: ChannelTask,
+    opts?: { compact?: boolean; inlineStatus?: boolean; fullWidth?: boolean },
+  ) => {
+    const compact = opts?.compact ?? false;
+    const inlineStatus = opts?.inlineStatus ?? false;
+    const fullWidth = opts?.fullWidth ?? false;
+    const isSwarmAssignee = task.assignee_type === "swarm";
+    const displayLabel = isSwarmAssignee
+      ? task.swarm_instance_slug || task.assignee_label
+      : task.assignee_label;
+    const hasAssignee = Boolean(task.assignee_id && displayLabel);
+    const working = task.swarm_working ?? 0;
+    const paused = task.swarm_paused ?? 0;
+    const failed = task.swarm_failed ?? 0;
+    const chatWorking = Boolean(task.chat_id && activeWorkingChatIds.has(task.chat_id));
+    const isSwarmRunning = working > 0 || (isSwarmAssignee && chatWorking);
+    const isWorking = isSwarmRunning || chatWorking;
+
+    const inlineStatusIndicator = inlineStatus ? (
+      isWorking ? (
+        <span
+          title={working > 1 ? `${working} working` : "Working"}
+          className="inline-flex shrink-0 items-center gap-1"
+        >
+          <Spinner className="size-3 shrink-0 text-blue-500" />
+          {working > 1 && (
+            <span className="tabular-nums text-xs font-medium text-blue-600 dark:text-blue-400">
+              {working}
+            </span>
+          )}
+        </span>
+      ) : failed > 0 ? (
+        <span
+          title={failed > 1 ? `${failed} failed` : "Failed"}
+          className="size-1.5 shrink-0 rounded-full bg-destructive"
+        />
+      ) : paused > 0 ? (
+        <span
+          title={paused > 1 ? `${paused} paused` : "Paused"}
+          className="size-1.5 shrink-0 rounded-full bg-amber-500"
+        />
+      ) : null
+    ) : null;
+
+    const triggerContent = hasAssignee ? (
+      <>
+        {isSwarmAssignee ? (
+          <span className="relative flex shrink-0 items-center justify-center">
+            <Icon
+              icon={UserGroupIcon}
+              className="size-3.5 shrink-0 text-violet-600 dark:text-violet-400"
+              aria-hidden="true"
+            />
+            {!inlineStatus && isSwarmRunning && (
+              <span
+                title="Swarm is working"
+                className="absolute -right-0.5 -top-0.5 size-1.5 animate-pulse rounded-full bg-blue-500 ring-1 ring-background"
+              />
+            )}
+          </span>
+        ) : task.assignee_type === "profile" ? (
+          <span className="relative flex shrink-0 items-center justify-center">
+            <Icon
+              icon={Robot01Icon}
+              className="size-3.5 shrink-0 text-blue-600 dark:text-blue-400"
+              aria-hidden="true"
+            />
+            {!inlineStatus && isWorking && (
+              <span
+                title="Agent is working"
+                className="absolute -right-0.5 -top-0.5 size-1.5 animate-pulse rounded-full bg-blue-500 ring-1 ring-background"
+              />
+            )}
+          </span>
+        ) : (
+          <Avatar
+            name={task.assignee_label}
+            className="size-4 shrink-0 rounded-full text-3xs"
+          />
+        )}
+        {!compact && (
+          <FadeText className={fullWidth ? "min-w-0" : "hidden min-w-0 max-w-[18ch] sm:block"}>
+            {displayLabel}
+          </FadeText>
+        )}
+        {inlineStatusIndicator}
+      </>
+    ) : (
+      <>
+        <Icon icon={UserAdd01Icon} className="size-3.5 shrink-0" aria-hidden="true" />
+        {inlineStatusIndicator}
+      </>
+    );
+
+    if (isSwarmRunning) {
+      return (
+        <button
+          type="button"
+          disabled
+          onClick={(e) => e.stopPropagation()}
+          aria-label={hasAssignee ? `Assigned to ${displayLabel}` : `Assign ${task.title}`}
+          title="Cannot reassign while swarm is running"
+          className="flex min-w-0 max-w-full cursor-not-allowed items-center gap-1.5 overflow-hidden rounded-md px-1.5 py-0.5 text-xs text-muted-foreground"
+        >
+          {triggerContent}
+        </button>
+      );
+    }
+
     return (
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
             type="button"
             onClick={(e) => e.stopPropagation()}
-            aria-label={hasAssignee ? `Assigned to ${task.assignee_label}` : `Assign ${task.title}`}
-            title={hasAssignee ? task.assignee_label : "Assign"}
-            className={`flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-xs transition-colors hover:bg-accent/70 ${
+            aria-label={hasAssignee ? `Assigned to ${displayLabel}` : `Assign ${task.title}`}
+            title={hasAssignee ? displayLabel : "Assign"}
+            className={`flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-md px-1.5 py-0.5 text-xs transition-colors hover:bg-accent/70 ${
               hasAssignee
                 ? "text-muted-foreground hover:text-foreground"
-                : "text-muted-foreground/50 opacity-0 group-hover/row:opacity-100 group-hover/card:opacity-100 focus-visible:opacity-100 hover:text-foreground"
+                : "text-muted-foreground/50 opacity-0 group-hover/row:opacity-100 group-hover/card:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 hover:text-foreground"
             }`}
           >
-            {hasAssignee ? (
-              <>
-                {task.assignee_type === "profile" ? (
-                  <span className="relative flex shrink-0 items-center justify-center">
-                    <Icon
-                      icon={Robot01Icon}
-                      className="size-3.5 shrink-0 text-blue-600 dark:text-blue-400"
-                      aria-hidden="true"
-                    />
-                    {task.chat_id && activeWorkingChatIds.has(task.chat_id) && (
-                      <span
-                        title="Agent is working"
-                        className="absolute -right-0.5 -top-0.5 size-1.5 animate-pulse rounded-full bg-blue-500 ring-1 ring-background"
-                      />
-                    )}
-                  </span>
-                ) : (
-                  <Avatar
-                    name={task.assignee_label}
-                    className="size-4 shrink-0 rounded-full text-3xs"
-                  />
-                )}
-                {!compact && (
-                  <FadeText className="hidden min-w-0 max-w-[14ch] sm:block">{task.assignee_label}</FadeText>
-                )}
-              </>
-            ) : (
-              <Icon icon={UserAdd01Icon} className="size-3.5 shrink-0" aria-hidden="true" />
-            )}
+            {triggerContent}
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="max-h-72 w-56 overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+        <DropdownMenuContent align="end" className="max-h-72 w-60 overflow-y-auto" onClick={(e) => e.stopPropagation()}>
           <DropdownMenuItem onSelect={() => void handleAssign(task, null, null, "")}>
             <span className="flex-1 text-muted-foreground">Unassigned</span>
             {!hasAssignee && (
               <Icon icon={Tick02Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
             )}
           </DropdownMenuItem>
+          {swarms.length > 0 && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+                Swarms
+              </DropdownMenuLabel>
+              {swarms.map((s) => {
+                const selected = task.assignee_type === "swarm" && task.assignee_id === s.id;
+                const summary = formatSwarmSummary(s);
+                return (
+                  <DropdownMenuItem
+                    key={s.id}
+                    onSelect={() => void handleAssign(task, "swarm", s.id, s.label)}
+                    className="items-start py-1.5"
+                  >
+                    <Icon
+                      icon={UserGroupIcon}
+                      className="mt-0.5 size-3.5 shrink-0 text-violet-600 dark:text-violet-400"
+                      aria-hidden="true"
+                    />
+                    <div className="flex min-w-0 flex-1 flex-col">
+                      <FadeText className="min-w-0 text-xs font-medium text-foreground">
+                        {s.label}
+                      </FadeText>
+                      {summary && (
+                        <FadeText className="min-w-0 text-2xs text-muted-foreground">
+                          {summary}
+                        </FadeText>
+                      )}
+                    </div>
+                    {selected && (
+                      <Icon
+                        icon={Tick02Icon}
+                        className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </DropdownMenuItem>
+                );
+              })}
+            </>
+          )}
           {profiles.length > 0 && (
             <>
               <DropdownMenuSeparator />
@@ -701,6 +1097,35 @@ export function ChannelBoardView({
     </DropdownMenu>
   );
 
+  const callbackCacheKey = statusCacheKey;
+  const callbackEpoch = boardStatusesCacheEpoch;
+
+  if (showBoardSettings && hasBoardConfig) {
+    return (
+      <BoardSettingsPage
+        key={boardId ?? channelId ?? "settings"}
+        boardId={boardId ?? undefined}
+        board={board ?? undefined}
+        channelId={channelId ?? undefined}
+        channelName={channelId ? channelNamesById.get(channelId) : undefined}
+        boardStatuses={boardStatuses as BoardStatusWithWorkflow[]}
+        initialColumnSlug={boardSettingsInitialSlug}
+        selectedColumnSlug={settingsColumnSlug}
+        onSelectColumnSlug={onSelectSettingsColumn}
+        profiles={profiles}
+        onBack={() => {
+          if (onCloseSettings) onCloseSettings();
+          else setLocalShowBoardSettings(false);
+        }}
+        onStatusesChanged={(updated) => {
+          applyBoardStatusesUpdate(callbackCacheKey, callbackEpoch, updated);
+        }}
+        onBoardUpdated={onBoardUpdated}
+        onBoardDeleted={onBoardDeleted}
+      />
+    );
+  }
+
   if (!loaded && tasks.length === 0) {
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center text-muted-foreground">
@@ -717,69 +1142,68 @@ export function ChannelBoardView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {/* Compact 36px Linear-style sub-toolbar */}
-      <div className="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-border/50 px-4">
-        <div className="flex min-w-0 flex-1 items-center gap-3">
-          {/* Inline search */}
-          <div className="flex min-w-[110px] max-w-[200px] flex-1 items-center gap-1.5">
-            <Icon
-              icon={Search01Icon}
-              className="size-3.5 shrink-0 text-muted-foreground/70"
-              aria-hidden="true"
-            />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter tasks…"
-              aria-label="Filter tasks"
-              className="w-full min-w-0 border-0 bg-transparent text-xs text-foreground placeholder:text-muted-foreground/70 shadow-none outline-none"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                aria-label="Clear filter"
-                onClick={() => setSearchQuery("")}
-                className="text-muted-foreground hover:text-foreground"
-              >
-                <Icon icon={Cancel01Icon} className="size-3" aria-hidden="true" />
-              </button>
-            )}
-          </div>
+      {/* Compact Linear-style sub-toolbar (wraps filter tabs below on < sm) */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border/50 px-4 py-1.5 sm:h-10 sm:flex-nowrap sm:py-0">
+        {/* Inline search */}
+        <div className="flex min-w-[110px] max-w-[200px] flex-1 items-center gap-1.5 sm:w-[180px] sm:flex-initial">
+          <Icon
+            icon={Search01Icon}
+            className="size-3.5 shrink-0 text-muted-foreground/70"
+            aria-hidden="true"
+          />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Filter tasks…"
+            aria-label="Filter tasks"
+            className="w-full min-w-0 border-0 bg-transparent text-xs text-foreground placeholder:text-muted-foreground/70 shadow-none outline-none"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              aria-label="Clear filter"
+              onClick={() => setSearchQuery("")}
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <Icon icon={Cancel01Icon} className="size-3" aria-hidden="true" />
+            </button>
+          )}
+        </div>
 
-          <span className="hidden h-3.5 w-px shrink-0 bg-border/60 sm:block" aria-hidden="true" />
+        <span className="hidden h-3.5 w-px shrink-0 bg-border/60 sm:block" aria-hidden="true" />
 
-          {/* Quiet text filter tabs */}
-          <div
-            role="tablist"
-            aria-label="Filter tasks by scope"
-            className="hidden min-w-0 items-center gap-1 overflow-x-auto sm:flex"
-          >
-            {(
-              [
-                { id: "all", label: "All" },
-                { id: "active", label: "Active" },
-                { id: "needs_review", label: "Needs review" },
-                { id: "agents", label: "Agents" },
-                { id: "unassigned", label: "Unassigned" },
-              ] as const
-            ).map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                aria-selected={filter === item.id}
-                onClick={() => setFilter(item.id)}
-                className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-xs transition-colors ${
-                  filter === item.id
-                    ? "bg-accent/60 font-medium text-foreground"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
+        {/* Quiet text filter tabs (accessible on mobile as wrapped horizontal strip) */}
+        <div
+          role="tablist"
+          aria-label="Filter tasks by scope"
+          data-scrollable
+          className="order-last flex w-full min-w-0 items-center gap-1 overflow-x-auto sm:order-none sm:w-auto sm:flex-1"
+        >
+          {(
+            [
+              { id: "all", label: "All" },
+              { id: "active", label: "Active" },
+              { id: "needs_review", label: "Needs review" },
+              { id: "agents", label: "Agents" },
+              { id: "unassigned", label: "Unassigned" },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={filter === item.id}
+              onClick={() => setFilter(item.id)}
+              className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-xs transition-colors ${
+                filter === item.id
+                  ? "bg-accent/60 font-medium text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
@@ -819,6 +1243,21 @@ export function ChannelBoardView({
             </button>
           </div>
 
+          {hasBoardConfig && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => handleOpenBoardSettings()}
+              title="Board settings"
+              aria-label="Board settings"
+              className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:bg-accent/70 hover:text-foreground"
+            >
+              <Icon icon={Settings01Icon} className="size-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Board settings</span>
+            </Button>
+          )}
+
           <Button
             type="button"
             variant="ghost"
@@ -840,9 +1279,11 @@ export function ChannelBoardView({
           </div>
           <h2 className="mt-4 text-sm font-medium text-foreground">No tasks yet</h2>
           <p className="mt-1 max-w-xs text-xs text-muted-foreground">
-            {channelId
-              ? "Queue work for teammates and agents, or promote any channel message into a task."
-              : "Queue work for teammates and agents across projects and channels."}
+            {boardId
+              ? "Queue work for teammates, agents, and swarms on this board."
+              : channelId
+                ? "Queue work for teammates and agents, or promote any channel message into a task."
+                : "Queue work for teammates and agents across boards and projects."}
           </p>
           <form
             onSubmit={(e) => void handleQuickAddSubmit("queued", e)}
@@ -921,7 +1362,7 @@ export function ChannelBoardView({
                     aria-label={`Add task to ${col.label}`}
                     title={`Add task to ${col.label}`}
                     onClick={() => (isAdding ? cancelQuickAdd() : openQuickAdd(col.status))}
-                    className="size-6 shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/hdr:opacity-100 focus-visible:opacity-100"
+                    className="size-6 shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/hdr:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
                   >
                     <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
                   </Button>
@@ -977,6 +1418,7 @@ export function ChannelBoardView({
                       const hasThread = Boolean(task.chat_id);
                       const relTime = formatCompactRelative(task.updated_at);
                       const contextLabel = getContextLabel(task);
+                      const taskIdent = formatTaskIdentifier(task);
 
                       return (
                         <div
@@ -995,6 +1437,11 @@ export function ChannelBoardView({
                           }`}
                         >
                           <div className="flex min-w-0 flex-1 items-baseline gap-2.5">
+                            {taskIdent && (
+                              <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground/75">
+                                {taskIdent}
+                              </span>
+                            )}
                             <FadeText
                               className={`min-w-0 flex-1 text-sm font-medium ${
                                 isDone
@@ -1021,6 +1468,7 @@ export function ChannelBoardView({
                                 <span className="hidden md:inline">Blocked</span>
                               </span>
                             )}
+                            {renderSwarmStatus(task)}
                             {hasThread && (
                               <Icon
                                 icon={Message01Icon}
@@ -1034,7 +1482,7 @@ export function ChannelBoardView({
                                 {relTime}
                               </span>
                             )}
-                            <div className="opacity-0 transition-opacity group-hover/row:opacity-100 focus-within:opacity-100">
+                            <div className="opacity-0 transition-opacity group-hover/row:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
                               {renderTaskOverflowMenu(task)}
                             </div>
                           </div>
@@ -1082,97 +1530,52 @@ export function ChannelBoardView({
                       </span>
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
-                      {channelId ? (
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            {col.listeners.length > 0 ? (
-                              <button
-                                type="button"
-                                aria-label={`Listening agents on ${col.label}: ${col.listeners.map((l) => l.label).join(", ")}`}
-                                title={`Listening: ${col.listeners.map((l) => l.label).join(", ")}`}
-                                className="flex items-center -space-x-1.5 rounded-full py-0.5 pl-0.5 pr-1 transition-opacity hover:opacity-85"
-                              >
-                                {col.listeners.slice(0, 3).map((l) => {
-                                  const initials = (l.label || l.slug || "A")
-                                    .split(/[\s_-]+/)
-                                    .filter(Boolean)
-                                    .slice(0, 2)
-                                    .map((w) => w[0]?.toUpperCase() ?? "")
-                                    .join("");
-                                  return (
-                                    <span
-                                      key={l.id}
-                                      className="inline-flex rounded-full bg-background ring-2 ring-background"
-                                    >
-                                      <span className="flex size-5 items-center justify-center rounded-full bg-blue-500/15 text-3xs font-medium text-blue-600 dark:bg-blue-400/20 dark:text-blue-300">
-                                        {initials || "A"}
-                                      </span>
-                                    </span>
-                                  );
-                                })}
-                                {col.listeners.length > 3 && (
-                                  <span className="flex size-5 items-center justify-center rounded-full bg-muted text-3xs font-medium text-muted-foreground ring-2 ring-background">
-                                    +{col.listeners.length - 3}
-                                  </span>
-                                )}
-                              </button>
-                            ) : (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                aria-label={`Configure ${col.label} listeners`}
-                                title="Column listeners & actions"
-                                className="size-6 shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/col:opacity-100 focus-visible:opacity-100"
-                              >
-                                <Icon icon={MoreHorizontalIcon} className="size-3.5" aria-hidden="true" />
-                              </Button>
-                            )}
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="w-52">
-                            <DropdownMenuLabel className="text-2xs font-medium text-muted-foreground">
-                              Listening agents
-                            </DropdownMenuLabel>
-                            {profiles.length === 0 ? (
-                              <DropdownMenuItem disabled>No agents available</DropdownMenuItem>
-                            ) : (
-                              profiles.map((p) => {
-                                const active = col.listenerProfileIds.includes(p.id);
-                                return (
-                                  <DropdownMenuItem
-                                    key={p.id}
-                                    onSelect={(e) => {
-                                      e.preventDefault();
-                                      void handleToggleColumnListener(col, p.id);
-                                    }}
-                                  >
-                                    <Icon
-                                      icon={Robot01Icon}
-                                      className="size-3.5 shrink-0 text-blue-500 dark:text-blue-400"
-                                      aria-hidden="true"
-                                    />
-                                    <FadeText className="flex-1 text-xs">{p.label}</FadeText>
-                                    {active && (
-                                      <Icon icon={Tick02Icon} className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
-                                    )}
-                                  </DropdownMenuItem>
-                                );
-                              })
-                            )}
-                            {col.status !== "queued" && col.status !== "done" && (
-                              <>
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem
-                                  className="text-destructive focus:text-destructive"
-                                  onSelect={() => void handleDeleteColumn(col.status)}
+                      {hasBoardConfig ? (
+                        col.listeners.length > 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => setWorkflowDialogColumnSlug(col.status)}
+                            aria-label={`Configure workflow for ${col.label}: ${col.listeners.map((l) => l.label).join(", ")}`}
+                            title={`Workflow agents: ${col.listeners.map((l) => l.label).join(", ")}`}
+                            className="flex items-center -space-x-1.5 rounded-full py-0.5 pl-0.5 pr-1 transition-opacity hover:opacity-85"
+                          >
+                            {col.listeners.slice(0, 3).map((l) => {
+                              const initials = (l.label || l.slug || "A")
+                                .split(/[\s_-]+/)
+                                .filter(Boolean)
+                                .slice(0, 2)
+                                .map((w) => w[0]?.toUpperCase() ?? "")
+                                .join("");
+                              return (
+                                <span
+                                  key={l.id}
+                                  className="inline-flex rounded-full bg-background ring-2 ring-background"
                                 >
-                                  <Icon icon={Delete02Icon} className="size-3.5" aria-hidden="true" />
-                                  Remove status
-                                </DropdownMenuItem>
-                              </>
+                                  <span className="flex size-5 items-center justify-center rounded-full bg-blue-500/15 text-3xs font-medium text-blue-600 dark:bg-blue-400/20 dark:text-blue-300">
+                                    {initials || "A"}
+                                  </span>
+                                </span>
+                              );
+                            })}
+                            {col.listeners.length > 3 && (
+                              <span className="flex size-5 items-center justify-center rounded-full bg-muted text-3xs font-medium text-muted-foreground ring-2 ring-background">
+                                +{col.listeners.length - 3}
+                              </span>
                             )}
-                          </DropdownMenuContent>
-                        </DropdownMenu>
+                          </button>
+                        ) : (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => setWorkflowDialogColumnSlug(col.status)}
+                            aria-label={`Configure ${col.label} workflow`}
+                            title="Column workflow & rules"
+                            className="size-6 shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/col:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+                          >
+                            <Icon icon={MoreHorizontalIcon} className="size-3.5" aria-hidden="true" />
+                          </Button>
+                        )
                       ) : null}
                       <Button
                         type="button"
@@ -1181,7 +1584,7 @@ export function ChannelBoardView({
                         aria-label={`Add task to ${col.label}`}
                         title={`Add task to ${col.label}`}
                         onClick={() => (isAdding ? cancelQuickAdd() : openQuickAdd(col.status))}
-                        className="size-6 shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/col:opacity-100 focus-visible:opacity-100"
+                        className="size-6 shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/col:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
                       >
                         <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
                       </Button>
@@ -1241,6 +1644,7 @@ export function ChannelBoardView({
                       const hasThread = Boolean(task.chat_id);
                       const relTime = formatCompactRelative(task.updated_at);
                       const contextLabel = getContextLabel(task);
+                      const taskIdent = formatTaskIdentifier(task);
 
                       return (
                         <div
@@ -1263,42 +1667,37 @@ export function ChannelBoardView({
                               : "border-border/50 bg-card/60 hover:border-border/90 hover:bg-card"
                           } ${isDragging ? "opacity-45" : ""}`}
                         >
-                          <div className="flex items-start justify-between gap-2">
-                            <p
-                              className={`min-w-0 flex-1 text-sm font-medium leading-snug [overflow-wrap:anywhere] ${
-                                isDone
-                                  ? "text-muted-foreground line-through"
-                                  : "text-foreground"
-                              }`}
-                            >
-                              {task.title}
-                            </p>
-                            <div className="shrink-0 opacity-0 transition-opacity group-hover/card:opacity-100 focus-within:opacity-100">
-                              {renderTaskOverflowMenu(task)}
-                            </div>
-                          </div>
-
-                          {contextLabel && (
-                            <FadeText className="mt-1.5 text-xs text-muted-foreground/75">
-                              {contextLabel}
-                            </FadeText>
-                          )}
-
-                          <div className="mt-2.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                            <div className="flex min-w-0 items-center gap-2">
-                              {hasBlocked && (
-                                <span
-                                  title="Blocked by another task"
-                                  className="flex items-center gap-1 text-amber-600 dark:text-amber-400"
-                                >
-                                  <Icon icon={AlertCircleIcon} className="size-3.5" aria-hidden="true" />
-                                  <span>Blocked</span>
+                          <div className="mb-1 flex items-center justify-between gap-2 text-xs text-muted-foreground/75">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              {taskIdent && (
+                                <span className="shrink-0 font-mono text-xs tabular-nums">
+                                  {taskIdent}
                                 </span>
                               )}
+                              {contextLabel && (
+                                <>
+                                  {taskIdent && <span aria-hidden="true">·</span>}
+                                  <FadeText className="min-w-0">{contextLabel}</FadeText>
+                                </>
+                              )}
+                              {hasBlocked && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span
+                                    title="Blocked by another task"
+                                    className="inline-flex shrink-0 items-center gap-1 text-amber-600 dark:text-amber-400"
+                                  >
+                                    <Icon icon={AlertCircleIcon} className="size-3" aria-hidden="true" />
+                                    <span>Blocked</span>
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1">
                               {hasThread && (
                                 <Icon
                                   icon={Message01Icon}
-                                  className="size-3.5 text-muted-foreground/75"
+                                  className="size-3 text-muted-foreground/65"
                                   aria-hidden="true"
                                 />
                               )}
@@ -1307,8 +1706,24 @@ export function ChannelBoardView({
                                   {relTime}
                                 </span>
                               )}
+                              <div className="opacity-0 transition-opacity group-hover/card:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
+                                {renderTaskOverflowMenu(task)}
+                              </div>
                             </div>
-                            {renderAssigneePicker(task)}
+                          </div>
+
+                          <p
+                            className={`text-sm font-medium leading-snug [overflow-wrap:anywhere] ${
+                              isDone
+                                ? "text-muted-foreground line-through"
+                                : "text-foreground"
+                            }`}
+                          >
+                            {task.title}
+                          </p>
+
+                          <div className="mt-2.5 flex min-w-0 items-center text-xs text-muted-foreground">
+                            {renderAssigneePicker(task, { inlineStatus: true, fullWidth: true })}
                           </div>
                         </div>
                       );
@@ -1318,7 +1733,7 @@ export function ChannelBoardView({
                       <button
                         type="button"
                         onClick={() => openQuickAdd(col.status)}
-                        className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs text-muted-foreground/70 opacity-0 transition-opacity hover:bg-accent/40 hover:text-foreground group-hover/col:opacity-100 focus-visible:opacity-100"
+                        className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs text-muted-foreground/70 opacity-0 transition-opacity hover:bg-accent/40 hover:text-foreground group-hover/col:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
                       >
                         <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
                         <span>Add task</span>
@@ -1329,7 +1744,7 @@ export function ChannelBoardView({
               );
             })}
 
-            {channelId && (
+            {hasBoardConfig && (
               <div className="w-[240px] shrink-0 px-1.5 pt-2">
                 {addingColumn ? (
                   <form
@@ -1391,6 +1806,24 @@ export function ChannelBoardView({
           </div>
         </div>
       )}
+      {hasBoardConfig ? (
+        <ColumnWorkflowDialog
+          open={workflowDialogColumn !== null}
+          onOpenChange={(open) => {
+            if (!open) setWorkflowDialogColumnSlug(null);
+          }}
+          boardId={boardId}
+          channelId={channelId}
+          projectId={projectId}
+          column={workflowDialogColumn}
+          allColumns={allColumnOptions}
+          profiles={profiles}
+          onSaved={(updated) => {
+            applyBoardStatusesUpdate(callbackCacheKey, callbackEpoch, updated);
+          }}
+          onOpenBoardSettings={handleOpenBoardSettings}
+        />
+      ) : null}
     </div>
   );
 }

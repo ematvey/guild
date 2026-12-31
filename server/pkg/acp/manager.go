@@ -2,8 +2,10 @@ package acp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -51,6 +53,7 @@ type managedSession struct {
 	cancelPrompt context.CancelFunc
 	steerQueue   []string
 	steerMu      sync.Mutex
+	tempAgentDir string
 }
 
 // SessionManager manages live, reusable ACP sessions keyed by chatID.
@@ -323,6 +326,17 @@ func (m *SessionManager) CloseAll() {
 	}
 }
 
+// SessionPID returns the OS PID of the active ACP subprocess for chatID, or 0 if none.
+func (m *SessionManager) SessionPID(chatID string) int {
+	m.mu.Lock()
+	sess := m.sessions[chatID]
+	m.mu.Unlock()
+	if sess == nil || sess.client == nil || !sess.client.Alive() {
+		return 0
+	}
+	return sess.client.PID()
+}
+
 func (s *managedSession) popSteer() (string, bool) {
 	s.steerMu.Lock()
 	defer s.steerMu.Unlock()
@@ -355,13 +369,26 @@ func (m *SessionManager) acquireSession(ctx context.Context, opts RunOptions, cw
 	if err != nil {
 		return nil, err
 	}
+	var tempAgentDir string
+	if strings.EqualFold(strings.TrimSpace(opts.Harness), "pi") && len(opts.MCPServers) > 0 {
+		if dir, prepErr := preparePiMCPAgentDir(opts.MCPServers); prepErr == nil && dir != "" {
+			tempAgentDir = dir
+			spec.Env = append(append([]string(nil), spec.Env...), "PI_CODING_AGENT_DIR="+dir)
+		}
+	}
 	client, err := Start(ctx, spec, cwd)
 	if err != nil {
+		if tempAgentDir != "" {
+			_ = os.RemoveAll(tempAgentDir)
+		}
 		return nil, err
 	}
 	initRes, err := client.Initialize(ctx)
 	if err != nil {
 		_ = client.Close()
+		if tempAgentDir != "" {
+			_ = os.RemoveAll(tempAgentDir)
+		}
 		return nil, fmt.Errorf("acp initialize (%s): %w", opts.Harness, err)
 	}
 
@@ -403,10 +430,11 @@ func (m *SessionManager) acquireSession(ctx context.Context, opts RunOptions, cw
 	}
 
 	sess := &managedSession{
-		chatID:    opts.ChatID,
-		harness:   opts.Harness,
-		cwd:       cwd,
-		client:    client,
+		chatID:       opts.ChatID,
+		harness:      opts.Harness,
+		cwd:          cwd,
+		client:       client,
+		tempAgentDir: tempAgentDir,
 		sessionID: sessionID,
 		options:   sessionOpts,
 		lastUsed:  time.Now(),
@@ -432,8 +460,41 @@ func (m *SessionManager) applyOptions(ctx context.Context, sess *managedSession,
 	}
 	applyOne("model", model, &sess.options.Model)
 	applyOne("mode", mode, &sess.options.Mode)
+	thoughtLevel = strings.TrimSpace(thoughtLevel)
+	if thoughtLevel == "" && isAgyHarness(sess.harness) {
+		if def, ok := defaultAgyThoughtLevel(sess.options); ok {
+			thoughtLevel = def
+		}
+	}
 	applyOne("thought_level", thoughtLevel, &sess.options.ThoughtLevel)
 	return nil
+}
+
+func isAgyHarness(harness string) bool {
+	switch strings.ToLower(strings.TrimSpace(harness)) {
+	case "agy", "antigravity":
+		return true
+	default:
+		return false
+	}
+}
+
+func defaultAgyThoughtLevel(opts SessionOptions) (string, bool) {
+	cur := strings.ToLower(strings.TrimSpace(opts.ThoughtLevel))
+	if cur != "high" && cur != "xhigh" {
+		return "", false
+	}
+	for _, co := range opts.ConfigOptions {
+		if co.Category != "thought_level" && co.ID != "thought_level" && co.ID != "reasoning_effort" {
+			continue
+		}
+		for _, opt := range co.Options {
+			if strings.EqualFold(strings.TrimSpace(opt.Value), "medium") {
+				return opt.Value, true
+			}
+		}
+	}
+	return "", false
 }
 
 func (m *SessionManager) dropSession(chatID string, target *managedSession) {
@@ -442,9 +503,84 @@ func (m *SessionManager) dropSession(chatID string, target *managedSession) {
 		delete(m.sessions, chatID)
 	}
 	m.mu.Unlock()
-	if target != nil && target.client != nil {
-		_ = target.client.Close()
+	if target != nil {
+		if target.client != nil {
+			_ = target.client.Close()
+		}
+		if target.tempAgentDir != "" {
+			_ = os.RemoveAll(target.tempAgentDir)
+		}
 	}
+}
+
+// preparePiMCPAgentDir creates an isolated PI_CODING_AGENT_DIR that symlinks the
+// user's existing ~/.pi/agent entries (models.json, settings.json, auth.json, etc.)
+// while writing a session-scoped mcp.json containing the ACP-provided MCPServers
+// with direct tool exposure (working around pi-acp ignoring ACP mcpServers).
+func preparePiMCPAgentDir(servers []MCPServerConfig) (string, error) {
+	baseDir := strings.TrimSpace(os.Getenv("PI_CODING_AGENT_DIR"))
+	if baseDir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return "", fmt.Errorf("resolve home dir: %w", err)
+		}
+		baseDir = filepath.Join(home, ".pi", "agent")
+	}
+	tmpDir, err := os.MkdirTemp("", "guild-pi-agent-*")
+	if err != nil {
+		return "", err
+	}
+	if entries, err := os.ReadDir(baseDir); err == nil {
+		for _, e := range entries {
+			if e.Name() == "mcp.json" {
+				continue
+			}
+			_ = os.Symlink(filepath.Join(baseDir, e.Name()), filepath.Join(tmpDir, e.Name()))
+		}
+	}
+	mcpServers := make(map[string]map[string]any, len(servers))
+	for i, s := range servers {
+		name := strings.TrimSpace(s.Name)
+		if name == "" {
+			name = fmt.Sprintf("guild-%d", i)
+		}
+		entry := map[string]any{
+			"exposure": "direct",
+		}
+		if strings.TrimSpace(s.URL) != "" {
+			entry["url"] = strings.TrimSpace(s.URL)
+			if len(s.Headers) > 0 {
+				hdrs := make(map[string]string, len(s.Headers))
+				for _, h := range s.Headers {
+					if strings.TrimSpace(h.Name) != "" {
+						hdrs[h.Name] = h.Value
+					}
+				}
+				entry["headers"] = hdrs
+			}
+		} else if strings.TrimSpace(s.Command) != "" {
+			entry["command"] = strings.TrimSpace(s.Command)
+			if len(s.Args) > 0 {
+				entry["args"] = s.Args
+			}
+			if len(s.Env) > 0 {
+				entry["env"] = s.Env
+			}
+		} else {
+			continue
+		}
+		mcpServers[name] = entry
+	}
+	payload, err := json.MarshalIndent(map[string]any{"mcpServers": mcpServers}, "", "  ")
+	if err != nil {
+		_ = os.RemoveAll(tmpDir)
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "mcp.json"), payload, 0o600); err != nil {
+		_ = os.RemoveAll(tmpDir)
+		return "", err
+	}
+	return tmpDir, nil
 }
 
 func firstNonEmpty(vals ...string) string {

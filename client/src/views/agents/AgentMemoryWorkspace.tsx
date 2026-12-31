@@ -1,13 +1,11 @@
 // First-class per-agent Memory document workspace:
 // - Left pane: MEMORY.md pinned at top, topic notes below with relative time & size,
-//   instant filename filter, inline + New note creator, and compact Dreaming status + trigger.
+//   instant filename filter, and compact Dreaming status + trigger.
 // - Right pane: filename header, dirty indicator, Preview / Edit / Split mode toggle,
 //   Cmd/Ctrl+S keyboard save, Save button, and styled AlertDialog delete confirmation.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import Markdown from "react-markdown";
 import {
-  Add01Icon,
   Cancel01Icon,
   Delete02Icon,
   File01Icon,
@@ -33,7 +31,7 @@ import {
 } from "@guild/ui/components/alert-dialog";
 import { modKey } from "../../components/hotkey-hint";
 import { relativeTime } from "../../lib/relative-time";
-import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, chatUrlTransform, mdComponents } from "../markdown";
+import { MessageMarkdown } from "../markdown";
 import type { AgentDreamRun, AgentMemoryFile } from "../org/runtime/runtime-api";
 
 type ViewMode = "preview" | "edit" | "split";
@@ -47,12 +45,6 @@ function formatBytes(text: string): string {
 
 function isPinnedMemoryFile(path: string): boolean {
   return path.trim().toUpperCase() === "MEMORY.MD";
-}
-
-function normalizeNotePath(raw: string): string {
-  const cleaned = raw.trim().replace(/^\/+/, "");
-  if (!cleaned) return "";
-  return /\.[a-z0-9]{1,8}$/i.test(cleaned) ? cleaned : `${cleaned}.md`;
 }
 
 export function AgentMemoryWorkspace({
@@ -81,10 +73,6 @@ export function AgentMemoryWorkspace({
   const [draftContent, setDraftContent] = useState("");
   const [mode, setMode] = useState<ViewMode>(isAdmin ? "preview" : "preview");
   const [savingFile, setSavingFile] = useState(false);
-
-  const [creatingNote, setCreatingNote] = useState(false);
-  const [newNoteName, setNewNoteName] = useState("");
-  const [creatingSubmit, setCreatingSubmit] = useState(false);
 
   const [deleteTarget, setDeleteTarget] = useState<AgentMemoryFile | null>(null);
   const [deletingFile, setDeletingFile] = useState(false);
@@ -135,16 +123,29 @@ export function AgentMemoryWorkspace({
     }
   }, [sortedFiles, selectedPath]);
 
-  // Sync draft when switching files or receiving fresh saved content for the same file.
-  const lastLoadedRef = useRef<{ path: string; content: string } | null>(null);
+  // Sync draft when switching files or receiving fresh server content while clean.
+  // Never overwrite an unsaved local draft when live workspace_sync updates arrive.
+  const draftContentRef = useRef(draftContent);
+  draftContentRef.current = draftContent;
+  const lastLoadedRef = useRef<{ id: string; path: string; content: string } | null>(null);
   useEffect(() => {
-    if (!activeFile) return;
-    const prev = lastLoadedRef.current;
-    if (!prev || prev.path !== activeFile.path || prev.content !== activeFile.content) {
-      setDraftContent(activeFile.content);
-      lastLoadedRef.current = { path: activeFile.path, content: activeFile.content };
+    if (!activeFile) {
+      lastLoadedRef.current = null;
+      return;
     }
-  }, [activeFile?.path, activeFile?.content]);
+    const prev = lastLoadedRef.current;
+    if (!prev || prev.id !== activeFile.id || prev.path !== activeFile.path) {
+      setDraftContent(activeFile.content);
+      lastLoadedRef.current = { id: activeFile.id, path: activeFile.path, content: activeFile.content };
+      return;
+    }
+    if (prev.content !== activeFile.content) {
+      if (draftContentRef.current === prev.content) {
+        setDraftContent(activeFile.content);
+      }
+      lastLoadedRef.current = { id: activeFile.id, path: activeFile.path, content: activeFile.content };
+    }
+  }, [activeFile?.id, activeFile?.path, activeFile?.content]);
 
   const isDirty = Boolean(activeFile && draftContent !== activeFile.content);
 
@@ -164,36 +165,10 @@ export function AgentMemoryWorkspace({
       if (isAdmin && activeFile) {
         e.preventDefault();
         e.stopPropagation();
+        e.nativeEvent.stopPropagation();
+        e.nativeEvent.stopImmediatePropagation();
         if (isDirty) void handleSave();
       }
-    }
-  };
-
-  const handleCreateNote = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!isAdmin || creatingSubmit) return;
-    const path = normalizeNotePath(newNoteName);
-    if (!path) return;
-    setCreatingSubmit(true);
-    try {
-      const existing = files.find((f) => f.path.toLowerCase() === path.toLowerCase());
-      if (existing) {
-        setSelectedPath(existing.path);
-        setDraftContent(existing.content);
-        setMode("edit");
-      } else {
-        const heading = path.replace(/\.md$/i, "").replace(/[-_]+/g, " ");
-        const initialContent = `# ${heading}\n\n`;
-        await onSaveFile(path, initialContent);
-        setSelectedPath(path);
-        setDraftContent(initialContent);
-        setMode("edit");
-      }
-      setCreatingNote(false);
-      setNewNoteName("");
-      requestAnimationFrame(() => editorRef.current?.focus());
-    } finally {
-      setCreatingSubmit(false);
     }
   };
 
@@ -235,9 +210,9 @@ export function AgentMemoryWorkspace({
       </div>
 
       <div className="flex min-h-[480px] flex-col overflow-hidden rounded-lg border border-border/50 bg-background md:h-[580px] md:flex-row">
-        {/* Left pane: File tree, filter, inline creator, Dreaming status */}
+        {/* Left pane: File tree, filter, Dreaming status */}
         <div className="flex w-full shrink-0 flex-col border-b border-border/50 md:w-60 md:border-b-0 md:border-r">
-          {/* Filter + New note */}
+          {/* Filter */}
           <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-border/40 px-2.5">
             <Icon icon={Search01Icon} className="size-3.5 shrink-0 text-muted-foreground/65" aria-hidden="true" />
             <input
@@ -258,59 +233,7 @@ export function AgentMemoryWorkspace({
                 <Icon icon={Cancel01Icon} className="size-3" aria-hidden="true" />
               </button>
             )}
-            {isAdmin && (
-              <button
-                type="button"
-                title="New note"
-                aria-label="New note"
-                onClick={() => {
-                  setCreatingNote((v) => !v);
-                  setNewNoteName("");
-                }}
-                className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
-              >
-                <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
-              </button>
-            )}
           </div>
-
-          {/* Inline new note creator */}
-          {creatingNote && isAdmin && (
-            <form
-              onSubmit={(e) => void handleCreateNote(e)}
-              className="flex items-center gap-1.5 border-b border-border/40 bg-muted/20 px-2.5 py-1.5"
-            >
-              <Icon icon={File01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <input
-                type="text"
-                autoFocus
-                disabled={creatingSubmit}
-                value={newNoteName}
-                onChange={(e) => setNewNoteName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    e.preventDefault();
-                    setCreatingNote(false);
-                    setNewNoteName("");
-                  }
-                }}
-                placeholder="note-name.md"
-                aria-label="New memory note filename"
-                className="min-w-0 flex-1 border-0 bg-transparent font-mono text-xs text-foreground placeholder:text-muted-foreground/55 shadow-none outline-none"
-              />
-              {creatingSubmit ? (
-                <Spinner className="size-3 shrink-0" />
-              ) : (
-                <button
-                  type="submit"
-                  disabled={!newNoteName.trim()}
-                  className="shrink-0 text-2xs font-medium text-muted-foreground hover:text-foreground disabled:opacity-40"
-                >
-                  Add
-                </button>
-              )}
-            </form>
-          )}
 
           {/* File list */}
           <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none p-1.5">
@@ -322,22 +245,7 @@ export function AgentMemoryWorkspace({
             ) : filteredFiles.length === 0 ? (
               <div className="px-2 py-4 text-xs text-muted-foreground/75">
                 {files.length === 0 ? (
-                  <div className="space-y-2">
-                    <p>No memory notes yet.</p>
-                    {isAdmin && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCreatingNote(true);
-                          setNewNoteName("MEMORY.md");
-                        }}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-foreground/80 hover:text-foreground"
-                      >
-                        <Icon icon={Add01Icon} className="size-3" aria-hidden="true" />
-                        Create MEMORY.md
-                      </button>
-                    )}
-                  </div>
+                  <p>No memory notes yet. The agent and Dreaming will populate memory automatically.</p>
                 ) : (
                   <p>No notes match "{filter}".</p>
                 )}
@@ -355,7 +263,7 @@ export function AgentMemoryWorkspace({
                       onClick={() => {
                         setSelectedPath(file.path);
                         setDraftContent(file.content);
-                        lastLoadedRef.current = { path: file.path, content: file.content };
+                        lastLoadedRef.current = { id: file.id, path: file.path, content: file.content };
                       }}
                       className={`group flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 text-left transition-colors ${
                         isSelected
@@ -499,17 +407,31 @@ export function AgentMemoryWorkspace({
                   )}
 
                   {isAdmin && (isDirty || savingFile) && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      disabled={savingFile || !isDirty}
-                      title={`Save (${modKey()}+S)`}
-                      onClick={() => void handleSave()}
-                      className="h-6 px-2 text-xs text-foreground"
-                    >
-                      {savingFile ? <Spinner className="size-3" /> : "Save"}
-                    </Button>
+                    <>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={savingFile || !isDirty}
+                        onClick={() => {
+                          if (activeFile) setDraftContent(activeFile.content);
+                        }}
+                        className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
+                      >
+                        Revert
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={savingFile || !isDirty}
+                        title={`Save (${modKey()}+S)`}
+                        onClick={() => void handleSave()}
+                        className="h-6 px-2 text-xs text-foreground"
+                      >
+                        {savingFile ? <Spinner className="size-3" /> : "Save"}
+                      </Button>
+                    </>
                   )}
 
                   {isAdmin && (
@@ -534,17 +456,7 @@ export function AgentMemoryWorkspace({
                     className="h-full overflow-y-auto overscroll-none px-5 py-4"
                   >
                     {draftContent.trim() ? (
-                      <div
-                        className={`${MD_CLASS} ${MD_TABLE_CLASS} max-w-none space-y-3 text-sm leading-relaxed text-foreground/90`}
-                      >
-                        <Markdown
-                          remarkPlugins={CHAT_MD_PLUGINS}
-                          components={mdComponents}
-                          urlTransform={chatUrlTransform}
-                        >
-                          {draftContent}
-                        </Markdown>
-                      </div>
+                      <MessageMarkdown>{draftContent}</MessageMarkdown>
                     ) : (
                       <p className="text-xs text-muted-foreground/70">Empty note.</p>
                     )}
@@ -552,6 +464,7 @@ export function AgentMemoryWorkspace({
                 ) : effectiveMode === "edit" ? (
                   <textarea
                     ref={editorRef}
+                    data-scrollable
                     value={draftContent}
                     onChange={(e) => setDraftContent(e.target.value)}
                     placeholder="Write durable memory notes in Markdown…"
@@ -562,6 +475,7 @@ export function AgentMemoryWorkspace({
                   <div className="grid h-full min-h-[340px] grid-cols-1 divide-y divide-border/40 lg:grid-cols-2 lg:divide-x lg:divide-y-0">
                     <textarea
                       ref={editorRef}
+                      data-scrollable
                       value={draftContent}
                       onChange={(e) => setDraftContent(e.target.value)}
                       placeholder="Write durable memory notes in Markdown…"
@@ -573,17 +487,7 @@ export function AgentMemoryWorkspace({
                       className="h-full min-h-[200px] overflow-y-auto overscroll-none px-4 py-3.5"
                     >
                       {draftContent.trim() ? (
-                        <div
-                          className={`${MD_CLASS} ${MD_TABLE_CLASS} max-w-none space-y-2.5 text-sm leading-relaxed text-foreground/90`}
-                        >
-                          <Markdown
-                            remarkPlugins={CHAT_MD_PLUGINS}
-                            components={mdComponents}
-                            urlTransform={chatUrlTransform}
-                          >
-                            {draftContent}
-                          </Markdown>
-                        </div>
+                        <MessageMarkdown>{draftContent}</MessageMarkdown>
                       ) : (
                         <p className="text-xs text-muted-foreground/70">Nothing to preview.</p>
                       )}
@@ -599,7 +503,9 @@ export function AgentMemoryWorkspace({
                 {files.length === 0 ? "No memory notes yet" : "Select a memory note"}
               </p>
               <p className="mt-1 max-w-xs text-2xs text-muted-foreground">
-                Run Dream now to consolidate recent work, or create a note to seed durable context for this agent.
+                {files.length === 0
+                  ? "No memory notes yet. The agent and Dreaming will populate memory automatically."
+                  : "Select a note on the left to view or edit it."}
               </p>
             </div>
           )}

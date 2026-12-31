@@ -29,6 +29,12 @@ export const TITLE_BAR_INSET = OVERLAY_TITLE_BAR ? "pt-[44px]" : "";
  *  Apply only to a first row that starts at the window's left edge. */
 export const TRAFFIC_LIGHTS_INSET = OVERLAY_TITLE_BAR ? "pl-[84px]!" : "";
 
+/** Left clearance for a first row starting at the right edge of the 52px
+ *  WorkspaceRail (52px + 36px = 88px > 84px traffic lights). Apply to the
+ *  expanded contextual sidebar header and to main-pane headers when the
+ *  contextual sidebar is collapsed on macOS. */
+export const RAIL_TRAFFIC_LIGHTS_INSET = OVERLAY_TITLE_BAR ? "pl-[36px]!" : "";
+
 /** Layout tokens for the first row beside native window controls. Desktop
  *  shells with native window controls (macOS traffic lights, Windows caption
  *  buttons) keep the Medium sizes at every viewport width so window chrome

@@ -300,7 +300,7 @@ export default function UsageSection({ usage = DEFAULT_USAGE, onUsageChange }: S
         ) : rows.length === 0 ? (
           <p className="p-4 text-sm text-muted-foreground">No usage in the last {period}.</p>
         ) : (
-          <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Usage breakdown table">
+          <div data-scrollable className="overflow-x-auto" tabIndex={0} role="region" aria-label="Usage breakdown table">
             <table className="w-full min-w-max text-sm">
               <thead className="text-left text-sm text-muted-foreground">
                 <tr>

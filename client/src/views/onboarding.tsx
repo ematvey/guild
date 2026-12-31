@@ -181,7 +181,7 @@ function InstallSheet({ state, onDismiss }: { state: InstallState; onDismiss: ()
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-background px-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(1.5rem,env(safe-area-inset-top))]">
       <div className="mx-auto flex min-h-0 w-full max-w-md flex-1 flex-col">
-        <div className="flex min-h-0 flex-1 flex-col justify-center gap-7 overflow-y-auto py-6">
+        <div data-scrollable className="flex min-h-0 flex-1 flex-col justify-center gap-7 overflow-y-auto py-6">
           <div className="space-y-3">
             <Icon icon={SmartPhone01Icon} className="size-12 text-muted-foreground" />
             <h1 className="text-lg font-semibold tracking-tight">Install Guild</h1>
@@ -431,7 +431,7 @@ export function OnboardingGuide({
         if (!o) onDone(null);
       }}
     >
-      <DialogContent className="guild-sidebar-theme max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto p-0 sm:max-w-3xl">
+      <DialogContent data-scrollable className="guild-sidebar-theme max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto p-0 sm:max-w-3xl">
         <DialogTitle className="sr-only">Guild guide</DialogTitle>
         <div className="grid grid-cols-1 sm:min-h-[26rem] sm:grid-cols-[13rem_minmax(0,1fr)]">
           {/* selected section */}
@@ -462,7 +462,7 @@ export function OnboardingGuide({
             </div>
           </div>
           {/* section list */}
-          <div className="order-1 flex flex-row gap-1 overflow-x-auto border-b border-border bg-sidebar p-2 sm:flex-col sm:overflow-visible sm:border-b-0 sm:border-r sm:p-3">
+          <div data-scrollable className="order-1 flex flex-row gap-1 overflow-x-auto border-b border-border bg-sidebar p-2 sm:flex-col sm:overflow-visible sm:border-b-0 sm:border-r sm:p-3">
             {sections.map((s, i) => (
               <button
                 key={s.id}

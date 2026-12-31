@@ -149,7 +149,11 @@ function ProjectDirectoryRow({
           <FadeText className="text-sm font-semibold text-foreground" fadeWidth={14}>
             {project.name}
           </FadeText>
-          {subtitle && <p className="mt-0.5 line-clamp-1 text-sm leading-relaxed text-muted-foreground">{subtitle}</p>}
+          {subtitle && (
+            <FadeText as="p" className="mt-0.5 text-sm leading-relaxed text-muted-foreground" fadeWidth={14}>
+              {subtitle}
+            </FadeText>
+          )}
         </div>
       </button>
 

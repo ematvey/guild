@@ -91,7 +91,7 @@ export const Modal: R<"Modal"> = ({ props, renderNode }) => (
         {props.label}
       </Button>
     </DialogTrigger>
-    <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+    <DialogContent data-scrollable className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
       <DialogHeader>
         <DialogTitle>{props.title}</DialogTitle>
       </DialogHeader>
@@ -101,7 +101,7 @@ export const Modal: R<"Modal"> = ({ props, renderNode }) => (
 );
 
 export const Carousel: R<"Carousel"> = ({ props, renderNode }) => (
-  <div className="-mx-1 flex snap-x snap-mandatory gap-4 overflow-x-auto px-1 pb-2">
+  <div data-scrollable className="-mx-1 flex snap-x snap-mandatory gap-4 overflow-x-auto px-1 pb-2">
     {nodes<unknown>(props.children).map((child, i) => (
       <div key={i} className="flex w-72 shrink-0 snap-start flex-col [&>*]:flex-1">
         {renderNode(child)}
@@ -222,7 +222,7 @@ export const CodeBlock: R<"CodeBlock"> = ({ props }) => {
           <span className="font-mono">{props.language}</span>
         </div>
       )}
-      <pre className="m-0 overflow-x-auto bg-muted p-3 font-mono text-base leading-relaxed">
+      <pre data-scrollable className="m-0 overflow-x-auto bg-muted p-3 font-mono text-base leading-relaxed">
         <code>{JS_LANGS.has(lang) ? highlightJs(props.code) : props.code}</code>
       </pre>
     </div>
@@ -607,7 +607,7 @@ export const EditableTable: R<"EditableTable"> = ({ props }) => {
   };
   return (
     <div className="flex flex-col gap-2">
-      <div className="max-w-full overflow-x-auto">
+      <div data-scrollable className="max-w-full overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
             <tr>

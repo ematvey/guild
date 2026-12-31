@@ -8,6 +8,8 @@ import { applyMachineList, applyMachineStatus } from "../../../lib/machines-stor
 import { applyMemberProfile } from "../../../lib/profile-store";
 import { applyContextUsage } from "../../../lib/context-usage-store";
 import { applyWorkspaceIdentity } from "../../../lib/workspace-store";
+import { hydrateWorkingFolders } from "../../../lib/working-folders";
+import { applyWorkspaceSync, bumpAllWorkspaceSyncRevisions } from "../../../lib/workspace-sync-store";
 import type { ChatSummary } from "../../../lib/api/chats";
 import type { ThreadState } from "../../../lib/thread-events";
 import type { OutgoingCommand } from "../../../lib/outgoing-command";
@@ -55,8 +57,19 @@ import { activityListQuery, type AgentsRoute } from "../../agents/agents-route";
 import { applyOrgEvent, applySkillCatalog } from "../../skills/skills-store";
 import { applyAppList } from "../../apps/apps-store";
 import { applySpaceEvent, applySpaceList } from "../../spaces/spaces-store";
-import { applyChannelList, applyChannelMessages, applyChannelState } from "../../channels/channels-store";
-import { applyChannelTasks, applyGlobalTasks } from "../../channels/channel-tasks-store";
+import {
+  applyChannelList,
+  applyChannelMessages,
+  applyChannelState,
+  invalidateChannelLoadFlags,
+  setChannelsViewerUserId,
+} from "../../channels/channels-store";
+import {
+  applyChannelTasks,
+  applyGlobalTasks,
+  invalidateTaskLoadFlags,
+} from "../../channels/channel-tasks-store";
+import { applyInboxMentions } from "../../attention/inbox-mentions-store";
 import { applyMemberConnections } from "../../connections/connections-store";
 import { applyGuildMcpServerClients } from "../../settings/mcp-server-store";
 import { applyWorkProfiles } from "../work-profiles-store";
@@ -135,6 +148,13 @@ export function useMemberSocket(deps: MemberSocketDeps) {
   const syncedReadRef = useRef(new Set<string>());
   // Tracks thread status transitions for desktop notifications (Tauri shell).
   const desktopNotificationsRef = useRef(new DesktopNotificationTracker());
+  // Tracks whether the socket has connected at least once (to distinguish reconnects).
+  const hasConnectedOnceRef = useRef(false);
+  // Tracks seen unread `@mention` IDs so only newly-arrived mentions after initial sync trigger desktop notifications.
+  const mentionsInitializedRef = useRef(false);
+  const seenMentionIdsRef = useRef(new Set<string>());
+  // Tracks message IDs that already dispatched a desktop mention notification (dedupes across channel_mentions and channel_messages).
+  const notifiedMentionMessageIdsRef = useRef(new Set<string>());
 
   const notifyDesktop = (events: DesktopNotificationEvent[]) => {
     if (!HAS_SHELL || events.length === 0) return;
@@ -292,6 +312,13 @@ export function useMemberSocket(deps: MemberSocketDeps) {
         // The reconnect sync's state re-derives each open view in full.
         store.mutate((r) => r.invalidate());
         invalidatePagedChatCaches();
+        invalidateChannelLoadFlags();
+        invalidateTaskLoadFlags();
+        if (hasConnectedOnceRef.current) {
+          bumpAllWorkspaceSyncRevisions();
+        } else {
+          hasConnectedOnceRef.current = true;
+        }
         resetSubagentTrees();
         resetAgentSlices();
       },
@@ -308,7 +335,17 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       onMemberProfile: (user) => {
         if (roleRef.current !== user.role) applyActivityList(null);
         roleRef.current = user.role;
+        const prevUserId = memberProfileRef.current?.id;
+        if (prevUserId && user.id && prevUserId !== user.id) {
+          mentionsInitializedRef.current = false;
+          seenMentionIdsRef.current.clear();
+          notifiedMentionMessageIdsRef.current.clear();
+        }
         memberProfileRef.current = user;
+        setChannelsViewerUserId(user.id ?? null);
+        if (user.org_id && user.id) {
+          hydrateWorkingFolders(`${user.org_id}:${user.id}`);
+        }
         applyMemberProfile(user);
       },
       onAgentList: applyAgentList,
@@ -327,9 +364,18 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       onChannelList: applyChannelList,
       onChannelState: applyChannelState,
       onChannelMessages: (frame) => {
-        applyChannelMessages(frame);
         const me = memberProfileRef.current;
+        applyChannelMessages(frame, { viewerUserId: me?.id ?? null });
         if (!me || !frame.messages?.length) return;
+        if (
+          openChannelIdRef.current === frame.channel_id &&
+          typeof document !== "undefined" &&
+          document.visibilityState === "visible" &&
+          typeof document.hasFocus === "function" &&
+          document.hasFocus()
+        ) {
+          return;
+        }
         const tokens = new Set<string>();
         const dn = me.display_name?.trim().toLowerCase();
         if (dn) {
@@ -351,12 +397,14 @@ export function useMemberSocket(deps: MemberSocketDeps) {
               break;
             }
           }
-          if (matched) {
+          if (matched && !notifiedMentionMessageIdsRef.current.has(msg.id)) {
+            notifiedMentionMessageIdsRef.current.add(msg.id);
             void dispatchDesktopNotification({
               kind: "channel_mention",
               title: `${msg.author_label || "Someone"} mentioned you`,
               body: msg.body,
-            });
+              ...(notificationScope ? { scope: notificationScope } : {}),
+            }).catch(() => {});
             break;
           }
         }
@@ -368,6 +416,46 @@ export function useMemberSocket(deps: MemberSocketDeps) {
           applyChannelTasks(channel_id, tasks);
         }
       },
+      onChannelMentions: (mentions) => {
+        applyInboxMentions(mentions);
+        if (!mentionsInitializedRef.current) {
+          seenMentionIdsRef.current.clear();
+          for (const m of mentions) {
+            seenMentionIdsRef.current.add(m.id);
+          }
+          mentionsInitializedRef.current = true;
+          return;
+        }
+        const newlyArrived = mentions.filter((m) => !seenMentionIdsRef.current.has(m.id));
+        for (const m of mentions) {
+          seenMentionIdsRef.current.add(m.id);
+        }
+        const docVisibleAndFocused =
+          typeof document !== "undefined" &&
+          document.visibilityState === "visible" &&
+          typeof document.hasFocus === "function" &&
+          document.hasFocus();
+        for (const m of newlyArrived) {
+          if (openChannelIdRef.current === m.channel_id && docVisibleAndFocused) {
+            continue;
+          }
+          if (notifiedMentionMessageIdsRef.current.has(m.message_id)) {
+            continue;
+          }
+          notifiedMentionMessageIdsRef.current.add(m.message_id);
+          if (notifiedMentionMessageIdsRef.current.size > 256) {
+            notifiedMentionMessageIdsRef.current.clear();
+            notifiedMentionMessageIdsRef.current.add(m.message_id);
+          }
+          void dispatchDesktopNotification({
+            kind: "channel_mention",
+            title: `${m.author_label || "Someone"} mentioned you in #${m.channel_name}`,
+            body: m.excerpt,
+            ...(notificationScope ? { scope: notificationScope } : {}),
+          }).catch(() => {});
+        }
+      },
+      onWorkspaceSync: applyWorkspaceSync,
       onMemberConnections: applyMemberConnections,
       onMcpServerClients: applyGuildMcpServerClients,
       onProfiles: applyWorkProfiles,
@@ -513,6 +601,10 @@ export function useMemberSocket(deps: MemberSocketDeps) {
     const tracker = desktopNotificationsRef.current;
     return () => {
       if (socketRef.current === connection) socketRef.current = null;
+      hasConnectedOnceRef.current = false;
+      mentionsInitializedRef.current = false;
+      seenMentionIdsRef.current.clear();
+      notifiedMentionMessageIdsRef.current.clear();
       tracker.reset();
       connection.stop();
     };

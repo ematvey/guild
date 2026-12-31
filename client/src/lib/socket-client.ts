@@ -1,7 +1,7 @@
 // The member socket client: connect with a one-use ticket, route server
 // frames to handlers, and resync the open thread on every reconnect.
 
-import type { ServerFrame } from "@guild/wire/types";
+import type { ChannelMention, ServerFrame, WorkspaceSyncResource } from "@guild/wire/types";
 import type {
   Agent,
   ActivityListQuery,
@@ -122,6 +122,10 @@ export interface SocketHandlers {
   onChannelMessages?: (payload: { channel_id: string; messages: ChannelMessage[] }) => void;
   /** Live task board snapshot pushed for a channel (or all visible tasks when channel_id is null). */
   onChannelTasks?: (payload: { channel_id: string | null; tasks: ChannelTask[] }) => void;
+  /** Unread `@mentions` pushed for the signed-in member across Channels. */
+  onChannelMentions?: (mentions: ChannelMention[]) => void;
+  /** Org-scoped real-time invalidation notice for boards, swarms, team executors, or profile memory. */
+  onWorkspaceSync?: (resource: WorkspaceSyncResource, entityId?: string) => void;
   /** The member's personal OAuth and org-managed integration connections. */
   onMemberConnections?: (requiredMissingCount: number, connections: MemberConnection[]) => void;
   /** The member's connected external MCP clients. */
@@ -315,6 +319,12 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
         channel_id: message.channel_id ?? null,
         tasks: message.tasks,
       });
+      return;
+    case "channel_mentions":
+      handlers.onChannelMentions?.(message.mentions);
+      return;
+    case "workspace_sync":
+      handlers.onWorkspaceSync?.(message.resource, message.entity_id);
       return;
     case "member_connections":
       handlers.onMemberConnections?.(message.required_missing_count, message.connections);

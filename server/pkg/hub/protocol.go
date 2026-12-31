@@ -99,6 +99,9 @@ type ServerFrame struct {
 	Channel              json.RawMessage `json:"channel,omitempty"`
 	Messages             json.RawMessage `json:"messages,omitempty"`
 	Tasks                json.RawMessage `json:"tasks,omitempty"`
+	Mentions             json.RawMessage `json:"mentions,omitempty"`
+	Resource             string          `json:"resource,omitempty"`
+	EntityID             string          `json:"entity_id,omitempty"`
 	RequiredMissingCount *int            `json:"required_missing_count,omitempty"`
 	Connections          json.RawMessage `json:"connections,omitempty"`
 	MCPClients           json.RawMessage `json:"clients,omitempty"`
@@ -142,7 +145,7 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 		f.Type != "thread_state" && f.Type != "context_usage" && f.Type != "live_frame" &&
 		f.Type != "thread_list" && f.Type != "archived_thread_list" && f.Type != "thread_events" &&
 		f.Type != "activity_run" && f.Type != "activity_list" && f.Type != "activity_conversation" &&
-		f.Type != "routine_list" && f.Type != "agent_list" && f.Type != "space_list" && f.Type != "space_event" && f.Type != "channel_list" && f.Type != "channel_state" && f.Type != "channel_messages" && f.Type != "channel_tasks" && f.Type != "member_connections" && f.Type != "profiles" && f.Type != "admin_profiles" && f.Type != "harnesses" && f.Type != "admin_integrations" && f.Type != "admin_compliance" && f.Type != "admin_llm_config" && f.Type != "admin_identity" {
+		f.Type != "routine_list" && f.Type != "agent_list" && f.Type != "space_list" && f.Type != "space_event" && f.Type != "channel_list" && f.Type != "channel_state" && f.Type != "channel_messages" && f.Type != "channel_tasks" && f.Type != "channel_mentions" && f.Type != "member_connections" && f.Type != "profiles" && f.Type != "admin_profiles" && f.Type != "harnesses" && f.Type != "admin_integrations" && f.Type != "admin_compliance" && f.Type != "admin_llm_config" && f.Type != "admin_identity" {
 		return raw, nil
 	}
 	var m map[string]json.RawMessage
@@ -248,6 +251,10 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 		}
 		if _, ok := m["tasks"]; !ok {
 			m["tasks"] = json.RawMessage("[]")
+		}
+	case "channel_mentions":
+		if _, ok := m["mentions"]; !ok {
+			m["mentions"] = json.RawMessage("[]")
 		}
 	case "member_connections":
 		if _, ok := m["required_missing_count"]; !ok {
@@ -517,7 +524,9 @@ var DeferredUntilSync = map[string]bool{
 	"channel_list":              false,
 	"channel_state":             false,
 	"channel_messages":          true,
-	"channel_tasks":             false,
+	"channel_tasks":             true,
+	"channel_mentions":          true,
+	"workspace_sync":            true,
 	"member_connections":        false,
 	"mcp_server_clients":        false,
 	"chat_tree":                 true,

@@ -238,7 +238,7 @@ const Tags: R<"Tags"> = ({ props, renderNode }) => (
 );
 
 const Table: R<"Table"> = ({ props }) => (
-  <div className="max-w-full overflow-x-auto">
+  <div data-scrollable className="max-w-full overflow-x-auto">
     <table className="w-full text-sm [overflow-wrap:break-word]">
       {props.caption && <caption className="pb-2 text-left text-sm text-muted-foreground">{props.caption}</caption>}
       <thead>

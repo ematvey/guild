@@ -1,7 +1,7 @@
 // The thread view shell: the route model and the sidebar layout own this
 // component. The chat column is a memoized sibling that owns all chat,
 // composer and socket state, so the sidebar and the chat never share state.
-import { Component, useCallback, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
+import { Component, useCallback, useEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 
 import { ShieldAlertIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
@@ -10,10 +10,10 @@ import { useIsMobile } from "@guild/ui/hooks/use-mobile";
 import { HAS_SHELL, apiUrl } from "../../lib/session";
 import { listenDesktopNotificationClick } from "../../lib/desktop-notifications";
 import { useMemberProfile } from "../../lib/profile-store";
-import { OVERLAY_TITLE_BAR, titleBarDragDeep } from "../../lib/titlebar";
+import { OVERLAY_TITLE_BAR } from "../../lib/titlebar";
 import type { PickedProject } from "../projects/projects";
 import { SKILLS_CATALOG } from "../skills/skills-route";
-import { WorkSidebarHeader, type RailTab } from "../sidebar-rail";
+import type { RailTab } from "../sidebar-rail";
 import { useSidebar } from "../sidebar/sidebar";
 import { APPS_HOME } from "../apps/apps-route";
 import { SPACES_HOME } from "../spaces/spaces-route";
@@ -23,7 +23,7 @@ import { CHANNELS_HOME } from "../channels/channels-route";
 import { ChannelView } from "../channels/ChannelView";
 import { CreateChannelDialog } from "../channels/CreateChannelDialog";
 import { resetChannelsStore } from "../channels/channels-store";
-import { resetChannelTasksStore } from "../channels/channel-tasks-store";
+import { channelTasksStore, resetChannelTasksStore } from "../channels/channel-tasks-store";
 import { AttentionPage } from "../attention/AttentionPage";
 import { TasksPage } from "../tasks/TasksPage";
 import { ProjectWorkspaceView } from "../projects/ProjectWorkspaceView";
@@ -37,6 +37,7 @@ import { OrgSettings } from "../org/OrgSettings";
 import { DEFAULT_ORG_SECTION, isOrgSection } from "../settings/section-nav";
 import { SETTINGS_SECTIONS } from "../settings/settings-catalog";
 import { AppsSurface } from "./surfaces/apps-page";
+import { MobileShellContext } from "./surfaces/mobile-shell-context";
 import { RoutePage } from "./surfaces/route-page";
 import { SettingsPage } from "./surfaces/settings-page";
 import { SkillsPage } from "./surfaces/skills-page";
@@ -44,7 +45,7 @@ import { ThreadSidebar } from "./surfaces/ThreadSidebar";
 import { ChatPanel, type ChatBridge } from "./ChatPanel";
 import { archivedChatsStore, chatsStore, resetChatStores } from "./chat-stores";
 import { tabPaneLayout } from "./status";
-import { CHAT_ROOT, SURFACE_BASE, isOrgRoute, isPersonalSettingsRoute, type ChatRoute } from "./route";
+import { CHAT_ROOT, SURFACE_BASE, isOrgRoute, isPersonalSettingsRoute, type ChatRoute, type RoutePatch } from "./route";
 import { useThreadRoute } from "./hooks/use-thread-route";
 import { useMobileGestures } from "./hooks/use-mobile-gestures";
 
@@ -100,6 +101,48 @@ export default function Thread(props: ThreadProps) {
   );
 }
 
+function routeToRestorePatch(saved: ChatRoute): RoutePatch {
+  return {
+    ...CHAT_ROOT,
+    tab: "chats",
+    agents: saved.agents ?? null,
+    skills: saved.skills ?? null,
+    apps: saved.apps ?? null,
+    spaces: saved.spaces ?? null,
+    channels: saved.channels ?? null,
+    chatId: saved.chatId,
+    projectId: saved.projectId,
+    projectView: saved.projectView ?? null,
+    projectTaskId: saved.projectTaskId ?? null,
+    newChat: saved.newChat,
+    projectsPage: Boolean(saved.projectsPage),
+    projectsTab: saved.projectsTab ?? null,
+    connectionsPage: Boolean(saved.connectionsPage),
+    connectionDetail: saved.connectionDetail ?? null,
+    attentionPage: Boolean(saved.attentionPage),
+    attentionItemKey: saved.attentionItemKey ?? null,
+    attentionFilter: saved.attentionFilter ?? null,
+    tasksPage: Boolean(saved.tasksPage),
+    tasksBoardId: saved.tasksBoardId ?? null,
+    tasksBoardNew: Boolean(saved.tasksBoardNew),
+    tasksTaskId: saved.tasksTaskId ?? null,
+    tasksBoardSettings: Boolean(saved.tasksBoardSettings),
+    tasksBoardSettingsColumn: saved.tasksBoardSettingsColumn ?? null,
+    tasksView: saved.tasksView ?? null,
+    tasksFilter: saved.tasksFilter ?? null,
+    agentsPage: Boolean(saved.agentsPage),
+    agentsProfileId: saved.agentsProfileId ?? null,
+    preview: saved.preview ?? null,
+    previewFull: Boolean(saved.previewFull),
+    messageSeq: saved.messageSeq ?? null,
+    hashTarget: saved.hashTarget ?? null,
+    historyFilter: saved.historyFilter ?? null,
+    settingsSection: null,
+    settingsDetail: null,
+    searchOpen: false,
+  };
+}
+
 function ThreadView(props: ThreadProps) {
   const { email, onSignOut, onAddWorkspace, onOnboarded } = props;
   const pushed = useMemberProfile();
@@ -119,6 +162,7 @@ function ThreadView(props: ThreadProps) {
   const isMobile = useIsMobile();
   const [open, setOpen] = useState(false); // mobile drawer
   const [sidebarScrolled, setSidebarScrolled] = useState(false);
+  const [sidebarEffectiveCollapsed, setSidebarEffectiveCollapsed] = useState(false);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
   const shell = useRef<HTMLDivElement>(null);
@@ -130,7 +174,16 @@ function ThreadView(props: ThreadProps) {
   const orgRoute = isOrgRoute(route);
   const personalSettingsRoute = isPersonalSettingsRoute(route);
   const inSettingsMode = personalSettingsRoute || (orgRoute && role === "admin");
-  const openDrawerFromContent = isMobile && (inSettingsMode || !OVERLAY_TITLE_BAR) ? openDrawer : undefined;
+  const openDrawerFromContent = isMobile ? openDrawer : undefined;
+  const collapsedTrafficInset =
+    !isMobile && !inSettingsMode && sidebarEffectiveCollapsed && OVERLAY_TITLE_BAR;
+  const mobileShellValue = useMemo(
+    () => ({
+      openDrawer: isMobile ? openDrawer : undefined,
+      collapsedTrafficInset,
+    }),
+    [isMobile, openDrawer, collapsedTrafficInset],
+  );
   const paneLayout = tabPaneLayout(route, isMobile);
   const settingsSection = route.settingsSection;
   const projectsDestination =
@@ -143,38 +196,31 @@ function ThreadView(props: ThreadProps) {
       : route.spaces && !route.spaces.management
         ? "spaces"
         : route.tab;
-  const lastChat = useRef<{ chatId: string | null; projectId: string | null }>({ chatId: null, projectId: null });
+  const isAppRoute = !orgRoute && !personalSettingsRoute && route.tab !== "settings" && route.overlay === null;
+  const lastAppRouteRef = useRef<ChatRoute | null>(isAppRoute ? route : null);
   useEffect(() => {
-    if (
-      paneLayout.mainPane === "chat" &&
-      !projectsDestination &&
-      !route.connectionsPage &&
-      !route.attentionPage &&
-      !route.tasksPage &&
-      !route.agentsPage &&
-      route.overlay === null
-    ) {
-      lastChat.current = { chatId: route.chatId, projectId: route.projectId };
+    if (isAppRoute) {
+      lastAppRouteRef.current = route;
     }
-  }, [
-    paneLayout.mainPane,
-    projectsDestination,
-    route.connectionsPage,
-    route.attentionPage,
-    route.tasksPage,
-    route.agentsPage,
-    route.chatId,
-    route.projectId,
-    route.overlay,
-  ]);
+  }, [isAppRoute, route]);
 
   const switchTab = useCallback(
     (tab: RailTab) => {
       if (tab === "chats") {
-        if (paneLayout.mainPane !== "chat" || projectsDestination) {
+        if (
+          paneLayout.mainPane !== "chat" ||
+          projectsDestination ||
+          route.tasksPage ||
+          route.agentsPage ||
+          route.attentionPage ||
+          route.connectionsPage
+        ) {
+          const lastChatId = lastAppRouteRef.current?.chatId ?? null;
+          const lastProjectId = lastChatId !== null ? (lastAppRouteRef.current?.projectId ?? null) : null;
           pushRoute({
             ...CHAT_ROOT,
-            ...lastChat.current,
+            chatId: lastChatId,
+            projectId: lastProjectId,
             tab: "chats",
             agents: null,
             settingsSection: null,
@@ -216,15 +262,12 @@ function ThreadView(props: ThreadProps) {
     (tab: RailTab) => {
       if (tab === "skills" || tab === "apps" || tab === "spaces") {
         switchTab(tab);
-        setOpen(false);
         return;
       }
       if (tab === railTab && route.agents === null) {
-        setOpen(false);
         return;
       }
       switchTab(tab);
-      setOpen(false);
     },
     [railTab, route.agents, switchTab],
   );
@@ -248,14 +291,18 @@ function ThreadView(props: ThreadProps) {
     if (isMobile) setOpen(false);
   }, [pushRoute, isMobile, sidebarState.setCollapsed]);
   const backToApp = useCallback(() => {
-    pushRoute({
-      ...CHAT_ROOT,
-      ...lastChat.current,
-      tab: "chats",
-      agents: null,
-      settingsSection: null,
-      settingsDetail: null,
-    });
+    const saved = lastAppRouteRef.current;
+    pushRoute(
+      saved
+        ? routeToRestorePatch(saved)
+        : {
+            ...CHAT_ROOT,
+            tab: "chats",
+            agents: null,
+            settingsSection: null,
+            settingsDetail: null,
+          },
+    );
     sidebarState.setCollapsed(false);
     if (isMobile) setOpen(false);
   }, [pushRoute, isMobile, sidebarState.setCollapsed]);
@@ -267,7 +314,7 @@ function ThreadView(props: ThreadProps) {
     [pushRoute],
   );
   const openProject = useCallback(
-    (projectId: string) => pushRoute({ ...CHAT_ROOT, tab: "chats", projectId }),
+    (projectId: string) => pushRoute({ ...CHAT_ROOT, tab: "chats", projectId, searchOpen: false }),
     [pushRoute],
   );
   const backToProjects = useCallback(() => pushRoute({ ...CHAT_ROOT, tab: "chats", projectsPage: true }), [pushRoute]);
@@ -276,13 +323,21 @@ function ThreadView(props: ThreadProps) {
     pushRoute({ ...CHAT_ROOT, tab: "chats", agents: null, connectionsPage: true, connectionDetail: null });
   }, [isMobile, pushRoute]);
   const openAttention = useCallback(() => {
-    if (isMobile) setOpen(false);
     pushRoute({ ...CHAT_ROOT, tab: "chats", agents: null, attentionPage: true });
-  }, [isMobile, pushRoute]);
+  }, [pushRoute]);
   const openTasks = useCallback(() => {
-    if (isMobile) setOpen(false);
-    pushRoute({ ...CHAT_ROOT, tab: "chats", agents: null, tasksPage: true, tasksTaskId: null });
-  }, [isMobile, pushRoute]);
+    pushRoute({
+      ...CHAT_ROOT,
+      tab: "chats",
+      agents: null,
+      tasksPage: true,
+      tasksBoardId: null,
+      tasksBoardNew: false,
+      tasksTaskId: null,
+      tasksBoardSettings: false,
+      tasksBoardSettingsColumn: null,
+    });
+  }, [pushRoute]);
   const openSpaceDoc = useCallback(
     (spaceId: string, docId: string, chunk?: number | null, page?: number | null) => {
       pushRoute({
@@ -306,6 +361,7 @@ function ThreadView(props: ThreadProps) {
         overlay: null,
         tab: "chats",
         messageSeq: messageSeq ?? null,
+        searchOpen: false,
       });
     },
     [pushRoute],
@@ -329,6 +385,7 @@ function ThreadView(props: ThreadProps) {
       skills: null,
       newChat: true,
       tab: "chats",
+      searchOpen: false,
     });
     setOpen(false);
     requestAnimationFrame(() => chatBridgeRef.current?.focusComposer());
@@ -358,7 +415,6 @@ function ThreadView(props: ThreadProps) {
     [pushRoute],
   );
   const openChannelsHome = useCallback(() => {
-    setOpen(false);
     pushRoute({ channels: CHANNELS_HOME });
   }, [pushRoute]);
   const leaveDeletedChat = useCallback(() => pushRoute(CHAT_ROOT), [pushRoute]);
@@ -405,7 +461,7 @@ function ThreadView(props: ThreadProps) {
     (settingsSection === "profiles"
       ? "Profiles"
       : settingsSection === "executors"
-        ? "Team Executors"
+        ? "Team Machines"
         : settingsSection === "integrations"
           ? "Integrations"
           : settingsSection === "llm-gateway"
@@ -445,7 +501,7 @@ function ThreadView(props: ThreadProps) {
         <SkillsPage route={route.skills} me={viewer} pushRoute={pushRoute} />
       </RoutePage>
     ) : route.apps?.management ? (
-      <RoutePage title="Apps" onOpenDrawer={openDrawerFromContent}>
+      <RoutePage title="Apps" onOpenDrawer={openDrawerFromContent} ownHeader={Boolean(route.apps.appId)}>
         <AppsSurface route={route.apps} pushRoute={pushRoute} onOpenChat={openChat} />
       </RoutePage>
     ) : route.spaces?.management ? (
@@ -479,20 +535,118 @@ function ThreadView(props: ThreadProps) {
       />
     </RoutePage>
   ) : route.attentionPage ? (
-    <RoutePage title="Inbox" onOpenDrawer={openDrawerFromContent}>
-      <AttentionPage onOpenChat={openChat} onOpenChannel={openChannel} />
+    <RoutePage title="Inbox" onOpenDrawer={openDrawerFromContent} ownHeader>
+      <AttentionPage
+        selectedItemKey={route.attentionItemKey ?? null}
+        filter={route.attentionFilter ?? "all"}
+        hashTarget={route.hashTarget ?? null}
+        onOpenInbox={isMobile ? openDrawer : undefined}
+        onSelectItemKey={(itemKey, opts) =>
+          pushRoute(
+            {
+              ...CHAT_ROOT,
+              tab: "chats",
+              agents: null,
+              attentionPage: true,
+              attentionItemKey: itemKey,
+            },
+            opts,
+          )
+        }
+        onOpenChat={openChat}
+        onOpenChannel={openChannel}
+      />
     </RoutePage>
   ) : route.tasksPage ? (
-    <RoutePage title="Tasks" onOpenDrawer={openDrawerFromContent}>
+    <RoutePage title="Tasks" onOpenDrawer={openDrawerFromContent} ownHeader>
       <TasksPage
+        boardId={route.tasksBoardId ?? null}
         taskId={route.tasksTaskId ?? null}
-        onOpenTask={(nextTaskId) => pushRoute({ tasksPage: true, tasksTaskId: nextTaskId })}
-        onCloseTask={() => pushRoute({ tasksPage: true, tasksTaskId: null })}
+        view={route.tasksView}
+        filter={route.tasksFilter ?? "all"}
+        boardNew={route.tasksBoardNew === true}
+        onOpenBoardNew={() =>
+          pushRoute({
+            ...CHAT_ROOT,
+            tasksPage: true,
+            tasksBoardId: null,
+            tasksBoardNew: true,
+            tasksTaskId: null,
+            tasksBoardSettings: false,
+            tasksBoardSettingsColumn: null,
+          })
+        }
+        onCloseBoardNew={() =>
+          pushRoute({
+            tasksPage: true,
+            tasksBoardNew: false,
+            tasksBoardId: route.tasksBoardId ?? null,
+          })
+        }
+        boardSettings={route.tasksBoardSettings === true}
+        boardSettingsColumn={route.tasksBoardSettingsColumn ?? null}
+        hashTarget={route.hashTarget ?? null}
+        onSelectBoard={(nextBoardId) =>
+          pushRoute({
+            ...CHAT_ROOT,
+            tasksPage: true,
+            tasksBoardId: nextBoardId,
+            tasksBoardNew: false,
+            tasksTaskId: null,
+            tasksBoardSettings: false,
+            tasksBoardSettingsColumn: null,
+          })
+        }
+        onOpenTask={(nextTaskId) => {
+          const targetTask = channelTasksStore.get().byId[nextTaskId];
+          const resolvedBoardId = targetTask ? (targetTask.board_id ?? null) : (route.tasksBoardId ?? null);
+          pushRoute({
+            tasksPage: true,
+            tasksBoardId: resolvedBoardId,
+            tasksBoardNew: false,
+            tasksTaskId: nextTaskId,
+            tasksBoardSettings: false,
+            tasksBoardSettingsColumn: null,
+          });
+        }}
+        onCloseTask={() =>
+          pushRoute({
+            tasksPage: true,
+            tasksBoardId: route.tasksBoardId ?? null,
+            tasksTaskId: null,
+          })
+        }
+        onViewChange={(nextView) => pushRoute({ tasksPage: true, tasksView: nextView })}
+        onFilterChange={(nextFilter) => pushRoute({ tasksPage: true, tasksFilter: nextFilter })}
+        onOpenBoardSettings={(columnSlug) =>
+          pushRoute({
+            tasksPage: true,
+            tasksBoardId: route.tasksBoardId ?? null,
+            tasksTaskId: null,
+            tasksBoardSettings: true,
+            tasksBoardSettingsColumn: columnSlug ?? null,
+          })
+        }
+        onCloseBoardSettings={() =>
+          pushRoute({
+            tasksPage: true,
+            tasksBoardSettings: false,
+            tasksBoardSettingsColumn: null,
+          })
+        }
+        onSelectBoardSettingsColumn={(columnSlug) =>
+          pushRoute({
+            tasksPage: true,
+            tasksBoardId: route.tasksBoardId ?? null,
+            tasksBoardSettings: true,
+            tasksBoardSettingsColumn: columnSlug,
+          })
+        }
         onOpenChat={openChat}
       />
     </RoutePage>
   ) : route.agentsPage ? (
-    <RoutePage title="Agents" onOpenDrawer={openDrawerFromContent}>
+    <RoutePage title="Agents" onOpenDrawer={openDrawerFromContent} ownHeader>
       <AgentsWorkspacePage
         profileId={route.agentsProfileId ?? null}
         role={role}
@@ -513,13 +667,16 @@ function ThreadView(props: ThreadProps) {
       />
     </RoutePage>
   ) : route.projectId !== null && route.chatId === null && !route.newChat && paneLayout.mainPane === "chat" ? (
-    <RoutePage title="Project" onOpenDrawer={openDrawerFromContent}>
+    <RoutePage title="Project" onOpenDrawer={openDrawerFromContent} ownHeader>
       <ProjectWorkspaceView
         projectId={route.projectId}
         email={email}
         chatId={route.chatId}
         view={route.projectView ?? "overview"}
         taskId={route.projectTaskId ?? null}
+        tasksView={route.tasksView}
+        tasksFilter={route.tasksFilter ?? "all"}
+        hashTarget={route.hashTarget ?? null}
         onChangeView={(nextView) =>
           pushRoute({
             projectId: route.projectId,
@@ -539,6 +696,20 @@ function ThreadView(props: ThreadProps) {
             projectId: route.projectId,
             projectView: "tasks",
             projectTaskId: null,
+          })
+        }
+        onTasksViewChange={(nextView) =>
+          pushRoute({
+            projectId: route.projectId,
+            projectView: "tasks",
+            tasksView: nextView,
+          })
+        }
+        onTasksFilterChange={(nextFilter) =>
+          pushRoute({
+            projectId: route.projectId,
+            projectView: "tasks",
+            tasksFilter: nextFilter,
           })
         }
         onNavigateSpace={(next, opts) => pushRoute({ spaces: next }, opts)}
@@ -580,12 +751,61 @@ function ThreadView(props: ThreadProps) {
       </div>
     </RoutePage>
   ) : paneLayout.mainPane === "channels" && route.channels !== undefined && route.channels !== null ? (
-    <RoutePage title="Channels" onOpenDrawer={openDrawerFromContent}>
+    <RoutePage title="Channels" onOpenDrawer={openDrawerFromContent} ownHeader>
       <ChannelView
         channelId={route.channels.channelId}
         view={route.channels.view ?? "messages"}
         threadRootId={route.channels.threadRootId ?? null}
         taskId={route.channels.taskId ?? null}
+        tasksView={route.tasksView}
+        tasksFilter={route.tasksFilter ?? "all"}
+        onViewChange={(nextView) => pushRoute({ tasksView: nextView })}
+        onFilterChange={(nextFilter) => pushRoute({ tasksFilter: nextFilter })}
+        boardSettingsOpen={route.channels.settingsOpen === true}
+        boardSettingsColumn={route.channels.settingsColumn ?? null}
+        onOpenBoardSettings={(columnSlug) => {
+          if (route.channels?.channelId) {
+            pushRoute({
+              channels: {
+                channelId: route.channels.channelId,
+                view: "board",
+                threadRootId: null,
+                taskId: null,
+                settingsOpen: true,
+                settingsColumn: columnSlug ?? null,
+              },
+            });
+          }
+        }}
+        onCloseBoardSettings={() => {
+          if (route.channels?.channelId) {
+            pushRoute({
+              channels: {
+                channelId: route.channels.channelId,
+                view: "board",
+                threadRootId: null,
+                taskId: null,
+                settingsOpen: false,
+                settingsColumn: null,
+              },
+            });
+          }
+        }}
+        onSelectBoardSettingsColumn={(columnSlug) => {
+          if (route.channels?.channelId) {
+            pushRoute({
+              channels: {
+                channelId: route.channels.channelId,
+                view: "board",
+                threadRootId: null,
+                taskId: null,
+                settingsOpen: true,
+                settingsColumn: columnSlug,
+              },
+            });
+          }
+        }}
+        hashTarget={route.hashTarget ?? null}
         viewer={{ ...viewer, avatarUrl }}
         onNavigateChannelsHome={openChannelsHome}
         onOpenCreateChannel={openCreateChannel}
@@ -653,11 +873,15 @@ function ThreadView(props: ThreadProps) {
       />
     </RoutePage>
   ) : paneLayout.mainPane === "spaces" && route.spaces !== undefined && route.spaces !== null ? (
-    <RoutePage title="Spaces" onOpenDrawer={openDrawerFromContent}>
+    <RoutePage title="Spaces" onOpenDrawer={openDrawerFromContent} ownHeader>
       <SpacesPage route={route.spaces} onNavigate={(next, opts) => pushRoute({ spaces: next }, opts)} />
     </RoutePage>
   ) : paneLayout.mainPane === "appsPage" && route.apps !== undefined && route.apps !== null ? (
-    <RoutePage title="Apps" onOpenDrawer={openDrawerFromContent}>
+    <RoutePage
+      title="Apps"
+      onOpenDrawer={openDrawerFromContent}
+      ownHeader={Boolean(route.apps.appId && !route.apps.management)}
+    >
       <AppsSurface
         route={route.apps}
         pushRoute={pushRoute}
@@ -683,19 +907,13 @@ function ThreadView(props: ThreadProps) {
   ) : null;
 
   return (
-    <div
-      ref={shell}
-      data-shell
-      className="guild-sidebar-theme fixed inset-0 flex flex-col bg-background text-foreground"
-    >
-      {!inSettingsMode && isMobile && OVERLAY_TITLE_BAR && (
-        <header {...titleBarDragDeep} className="relative shrink-0">
-          <div className="relative">
-            <WorkSidebarHeader onToggle={openDrawer} expanded={open} />
-          </div>
-        </header>
-      )}
-      <div className="flex min-h-0 flex-1">
+    <MobileShellContext.Provider value={mobileShellValue}>
+      <div
+        ref={shell}
+        data-shell
+        className="guild-sidebar-theme fixed inset-0 flex flex-col bg-background text-foreground"
+      >
+        <div className="flex min-h-0 flex-1">
         <ThreadSidebar
           route={route}
           pushRoute={pushRoute}
@@ -726,6 +944,19 @@ function ThreadView(props: ThreadProps) {
           onOpenConnections={openConnections}
           onOpenAttention={openAttention}
           onOpenTasks={openTasks}
+          onNewBoard={() => {
+            setOpen(false);
+            pushRoute({
+              ...CHAT_ROOT,
+              tasksPage: true,
+              tasksBoardId: null,
+              tasksBoardNew: true,
+              tasksTaskId: null,
+              tasksBoardSettings: false,
+              tasksBoardSettingsColumn: null,
+            });
+          }}
+          onEffectiveCollapsedChange={setSidebarEffectiveCollapsed}
           email={email}
           displayName={displayName}
           avatarUrl={avatarUrl}
@@ -780,6 +1011,7 @@ function ThreadView(props: ThreadProps) {
           orgRoute
         }
       />
-    </div>
+      </div>
+    </MobileShellContext.Provider>
   );
 }

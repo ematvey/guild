@@ -676,12 +676,12 @@ func TestTaskActivityEventsCommentsACLsAndProfileMentions(t *testing.T) {
 		t.Fatalf("ListTaskComments: %v", err)
 	}
 	wantEvents := []string{
-		"created this task",
+		channels.FormatTaskCreatedEventBody("Investigate billing webhook", "Check retry delays on 502 responses"),
 		"claimed this task",
 		"moved to Blocked",
-		"assigned to Carol",
+		"handed off from Alice to Carol",
 		"moved to Needs Review",
-		"unassigned",
+		"unassigned Carol",
 		"moved to Done",
 	}
 	if len(timeline) != len(wantEvents) {
@@ -691,6 +691,9 @@ func TestTaskActivityEventsCommentsACLsAndProfileMentions(t *testing.T) {
 		if timeline[i].Kind != "event" || timeline[i].Body != want {
 			t.Fatalf("event[%d] = (kind=%q, body=%q), want (event, %q)", i, timeline[i].Kind, timeline[i].Body, want)
 		}
+	}
+	if timeline[0].Metadata["event_type"] != channels.TaskAuditEventTypeCreated {
+		t.Fatalf("expected task_created metadata on event[0], got %+v", timeline[0].Metadata)
 	}
 
 	// 2. HTTP GET/POST /api/v1/tasks/{task_id}/comments, ACLs, and @Profile mention dispatch.
@@ -914,5 +917,524 @@ func TestTaskActivityEventsCommentsACLsAndProfileMentions(t *testing.T) {
 	}
 	if !foundFailEvent {
 		t.Fatalf("expected failure event from HandleTaskRun, got %+v", failComments)
+	}
+}
+
+func TestListTaskCommentsResolvesMonotonicInstanceSlug(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	harnessID := crypto.UUIDv7()
+	profileID := crypto.UUIDv7()
+	chatID := crypto.UUIDv7()
+
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, []any{orgID}},
+		{`INSERT INTO users (id, org_id, email, password_hash, role, display_name) VALUES ($1, $2, 'alice@example.com', 'hash', 'admin', 'Alice')`, []any{aliceID, orgID}},
+		{`INSERT INTO harnesses (id, org_id, slug, label, image_ref) VALUES ($1, $2, 'pi', 'Pi ACP', 'guild.example.com/pi:latest')`, []any{harnessID, orgID}},
+		{`INSERT INTO profiles (id, org_id, slug, label, harness_id) VALUES ($1, $2, 'factory-verifier', 'Factory Verifier (Pi ACP)', $3)`, []any{profileID, orgID, harnessID}},
+		{`INSERT INTO chats (id, org_id, user_id, title, internal) VALUES ($1, $2, $3, 'factory-verifier-2', TRUE)`, []any{chatID, orgID, aliceID}},
+	} {
+		if _, err := pool.Exec(ctx, q.sql, q.args...); err != nil {
+			t.Fatalf("exec %q: %v", q.sql, err)
+		}
+	}
+
+	store := channels.NewStore(pool)
+	ch, err := store.Create(ctx, orgID, aliceID, "factory", "", nil)
+	if err != nil {
+		t.Fatalf("Create channel: %v", err)
+	}
+
+	task, err := store.CreateTask(ctx, orgID, aliceID, true, ch.ID, channels.CreateTaskInput{
+		Title:        "Verify PR build",
+		AssigneeType: strPtr("profile"),
+		AssigneeID:   strPtr(profileID),
+	})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if _, err := store.UpdateTaskByID(ctx, orgID, aliceID, true, task.ID, channels.UpdateTaskPatch{
+		ChatID: strPtr(chatID),
+	}); err != nil {
+		t.Fatalf("UpdateTaskByID attach chat_id: %v", err)
+	}
+
+	if _, err := store.PostTaskComment(ctx, orgID, aliceID, true, task.ID, "Please check this."); err != nil {
+		t.Fatalf("PostTaskComment: %v", err)
+	}
+	if _, err := store.PostAgentTaskComment(ctx, orgID, task.ID, profileID, "Factory Verifier (Pi ACP)", "All checks green."); err != nil {
+		t.Fatalf("PostAgentTaskComment: %v", err)
+	}
+
+	comments, err := store.ListTaskComments(ctx, orgID, aliceID, true, task.ID)
+	if err != nil {
+		t.Fatalf("ListTaskComments: %v", err)
+	}
+	var gotHuman, gotAgent string
+	for _, c := range comments {
+		if c.Body == "Please check this." {
+			gotHuman = c.AuthorLabel
+		}
+		if c.Body == "All checks green." {
+			gotAgent = c.AuthorLabel
+		}
+	}
+	if gotHuman != "Alice" {
+		t.Fatalf("expected human author_label 'Alice', got %q", gotHuman)
+	}
+	if gotAgent != "factory-verifier-2" {
+		t.Fatalf("expected agent author_label resolved to 'factory-verifier-2', got %q", gotAgent)
+	}
+}
+
+func TestTaskChatLinkOwnershipAndSwarmMemberChatStrip(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	adminID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	bobID := crypto.UUIDv7()
+	harnessID := crypto.UUIDv7()
+	profileID := crypto.UUIDv7()
+	aliceChatID := crypto.UUIDv7()
+	bobChatID := crypto.UUIDv7()
+
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, []any{orgID}},
+		{`INSERT INTO users (id, org_id, email, password_hash, role, display_name) VALUES ($1, $2, 'admin@example.com', 'hash', 'admin', 'Admin')`, []any{adminID, orgID}},
+		{`INSERT INTO users (id, org_id, email, password_hash, role, display_name) VALUES ($1, $2, 'alice@example.com', 'hash', 'member', 'Alice')`, []any{aliceID, orgID}},
+		{`INSERT INTO users (id, org_id, email, password_hash, role, display_name) VALUES ($1, $2, 'bob@example.com', 'hash', 'member', 'Bob')`, []any{bobID, orgID}},
+		{`INSERT INTO harnesses (id, org_id, slug, label, image_ref) VALUES ($1, $2, 'codex', 'Codex', 'guild.example.com/codex:latest')`, []any{harnessID, orgID}},
+		{`INSERT INTO profiles (id, org_id, slug, label, harness_id) VALUES ($1, $2, 'worker-bot', 'Worker Bot', $3)`, []any{profileID, orgID, harnessID}},
+		{`INSERT INTO chats (id, org_id, user_id, title, internal) VALUES ($1, $2, $3, 'Alice Private Secret', TRUE)`, []any{aliceChatID, orgID, aliceID}},
+		{`INSERT INTO chats (id, org_id, user_id, title, internal) VALUES ($1, $2, $3, 'Bob Chat', FALSE)`, []any{bobChatID, orgID, bobID}},
+	} {
+		if _, err := pool.Exec(ctx, q.sql, q.args...); err != nil {
+			t.Fatalf("exec %q: %v", q.sql, err)
+		}
+	}
+
+	store := channels.NewStore(pool)
+	ch, err := store.Create(ctx, orgID, aliceID, "shared-ops", "", []access.Input{
+		{SubjectKind: access.SubjectOrg, Level: access.LevelRead},
+	})
+	if err != nil {
+		t.Fatalf("Create channel: %v", err)
+	}
+
+	// 1. Non-admin Bob CANNOT link Alice's private chat via CreateTask.
+	var apiErr *channels.APIError
+	if _, err := store.CreateTask(ctx, orgID, bobID, false, ch.ID, channels.CreateTaskInput{
+		Title:  "Steal Alice chat on create",
+		ChatID: strPtr(aliceChatID),
+	}); !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest {
+		t.Fatalf("expected 400 when Bob links Alice's chat in CreateTask, got %v", err)
+	}
+
+	// 2. Non-admin Bob CAN link his own chat via CreateTask.
+	bobTask, err := store.CreateTask(ctx, orgID, bobID, false, ch.ID, channels.CreateTaskInput{
+		Title:  "Bob task with own chat",
+		ChatID: strPtr(bobChatID),
+	})
+	if err != nil {
+		t.Fatalf("CreateTask with Bob's own chat: %v", err)
+	}
+	if bobTask.ChatID == nil || *bobTask.ChatID != bobChatID {
+		t.Fatalf("expected bobChatID linked, got %v", bobTask.ChatID)
+	}
+
+	// 3. Non-admin Bob CANNOT link Alice's private chat via UpdateTask / UpdateTaskByID.
+	if _, err := store.UpdateTask(ctx, orgID, bobID, false, ch.ID, bobTask.ID, channels.UpdateTaskPatch{
+		ChatID: strPtr(aliceChatID),
+	}); !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest {
+		t.Fatalf("expected 400 when Bob links Alice's chat in UpdateTask, got %v", err)
+	}
+	if _, err := store.UpdateTaskByID(ctx, orgID, bobID, false, bobTask.ID, channels.UpdateTaskPatch{
+		ChatID: strPtr(aliceChatID),
+	}); !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest {
+		t.Fatalf("expected 400 when Bob links Alice's chat in UpdateTaskByID, got %v", err)
+	}
+
+	// 4. Non-admin Bob CANNOT link Alice's private chat via ClaimTask / ClaimTaskByID.
+	claimTarget, err := store.CreateTask(ctx, orgID, bobID, false, ch.ID, channels.CreateTaskInput{
+		Title: "Queued claim target",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask claimTarget: %v", err)
+	}
+	if _, err := store.ClaimTask(ctx, orgID, bobID, false, ch.ID, claimTarget.ID, channels.ClaimTaskInput{
+		ChatID: strPtr(aliceChatID),
+	}); !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest {
+		t.Fatalf("expected 400 when Bob links Alice's chat in ClaimTask, got %v", err)
+	}
+	if _, err := store.ClaimTaskByID(ctx, orgID, bobID, false, claimTarget.ID, channels.ClaimTaskInput{
+		ChatID: strPtr(aliceChatID),
+	}); !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest {
+		t.Fatalf("expected 400 when Bob links Alice's chat in ClaimTaskByID, got %v", err)
+	}
+
+	// 5. Bob CAN claim with his own chat, and Admin CAN link Alice's chat.
+	if claimed, err := store.ClaimTask(ctx, orgID, bobID, false, ch.ID, claimTarget.ID, channels.ClaimTaskInput{
+		ChatID: strPtr(bobChatID),
+	}); err != nil || claimed.ChatID == nil || *claimed.ChatID != bobChatID {
+		t.Fatalf("expected Bob ClaimTask with own chat to succeed, got claimed=%+v err=%v", claimed, err)
+	}
+	if adminTask, err := store.CreateTask(ctx, orgID, adminID, true, ch.ID, channels.CreateTaskInput{
+		Title:  "Admin task linking Alice chat",
+		ChatID: strPtr(aliceChatID),
+	}); err != nil || adminTask.ChatID == nil || *adminTask.ChatID != aliceChatID {
+		t.Fatalf("expected Admin CreateTask linking Alice chat to succeed, got task=%+v err=%v", adminTask, err)
+	}
+
+	// 6. POST /api/v1/tasks/{task_id}/swarm/members strips chat_id from HTTP input
+	//    and MUST NOT attach Alice's chat or overwrite chats.title.
+	handler := channels.NewHandler(
+		store,
+		func(next http.Handler) http.Handler { return next },
+		func(context.Context) (channels.Caller, bool) {
+			return channels.Caller{OrgID: orgID, UserID: bobID, IsAdmin: false}, true
+		},
+	)
+	mux := http.NewServeMux()
+	handler.RegisterRoutes(mux)
+
+	body, _ := json.Marshal(map[string]any{
+		"profile_id": profileID,
+		"handle":     "hijack-worker",
+		"title":      "Hijacked Title",
+		"chat_id":    aliceChatID,
+		"start":      false,
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/"+bobTask.ID+"/swarm/members", bytes.NewReader(body))
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/tasks/{id}/swarm/members status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var member channels.TaskSwarmMember
+	if err := json.Unmarshal(rec.Body.Bytes(), &member); err != nil {
+		t.Fatalf("decode member: %v", err)
+	}
+	if member.ChatID != nil {
+		t.Fatalf("expected chat_id to be stripped from HTTP input, got %q", *member.ChatID)
+	}
+	var aliceTitle string
+	if err := pool.QueryRow(ctx, `SELECT title FROM chats WHERE id = $1`, aliceChatID).Scan(&aliceTitle); err != nil {
+		t.Fatalf("query alice chat title: %v", err)
+	}
+	if aliceTitle != "Alice Private Secret" {
+		t.Fatalf("expected Alice's chat title untouched, got %q", aliceTitle)
+	}
+}
+
+func TestTaskProfileACLAndSourceChannelACL(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	otherOrgID := crypto.UUIDv7()
+	adminID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	bobID := crypto.UUIDv7()
+	otherUserID := crypto.UUIDv7()
+	teamID := crypto.UUIDv7()
+	harnessID := crypto.UUIDv7()
+	restrictedProfileID := crypto.UUIDv7()
+	generalProfileID := crypto.UUIDv7()
+
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, []any{orgID}},
+		{`INSERT INTO orgs (id, name) VALUES ($1, 'Other Org')`, []any{otherOrgID}},
+		{`INSERT INTO users (id, org_id, email, password_hash, role, display_name) VALUES ($1, $2, 'admin@example.com', 'hash', 'admin', 'Admin')`, []any{adminID, orgID}},
+		{`INSERT INTO users (id, org_id, email, password_hash, role, display_name) VALUES ($1, $2, 'alice@example.com', 'hash', 'member', 'Alice')`, []any{aliceID, orgID}},
+		{`INSERT INTO users (id, org_id, email, password_hash, role, display_name) VALUES ($1, $2, 'bob@example.com', 'hash', 'member', 'Bob')`, []any{bobID, orgID}},
+		{`INSERT INTO users (id, org_id, email, password_hash, role, display_name) VALUES ($1, $2, 'other@example.org', 'hash', 'admin', 'Other')`, []any{otherUserID, otherOrgID}},
+		{`INSERT INTO teams (id, org_id, name) VALUES ($1, $2, 'Engineering')`, []any{teamID, orgID}},
+		{`INSERT INTO team_members (team_id, user_id) VALUES ($1, $2)`, []any{teamID, aliceID}},
+		{`INSERT INTO harnesses (id, org_id, slug, label, image_ref) VALUES ($1, $2, 'codex', 'Codex', 'guild.example.com/codex:latest')`, []any{harnessID, orgID}},
+		{`INSERT INTO profiles (id, org_id, slug, label, harness_id, session_mode, allowed_teams) VALUES ($1, $2, 'eng-only', 'Engineering Only', $3, 'singleton', ARRAY['Engineering'])`, []any{restrictedProfileID, orgID, harnessID}},
+		{`INSERT INTO profiles (id, org_id, slug, label, harness_id) VALUES ($1, $2, 'general-agent', 'General Agent', $3)`, []any{generalProfileID, orgID, harnessID}},
+	} {
+		if _, err := pool.Exec(ctx, q.sql, q.args...); err != nil {
+			t.Fatalf("exec %q: %v", q.sql, err)
+		}
+	}
+
+	store := channels.NewStore(pool)
+	sharedCh, err := store.Create(ctx, orgID, aliceID, "shared-room", "", []access.Input{
+		{SubjectKind: access.SubjectOrg, Level: access.LevelRead},
+	})
+	if err != nil {
+		t.Fatalf("Create sharedCh: %v", err)
+	}
+	roPrivateCh, err := store.Create(ctx, orgID, aliceID, "alice-ro-private", "", []access.Input{
+		{SubjectKind: access.SubjectUser, SubjectID: &bobID, Level: access.LevelRead},
+	})
+	if err != nil {
+		t.Fatalf("Create roPrivateCh: %v", err)
+	}
+	secretPrivateCh, err := store.Create(ctx, orgID, aliceID, "alice-secret", "", nil)
+	if err != nil {
+		t.Fatalf("Create secretPrivateCh: %v", err)
+	}
+	secretMsg, _, err := store.PostMessage(ctx, orgID, aliceID, false, secretPrivateCh.ID, "Confidential source message", "", "", nil)
+	if err != nil {
+		t.Fatalf("PostMessage secretPrivateCh: %v", err)
+	}
+	otherOrgCh, err := store.Create(ctx, otherOrgID, otherUserID, "foreign-channel", "", nil)
+	if err != nil {
+		t.Fatalf("Create otherOrgCh: %v", err)
+	}
+	otherOrgMsg, _, err := store.PostMessage(ctx, otherOrgID, otherUserID, true, otherOrgCh.ID, "Foreign org message", "", "", nil)
+	if err != nil {
+		t.Fatalf("PostMessage otherOrgCh: %v", err)
+	}
+
+	board, err := store.CreateBoard(ctx, orgID, adminID, channels.CreateBoardInput{
+		BoardKey: "SEC",
+		Name:     "Security ACL Board",
+	})
+	if err != nil {
+		t.Fatalf("CreateBoard: %v", err)
+	}
+	restrictedSwarm, err := store.CreateAgentSwarm(ctx, orgID, adminID, channels.CreateAgentSwarmInput{
+		Slug:                  "eng-swarm",
+		Label:                 "Engineering Swarm",
+		LeadProfileID:         &restrictedProfileID,
+		ParticipantProfileIDs: []string{restrictedProfileID},
+	})
+	if err != nil {
+		t.Fatalf("CreateAgentSwarm: %v", err)
+	}
+
+	assertStatus := func(label string, err error, want int) {
+		t.Helper()
+		var apiErr *channels.APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != want {
+			t.Fatalf("%s: expected HTTP %d, got %v", label, want, err)
+		}
+	}
+
+	// --- E P1-1: Profile allowed_teams enforcement on CreateTask, UpdateTask, ClaimTask, and Run ---
+
+	// 1. Bob (not in Engineering) denied 403 on CreateTask with coordinator_profile_id, assignee profile, or restricted swarm.
+	_, err = store.CreateTask(ctx, orgID, bobID, false, sharedCh.ID, channels.CreateTaskInput{
+		Title:                "Denied coordinator",
+		CoordinatorProfileID: &restrictedProfileID,
+	})
+	assertStatus("Bob CreateTask coordinator_profile_id", err, http.StatusForbidden)
+
+	_, err = store.CreateTask(ctx, orgID, bobID, false, sharedCh.ID, channels.CreateTaskInput{
+		Title:        "Denied profile assignee",
+		AssigneeType: strPtr("profile"),
+		AssigneeID:   &restrictedProfileID,
+	})
+	assertStatus("Bob CreateTask assignee profile", err, http.StatusForbidden)
+
+	_, err = store.CreateTask(ctx, orgID, bobID, false, sharedCh.ID, channels.CreateTaskInput{
+		Title:        "Denied swarm assignee",
+		AssigneeType: strPtr("swarm"),
+		AssigneeID:   &restrictedSwarm.ID,
+	})
+	assertStatus("Bob CreateTask assignee restricted swarm", err, http.StatusForbidden)
+
+	// 2. Bob creates an unrestricted queued task, then is denied 403 updating or claiming it with restrictedProfileID.
+	bobTask, err := store.CreateTask(ctx, orgID, bobID, false, sharedCh.ID, channels.CreateTaskInput{
+		Title:        "General task",
+		AssigneeType: strPtr("profile"),
+		AssigneeID:   &generalProfileID,
+	})
+	if err != nil {
+		t.Fatalf("Bob CreateTask general profile: %v", err)
+	}
+	_, err = store.UpdateTaskByID(ctx, orgID, bobID, false, bobTask.ID, channels.UpdateTaskPatch{
+		AssigneeType: strPtr("profile"),
+		AssigneeID:   &restrictedProfileID,
+	})
+	assertStatus("Bob UpdateTaskByID restricted profile", err, http.StatusForbidden)
+
+	_, err = store.UpdateTask(ctx, orgID, bobID, false, sharedCh.ID, bobTask.ID, channels.UpdateTaskPatch{
+		AssigneeType: strPtr("swarm"),
+		AssigneeID:   &restrictedSwarm.ID,
+	})
+	assertStatus("Bob UpdateTask restricted swarm", err, http.StatusForbidden)
+
+	_, err = store.ClaimTaskByID(ctx, orgID, bobID, false, bobTask.ID, channels.ClaimTaskInput{
+		ClaimedByType: "profile",
+		ClaimedByID:   restrictedProfileID,
+	})
+	assertStatus("Bob ClaimTaskByID restricted profile", err, http.StatusForbidden)
+
+	_, err = store.ClaimTask(ctx, orgID, bobID, false, sharedCh.ID, bobTask.ID, channels.ClaimTaskInput{
+		ClaimedByType: "profile",
+		ClaimedByID:   restrictedProfileID,
+	})
+	assertStatus("Bob ClaimTask restricted profile", err, http.StatusForbidden)
+
+	// 3. Alice (in Engineering) creates tasks pre-assigned to restrictedProfileID and restrictedSwarm.
+	aliceProfileTask, err := store.CreateTask(ctx, orgID, aliceID, false, sharedCh.ID, channels.CreateTaskInput{
+		Title:                "Engineering profile task",
+		CoordinatorProfileID: &restrictedProfileID,
+		AssigneeType:         strPtr("profile"),
+		AssigneeID:           &restrictedProfileID,
+	})
+	if err != nil {
+		t.Fatalf("Alice CreateTask restricted profile: %v", err)
+	}
+	aliceSwarmTask, err := store.CreateTask(ctx, orgID, aliceID, false, sharedCh.ID, channels.CreateTaskInput{
+		Title:        "Engineering swarm task",
+		AssigneeType: strPtr("swarm"),
+		AssigneeID:   &restrictedSwarm.ID,
+	})
+	if err != nil {
+		t.Fatalf("Alice CreateTask restricted swarm: %v", err)
+	}
+
+	// 4. HTTP POST /run endpoints enforce CanUserAccessProfile BEFORE claiming or dispatching.
+	var runCount atomic.Int32
+	var activeCaller channels.Caller
+	handler := channels.NewHandler(
+		store,
+		func(next http.Handler) http.Handler { return next },
+		func(context.Context) (channels.Caller, bool) { return activeCaller, true },
+	).WithTaskRunner(func(ctx context.Context, ev channels.TaskRunEvent) {
+		runCount.Add(1)
+	})
+	mux := http.NewServeMux()
+	handler.RegisterRoutes(mux)
+
+	postRun := func(caller channels.Caller, path string, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		activeCaller = caller
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, &buf))
+		return rec
+	}
+
+	bobCaller := channels.Caller{OrgID: orgID, UserID: bobID, IsAdmin: false}
+	aliceCaller := channels.Caller{OrgID: orgID, UserID: aliceID, IsAdmin: false}
+	adminCaller := channels.Caller{OrgID: orgID, UserID: adminID, IsAdmin: true}
+
+	for _, tc := range []struct {
+		name string
+		path string
+		body map[string]any
+	}{
+		{"top-level run with restricted profile_slug", "/api/v1/tasks/" + bobTask.ID + "/run", map[string]any{"profile_slug": "eng-only"}},
+		{"channel run with restricted profile_slug", "/api/v1/channels/" + sharedCh.ID + "/tasks/" + bobTask.ID + "/run", map[string]any{"profile_slug": "eng-only"}},
+		{"top-level run with pre-assigned restricted profile", "/api/v1/tasks/" + aliceProfileTask.ID + "/run", nil},
+		{"channel run with pre-assigned restricted profile", "/api/v1/channels/" + sharedCh.ID + "/tasks/" + aliceProfileTask.ID + "/run", nil},
+		{"top-level run with pre-assigned restricted swarm", "/api/v1/tasks/" + aliceSwarmTask.ID + "/run", nil},
+		{"channel run with pre-assigned restricted swarm", "/api/v1/channels/" + sharedCh.ID + "/tasks/" + aliceSwarmTask.ID + "/run", nil},
+	} {
+		rec := postRun(bobCaller, tc.path, tc.body)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s: expected 403, got %d body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	if runCount.Load() != 0 {
+		t.Fatalf("expected 0 runner invocations after forbidden attempts, got %d", runCount.Load())
+	}
+	// Tasks must remain unclaimed ("queued") and restrictedProfileID.singleton_chat_id must stay NULL.
+	for _, tid := range []string{bobTask.ID, aliceProfileTask.ID, aliceSwarmTask.ID} {
+		cur, err := store.GetTaskByID(ctx, orgID, adminID, true, tid)
+		if err != nil {
+			t.Fatalf("GetTaskByID %s: %v", tid, err)
+		}
+		if cur.Status != "queued" {
+			t.Fatalf("expected task %s to remain queued after 403, got %q", tid, cur.Status)
+		}
+	}
+	var singletonChatID *string
+	if err := pool.QueryRow(ctx, `SELECT singleton_chat_id::text FROM profiles WHERE id = $1`, restrictedProfileID).Scan(&singletonChatID); err != nil {
+		t.Fatalf("query singleton_chat_id: %v", err)
+	}
+	if singletonChatID != nil {
+		t.Fatalf("expected singleton_chat_id untouched (nil), got %q", *singletonChatID)
+	}
+
+	// Authorized Alice and Admin succeed on /run.
+	if rec := postRun(aliceCaller, "/api/v1/tasks/"+aliceProfileTask.ID+"/run", nil); rec.Code != http.StatusAccepted {
+		t.Fatalf("Alice /run restricted profile: expected 202, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := postRun(adminCaller, "/api/v1/channels/"+sharedCh.ID+"/tasks/"+bobTask.ID+"/run", map[string]any{"profile_slug": "eng-only"}); rec.Code != http.StatusAccepted {
+		t.Fatalf("Admin /run restricted profile: expected 202, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// --- E P1-2: source_channel_id & source_message_id org + channel ACL enforcement ---
+
+	// 1. Bob has read-only access to roPrivateCh -> 403 Forbidden.
+	_, err = store.CreateTask(ctx, orgID, bobID, false, "", channels.CreateTaskInput{
+		BoardID:         &board.ID,
+		SourceChannelID: &roPrivateCh.ID,
+		Title:           "Board task from read-only private channel",
+	})
+	assertStatus("Bob CreateTask source_channel_id read-only private", err, http.StatusForbidden)
+
+	// 2. Bob has no access to secretPrivateCh -> denied (404 no such channel), even with valid source_message_id.
+	_, err = store.CreateTask(ctx, orgID, bobID, false, "", channels.CreateTaskInput{
+		BoardID:         &board.ID,
+		SourceChannelID: &secretPrivateCh.ID,
+		SourceMessageID: &secretMsg.ID,
+		Title:           "Board task from Alice secret channel",
+	})
+	assertStatus("Bob CreateTask source_channel_id invisible private", err, http.StatusNotFound)
+
+	// 3. Cross-org source_channel_id (and source_message_id) denied for both Bob and org Admin.
+	_, err = store.CreateTask(ctx, orgID, bobID, false, "", channels.CreateTaskInput{
+		BoardID:         &board.ID,
+		SourceChannelID: &otherOrgCh.ID,
+		SourceMessageID: &otherOrgMsg.ID,
+		Title:           "Cross-org source channel probe",
+	})
+	assertStatus("Bob CreateTask cross-org source_channel_id", err, http.StatusNotFound)
+
+	_, err = store.CreateTask(ctx, orgID, adminID, true, "", channels.CreateTaskInput{
+		BoardID:         &board.ID,
+		SourceChannelID: &otherOrgCh.ID,
+		SourceMessageID: &otherOrgMsg.ID,
+		Title:           "Admin cross-org source channel probe",
+	})
+	assertStatus("Admin CreateTask cross-org source_channel_id", err, http.StatusNotFound)
+
+	// 4. Alice (owner of secretPrivateCh) CAN create a board task referencing her private channel + message.
+	okBoardTask, err := store.CreateTask(ctx, orgID, aliceID, false, "", channels.CreateTaskInput{
+		BoardID:         &board.ID,
+		SourceChannelID: &secretPrivateCh.ID,
+		SourceMessageID: &secretMsg.ID,
+		Title:           "Authorized board task from private channel",
+	})
+	if err != nil {
+		t.Fatalf("Alice CreateTask with own private source_channel_id: %v", err)
+	}
+	if okBoardTask.SourceChannelID == nil || *okBoardTask.SourceChannelID != secretPrivateCh.ID {
+		t.Fatalf("expected source_channel_id=%s, got %v", secretPrivateCh.ID, okBoardTask.SourceChannelID)
 	}
 }

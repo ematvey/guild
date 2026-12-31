@@ -295,7 +295,7 @@ export function RagDetailsDrawer({
               <Icon icon={InformationCircleIcon} className="size-3.5" />
               Backlinks &amp; Info
               {backlinks.length > 0 && (
-                <span className="rounded-full bg-muted px-1.5 py-0.2 text-sm tabular-nums text-foreground">
+                <span className="text-xs tabular-nums text-muted-foreground">
                   {backlinks.length}
                 </span>
               )}
@@ -348,7 +348,7 @@ export function RagDetailsDrawer({
               </div>
               {backlinks.length === 0 ? (
                 <p className="rounded-xl border border-dashed border-border px-4 py-5 text-center text-sm text-muted-foreground">
-                  No other pages link here yet. Type <code className="rounded bg-muted px-1 py-0.5 font-mono">[[</code>{" "}
+                  No other pages link here yet. Type <code className="font-mono text-[0.9em] text-foreground">[[</code>{" "}
                   in any Markdown page to link to this document.
                 </p>
               ) : (

@@ -6,7 +6,6 @@ import {
   Layers01Icon,
   PackageIcon,
   Plug01Icon,
-  Robot01Icon,
   ServerStack01Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
@@ -17,7 +16,6 @@ import { AGENTS_ACTIVITY } from "../agents/agents-route";
 import { SPACES_HOME } from "../spaces/spaces-route";
 import { SKILLS_CATALOG } from "../skills/skills-route";
 import { SETTINGS_SECTIONS } from "../settings/settings-catalog";
-import { LEGACY_PROFILE_SECTIONS } from "../settings/section-nav";
 import { CHAT_ROOT, type ChatRoute, type RoutePatch } from "../thread/route";
 import { CloseSidebarButton } from "./chrome";
 import { FadeText } from "@guild/ui/components/fade-text";
@@ -28,10 +26,9 @@ const ORG_SPACES = { ...SPACES_HOME, management: true } as const;
 
 const ORG_SECTIONS = [
   ...SETTINGS_SECTIONS.filter(({ group }) => group === "workspace"),
-  { id: "profiles" as const, label: "Profiles", icon: <Icon icon={Robot01Icon} className="size-4" />, admin: true },
   {
     id: "executors" as const,
-    label: "Team Executors",
+    label: "Team Machines",
     icon: <Icon icon={ServerStack01Icon} className="size-4" />,
     admin: true,
   },
@@ -123,10 +120,7 @@ export function OrgSettingsPanel({
       id,
       label,
       icon,
-      active:
-        route.tab === "settings" &&
-        (route.settingsSection === id ||
-          (id === "profiles" && route.settingsSection !== null && LEGACY_PROFILE_SECTIONS.has(route.settingsSection))),
+      active: route.tab === "settings" && route.settingsSection === id,
       destination: { ...CHAT_ROOT, tab: "settings", settingsSection: id, settingsDetail: null } satisfies RoutePatch,
     }));
 
@@ -135,7 +129,7 @@ export function OrgSettingsPanel({
   const groups = [
     {
       label: "Runtime",
-      items: settingsItems(["profiles", "executors"]),
+      items: settingsItems(["executors"]),
     },
     {
       label: "Configuration",

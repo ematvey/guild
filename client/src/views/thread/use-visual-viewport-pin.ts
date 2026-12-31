@@ -14,21 +14,37 @@ export function useVisualViewportPin(ref: RefObject<HTMLDivElement | null>) {
     const el = ref.current;
     if (!vv || !el) return;
     let lastHeight = -1;
+    const timers: number[] = [];
     const apply = () => {
-      const height = Math.round(vv.height);
+      const active = document.activeElement;
+      const inputFocused =
+        active instanceof HTMLInputElement ||
+        active instanceof HTMLTextAreaElement ||
+        (active instanceof HTMLElement && active.isContentEditable);
+      const vvHeight = Math.round(vv.height);
+      const height = !inputFocused && window.innerHeight > vvHeight ? Math.round(window.innerHeight) : vvHeight;
       if (height !== lastHeight) {
         lastHeight = height;
         el.style.height = `${height}px`;
       }
       if (vv.offsetTop !== 0 || window.scrollY !== 0) window.scrollTo(0, 0);
     };
+    const onFocusOut = () => {
+      timers.push(window.setTimeout(apply, 100));
+      timers.push(window.setTimeout(apply, 350));
+    };
     apply();
     vv.addEventListener("resize", apply);
     vv.addEventListener("scroll", apply);
+    window.addEventListener("resize", apply);
+    window.addEventListener("focusout", onFocusOut);
     window.addEventListener("orientationchange", apply);
     return () => {
+      for (const t of timers) window.clearTimeout(t);
       vv.removeEventListener("resize", apply);
       vv.removeEventListener("scroll", apply);
+      window.removeEventListener("resize", apply);
+      window.removeEventListener("focusout", onFocusOut);
       window.removeEventListener("orientationchange", apply);
       el.style.height = "";
     };

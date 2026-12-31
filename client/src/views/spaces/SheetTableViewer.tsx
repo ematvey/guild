@@ -142,7 +142,7 @@ function DataGrid({ rows, truncated }: { rows: string[][]; truncated?: boolean }
 
   return (
     <div className="space-y-2">
-      <div className="overflow-auto rounded-xl border border-border bg-card shadow-2xs">
+      <div data-scrollable className="overflow-auto rounded-xl border border-border bg-card shadow-2xs">
         <table className="w-full border-collapse text-sm">
           <thead className="sticky top-0 z-10 bg-muted/70 backdrop-blur-xs">
             <tr className="border-b border-border">
@@ -295,7 +295,7 @@ export function SheetTableViewer({
 
       {/* Multi-sheet tabs for Excel / ODS */}
       {!isDelimited && sheets.length > 1 && (
-        <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border/70 bg-background px-4 py-1.5 sm:px-8">
+        <div data-scrollable className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border/70 bg-background px-4 py-1.5 sm:px-8">
           {sheets.map((sheet, idx) => {
             const active = idx === activeSheetIdx;
             return (
@@ -321,7 +321,7 @@ export function SheetTableViewer({
         {isDelimited ? (
           showRaw ? (
             rawText !== null ? (
-              <pre className="overflow-x-auto rounded-xl border border-border bg-muted/25 p-4 font-mono text-sm leading-relaxed text-foreground">
+              <pre data-scrollable className="overflow-x-auto rounded-xl border border-border bg-muted/25 p-4 font-mono text-sm leading-relaxed text-foreground">
                 {rawText}
               </pre>
             ) : (

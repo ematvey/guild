@@ -214,7 +214,7 @@ export function CreateChannelDialog({
               ) : teams.length === 0 ? (
                 <p className="text-sm text-muted-foreground">No synced groups available yet.</p>
               ) : (
-                <div className="max-h-40 space-y-0.5 overflow-y-auto rounded-md border border-border p-1">
+                <div data-scrollable className="max-h-40 space-y-0.5 overflow-y-auto rounded-md border border-border p-1">
                   {teams.map((team) => {
                     const selected = selectedTeamIds.includes(team.id);
                     return (

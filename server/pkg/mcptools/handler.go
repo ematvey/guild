@@ -12,6 +12,7 @@ import (
 
 	"guild.dev/server/pkg/access"
 	"guild.dev/server/pkg/apps"
+	"guild.dev/server/pkg/channels"
 	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/projects"
 	"guild.dev/server/pkg/skills"
@@ -149,8 +150,12 @@ type Deps struct {
 	Routines     RoutineService
 	Spaces       *spaces.Service
 	Projects     *projects.Store
-	ChannelTasks ChannelTasksStore
-	AgentMemory  AgentMemoryService
+	ChannelTasks  ChannelTasksStore
+	TaskSwarm     TaskSwarmStore
+	SwarmDispatch channels.SwarmDispatcher
+	AgentMemory   AgentMemoryService
+	Machines      TeamMachinesLister
+	MachineOnline MachineOnlineChecker
 }
 
 // Handler serves MCP JSON-RPC 2.0 on POST /api/v1/internal/guild-tools.
@@ -193,9 +198,23 @@ func (h *Handler) WithChannelTasks(store ChannelTasksStore) *Handler {
 	return h
 }
 
+// WithTaskSwarm attaches Design A Task Swarm tools and async peer dispatcher to the Handler.
+func (h *Handler) WithTaskSwarm(store TaskSwarmStore, dispatch channels.SwarmDispatcher) *Handler {
+	h.deps.TaskSwarm = store
+	h.deps.SwarmDispatch = dispatch
+	return h
+}
+
 // WithAgentMemory attaches an AgentMemoryService to the Handler and returns h.
 func (h *Handler) WithAgentMemory(svc AgentMemoryService) *Handler {
 	h.deps.AgentMemory = svc
+	return h
+}
+
+// WithMachines attaches a TeamMachinesLister and online checker to the Handler and returns h.
+func (h *Handler) WithMachines(store TeamMachinesLister, isOnline MachineOnlineChecker) *Handler {
+	h.deps.Machines = store
+	h.deps.MachineOnline = isOnline
 	return h
 }
 
@@ -230,6 +249,7 @@ var externalToolNames = map[string]struct{}{
 	"skill_search":         {},
 	"skill_read":           {},
 	"list_routines":        {},
+	"list_machines":        {},
 }
 
 // isExternalTool reports whether name is in the read-only external MCP tool set.
@@ -585,8 +605,14 @@ func (h *Handler) toolDefinitions(includeHistory, includeApps, includeSpaces boo
 	if h.deps.ChannelTasks != nil {
 		all = append(all, channelTaskToolDefinitions()...)
 	}
+	if h.deps.TaskSwarm != nil {
+		all = append(all, taskSwarmToolDefinitions()...)
+	}
 	if h.deps.AgentMemory != nil && strings.TrimSpace(actor.ProfileID) != "" {
 		all = append(all, agentMemoryToolDefinitions()...)
+	}
+	if h.deps.Machines != nil {
+		all = append(all, machineToolDefinitions()...)
 	}
 	defs := make([]toolDefinition, 0, len(all))
 	for _, d := range all {
@@ -679,6 +705,20 @@ func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name s
 		return h.callChannelPostMessage(ctx, actor, args), nil
 	case "task_comment_post":
 		return h.callTaskCommentPost(ctx, actor, args), nil
+	case "list_swarms":
+		return h.callListSwarms(ctx, actor), nil
+	case "list_boards":
+		return h.callListBoards(ctx, actor, args), nil
+	case "task_swarm_roster":
+		return h.callTaskSwarmRoster(ctx, actor, args), nil
+	case "task_swarm_spawn_worker":
+		return h.callTaskSwarmSpawnWorker(ctx, actor, args), nil
+	case "task_swarm_post":
+		return h.callTaskSwarmPost(ctx, actor, args), nil
+	case "task_swarm_read":
+		return h.callTaskSwarmRead(ctx, actor, args), nil
+	case "task_swarm_set_status":
+		return h.callTaskSwarmSetStatus(ctx, actor, args), nil
 	case "memory_list":
 		return h.callMemoryList(ctx, actor), nil
 	case "memory_read":
@@ -687,6 +727,8 @@ func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name s
 		return h.callMemoryWrite(ctx, actor, args), nil
 	case "memory_delete":
 		return h.callMemoryDelete(ctx, actor, args), nil
+	case "list_machines":
+		return h.callListMachines(ctx, actor, args), nil
 	default:
 		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("unknown tool: %s", name)}
 	}

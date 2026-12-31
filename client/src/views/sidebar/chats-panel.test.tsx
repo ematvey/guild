@@ -3,7 +3,8 @@
 // chats archived with it, which the live chat list does not carry.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { getWorkingFoldersState, hydrateWorkingFolders, resetWorkingFolders } from "../../lib/working-folders";
 import { ChatsPanel } from "./chats-panel";
 import { RECENT_PAGE_INITIAL, RECENT_PAGE_STEP, sidebarGrouping } from "../projects/projects";
 import type { ChatSummary } from "../../lib/api/chats";
@@ -666,5 +667,49 @@ describe("ChatsPanel history pagination", () => {
     );
     const loadingBtn = within(screen.getByRole("region", { name: "Chats" })).getByRole("button", { name: "Loading…" });
     expect((loadingBtn as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("waits for working-folders scope hydration before migrating projects into folders", () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      get length() {
+        return store.size;
+      },
+      clear: () => store.clear(),
+      getItem: (key: string) => (store.has(key) ? (store.get(key) as string) : null),
+      key: (index: number) => Array.from(store.keys())[index] ?? null,
+      removeItem: (key: string) => store.delete(key),
+      setItem: (key: string, value: string) => store.set(key, String(value)),
+    });
+    try {
+      resetWorkingFolders();
+      const proj = project("p-migrate", "Migrated Project");
+      const liveChat = { ...chat("c-migrate", "Migrated chat", proj.id), archived: false };
+
+      render(
+        <ChatsPanel
+          grouping={sidebarGrouping([liveChat])}
+          projects={[proj]}
+          archivedProjects={[]}
+          loadingChats={false}
+          chatId={null}
+          onOpenChat={() => {}}
+        />,
+      );
+
+      expect(getWorkingFoldersState().scopeKey).toBeNull();
+      expect(getWorkingFoldersState().folders).toEqual([]);
+      expect(store.size).toBe(0);
+
+      act(() => {
+        hydrateWorkingFolders("org-test:user-test");
+      });
+      expect(getWorkingFoldersState().folders.some((f) => f.id === "proj-p-migrate")).toBe(true);
+      expect(store.has("guild:chat-folders:v1:org-test:user-test")).toBe(true);
+      expect(store.has("guild:chat-folders:v1")).toBe(false);
+    } finally {
+      resetWorkingFolders();
+      vi.unstubAllGlobals();
+    }
   });
 });

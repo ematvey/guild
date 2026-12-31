@@ -174,25 +174,38 @@ func TestCreateThreadProfileSelectionAndAuthorization(t *testing.T) {
 		}
 	}
 
-	// 9. When the org's default thread profile restricts allowed_teams, omitting profile/profile_id
-	// MUST return 403 for unauthorized members and 200 for authorized members/admins.
+	// 9. Personal user chats are agentless by default: even when the org's default thread profile
+	// restricts allowed_teams, omitting profile/profile_id creates an agentless thread (profile_id NULL)
+	// for any member, while explicitly selecting that restricted profile still returns 403 for unauthorized members.
 	if _, err := f.store.Pool().Exec(ctx,
 		`UPDATE profiles SET is_default_thread = true WHERE id = $1::uuid`,
 		engProfID,
 	); err != nil {
 		t.Fatalf("mark eng-coder default: %v", err)
 	}
-	rec = doCreate(f.bob, map[string]any{"title": "Unauthorized default"})
+	for _, tc := range []struct {
+		name  string
+		user  *auth.User
+		title string
+	}{
+		{"member without eng team", f.bob, "Agentless default (bob)"},
+		{"member with eng team", &aliceEng, "Agentless default (alice)"},
+		{"admin", adminUser, "Agentless default (admin)"},
+	} {
+		rec = doCreate(tc.user, map[string]any{"title": tc.title})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 creating agentless default thread as %s, got %d: %s", tc.name, rec.Code, rec.Body.String())
+		}
+		created = struct {
+			ID        string  `json:"id"`
+			ProfileID *string `json:"profile_id"`
+		}{}
+		_ = json.Unmarshal(rec.Body.Bytes(), &created)
+		assertChatProfile(created.ID, nil)
+	}
+	rec = doCreate(f.bob, map[string]any{"title": "Explicit restricted default", "profile": "eng-coder"})
 	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 creating default thread without eng role, got %d: %s", rec.Code, rec.Body.String())
-	}
-	rec = doCreate(&aliceEng, map[string]any{"title": "Authorized default"})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 creating default thread with eng role, got %d: %s", rec.Code, rec.Body.String())
-	}
-	rec = doCreate(adminUser, map[string]any{"title": "Admin default"})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 creating default thread as admin, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 403 explicitly selecting restricted default profile without eng role, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 

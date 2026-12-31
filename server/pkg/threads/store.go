@@ -105,16 +105,153 @@ func (s *Store) CreateChat(ctx context.Context, orgID, userID string, title *str
 	return s.GetChatListRow(ctx, orgID, userID, id)
 }
 
-// GetChat checks that chatID exists in orgID and is readable by user (owner or org admin).
+// CreateInternalChat inserts a new internal Thread row (internal = TRUE) without
+// notifying workspace sidebar listeners.
+func (s *Store) CreateInternalChat(ctx context.Context, orgID, userID, title string, profileID *string) (*ChatRow, error) {
+	id := crypto.UUIDv7()
+	cleanTitle := strings.TrimSpace(title)
+	var cleanProfileID *string
+	if profileID != nil {
+		if p := strings.TrimSpace(*profileID); p != "" {
+			cleanProfileID = &p
+		}
+	}
+
+	if _, err := s.pool.Exec(ctx,
+		`INSERT INTO chats (id, org_id, user_id, title, internal, profile_id, machine_id, machine_label)
+		 VALUES ($1, $2, $3, NULLIF($4, ''), TRUE, $5, NULL, NULL)`,
+		id, orgID, userID, cleanTitle, cleanProfileID,
+	); err != nil {
+		return nil, err
+	}
+	return s.GetChatListRow(ctx, orgID, userID, id)
+}
+
+// GetChat checks that chatID exists in orgID and is readable by user (owner, org admin,
+// or non-admin org member when row.Internal is true and linked to a visible task, swarm
+// member, or channel record in orgID).
 func (s *Store) GetChat(ctx context.Context, orgID, chatID string, user *auth.User) (*ChatRow, error) {
 	row, err := s.loadChatRow(ctx, orgID, user.ID, chatID, true, false)
 	if err != nil {
 		return nil, err
 	}
 	if row.UserID != user.ID && user.Role != "admin" {
-		return nil, ErrNotFound("no such thread")
+		if !row.Internal || !s.canReadLinkedInternalChat(ctx, orgID, chatID, user.ID) {
+			return nil, ErrNotFound("no such thread")
+		}
 	}
 	return row, nil
+}
+
+// canReadLinkedInternalChat reports whether userID (a non-admin member in orgID)
+// is authorized to read an internal execution thread linked to a visible task,
+// task swarm member, or channel subscription in orgID.
+func (s *Store) canReadLinkedInternalChat(ctx context.Context, orgID, chatID, userID string) bool {
+	if s == nil || s.pool == nil || !crypto.IsUUID(orgID) || !crypto.IsUUID(chatID) || !crypto.IsUUID(userID) {
+		return false
+	}
+	var allowed bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT (
+			NOT EXISTS (
+				SELECT 1
+				FROM profiles p
+				WHERE p.org_id = $2::uuid
+				  AND p.singleton_chat_id = $1::uuid
+			)
+			AND (
+				EXISTS (
+					SELECT 1
+					FROM channel_tasks ct
+					WHERE ct.org_id = $2::uuid
+					  AND ct.deleted_at IS NULL
+					  AND (
+					    ct.chat_id = $1::uuid
+					    OR EXISTS (
+					      SELECT 1 FROM task_swarm_members tsm
+					      WHERE tsm.org_id = $2::uuid AND tsm.task_id = ct.id AND tsm.chat_id = $1::uuid
+					    )
+					    OR EXISTS (
+					      SELECT 1 FROM channel_task_comments ctc
+					      WHERE ctc.org_id = $2::uuid AND ctc.task_id = ct.id
+					        AND (ctc.metadata->>'chat_id' = $1::text OR ctc.metadata->>'origin_chat_id' = $1::text)
+					    )
+					  )
+					  AND (
+					    CASE
+					      WHEN ct.channel_id IS NOT NULL THEN EXISTS (
+					        SELECT 1 FROM channels ch
+					        WHERE ch.id = ct.channel_id AND ch.org_id = $2::uuid AND ch.deleted_at IS NULL
+					          AND (
+					            ch.owner_user_id = $3::uuid
+					            OR ch.visibility = 'org'
+					            OR EXISTS (
+					              SELECT 1 FROM channel_access ca
+					              WHERE ca.channel_id = ch.id AND (
+					                ca.user_id = $3::uuid
+					                OR (ca.team_id IS NOT NULL AND EXISTS (
+					                  SELECT 1 FROM team_members tm WHERE tm.team_id = ca.team_id AND tm.user_id = $3::uuid
+					                ))
+					              )
+					            )
+					          )
+					      )
+					      WHEN ct.project_id IS NOT NULL THEN EXISTS (
+					        SELECT 1 FROM projects p
+					        WHERE p.id = ct.project_id AND p.org_id = $2::uuid AND p.archived_at IS NULL
+					          AND (
+					            p.user_id = $3::uuid
+					            OR p.visibility = 'org'
+					            OR EXISTS (
+					              SELECT 1 FROM project_access pa
+					              WHERE pa.project_id = p.id AND (
+					                pa.user_id = $3::uuid
+					                OR (pa.team_id IS NOT NULL AND EXISTS (
+					                  SELECT 1 FROM team_members tm WHERE tm.team_id = pa.team_id AND tm.user_id = $3::uuid
+					                ))
+					              )
+					            )
+					          )
+					      )
+					      WHEN ct.board_id IS NOT NULL THEN EXISTS (
+					        SELECT 1 FROM boards b WHERE b.id = ct.board_id AND b.org_id = $2::uuid
+					      )
+					      ELSE (
+					        ct.created_by_user_id = $3::uuid
+					        OR (ct.assignee_type = 'member' AND ct.assignee_id = $3::uuid)
+					      )
+					    END
+					  )
+				)
+				OR EXISTS (
+					SELECT 1
+					FROM thread_subscriptions ts
+					JOIN channels ch
+					  ON ts.source = 'channel_thread'
+					 AND split_part(ts.external_id, ':', 1) ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+					 AND ch.id = split_part(ts.external_id, ':', 1)::uuid
+					 AND ch.org_id = $2::uuid
+					 AND ch.deleted_at IS NULL
+					WHERE ts.org_id = $2::uuid
+					  AND ts.chat_id = $1::uuid
+					  AND (
+					    ch.owner_user_id = $3::uuid
+					    OR ch.visibility = 'org'
+					    OR EXISTS (
+					      SELECT 1 FROM channel_access ca
+					      WHERE ca.channel_id = ch.id AND (
+					        ca.user_id = $3::uuid
+					        OR (ca.team_id IS NOT NULL AND EXISTS (
+					          SELECT 1 FROM team_members tm WHERE tm.team_id = ca.team_id AND tm.user_id = $3::uuid
+					        ))
+					      )
+					    )
+					  )
+				)
+			)
+		)
+	`, chatID, orgID, userID).Scan(&allowed)
+	return err == nil && allowed
 }
 
 // GetOwnChat checks that chatID exists, is not deleted, and belongs to user.
@@ -201,7 +338,7 @@ func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID str
 		       c.archived_at IS NOT NULL, c.deleted_at IS NOT NULL,
 		       c.pinned_at, c.pin_rank,
 		       c.kagent_agent, c.kagent_session_id,
-		       c.type,
+		       c.type, COALESCE(c.internal, false),
 		       COALESCE((SELECT MAX(e.created_at) FROM thread_events e WHERE e.chat_id = c.id), c.created_at),
 		       NULLIF(lm.preview, ''), lm.role,
 		       EXISTS (
@@ -225,7 +362,7 @@ func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID str
 		&r.MachineID, &r.MachineLabel, &r.Generating,
 		&r.ProjectID, &r.ProjectName, &r.ProjectMachineLabel,
 		&r.Archived, &r.Deleted, &pinnedAt, &r.PinRank,
-		&r.KagentAgent, &r.KagentSessionID, &r.Type,
+		&r.KagentAgent, &r.KagentSessionID, &r.Type, &r.Internal,
 		&lastActivity, &r.LastMessagePreview, &r.LastMessageRole, &unread, &r.Blocked,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -283,13 +420,13 @@ func (s *Store) scanChatRow(rows pgx.Rows, extra ...any) (ChatRow, error) {
 	var createdAt, lastActivity time.Time
 	var pinnedAt *time.Time
 	var unread bool
-	dest := make([]any, 0, 23+len(extra))
+	dest := make([]any, 0, 24+len(extra))
 	dest = append(dest,
 		&r.ID, &r.OrgID, &r.UserID, &r.Title, &createdAt,
 		&r.MachineID, &r.MachineLabel, &r.Generating,
 		&r.ProjectID, &r.ProjectName, &r.ProjectMachineLabel,
 		&r.Archived, &r.Deleted, &pinnedAt, &r.PinRank,
-		&r.KagentAgent, &r.KagentSessionID, &r.Type,
+		&r.KagentAgent, &r.KagentSessionID, &r.Type, &r.Internal,
 		&lastActivity, &r.LastMessagePreview, &r.LastMessageRole, &unread, &r.Blocked,
 	)
 	dest = append(dest, extra...)
@@ -349,7 +486,7 @@ func (s *Store) ListSidebarChats(ctx context.Context, orgID, userID string, ungr
 		       c.archived_at IS NOT NULL, c.deleted_at IS NOT NULL,
 		       c.pinned_at, c.pin_rank,
 		       c.kagent_agent, c.kagent_session_id,
-		       c.type,
+		       c.type, COALESCE(c.internal, false),
 		       r.last_activity,
 		       NULLIF(lm.preview, ''), lm.role,
 		       EXISTS (
@@ -487,7 +624,7 @@ func (s *Store) ListChatsPage(ctx context.Context, orgID, userID string, opts Li
 		       c.archived_at IS NOT NULL, c.deleted_at IS NOT NULL,
 		       c.pinned_at, c.pin_rank,
 		       c.kagent_agent, c.kagent_session_id,
-		       c.type,
+		       c.type, COALESCE(c.internal, false),
 		       pg.last_activity,
 		       NULLIF(lm.preview, ''), lm.role,
 		       EXISTS (
@@ -554,7 +691,7 @@ func (s *Store) ListChats(ctx context.Context, orgID, userID string, archived bo
 		       c.archived_at IS NOT NULL, c.deleted_at IS NOT NULL,
 		       c.pinned_at, c.pin_rank,
 		       c.kagent_agent, c.kagent_session_id,
-		       c.type,
+		       c.type, COALESCE(c.internal, false),
 		       COALESCE((SELECT MAX(e.created_at) FROM thread_events e WHERE e.chat_id = c.id), c.created_at) AS last_activity,
 		       NULLIF(lm.preview, ''), lm.role,
 		       EXISTS (
@@ -1619,17 +1756,18 @@ func (s *Store) CaptureThreadState(
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var ownerID string
+	var internal bool
 	var generating bool
 	var stateSeq int64
 	var approvalRaw []byte
 	var projectID, projectName, projectMachineLabel *string
 	err = tx.QueryRow(ctx,
-		`SELECT c.user_id::text, c.generating, c.state_seq, c.approval, c.project_id::text, p.name, NULL::text
+		`SELECT c.user_id::text, COALESCE(c.internal, false), c.generating, c.state_seq, c.approval, c.project_id::text, p.name, NULL::text
 		 FROM chats c
 		 LEFT JOIN projects p ON p.id = c.project_id
 		 WHERE c.id = $1 AND c.org_id = $2`,
 		chatID, orgID,
-	).Scan(&ownerID, &generating, &stateSeq, &approvalRaw, &projectID, &projectName, &projectMachineLabel)
+	).Scan(&ownerID, &internal, &generating, &stateSeq, &approvalRaw, &projectID, &projectName, &projectMachineLabel)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound("no such thread")
 	}
@@ -1637,7 +1775,9 @@ func (s *Store) CaptureThreadState(
 		return nil, err
 	}
 	if caller != nil && ownerID != caller.ID && caller.Role != "admin" {
-		return nil, ErrNotFound("no such thread")
+		if !internal || !s.canReadLinkedInternalChat(ctx, orgID, chatID, caller.ID) {
+			return nil, ErrNotFound("no such thread")
+		}
 	}
 
 	evRows, err := tx.Query(ctx,

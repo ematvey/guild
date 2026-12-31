@@ -1,10 +1,17 @@
 // Tasks REST API client: first-class tasks across global `/tasks`, projects,
 // and channels, plus legacy channel-scoped helpers.
 
-import type { ChannelTask, ChannelTaskStatus } from "@guild/wire/rest";
+import type { ChannelTask as WireChannelTask, ChannelTaskStatus } from "@guild/wire/rest";
 import { request } from "./request";
 
-export type { ChannelTask, ChannelTaskStatus };
+export type ChannelTaskAssigneeType = "member" | "profile" | "swarm" | null;
+
+export interface ChannelTask extends Omit<WireChannelTask, "assignee_type"> {
+  assignee_type: ChannelTaskAssigneeType;
+  swarm_instance_slug?: string;
+}
+
+export type { ChannelTaskStatus };
 
 export interface CreateChannelTaskRequest {
   title: string;
@@ -12,7 +19,7 @@ export interface CreateChannelTaskRequest {
   status?: ChannelTaskStatus;
   channel_id?: string | null;
   project_id?: string | null;
-  assignee_type?: "member" | "profile" | null;
+  assignee_type?: ChannelTaskAssigneeType;
   assignee_id?: string | null;
   parent_task_id?: string | null;
   blocked_by_task_id?: string | null;
@@ -26,7 +33,7 @@ export interface UpdateChannelTaskRequest {
   status?: ChannelTaskStatus;
   channel_id?: string | null;
   project_id?: string | null;
-  assignee_type?: "member" | "profile" | null;
+  assignee_type?: ChannelTaskAssigneeType;
   assignee_id?: string | null;
   parent_task_id?: string | null;
   blocked_by_task_id?: string | null;
@@ -99,22 +106,50 @@ export interface BoardStatusListener {
   label: string;
 }
 
+export type ColumnWorkflowTrigger =
+  | "on_enter"
+  | "on_create"
+  | "on_enter_or_create"
+  | "on_comment";
+
+export type ColumnWorkflowExecutionMode =
+  | "auto_claim"
+  | "spawn_swarm_worker"
+  | "notify_only";
+
+export interface ColumnWorkflowRule {
+  id: string;
+  profile_id: string;
+  enabled: boolean;
+  trigger: ColumnWorkflowTrigger;
+  condition_unassigned_only: boolean;
+  condition_title_contains: string;
+  condition_source_status: string;
+  execution_mode: ColumnWorkflowExecutionMode;
+  auto_move_to_status: string;
+  instructions: string;
+}
+
 export interface BoardStatus {
   id?: string;
   slug: string;
   label: string;
+  description?: string;
   color: string;
   position: number;
   listener_profile_ids: string[];
   listeners: BoardStatusListener[];
+  workflow_rules?: ColumnWorkflowRule[];
 }
 
 export interface UpsertBoardStatusRequest {
   slug?: string;
   label: string;
+  description?: string;
   color?: string;
   position?: number;
-  listener_profile_ids: string[];
+  listener_profile_ids?: string[];
+  workflow_rules?: ColumnWorkflowRule[];
 }
 
 /** Lists workflow statuses and attached listening agents for a channel board. */
@@ -159,26 +194,136 @@ export interface TaskComment {
   author_profile_id: string | null;
   author_label: string;
   author_avatar_url: string | null;
+  parent_comment_id?: string | null;
+  sender_member_id?: string | null;
+  recipient_member_id?: string | null;
+  sender_handle?: string;
+  recipient_handle?: string;
   body: string;
   created_at: string;
 }
 
+export type TaskSwarmRole = "lead" | "worker";
+export type TaskSwarmStatus = "idle" | "working" | "paused" | "done" | "failed";
+
+export interface TaskSwarmMember {
+  id: string;
+  task_id: string;
+  profile_id: string;
+  profile_slug: string;
+  profile_label: string;
+  handle: string;
+  thread_title?: string;
+  role: TaskSwarmRole;
+  status: TaskSwarmStatus;
+  chat_id: string | null;
+  brief: string;
+  model_override: string;
+  model_route: string;
+  runtime_kind: string;
+  harness: string;
+  machine_id: string;
+  turn_count: number;
+  last_activity_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaskSwarmState {
+  task_id: string;
+  paused: boolean;
+  max_turns: number;
+  total_turns: number;
+  dm_count: number;
+  members: TaskSwarmMember[];
+}
+
+export interface AddTaskSwarmMemberRequest {
+  profile_id?: string;
+  profile_slug?: string;
+  handle?: string;
+  title?: string;
+  role?: TaskSwarmRole;
+  brief?: string;
+  model_override?: string;
+  start?: boolean;
+}
+
 /** Lists activity events and comments for a task. */
-export async function listTaskComments(taskId: string): Promise<TaskComment[]> {
+export async function listTaskComments(taskId: string, includeDMs = false): Promise<TaskComment[]> {
+  const qs = includeDMs ? "?include_dms=1" : "";
   const res = await request<{ comments?: TaskComment[] } | TaskComment[]>(
     "GET",
-    `/api/v1/tasks/${encodeURIComponent(taskId)}/comments`,
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/comments${qs}`,
   );
   if (Array.isArray(res)) return res;
   return res?.comments ?? [];
 }
 
-/** Posts a new comment on a task. */
-export async function postTaskComment(taskId: string, body: string): Promise<TaskComment> {
+/** Posts a new comment (or threaded reply) on a task's Message Board. */
+export async function postTaskComment(
+  taskId: string,
+  body: string,
+  parentCommentId?: string | null,
+): Promise<TaskComment> {
+  const payload: { body: string; parent_comment_id?: string } = { body };
+  if (parentCommentId) payload.parent_comment_id = parentCommentId;
   return request<TaskComment>(
     "POST",
     `/api/v1/tasks/${encodeURIComponent(taskId)}/comments`,
-    { body },
+    payload,
+  );
+}
+
+/** Loads the Design A Swarm Roster and controls state for a task. */
+export async function getTaskSwarm(taskId: string): Promise<TaskSwarmState> {
+  return request<TaskSwarmState>("GET", `/api/v1/tasks/${encodeURIComponent(taskId)}/swarm`);
+}
+
+/** Adds/spawns a new worker into a task's Swarm Roster. */
+export async function addTaskSwarmMember(
+  taskId: string,
+  input: AddTaskSwarmMemberRequest,
+): Promise<TaskSwarmMember> {
+  return request<TaskSwarmMember>(
+    "POST",
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/swarm/members`,
+    input,
+  );
+}
+
+/** Updates a single swarm member's status (e.g. 'paused' | 'idle' | 'done'). */
+export async function updateTaskSwarmMember(
+  taskId: string,
+  memberId: string,
+  status: TaskSwarmStatus,
+): Promise<TaskSwarmMember> {
+  return request<TaskSwarmMember>(
+    "PATCH",
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/swarm/members/${encodeURIComponent(memberId)}`,
+    { status },
+  );
+}
+
+/** Pauses or resumes the entire swarm on a task. */
+export async function setTaskSwarmPaused(taskId: string, paused: boolean): Promise<TaskSwarmState> {
+  const action = paused ? "pause" : "resume";
+  return request<TaskSwarmState>(
+    "POST",
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/swarm/${action}`,
+  );
+}
+
+/** Explicit review sign-off: Approve & Complete or Request Changes (waking the Lead). */
+export async function reviewTask(
+  taskId: string,
+  action: "approve" | "request_changes",
+  feedback?: string,
+): Promise<ChannelTask> {
+  return request<ChannelTask>(
+    "POST",
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/review`,
+    { action, feedback: feedback ?? "" },
   );
 }
 
@@ -237,5 +382,32 @@ export async function runChannelTask(channelId: string, taskId: string): Promise
   return request<ChannelTask>(
     "POST",
     `/api/v1/channels/${encodeURIComponent(channelId)}/tasks/${encodeURIComponent(taskId)}/run`,
+  );
+}
+
+export interface ChannelBoardSummary {
+  id: string;
+  name: string;
+  board_key?: string;
+}
+
+/** Fetches the current Jira-style board code (e.g. "RES", "FAC") for a channel. */
+export async function getChannelBoardKey(channelId: string): Promise<string> {
+  const ch = await request<ChannelBoardSummary>(
+    "GET",
+    `/api/v1/channels/${encodeURIComponent(channelId)}`,
+  );
+  return ch?.board_key ?? "";
+}
+
+/** Updates a channel's Jira-style board code (uppercase alphanumeric, 2–10 chars). */
+export async function updateChannelBoardKey(
+  channelId: string,
+  boardKey: string,
+): Promise<ChannelBoardSummary> {
+  return request<ChannelBoardSummary>(
+    "PATCH",
+    `/api/v1/channels/${encodeURIComponent(channelId)}`,
+    { board_key: boardKey },
   );
 }

@@ -539,20 +539,54 @@ function McpDetail({ server, onChanged, onBack }: { server: ServerRow; onChanged
   const [headers, setHeaders] = useState<HeaderDraft[]>([]);
   const { data: probe, error, reload } = useCachedGet<ProbeResult>(mcpServerToolsPath(server.id));
   useEffect(() => {
+    setName(server.name);
+    setUrl(server.url);
+    setEnabled(server.enabled);
+    setHeaders([]);
+  }, [server.id]);
+  useEffect(() => {
+    setEnabled(server.enabled);
+  }, [server.enabled]);
+  useEffect(() => {
     if (probe !== null) setToolCount(server.id, probe.ok ? probe.tools?.length : undefined);
   }, [probe, server.id]);
   const [busy, setBusy] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
 
-  const save = async (extra?: { enabled?: boolean }) => {
+  const isDirty = name !== server.name || url !== server.url || headers.length > 0;
+
+  const revert = () => {
+    setName(server.name);
+    setUrl(server.url);
+    setHeaders([]);
+  };
+
+  const toggleEnabled = async (nextEnabled: boolean) => {
+    const prev = enabled;
+    setEnabled(nextEnabled);
+    setBusy(true);
+    try {
+      await updateMcpServer(server.id, { enabled: nextEnabled });
+      toast.success(nextEnabled ? "Enabled" : "Disabled", { description: server.name });
+      onChanged();
+    } catch (e) {
+      setEnabled(prev);
+      toast.error("Update failed", { description: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const save = async () => {
     setBusy(true);
     try {
       await updateMcpServer(server.id, {
         name,
         url,
         ...(headers.length > 0 ? { headers: headersPayload(headers) } : {}),
-        ...(extra ?? {}),
       });
+      setHeaders([]);
       reload();
       toast.success("Saved", { description: name });
       onChanged();
@@ -564,13 +598,18 @@ function McpDetail({ server, onChanged, onBack }: { server: ServerRow; onChanged
   };
 
   const remove = async () => {
+    if (deleting) return;
+    setDeleting(true);
     try {
       await deleteMcpServer(server.id);
-      toast.success("MCP server deleted", { description: name });
+      setDeleteOpen(false);
+      toast.success("MCP server deleted", { description: server.name });
       onChanged();
       onBack();
     } catch (e) {
       toast.error("Delete failed", { description: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -591,10 +630,9 @@ function McpDetail({ server, onChanged, onBack }: { server: ServerRow; onChanged
                 type="checkbox"
                 className="size-4 accent-foreground"
                 checked={enabled}
+                disabled={busy}
                 onChange={(e) => {
-                  const v = e.target.checked;
-                  setEnabled(v);
-                  save({ enabled: v });
+                  void toggleEnabled(e.target.checked);
                 }}
               />
               <span className="text-muted-foreground">Enabled</span>
@@ -626,8 +664,13 @@ function McpDetail({ server, onChanged, onBack }: { server: ServerRow; onChanged
             <HeaderEditor rows={headers} previews={server.headers} onChange={setHeaders} />
           </Field>
         )}
-        <div className="flex justify-end">
-          <Button size="sm" disabled={busy} onClick={() => save()}>
+        <div className="flex justify-end gap-2">
+          {isDirty && (
+            <Button variant="outline" size="sm" disabled={busy} onClick={revert}>
+              Revert
+            </Button>
+          )}
+          <Button size="sm" disabled={busy || !isDirty} onClick={() => void save()}>
             Save changes
           </Button>
         </div>
@@ -672,15 +715,28 @@ function McpDetail({ server, onChanged, onBack }: { server: ServerRow; onChanged
         </div>
       </div>
 
-      <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+      <AlertDialog
+        open={deleteOpen}
+        onOpenChange={(open) => {
+          if (!deleting) setDeleteOpen(open);
+        }}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete {server.name}?</AlertDialogTitle>
             <AlertDialogDescription>Its tools stop being offered in your chats immediately.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={remove}>Delete</AlertDialogAction>
+            <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={deleting}
+              onClick={(e) => {
+                e.preventDefault();
+                void remove();
+              }}
+            >
+              {deleting ? "Deleting…" : "Delete"}
+            </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

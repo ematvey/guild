@@ -508,16 +508,18 @@ function UserDetail({
             <p className="text-sm text-muted-foreground">No identity provider roles synced.</p>
           ) : (
             <>
-              <div className="flex flex-wrap gap-1.5">
-                {visibleRoles.map((role) => (
-                  <code
-                    key={role}
-                    className="rounded border border-border bg-muted/60 px-2 py-0.5 font-mono text-sm text-foreground"
-                  >
-                    {role}
-                  </code>
+              <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 font-mono text-sm text-foreground">
+                {visibleRoles.map((role, idx) => (
+                  <span key={role} className="inline-flex items-center gap-1.5">
+                    {idx > 0 && (
+                      <span aria-hidden="true" className="font-sans text-muted-foreground">
+                        ·
+                      </span>
+                    )}
+                    <span>{role}</span>
+                  </span>
                 ))}
-              </div>
+              </p>
               {hasMoreRoles && (
                 <Button
                   type="button"

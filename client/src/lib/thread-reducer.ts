@@ -456,11 +456,18 @@ export function foldEvent(acc: ThreadFold, row: ThreadEventRow): void {
       if (i >= 0) blocks.splice(i, 1);
       const meta = ev as typeof ev & {
         automated?: boolean;
+        trigger_source?: string;
         source?: string;
         trigger?: string;
-        metadata?: { source?: string; automated?: boolean | string; trigger?: string };
+        metadata?: { trigger_source?: string; source?: string; automated?: boolean | string; trigger?: string };
       };
-      const triggerSource = meta.source ?? meta.trigger ?? meta.metadata?.source ?? meta.metadata?.trigger;
+      const triggerSource =
+        meta.trigger_source ??
+        meta.source ??
+        meta.trigger ??
+        meta.metadata?.trigger_source ??
+        meta.metadata?.source ??
+        meta.metadata?.trigger;
       const automated =
         meta.automated === true ||
         meta.metadata?.automated === true ||

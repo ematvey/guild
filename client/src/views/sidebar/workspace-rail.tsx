@@ -15,9 +15,9 @@ import { Icon, type IconData } from "@guild/ui/components/icon";
 import { useIsMobile } from "@guild/ui/hooks/use-mobile";
 import { TooltipContent, TooltipProvider, TooltipRoot, TooltipTrigger } from "@guild/ui/components/tooltip";
 import { modKey } from "../../components/hotkey-hint";
-import { TITLE_BAR_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
+import { OVERLAY_TITLE_BAR, TOP_ROW, titleBarDrag, titleBarDragDeep } from "../../lib/titlebar";
 
-export type SidebarSectionMode = "chats" | "channels" | "work" | "agents" | "knowledge";
+export type SidebarSectionMode = "chats" | "channels" | "work" | "agents" | "knowledge" | "inbox";
 
 export const WORKSPACE_RAIL_WIDTH = 52;
 
@@ -42,7 +42,7 @@ function formatKeyPart(part: string): string {
 }
 
 interface RailModeItem {
-  id: SidebarSectionMode;
+  id: Exclude<SidebarSectionMode, "inbox">;
   label: string;
   description: string;
   digit: string;
@@ -51,8 +51,8 @@ interface RailModeItem {
 
 export const RAIL_MODES: readonly RailModeItem[] = [
   { id: "chats", label: "Chats", description: "Direct threads & routines", digit: "1", icon: Message01Icon },
-  { id: "channels", label: "Channels", description: "Team rooms & boards", digit: "2", icon: HashtagIcon },
-  { id: "work", label: "Work", description: "Tasks & review", digit: "3", icon: Task01Icon },
+  { id: "channels", label: "Channels", description: "Team rooms", digit: "2", icon: HashtagIcon },
+  { id: "work", label: "Work", description: "Boards & tasks", digit: "3", icon: Task01Icon },
   { id: "agents", label: "Agents", description: "Profiles, graph & runtime", digit: "4", icon: Robot01Icon },
   { id: "knowledge", label: "Knowledge", description: "Spaces, apps & skills", digit: "5", icon: Layers01Icon },
 ];
@@ -146,37 +146,51 @@ export function WorkspaceRail({
         : "text-muted-foreground hover:bg-sidebar-accent/70 hover:text-sidebar-foreground"
     }`;
 
+  const sidebarToggleButton = onToggleSidebar ? (
+    <RailTooltip label={sidebarExpanded ? "Hide sidebar" : "Show sidebar"} hotkey="mod+B">
+      <button
+        type="button"
+        aria-label="Toggle sidebar"
+        aria-expanded={sidebarExpanded}
+        aria-controls="work-sidebar"
+        onClick={onToggleSidebar}
+        className={modeButtonClass(false)}
+      >
+        <Icon
+          icon={sidebarExpanded ? PanelLeftIcon : SidebarLeftIcon}
+          className="size-4"
+          aria-hidden="true"
+        />
+      </button>
+    </RailTooltip>
+  ) : null;
+
   return (
     <TooltipProvider delayDuration={60} skipDelayDuration={0}>
       <nav
         aria-label="Workspace sections"
-        className={`flex w-[52px] shrink-0 flex-col items-center border-r border-border/70 bg-sidebar pb-2 text-sidebar-foreground ${TITLE_BAR_INSET}`}
+        {...titleBarDrag}
+        className="flex w-[52px] shrink-0 flex-col items-center border-r border-border/70 bg-sidebar pb-2 text-sidebar-foreground"
       >
-        {onToggleSidebar && (
+        {OVERLAY_TITLE_BAR ? (
           <div
+            aria-hidden="true"
             {...titleBarDragDeep}
-            className={`flex w-full shrink-0 items-center justify-center border-b border-border/40 ${TOP_ROW}`}
-          >
-            <RailTooltip label={sidebarExpanded ? "Hide sidebar" : "Show sidebar"} hotkey="mod+B">
-              <button
-                type="button"
-                aria-label="Toggle sidebar"
-                aria-expanded={sidebarExpanded}
-                aria-controls="work-sidebar"
-                onClick={onToggleSidebar}
-                className={modeButtonClass(false)}
-              >
-                <Icon
-                  icon={sidebarExpanded ? PanelLeftIcon : SidebarLeftIcon}
-                  className="size-4"
-                  aria-hidden="true"
-                />
-              </button>
-            </RailTooltip>
-          </div>
+            className={`w-full shrink-0 border-b border-border/40 ${TOP_ROW}`}
+          />
+        ) : (
+          sidebarToggleButton && (
+            <div
+              {...titleBarDragDeep}
+              className={`flex w-full shrink-0 items-center justify-center border-b border-border/40 ${TOP_ROW}`}
+            >
+              {sidebarToggleButton}
+            </div>
+          )
         )}
 
         <div className="flex w-full flex-1 flex-col items-center gap-1 pt-2">
+          {OVERLAY_TITLE_BAR && sidebarToggleButton}
           {RAIL_MODES.map((item) => {
             const isActive = !attentionActive && !connectionsActive && activeMode === item.id;
             const showChannelDot = item.id === "channels" && hasUnreadChannels;

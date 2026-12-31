@@ -179,6 +179,7 @@ type App struct {
 	ProjectsStore    *projects.Store
 	Channels         *channels.Handler
 	ChannelsStore    *channels.Store
+	SwarmMonitor     *channels.SwarmMonitor
 	Machines         *machines.Handler
 	MachinesStore    *machines.Store
 	MachineTools     *machines.ToolHandler
@@ -673,6 +674,7 @@ func NewApp(
 		}
 	}
 	channelsHandler.WithMentionNotifier(mentionNotifyFn)
+	var channelDispatcher *channels.AgentDispatcher
 	if execution != nil {
 		profileLister := func(ctx context.Context, orgID, callerUserID string, callerIsAdmin bool) ([]channels.ProfileCandidate, error) {
 			rows, err := rtStore.ListProfiles(ctx, orgID, true)
@@ -722,12 +724,25 @@ func NewApp(
 				})
 			})
 		}
+		channelDispatcher = dispatcher
 		channelsHandler.WithAgentTrigger(dispatcher.Trigger())
 		channelsHandler.WithTaskRunner(dispatcher.TaskRunner())
 		channelsHandler.WithTaskCommentTrigger(dispatcher.TaskCommentTrigger())
+		channelsHandler.WithSwarmDispatcher(dispatcher)
 		channelsStore.SetTaskAutoDispatcher(dispatcher.AutoDispatcher())
 	}
 	machinesHandler.WithAlertPoster(&channelHarnessAlertPoster{store: channelsStore})
+
+	var swarmMonitor *channels.SwarmMonitor
+	if channelsStore != nil && machinesStore != nil {
+		prober := channels.NewMachineTelemetryRunProber(
+			machinesStore,
+			func(machineID string) bool {
+				return liveHub != nil && liveHub.MachineOnline(machineID)
+			},
+		)
+		swarmMonitor = channels.NewSwarmMonitor(channelsStore, prober, channelDispatcher, logger)
+	}
 
 	// 13. Threads HTTP handler wired to Restate and the Substrate Actor authenticator.
 	threadsHandler := threads.NewHandler(threadsStore, objects, cfg, turnRuntime, actorAuth)
@@ -758,8 +773,69 @@ func NewApp(
 	mcpAgg := mcp.NewAggregator(mcpStore, mcpClient, mcpPolicy, personalMCPResolver)
 	mcpHandler := mcp.NewHandler(mcpStore, mcpClient, mcpPolicy, cfg.APIURL).WithAggregator(mcpAgg)
 
+	internalKey := cfg.InternalKey
+	if internalKey == "" {
+		internalKey = cfg.GatewayInternalKey
+	}
+
 	// 16. Built-in Guild Actor MCP tools (/api/v1/internal/guild-tools).
 	guildToolsResolver := mcptools.ActorResolverFunc(func(r *http.Request) (*mcptools.ActorIdentity, error) {
+		if claims, ok := verifyExternalHarnessMCPToken(internalKey, r.Header.Get("Authorization")); ok {
+			id := &mcptools.ActorIdentity{
+				OrgID:     claims.OrgID,
+				UserID:    claims.UserID,
+				ChatID:    claims.ChatID,
+				ProfileID: claims.ProfileID,
+			}
+			if pool != nil {
+				if !crypto.IsUUID(claims.UserID) {
+					return nil, fmt.Errorf("external harness user inactive or missing")
+				}
+				var role, email, displayName string
+				if uerr := pool.QueryRow(r.Context(),
+					`SELECT COALESCE(role, ''), COALESCE(email, ''), COALESCE(display_name, '') FROM users WHERE id = $1::uuid AND org_id = $2::uuid AND active = true`,
+					claims.UserID, claims.OrgID,
+				).Scan(&role, &email, &displayName); uerr != nil {
+					return nil, fmt.Errorf("external harness user inactive or missing")
+				}
+				id.Role = strings.TrimSpace(role)
+				id.Email = strings.TrimSpace(email)
+				id.Label = firstNonEmptyStr(displayName, email)
+			}
+			var chatTitle string
+			if pool != nil && crypto.IsUUID(claims.ChatID) {
+				_ = pool.QueryRow(r.Context(),
+					`SELECT COALESCE(title, '') FROM chats WHERE id = $1::uuid AND org_id = $2::uuid`,
+					claims.ChatID, claims.OrgID,
+				).Scan(&chatTitle)
+			}
+			if claims.ProfileID != "" && rtStore != nil {
+				prof, perr := rtStore.GetProfileByID(r.Context(), claims.ProfileID)
+				if perr != nil || prof == nil || prof.OrgID != claims.OrgID {
+					return nil, errors.New("profile not found in org")
+				}
+				id.ProfileID = prof.ID
+				id.ProfileLabel = firstNonEmptyStr(chatTitle, prof.Label, prof.Slug)
+				applyProfileMCPPolicyToActor(id, prof.MCPPolicy)
+			} else if strings.TrimSpace(chatTitle) != "" {
+				id.ProfileLabel = strings.TrimSpace(chatTitle)
+			}
+			if pool != nil && crypto.IsUUID(claims.ChatID) && projectsStore != nil {
+				var pid *string
+				if err := pool.QueryRow(r.Context(),
+					`SELECT COALESCE(
+					   (SELECT NULLIF(tc.payload->>'project_id', '') FROM turn_commands tc
+					    WHERE tc.chat_id = c.id AND tc.status = 'running'
+					    ORDER BY tc.position DESC LIMIT 1),
+					   c.project_id::text
+					 ) FROM chats c WHERE c.id = $1 AND c.org_id = $2`,
+					claims.ChatID, claims.OrgID,
+				).Scan(&pid); err == nil && pid != nil && crypto.IsUUID(*pid) {
+					id.ProjectID = *pid
+				}
+			}
+			return id, nil
+		}
 		scope, err := resolveActorSessionScope(r.Context(), pool, actorAuth, controlAudience, r.Header.Get("Authorization"))
 		if err != nil {
 			return nil, err
@@ -825,7 +901,11 @@ func NewApp(
 	}
 	mcpToolsHandler.WithRoutines(&orchestratedRoutineService{store: routinesStore, orchestrator: orchestrator})
 	mcpToolsHandler.WithChannelTasks(channelsStore)
+	mcpToolsHandler.WithTaskSwarm(channelsStore, channelDispatcher)
 	mcpToolsHandler.WithAgentMemory(rtStore)
+	mcpToolsHandler.WithMachines(machinesStore, func(machineID string) bool {
+		return liveHub != nil && liveHub.MachineOnline(machineID)
+	})
 	routinesHandler := routines.NewHandler(
 		routinesStore,
 		orchestrator,
@@ -880,11 +960,12 @@ func NewApp(
 		return sess.OrgID, sess.UserID, true
 	}
 	liveHub.CanViewChat = func(ctx context.Context, orgID, userID, role, chatID string) bool {
-		sess, err := threadsStore.GetSessionByChatID(ctx, chatID)
-		if err != nil || sess == nil || sess.OrgID != orgID {
-			return false
-		}
-		return sess.UserID == userID || role == "admin"
+		_, err := threadsStore.GetChat(ctx, orgID, chatID, &auth.User{
+			ID:    userID,
+			OrgID: orgID,
+			Role:  role,
+		})
+		return err == nil
 	}
 	providers := buildSnapshotProviders(
 		pool,
@@ -967,6 +1048,13 @@ func NewApp(
 			return nil, err
 		}
 		return json.Marshal(tasks)
+	}
+	providers.ChannelMentions = func(ctx context.Context, orgID, userID string) (json.RawMessage, error) {
+		mentions, err := channelsStore.ListUnreadMentions(ctx, orgID, userID)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(mentions)
 	}
 	providers.CanViewSpace = func(ctx context.Context, orgID, userID, spaceID string) (bool, error) {
 		if spacesSvc == nil {
@@ -1064,6 +1152,8 @@ func NewApp(
 	accessHandler.RegisterRoutes(apiMux)
 	projectsHandler.RegisterRoutes(apiMux)
 	channelsHandler.RegisterRoutes(apiMux)
+	channelsHandler.RegisterSwarmRoutes(apiMux)
+	channelsHandler.RegisterBoardRoutes(apiMux)
 	machinesHandler.RegisterRoutes(apiMux)
 	machinesHandler.RegisterAdminRoutes(apiMux, authHandler.RequireAdmin)
 	threadsHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
@@ -1126,10 +1216,6 @@ func NewApp(
 
 	dispatchWG := &sync.WaitGroup{}
 	internalMux := http.NewServeMux()
-	internalKey := cfg.InternalKey
-	if internalKey == "" {
-		internalKey = cfg.GatewayInternalKey
-	}
 	newMCPInternalHandler(internalKey, mcpToolsHandler, skillsSvc, internalActorResolver(authStore), logger).RegisterRoutes(internalMux)
 	if adapter != nil {
 		clientToolTimeout := defaultClientToolTimeout
@@ -1137,7 +1223,7 @@ func NewApp(
 			clientToolTimeout = time.Duration(cfg.ClientToolTimeoutMs) * time.Millisecond
 		}
 		registerWorkerCallbacks(internalMux, internalKey, adapter.Ingress, pool, authStore, rtStore, machineTools, mcpToolsHandler, pushNotifier, logger, skillsSvc, projectsStore, mcpAgg, clientToolTimeout, dispatchWG, opt.bus)
-		registerExternalHarnessCallbacks(internalMux, internalKey, pool, liveHub, execPol, opt.bus, logger)
+		registerExternalHarnessCallbacks(internalMux, internalKey, cfg.APIURL, pool, liveHub, execPol, opt.bus, logger)
 	}
 	root := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/internal/") {
@@ -1210,6 +1296,7 @@ func NewApp(
 		ProjectsStore:    projectsStore,
 		Channels:         channelsHandler,
 		ChannelsStore:    channelsStore,
+		SwarmMonitor:     swarmMonitor,
 		Machines:         machinesHandler,
 		MachinesStore:    machinesStore,
 		MachineTools:     machineTools,
@@ -1292,6 +1379,14 @@ func (a *App) Start(ctx context.Context) error {
 	if a.TurnRuntime != nil {
 		a.reconcileLegacyTurns(bgCtx)
 		a.bootstrapRestateRoutines(bgCtx)
+	}
+
+	if a.SwarmMonitor != nil {
+		a.bgWG.Add(1)
+		go func() {
+			defer a.bgWG.Done()
+			a.SwarmMonitor.Run(bgCtx)
+		}()
 	}
 
 	return nil
@@ -1883,7 +1978,8 @@ func (r *channelHeadlessRunner) RunProfile(ctx context.Context, orgID, callerUse
 		OIDCRoles:     append([]string(nil), u.OIDCRoles...),
 	}
 
-	cmd, _, err := r.execution.CreateRun(ctx, orgID, callerUserID, "", profileSlug, prompt, nil, true, metadata, principal)
+	resumeChatID := strings.TrimSpace(metadata["chat_id"])
+	cmd, _, err := r.execution.CreateRun(ctx, orgID, callerUserID, resumeChatID, profileSlug, prompt, nil, true, metadata, principal)
 	if err != nil {
 		return channels.HeadlessRunResult{}, err
 	}
@@ -1943,5 +2039,124 @@ pollFallback:
 			return channels.HeadlessRunResult{}, ctx.Err()
 		case <-ticker.C:
 		}
+	}
+}
+
+var builtinOrchestrationGuildTools = []string{
+	"list_machines",
+	"list_swarms",
+	"list_boards",
+	"channel_read_messages",
+	"channel_post_message",
+	"task_comment_post",
+	"channel_tasks_list",
+	"channel_task_create",
+	"channel_task_claim",
+	"channel_task_update",
+	"task_swarm_roster",
+	"task_swarm_spawn_worker",
+	"task_swarm_post",
+	"task_swarm_read",
+	"task_swarm_set_status",
+}
+
+// applyProfileMCPPolicyToActor projects a Work Profile's MCPPolicy (Mode, Integrations,
+// ToolAllowlist, ToolDenylist, and Include* toggles) onto an mcptools.ActorIdentity so
+// external-harness guild-tools requests enforce the exact same tool policy as Restate workers.
+func applyProfileMCPPolicyToActor(id *mcptools.ActorIdentity, policy runtime.MCPPolicy) {
+	if id == nil {
+		return
+	}
+	if policy.IncludeGuildHistoryTools != nil && !*policy.IncludeGuildHistoryTools {
+		id.DisableHistoryTools = true
+	}
+	if policy.IncludeAppTools != nil && !*policy.IncludeAppTools {
+		id.DisableAppTools = true
+	}
+	if policy.IncludeSpaceTools != nil && !*policy.IncludeSpaceTools {
+		id.DisableSpaceTools = true
+	}
+
+	denylist := make([]string, 0, len(policy.ToolDenylist))
+	for _, entry := range policy.ToolDenylist {
+		if trimmed := strings.TrimSpace(entry); trimmed != "" {
+			denylist = append(denylist, trimmed)
+		}
+	}
+	allowlist := make([]string, 0, len(policy.ToolAllowlist))
+	for _, entry := range policy.ToolAllowlist {
+		trimmed := strings.TrimSpace(entry)
+		if trimmed == "" {
+			continue
+		}
+		if neg, ok := strings.CutPrefix(trimmed, "!"); ok {
+			if neg = strings.TrimSpace(neg); neg != "" {
+				denylist = append(denylist, neg)
+			}
+			continue
+		}
+		allowlist = append(allowlist, trimmed)
+	}
+
+	var integrationsConfigured, guildToolsListed bool
+	for _, raw := range policy.Integrations {
+		item := strings.TrimSpace(raw)
+		if item == "" {
+			continue
+		}
+		integrationsConfigured = true
+		if item == "guild-tools" || item == "*" || mcp.ToolMatchesPattern(item, "guild-tools", "*") {
+			guildToolsListed = true
+		}
+	}
+
+	denyAll := func() {
+		id.DisableHistoryTools = true
+		id.DisableAppTools = true
+		id.DisableSpaceTools = true
+		id.ToolAllowlist = []string{mcp.DenyAllToolAllowlistSentinel}
+		id.ToolDenylist = denylist
+	}
+	allowOrchestrationOnly := func() {
+		restricted := make([]string, 0, len(builtinOrchestrationGuildTools))
+		for _, toolName := range builtinOrchestrationGuildTools {
+			if mcp.ToolPermitted(allowlist, nil, "guild-tools", toolName) {
+				restricted = append(restricted, toolName)
+			}
+		}
+		if len(restricted) == 0 {
+			id.ToolAllowlist = []string{mcp.DenyAllToolAllowlistSentinel}
+		} else {
+			id.ToolAllowlist = restricted
+		}
+		id.ToolDenylist = denylist
+	}
+
+	switch strings.ToLower(strings.TrimSpace(policy.Mode)) {
+	case "none":
+		denyAll()
+	case "denylist":
+		if guildToolsListed {
+			denyAll()
+		} else {
+			id.ToolAllowlist = allowlist
+			id.ToolDenylist = denylist
+		}
+	case "allowlist", "selected":
+		if guildToolsListed {
+			id.ToolAllowlist = allowlist
+			id.ToolDenylist = denylist
+		} else {
+			allowOrchestrationOnly()
+		}
+	case "", "all", "all_allowed":
+		if !integrationsConfigured || guildToolsListed {
+			id.ToolAllowlist = allowlist
+			id.ToolDenylist = denylist
+		} else {
+			allowOrchestrationOnly()
+		}
+	default:
+		denyAll()
 	}
 }

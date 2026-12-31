@@ -4,6 +4,7 @@
 // actions. Resets on sign-out via `createStore`.
 
 import type { ChannelMessage, ChannelSummary } from "../../lib/api/channels";
+import { registerSessionReset } from "../../lib/session-reset";
 import { createStore } from "../../lib/store";
 
 export interface ChannelStatePayload {
@@ -39,16 +40,66 @@ const INITIAL_STATE: ChannelsStoreState = {
 };
 
 const EMPTY_MESSAGES: ChannelMessage[] = [];
+const OPTIMISTIC_STALE_MS = 30_000;
+const OPTIMISTIC_MATCH_WINDOW_MS = 60_000;
 
 export const channelsStore = createStore<ChannelsStoreState>(INITIAL_STATE);
 
-/** Deduplicates messages by `id` and confirmed positive `seq`, keeping ascending `seq` order. */
+/** Channel currently open and attended by the viewer (messages in it do not bump unread). */
+let activeChannelId: string | null = null;
+/** Signed-in viewer's user ID (own messages never bump unread). */
+let viewerUserId: string | null = null;
+/** Highest locally-read message seq per channel so out-of-order `channel_list` frames cannot re-light unread badges. */
+let localReadSeqByChannel: Record<string, number> = {};
+
+registerSessionReset(() => {
+  activeChannelId = null;
+  viewerUserId = null;
+  localReadSeqByChannel = {};
+});
+
+/** Marks which channel is currently open and actively viewed (null when hidden, blurred, or on another surface). */
+export function setActiveChannelId(channelId: string | null): void {
+  activeChannelId = channelId;
+}
+
+/** Records the signed-in viewer's user ID so their own echoed messages do not bump unread counts. */
+export function setChannelsViewerUserId(userId: string | null): void {
+  viewerUserId = userId;
+}
+
+function isFreshOptimisticMessage(msg: ChannelMessage, nowMs: number): boolean {
+  if (msg.seq > 0) return false;
+  const ts = Date.parse(msg.created_at);
+  if (!Number.isFinite(ts)) return false;
+  return nowMs - ts <= OPTIMISTIC_STALE_MS;
+}
+
+function optimisticMatchesConfirmed(optimistic: ChannelMessage, confirmed: ChannelMessage): boolean {
+  if (optimistic.seq > 0 || confirmed.seq <= 0) return false;
+  if (optimistic.id === confirmed.id) return true;
+  if ((optimistic.author_user_id ?? null) !== (confirmed.author_user_id ?? null)) return false;
+  if (optimistic.body !== confirmed.body) return false;
+  if ((optimistic.parent_message_id ?? null) !== (confirmed.parent_message_id ?? null)) return false;
+  const optTs = Date.parse(optimistic.created_at);
+  const confTs = Date.parse(confirmed.created_at);
+  if (Number.isFinite(optTs) && Number.isFinite(confTs)) {
+    return Math.abs(confTs - optTs) <= OPTIMISTIC_MATCH_WINDOW_MS;
+  }
+  return true;
+}
+
+/** Deduplicates messages by `id` and confirmed positive `seq`, dropping matching
+ *  pending optimistic messages when a confirmed message arrives, and keeping
+ *  ascending `seq` order. */
 export function mergeChannelMessages(
   existing: readonly ChannelMessage[],
   incoming: readonly ChannelMessage[],
 ): ChannelMessage[] {
   const byId = new Map<string, ChannelMessage>();
   const seqToId = new Map<number, string>();
+  const existingConfirmedIds = new Set<string>();
+  const existingConfirmedSeqs = new Set<number>();
 
   const put = (msg: ChannelMessage) => {
     if (msg.seq > 0) {
@@ -61,8 +112,29 @@ export function mergeChannelMessages(
     byId.set(msg.id, msg);
   };
 
-  for (const msg of existing) put(msg);
-  for (const msg of incoming) put(msg);
+  for (const msg of existing) {
+    put(msg);
+    if (msg.seq > 0) {
+      existingConfirmedIds.add(msg.id);
+      existingConfirmedSeqs.add(msg.seq);
+    }
+  }
+
+  for (const msg of incoming) {
+    if (msg.seq > 0 && !existingConfirmedIds.has(msg.id) && !existingConfirmedSeqs.has(msg.seq)) {
+      let matchedOptimisticId: string | null = null;
+      for (const cand of byId.values()) {
+        if (cand.seq <= 0 && optimisticMatchesConfirmed(cand, msg)) {
+          matchedOptimisticId = cand.id;
+          break;
+        }
+      }
+      if (matchedOptimisticId !== null) {
+        byId.delete(matchedOptimisticId);
+      }
+    }
+    put(msg);
+  }
 
   return [...byId.values()].sort((a, b) => {
     const aPending = a.seq <= 0;
@@ -90,6 +162,7 @@ function updateChannelLastActivity(
   channels: ChannelSummary[] | null,
   channelId: string,
   messages: readonly ChannelMessage[],
+  unreadDelta = 0,
 ): ChannelSummary[] | null {
   if (channels === null || messages.length === 0) return channels;
   let maxSeq = 0;
@@ -103,6 +176,7 @@ function updateChannelLastActivity(
       ? {
           ...ch,
           last_seq: Math.max(ch.last_seq, maxSeq),
+          unread_count: unreadDelta > 0 ? ch.unread_count + unreadDelta : ch.unread_count,
           last_message_at:
             !ch.last_message_at || (maxTime !== "" && maxTime > ch.last_message_at)
               ? maxTime || ch.last_message_at
@@ -156,25 +230,38 @@ function bumpParentReplyStats(
   return changed ? next : [...topLevel];
 }
 
+function sanitizeChannelUnread(ch: ChannelSummary): ChannelSummary {
+  if (ch.unread_count <= 0) return ch;
+  const hasLocalRead = Object.prototype.hasOwnProperty.call(localReadSeqByChannel, ch.id);
+  if (ch.id === activeChannelId || (hasLocalRead && localReadSeqByChannel[ch.id] >= ch.last_seq)) {
+    return { ...ch, unread_count: 0 };
+  }
+  return ch;
+}
+
 /** Applies a `channel_list` server frame. */
 export function applyChannelList(channels: ChannelSummary[]): void {
+  const nextChannels = channels.map(sanitizeChannelUnread);
   channelsStore.update((prev) => ({
     ...prev,
-    channels,
+    channels: nextChannels,
   }));
 }
 
 /** Applies a `channel_state` server frame (initial sync or reconnect). */
 export function applyChannelState(payload: ChannelStatePayload): void {
   const { channel, messages, has_more } = payload;
+  const nowMs = Date.now();
   channelsStore.update((prev) => {
     const topLevelIncoming = messages.filter((m) => !m.parent_message_id);
     const repliesIncoming = messages.filter((m) => Boolean(m.parent_message_id));
 
     const existing = prev.messagesByChannel[channel.id] ?? EMPTY_MESSAGES;
-    // Preserve any local optimistic messages (seq <= 0) that have not yet been echoed.
+    // Preserve only fresh local optimistic messages (seq <= 0, <= 30s old) not yet echoed.
     const confirmedIds = new Set(topLevelIncoming.map((m) => m.id));
-    const pendingOptimistic = existing.filter((m) => m.seq <= 0 && !confirmedIds.has(m.id));
+    const pendingOptimistic = existing.filter(
+      (m) => isFreshOptimisticMessage(m, nowMs) && !confirmedIds.has(m.id),
+    );
     const merged = mergeChannelMessages(pendingOptimistic, topLevelIncoming);
 
     let nextRepliesByRoot = prev.repliesByRoot;
@@ -188,14 +275,29 @@ export function applyChannelState(payload: ChannelStatePayload): void {
         grouped.set(parentId, list);
       }
       for (const [parentId, list] of grouped) {
-        const prevReplies = nextRepliesByRoot[parentId] ?? EMPTY_MESSAGES;
+        const prevReplies = (nextRepliesByRoot[parentId] ?? EMPTY_MESSAGES).filter(
+          (m) => m.seq > 0 || isFreshOptimisticMessage(m, nowMs),
+        );
         nextRepliesByRoot[parentId] = mergeChannelMessages(prevReplies, list);
+      }
+    }
+
+    let nextLoadedRepliesByRoot = prev.loadedRepliesByRoot;
+    for (const msg of topLevelIncoming) {
+      if (
+        prev.loadedRepliesByRoot[msg.id] &&
+        (msg.reply_count ?? 0) > (nextRepliesByRoot[msg.id]?.length ?? 0)
+      ) {
+        if (nextLoadedRepliesByRoot === prev.loadedRepliesByRoot) {
+          nextLoadedRepliesByRoot = { ...prev.loadedRepliesByRoot };
+        }
+        nextLoadedRepliesByRoot[msg.id] = false;
       }
     }
 
     return {
       ...prev,
-      channels: upsertChannelInList(prev.channels, channel),
+      channels: upsertChannelInList(prev.channels, sanitizeChannelUnread(channel)),
       messagesByChannel: {
         ...prev.messagesByChannel,
         [channel.id]: merged,
@@ -209,14 +311,29 @@ export function applyChannelState(payload: ChannelStatePayload): void {
         [channel.id]: true,
       },
       repliesByRoot: nextRepliesByRoot,
+      loadedRepliesByRoot: nextLoadedRepliesByRoot,
     };
   });
 }
 
+export interface ApplyChannelMessagesOptions {
+  activeChannelId?: string | null;
+  viewerUserId?: string | null;
+}
+
 /** Applies a live `channel_messages` server frame, separating top-level messages from thread replies. */
-export function applyChannelMessages(payload: ChannelMessagesPayload): void {
+export function applyChannelMessages(
+  payload: ChannelMessagesPayload,
+  options?: ApplyChannelMessagesOptions,
+): void {
   const { channel_id, messages } = payload;
   if (messages.length === 0) return;
+  const effectiveActiveId =
+    options?.activeChannelId !== undefined ? options.activeChannelId : activeChannelId;
+  const effectiveViewerId =
+    options?.viewerUserId !== undefined ? options.viewerUserId : viewerUserId;
+  const isActive = effectiveActiveId === channel_id;
+
   channelsStore.update((prev) => {
     const topLevelIncoming: ChannelMessage[] = [];
     const repliesByParent = new Map<string, ChannelMessage[]>();
@@ -232,6 +349,38 @@ export function applyChannelMessages(payload: ChannelMessagesPayload): void {
     }
 
     const existingTop = prev.messagesByChannel[channel_id] ?? EMPTY_MESSAGES;
+    const channelSummary = prev.channels?.find((c) => c.id === channel_id) ?? null;
+
+    let unreadDelta = 0;
+    if (!isActive && channelSummary !== null) {
+      const existingConfirmedIds = new Set<string>();
+      const existingConfirmedSeqs = new Set<number>();
+      for (const m of existingTop) {
+        if (m.seq > 0) {
+          existingConfirmedIds.add(m.id);
+          existingConfirmedSeqs.add(m.seq);
+        }
+      }
+      for (const parentId of repliesByParent.keys()) {
+        for (const r of prev.repliesByRoot[parentId] ?? EMPTY_MESSAGES) {
+          if (r.seq > 0) {
+            existingConfirmedIds.add(r.id);
+            existingConfirmedSeqs.add(r.seq);
+          }
+        }
+      }
+      const countedSeqs = new Set<number>();
+      for (const m of messages) {
+        if (m.seq <= 0) continue;
+        if (m.seq <= channelSummary.last_seq) continue;
+        if (existingConfirmedIds.has(m.id) || existingConfirmedSeqs.has(m.seq)) continue;
+        if (countedSeqs.has(m.seq)) continue;
+        if (effectiveViewerId && m.author_user_id === effectiveViewerId) continue;
+        countedSeqs.add(m.seq);
+        unreadDelta += 1;
+      }
+    }
+
     let nextTop =
       topLevelIncoming.length > 0 ? mergeChannelMessages(existingTop, topLevelIncoming) : existingTop;
 
@@ -259,7 +408,7 @@ export function applyChannelMessages(payload: ChannelMessagesPayload): void {
       }
     }
 
-    const channels = updateChannelLastActivity(prev.channels, channel_id, messages);
+    const channels = updateChannelLastActivity(prev.channels, channel_id, messages, unreadDelta);
     return {
       ...prev,
       channels,
@@ -456,6 +605,7 @@ export function upsertChannelSummary(channel: ChannelSummary): void {
 
 /** Removes a deleted channel locally. */
 export function removeChannelSummary(channelId: string): void {
+  delete localReadSeqByChannel[channelId];
   channelsStore.update((prev) => {
     const removedMessages = prev.messagesByChannel[channelId] ?? EMPTY_MESSAGES;
     const nextMessages = { ...prev.messagesByChannel };
@@ -485,12 +635,15 @@ export function removeChannelSummary(channelId: string): void {
 }
 
 /** Clears unread count locally once a read cursor has been sent. */
-export function markChannelReadLocal(channelId: string, seq: number): void {
+export function markChannelReadLocal(channelId: string, seq?: number): void {
+  const currentChannel = channelsStore.get().channels?.find((c) => c.id === channelId);
+  const effectiveSeq = seq ?? currentChannel?.last_seq ?? 0;
+  localReadSeqByChannel[channelId] = Math.max(localReadSeqByChannel[channelId] ?? 0, effectiveSeq);
   channelsStore.update((prev) => {
     if (!prev.channels) return prev;
     let changed = false;
     const next = prev.channels.map((ch) => {
-      if (ch.id === channelId && ch.unread_count > 0 && seq >= ch.last_seq) {
+      if (ch.id === channelId && ch.unread_count > 0 && localReadSeqByChannel[channelId] >= ch.last_seq) {
         changed = true;
         return { ...ch, unread_count: 0 };
       }
@@ -500,8 +653,28 @@ export function markChannelReadLocal(channelId: string, seq: number): void {
   });
 }
 
+/** Marks cached channel and thread-reply views stale so reconnects re-fetch without wiping rendered messages. */
+export function invalidateChannelLoadFlags(): void {
+  channelsStore.update((prev) => {
+    if (
+      Object.keys(prev.loadedByChannel).length === 0 &&
+      Object.keys(prev.loadedRepliesByRoot).length === 0
+    ) {
+      return prev;
+    }
+    return {
+      ...prev,
+      loadedByChannel: {},
+      loadedRepliesByRoot: {},
+    };
+  });
+}
+
 /** Resets all channel state (called on sign-out / workspace switch). */
 export function resetChannelsStore(): void {
+  activeChannelId = null;
+  viewerUserId = null;
+  localReadSeqByChannel = {};
   channelsStore.reset();
 }
 

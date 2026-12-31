@@ -43,6 +43,7 @@ export function JsonView({
   if (parsed === undefined) {
     return (
       <pre
+        data-scrollable
         className={cn(
           "overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/30 p-3 font-mono text-sm leading-snug text-foreground",
           maxHeight,
@@ -60,6 +61,7 @@ export function JsonView({
           {value.length.toLocaleString()} characters. The JSON tree is off for large payloads.
         </p>
         <pre
+          data-scrollable
           className={cn(
             "overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/30 p-3 font-mono text-sm leading-snug",
             maxHeight,
@@ -99,7 +101,7 @@ export function JsonView({
           </button>
         </div>
       )}
-      <div className={cn("overflow-auto p-3 font-mono text-sm leading-snug text-foreground", maxHeight)}>
+      <div data-scrollable className={cn("overflow-auto p-3 font-mono text-sm leading-snug text-foreground", maxHeight)}>
         <JsonNode value={parsed} depth={0} name={null} arrayIndex={false} isLast mode={mode} revision={revision} />
       </div>
     </div>

@@ -152,10 +152,10 @@ export function FolderBrowser({
           }
         }}
         placeholder={homeLinux ? "~" : "/"}
-        className="w-full min-w-0 rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm"
+        className="w-full min-w-0 rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm outline-none"
         title="Type a path (~ = home), Enter to jump in"
       />
-      <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto text-sm">
+      <div data-scrollable className="flex min-w-0 items-center gap-0.5 overflow-x-auto text-sm">
         {crumbs.map((c, i) => (
           <span key={c.path} className="flex shrink-0 items-center">
             {i > 0 && <Icon icon={ArrowRight01Icon} className="size-3 text-muted-foreground/50" />}
@@ -181,7 +181,7 @@ export function FolderBrowser({
           </button>
         )}
       </div>
-      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-none rounded-md border border-border">
+      <div data-scrollable className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-none rounded-md border border-border">
         {state.entries === null && !state.error && <SkeletonRows />}
         {state.error && (
           <div className="p-3 text-muted-foreground">

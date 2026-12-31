@@ -13,7 +13,7 @@ export function MobileNavBar({ onOpenDrawer, title }: { onOpenDrawer: () => void
   return (
     <header
       {...titleBarDragDeep}
-      className={`flex items-center gap-2 border-b border-border px-3 py-2.5 pt-[max(0.625rem,env(safe-area-inset-top))] text-sm ${TITLE_BAR_FIXED} ${TRAFFIC_LIGHTS_INSET} ${CAPTION_BUTTONS_INSET}`}
+      className={`flex min-h-11 shrink-0 items-center gap-2 border-b border-border px-3 py-1 pt-[max(0.25rem,env(safe-area-inset-top))] text-sm ${TITLE_BAR_FIXED} ${TRAFFIC_LIGHTS_INSET} ${CAPTION_BUTTONS_INSET}`}
     >
       <div className="flex shrink-0 items-center gap-0.5">
         <Button
@@ -52,19 +52,22 @@ export function MobileNavBar({ onOpenDrawer, title }: { onOpenDrawer: () => void
   );
 }
 
-/** A route page under the mobile bar. */
+/** A route page under the optional mobile bar. Views that render their own
+ *  44px TOP_ROW header pass `ownHeader` so mobile never stacks two bars. */
 export function RoutePage({
   title,
   onOpenDrawer,
+  ownHeader = false,
   children,
 }: {
   title?: string;
   onOpenDrawer?: () => void;
+  ownHeader?: boolean;
   children: ReactNode;
 }) {
   return (
     <section aria-label={title} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background text-sm">
-      {onOpenDrawer && <MobileNavBar onOpenDrawer={onOpenDrawer} />}
+      {!ownHeader && onOpenDrawer && <MobileNavBar onOpenDrawer={onOpenDrawer} title={title} />}
       {children}
     </section>
   );

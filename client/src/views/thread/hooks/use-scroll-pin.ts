@@ -174,7 +174,10 @@ export function useScrollPin(input: {
   );
 
   useLayoutEffect(() => {
-    if (!composerEl) return;
+    if (!composerEl) {
+      setComposerH(0);
+      return;
+    }
     const ro = new ResizeObserver(() => setComposerH(composerEl.offsetHeight));
     ro.observe(composerEl);
     setComposerH(composerEl.offsetHeight);

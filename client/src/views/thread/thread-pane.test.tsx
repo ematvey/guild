@@ -5,8 +5,10 @@
 import { createRef } from "react";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
+import type { ThreadType } from "../../lib/api/chats";
 import type { TurnPhase } from "../../lib/thread-events";
 import type { RenderBlock } from "../../lib/thread-reducer";
+import { MESSAGE_BODY_CLASS, MessageMarkdown } from "../markdown";
 import { ThreadPane } from "./thread-pane";
 
 const blocks: RenderBlock[] = [
@@ -40,6 +42,7 @@ function render(
   busy: boolean,
   opts?: {
     blocks?: RenderBlock[];
+    threadType?: ThreadType;
     hasMore?: boolean;
     phase?: TurnPhase | null;
     phaseStartedAt?: number | null;
@@ -55,6 +58,7 @@ function render(
       blocks={opts?.blocks ?? blocks}
       loading={false}
       viewChatId="chat"
+      threadType={opts?.threadType}
       navigating={false}
       hasMore={opts?.hasMore ?? false}
       loadingEarlier={false}
@@ -252,5 +256,56 @@ describe("ThreadPane automated trigger messages", () => {
     const html = render(false, { blocks: metaBlocks });
     expect(html).toContain('data-automated-trigger="true"');
     expect(html).toContain("Routine trigger");
+  });
+
+  it("renders plain-text user_message in a routine thread as a Routine trigger", () => {
+    const routineBlocks: RenderBlock[] = [
+      {
+        kind: "user",
+        text: "Summarize unread emails from the last 24 hours and highlight anything urgent.",
+        key: "u-routine-hist",
+        eventId: "00000000-0000-4000-8000-000000000012",
+        ts: "2026-10-15T12:00:00.000Z",
+      },
+      { kind: "text", text: "Here is your morning email digest.", key: "x-routine-hist", ts: "2026-10-15T12:00:05.000Z" },
+    ];
+    const html = render(false, { blocks: routineBlocks, threadType: "routine" });
+    expect(html).toContain('data-automated-trigger="true"');
+    expect(html).toContain("Routine trigger");
+    expect(html).not.toContain("ml-auto w-fit max-w-[80%]");
+  });
+
+  it("renders plain-text user_message in a subagent thread as a Subagent dispatch", () => {
+    const subagentBlocks: RenderBlock[] = [
+      {
+        kind: "user",
+        text: "Inspect the logs and report root cause.",
+        key: "u-sub-hist",
+        eventId: "00000000-0000-4000-8000-000000000013",
+        ts: "2026-10-15T12:00:00.000Z",
+      },
+    ];
+    const html = render(false, { blocks: subagentBlocks, threadType: "subagent" });
+    expect(html).toContain('data-automated-trigger="true"');
+    expect(html).toContain("Subagent dispatch");
+    expect(html).not.toContain("ml-auto w-fit max-w-[80%]");
+  });
+});
+
+describe("MESSAGE_BODY_CLASS and MessageMarkdown cn() merging", () => {
+  it("omits hardcoded text-foreground so dark-mode --chat-foreground is preserved and merges overrides cleanly", () => {
+    expect(MESSAGE_BODY_CLASS).not.toContain("text-foreground");
+    const html = renderToStaticMarkup(
+      <MessageMarkdown className="space-y-2.5 text-xs leading-relaxed text-muted-foreground">
+        Hello world
+      </MessageMarkdown>,
+    );
+    expect(html).toContain("space-y-2.5");
+    expect(html).not.toContain("space-y-4");
+    expect(html).toContain("text-xs");
+    expect(html).not.toContain("text-base");
+    expect(html).toContain("leading-relaxed");
+    expect(html).not.toContain("leading-[1.85]");
+    expect(html).toContain("text-muted-foreground");
   });
 });

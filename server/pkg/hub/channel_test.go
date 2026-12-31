@@ -294,12 +294,14 @@ func TestFeedForwarder_ChannelTasksSyncAndLiveNotify(t *testing.T) {
 	feed.Start()
 	defer feed.Close()
 
-	// 1. Sync Alice into channelID: channel_tasks is sent after channel_state inside sync_begin..sync_done.
+	// 1. Sync Alice into channelID: global channel_tasks is hydrated on connect AND
+	// channel-scoped channel_tasks is sent after channel_state inside sync_begin..sync_done.
 	if err := feed.SyncMember(ctx, aliceMember, aliceUser, hub.SyncRequest{ChannelID: channelID}); err != nil {
 		t.Fatalf("SyncMember(alice): %v", err)
 	}
 	items, _, _, _, _, _ := aliceSink.Drain()
 	beginIdx, stateIdx, tasksIdx, doneIdx := -1, -1, -1, -1
+	var sawGlobalOnHydrate bool
 	for i, it := range items {
 		switch it.Frame.Type {
 		case "sync_begin":
@@ -309,6 +311,9 @@ func TestFeedForwarder_ChannelTasksSyncAndLiveNotify(t *testing.T) {
 		case "channel_state":
 			stateIdx = i
 		case "channel_tasks":
+			if it.Frame.ChannelID == "" && string(it.Frame.Tasks) == string(globalTasksPayload) {
+				sawGlobalOnHydrate = true
+			}
 			if it.Frame.ChannelID == channelID && string(it.Frame.Tasks) == string(tasksPayload) {
 				tasksIdx = i
 			}
@@ -317,6 +322,9 @@ func TestFeedForwarder_ChannelTasksSyncAndLiveNotify(t *testing.T) {
 				doneIdx = i
 			}
 		}
+	}
+	if !sawGlobalOnHydrate {
+		t.Fatalf("expected global channel_tasks snapshot during connect hydration")
 	}
 	if beginIdx < 0 || stateIdx < 0 || tasksIdx < 0 || doneIdx < 0 {
 		t.Fatalf("expected sync_begin, channel_state, channel_tasks, sync_done; got indices begin=%d state=%d tasks=%d done=%d",
@@ -330,6 +338,8 @@ func TestFeedForwarder_ChannelTasksSyncAndLiveNotify(t *testing.T) {
 	// 2. Live guild_channel_tasks notify with channel_id pushes channel-scoped channel_tasks
 	// to work sockets viewing channelID AND global (channel_id: null) channel_tasks to all
 	// connected work sockets in the org, querying once per user.
+	globalQueryCount[aliceID] = 0
+	globalQueryCount[bobID] = 0
 	tasksPayload = json.RawMessage(`[{"id":"` + taskID + `","channel_id":"` + channelID + `","project_id":null,"title":"Triage backlog","status":"in_progress"}]`)
 	if err := db.Notify(ctx, nil, "guild_channel_tasks", `{"org_id":"`+orgID+`","channel_id":"`+channelID+`","project_id":"","task_id":"`+taskID+`"}`); err != nil {
 		t.Fatalf("db.Notify(guild_channel_tasks): %v", err)
@@ -455,6 +465,379 @@ func TestFeedForwarder_ChannelTasksSyncAndLiveNotify(t *testing.T) {
 	for _, it := range ctrlItems {
 		if it.Frame.Type == "channel_tasks" {
 			t.Fatalf("control socket must not receive global channel_tasks")
+		}
+	}
+}
+
+func TestFeedForwarder_ChannelMentionsAndWorkspaceSync(t *testing.T) {
+	ctx := context.Background()
+	b, _ := bustest.Start(t)
+	nh := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(nh.Close)
+	if err := nh.WaitReady(ctx); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+	resetBus := db.SetDefaultBus(b)
+	t.Cleanup(resetBus)
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	bobID := crypto.UUIDv7()
+	boardID := crypto.UUIDv7()
+
+	liveHub := hub.NewLiveHub()
+	t.Cleanup(liveHub.Close)
+
+	aliceSink := hub.NewSocketSink("work", nil)
+	aliceMember := &hub.LiveMember{
+		ConnID:  "conn-mentions-alice",
+		UserID:  aliceID,
+		OrgID:   orgID,
+		Sink:    aliceSink,
+		Surface: "work",
+	}
+	aliceUser := &auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "member"}
+	aliceMember.SetUser(aliceUser)
+	liveHub.RegisterMember(aliceMember)
+	defer liveHub.UnregisterMember(aliceID, "conn-mentions-alice")
+
+	bobSink := hub.NewSocketSink("work", nil)
+	bobMember := &hub.LiveMember{
+		ConnID:  "conn-mentions-bob",
+		UserID:  bobID,
+		OrgID:   orgID,
+		Sink:    bobSink,
+		Surface: "work",
+	}
+	bobUser := &auth.User{ID: bobID, OrgID: orgID, Email: "bob@example.com", Role: "member"}
+	bobMember.SetUser(bobUser)
+	liveHub.RegisterMember(bobMember)
+	defer liveHub.UnregisterMember(bobID, "conn-mentions-bob")
+
+	controlSink := hub.NewSocketSink("control", nil)
+	controlMember := &hub.LiveMember{
+		ConnID:  "conn-mentions-control",
+		UserID:  aliceID,
+		OrgID:   orgID,
+		Sink:    controlSink,
+		Surface: "control",
+	}
+	controlMember.SetUser(&auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "admin"})
+	liveHub.RegisterMember(controlMember)
+	defer liveHub.UnregisterMember(aliceID, "conn-mentions-control")
+
+	mentionsPayload := json.RawMessage(`[{"id":"` + crypto.UUIDv7() + `","channel_id":"` + crypto.UUIDv7() + `","channel_name":"general","message_id":"` + crypto.UUIDv7() + `","author_label":"Bob","excerpt":"@alice check this","created_at":"2026-01-02T12:35:00Z"}]`)
+
+	feed := hub.NewFeedForwarder(liveHub, nil, nh, hub.SnapshotProviders{}, nil)
+	feed.SetChannelMentionsProvider(func(_ context.Context, _, uid string) (json.RawMessage, error) {
+		if uid == aliceID {
+			return mentionsPayload, nil
+		}
+		return json.RawMessage(`[]`), nil
+	})
+	feed.Start()
+	defer feed.Close()
+
+	// 1. Connect hydration pushes channel_mentions to work sockets, not control.
+	feed.PushWorkspaceSnapshot(ctx, aliceMember, aliceUser)
+	aliceItems, _, _, _, _, _ := aliceSink.Drain()
+	var aliceSawMentions bool
+	for _, it := range aliceItems {
+		if it.Frame.Type == "channel_mentions" && string(it.Frame.Mentions) == string(mentionsPayload) {
+			aliceSawMentions = true
+		}
+	}
+	if !aliceSawMentions {
+		t.Fatalf("expected alice to receive channel_mentions on workspace snapshot")
+	}
+
+	feed.PushWorkspaceSnapshot(ctx, controlMember, controlMember.CurrentUser())
+	ctrlItems, _, _, _, _, _ := controlSink.Drain()
+	for _, it := range ctrlItems {
+		if it.Frame.Type == "channel_mentions" || it.Frame.Type == "workspace_sync" {
+			t.Fatalf("control socket must not receive %q", it.Frame.Type)
+		}
+	}
+
+	// 2. Targeted guild_channel_mentions notify pushes only to the mentioned user(s).
+	if err := db.Notify(ctx, nil, "guild_channel_mentions", `{"org_id":"`+orgID+`","user_ids":["`+aliceID+`"]}`); err != nil {
+		t.Fatalf("db.Notify(guild_channel_mentions): %v", err)
+	}
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("Barrier(guild_channel_mentions): %v", err)
+	}
+	aliceItems, _, _, _, _, _ = aliceSink.Drain()
+	aliceSawMentions = false
+	for _, it := range aliceItems {
+		if it.Frame.Type == "channel_mentions" && string(it.Frame.Mentions) == string(mentionsPayload) {
+			aliceSawMentions = true
+		}
+	}
+	if !aliceSawMentions {
+		t.Fatalf("expected alice to receive targeted channel_mentions notify")
+	}
+	bobItems, _, _, _, _, _ := bobSink.Drain()
+	for _, it := range bobItems {
+		if it.Frame.Type == "channel_mentions" {
+			t.Fatalf("bob was not targeted and must not receive channel_mentions")
+		}
+	}
+
+	// 3. guild_workspace_sync notifies all work sockets in the org with resource & entity_id.
+	if err := db.Notify(ctx, nil, "guild_workspace_sync", `{"org_id":"`+orgID+`","resource":"boards","entity_id":"`+boardID+`"}`); err != nil {
+		t.Fatalf("db.Notify(guild_workspace_sync): %v", err)
+	}
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("Barrier(guild_workspace_sync): %v", err)
+	}
+	for name, sink := range map[string]*hub.SocketSink{"alice": aliceSink, "bob": bobSink} {
+		items, _, _, _, _, _ := sink.Drain()
+		var sawSync bool
+		for _, it := range items {
+			if it.Frame.Type == "workspace_sync" && it.Frame.Resource == "boards" && it.Frame.EntityID == boardID {
+				sawSync = true
+			}
+		}
+		if !sawSync {
+			t.Fatalf("expected %s to receive workspace_sync(boards, %s)", name, boardID)
+		}
+	}
+	ctrlItems, _, _, _, _, _ = controlSink.Drain()
+	for _, it := range ctrlItems {
+		if it.Frame.Type == "workspace_sync" {
+			t.Fatalf("control socket must not receive workspace_sync")
+		}
+	}
+}
+
+func TestFeedForwarder_SharedInternalThreadLiveFanoutForNonAdmin(t *testing.T) {
+	ctx := context.Background()
+	b, _ := bustest.Start(t)
+	nh := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(nh.Close)
+	if err := nh.WaitReady(ctx); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+	resetBus := db.SetDefaultBus(b)
+	t.Cleanup(resetBus)
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7() // owner of internal swarm thread
+	bobID := crypto.UUIDv7()   // non-admin teammate authorized to view shared thread
+	carolID := crypto.UUIDv7() // non-admin teammate NOT authorized
+	chatID := crypto.UUIDv7()
+
+	liveHub := hub.NewLiveHub()
+	t.Cleanup(liveHub.Close)
+	liveHub.ChatOwnerLookup = func(_ context.Context, cid string) (string, string, bool) {
+		if cid == chatID {
+			return orgID, aliceID, true
+		}
+		return "", "", false
+	}
+	liveHub.CanViewChat = func(_ context.Context, oid, uid, role, cid string) bool {
+		if oid != orgID || cid != chatID {
+			return false
+		}
+		return uid == aliceID || uid == bobID || role == "admin"
+	}
+
+	register := func(connID, uid string) *hub.SocketSink {
+		sink := hub.NewSocketSink("work", nil)
+		sink.SetView(chatID)
+		m := &hub.LiveMember{
+			ConnID:  connID,
+			UserID:  uid,
+			OrgID:   orgID,
+			Sink:    sink,
+			Surface: "work",
+		}
+		m.SetUser(&auth.User{ID: uid, OrgID: orgID, Role: "member"})
+		liveHub.RegisterMember(m)
+		t.Cleanup(func() { liveHub.UnregisterMember(uid, connID) })
+		return sink
+	}
+
+	aliceSink := register("conn-shared-alice", aliceID)
+	bobSink := register("conn-shared-bob", bobID)
+	carolSink := register("conn-shared-carol", carolID)
+
+	feed := hub.NewFeedForwarder(liveHub, nil, nh, hub.SnapshotProviders{}, nil)
+	feed.Start()
+	defer feed.Close()
+
+	// 1. Live streaming delta reaches owner Alice and authorized non-admin Bob, not Carol.
+	liveHub.OnLiveDelta(chatID, crypto.UUIDv7(), "delta", "hello teammate")
+	for name, sink := range map[string]*hub.SocketSink{"alice": aliceSink, "bob": bobSink} {
+		items, _, _, _, _, _ := sink.Drain()
+		var sawLive bool
+		for _, it := range items {
+			if it.Frame.Type == "live_frame" && it.Frame.ChatID == chatID {
+				sawLive = true
+			}
+		}
+		if !sawLive {
+			t.Fatalf("expected %s to receive live_frame on shared internal thread", name)
+		}
+	}
+	carolItems, _, _, _, _, _ := carolSink.Drain()
+	if len(carolItems) != 0 {
+		t.Fatalf("unauthorized carol must not receive live_frame, got %d frames", len(carolItems))
+	}
+
+	// 2. guild_chat_status fans out to authorized non-admin Bob viewing chatID, not Carol.
+	if err := db.Notify(ctx, nil, "guild_chat_status", `{"org_id":"`+orgID+`","user_id":"`+aliceID+`","chat_id":"`+chatID+`","generating":true}`); err != nil {
+		t.Fatalf("db.Notify(guild_chat_status): %v", err)
+	}
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("Barrier(guild_chat_status): %v", err)
+	}
+	for name, sink := range map[string]*hub.SocketSink{"alice": aliceSink, "bob": bobSink} {
+		items, _, _, _, _, _ := sink.Drain()
+		count := 0
+		for _, it := range items {
+			if it.Frame.Type == "chat_status" && it.Frame.ChatID == chatID && it.Frame.Generating != nil && *it.Frame.Generating {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("expected %s to receive exactly 1 chat_status frame, got %d", name, count)
+		}
+	}
+	carolItems, _, _, _, _, _ = carolSink.Drain()
+	if len(carolItems) != 0 {
+		t.Fatalf("unauthorized carol must not receive chat_status, got %d frames", len(carolItems))
+	}
+
+	// 3. guild_context_usage fans out to authorized non-admin Bob viewing chatID, not Carol.
+	if err := db.Notify(ctx, nil, "guild_context_usage", `{"org_id":"`+orgID+`","user_id":"`+aliceID+`","chat_id":"`+chatID+`","tokens":4096,"context_limit":128000}`); err != nil {
+		t.Fatalf("db.Notify(guild_context_usage): %v", err)
+	}
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("Barrier(guild_context_usage): %v", err)
+	}
+	for name, sink := range map[string]*hub.SocketSink{"alice": aliceSink, "bob": bobSink} {
+		items, _, _, _, _, _ := sink.Drain()
+		count := 0
+		for _, it := range items {
+			if it.Frame.Type == "context_usage" && it.Frame.ChatID == chatID && it.Frame.Tokens != nil && *it.Frame.Tokens == 4096 {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("expected %s to receive exactly 1 context_usage frame, got %d", name, count)
+		}
+	}
+	carolItems, _, _, _, _, _ = carolSink.Drain()
+	if len(carolItems) != 0 {
+		t.Fatalf("unauthorized carol must not receive context_usage, got %d frames", len(carolItems))
+	}
+}
+
+func TestFeedForwarder_TeamExecutorMachineStatusAndReconnectWorkspaceSync(t *testing.T) {
+	ctx := context.Background()
+	b, _ := bustest.Start(t)
+	nh := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(nh.Close)
+	if err := nh.WaitReady(ctx); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+	resetBus := db.SetDefaultBus(b)
+	t.Cleanup(resetBus)
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	bobID := crypto.UUIDv7()
+	machineID := "team-gpu-box-1"
+
+	liveHub := hub.NewLiveHub()
+	t.Cleanup(liveHub.Close)
+
+	aliceSink := hub.NewSocketSink("work", nil)
+	aliceMember := &hub.LiveMember{ConnID: "conn-te-alice", UserID: aliceID, OrgID: orgID, Sink: aliceSink, Surface: "work"}
+	aliceMember.SetUser(&auth.User{ID: aliceID, OrgID: orgID, Role: "member"})
+	liveHub.RegisterMember(aliceMember)
+	defer liveHub.UnregisterMember(aliceID, "conn-te-alice")
+
+	bobSink := hub.NewSocketSink("work", nil)
+	bobMember := &hub.LiveMember{ConnID: "conn-te-bob", UserID: bobID, OrgID: orgID, Sink: bobSink, Surface: "work"}
+	bobMember.SetUser(&auth.User{ID: bobID, OrgID: orgID, Role: "member"})
+	liveHub.RegisterMember(bobMember)
+	defer liveHub.UnregisterMember(bobID, "conn-te-bob")
+
+	ctrlSink := hub.NewSocketSink("control", nil)
+	ctrlMember := &hub.LiveMember{ConnID: "conn-te-ctrl", UserID: aliceID, OrgID: orgID, Sink: ctrlSink, Surface: "control"}
+	ctrlMember.SetUser(&auth.User{ID: aliceID, OrgID: orgID, Role: "admin"})
+	liveHub.RegisterMember(ctrlMember)
+	defer liveHub.UnregisterMember(aliceID, "conn-te-ctrl")
+
+	feed := hub.NewFeedForwarder(liveHub, nil, nh, hub.SnapshotProviders{}, nil)
+	feed.Start()
+	defer feed.Close()
+
+	// 1. Live machine connect/disconnect triggers OnMachineStatus -> workspace_sync("team_executors", machineID)
+	// for all connected work sockets in orgID (even when userID is empty for org-owned executors).
+	liveHub.OnMachineStatus(machineID, "", orgID, true)
+	for name, sink := range map[string]*hub.SocketSink{"alice": aliceSink, "bob": bobSink} {
+		items, _, _, _, _, _ := sink.Drain()
+		var saw bool
+		for _, it := range items {
+			if it.Frame.Type == "workspace_sync" && it.Frame.Resource == "team_executors" && it.Frame.EntityID == machineID {
+				saw = true
+			}
+		}
+		if !saw {
+			t.Fatalf("expected %s to receive workspace_sync(team_executors, %s) on OnMachineStatus", name, machineID)
+		}
+	}
+	ctrlItems, _, _, _, _, _ := ctrlSink.Drain()
+	for _, it := range ctrlItems {
+		if it.Frame.Type == "workspace_sync" {
+			t.Fatalf("control socket must not receive workspace_sync")
+		}
+	}
+
+	// 2. guild_machine_status notification with empty user_id also broadcasts workspace_sync("team_executors").
+	if err := db.Notify(ctx, nil, "guild_machine_status", `{"org_id":"`+orgID+`","user_id":"","machine_id":"`+machineID+`","online":false}`); err != nil {
+		t.Fatalf("db.Notify(guild_machine_status): %v", err)
+	}
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("Barrier(guild_machine_status): %v", err)
+	}
+	for name, sink := range map[string]*hub.SocketSink{"alice": aliceSink, "bob": bobSink} {
+		items, _, _, _, _, _ := sink.Drain()
+		var saw bool
+		for _, it := range items {
+			if it.Frame.Type == "workspace_sync" && it.Frame.Resource == "team_executors" && it.Frame.EntityID == machineID {
+				saw = true
+			}
+		}
+		if !saw {
+			t.Fatalf("expected %s to receive workspace_sync(team_executors, %s) on guild_machine_status", name, machineID)
+		}
+	}
+
+	// 3. HandleReconnect emits workspace_sync for boards, swarms, team_executors, and profile_memory to work sockets.
+	feed.HandleReconnect()
+	wantResources := []string{"boards", "swarms", "team_executors", "profile_memory"}
+	for name, sink := range map[string]*hub.SocketSink{"alice": aliceSink, "bob": bobSink} {
+		items, _, _, _, _, _ := sink.Drain()
+		got := make(map[string]bool)
+		for _, it := range items {
+			if it.Frame.Type == "workspace_sync" {
+				got[it.Frame.Resource] = true
+			}
+		}
+		for _, res := range wantResources {
+			if !got[res] {
+				t.Errorf("expected %s to receive workspace_sync(%q) on HandleReconnect, got %+v", name, res, got)
+			}
+		}
+	}
+	ctrlItems, _, _, _, _, _ = ctrlSink.Drain()
+	for _, it := range ctrlItems {
+		if it.Frame.Type == "workspace_sync" {
+			t.Fatalf("control socket must not receive workspace_sync on HandleReconnect")
 		}
 	}
 }

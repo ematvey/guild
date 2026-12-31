@@ -580,4 +580,25 @@ describe("ProjectWorkspaceView", () => {
     expect(parentOnDrop).not.toHaveBeenCalled();
     expect(screen.getByText("spec.txt")).toBeDefined();
   });
+
+  it("renders a top header above the unavailable project fallback", () => {
+    projectsStore.set([]);
+    archivedProjectsStore.set([]);
+    applyChatList([]);
+
+    const onBack = vi.fn();
+    render(
+      <ProjectWorkspaceView
+        projectId="018f0b7c-0000-7000-8000-000000000099"
+        onOpenChat={() => {}}
+        onNewChat={() => {}}
+        onBackToProjects={onBack}
+      />,
+    );
+
+    expect(screen.getByRole("banner")).toBeDefined();
+    expect(screen.getByText("This project is unavailable.")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Back to Projects" }));
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
 });

@@ -35,12 +35,13 @@ import {
   DropdownMenuTrigger,
   PointerContextMenu,
 } from "@guild/ui/components/dropdown-menu";
-import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
+import { CAPTION_BUTTONS_INSET, OVERLAY_TITLE_BAR, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { ChildThreadHeader } from "../agents/ChildThreadHeader";
-import type { ChatTree } from "../../lib/api/chats";
+import type { ThreadLinkedBoard, ThreadLinkedTask, ThreadProvenance } from "./provenance";
 import { shareableUrl } from "../../lib/session";
 import { FadeTitle } from "../sidebar/chrome";
 import { ThreadTitle } from "./blocks";
+import { MobileShellHeaderLeading, useMobileShell } from "./surfaces/mobile-shell-context";
 import { MoveToProjectDialog } from "../projects/CreateProjectDialog";
 import type { PickedProject } from "../projects/projects";
 import type { Project } from "../../lib/api/projects";
@@ -57,8 +58,9 @@ export function ThreadHeader({
   machineOnline,
   onOpenDevices,
   onOpenProject,
-  childTree,
-  isChildThread,
+  provenance,
+  onOpenBoard,
+  onOpenTask,
   showMenu,
   foreign,
   archived,
@@ -83,8 +85,9 @@ export function ThreadHeader({
   machineOnline?: boolean;
   onOpenDevices?: () => void;
   onOpenProject?: (id: string) => void;
-  childTree: ChatTree | null;
-  isChildThread: boolean;
+  provenance?: ThreadProvenance | null;
+  onOpenBoard?: (board: ThreadLinkedBoard) => void;
+  onOpenTask?: (task: ThreadLinkedTask) => void;
   /** The chat menu: a user thread that still exists. */
   showMenu: boolean;
   /** Another member's chat: every write is the owner's. */
@@ -111,6 +114,9 @@ export function ThreadHeader({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
   const [contextPoint, setContextPoint] = useState<ContextMenuPoint | null>(null);
+  const mobileShell = useMobileShell();
+  const hasShellContext =
+    mobileShell.openDrawer !== undefined || mobileShell.collapsedTrafficInset !== undefined;
   const hasHeaderMenu = Boolean(showMenu);
 
   const headerMenuItems = (
@@ -174,20 +180,34 @@ export function ThreadHeader({
       }
       className={`${quiet ? "absolute inset-x-0 top-0 z-20 bg-transparent" : "guild-liquid-glass-header [--guild-header-glass-bg:var(--chat-background,var(--background))]"} flex shrink-0 items-center gap-2 px-3 ${TOP_ROW} h-[calc(var(--spacing)*11+env(safe-area-inset-top))] pt-[env(safe-area-inset-top)] text-sm ${hasHeaderMenu ? "select-none [-webkit-touch-callout:none]" : ""} ${previewOpen ? "" : CAPTION_BUTTONS_INSET}`}
     >
-      {onOpenDrawer && (
-        <Button
-          variant="ghost"
-          size="icon"
-          className="-ml-1.5 size-9 pointer-coarse:size-10"
-          onClick={onOpenDrawer}
-          aria-label="Open sidebar"
-          title="Open sidebar"
-        >
-          <Icon icon={SidebarLeftIcon} />
-        </Button>
+      {hasShellContext ? (
+        <MobileShellHeaderLeading />
+      ) : (
+        onOpenDrawer && (
+          <>
+            {OVERLAY_TITLE_BAR && (
+              <span aria-hidden="true" data-traffic-inset="" className="shrink-0 pl-[72px] md:hidden" />
+            )}
+            <Button
+              variant="ghost"
+              size="icon"
+              className="-ml-1.5 size-9 pointer-coarse:size-10"
+              onClick={onOpenDrawer}
+              aria-label="Open sidebar"
+              title="Open sidebar"
+            >
+              <Icon icon={SidebarLeftIcon} />
+            </Button>
+          </>
+        )
       )}
-      {quiet ? null : isChildThread && childTree?.parent ? (
-        <ChildThreadHeader tree={childTree} onBack={onOpenChat} />
+      {quiet ? null : provenance && (provenance.ancestors.length > 0 || provenance.task !== null || Boolean(provenance.board)) ? (
+        <ChildThreadHeader
+          provenance={provenance}
+          onOpenChat={onOpenChat}
+          onOpenBoard={onOpenBoard}
+          onOpenTask={onOpenTask}
+        />
       ) : (
         <div className="flex min-w-0 items-center gap-2">
           {project && (

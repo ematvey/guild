@@ -19,6 +19,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { Icon, type IconData } from "@guild/ui/components/icon";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 export interface SlashTriggerMatch {
   query: string;
@@ -60,7 +61,9 @@ export interface SlashCommandMenuProps {
   editor: Editor;
   trigger: SlashTriggerMatch | null;
   onClose: () => void;
-  onTriggerImageUpload: (range: { from: number; to: number }) => void;
+  onTriggerImageUpload?: (range: { from: number; to: number }) => void;
+  allowImageUpload?: boolean;
+  allowWikiLinks?: boolean;
   keyHandlerRef: React.MutableRefObject<((event: KeyboardEvent) => boolean) | null>;
 }
 
@@ -72,11 +75,14 @@ export function SlashCommandMenu({
   trigger,
   onClose,
   onTriggerImageUpload,
+  allowImageUpload = true,
+  allowWikiLinks = true,
   keyHandlerRef,
 }: SlashCommandMenuProps) {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const handledPointerDownRef = useRef(0);
 
   const commands = useMemo<SlashCommandItem[]>(
     () => [
@@ -167,27 +173,36 @@ export function SlashCommandMenu({
         shortcut: "---",
         run: (ed, range) => ed.chain().focus().deleteRange(range).setHorizontalRule().run(),
       },
-      {
-        id: "image",
-        title: "Image",
-        description: "Upload an image to this space",
-        keywords: ["image", "img", "photo", "picture", "upload"],
-        icon: Album02Icon,
-        run: (_ed, range) => {
-          onTriggerImageUpload(range);
-        },
-      },
-      {
-        id: "wiki-link",
-        title: "Link to document",
-        description: "Insert a [[ wiki-link to a space doc",
-        keywords: ["link", "wiki", "doc", "document", "reference", "[["],
-        icon: File01Icon,
-        shortcut: "[[",
-        run: (ed, range) => ed.chain().focus().deleteRange(range).insertContent("[[").run(),
-      },
+      ...(allowImageUpload && onTriggerImageUpload
+        ? [
+            {
+              id: "image",
+              title: "Image",
+              description: "Upload an image to this space",
+              keywords: ["image", "img", "photo", "picture", "upload"],
+              icon: Album02Icon,
+              run: (_ed: Editor, range: { from: number; to: number }) => {
+                onTriggerImageUpload(range);
+              },
+            },
+          ]
+        : []),
+      ...(allowWikiLinks
+        ? [
+            {
+              id: "wiki-link",
+              title: "Link to document",
+              description: "Insert a [[ wiki-link to a space doc",
+              keywords: ["link", "wiki", "doc", "document", "reference", "[["],
+              icon: File01Icon,
+              shortcut: "[[",
+              run: (ed: Editor, range: { from: number; to: number }) =>
+                ed.chain().focus().deleteRange(range).insertContent("[[").run(),
+            },
+          ]
+        : []),
     ],
-    [onTriggerImageUpload],
+    [allowImageUpload, allowWikiLinks, onTriggerImageUpload],
   );
 
   const filtered = useMemo(() => {
@@ -276,17 +291,58 @@ export function SlashCommandMenu({
     active?.scrollIntoView({ block: "nearest" });
   }, [selectedIndex]);
 
+  // Intercept Escape in window capture phase (before Radix DismissableLayer's
+  // document listener) so dismissing the slash menu never closes a parent Dialog.
+  useEffect(() => {
+    if (!trigger) return;
+    const handleWindowKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      onClose();
+    };
+    window.addEventListener("keydown", handleWindowKeyDown, { capture: true });
+    return () => {
+      window.removeEventListener("keydown", handleWindowKeyDown, { capture: true });
+    };
+  }, [onClose, trigger]);
+
+  // Stop wheel/touchmove propagation on the portaled scrollable list so
+  // react-remove-scroll's document listener (used by Radix Dialog) does not
+  // intercept and preventDefault() scrolls inside the slash menu.
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const stopScrollPropagation = (event: Event) => {
+      event.stopPropagation();
+    };
+    el.addEventListener("wheel", stopScrollPropagation, { passive: true });
+    el.addEventListener("touchmove", stopScrollPropagation, { passive: true });
+    return () => {
+      el.removeEventListener("wheel", stopScrollPropagation);
+      el.removeEventListener("touchmove", stopScrollPropagation);
+    };
+  }, [trigger, coords]);
+
   if (!trigger || !coords) return null;
 
-  return (
+  const menu = (
     <div
       role="listbox"
       aria-label="Insert block"
       style={{ top: coords.top, left: coords.left, width: MENU_WIDTH }}
-      className="fixed z-50 overflow-hidden rounded-lg border border-border bg-card text-foreground shadow-lg"
+      onPointerDown={(e) => {
+        e.stopPropagation();
+      }}
+      onMouseDown={(e) => {
+        if (e.target !== listRef.current) e.preventDefault();
+        e.stopPropagation();
+      }}
+      className="pointer-events-auto fixed z-[100] overflow-hidden rounded-lg border border-border bg-card text-foreground shadow-lg"
     >
       <div className="border-b border-border/70 px-3 py-2 text-sm font-medium text-muted-foreground">Insert block</div>
-      <div ref={listRef} className="max-h-72 space-y-0.5 overflow-y-auto p-1.5">
+      <div ref={listRef} data-scrollable className="max-h-72 space-y-0.5 overflow-y-auto overscroll-contain p-1.5">
         {filtered.length === 0 ? (
           <div className="px-3 py-3 text-sm text-muted-foreground">No matching commands</div>
         ) : (
@@ -299,9 +355,21 @@ export function SlashCommandMenu({
                 role="option"
                 aria-selected={isSelected}
                 data-selected={isSelected ? "true" : "false"}
-                onMouseDown={(e) => {
+                onPointerDown={(e) => {
+                  if (e.pointerType === "touch") return;
+                  if (e.pointerType === "mouse" && e.button !== 0) return;
                   e.preventDefault();
+                  e.stopPropagation();
+                  handledPointerDownRef.current = Date.now();
                   executeItem(item);
+                }}
+                onMouseDown={(e) => {
+                  if (e.button !== 0) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (Date.now() - handledPointerDownRef.current > 400) {
+                    executeItem(item);
+                  }
                 }}
                 onMouseEnter={() => setSelectedIndex(idx)}
                 className={`flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-left transition-colors ${
@@ -320,9 +388,9 @@ export function SlashCommandMenu({
                   </FadeText>
                 </span>
                 {item.shortcut && (
-                  <span className="ml-1 shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-sm leading-none text-muted-foreground">
+                  <kbd className="ml-1 shrink-0 whitespace-nowrap font-mono text-sm text-muted-foreground">
                     {item.shortcut}
-                  </span>
+                  </kbd>
                 )}
               </button>
             );
@@ -331,4 +399,6 @@ export function SlashCommandMenu({
       </div>
     </div>
   );
+
+  return typeof document !== "undefined" ? createPortal(menu, document.body) : menu;
 }

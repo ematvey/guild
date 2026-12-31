@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { listChatsPage, type ChatListCursor, type ChatSubagentNode, type ChatSummary } from "../../lib/api/chats";
 import type { Project } from "../../lib/api/projects";
 import type { ArchivedThreadListMeta, ThreadListMeta } from "../../lib/socket-client";
+import { registerSessionReset } from "../../lib/session-reset";
 import { createStore } from "../../lib/store";
 import {
   byRecentActivity,
@@ -121,7 +122,7 @@ export function setAddressedChatId(id: string | null): void {
   addressedChatId = id;
   if (!id || hydratedChatRows.has(id)) return;
   const existing = chatsStore.get()?.find((c) => c.id === id) ?? archivedChatsStore.get()?.find((c) => c.id === id);
-  if (existing) {
+  if (existing && !existing.internal) {
     hydratedChatRows.set(id, existing);
   }
 }
@@ -169,6 +170,8 @@ export function resetChatStores(): void {
   projectsStore.reset();
   archivedProjectsStore.reset();
 }
+
+registerSessionReset(resetChatStores);
 
 /** Clears cached older pages, sync-hydrated rows, and pagination cursors on
  *  socket reconnect so stale rows changed while offline never linger across
@@ -266,7 +269,7 @@ export function applyChatList(rows: ChatSummary[], meta?: ThreadListMeta): void 
   // it survives if newer chats later push it past the bounded head.
   if (addressedChatId && incomingIds.has(addressedChatId)) {
     const fresh = rows.find((r) => r.id === addressedChatId);
-    if (fresh && !fresh.archived && !fresh.deleted) {
+    if (fresh && !fresh.archived && !fresh.deleted && !fresh.internal) {
       hydratedChatRows.set(addressedChatId, fresh);
     }
   }
@@ -364,7 +367,7 @@ export function applyArchivedChatList(rows: ChatSummary[], meta?: ArchivedThread
 
   if (addressedChatId && incomingIds.has(addressedChatId)) {
     const fresh = rows.find((r) => r.id === addressedChatId);
-    if (fresh && fresh.archived && !fresh.deleted) {
+    if (fresh && fresh.archived && !fresh.deleted && !fresh.internal) {
       hydratedChatRows.set(addressedChatId, fresh);
     }
   }
@@ -419,7 +422,7 @@ export function applyChatRow(row: ChatSummary): void {
     deletedChatSeq.delete(row.id);
     updatedChatSeq.set(row.id, { seq: mutationSeq, row });
   }
-  if ((row.type ?? "user") === "user" && !row.deleted) {
+  if ((row.type ?? "user") === "user" && !row.deleted && !row.internal) {
     if (!row.archived) {
       hydratedChatRows.set(row.id, row);
       pagedArchivedRows.delete(row.id);
@@ -441,7 +444,7 @@ export function applyChatRow(row: ChatSummary): void {
     hydratedChatRows.delete(row.id);
     pagedActiveRows.delete(row.id);
     chatsStore.update((prev) => (prev === null ? prev : prev.filter((c) => c.id !== row.id)));
-    if (row.deleted) {
+    if (row.deleted || row.internal) {
       pagedArchivedRows.delete(row.id);
       archivedChatsStore.update((prev) => (prev === null ? prev : prev.filter((c) => c.id !== row.id)));
     }

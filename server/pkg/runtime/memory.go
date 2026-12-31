@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -10,7 +11,28 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/db"
 )
+
+const notifyWorkspaceSyncChannel = "guild_workspace_sync"
+
+func notifyProfileMemorySync(ctx context.Context, exec db.Querier, orgID, profileID string) {
+	if orgID == "" {
+		return
+	}
+	payload := map[string]any{
+		"org_id":   orgID,
+		"resource": "profile_memory",
+	}
+	if profileID != "" {
+		payload["entity_id"] = profileID
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	_ = db.Notify(ctx, exec, notifyWorkspaceSyncChannel, string(raw))
+}
 
 const (
 	MemoryIndexPath     = "MEMORY.md"
@@ -174,6 +196,7 @@ func (s *Store) UpsertAgentMemoryFile(ctx context.Context, orgID, profileID, raw
 	if err != nil {
 		return nil, err
 	}
+	notifyProfileMemorySync(ctx, s.pool, f.OrgID, f.ProfileID)
 	return &f, nil
 }
 
@@ -186,13 +209,15 @@ func (s *Store) DeleteAgentMemoryFile(ctx context.Context, profileID, rawPath st
 	if err != nil {
 		return err
 	}
-	tag, err := s.pool.Exec(ctx, `DELETE FROM agent_memory_files WHERE profile_id = $1::uuid AND path = $2`, profileID, path)
+	var orgID string
+	err = s.pool.QueryRow(ctx, `DELETE FROM agent_memory_files WHERE profile_id = $1::uuid AND path = $2 RETURNING org_id::text`, profileID, path).Scan(&orgID)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound("memory file not found")
+		}
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound("memory file not found")
-	}
+	notifyProfileMemorySync(ctx, s.pool, orgID, profileID)
 	return nil
 }
 
@@ -318,6 +343,7 @@ func (s *Store) FinishDreamRun(ctx context.Context, runID, profileID, status, su
 			profileID, cursor,
 		)
 	}
+	notifyProfileMemorySync(ctx, s.pool, r.OrgID, r.ProfileID)
 	return &r, nil
 }
 

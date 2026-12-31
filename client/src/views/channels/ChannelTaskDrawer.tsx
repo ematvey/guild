@@ -10,16 +10,13 @@ import {
   useState,
   type CSSProperties,
   type KeyboardEvent,
-  type MouseEvent as ReactMouseEvent,
 } from "react";
 import {
+  Add01Icon,
   AlertCircleIcon,
-  ArrowExpand01Icon,
-  ArrowLeft02Icon,
+  ArrowDown01Icon,
+  ArrowRight01Icon,
   ArrowRight02Icon,
-  ArrowShrink01Icon,
-  ArrowUp02Icon,
-  AtIcon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
   Delete02Icon,
@@ -30,8 +27,10 @@ import {
   LockIcon,
   Message01Icon,
   MoreHorizontalIcon,
+  PencilEdit02Icon,
   Robot01Icon,
   Tick02Icon,
+  UserGroupIcon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Avatar } from "@guild/ui/components/avatar";
@@ -58,6 +57,11 @@ import {
 } from "@guild/ui/components/alert-dialog";
 import { toast } from "sonner";
 import {
+  getBoard,
+  listBoardStatusesByBoard,
+  type Board,
+} from "../../lib/api/boards";
+import {
   claimTask,
   deleteTask,
   getTaskSwarm,
@@ -67,33 +71,64 @@ import {
   updateTask,
   type BoardStatus,
   type ChannelTask,
+  type ChannelTaskAssigneeType,
   type ChannelTaskStatus,
   type TaskComment,
   type TaskSwarmState,
 } from "../../lib/api/channel-tasks";
+import type { ChannelMember } from "../../lib/api/channels";
+import { listSwarms, type AgentSwarm } from "../../lib/api/swarms";
+import { ResizeHandle, useResizableWidth } from "../../components/ResizeHandle";
 import { TaskReviewBar, TaskSwarmRoster } from "./TaskSwarmPanel";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
-import { projectsStore } from "../thread/chat-stores";
+import { useWorkspaceSyncRevision } from "../../lib/workspace-sync-store";
+import { chatStatusStore, chatsStore, projectsStore } from "../thread/chat-stores";
 import { isImeEnter } from "../thread/route";
+import { MobileShellHeaderLeading } from "../thread/surfaces/mobile-shell-context";
 import { useWorkProfiles } from "../thread/work-profiles-store";
-import { chatsStore } from "../thread/chat-stores";
 import {
   CHANNEL_TASK_COLUMNS,
   TaskStatusIcon,
+  formatTaskIdentifier,
   getTaskStatusMeta,
 } from "./ChannelBoardView";
+import { isInlineImageType } from "./ChannelAttachments";
 import {
   ChannelAuthorTrigger,
-  ChannelComposerBackdrop,
-  ChannelMentionPopover,
   ChannelMessageBody,
   navigateInternalPath,
-  useChannelMentions,
 } from "./ChannelMentions";
+import type { DeepLinkHashTarget } from "./ChannelThreadDrawer";
+import {
+  EntityComposer,
+  type EntityComposerHandle,
+  type EntityComposerSendPayload,
+  type ExtraMentionCandidate,
+} from "./EntityComposer";
 import { useChannelList } from "./channels-store";
-import { removeChannelTask, upsertChannelTask } from "./channel-tasks-store";
+import {
+  channelTasksStore,
+  removeChannelTask,
+  upsertChannelTask,
+  useTasksRevision,
+} from "./channel-tasks-store";
+import { CompactMarkdownEditor } from "../spaces/editor/CompactMarkdownEditor";
 
-const DRAWER_WIDTH_KEY = "guild.channel.taskDrawerWidth";
+const PROPERTIES_RAIL_WIDTH_KEY = "guild.channel.taskPropertiesWidth";
+
+function formatSwarmSummary(swarm: AgentSwarm): string {
+  const parts: string[] = [];
+  if (swarm.lead_profile?.label) {
+    parts.push(swarm.lead_profile.label);
+  }
+  const participantCount =
+    swarm.participants?.length || swarm.participant_profile_ids?.length || 0;
+  if (participantCount > 0) {
+    parts.push(`${participantCount} ${participantCount === 1 ? "participant" : "participants"}`);
+  }
+  if (parts.length > 0) return parts.join(" · ");
+  return swarm.slug ? `@${swarm.slug}` : "";
+}
 
 function formatShortDate(iso: string): string {
   const date = new Date(iso);
@@ -148,30 +183,242 @@ function classifyAgentRunEvent(item: TaskComment): "started" | "finished" | "fai
   return null;
 }
 
+interface TaskCommentMetadata {
+  chat_id?: string | null;
+  message_seq?: number | string | null;
+  origin_chat_id?: string | null;
+  origin_message_seq?: number | string | null;
+  event_type?: "task_created" | "task_updated" | string;
+  changed_fields?: string[];
+  title?: string;
+  description?: string;
+  previous_title?: string;
+  previous_description?: string;
+  author_kind?: "user" | "agent" | string;
+  author_id?: string;
+  author_label?: string;
+}
+
+function getCommentMetadata(item: TaskComment): TaskCommentMetadata | null {
+  const raw = (item as TaskComment & { metadata?: TaskCommentMetadata | null }).metadata;
+  if (!raw || typeof raw !== "object") return null;
+  return raw;
+}
+
+function parsePositiveSeq(raw: unknown): number | null {
+  if (typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1) return raw;
+  if (typeof raw === "string" && /^\d+$/.test(raw.trim())) {
+    const n = Number(raw.trim());
+    if (Number.isSafeInteger(n) && n >= 1) return n;
+  }
+  return null;
+}
+
 function commentChatId(item: TaskComment): string | null {
   const raw = (item as TaskComment & { chat_id?: string | null; run_chat_id?: string | null });
-  return raw.chat_id || raw.run_chat_id || null;
+  const meta = getCommentMetadata(item);
+  const metaChatId = typeof meta?.chat_id === "string" && meta.chat_id.trim() ? meta.chat_id.trim() : null;
+  return metaChatId || raw.chat_id || raw.run_chat_id || null;
+}
+
+function commentMessageSeq(item: TaskComment): number | null {
+  const meta = getCommentMetadata(item);
+  return parsePositiveSeq(meta?.message_seq);
+}
+
+function commentOriginLink(item: TaskComment): { chatId: string; messageSeq: number } | null {
+  const meta = getCommentMetadata(item);
+  const chatId = typeof meta?.origin_chat_id === "string" ? meta.origin_chat_id.trim() : "";
+  const messageSeq = parsePositiveSeq(meta?.origin_message_seq);
+  if (!chatId || messageSeq === null) return null;
+  return { chatId, messageSeq };
+}
+
+type TaskAuditEventMetadata = TaskCommentMetadata;
+
+function getTaskAuditMetadata(item: TaskComment): TaskAuditEventMetadata | null {
+  const raw = getCommentMetadata(item);
+  if (!raw) return null;
+  if (raw.event_type !== "task_created" && raw.event_type !== "task_updated") return null;
+  return raw;
+}
+
+function formatAuditEventAction(meta: TaskAuditEventMetadata): string {
+  if (meta.event_type === "task_created") {
+    return "created task";
+  }
+  const fields = Array.isArray(meta.changed_fields) ? meta.changed_fields : [];
+  const hasTitle = fields.includes("title");
+  const hasDesc = fields.includes("description");
+  if (hasTitle && hasDesc) {
+    return meta.description?.trim() ? "updated title and description" : "updated title and cleared description";
+  }
+  if (hasTitle) return "updated title";
+  if (hasDesc) return meta.description?.trim() ? "updated description" : "cleared description";
+  return "updated task";
+}
+
+function TaskAuditEventRow({
+  item,
+  meta,
+  members,
+  highlighted = false,
+  onMention,
+  onOpenTask,
+  onOpenChat,
+  onJumpToEvent,
+}: {
+  item: TaskComment;
+  meta: TaskAuditEventMetadata;
+  members: ChannelMember[];
+  highlighted?: boolean;
+  onMention: (handle: string) => void;
+  onOpenTask?: (taskId: string) => void;
+  onOpenChat?: (chatId: string, messageSeq?: number | null) => void;
+  onJumpToEvent: (eventId: string) => void;
+}) {
+  const isCreated = meta.event_type === "task_created";
+  const fields = Array.isArray(meta.changed_fields) ? meta.changed_fields : [];
+  const showTitle = isCreated ? Boolean(meta.title?.trim()) : fields.includes("title") && Boolean(meta.title?.trim());
+  const showDesc = isCreated
+    ? Boolean(meta.description?.trim())
+    : fields.includes("description");
+  const hasSnapshot = showTitle || showDesc;
+  const [expanded, setExpanded] = useState(true);
+  const authorLabel = item.author_label || meta.author_label || "";
+  const originLink = commentOriginLink(item);
+
+  return (
+    <div
+      id={`event-${item.id}`}
+      data-item-id={item.id}
+      className={`space-y-1.5 rounded-md text-xs text-muted-foreground transition-colors ${
+        highlighted ? "bg-blue-500/10 ring-1 ring-blue-500/30 p-1.5 -m-1.5" : ""
+      }`}
+    >
+      <div className="flex items-start gap-2">
+        <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center text-muted-foreground/80">
+          <Icon
+            icon={isCreated ? Add01Icon : PencilEdit02Icon}
+            className="size-3.5"
+            aria-hidden="true"
+          />
+        </span>
+        <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1 leading-relaxed">
+          {authorLabel && (
+            <strong className="font-medium text-foreground/80">{authorLabel}</strong>
+          )}
+          <span>{formatAuditEventAction(meta)}</span>
+          {item.created_at && (
+            <span className="text-muted-foreground/75">
+              {"· "}
+              <a
+                href={`#event-${encodeURIComponent(item.id)}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  onJumpToEvent(item.id);
+                }}
+                title={`Permalink · ${formatShortDate(item.created_at)}`}
+                className="transition-colors hover:text-foreground hover:underline"
+              >
+                <time dateTime={item.created_at}>
+                  {formatRelativeTime(item.created_at)}
+                </time>
+              </a>
+            </span>
+          )}
+          {hasSnapshot && (
+            <>
+              <span className="text-muted-foreground/75">·</span>
+              <button
+                type="button"
+                onClick={() => setExpanded((v) => !v)}
+                className="inline-flex items-center gap-0.5 text-muted-foreground transition-colors hover:text-foreground"
+                aria-expanded={expanded}
+              >
+                <Icon
+                  icon={expanded ? ArrowDown01Icon : ArrowRight01Icon}
+                  className="size-3 shrink-0"
+                  aria-hidden="true"
+                />
+                <span>{expanded ? "Hide" : "Details"}</span>
+              </button>
+            </>
+          )}
+          {originLink && onOpenChat && (
+            <>
+              <span className="text-muted-foreground/75">·</span>
+              <button
+                type="button"
+                onClick={() => onOpenChat(originLink.chatId, originLink.messageSeq)}
+                className="inline-flex items-center gap-0.5 align-baseline font-medium text-blue-600 transition-colors hover:underline dark:text-blue-400"
+              >
+                <span>Open thread</span>
+                <Icon icon={ArrowRight02Icon} className="size-3 shrink-0" aria-hidden="true" />
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+      {hasSnapshot && expanded && (
+        <div className="ml-6 space-y-1.5 border-l-2 border-border/60 pl-3 py-0.5 text-xs text-muted-foreground">
+          {showTitle && (
+            <div className="leading-snug">
+              {!isCreated && meta.previous_title && meta.previous_title !== meta.title && (
+                <span className="mr-1.5 line-through text-muted-foreground/60">
+                  {meta.previous_title}
+                </span>
+              )}
+              <span className="font-medium text-foreground/85">{meta.title}</span>
+            </div>
+          )}
+          {showDesc && (
+            meta.description?.trim() ? (
+              <ChannelMessageBody
+                body={meta.description}
+                className="text-xs leading-relaxed text-muted-foreground [&_p]:text-xs [&_p]:leading-relaxed [&_li]:text-xs [&_li]:leading-relaxed [&_td]:text-xs [&_th]:text-xs [&_code]:text-2xs [&_h1]:text-xs [&_h2]:text-xs [&_h3]:text-xs"
+                members={members}
+                onNavigatePath={navigateInternalPath}
+                onMention={onMention}
+                onOpenTask={onOpenTask}
+              />
+            ) : (
+              <p className="italic text-muted-foreground/70">Description cleared</p>
+            )
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function ChannelTaskDrawer({
   channelId = null,
+  board = null,
+  onOpenBoard,
   taskId,
   tasks,
-  fullScreen = false,
-  onToggleFullScreen,
+  loaded = true,
+  hashTarget = null,
+  swarms: swarmsProp,
   embedded = false,
   onClose,
+  onOpenTask,
   onOpenChat,
   onOpenSourceMessage,
 }: {
   channelId?: string | null;
+  board?: Board | null;
+  onOpenBoard?: (boardId: string) => void;
   taskId: string;
   tasks: ChannelTask[];
-  fullScreen?: boolean;
-  onToggleFullScreen?: () => void;
+  loaded?: boolean;
+  hashTarget?: DeepLinkHashTarget | null;
+  swarms?: AgentSwarm[];
   embedded?: boolean;
   onClose: () => void;
-  onOpenChat?: (chatId: string) => void;
+  onOpenTask?: (taskId: string) => void;
+  onOpenChat?: (chatId: string, messageSeq?: number | null) => void;
   onOpenSourceMessage?: (messageId: string) => void;
 }) {
   const task = useMemo(() => tasks.find((t) => t.id === taskId) ?? null, [tasks, taskId]);
@@ -182,21 +429,75 @@ export function ChannelTaskDrawer({
   );
   const { profiles } = useWorkProfiles();
   const chats = chatsStore.use();
+  const chatStatus = chatStatusStore.use();
+  const tasksRevision = useTasksRevision();
   const linkedChat = useMemo(
     () => (task?.chat_id ? (chats ?? []).find((c) => c.id === task.chat_id) ?? null : null),
     [chats, task?.chat_id],
   );
-  const isAgentWorking = Boolean(linkedChat?.generating || linkedChat?.working);
+  const linkedChatStatus = task?.chat_id ? chatStatus[task.chat_id] : undefined;
+  const agentInstanceLabel =
+    task?.chat_title?.trim() || linkedChat?.title?.trim() || task?.assignee_label || "";
   const [highlightedCommentId, setHighlightedCommentId] = useState<string | null>(null);
-  const jumpToComment = useCallback((commentId: string) => {
-    const el = document.getElementById(`task-comment-${commentId}`);
-    if (!el) return;
-    el.scrollIntoView({ behavior: "smooth", block: "center" });
-    setHighlightedCommentId(commentId);
-    window.setTimeout(() => {
-      setHighlightedCommentId((cur) => (cur === commentId ? null : cur));
-    }, 1800);
-  }, []);
+  const highlightTimerRef = useRef<number | null>(null);
+  const lastScrolledHashRef = useRef<string | null>(null);
+  const scrollAndHighlightItem = useCallback(
+    (itemId: string, kind: "comment" | "event" = "comment", updateHash = false) => {
+      const container = bodyScrollerRef.current ?? document;
+      const el =
+        document.getElementById(`${kind}-${itemId}`) ??
+        document.getElementById(`comment-${itemId}`) ??
+        document.getElementById(`event-${itemId}`) ??
+        container.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(itemId)}"]`);
+      if (!el) return false;
+      if (updateHash && typeof window !== "undefined") {
+        const nextHash = `#${kind}-${encodeURIComponent(itemId)}`;
+        if (window.location.hash !== nextHash) {
+          window.history.replaceState(
+            null,
+            "",
+            `${window.location.pathname}${window.location.search}${nextHash}`,
+          );
+          const evt =
+            typeof HashChangeEvent === "function"
+              ? new HashChangeEvent("hashchange")
+              : new Event("hashchange");
+          window.dispatchEvent(evt);
+        }
+      }
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      setHighlightedCommentId(itemId);
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+      highlightTimerRef.current = window.setTimeout(() => {
+        highlightTimerRef.current = null;
+        setHighlightedCommentId((cur) => (cur === itemId ? null : cur));
+      }, 1800);
+      return true;
+    },
+    [],
+  );
+  const jumpToComment = useCallback(
+    (commentId: string) => {
+      scrollAndHighlightItem(commentId, "comment", true);
+    },
+    [scrollAndHighlightItem],
+  );
+  const jumpToEvent = useCallback(
+    (eventId: string) => {
+      scrollAndHighlightItem(eventId, "event", true);
+    },
+    [scrollAndHighlightItem],
+  );
+  useEffect(
+    () => () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    },
+    [],
+  );
   const projects = projectsStore.use() ?? [];
   const channels = useChannelList() ?? [];
 
@@ -219,31 +520,146 @@ export function ChannelTaskDrawer({
   const [comments, setComments] = useState<TaskComment[]>([]);
   const [commentsLoaded, setCommentsLoaded] = useState(false);
   const [boardStatuses, setBoardStatuses] = useState<BoardStatus[]>([]);
-  const [commentDraft, setCommentDraft] = useState("");
-  const [commentCursorPos, setCommentCursorPos] = useState(0);
-  const [sendingComment, setSendingComment] = useState(false);
+  const [fetchedSwarms, setFetchedSwarms] = useState<AgentSwarm[]>([]);
+  const [members, setMembers] = useState<ChannelMember[]>([]);
   const [swarm, setSwarm] = useState<TaskSwarmState | null>(null);
   const [swarmReloadTick, setSwarmReloadTick] = useState(0);
   const [showDMs, setShowDMs] = useState(false);
   const [replyingTo, setReplyingTo] = useState<TaskComment | null>(null);
 
+  const hasWorkingSwarmMember = Boolean(
+    swarm?.members?.some(
+      (m) =>
+        m.status === "working" ||
+        (m.chat_id != null &&
+          Boolean(chatStatus[m.chat_id]?.generating || chatStatus[m.chat_id]?.working)),
+    ),
+  );
+  const isAgentWorking = Boolean(
+    (task?.swarm_working ?? 0) > 0 ||
+      hasWorkingSwarmMember ||
+      linkedChatStatus?.generating ||
+      linkedChatStatus?.working,
+  );
+
   const titleRef = useRef<HTMLTextAreaElement>(null);
-  const descRef = useRef<HTMLTextAreaElement>(null);
   const bodyScrollerRef = useRef<HTMLDivElement>(null);
-  const commentInputRef = useRef<HTMLTextAreaElement>(null);
-  const commentBackdropRef = useRef<HTMLDivElement>(null);
+  const commentComposerRef = useRef<EntityComposerHandle>(null);
   const commentStableKeysRef = useRef<Map<string, string>>(new Map());
+  const activeTaskIdRef = useRef<string | undefined>(task?.id);
+  activeTaskIdRef.current = task?.id;
+  const failedReplyingToRef = useRef<TaskComment | null>(null);
+
+  const {
+    width: propertiesWidth,
+    isResizing: isPropertiesResizing,
+    startResize: startPropertiesResize,
+    resetWidth: resetPropertiesWidth,
+  } = useResizableWidth({
+    storageKey: PROPERTIES_RAIL_WIDTH_KEY,
+    defaultWidth: 288,
+    min: 240,
+    max: 440,
+    edge: "left",
+  });
 
   const effectiveChannelId = task?.channel_id ?? channelId ?? null;
+  const taskBoardId =
+    (task as (ChannelTask & { board_id?: string | null }) | null)?.board_id ?? null;
+  const boardSyncRev = useWorkspaceSyncRevision("boards", taskBoardId);
+  const swarmsSyncRev = useWorkspaceSyncRevision("swarms");
+  const [fetchedBoard, setFetchedBoard] = useState<Board | null>(null);
+  const resolvedBoard = useMemo(() => {
+    if (!taskBoardId) return null;
+    if (board && board.id === taskBoardId) return board;
+    if (fetchedBoard && fetchedBoard.id === taskBoardId) return fetchedBoard;
+    return null;
+  }, [taskBoardId, board, fetchedBoard]);
+  const swarms = swarmsProp ?? fetchedSwarms;
 
-  // Load channel's custom board statuses so the Status dropdown matches the board columns.
   useEffect(() => {
-    if (!effectiveChannelId) {
+    if (!taskBoardId || (board && board.id === taskBoardId)) {
+      setFetchedBoard(null);
+      return;
+    }
+    let cancelled = false;
+    void getBoard(taskBoardId)
+      .then((b) => {
+        if (!cancelled) setFetchedBoard(b);
+      })
+      .catch(() => {
+        if (!cancelled) setFetchedBoard(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [taskBoardId, board, boardSyncRev]);
+
+  useEffect(() => {
+    if (swarmsProp !== undefined) return;
+    let cancelled = false;
+    void listSwarms()
+      .then((rows) => {
+        if (!cancelled) setFetchedSwarms(Array.isArray(rows) ? rows : []);
+      })
+      .catch(() => {
+        if (!cancelled) setFetchedSwarms([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [swarmsProp, swarmsSyncRev]);
+
+  // Hash deep-linking for `#comment-<id>` and `#event-<id>`: scroll into view
+  // and highlight on initial comments load, prop change, `hashchange`, or `popstate`.
+  useEffect(() => {
+    if (!commentsLoaded || typeof window === "undefined") return;
+    const parseHashTarget = (): { kind: "comment" | "event"; id: string } | null => {
+      if (hashTarget && (hashTarget.kind === "comment" || hashTarget.kind === "event") && hashTarget.value) {
+        return { kind: hashTarget.kind, id: hashTarget.value };
+      }
+      const m = /^#(comment|event)-(.+)$/.exec(window.location.hash);
+      if (!m?.[1] || !m?.[2]) return null;
+      const kind = m[1] as "comment" | "event";
+      try {
+        return { kind, id: decodeURIComponent(m[2]) };
+      } catch {
+        return { kind, id: m[2] };
+      }
+    };
+    const applyHash = (force: boolean) => {
+      const target = parseHashTarget();
+      if (!target) {
+        lastScrolledHashRef.current = null;
+        return;
+      }
+      const cacheKey = `${taskId}:${target.kind}:${target.id}`;
+      if (!force && lastScrolledHashRef.current === cacheKey) return;
+      if (scrollAndHighlightItem(target.id, target.kind, false)) {
+        lastScrolledHashRef.current = cacheKey;
+      }
+    };
+    applyHash(false);
+    const onNav = () => applyHash(true);
+    window.addEventListener("hashchange", onNav);
+    window.addEventListener("popstate", onNav);
+    return () => {
+      window.removeEventListener("hashchange", onNav);
+      window.removeEventListener("popstate", onNav);
+    };
+  }, [taskId, commentsLoaded, comments, hashTarget, scrollAndHighlightItem]);
+
+  // Load board or channel custom statuses so the Status dropdown matches the board columns.
+  useEffect(() => {
+    if (!taskBoardId && !effectiveChannelId) {
       setBoardStatuses([]);
       return;
     }
     let cancelled = false;
-    void listBoardStatuses(effectiveChannelId)
+    const fetcher = taskBoardId
+      ? listBoardStatusesByBoard(taskBoardId)
+      : listBoardStatuses(effectiveChannelId!);
+    void fetcher
       .then((list) => {
         if (!cancelled) setBoardStatuses(list);
       })
@@ -253,7 +669,7 @@ export function ChannelTaskDrawer({
     return () => {
       cancelled = true;
     };
-  }, [effectiveChannelId]);
+  }, [taskBoardId, effectiveChannelId, tasksRevision]);
 
   const statusOptions = useMemo(() => {
     if (boardStatuses.length > 0) {
@@ -270,66 +686,105 @@ export function ChannelTaskDrawer({
   }, [boardStatuses]);
 
   const openLinkedThread = useCallback(
-    (targetChatId: string) => {
+    (targetChatId: string, messageSeq?: number | null) => {
+      const seq =
+        typeof messageSeq === "number" && Number.isSafeInteger(messageSeq) && messageSeq >= 1
+          ? messageSeq
+          : null;
       if (onOpenChat) {
-        onOpenChat(targetChatId);
+        onOpenChat(targetChatId, seq);
+        if (seq !== null && typeof window !== "undefined") {
+          const nextHash = `#msg-${seq}`;
+          if (window.location.hash !== nextHash) {
+            window.history.replaceState(
+              null,
+              "",
+              `${window.location.pathname}${window.location.search}${nextHash}`,
+            );
+            const evt =
+              typeof HashChangeEvent === "function"
+                ? new HashChangeEvent("hashchange")
+                : new Event("hashchange");
+            window.dispatchEvent(evt);
+          }
+        }
       } else {
-        navigateInternalPath(`/thread/${encodeURIComponent(targetChatId)}`);
+        const hash = seq !== null ? `#msg-${seq}` : "";
+        navigateInternalPath(`/thread/${encodeURIComponent(targetChatId)}${hash}`);
       }
     },
     [onOpenChat],
   );
-  const mentions = useChannelMentions({
-    channelId: effectiveChannelId,
-    draft: commentDraft,
-    cursorPos: commentCursorPos,
-    setDraft: setCommentDraft,
-    setCursorPos: setCommentCursorPos,
-    textareaRef: commentInputRef,
-    maxHeight: 140,
-  });
-  const members = mentions.people;
-
-  const [drawerWidth, setDrawerWidth] = useState<number>(() => {
-    try {
-      const saved = Number(localStorage.getItem(DRAWER_WIDTH_KEY));
-      if (Number.isFinite(saved) && saved >= 320 && saved <= 720) return saved;
-    } catch {
-      /* ignore storage errors */
-    }
-    return 420;
-  });
-
-  const startResize = useCallback(
-    (event: ReactMouseEvent<HTMLDivElement>) => {
-      event.preventDefault();
-      const startX = event.clientX;
-      const startW = drawerWidth;
-      const onMove = (e: MouseEvent) => {
-        const next = Math.max(320, Math.min(720, startW + (startX - e.clientX)));
-        setDrawerWidth(next);
-      };
-      const onUp = (e: MouseEvent) => {
-        window.removeEventListener("mousemove", onMove);
-        window.removeEventListener("mouseup", onUp);
-        const finalW = Math.max(320, Math.min(720, startW + (startX - e.clientX)));
-        try {
-          localStorage.setItem(DRAWER_WIDTH_KEY, String(Math.round(finalW)));
-        } catch {
-          /* ignore storage errors */
-        }
-      };
-      window.addEventListener("mousemove", onMove);
-      window.addEventListener("mouseup", onUp);
+  const handleOpenBoard = useCallback(
+    (bId: string) => {
+      if (onOpenBoard) {
+        onOpenBoard(bId);
+      } else {
+        navigateInternalPath(`/boards/${encodeURIComponent(bId)}`);
+      }
     },
-    [drawerWidth],
+    [onOpenBoard],
+  );
+  const handleOpenTaskRef = useCallback(
+    (targetTaskId: string) => {
+      if (onOpenTask) {
+        onOpenTask(targetTaskId);
+        return;
+      }
+      const targetTask = (tasks.find((t) => t.id === targetTaskId) ??
+        channelTasksStore.get().byId[targetTaskId]) as
+        | (ChannelTask & { board_id?: string | null })
+        | undefined;
+      const targetBoardId = targetTask?.board_id ?? taskBoardId;
+      if (targetBoardId) {
+        navigateInternalPath(
+          `/boards/${encodeURIComponent(targetBoardId)}/tasks/${encodeURIComponent(targetTaskId)}`,
+        );
+      } else if (targetTask?.channel_id ?? effectiveChannelId) {
+        navigateInternalPath(
+          `/channels/${encodeURIComponent((targetTask?.channel_id ?? effectiveChannelId)!)}/board/${encodeURIComponent(targetTaskId)}`,
+        );
+      } else {
+        navigateInternalPath(`/tasks/${encodeURIComponent(targetTaskId)}`);
+      }
+    },
+    [onOpenTask, tasks, taskBoardId, effectiveChannelId],
   );
 
-  // Sync local drafts when switching tasks or receiving server updates.
+  const handleMentionHandle = useCallback((handle: string) => {
+    commentComposerRef.current?.insertMentionHandle(handle);
+  }, []);
+
+  const lastSyncedTaskIdRef = useRef<string | undefined>(task?.id);
+  const lastSyncedTitleRef = useRef<string>(task?.title ?? "");
+  const lastSyncedDescriptionRef = useRef<string>(task?.description ?? "");
+
+  // Sync local drafts when switching tasks or receiving server updates,
+  // without clobbering unsaved local edits while textDirty is true.
   useEffect(() => {
-    setTitle(task?.title ?? "");
-    setDescription(task?.description ?? "");
-    setDeleteOpen(false);
+    const taskChanged = lastSyncedTaskIdRef.current !== task?.id;
+    lastSyncedTaskIdRef.current = task?.id;
+    if (taskChanged) {
+      const nextTitle = task?.title ?? "";
+      const nextDescription = task?.description ?? "";
+      lastSyncedTitleRef.current = nextTitle;
+      lastSyncedDescriptionRef.current = nextDescription;
+      setTitle(nextTitle);
+      setDescription(nextDescription);
+      setDeleteOpen(false);
+      return;
+    }
+    const wasDirty =
+      title.trim() !== lastSyncedTitleRef.current ||
+      description !== lastSyncedDescriptionRef.current;
+    if (!wasDirty) {
+      const nextTitle = task?.title ?? "";
+      const nextDescription = task?.description ?? "";
+      lastSyncedTitleRef.current = nextTitle;
+      lastSyncedDescriptionRef.current = nextDescription;
+      setTitle(nextTitle);
+      setDescription(nextDescription);
+    }
   }, [task?.id, task?.title, task?.description]);
 
   // Auto-grow title textarea so long titles wrap cleanly across lines.
@@ -338,15 +793,7 @@ export function ChannelTaskDrawer({
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
-  }, [title, task?.id, fullScreen, embedded]);
-
-  // Auto-grow description textarea to fit content cleanly.
-  useEffect(() => {
-    const el = descRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.max(el.scrollHeight, 84)}px`;
-  }, [description, task?.id]);
+  }, [title, task?.id, embedded]);
 
   // Escape closes the drawer when not editing a field (disabled when embedded in Inbox).
   useEffect(() => {
@@ -354,7 +801,10 @@ export function ChannelTaskDrawer({
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || deleteOpen || event.defaultPrevented) return;
       const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
+      if (
+        target &&
+        (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
+      ) {
         target.blur();
         return;
       }
@@ -368,11 +818,12 @@ export function ChannelTaskDrawer({
   useEffect(() => {
     setComments([]);
     setCommentsLoaded(false);
-    setCommentDraft("");
-    setCommentCursorPos(0);
     setSwarm(null);
     setShowDMs(false);
     setReplyingTo(null);
+    failedReplyingToRef.current = null;
+    lastScrolledHashRef.current = null;
+    setHighlightedCommentId(null);
     commentStableKeysRef.current.clear();
   }, [task?.id]);
 
@@ -390,7 +841,7 @@ export function ChannelTaskDrawer({
     return () => {
       cancelled = true;
     };
-  }, [task?.id, task?.updated_at, swarmReloadTick]);
+  }, [task?.id, task?.updated_at, task?.status, tasksRevision, swarmReloadTick]);
 
   // Fetch activity events & comments on mount and whenever task updates arrive over WS.
   useEffect(() => {
@@ -408,114 +859,136 @@ export function ChannelTaskDrawer({
     return () => {
       cancelled = true;
     };
-  }, [task?.id, task?.updated_at, showDMs, swarmReloadTick]);
+  }, [task?.id, task?.updated_at, showDMs, tasksRevision, swarmReloadTick]);
 
-  const autoResizeCommentInput = useCallback(() => {
-    const el = commentInputRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
-  }, []);
-
-  const handleSendComment = useCallback(async () => {
-    if (!task || sendingComment) return;
-    const rawBody = commentDraft.trim();
-    const body = mentions.resolveOutgoingBody(rawBody);
-    if (!body) return;
-    const tempId =
-      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-        ? `tmp-comment-${crypto.randomUUID()}`
-        : `tmp-comment-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const parentId = replyingTo?.id ?? null;
-    const optimistic: TaskComment = {
-      id: tempId,
-      task_id: task.id,
-      kind: "comment",
-      author_user_id: null,
-      author_profile_id: null,
-      author_label: "You",
-      author_avatar_url: null,
-      parent_comment_id: parentId,
-      body,
-      created_at: new Date().toISOString(),
-    };
-    setCommentDraft("");
-    setCommentCursorPos(0);
-    setReplyingTo(null);
-    mentions.resetDismissed();
-    if (commentInputRef.current) {
-      commentInputRef.current.style.height = "auto";
-    }
-    setComments((prev) => [...prev, optimistic]);
-    requestAnimationFrame(() => {
-      const scroller = bodyScrollerRef.current;
-      if (scroller) scroller.scrollTop = scroller.scrollHeight;
-    });
-    setSendingComment(true);
-    try {
-      const confirmed = await postTaskComment(task.id, body, parentId);
-      commentStableKeysRef.current.set(confirmed.id, tempId);
-      setComments((prev) => {
-        const hasConfirmed = prev.some((c) => c.id === confirmed.id);
-        if (hasConfirmed) {
-          return prev.filter((c) => c.id !== tempId);
-        }
-        return prev.map((c) => (c.id === tempId ? confirmed : c));
+  const handleSendComment = useCallback(
+    async ({ body, attachments: uploaded }: EntityComposerSendPayload) => {
+      if (!task) return;
+      const targetTaskId = task.id;
+      const savedReplyingTo = replyingTo;
+      const attachmentLines = uploaded.map((att) =>
+        isInlineImageType(att.content_type)
+          ? `![${att.filename}](${att.url})`
+          : `[${att.filename}](${att.url})`,
+      );
+      const finalBody = [body, ...attachmentLines].filter(Boolean).join("\n\n");
+      if (!finalBody) return;
+      const tempId =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? `tmp-comment-${crypto.randomUUID()}`
+          : `tmp-comment-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const parentId = savedReplyingTo?.id ?? null;
+      const optimistic: TaskComment = {
+        id: tempId,
+        task_id: targetTaskId,
+        kind: "comment",
+        author_user_id: null,
+        author_profile_id: null,
+        author_label: "You",
+        author_avatar_url: null,
+        parent_comment_id: parentId,
+        body: finalBody,
+        created_at: new Date().toISOString(),
+      };
+      setReplyingTo(null);
+      setComments((prev) => [...prev, optimistic]);
+      requestAnimationFrame(() => {
+        const scroller = bodyScrollerRef.current;
+        if (scroller) scroller.scrollTop = scroller.scrollHeight;
       });
-    } catch (err) {
-      setComments((prev) => prev.filter((c) => c.id !== tempId));
-      setCommentDraft(body);
-      toast.error(err instanceof Error ? err.message : "Could not post comment.");
-    } finally {
-      setSendingComment(false);
-    }
-  }, [task, sendingComment, commentDraft, mentions]);
+      try {
+        const confirmed = await postTaskComment(targetTaskId, finalBody, parentId);
+        if (activeTaskIdRef.current !== targetTaskId) return;
+        commentStableKeysRef.current.set(confirmed.id, tempId);
+        setComments((prev) => {
+          const hasConfirmed = prev.some((c) => c.id === confirmed.id);
+          if (hasConfirmed) {
+            return prev.filter((c) => c.id !== tempId);
+          }
+          return prev.map((c) => (c.id === tempId ? confirmed : c));
+        });
+      } catch (err) {
+        if (activeTaskIdRef.current === targetTaskId) {
+          setComments((prev) => prev.filter((c) => c.id !== tempId));
+          failedReplyingToRef.current = savedReplyingTo;
+        }
+        toast.error(err instanceof Error ? err.message : "Could not post comment.");
+        throw err;
+      }
+    },
+    [task, replyingTo],
+  );
 
-  const handleCommentKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (mentions.handleKeyDown(event)) return;
-    if (event.key === "Enter" && !event.shiftKey && !isImeEnter(event)) {
-      event.preventDefault();
-      void handleSendComment();
+  const handleSendCommentError = useCallback(() => {
+    if (failedReplyingToRef.current) {
+      setReplyingTo(failedReplyingToRef.current);
+      failedReplyingToRef.current = null;
     }
-  };
+  }, []);
 
   const textDirty =
     task !== null && (title.trim() !== task.title || description !== task.description);
 
-  const saveTextChanges = useCallback(async () => {
+  const saveTextChanges = useCallback(
+    async (overrideDescription?: string) => {
+      if (!task || savingText) return;
+      const nextTitle = title.trim();
+      const nextDescription = overrideDescription ?? description;
+      if (!nextTitle) {
+        setTitle(task.title);
+        return;
+      }
+      if (nextTitle === task.title && nextDescription === task.description) return;
+      setSavingText(true);
+      try {
+        const updated = await updateTask(task.id, {
+          title: nextTitle,
+          description: nextDescription,
+        });
+        lastSyncedTitleRef.current = updated.title;
+        lastSyncedDescriptionRef.current = updated.description;
+        setTitle(updated.title);
+        setDescription(updated.description);
+        upsertChannelTask(updated);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Could not save task.");
+      } finally {
+        setSavingText(false);
+      }
+    },
+    [task, title, description, savingText],
+  );
+
+  const revertTextChanges = useCallback(() => {
     if (!task || savingText) return;
-    const nextTitle = title.trim();
-    if (!nextTitle) {
-      setTitle(task.title);
-      return;
-    }
-    if (nextTitle === task.title && description === task.description) return;
-    setSavingText(true);
-    try {
-      const updated = await updateTask(task.id, {
-        title: nextTitle,
-        description,
-      });
-      upsertChannelTask(updated);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not save task.");
-    } finally {
-      setSavingText(false);
-    }
-  }, [task, title, description, savingText]);
+    lastSyncedTitleRef.current = task.title;
+    lastSyncedDescriptionRef.current = task.description;
+    setTitle(task.title);
+    setDescription(task.description);
+  }, [task, savingText]);
+
+  // Drawer-level Cmd/Ctrl+S saves dirty title/description edits from anywhere in the drawer.
+  useEffect(() => {
+    if (!task || !textDirty) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if ((event.metaKey || event.ctrlKey) && event.code === "KeyS") {
+        event.preventDefault();
+        void saveTextChanges();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [task, textDirty, saveTextChanges]);
 
   const handleTitleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !isImeEnter(event)) {
-      event.preventDefault();
-      event.currentTarget.blur();
-    }
-  };
-
-  const handleDescKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
       event.preventDefault();
       void saveTextChanges();
-      event.currentTarget.blur();
+      return;
+    }
+    if (event.key === "Enter" && !isImeEnter(event)) {
+      event.preventDefault();
     }
   };
 
@@ -533,17 +1006,26 @@ export function ChannelTaskDrawer({
   };
 
   const handleAssigneeChange = async (
-    assignee_type: "member" | "profile" | null,
+    assignee_type: ChannelTaskAssigneeType,
     assignee_id: string | null,
     assignee_label: string,
   ) => {
     if (!task) return;
     if (task.assignee_type === assignee_type && task.assignee_id === assignee_id) return;
     const prev = task;
-    upsertChannelTask({ ...task, assignee_type, assignee_id, assignee_label });
+    upsertChannelTask({
+      ...task,
+      assignee_type,
+      assignee_id,
+      assignee_label,
+      swarm_instance_slug: assignee_type === "swarm" ? task.swarm_instance_slug : undefined,
+    });
     try {
       const updated = await updateTask(task.id, { assignee_type, assignee_id });
       upsertChannelTask(updated);
+      if (assignee_type === "swarm") {
+        setSwarmReloadTick((n) => n + 1);
+      }
     } catch (err) {
       upsertChannelTask(prev);
       toast.error(err instanceof Error ? err.message : "Could not update assignee.");
@@ -623,9 +1105,37 @@ export function ChannelTaskDrawer({
     const match = statusOptions.find((col) => col.status === task.status);
     return match ?? getTaskStatusMeta(task.status);
   }, [task, statusOptions]);
-  const hasAssignee = Boolean(task?.assignee_id && task?.assignee_label);
+  const isSwarmAssignee = task?.assignee_type === "swarm" && Boolean(task.assignee_id);
   const isProfileAssignee = task?.assignee_type === "profile" && Boolean(task.assignee_id);
-  const isExpanded = fullScreen || embedded;
+  const displayAssigneeLabel = isSwarmAssignee
+    ? task?.swarm_instance_slug || task?.assignee_label || ""
+    : task?.assignee_label || "";
+  const hasAssignee = Boolean(task?.assignee_id && displayAssigneeLabel);
+  const isSwarmRunning = Boolean(
+    task &&
+      ((task.swarm_working ?? 0) > 0 ||
+        hasWorkingSwarmMember ||
+        (task.assignee_type === "swarm" && isAgentWorking)),
+  );
+  const leadSwarmMember = useMemo(
+    () => swarm?.members.find((m) => m.role === "lead") ?? null,
+    [swarm?.members],
+  );
+  const swarmMentionCandidates = useMemo<ExtraMentionCandidate[]>(() => {
+    if (!swarm?.members?.length) return [];
+    return swarm.members
+      .filter((m) => Boolean(m.handle?.trim()))
+      .map((m) => ({
+        id: m.id,
+        handle: m.handle,
+        label: `@${m.handle}`,
+        secondary: [m.profile_label, m.role].filter(Boolean).join(" · "),
+      }));
+  }, [swarm?.members]);
+  const parentTask = useMemo(
+    () => (task?.parent_task_id ? tasks.find((t) => t.id === task.parent_task_id) ?? null : null),
+    [tasks, task?.parent_task_id],
+  );
 
   const titleAndDescription = task && (
     <div className="space-y-2.5">
@@ -634,49 +1144,57 @@ export function ChannelTaskDrawer({
         rows={1}
         value={title}
         onChange={(e) => setTitle(e.target.value.replace(/\r?\n/g, " "))}
-        onBlur={() => void saveTextChanges()}
         onKeyDown={handleTitleKeyDown}
         placeholder="Task title"
         aria-label="Task title"
-        className={`w-full resize-none overflow-hidden border-0 bg-transparent p-0 font-semibold leading-snug text-foreground placeholder:text-muted-foreground/60 shadow-none outline-none ${
-          isExpanded ? "text-xl" : "text-lg"
-        }`}
+        className="w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-xl font-semibold leading-snug text-foreground placeholder:text-muted-foreground/60 shadow-none outline-none"
       />
-      <textarea
-        ref={descRef}
-        rows={3}
+      <CompactMarkdownEditor
+        docKey={`task:${task.id}`}
         value={description}
-        onChange={(e) => setDescription(e.target.value)}
-        onBlur={() => void saveTextChanges()}
-        onKeyDown={handleDescKeyDown}
-        placeholder="Add description…"
-        aria-label="Task description"
-        className="w-full resize-none border-0 bg-transparent p-0 text-sm leading-relaxed text-foreground/90 placeholder:text-muted-foreground/60 shadow-none outline-none"
+        onChange={setDescription}
+        onSaveImmediate={(md) => void saveTextChanges(md)}
+        placeholder="Add description… (type '/' for formatting)"
+        ariaLabel="Task description"
+        minHeightClassName="min-h-[5rem]"
       />
       {(textDirty || savingText) && (
-        <div className="flex items-center justify-end gap-2">
+        <div className="flex items-center justify-end gap-1.5">
           <Button
             type="button"
             size="sm"
             variant="ghost"
+            disabled={savingText}
+            onClick={revertTextChanges}
+            className="h-7 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+          >
+            Revert
+          </Button>
+          <Button
+            type="button"
+            size="sm"
             disabled={savingText || !title.trim()}
             onClick={() => void saveTextChanges()}
-            className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
+            className="h-7 px-2.5 text-xs"
           >
-            {savingText ? "Saving…" : "Save changes"}
+            {savingText ? "Saving…" : "Save"}
           </Button>
         </div>
       )}
     </div>
   );
 
-  const agentCallout = task && isProfileAssignee && (
-    <div className="flex items-center justify-between gap-3 rounded-lg border border-border/50 bg-muted/20 px-3 py-2.5">
+  const agentCallout = task && (isProfileAssignee || isSwarmAssignee) && (
+    <div className="space-y-1.5 rounded-lg border border-border/50 bg-muted/20 px-3 py-2.5">
       <div className="flex min-w-0 items-center gap-2">
         <span className="relative flex shrink-0 items-center justify-center">
           <Icon
-            icon={Robot01Icon}
-            className="size-4 shrink-0 text-blue-600 dark:text-blue-400"
+            icon={isSwarmAssignee ? UserGroupIcon : Robot01Icon}
+            className={`size-4 shrink-0 ${
+              isSwarmAssignee
+                ? "text-violet-600 dark:text-violet-400"
+                : "text-blue-600 dark:text-blue-400"
+            }`}
             aria-hidden="true"
           />
           {isAgentWorking && (
@@ -686,48 +1204,71 @@ export function ChannelTaskDrawer({
             />
           )}
         </span>
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <FadeText className="text-sm font-medium text-foreground">
-              {task.assignee_label}
-            </FadeText>
-            <span
-              className={`inline-flex shrink-0 items-center gap-1 text-xs font-medium ${
-                isAgentWorking
-                  ? "text-blue-600 dark:text-blue-400"
-                  : "text-muted-foreground/75"
-              }`}
-            >
-              <span
-                className={`size-1.5 rounded-full ${
-                  isAgentWorking ? "animate-pulse bg-blue-500" : "bg-muted-foreground/45"
-                }`}
-              />
-              {isAgentWorking ? "Working…" : "Idle"}
-            </span>
-          </div>
-          <p className="text-xs text-muted-foreground">
-            {task.chat_id ? "Assigned agent · execution thread linked" : "Assigned agent"}
-          </p>
-        </div>
-      </div>
-      {task.chat_id && onOpenChat && (
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          onClick={() => onOpenChat(task.chat_id!)}
-          className="h-7 shrink-0 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+        <FadeText className="min-w-0 flex-1 text-sm font-medium text-foreground">
+          {isSwarmAssignee ? displayAssigneeLabel : agentInstanceLabel}
+        </FadeText>
+        <span
+          className={`inline-flex shrink-0 items-center gap-1 text-xs font-medium whitespace-nowrap ${
+            isAgentWorking
+              ? "text-blue-600 dark:text-blue-400"
+              : swarm?.paused
+                ? "text-amber-600 dark:text-amber-400"
+                : "text-muted-foreground/75"
+          }`}
         >
-          <Icon icon={Message01Icon} className="size-3.5" aria-hidden="true" />
-          <span>Thread</span>
-        </Button>
-      )}
+          <span
+            className={`size-1.5 rounded-full ${
+              isAgentWorking
+                ? "animate-pulse bg-blue-500"
+                : swarm?.paused
+                  ? "bg-amber-500"
+                  : "bg-muted-foreground/45"
+            }`}
+          />
+          {isAgentWorking ? "Working…" : swarm?.paused ? "Paused" : "Idle"}
+        </span>
+      </div>
+      <p className="text-xs leading-snug text-muted-foreground">
+        {isSwarmAssignee
+          ? task.swarm_instance_slug &&
+            task.assignee_label &&
+            task.swarm_instance_slug !== task.assignee_label
+            ? `${task.assignee_label} · swarm instance`
+            : "Assigned swarm"
+          : agentInstanceLabel !== task.assignee_label && task.assignee_label
+            ? `${task.assignee_label} · execution thread linked`
+            : task.chat_id
+              ? "Assigned agent · execution thread linked"
+              : "Assigned agent"}
+      </p>
+      {(() => {
+        const calloutChatId = isSwarmAssignee
+          ? (leadSwarmMember?.chat_id ?? task.chat_id)
+          : task.chat_id;
+        if (!calloutChatId || !onOpenChat) return null;
+        return (
+          <div className="pt-0.5">
+            <button
+              type="button"
+              onClick={() => openLinkedThread(calloutChatId)}
+              title={
+                isSwarmAssignee && leadSwarmMember?.handle
+                  ? `Open lead thread (@${leadSwarmMember.handle})`
+                  : undefined
+              }
+              className="inline-flex h-6 items-center gap-1.5 -ml-1.5 rounded-md px-1.5 text-left text-xs font-medium text-blue-600 whitespace-nowrap transition-colors hover:bg-accent/50 dark:text-blue-400"
+            >
+              <Icon icon={Message01Icon} className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>{isSwarmAssignee ? "Open lead thread" : "Open thread"}</span>
+            </button>
+          </div>
+        );
+      })()}
     </div>
   );
 
   const propertyGrid = task && (
-    <div className="grid grid-cols-[96px_1fr] items-center gap-y-1.5 text-sm">
+    <div className="grid grid-cols-[96px_minmax(0,1fr)] items-center gap-y-1.5 text-sm">
       {/* Status */}
       <span className="text-xs text-muted-foreground">Status</span>
       <div>
@@ -765,36 +1306,78 @@ export function ChannelTaskDrawer({
       {/* Assignee */}
       <span className="text-xs text-muted-foreground">Assignee</span>
       <div className="min-w-0">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              className="inline-flex h-7 max-w-full items-center gap-2 rounded-md px-2 -ml-2 text-sm transition-colors hover:bg-accent/50"
-            >
-              {hasAssignee ? (
-                <>
-                  {task.assignee_type === "profile" ? (
-                    <Icon
-                      icon={Robot01Icon}
-                      className="size-3.5 shrink-0 text-blue-600 dark:text-blue-400"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <Avatar
-                      name={task.assignee_label}
-                      className="size-4 shrink-0 rounded-full text-3xs"
-                    />
-                  )}
-                  <FadeText className="min-w-0 text-foreground">
-                    {task.assignee_label}
-                  </FadeText>
-                </>
-              ) : (
-                <span className="text-muted-foreground">Unassigned</span>
-              )}
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="max-h-72 w-56 overflow-y-auto">
+        {isSwarmRunning ? (
+          <button
+            type="button"
+            disabled
+            title="Cannot reassign while swarm is running"
+            className="inline-flex h-7 max-w-full cursor-not-allowed items-center gap-2 overflow-hidden rounded-md px-2 -ml-2 text-sm opacity-75"
+          >
+            {hasAssignee ? (
+              <>
+                {isSwarmAssignee ? (
+                  <Icon
+                    icon={UserGroupIcon}
+                    className="size-3.5 shrink-0 text-violet-600 dark:text-violet-400"
+                    aria-hidden="true"
+                  />
+                ) : task.assignee_type === "profile" ? (
+                  <Icon
+                    icon={Robot01Icon}
+                    className="size-3.5 shrink-0 text-blue-600 dark:text-blue-400"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Avatar
+                    name={task.assignee_label}
+                    className="size-4 shrink-0 rounded-full text-3xs"
+                  />
+                )}
+                <FadeText className="min-w-0 text-foreground">
+                  {displayAssigneeLabel}
+                </FadeText>
+              </>
+            ) : (
+              <span className="text-muted-foreground">Unassigned</span>
+            )}
+          </button>
+        ) : (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                className="inline-flex h-7 max-w-full items-center gap-2 overflow-hidden rounded-md px-2 -ml-2 text-sm transition-colors hover:bg-accent/50"
+              >
+                {hasAssignee ? (
+                  <>
+                    {isSwarmAssignee ? (
+                      <Icon
+                        icon={UserGroupIcon}
+                        className="size-3.5 shrink-0 text-violet-600 dark:text-violet-400"
+                        aria-hidden="true"
+                      />
+                    ) : task.assignee_type === "profile" ? (
+                      <Icon
+                        icon={Robot01Icon}
+                        className="size-3.5 shrink-0 text-blue-600 dark:text-blue-400"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Avatar
+                        name={task.assignee_label}
+                        className="size-4 shrink-0 rounded-full text-3xs"
+                      />
+                    )}
+                    <FadeText className="min-w-0 text-foreground">
+                      {displayAssigneeLabel}
+                    </FadeText>
+                  </>
+                ) : (
+                  <span className="text-muted-foreground">Unassigned</span>
+                )}
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="max-h-72 w-60 overflow-y-auto">
             <DropdownMenuItem
               onSelect={() => void handleAssigneeChange(null, null, "")}
             >
@@ -807,6 +1390,49 @@ export function ChannelTaskDrawer({
                 />
               )}
             </DropdownMenuItem>
+            {swarms.length > 0 && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+                  Swarms
+                </DropdownMenuLabel>
+                {swarms.map((s) => {
+                  const selected =
+                    task.assignee_type === "swarm" && task.assignee_id === s.id;
+                  const summary = formatSwarmSummary(s);
+                  return (
+                    <DropdownMenuItem
+                      key={s.id}
+                      onSelect={() => void handleAssigneeChange("swarm", s.id, s.label)}
+                      className="items-start py-1.5"
+                    >
+                      <Icon
+                        icon={UserGroupIcon}
+                        className="mt-0.5 size-3.5 shrink-0 text-violet-600 dark:text-violet-400"
+                        aria-hidden="true"
+                      />
+                      <div className="flex min-w-0 flex-1 flex-col">
+                        <FadeText className="min-w-0 text-xs font-medium text-foreground">
+                          {s.label}
+                        </FadeText>
+                        {summary && (
+                          <FadeText className="min-w-0 text-2xs text-muted-foreground">
+                            {summary}
+                          </FadeText>
+                        )}
+                      </div>
+                      {selected && (
+                        <Icon
+                          icon={Tick02Icon}
+                          className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </DropdownMenuItem>
+                  );
+                })}
+              </>
+            )}
             {profiles.length > 0 && (
               <>
                 <DropdownMenuSeparator />
@@ -876,6 +1502,7 @@ export function ChannelTaskDrawer({
             )}
           </DropdownMenuContent>
         </DropdownMenu>
+        )}
       </div>
 
       {/* Project */}
@@ -1073,18 +1700,78 @@ export function ChannelTaskDrawer({
         )}
       </div>
 
+      {/* Swarm */}
+      <span className="text-xs text-muted-foreground">Swarm</span>
+      <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-sm">
+        {swarm && swarm.members.length > 0 ? (() => {
+          const count = swarm.members.length;
+          const workingCount = swarm.members.filter((m) => m.status === "working").length;
+          const activeCount = swarm.members.filter(
+            (m) => m.status === "working" || m.status === "idle",
+          ).length;
+          const dotClass = swarm.paused
+            ? "bg-amber-500"
+            : workingCount > 0
+              ? "animate-pulse bg-blue-500"
+              : "bg-muted-foreground/45";
+          const statusText = swarm.paused
+            ? "Paused"
+            : workingCount > 0
+              ? `${workingCount} working`
+              : activeCount > 0
+                ? `${activeCount} active`
+                : "Idle";
+          const swarmTag =
+            task.swarm_instance_slug || (isSwarmAssignee ? task.assignee_label : "");
+          return (
+            <>
+              <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${dotClass}`} />
+              <FadeText className="min-w-0 flex-1 text-foreground">
+                {`${swarmTag ? `${swarmTag} · ` : ""}${count} ${count === 1 ? "agent" : "agents"} · ${statusText}`}
+              </FadeText>
+            </>
+          );
+        })() : isSwarmAssignee ? (
+          <>
+            <span
+              aria-hidden="true"
+              className={`size-1.5 shrink-0 rounded-full ${
+                isAgentWorking ? "animate-pulse bg-blue-500" : "bg-muted-foreground/45"
+              }`}
+            />
+            <FadeText className="min-w-0 flex-1 text-foreground">
+              {`${displayAssigneeLabel} · ${isAgentWorking ? "Working…" : "Idle"}`}
+            </FadeText>
+          </>
+        ) : isProfileAssignee || task.chat_id ? (
+          <>
+            <span
+              aria-hidden="true"
+              className={`size-1.5 shrink-0 rounded-full ${
+                isAgentWorking ? "animate-pulse bg-blue-500" : "bg-muted-foreground/45"
+              }`}
+            />
+            <FadeText className="min-w-0 flex-1 text-foreground">
+              {`1 agent · ${isAgentWorking ? "Working…" : "Idle"}`}
+            </FadeText>
+          </>
+        ) : (
+          <span className="text-muted-foreground">None</span>
+        )}
+      </div>
+
       {/* Linked execution thread */}
       {task.chat_id && onOpenChat && (
         <>
-          <span className="text-xs text-muted-foreground">Thread</span>
+          <span className="text-xs text-muted-foreground">Execution thread</span>
           <div>
             <button
               type="button"
               onClick={() => onOpenChat(task.chat_id!)}
-              className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 -ml-2 text-sm text-blue-600 transition-colors hover:bg-accent/50 dark:text-blue-400"
+              className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 -ml-2 text-left text-sm text-blue-600 whitespace-nowrap transition-colors hover:bg-accent/50 dark:text-blue-400"
             >
-              <Icon icon={Message01Icon} className="size-3.5" aria-hidden="true" />
-              <span>Open execution thread</span>
+              <Icon icon={Message01Icon} className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Open</span>
             </button>
           </div>
         </>
@@ -1098,10 +1785,10 @@ export function ChannelTaskDrawer({
             <button
               type="button"
               onClick={() => onOpenSourceMessage(task.source_message_id!)}
-              className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 -ml-2 text-sm text-blue-600 transition-colors hover:bg-accent/50 dark:text-blue-400"
+              className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 -ml-2 text-left text-sm text-blue-600 whitespace-nowrap transition-colors hover:bg-accent/50 dark:text-blue-400"
             >
-              <Icon icon={LinkSquare01Icon} className="size-3.5" aria-hidden="true" />
-              <span>View channel message</span>
+              <Icon icon={LinkSquare01Icon} className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>View message</span>
             </button>
           </div>
         </>
@@ -1124,17 +1811,7 @@ export function ChannelTaskDrawer({
   );
 
   const handleSteerSwarmHandle = useCallback((handle: string) => {
-    const token = `@${handle} `;
-    setCommentDraft((prev) => (prev.startsWith(token) ? prev : `${token}${prev}`));
-    requestAnimationFrame(() => {
-      const el = commentInputRef.current;
-      if (el) {
-        el.focus();
-        const pos = el.value.length;
-        el.setSelectionRange(pos, pos);
-        setCommentCursorPos(pos);
-      }
-    });
+    commentComposerRef.current?.prependToken(`@${handle} `);
   }, []);
 
   const swarmSection = task && (
@@ -1146,7 +1823,17 @@ export function ChannelTaskDrawer({
       <TaskSwarmRoster
         taskId={task.id}
         swarm={swarm}
+        swarmInstanceSlug={task.swarm_instance_slug ?? null}
         profiles={profiles}
+        assignedAgentLabel={
+          isProfileAssignee
+            ? agentInstanceLabel || task.assignee_label
+            : task.chat_id
+              ? task.chat_title?.trim() || linkedChat?.title?.trim() || undefined
+              : undefined
+        }
+        assignedChatId={isProfileAssignee || task.chat_id ? task.chat_id : null}
+        isAssignedWorking={isAgentWorking}
         onReload={() => setSwarmReloadTick((n) => n + 1)}
         onOpenChat={openLinkedThread}
         onSteerHandle={handleSteerSwarmHandle}
@@ -1184,13 +1871,51 @@ export function ChannelTaskDrawer({
           {comments.map((item) => {
             const itemKey = commentStableKeysRef.current.get(item.id) ?? item.id;
             const itemThreadId = commentChatId(item);
+            const itemMessageSeq = commentMessageSeq(item);
+            const originLink = commentOriginLink(item);
             if (item.kind === "event") {
+              const auditMeta = getTaskAuditMetadata(item);
+              if (auditMeta) {
+                return (
+                  <TaskAuditEventRow
+                    key={itemKey}
+                    item={item}
+                    meta={auditMeta}
+                    members={members}
+                    highlighted={highlightedCommentId === item.id}
+                    onMention={handleMentionHandle}
+                    onOpenTask={handleOpenTaskRef}
+                    onOpenChat={openLinkedThread}
+                    onJumpToEvent={jumpToEvent}
+                  />
+                );
+              }
               const runKind = classifyAgentRunEvent(item);
-              const linkedThreadId = itemThreadId ?? (runKind ? task.chat_id : null);
+              const matchedEventMember = swarm?.members.find(
+                (m) =>
+                  (item.sender_handle && m.handle === item.sender_handle) ||
+                  (item.sender_member_id && m.id === item.sender_member_id) ||
+                  (!item.sender_handle &&
+                    !item.sender_member_id &&
+                    item.author_profile_id &&
+                    m.profile_id === item.author_profile_id),
+              );
+              const linkedThreadId =
+                itemThreadId ?? matchedEventMember?.chat_id ?? (runKind ? task.chat_id : null);
+              const linkedSeq = itemThreadId ? itemMessageSeq : null;
+              const showOriginLink = Boolean(
+                originLink &&
+                  (originLink.chatId !== linkedThreadId || originLink.messageSeq !== linkedSeq),
+              );
+              const isEventHighlighted = highlightedCommentId === item.id;
               return (
                 <div
                   key={itemKey}
-                  className="flex items-start gap-2 text-xs text-muted-foreground"
+                  id={`event-${item.id}`}
+                  data-item-id={item.id}
+                  className={`flex items-start gap-2 rounded-md text-xs text-muted-foreground transition-colors ${
+                    isEventHighlighted ? "bg-blue-500/10 ring-1 ring-blue-500/30 p-1.5 -m-1.5" : ""
+                  }`}
                 >
                   <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
                     {runKind === "started" ? (
@@ -1243,12 +1968,12 @@ export function ChannelTaskDrawer({
                           const statusLabel = item.body.slice("moved to ".length).trim();
                           const statusSlug = statusLabel.toLowerCase().replace(/\s+/g, "_");
                           return (
-                            <span className="inline-flex items-center gap-1 align-baseline font-medium text-foreground/90">
+                            <span className="font-medium text-foreground/90">
                               <TaskStatusIcon
                                 status={statusSlug}
-                                className="inline-block size-3 shrink-0 translate-y-[1px]"
+                                className="mr-1 inline-block size-3 -translate-y-[1px] align-middle"
                               />
-                              <span>{statusLabel}</span>
+                              {statusLabel}
                             </span>
                           );
                         })()}
@@ -1261,12 +1986,19 @@ export function ChannelTaskDrawer({
                     {item.created_at && (
                       <span className="text-muted-foreground/75">
                         {" · "}
-                        <time
-                          dateTime={item.created_at}
-                          title={formatShortDate(item.created_at)}
+                        <a
+                          href={`#event-${encodeURIComponent(item.id)}`}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            jumpToEvent(item.id);
+                          }}
+                          title={`Permalink · ${formatShortDate(item.created_at)}`}
+                          className="transition-colors hover:text-foreground hover:underline"
                         >
-                          {formatRelativeTime(item.created_at)}
-                        </time>
+                          <time dateTime={item.created_at}>
+                            {formatRelativeTime(item.created_at)}
+                          </time>
+                        </a>
                       </span>
                     )}
                     {linkedThreadId && (
@@ -1274,7 +2006,20 @@ export function ChannelTaskDrawer({
                         <span className="text-muted-foreground/75">{" · "}</span>
                         <button
                           type="button"
-                          onClick={() => openLinkedThread(linkedThreadId)}
+                          onClick={() => openLinkedThread(linkedThreadId, linkedSeq)}
+                          className="inline-flex items-center gap-0.5 align-baseline font-medium text-blue-600 transition-colors hover:underline dark:text-blue-400"
+                        >
+                          <span>Open thread</span>
+                          <Icon icon={ArrowRight02Icon} className="size-3 shrink-0" aria-hidden="true" />
+                        </button>
+                      </>
+                    )}
+                    {showOriginLink && originLink && (
+                      <>
+                        <span className="text-muted-foreground/75">{" · "}</span>
+                        <button
+                          type="button"
+                          onClick={() => openLinkedThread(originLink.chatId, originLink.messageSeq)}
                           className="inline-flex items-center gap-0.5 align-baseline font-medium text-blue-600 transition-colors hover:underline dark:text-blue-400"
                         >
                           <span>Open thread</span>
@@ -1287,7 +2032,19 @@ export function ChannelTaskDrawer({
               );
             }
 
-            const commentLinkedThreadId = itemThreadId ?? (item.author_profile_id ? task.chat_id : null);
+            const matchedCommentMember = swarm?.members.find(
+              (m) =>
+                (item.sender_handle && m.handle === item.sender_handle) ||
+                (item.sender_member_id && m.id === item.sender_member_id) ||
+                (!item.sender_handle &&
+                  !item.sender_member_id &&
+                  item.author_profile_id &&
+                  m.profile_id === item.author_profile_id),
+            );
+            const commentLinkedThreadId =
+              itemThreadId ??
+              matchedCommentMember?.chat_id ??
+              (item.author_profile_id ? task.chat_id : null);
             const isReply = Boolean(item.parent_comment_id);
             const parentComment = item.parent_comment_id
               ? comments.find((c) => c.id === item.parent_comment_id) ?? null
@@ -1300,7 +2057,8 @@ export function ChannelTaskDrawer({
             return (
               <article
                 key={itemKey}
-                id={`task-comment-${item.id}`}
+                id={`comment-${item.id}`}
+                data-item-id={item.id}
                 className={`space-y-1.5 rounded-md transition-colors ${isReply ? "ml-6 border-l border-border/50 pl-3" : ""} ${isHighlighted ? "bg-blue-500/10 ring-1 ring-blue-500/30 p-1.5 -m-1.5" : ""}`}
               >
                 <div className="flex items-start gap-2 text-xs text-muted-foreground">
@@ -1335,7 +2093,7 @@ export function ChannelTaskDrawer({
                         authorProfileId={item.author_profile_id}
                         authorAvatarUrl={item.author_avatar_url}
                         members={members}
-                        onMention={mentions.insertMentionHandle}
+                        onMention={handleMentionHandle}
                         className="text-xs font-medium text-foreground/80"
                       />
                     )}{" "}
@@ -1363,22 +2121,29 @@ export function ChannelTaskDrawer({
                     {item.created_at && (
                       <span className="text-muted-foreground/75">
                         {" · "}
-                        <time
-                          dateTime={item.created_at}
-                          title={formatShortDate(item.created_at)}
+                        <a
+                          href={`#comment-${encodeURIComponent(item.id)}`}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            jumpToComment(item.id);
+                          }}
+                          title={`Permalink · ${formatShortDate(item.created_at)}`}
+                          className="transition-colors hover:text-foreground hover:underline"
                         >
-                          {formatRelativeTime(item.created_at)}
-                        </time>
+                          <time dateTime={item.created_at}>
+                            {formatRelativeTime(item.created_at)}
+                          </time>
+                        </a>
                       </span>
                     )}
-                    {!isReply && !isDM && (
+                    {!isDM && (
                       <>
                         <span className="text-muted-foreground/75">{" · "}</span>
                         <button
                           type="button"
                           onClick={() => {
                             setReplyingTo(item);
-                            requestAnimationFrame(() => commentInputRef.current?.focus());
+                            requestAnimationFrame(() => commentComposerRef.current?.focus());
                           }}
                           className="text-xs text-muted-foreground transition-colors hover:text-foreground"
                         >
@@ -1391,7 +2156,12 @@ export function ChannelTaskDrawer({
                         <span className="text-muted-foreground/75">{" · "}</span>
                         <button
                           type="button"
-                          onClick={() => openLinkedThread(commentLinkedThreadId)}
+                          onClick={() =>
+                            openLinkedThread(
+                              commentLinkedThreadId,
+                              itemThreadId ? itemMessageSeq : null,
+                            )
+                          }
                           className="inline-flex items-center gap-0.5 align-baseline font-medium text-blue-600 transition-colors hover:underline dark:text-blue-400"
                         >
                           <span>Open thread</span>
@@ -1399,15 +2169,31 @@ export function ChannelTaskDrawer({
                         </button>
                       </>
                     )}
+                    {originLink &&
+                      (originLink.chatId !== commentLinkedThreadId ||
+                        originLink.messageSeq !== (itemThreadId ? itemMessageSeq : null)) && (
+                        <>
+                          <span className="text-muted-foreground/75">{" · "}</span>
+                          <button
+                            type="button"
+                            onClick={() => openLinkedThread(originLink.chatId, originLink.messageSeq)}
+                            className="inline-flex items-center gap-0.5 align-baseline font-medium text-blue-600 transition-colors hover:underline dark:text-blue-400"
+                          >
+                            <span>Open thread</span>
+                            <Icon icon={ArrowRight02Icon} className="size-3 shrink-0" aria-hidden="true" />
+                          </button>
+                        </>
+                      )}
                   </p>
                 </div>
-                <div className="ml-6 rounded-lg border border-border/60 bg-card/40 px-3 py-2.5">
+                <div className="ml-6 border-l-2 border-border/60 pl-3 py-0.5">
                   <ChannelMessageBody
                     body={item.body}
                     className="text-xs leading-relaxed [&_p]:text-xs [&_p]:leading-relaxed [&_li]:text-xs [&_li]:leading-relaxed [&_td]:text-xs [&_th]:text-xs [&_code]:text-2xs [&_h1]:text-sm [&_h2]:text-xs [&_h3]:text-xs"
                     members={members}
                     onNavigatePath={navigateInternalPath}
-                    onMention={mentions.insertMentionHandle}
+                    onMention={handleMentionHandle}
+                    onOpenTask={handleOpenTaskRef}
                   />
                 </div>
               </article>
@@ -1468,171 +2254,134 @@ export function ChannelTaskDrawer({
   );
 
   const commentComposer = task && (
-    <div className="relative">
-      {replyingTo && (
-        <div className="mb-1.5 flex items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
-          <FadeText className="min-w-0 flex-1">
-            Replying to {replyingTo.sender_handle ? `@${replyingTo.sender_handle}` : replyingTo.author_label}
-          </FadeText>
-          <button
-            type="button"
-            onClick={() => setReplyingTo(null)}
-            aria-label="Cancel reply"
-            className="text-muted-foreground hover:text-foreground"
-          >
-            <Icon icon={Cancel01Icon} className="size-3" aria-hidden="true" />
-          </button>
-        </div>
-      )}
-      <ChannelMentionPopover
-        open={mentions.isOpen}
-        options={mentions.options}
-        activeIndex={mentions.activeIndex}
-        onHoverIndex={mentions.setActiveIndex}
-        onSelect={mentions.selectOption}
-      />
-      <div className="rounded-2xl bg-[var(--chat-composer-background,var(--secondary))] p-2">
-        <div className="relative">
-          <ChannelComposerBackdrop
-            draft={commentDraft}
-            members={members}
-            backdropRef={commentBackdropRef}
-            className="px-2 pb-1 pt-1 font-sans text-sm leading-5"
-          />
-          <textarea
-            ref={commentInputRef}
-            rows={1}
-            value={commentDraft}
-            onChange={(e) => {
-              setCommentDraft(e.target.value);
-              setCommentCursorPos(e.target.selectionStart ?? e.target.value.length);
-              mentions.resetDismissed();
-              autoResizeCommentInput();
-              if (commentBackdropRef.current) {
-                commentBackdropRef.current.scrollTop = e.currentTarget.scrollTop;
-              }
-            }}
-            onScroll={(e) => {
-              if (commentBackdropRef.current) {
-                commentBackdropRef.current.scrollTop = e.currentTarget.scrollTop;
-              }
-            }}
-            onSelect={(e) => {
-              setCommentCursorPos(e.currentTarget.selectionStart ?? commentDraft.length);
-            }}
-            onKeyDown={handleCommentKeyDown}
-            placeholder="Comment or @mention an agent…"
-            aria-label="Add task comment"
-            className="relative z-10 min-h-7 max-h-36 w-full resize-none border-0 bg-transparent px-2 pb-1 pt-1 font-sans text-sm leading-5 text-foreground placeholder:text-muted-foreground shadow-none outline-none"
-          />
-        </div>
-        <div className="flex items-center justify-between px-1 pt-1">
-          <div className="flex items-center gap-0.5">
-            <Button
+    <EntityComposer
+      scopeKey={`task:${task.id}`}
+      channelId={effectiveChannelId}
+      enableAttachments={Boolean(effectiveChannelId)}
+      extraMentionCandidates={swarmMentionCandidates}
+      variant="inline"
+      placeholder="Comment or @mention an agent…"
+      ariaLabel="Add task comment"
+      sendAriaLabel="Post comment"
+      maxHeight={140}
+      headerSlot={
+        replyingTo ? (
+          <div className="mb-1.5 flex items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
+            <FadeText className="min-w-0 flex-1">
+              Replying to{" "}
+              {replyingTo.sender_handle ? `@${replyingTo.sender_handle}` : replyingTo.author_label}
+            </FadeText>
+            <button
               type="button"
-              size="icon"
-              variant="ghost"
-              aria-label="Mention person, agent, project, or space"
-              title="Mention"
-              onClick={() => mentions.triggerMention()}
-              className="size-7 shrink-0 rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+              onClick={() => setReplyingTo(null)}
+              aria-label="Cancel reply"
+              className="text-muted-foreground hover:text-foreground"
             >
-              <Icon icon={AtIcon} className="size-3.5" aria-hidden="true" />
-            </Button>
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              aria-label="Reference channel"
-              title="Reference channel"
-              onClick={() => mentions.triggerChannelReference()}
-              className="size-7 shrink-0 rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
-            >
-              <Icon icon={HashtagIcon} className="size-3.5" aria-hidden="true" />
-            </Button>
+              <Icon icon={Cancel01Icon} className="size-3" aria-hidden="true" />
+            </button>
           </div>
-          <Button
-            type="button"
-            size="icon"
-            disabled={!commentDraft.trim() || sendingComment}
-            aria-label="Post comment"
-            title="Post comment"
-            onClick={() => void handleSendComment()}
-            className="size-7 shrink-0 rounded-full bg-foreground text-background hover:bg-foreground/90 disabled:opacity-35"
-          >
-            <Icon icon={ArrowUp02Icon} className="size-3.5" aria-hidden="true" />
-          </Button>
-        </div>
-      </div>
-    </div>
+        ) : null
+      }
+      onSend={handleSendComment}
+      onSendError={handleSendCommentError}
+      onMembersChange={setMembers}
+      composerRef={commentComposerRef}
+    />
   );
 
   return (
     <aside
       aria-label="Task details"
-      style={isExpanded ? undefined : ({ "--task-drawer-w": `${drawerWidth}px` } as CSSProperties)}
-      className={
-        isExpanded
-          ? "relative flex min-h-0 min-w-0 w-full flex-1 flex-col bg-background"
-          : "relative flex min-h-0 w-full shrink-0 flex-col border-border/60 bg-background md:w-[var(--task-drawer-w)] md:border-l"
-      }
+      className="relative flex min-h-0 min-w-0 w-full flex-1 flex-col bg-background"
     >
-      {/* Left-edge drag resize handle */}
-      {!isExpanded && (
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize task drawer"
-          onMouseDown={startResize}
-          className="absolute inset-y-0 -left-1 z-20 hidden w-2 cursor-col-resize transition-colors hover:bg-ring/40 active:bg-ring/60 md:block"
-        />
-      )}
-
-      {/* 44px minimal header */}
+      {/* 44px minimal header with provenance hierarchy breadcrumb */}
       <header
         {...titleBarDragDeep}
         className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3.5 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
       >
-        <div className="flex min-w-0 items-center gap-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label={embedded ? "Back to inbox" : "Back to tasks"}
-            title={embedded ? "Back to inbox" : "Back to tasks"}
-            onClick={onClose}
-            className="size-7 text-muted-foreground hover:text-foreground md:hidden"
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-xs text-muted-foreground">
+          <MobileShellHeaderLeading />
+          <nav
+            aria-label="Task provenance"
+            className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden"
           >
-            <Icon icon={ArrowLeft02Icon} className="size-4" aria-hidden="true" />
-          </Button>
-          {task && statusMeta ? (
-            <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-              <TaskStatusIcon status={task.status} className="size-3.5" />
-              <span className="font-medium text-foreground">{statusMeta.label}</span>
-            </div>
-          ) : (
-            <span className="text-sm font-semibold text-foreground">Task</span>
-          )}
+            {resolvedBoard ? (
+              <button
+                type="button"
+                onClick={() => handleOpenBoard(resolvedBoard.id)}
+                className="inline-flex min-w-0 items-center gap-1.5 overflow-hidden font-medium text-muted-foreground transition-colors hover:text-foreground"
+              >
+                {resolvedBoard.board_key && (
+                  <span className="shrink-0 font-mono text-xs uppercase tracking-wider text-muted-foreground/85">
+                    {resolvedBoard.board_key}
+                  </span>
+                )}
+                <FadeText className="min-w-0 max-w-[20ch]">{resolvedBoard.name}</FadeText>
+              </button>
+            ) : selectedChannel ? (
+              <button
+                type="button"
+                onClick={onClose}
+                className="min-w-0 max-w-[16ch] overflow-hidden font-medium text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <FadeText className="min-w-0">#{selectedChannel.name}</FadeText>
+              </button>
+            ) : selectedProject ? (
+              <button
+                type="button"
+                onClick={onClose}
+                className="min-w-0 max-w-[16ch] overflow-hidden font-medium text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <FadeText className="min-w-0">{selectedProject.name}</FadeText>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onClose}
+                className="shrink-0 font-medium text-muted-foreground transition-colors hover:text-foreground"
+              >
+                Tasks
+              </button>
+            )}
+            {parentTask && (
+              <>
+                <span className="shrink-0 text-muted-foreground/45">/</span>
+                <button
+                  type="button"
+                  onClick={() => handleOpenTaskRef(parentTask.id)}
+                  title={`Open ${parentTask.title}`}
+                  className="min-w-0 max-w-[18ch] overflow-hidden text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  <FadeText className="min-w-0">{parentTask.title}</FadeText>
+                </button>
+              </>
+            )}
+            {task && formatTaskIdentifier(task) && (
+              <>
+                <span className="shrink-0 text-muted-foreground/45">/</span>
+                <button
+                  type="button"
+                  onClick={() => handleOpenTaskRef(task.id)}
+                  title={`Open ${formatTaskIdentifier(task)}`}
+                  className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  {formatTaskIdentifier(task)}
+                </button>
+              </>
+            )}
+            {task && statusMeta && (
+              <>
+                <span className="shrink-0 text-muted-foreground/45">/</span>
+                <span className="inline-flex min-w-0 items-center gap-1.5 overflow-hidden font-medium text-foreground">
+                  <TaskStatusIcon status={task.status} className="size-3.5" />
+                  <FadeText className="min-w-0 max-w-[14ch]">{statusMeta.label}</FadeText>
+                </span>
+              </>
+            )}
+          </nav>
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          {onToggleFullScreen && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label={fullScreen ? "Exit full view" : "Expand to full view"}
-              title={fullScreen ? "Exit full view" : "Expand to full view"}
-              onClick={onToggleFullScreen}
-              className="size-7 text-muted-foreground hover:text-foreground"
-            >
-              <Icon
-                icon={fullScreen ? ArrowShrink01Icon : ArrowExpand01Icon}
-                className="size-4"
-                aria-hidden="true"
-              />
-            </Button>
-          )}
           {task && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -1695,14 +2444,24 @@ export function ChannelTaskDrawer({
 
       {/* Body */}
       {task === null ? (
-        <div
-          ref={bodyScrollerRef}
-          data-scrollable
-          className="min-h-0 flex-1 overflow-y-auto overscroll-none px-5 py-8 text-sm text-muted-foreground"
-        >
-          Task not found.
-        </div>
-      ) : isExpanded ? (
+        !loaded ? (
+          <div
+            ref={bodyScrollerRef}
+            data-scrollable
+            className="flex min-h-0 flex-1 items-center justify-center text-muted-foreground"
+          >
+            <Spinner className="size-5" />
+          </div>
+        ) : (
+          <div
+            ref={bodyScrollerRef}
+            data-scrollable
+            className="min-h-0 flex-1 overflow-y-auto overscroll-none px-5 py-8 text-sm text-muted-foreground"
+          >
+            Task not found.
+          </div>
+        )
+      ) : (
         <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
           {/* Left main column: Title, Description, (mobile Properties), Activity & Sticky Comment Composer */}
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -1730,48 +2489,41 @@ export function ChannelTaskDrawer({
                 {activitySection}
               </div>
             </div>
-            <div className="shrink-0 border-t border-border/50 px-4 py-3 sm:px-6">
-              <div className="mx-auto w-full max-w-3xl">{commentComposer}</div>
-            </div>
+            {commentComposer}
           </div>
 
-          {/* Right properties rail (desktop only; stacked inline above activity on mobile so composer stays bottom-docked) */}
+          {/* Right properties rail (desktop only, resizable 240px–440px, persisted in localStorage) */}
           <div
-            data-scrollable
-            className="hidden shrink-0 border-l border-border/50 px-5 py-5 lg:block lg:w-72 lg:overflow-y-auto"
+            style={{ "--task-props-w": `${propertiesWidth}px` } as CSSProperties}
+            className="relative hidden shrink-0 border-l border-border/50 lg:flex lg:w-[var(--task-props-w)]"
           >
-            <div className="space-y-5">
-              {agentCallout}
-              {propertyGrid}
-              <div className="space-y-1 border-t border-border/50 pt-4 text-xs text-muted-foreground">
-                {task.created_at && (
-                  <p>
-                    Created {formatShortDate(task.created_at)}
-                    {task.created_by_label ? ` by ${task.created_by_label}` : ""}
-                  </p>
-                )}
-                {task.updated_at && <p>Updated {formatRelativeTime(task.updated_at)}</p>}
+            <ResizeHandle
+              onMouseDown={startPropertiesResize}
+              onDoubleClick={resetPropertiesWidth}
+              isResizing={isPropertiesResizing}
+              ariaLabel="Resize properties rail"
+              className="hidden lg:block"
+            />
+            <div
+              data-scrollable
+              className="min-h-0 flex-1 overflow-y-auto overscroll-none px-5 py-5"
+            >
+              <div className="space-y-5">
+                {agentCallout}
+                {propertyGrid}
+                <div className="space-y-1 border-t border-border/50 pt-4 text-xs text-muted-foreground">
+                  {task.created_at && (
+                    <p>
+                      Created {formatShortDate(task.created_at)}
+                      {task.created_by_label ? ` by ${task.created_by_label}` : ""}
+                    </p>
+                  )}
+                  {task.updated_at && <p>Updated {formatRelativeTime(task.updated_at)}</p>}
+                </div>
               </div>
             </div>
           </div>
         </div>
-      ) : (
-        <>
-          <div
-            ref={bodyScrollerRef}
-            data-scrollable
-            className="min-h-0 flex-1 overflow-y-auto overscroll-none px-5 py-5"
-          >
-            <div className="space-y-6">
-              {titleAndDescription}
-              {agentCallout}
-              <div className="border-t border-border/50 pt-4">{propertyGrid}</div>
-              {swarmSection}
-              {activitySection}
-            </div>
-          </div>
-          <div className="shrink-0 border-t border-border/50 px-4 py-3">{commentComposer}</div>
-        </>
       )}
 
       {/* Delete confirmation */}

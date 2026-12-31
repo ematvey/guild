@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"guild.dev/server/pkg/agentloop"
@@ -182,10 +184,44 @@ func postInternalWithTimeout(ctx context.Context, endpoint, key string, input, o
 	}
 	defer res.Body.Close()
 	if res.StatusCode/100 != 2 {
+		body, _ := io.ReadAll(io.LimitReader(res.Body, 2048))
+		if msg := extractInternalErrorMessage(body); msg != "" {
+			return fmt.Errorf("internal request returned HTTP %d: %s", res.StatusCode, msg)
+		}
 		return fmt.Errorf("internal request returned HTTP %d", res.StatusCode)
 	}
 	if output == nil {
 		return nil
 	}
 	return json.NewDecoder(res.Body).Decode(output)
+}
+
+func extractInternalErrorMessage(body []byte) string {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	var envelope struct {
+		Error   json.RawMessage `json:"error"`
+		Message string          `json:"message"`
+	}
+	if json.Unmarshal(trimmed, &envelope) != nil {
+		return ""
+	}
+	if len(envelope.Error) > 0 {
+		var errObj struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(envelope.Error, &errObj) == nil && strings.TrimSpace(errObj.Message) != "" {
+			return strings.TrimSpace(errObj.Message)
+		}
+		var errStr string
+		if json.Unmarshal(envelope.Error, &errStr) == nil && strings.TrimSpace(errStr) != "" {
+			return strings.TrimSpace(errStr)
+		}
+	}
+	if strings.TrimSpace(envelope.Message) != "" {
+		return strings.TrimSpace(envelope.Message)
+	}
+	return ""
 }

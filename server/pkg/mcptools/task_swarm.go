@@ -1,0 +1,386 @@
+package mcptools
+
+import (
+	"context"
+	"strings"
+
+	"guild.dev/server/pkg/channels"
+	"guild.dev/server/pkg/crypto"
+)
+
+// TaskSwarmStore is the narrow Design A Swarm Roster + Task Message Board boundary
+// implemented by channels.Store.
+type TaskSwarmStore interface {
+	GetTaskByID(ctx context.Context, orgID, userID string, isAdmin bool, taskID string) (*channels.ChannelTask, error)
+	CheckTaskWritePermission(ctx context.Context, orgID, userID string, isAdmin bool, task *channels.ChannelTask) error
+	CanUserAccessProfile(ctx context.Context, orgID, userID string, isAdmin bool, profileID, profileSlug string) error
+	GetTaskSwarmInternal(ctx context.Context, orgID, taskID string) (channels.TaskSwarmState, error)
+	AddSwarmMember(ctx context.Context, orgID, taskID string, in channels.AddSwarmMemberInput) (channels.TaskSwarmMember, error)
+	UpdateSwarmMemberState(ctx context.Context, orgID, taskID, memberID, status, chatID string, incrementTurn bool) (channels.TaskSwarmMember, error)
+	LookupSwarmMemberByHandle(ctx context.Context, orgID, taskID, handle string) (*channels.TaskSwarmMember, error)
+	LookupSwarmMemberByChatID(ctx context.Context, orgID, chatID string) (*channels.TaskSwarmMember, error)
+	PostSwarmMessage(ctx context.Context, orgID, taskID string, in channels.PostSwarmMessageInput) (channels.TaskComment, error)
+	ListSwarmMessagesInternal(ctx context.Context, orgID, taskID, parentCommentID, memberID string, includeDMs bool, limit int) ([]channels.TaskComment, error)
+	LookupProfile(ctx context.Context, orgID, profileID, slug string) (*channels.ProfileCandidate, error)
+}
+
+func taskSwarmToolDefinitions() []toolDefinition {
+	return []toolDefinition{
+		{
+			Name:        "task_swarm_roster",
+			Description: "List all agents (Lead and Workers) in a Task's Swarm Roster, including their @handles, roles, live status, model/harness, and turn counts.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"task_id"},
+				"properties": map[string]any{
+					"task_id": map[string]any{
+						"type":        "string",
+						"description": "UUID of the Task.",
+					},
+				},
+			},
+		},
+		{
+			Name:        "task_swarm_spawn_worker",
+			Description: "Spawn a new worker agent into a Task's Swarm Roster and start it asynchronously with a brief. Use this when coordinating parallel or multi-model exploration on a task.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"task_id", "brief"},
+				"properties": map[string]any{
+					"task_id": map[string]any{
+						"type":        "string",
+						"description": "UUID of the Task.",
+					},
+					"profile_slug": map[string]any{
+						"type":        "string",
+						"description": "Slug of the Work Profile to run (e.g. 'pi-worker', 'coder'). Optional if profile_id is given.",
+					},
+					"profile_id": map[string]any{
+						"type":        "string",
+						"description": "Optional UUID of the Work Profile to run.",
+					},
+					"handle": map[string]any{
+						"type":        "string",
+						"description": "Optional short handle for this worker in the swarm (e.g. 'worker-1', 'perf-gemini'). Auto-numbered if omitted or taken.",
+					},
+					"title": map[string]any{
+						"type":        "string",
+						"description": "Optional human-readable title for the spawned worker's thread (e.g. 'Audit NCCL bandwidth on Ventura').",
+					},
+					"brief": map[string]any{
+						"type":        "string",
+						"description": "Clear assignment describing what this worker owns and what done looks like.",
+					},
+					"model_override": map[string]any{
+						"type":        "string",
+						"description": "Optional model override for heterogeneous multi-model swarms.",
+					},
+				},
+			},
+		},
+		{
+			Name:        "task_swarm_post",
+			Description: "Post a message on a Task's Message Board, reply to a specific post (parent_comment_id), or send a direct peer-to-peer DM to another swarm member (to_handle). Automatically wakes @mentioned peers or the DM recipient.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"task_id", "body"},
+				"properties": map[string]any{
+					"task_id": map[string]any{
+						"type":        "string",
+						"description": "UUID of the Task.",
+					},
+					"body": map[string]any{
+						"type":        "string",
+						"description": "Concise Markdown message body.",
+					},
+					"parent_comment_id": map[string]any{
+						"type":        "string",
+						"description": "Optional comment UUID to reply in-thread on the Task Message Board.",
+					},
+					"to_handle": map[string]any{
+						"type":        "string",
+						"description": "Optional peer @handle for a direct agent-to-agent DM (quiet on the public board; wakes that peer).",
+					},
+				},
+			},
+		},
+		{
+			Name:        "task_swarm_read",
+			Description: "Read recent messages from a Task's Message Board, a specific reply thread, or peer DMs involving you.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"task_id"},
+				"properties": map[string]any{
+					"task_id": map[string]any{
+						"type":        "string",
+						"description": "UUID of the Task.",
+					},
+					"parent_comment_id": map[string]any{
+						"type":        "string",
+						"description": "Optional root comment UUID to read a specific reply thread.",
+					},
+					"include_dms": map[string]any{
+						"type":        "boolean",
+						"description": "When true (default), include direct messages sent to or from you.",
+					},
+					"limit": map[string]any{
+						"type":        "integer",
+						"description": "Maximum messages to return (default 30, max 100).",
+					},
+				},
+			},
+		},
+		{
+			Name:        "task_swarm_set_status",
+			Description: "Update your own status (e.g. 'done' or 'idle') or pause/retire a worker in the Task's Swarm Roster.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"task_id", "status"},
+				"properties": map[string]any{
+					"task_id": map[string]any{
+						"type":        "string",
+						"description": "UUID of the Task.",
+					},
+					"status": map[string]any{
+						"type":        "string",
+						"enum":        []string{"idle", "paused", "done"},
+						"description": "Target swarm member status.",
+					},
+					"handle": map[string]any{
+						"type":        "string",
+						"description": "Optional target @handle (defaults to the calling swarm member).",
+					},
+				},
+			},
+		},
+	}
+}
+
+// authorizeTaskSwarmAccess authorizes actor to read (or write when requireWrite is true)
+// taskID's swarm. An active swarm member whose ChatID belongs to taskID in actor.OrgID
+// is authorized directly and returned; all other callers must pass GetTaskByID (and
+// CheckTaskWritePermission when requireWrite is true).
+func (h *Handler) authorizeTaskSwarmAccess(ctx context.Context, actor *ActorIdentity, taskID string, requireWrite bool) (*channels.TaskSwarmMember, error) {
+	if cid := strings.TrimSpace(actor.ChatID); crypto.IsUUID(cid) {
+		if m, err := h.deps.TaskSwarm.LookupSwarmMemberByChatID(ctx, actor.OrgID, cid); err == nil && m != nil && m.TaskID == taskID {
+			return m, nil
+		}
+	}
+	isAdmin := strings.EqualFold(strings.TrimSpace(actor.Role), "admin")
+	task, err := h.deps.TaskSwarm.GetTaskByID(ctx, actor.OrgID, actor.UserID, isAdmin, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if requireWrite {
+		if err := h.deps.TaskSwarm.CheckTaskWritePermission(ctx, actor.OrgID, actor.UserID, isAdmin, task); err != nil {
+			return nil, err
+		}
+	}
+	return nil, nil
+}
+
+func (h *Handler) callTaskSwarmRoster(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
+	if h.deps.TaskSwarm == nil {
+		return toolError("task swarm is not enabled on this server")
+	}
+	taskID := strArg(args, "task_id")
+	if !crypto.IsUUID(taskID) {
+		return toolError("task_id must be a valid UUID")
+	}
+	if _, err := h.authorizeTaskSwarmAccess(ctx, actor, taskID, false); err != nil {
+		return toolError(err.Error())
+	}
+	state, err := h.deps.TaskSwarm.GetTaskSwarmInternal(ctx, actor.OrgID, taskID)
+	if err != nil {
+		return toolError("failed to load task swarm: " + err.Error())
+	}
+	return toolJSON(map[string]any{"swarm": state})
+}
+
+func (h *Handler) callTaskSwarmSpawnWorker(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
+	if h.deps.TaskSwarm == nil {
+		return toolError("task swarm is not enabled on this server")
+	}
+	taskID := strArg(args, "task_id")
+	if !crypto.IsUUID(taskID) {
+		return toolError("task_id must be a valid UUID")
+	}
+	brief := strings.TrimSpace(strArg(args, "brief"))
+	if brief == "" {
+		return toolError("brief is required")
+	}
+	callerMember, err := h.authorizeTaskSwarmAccess(ctx, actor, taskID, true)
+	if err != nil {
+		return toolError(err.Error())
+	}
+	profileID := strings.TrimSpace(strArg(args, "profile_id"))
+	profileSlug := strings.TrimSpace(strArg(args, "profile_slug"))
+	if profileID == "" && profileSlug == "" {
+		profileID = actor.ProfileID
+	}
+	isAdmin := strings.EqualFold(strings.TrimSpace(actor.Role), "admin")
+	if !isAdmin && (callerMember == nil || strings.TrimSpace(actor.UserID) != "") {
+		if err := h.deps.TaskSwarm.CanUserAccessProfile(ctx, actor.OrgID, actor.UserID, isAdmin, profileID, profileSlug); err != nil {
+			return toolError(err.Error())
+		}
+	}
+
+	title := strings.TrimSpace(strArg(args, "title"))
+	member, err := h.deps.TaskSwarm.AddSwarmMember(ctx, actor.OrgID, taskID, channels.AddSwarmMemberInput{
+		ProfileID:     profileID,
+		ProfileSlug:   profileSlug,
+		Handle:        strArg(args, "handle"),
+		Title:         title,
+		Role:          channels.SwarmRoleWorker,
+		Brief:         brief,
+		ModelOverride: strArg(args, "model_override"),
+	})
+	if err != nil {
+		return toolError("failed to spawn swarm worker: " + err.Error())
+	}
+
+	if h.deps.SwarmDispatch != nil {
+		go h.deps.SwarmDispatch.DispatchSwarmMember(context.Background(), channels.SwarmDispatchEvent{
+			OrgID:          actor.OrgID,
+			TaskID:         taskID,
+			MemberID:       member.ID,
+			CallerUserID:   actor.UserID,
+			CallerIsAdmin:  isAdmin,
+			ThreadTitle:    title,
+			TriggerSummary: "Spawned onto task swarm with brief.",
+			PostFinalText:  true,
+		})
+	}
+	return toolJSON(map[string]any{
+		"member":  member,
+		"started": h.deps.SwarmDispatch != nil,
+	})
+}
+
+func (h *Handler) callTaskSwarmPost(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
+	if h.deps.TaskSwarm == nil {
+		return toolError("task swarm is not enabled on this server")
+	}
+	taskID := strArg(args, "task_id")
+	if !crypto.IsUUID(taskID) {
+		return toolError("task_id must be a valid UUID")
+	}
+	body := strings.TrimSpace(strArg(args, "body"))
+	if body == "" {
+		return toolError("body is required")
+	}
+	callerMember, err := h.authorizeTaskSwarmAccess(ctx, actor, taskID, true)
+	if err != nil {
+		return toolError(err.Error())
+	}
+
+	var senderMemberID, senderHandle string
+	if callerMember != nil {
+		senderMemberID = callerMember.ID
+		senderHandle = callerMember.Handle
+	}
+
+	var recipMemberID, recipHandle string
+	if toHandle := strings.TrimSpace(strArg(args, "to_handle")); toHandle != "" {
+		target, err := h.deps.TaskSwarm.LookupSwarmMemberByHandle(ctx, actor.OrgID, taskID, toHandle)
+		if err != nil {
+			return toolError("failed to look up recipient handle: " + err.Error())
+		}
+		if target == nil {
+			return toolError("unknown swarm handle: " + toHandle)
+		}
+		recipMemberID = target.ID
+		recipHandle = target.Handle
+	}
+
+	msg, err := h.deps.TaskSwarm.PostSwarmMessage(ctx, actor.OrgID, taskID, channels.PostSwarmMessageInput{
+		ProfileID:         actor.ProfileID,
+		ProfileLabel:      actor.ProfileLabel,
+		SenderMemberID:    senderMemberID,
+		SenderHandle:      senderHandle,
+		ParentCommentID:   strArg(args, "parent_comment_id"),
+		RecipientMemberID: recipMemberID,
+		RecipientHandle:   recipHandle,
+		Body:              body,
+	})
+	if err != nil {
+		return toolError("failed to post swarm message: " + err.Error())
+	}
+
+	isAdmin := strings.EqualFold(strings.TrimSpace(actor.Role), "admin")
+	if h.deps.SwarmDispatch != nil {
+		h.deps.SwarmDispatch.WakeSwarmPeersForMessage(context.Background(), actor.OrgID, taskID, actor.UserID, isAdmin, msg)
+	}
+	return toolJSON(map[string]any{"message": msg})
+}
+
+func (h *Handler) callTaskSwarmRead(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
+	if h.deps.TaskSwarm == nil {
+		return toolError("task swarm is not enabled on this server")
+	}
+	taskID := strArg(args, "task_id")
+	if !crypto.IsUUID(taskID) {
+		return toolError("task_id must be a valid UUID")
+	}
+	callerMember, err := h.authorizeTaskSwarmAccess(ctx, actor, taskID, false)
+	if err != nil {
+		return toolError(err.Error())
+	}
+	includeDMs := true
+	if raw, ok := args["include_dms"].(bool); ok {
+		includeDMs = raw
+	}
+	limit := 30
+	if raw, ok := args["limit"].(float64); ok && int(raw) > 0 {
+		limit = int(raw)
+	}
+
+	memberID := ""
+	if callerMember != nil {
+		memberID = callerMember.ID
+	}
+
+	msgs, err := h.deps.TaskSwarm.ListSwarmMessagesInternal(ctx, actor.OrgID, taskID, strArg(args, "parent_comment_id"), memberID, includeDMs, limit)
+	if err != nil {
+		return toolError("failed to read task swarm messages: " + err.Error())
+	}
+	return toolJSON(map[string]any{"messages": msgs})
+}
+
+func (h *Handler) callTaskSwarmSetStatus(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
+	if h.deps.TaskSwarm == nil {
+		return toolError("task swarm is not enabled on this server")
+	}
+	taskID := strArg(args, "task_id")
+	if !crypto.IsUUID(taskID) {
+		return toolError("task_id must be a valid UUID")
+	}
+	status := strings.TrimSpace(strArg(args, "status"))
+	if status != channels.SwarmStatusIdle && status != channels.SwarmStatusPaused && status != channels.SwarmStatusDone {
+		return toolError("status must be 'idle', 'paused', or 'done'")
+	}
+	callerMember, err := h.authorizeTaskSwarmAccess(ctx, actor, taskID, true)
+	if err != nil {
+		return toolError(err.Error())
+	}
+
+	var target *channels.TaskSwarmMember
+	if handle := strings.TrimSpace(strArg(args, "handle")); handle != "" {
+		m, err := h.deps.TaskSwarm.LookupSwarmMemberByHandle(ctx, actor.OrgID, taskID, handle)
+		if err != nil {
+			return toolError("failed to look up handle: " + err.Error())
+		}
+		target = m
+	} else if callerMember != nil {
+		target = callerMember
+	}
+	if target == nil {
+		return toolError("could not resolve swarm member; pass handle explicitly")
+	}
+
+	updated, err := h.deps.TaskSwarm.UpdateSwarmMemberState(ctx, actor.OrgID, taskID, target.ID, status, "", false)
+	if err != nil {
+		return toolError("failed to update swarm member status: " + err.Error())
+	}
+	return toolJSON(map[string]any{"member": updated})
+}

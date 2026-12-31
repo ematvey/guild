@@ -196,4 +196,117 @@ describe("SpaceSidebar trash & deleted documents", () => {
     fireEvent.click(permDeleteItem);
     expect(onPermanentDeleteDocument).toHaveBeenCalledWith(deletedDoc);
   });
+
+  it("mounts embedded inside ThreadSidebar without a second aside, resize handle, or back arrow, using a clickable Spaces breadcrumb", () => {
+    const onBack = vi.fn();
+    const { container } = render(
+      <SpaceSidebar
+        embedded
+        space={makeSpace()}
+        folders={[]}
+        documents={[activeDoc]}
+        selectedFolderId={null}
+        selectedDocId={null}
+        hasOpenDoc={false}
+        collapsed={false}
+        onToggleCollapsed={vi.fn()}
+        expandedFolders={{}}
+        onToggleFolderExpanded={vi.fn()}
+        onEnsureFolderExpanded={vi.fn()}
+        filterText=""
+        onFilterTextChange={vi.fn()}
+        debouncedFilter=""
+        inSpaceHits={null}
+        inSpaceSearching={false}
+        childrenFolders={() => []}
+        childrenDocs={(fid) => (fid === null ? [activeDoc] : [])}
+        uploadProgress={null}
+        creatingPage={false}
+        onBack={onBack}
+        onNavigate={vi.fn()}
+        onCreateInstantPage={vi.fn()}
+        onTriggerUploadFiles={vi.fn()}
+        onTriggerUploadFolder={vi.fn()}
+        onOpenNewFolder={vi.fn()}
+        onRenameFolder={vi.fn()}
+        onDeleteFolder={vi.fn()}
+        onMoveDocument={vi.fn()}
+        onDeleteDocument={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelector("aside")).toBeNull();
+    expect(screen.queryByRole("separator")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Back to all spaces" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Hide space tree" })).toBeNull();
+
+    const spacesBreadcrumb = screen.getByRole("button", { name: "Spaces" });
+    fireEvent.click(spacesBreadcrumb);
+    expect(onBack).toHaveBeenCalledTimes(1);
+
+    expect(screen.getByRole("button", { name: "Engineering Docs" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Active Guide" })).toBeTruthy();
+  });
+
+  it("keeps folder, document, and deleted-document row actions touch-accessible via pointer-coarse classes", () => {
+    const folder = {
+      id: "folder-1",
+      org_id: "org-1",
+      space_id: "space-1",
+      parent_id: null,
+      name: "Runbooks",
+      sort_order: 10,
+      created_by: "user-alice",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-02T00:00:00Z",
+    };
+    const docs = [activeDoc, deletedDoc];
+    render(
+      <SpaceSidebar
+        space={makeSpace({ can_edit: true })}
+        folders={[folder]}
+        documents={docs}
+        selectedFolderId={null}
+        selectedDocId={null}
+        hasOpenDoc={false}
+        collapsed={false}
+        onToggleCollapsed={vi.fn()}
+        expandedFolders={{}}
+        onToggleFolderExpanded={vi.fn()}
+        onEnsureFolderExpanded={vi.fn()}
+        filterText=""
+        onFilterTextChange={vi.fn()}
+        debouncedFilter=""
+        inSpaceHits={null}
+        inSpaceSearching={false}
+        childrenFolders={(pid) => (pid === null ? [folder] : [])}
+        childrenDocs={(fid) => docs.filter((d) => (d.folder_id ?? null) === fid)}
+        uploadProgress={null}
+        creatingPage={false}
+        onNavigate={vi.fn()}
+        onCreateInstantPage={vi.fn()}
+        onTriggerUploadFiles={vi.fn()}
+        onTriggerUploadFolder={vi.fn()}
+        onOpenNewFolder={vi.fn()}
+        onRenameFolder={vi.fn()}
+        onDeleteFolder={vi.fn()}
+        onMoveDocument={vi.fn()}
+        onDeleteDocument={vi.fn()}
+        showDeleted
+        onToggleShowDeleted={vi.fn()}
+        isAdmin
+        onRestoreDocument={vi.fn()}
+        onPermanentDeleteDocument={vi.fn()}
+      />,
+    );
+
+    const folderActionContainer = screen.getByRole("button", { name: "Add to Runbooks" }).parentElement;
+    const docActionContainer = screen.getByRole("button", { name: "Actions for Active Guide" }).parentElement;
+    const deletedDocActionContainer = screen.getByRole("button", { name: "Deleted actions for Old Runbook" }).parentElement;
+
+    for (const el of [folderActionContainer, docActionContainer, deletedDocActionContainer]) {
+      expect(el?.className).toContain("pointer-coarse:pointer-events-auto");
+      expect(el?.className).toContain("pointer-coarse:opacity-100");
+    }
+  });
 });

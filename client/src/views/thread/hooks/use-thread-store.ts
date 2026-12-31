@@ -344,6 +344,7 @@ export function useThreadStore(
     earlierAnchor,
     onThreadStateApplied,
     childTree,
+    childTrees,
     applyChatTree,
     stopping,
     setStopping,

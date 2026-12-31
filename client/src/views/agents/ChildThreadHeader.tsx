@@ -1,33 +1,92 @@
-// The child thread header: the way back to the parent chat, the child's
-// session name and its agent. A plain chat renders none of this.
+// Hierarchical provenance breadcrumb for child, subagent, and task-linked
+// threads: `[RES /] [RES-4 /] [parent / ...] current [distinct subtitle]`.
 
-import { ArrowLeft02Icon } from "@hugeicons/core-free-icons";
-import { Icon } from "@guild/ui/components/icon";
-import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
-import type { ChatTree } from "../../lib/api/chats";
+import { Fragment } from "react";
 import { FadeText } from "@guild/ui/components/fade-text";
+import type { ThreadLinkedBoard, ThreadLinkedTask, ThreadProvenance } from "../thread/provenance";
 
-export function ChildThreadHeader({ tree, onBack }: { tree: ChatTree | null; onBack: (chatId: string) => void }) {
-  const parent = tree?.parent ?? null;
-  if (!tree || !parent) return null;
-  const parentTitle = stripMarkdown(parent.title);
-  const title = stripMarkdown(tree.title);
+export function ChildThreadHeader({
+  provenance,
+  onOpenChat,
+  onOpenBoard,
+  onOpenTask,
+}: {
+  provenance: ThreadProvenance | null;
+  onOpenChat: (chatId: string) => void;
+  onOpenBoard?: (board: ThreadLinkedBoard) => void;
+  onOpenTask?: (task: ThreadLinkedTask) => void;
+}) {
+  if (!provenance || (provenance.ancestors.length === 0 && provenance.task === null && !provenance.board)) {
+    return null;
+  }
+
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-2">
-      <button
-        type="button"
-        onClick={() => onBack(parent.chat_id)}
-        aria-label={`Back to ${parentTitle}`}
-        title={`Back to ${parentTitle}`}
-        className="flex min-w-0 shrink-0 items-center gap-1 rounded px-1 py-0.5 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
-      >
-        <Icon icon={ArrowLeft02Icon} className="size-3.5 shrink-0" />
-        <FadeText className="max-w-40 ">{parentTitle}</FadeText>
-      </button>
-      <FadeText className="min-w-0 font-medium">{title}</FadeText>
-      {tree.agent_name && (
-        <FadeText className="max-w-40 shrink-0 text-sm text-muted-foreground">{tree.agent_name}</FadeText>
+    <nav aria-label="Thread hierarchy" className="flex min-w-0 items-center gap-1.5 overflow-hidden text-sm">
+      {provenance.board && (
+        <>
+          <button
+            type="button"
+            onClick={() => onOpenBoard?.(provenance.board!)}
+            title={provenance.board.name}
+            aria-label={`Open board ${provenance.board.boardKey}: ${provenance.board.name}`}
+            className="shrink-0 rounded-sm font-mono text-xs font-medium text-muted-foreground transition-colors hover:text-foreground hover:underline"
+          >
+            {provenance.board.boardKey}
+          </button>
+          <span aria-hidden="true" className="shrink-0 text-muted-foreground/60">
+            /
+          </span>
+        </>
       )}
-    </div>
+      {provenance.task && (
+        <>
+          <button
+            type="button"
+            onClick={() => onOpenTask?.(provenance.task!)}
+            title={provenance.task.title}
+            aria-label={`Open task ${provenance.task.identifier}: ${provenance.task.title}`}
+            className="shrink-0 rounded-sm font-mono text-xs font-medium text-muted-foreground transition-colors hover:text-foreground hover:underline"
+          >
+            {provenance.task.identifier}
+          </button>
+          <span aria-hidden="true" className="shrink-0 text-muted-foreground/60">
+            /
+          </span>
+        </>
+      )}
+      {provenance.ancestors.map((ancestor, idx) => (
+        <Fragment key={ancestor.chatId || `segment-${idx}-${ancestor.label}`}>
+          {ancestor.chatId ? (
+            <button
+              type="button"
+              onClick={() => onOpenChat(ancestor.chatId)}
+              title={ancestor.label}
+              aria-label={`Open ${ancestor.label}`}
+              className="flex min-w-0 max-w-44 rounded-sm text-sm text-muted-foreground transition-colors hover:text-foreground hover:underline"
+            >
+              <FadeText className="min-w-0">{ancestor.label}</FadeText>
+            </button>
+          ) : (
+            <span
+              title={ancestor.label}
+              className="flex min-w-0 max-w-44 font-mono text-xs text-muted-foreground"
+            >
+              <FadeText className="min-w-0">{ancestor.label}</FadeText>
+            </span>
+          )}
+          <span aria-hidden="true" className="shrink-0 text-muted-foreground/60">
+            /
+          </span>
+        </Fragment>
+      ))}
+      <FadeText className="min-w-0 font-medium text-foreground">
+        {provenance.currentLabel}
+      </FadeText>
+      {provenance.subtitle && (
+        <FadeText className="ml-2 hidden min-w-0 max-w-60 text-xs text-muted-foreground sm:inline">
+          {provenance.subtitle}
+        </FadeText>
+      )}
+    </nav>
   );
 }

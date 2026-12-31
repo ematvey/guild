@@ -79,7 +79,7 @@ export function QuestionCard({
           });
         }}
       >
-        <div className="max-h-[40dvh] space-y-4 overflow-y-auto overscroll-none px-4 pb-3 sm:px-5">
+        <div data-scrollable className="max-h-[40dvh] space-y-4 overflow-y-auto overscroll-none px-4 pb-3 sm:px-5">
           {question.questions.map(({ question: prompt, choices, multiple }, index) => {
             const safeChoices = Array.isArray(choices) ? choices : [];
             const isOther = otherSelected[index] ?? false;
@@ -89,7 +89,7 @@ export function QuestionCard({
                 {safeChoices.length === 0 ? (
                   <textarea
                     aria-label={prompt}
-                    className="min-h-20 w-full rounded-xl border border-border bg-background/65 px-3 py-2 text-base"
+                    className="min-h-20 w-full rounded-xl border border-border bg-background/65 px-3 py-2 text-base outline-none"
                     value={answers[index]?.[0] ?? ""}
                     onChange={(event) => setAnswer(index, [event.currentTarget.value])}
                   />

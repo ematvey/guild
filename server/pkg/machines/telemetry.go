@@ -37,12 +37,63 @@ type DiskTelemetry struct {
 	TotalBytes int64  `json:"total_bytes"`
 }
 
+// ActiveRunProbe reports OS-level liveness and recent event activity for one
+// in-flight external harness run supervised by guild-runner.
+type ActiveRunProbe struct {
+	RunID       string    `json:"run_id"`
+	ChatID      string    `json:"chat_id,omitempty"`
+	Harness     string    `json:"harness,omitempty"`
+	PID         int       `json:"pid,omitempty"`
+	Alive       bool      `json:"alive"`
+	StartedAt   time.Time `json:"started_at"`
+	LastEventAt time.Time `json:"last_event_at"`
+}
+
 // MachineTelemetry holds live hardware and load telemetry for a Team Machine.
 type MachineTelemetry struct {
-	GPUs       []GPUTelemetry  `json:"gpus,omitempty"`
-	Disks      []DiskTelemetry `json:"disks,omitempty"`
-	ActiveRuns int             `json:"active_runs"`
-	UpdatedAt  string          `json:"updated_at,omitempty"`
+	GPUs             []GPUTelemetry   `json:"gpus,omitempty"`
+	Disks            []DiskTelemetry  `json:"disks,omitempty"`
+	ActiveRuns       int              `json:"active_runs"`
+	ActiveRunDetails []ActiveRunProbe `json:"active_run_details,omitempty"`
+	UpdatedAt        string           `json:"updated_at,omitempty"`
+}
+
+// MachineTelemetrySnapshot is the minimal liveness & telemetry view for one machine.
+type MachineTelemetrySnapshot struct {
+	MachineID          string
+	Telemetry          MachineTelemetry
+	TelemetryUpdatedAt *time.Time
+	LastSeenAt         time.Time
+}
+
+// GetMachineTelemetrySnapshot loads the latest persisted telemetry and last_seen_at
+// for machineID in orgID. Returns (nil, nil) if the machine does not exist.
+func (s *Store) GetMachineTelemetrySnapshot(ctx context.Context, orgID, machineID string) (*MachineTelemetrySnapshot, error) {
+	if s == nil || s.pool == nil {
+		return nil, nil
+	}
+	machineID = strings.TrimSpace(machineID)
+	if machineID == "" {
+		return nil, nil
+	}
+	var snap MachineTelemetrySnapshot
+	var telRaw []byte
+	err := s.pool.QueryRow(ctx, `
+		SELECT machine_id, COALESCE(telemetry_json, '{}'::jsonb), telemetry_updated_at, last_seen_at
+		FROM machines
+		WHERE org_id = $1::uuid AND machine_id = $2`,
+		orgID, machineID,
+	).Scan(&snap.MachineID, &telRaw, &snap.TelemetryUpdatedAt, &snap.LastSeenAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(telRaw) > 0 && string(telRaw) != "null" {
+		_ = json.Unmarshal(telRaw, &snap.Telemetry)
+	}
+	return &snap, nil
 }
 
 // HarnessHealth reports sign-in status, discovered models, and remaining usage
@@ -101,6 +152,18 @@ func normalizeHarnessStatus(status string) string {
 	default:
 		return HarnessStatusUnavailable
 	}
+}
+
+func normalizeHarnessHealth(h HarnessHealth) HarnessHealth {
+	h.Harness = strings.ToLower(strings.TrimSpace(h.Harness))
+	h.Status = normalizeHarnessStatus(h.Status)
+	if h.Installed && len(h.Models) == 0 && (h.Status == HarnessStatusHealthy || (h.SignedIn && h.Status == HarnessStatusUnavailable)) {
+		h.Status = HarnessStatusUnavailable
+		if strings.TrimSpace(h.Error) == "" {
+			h.Error = "no models reported by harness"
+		}
+	}
+	return h
 }
 
 // FormatHarnessAlertMessage builds a concise, plain-text channel alert message
@@ -237,8 +300,7 @@ func (s *Store) RecordTelemetry(
 	now := time.Now().UTC()
 	telemetry.UpdatedAt = now.Format(time.RFC3339Nano)
 	for i := range harnesses {
-		harnesses[i].Harness = strings.ToLower(strings.TrimSpace(harnesses[i].Harness))
-		harnesses[i].Status = normalizeHarnessStatus(harnesses[i].Status)
+		harnesses[i] = normalizeHarnessHealth(harnesses[i])
 	}
 
 	telBytes, err := json.Marshal(telemetry)
@@ -337,6 +399,143 @@ func (s *Store) RecordTelemetry(
 	return transitions, nil
 }
 
+// HarnessIsHealthy reports whether harnesses contains an installed, healthy
+// entry for harness with at least one reported model.
+func HarnessIsHealthy(harnesses []HarnessHealth, harness string) (HarnessHealth, bool) {
+	want := strings.ToLower(strings.TrimSpace(harness))
+	if want == "" {
+		return HarnessHealth{}, false
+	}
+	for _, h := range harnesses {
+		if !strings.EqualFold(strings.TrimSpace(h.Harness), want) {
+			continue
+		}
+		if h.Installed && strings.EqualFold(strings.TrimSpace(h.Status), HarnessStatusHealthy) && len(h.Models) > 0 {
+			return h, true
+		}
+		return h, false
+	}
+	return HarnessHealth{}, false
+}
+
+// MachineCandidate is the minimal machine record evaluated by SelectCompatibleMachine.
+type MachineCandidate struct {
+	MachineID string
+	Label     string
+	Pool      string
+	Harnesses []HarnessHealth
+	Telemetry MachineTelemetry
+}
+
+func candidateMatchesPool(c MachineCandidate, poolOrMachine string) bool {
+	if poolOrMachine == "" {
+		return true
+	}
+	return c.MachineID == poolOrMachine ||
+		strings.EqualFold(strings.TrimSpace(c.Pool), poolOrMachine) ||
+		strings.EqualFold(strings.TrimSpace(c.Label), poolOrMachine)
+}
+
+func harnessUnhealthyReason(harnesses []HarnessHealth, harness string) string {
+	h, ok := HarnessIsHealthy(harnesses, harness)
+	if ok {
+		return ""
+	}
+	if strings.TrimSpace(h.Harness) == "" || !h.Installed {
+		return "harness not installed"
+	}
+	if reason := strings.TrimSpace(h.Error); reason != "" {
+		return reason
+	}
+	if len(h.Models) == 0 {
+		return "no models reported by harness"
+	}
+	if status := strings.ToLower(strings.TrimSpace(h.Status)); status != "" {
+		return status
+	}
+	return HarnessStatusUnavailable
+}
+
+// SelectCompatibleMachine selects an online machine from candidates that satisfies
+// poolOrMachine (if non-empty) and has harness installed & healthy with at least
+// one model.
+//
+// When poolOrMachine is empty ("Any compatible machine"), it prefers
+// preferredMachineID if compatible and online, otherwise picks the highest-scoring
+// online compatible machine, or fails with a clear error when none exists.
+//
+// When poolOrMachine is non-empty, it strictly verifies that a matching machine
+// is online and has a healthy harness, failing with a clear error otherwise.
+func SelectCompatibleMachine(
+	candidates []MachineCandidate,
+	preferredMachineID, poolOrMachine, harness string,
+	isOnline func(machineID string) bool,
+) (string, error) {
+	preferredMachineID = strings.TrimSpace(preferredMachineID)
+	poolOrMachine = strings.TrimSpace(poolOrMachine)
+	harness = strings.ToLower(strings.TrimSpace(harness))
+
+	var bestID string
+	bestScore := -1e9
+	var matchedPoolOffline bool
+	var matchedPoolReason string
+
+	for _, c := range candidates {
+		if !candidateMatchesPool(c, poolOrMachine) {
+			continue
+		}
+		if isOnline != nil && !isOnline(c.MachineID) {
+			if poolOrMachine != "" {
+				matchedPoolOffline = true
+			}
+			continue
+		}
+		score := 100.0
+		if harness != "" {
+			h, healthy := HarnessIsHealthy(c.Harnesses, harness)
+			if !healthy {
+				if poolOrMachine != "" && matchedPoolReason == "" {
+					matchedPoolReason = harnessUnhealthyReason(c.Harnesses, harness)
+				}
+				continue
+			}
+			if h.RemainingPct != nil {
+				score = *h.RemainingPct
+			}
+		}
+		if preferredMachineID != "" && c.MachineID == preferredMachineID {
+			return c.MachineID, nil
+		}
+		// Prefer machines with fewer active runs.
+		score -= float64(c.Telemetry.ActiveRuns) * 10.0
+		if bestID == "" || score > bestScore {
+			bestID = c.MachineID
+			bestScore = score
+		}
+	}
+
+	if bestID != "" {
+		return bestID, nil
+	}
+
+	if poolOrMachine != "" {
+		if harness != "" {
+			if matchedPoolReason != "" {
+				return "", fmt.Errorf("machine %q does not have a healthy %q harness (%s)", poolOrMachine, harness, matchedPoolReason)
+			}
+			if matchedPoolOffline {
+				return "", fmt.Errorf("machine %q is offline and does not have a healthy %q harness", poolOrMachine, harness)
+			}
+			return "", fmt.Errorf("machine %q does not have a healthy %q harness", poolOrMachine, harness)
+		}
+		return "", fmt.Errorf("no online machine found for %q", poolOrMachine)
+	}
+	if harness != "" {
+		return "", fmt.Errorf("no online machine has a healthy %q harness", harness)
+	}
+	return "", errors.New("no online team machine available")
+}
+
 // SelectTeamExecutorForHarness picks the best online org Team Executor matching
 // pool (or machineID) that has the requested external harness in healthy status.
 func (s *Store) SelectTeamExecutorForHarness(
@@ -348,48 +547,26 @@ func (s *Store) SelectTeamExecutorForHarness(
 	if err != nil {
 		return nil, err
 	}
-	poolOrMachine = strings.TrimSpace(poolOrMachine)
-	harness = strings.ToLower(strings.TrimSpace(harness))
-
-	var best *TeamExecutor
-	bestScore := -1.0
+	candidates := make([]MachineCandidate, 0, len(executors))
+	byID := make(map[string]*TeamExecutor, len(executors))
 	for i := range executors {
 		ex := &executors[i]
-		if isOnline != nil && !isOnline(ex.MachineID) {
-			continue
+		label := ""
+		if ex.Label != nil {
+			label = *ex.Label
 		}
-		if poolOrMachine != "" && ex.MachineID != poolOrMachine && !strings.EqualFold(ex.Pool, poolOrMachine) {
-			continue
-		}
-		score := 100.0
-		if harness != "" && len(ex.Harnesses) > 0 {
-			foundHealthy := false
-			for _, h := range ex.Harnesses {
-				if strings.EqualFold(h.Harness, harness) {
-					if isBadHarnessStatus(h.Status) {
-						foundHealthy = false
-						break
-					}
-					foundHealthy = true
-					if h.RemainingPct != nil {
-						score = *h.RemainingPct
-					}
-					break
-				}
-			}
-			if !foundHealthy {
-				continue
-			}
-		}
-		// Prefer machines with fewer active runs.
-		score -= float64(ex.Telemetry.ActiveRuns) * 10.0
-		if best == nil || score > bestScore {
-			best = ex
-			bestScore = score
-		}
+		candidates = append(candidates, MachineCandidate{
+			MachineID: ex.MachineID,
+			Label:     label,
+			Pool:      ex.Pool,
+			Harnesses: ex.Harnesses,
+			Telemetry: ex.Telemetry,
+		})
+		byID[ex.MachineID] = ex
 	}
-	if best == nil {
-		return nil, fmt.Errorf("no online healthy team executor available for pool=%q harness=%q", poolOrMachine, harness)
+	chosenID, err := SelectCompatibleMachine(candidates, "", poolOrMachine, harness, isOnline)
+	if err != nil {
+		return nil, err
 	}
-	return best, nil
+	return byID[chosenID], nil
 }

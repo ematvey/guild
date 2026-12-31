@@ -68,7 +68,7 @@ function Snippet({ label, code }: { label: string; code: string }) {
           <Icon icon={Copy01Icon} className="size-3" /> Copy
         </Button>
       </div>
-      <pre className="overflow-x-auto rounded-lg border border-border bg-muted p-3 text-sm leading-relaxed">
+      <pre data-scrollable className="overflow-x-auto rounded-lg border border-border bg-muted p-3 text-sm leading-relaxed">
         <code>{code}</code>
       </pre>
     </div>
@@ -278,19 +278,6 @@ codex --model "${exampleModel}"`,
         inlineActions
         title="LLM Gateway"
         description="Call your workspace's routed models from scripts, SDKs, Claude Code, and Codex with a personal API key."
-        actions={
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="size-8"
-            aria-label="New API key"
-            title="New API key"
-            onClick={() => setCreating(true)}
-          >
-            <Icon icon={Add01Icon} />
-          </Button>
-        }
       />
 
       <section className="space-y-3">
@@ -350,7 +337,7 @@ codex --model "${exampleModel}"`,
           <div className="flex flex-wrap items-center justify-between gap-2 py-2">
             <dt className="text-muted-foreground">OpenAI-compatible Base URL</dt>
             <dd className="flex items-center gap-2">
-              <code className="rounded bg-muted px-2 py-0.5 text-sm">{gatewayBase}</code>
+              <code className="font-mono text-[0.9em] text-foreground">{gatewayBase}</code>
               <Button
                 type="button"
                 variant="ghost"
@@ -366,7 +353,7 @@ codex --model "${exampleModel}"`,
           <div className="flex flex-wrap items-center justify-between gap-2 py-2">
             <dt className="text-muted-foreground">Anthropic / Claude Code Base URL</dt>
             <dd className="flex items-center gap-2">
-              <code className="rounded bg-muted px-2 py-0.5 text-sm">{anthropicBase}</code>
+              <code className="font-mono text-[0.9em] text-foreground">{anthropicBase}</code>
               <Button
                 type="button"
                 variant="ghost"
@@ -512,7 +499,12 @@ codex --model "${exampleModel}"`,
         </DialogContent>
       </Dialog>
 
-      <AlertDialog open={revokeTarget !== null} onOpenChange={() => setRevokeTarget(null)}>
+      <AlertDialog
+        open={revokeTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !revoking) setRevokeTarget(null);
+        }}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Revoke “{revokeTarget?.name}”?</AlertDialogTitle>
@@ -521,11 +513,14 @@ codex --model "${exampleModel}"`,
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={revoking}>Cancel</AlertDialogCancel>
             <AlertDialogAction
               className="bg-destructive text-white"
               disabled={revoking}
-              onClick={() => void revokeKey()}
+              onClick={(e) => {
+                e.preventDefault();
+                void revokeKey();
+              }}
             >
               {revoking ? "Revoking…" : "Revoke"}
             </AlertDialogAction>

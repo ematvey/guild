@@ -54,21 +54,43 @@ export function useMobileGestures(input: {
   useEffect(() => {
     const el = shell.current;
     if (!el) return;
+    let startX: number | null = null;
     let startY: number | null = null;
     const touchStart = (e: TouchEvent) => {
-      startY = e.touches[0]?.clientY ?? null;
+      const t = e.touches[0];
+      startX = t?.clientX ?? null;
+      startY = t?.clientY ?? null;
     };
     const block = (e: TouchEvent) => {
       const target = e.target as Element | null;
-      const scroller = target?.closest?.("[data-scrollable]") as HTMLElement | null;
+      let scroller = target?.closest?.("[data-scrollable]") as HTMLElement | null;
       if (!scroller) {
         e.preventDefault();
         return;
       }
-      const dy = startY === null ? 0 : (e.touches[0]?.clientY ?? 0) - startY;
-      const atTop = scroller.scrollTop <= 0;
-      const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
-      if ((dy > 0 && atTop) || (dy < 0 && atBottom)) e.preventDefault();
+      const t = e.touches[0];
+      const dx = startX === null || !t ? 0 : t.clientX - startX;
+      const dy = startY === null || !t ? 0 : t.clientY - startY;
+      if (dx === 0 && dy === 0) return;
+
+      const horizontal = Math.abs(dx) > Math.abs(dy);
+      while (scroller && el.contains(scroller)) {
+        if (horizontal) {
+          const overflowsX = scroller.scrollWidth > scroller.clientWidth + 1;
+          const canScrollX =
+            (dx > 0 && scroller.scrollLeft > 0) ||
+            (dx < 0 && scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 1);
+          if (overflowsX && canScrollX) return;
+        } else {
+          const overflowsY = scroller.scrollHeight > scroller.clientHeight + 1;
+          const canScrollY =
+            (dy > 0 && scroller.scrollTop > 0) ||
+            (dy < 0 && scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 1);
+          if (overflowsY && canScrollY) return;
+        }
+        scroller = scroller.parentElement?.closest?.("[data-scrollable]") as HTMLElement | null;
+      }
+      e.preventDefault();
     };
     el.addEventListener("touchstart", touchStart, { passive: true });
     el.addEventListener("touchmove", block, { passive: false });

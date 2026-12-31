@@ -55,6 +55,7 @@ func errInternal(msg string) *APIError {
 type ChannelSummary struct {
 	ID            string     `json:"id"`
 	Name          string     `json:"name"`
+	BoardKey      string     `json:"board_key"`
 	Topic         string     `json:"topic"`
 	OwnerUserID   string     `json:"owner_user_id"`
 	OwnerLabel    string     `json:"owner_label"`
@@ -125,6 +126,21 @@ type UpdatePatch struct {
 	Name     *string `json:"name,omitempty"`
 	Topic    *string `json:"topic,omitempty"`
 	Archived *bool   `json:"archived,omitempty"`
+	BoardKey *string `json:"board_key,omitempty"`
+}
+
+func normalizeBoardKey(raw string) (string, error) {
+	key := strings.ToUpper(strings.TrimSpace(raw))
+	if len(key) < 2 || len(key) > 10 {
+		return "", errBadRequest("board_key must be 2 to 10 alphanumeric characters")
+	}
+	for i := 0; i < len(key); i++ {
+		c := key[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			return "", errBadRequest("board_key must contain only uppercase letters and digits")
+		}
+	}
+	return key, nil
 }
 
 // Store manages multiplayer Channels, messages, and per-member read markers in PostgreSQL.
@@ -137,6 +153,7 @@ type TaskAutoDispatchEvent struct {
 	ActorProfileID         string
 	Task                   ChannelTask
 	StatusChanged          bool
+	PreviousStatus         string
 	NewlyAssignedProfileID string
 }
 
@@ -186,6 +203,7 @@ const channelSummarySelectSQL = `
 	SELECT
 		c.id::text,
 		c.name,
+		COALESCE(c.board_key, ''),
 		c.topic,
 		c.owner_user_id::text,
 		COALESCE(NULLIF(u.display_name, ''), u.email, '') AS owner_label,
@@ -244,6 +262,7 @@ func scanChannelSummary(row pgx.Row) (ChannelSummary, error) {
 	err := row.Scan(
 		&ch.ID,
 		&ch.Name,
+		&ch.BoardKey,
 		&ch.Topic,
 		&ch.OwnerUserID,
 		&ch.OwnerLabel,
@@ -433,10 +452,14 @@ func (s *Store) Create(ctx context.Context, orgID, userID, name, topic string, i
 	id := crypto.UUIDv7()
 
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx,
-			`INSERT INTO channels (id, org_id, name, topic, owner_user_id, visibility)
-			 VALUES ($1, $2, $3, $4, $5, $6)`,
-			id, orgID, name, topic, userID, visibility,
+		boardKey, err := allocateUniqueBoardKey(ctx, tx, orgID, name)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx,
+			`INSERT INTO channels (id, org_id, name, topic, owner_user_id, visibility, board_key)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+			id, orgID, name, topic, userID, visibility, boardKey,
 		)
 		if err != nil {
 			if isUniqueViolation(err) {
@@ -489,6 +512,13 @@ func (s *Store) Update(ctx context.Context, orgID, userID string, isAdmin bool, 
 		}
 		patch.Topic = &trimmed
 	}
+	if patch.BoardKey != nil {
+		norm, err := normalizeBoardKey(*patch.BoardKey)
+		if err != nil {
+			return nil, err
+		}
+		patch.BoardKey = &norm
+	}
 
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var ownerID string
@@ -525,17 +555,41 @@ func (s *Store) Update(ctx context.Context, orgID, userID string, isAdmin bool, 
 			return errForbidden("only the channel owner or an organization admin can archive this channel")
 		}
 
+		if patch.BoardKey != nil {
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('board_key:' || $1))`, orgID); err != nil {
+				return err
+			}
+			var taken bool
+			if err := tx.QueryRow(ctx,
+				`SELECT (
+					EXISTS (SELECT 1 FROM channels WHERE org_id = $1 AND board_key = $2 AND id <> $3)
+					OR EXISTS (SELECT 1 FROM projects WHERE org_id = $1 AND board_key = $2)
+				)`,
+				orgID, *patch.BoardKey, channelID,
+			).Scan(&taken); err != nil {
+				return err
+			}
+			if taken {
+				return errConflict("board_key_exists", "that board code is already in use by another channel or project")
+			}
+		}
+
 		_, err = tx.Exec(ctx,
 			`UPDATE channels SET
 			   name = COALESCE($3, name),
 			   topic = COALESCE($4, topic),
 			   archived = COALESCE($5, archived),
+			   board_key = COALESCE($6, board_key),
 			   updated_at = now()
 			 WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL`,
-			orgID, channelID, patch.Name, patch.Topic, patch.Archived,
+			orgID, channelID, patch.Name, patch.Topic, patch.Archived, patch.BoardKey,
 		)
 		if err != nil {
 			if isUniqueViolation(err) {
+				var pgErr *pgconn.PgError
+				if errors.As(err, &pgErr) && pgErr.ConstraintName == "idx_channels_org_board_key" {
+					return errConflict("board_key_exists", "that board code is already in use by another channel or project")
+				}
 				return errConflict("channel_exists", "a channel with that name already exists")
 			}
 			return err
@@ -1603,6 +1657,9 @@ func (s *Store) RecordMentions(ctx context.Context, orgID, channelID, messageID,
 			inserted = append(inserted, uid)
 		}
 	}
+	if len(inserted) > 0 {
+		notifyChannelMentions(ctx, s.pool, orgID, inserted)
+	}
 	return inserted, nil
 }
 
@@ -1781,18 +1838,21 @@ func (s *Store) GetMessageByID(ctx context.Context, channelID, messageID string)
 	return &msg, nil
 }
 
-// ListRecentTopLevelMessages returns up to limit recent top-level messages in chronological order.
-func (s *Store) ListRecentTopLevelMessages(ctx context.Context, channelID string, limit int) ([]ChannelMessage, error) {
+// ListRecentTopLevelMessages returns up to limit recent top-level messages in chronological order
+// for a non-deleted channel belonging to orgID.
+func (s *Store) ListRecentTopLevelMessages(ctx context.Context, orgID, channelID string, limit int) ([]ChannelMessage, error) {
 	if limit <= 0 {
 		limit = 15
 	}
 	rows, err := s.pool.Query(ctx,
-		`SELECT id::text, channel_id::text, seq, author_user_id::text, author_profile_id::text, author_label, author_avatar_url, body, parent_message_id::text, created_at
-		 FROM channel_messages
-		 WHERE channel_id = $1 AND parent_message_id IS NULL
-		 ORDER BY seq DESC
-		 LIMIT $2`,
-		channelID, limit,
+		`SELECT cm.id::text, cm.channel_id::text, cm.seq, cm.author_user_id::text, cm.author_profile_id::text, cm.author_label, cm.author_avatar_url, cm.body, cm.parent_message_id::text, cm.created_at
+		 FROM channel_messages cm
+		 JOIN channels c ON c.id = cm.channel_id
+		 WHERE c.org_id = $1 AND c.deleted_at IS NULL
+		   AND cm.channel_id = $2 AND cm.parent_message_id IS NULL
+		 ORDER BY cm.seq DESC
+		 LIMIT $3`,
+		orgID, channelID, limit,
 	)
 	if err != nil {
 		return nil, err
@@ -1816,18 +1876,21 @@ func (s *Store) ListRecentTopLevelMessages(ctx context.Context, channelID string
 	return msgs, nil
 }
 
-// ListAllThreadReplies returns up to limit replies in a thread in chronological order.
-func (s *Store) ListAllThreadReplies(ctx context.Context, channelID, parentMessageID string, limit int) ([]ChannelMessage, error) {
+// ListAllThreadReplies returns up to limit replies in a thread in chronological order
+// for a non-deleted channel belonging to orgID.
+func (s *Store) ListAllThreadReplies(ctx context.Context, orgID, channelID, parentMessageID string, limit int) ([]ChannelMessage, error) {
 	if limit <= 0 {
 		limit = 50
 	}
 	rows, err := s.pool.Query(ctx,
-		`SELECT id::text, channel_id::text, seq, author_user_id::text, author_profile_id::text, author_label, author_avatar_url, body, parent_message_id::text, created_at
-		 FROM channel_messages
-		 WHERE channel_id = $1 AND parent_message_id = $2
-		 ORDER BY seq DESC
-		 LIMIT $3`,
-		channelID, parentMessageID, limit,
+		`SELECT cm.id::text, cm.channel_id::text, cm.seq, cm.author_user_id::text, cm.author_profile_id::text, cm.author_label, cm.author_avatar_url, cm.body, cm.parent_message_id::text, cm.created_at
+		 FROM channel_messages cm
+		 JOIN channels c ON c.id = cm.channel_id
+		 WHERE c.org_id = $1 AND c.deleted_at IS NULL
+		   AND cm.channel_id = $2 AND cm.parent_message_id = $3
+		 ORDER BY cm.seq DESC
+		 LIMIT $4`,
+		orgID, channelID, parentMessageID, limit,
 	)
 	if err != nil {
 		return nil, err
@@ -1849,4 +1912,78 @@ func (s *Store) ListAllThreadReplies(ctx context.Context, channelID, parentMessa
 		msgs[i], msgs[j] = msgs[j], msgs[i]
 	}
 	return msgs, nil
+}
+
+// CanUserAccessProfile verifies that (userID, isAdmin) in orgID is permitted to use
+// the target Work Profile (enforcing org scoping and profiles.allowed_teams).
+func (s *Store) CanUserAccessProfile(ctx context.Context, orgID, userID string, isAdmin bool, profileID, profileSlug string) error {
+	profileID = strings.TrimSpace(profileID)
+	profileSlug = strings.TrimSpace(profileSlug)
+	var allowedTeams []string
+	var err error
+	switch {
+	case profileID != "":
+		if !crypto.IsUUID(profileID) {
+			return errBadRequest("invalid profile id")
+		}
+		err = s.pool.QueryRow(ctx,
+			`SELECT COALESCE(allowed_teams, '{}') FROM profiles WHERE org_id = $1 AND id = $2`,
+			orgID, profileID,
+		).Scan(&allowedTeams)
+	case profileSlug != "":
+		err = s.pool.QueryRow(ctx,
+			`SELECT COALESCE(allowed_teams, '{}') FROM profiles WHERE org_id = $1 AND slug = $2`,
+			orgID, profileSlug,
+		).Scan(&allowedTeams)
+	default:
+		return errBadRequest("profile id or slug is required")
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errNotFound("no such profile")
+	}
+	if err != nil {
+		return err
+	}
+	if isAdmin || len(allowedTeams) == 0 {
+		return nil
+	}
+	cleanedAllowed := make([]string, 0, len(allowedTeams))
+	for _, t := range allowedTeams {
+		if c := strings.TrimSpace(t); c != "" {
+			cleanedAllowed = append(cleanedAllowed, c)
+		}
+	}
+	if len(cleanedAllowed) == 0 {
+		return nil
+	}
+	if !crypto.IsUUID(userID) {
+		return errForbidden("you do not have permission to use this profile")
+	}
+	rows, err := s.pool.Query(ctx,
+		`SELECT t.name
+		 FROM teams t
+		 JOIN team_members tm ON tm.team_id = t.id
+		 WHERE tm.user_id = $1::uuid AND t.org_id = $2::uuid`,
+		userID, orgID,
+	)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var teamName string
+		if err := rows.Scan(&teamName); err != nil {
+			return err
+		}
+		teamName = strings.TrimSpace(teamName)
+		for _, req := range cleanedAllowed {
+			if strings.EqualFold(teamName, req) {
+				return nil
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return errForbidden("you do not have permission to use this profile")
 }

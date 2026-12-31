@@ -18,8 +18,25 @@ import (
 
 	"guild.dev/server/pkg/access"
 	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/s3"
 )
+
+const NotifyChannelMentions = "guild_channel_mentions"
+
+func notifyChannelMentions(ctx context.Context, exec db.Querier, orgID string, userIDs []string) {
+	if orgID == "" || len(userIDs) == 0 {
+		return
+	}
+	raw, err := json.Marshal(map[string]any{
+		"org_id":   orgID,
+		"user_ids": userIDs,
+	})
+	if err != nil {
+		return
+	}
+	_ = db.Notify(ctx, exec, NotifyChannelMentions, string(raw))
+}
 
 var reMIME = regexp.MustCompile(`^[a-zA-Z0-9!#$&^_.+-]+/[a-zA-Z0-9!#$&^_.+-]+$`)
 
@@ -57,6 +74,7 @@ type Handler struct {
 	agentTrigger       AgentTrigger
 	taskRunner         TaskRunner
 	taskCommentTrigger TaskCommentTrigger
+	swarmDispatcher    SwarmDispatcher
 	mentionNotifier    MentionNotifier
 }
 
@@ -90,6 +108,12 @@ func (h *Handler) WithTaskRunner(fn TaskRunner) *Handler {
 // WithTaskCommentTrigger registers a callback invoked asynchronously when new task comments are posted.
 func (h *Handler) WithTaskCommentTrigger(fn TaskCommentTrigger) *Handler {
 	h.taskCommentTrigger = fn
+	return h
+}
+
+// WithSwarmDispatcher registers the Design A Task Swarm async dispatcher.
+func (h *Handler) WithSwarmDispatcher(d SwarmDispatcher) *Handler {
+	h.swarmDispatcher = d
 	return h
 }
 
@@ -132,6 +156,12 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/tasks/{task_id}/run", h.requireUser(http.HandlerFunc(h.handleRunTaskByID)))
 	mux.Handle("GET /api/v1/tasks/{task_id}/comments", h.requireUser(http.HandlerFunc(h.handleListTaskComments)))
 	mux.Handle("POST /api/v1/tasks/{task_id}/comments", h.requireUser(http.HandlerFunc(h.handlePostTaskComment)))
+	mux.Handle("GET /api/v1/tasks/{task_id}/swarm", h.requireUser(http.HandlerFunc(h.handleGetTaskSwarm)))
+	mux.Handle("POST /api/v1/tasks/{task_id}/swarm/members", h.requireUser(http.HandlerFunc(h.handleAddTaskSwarmMember)))
+	mux.Handle("PATCH /api/v1/tasks/{task_id}/swarm/members/{member_id}", h.requireUser(http.HandlerFunc(h.handleUpdateTaskSwarmMember)))
+	mux.Handle("POST /api/v1/tasks/{task_id}/swarm/pause", h.requireUser(http.HandlerFunc(h.handlePauseTaskSwarm)))
+	mux.Handle("POST /api/v1/tasks/{task_id}/swarm/resume", h.requireUser(http.HandlerFunc(h.handleResumeTaskSwarm)))
+	mux.Handle("POST /api/v1/tasks/{task_id}/review", h.requireUser(http.HandlerFunc(h.handleReviewTask)))
 }
 
 func (h *Handler) handleListMentions(w http.ResponseWriter, r *http.Request) {
@@ -601,6 +631,7 @@ func (h *Handler) handleMarkRead(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	notifyChannelMentions(r.Context(), h.store.pool, c.OrgID, []string{c.UserID})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

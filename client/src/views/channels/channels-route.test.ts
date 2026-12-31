@@ -148,6 +148,34 @@ describe("channels route", () => {
     expect(channelsRoutePath({ channelId: "a/b", view: "board", taskId: "t/1" })).toBe(
       "/channels/a%2Fb/board/t%2F1",
     );
+
+    expect(parseChannelsRoute(["ch-123", "board", "settings"])).toEqual({
+      channelId: "ch-123",
+      view: "board",
+      threadRootId: null,
+      taskId: null,
+      settingsOpen: true,
+    });
+    expect(channelsRoutePath({ channelId: "ch-123", view: "board", settingsOpen: true })).toBe(
+      "/channels/ch-123/board/settings",
+    );
+
+    expect(parseChannelsRoute(["ch-123", "board", "settings", "in_progress"])).toEqual({
+      channelId: "ch-123",
+      view: "board",
+      threadRootId: null,
+      taskId: null,
+      settingsOpen: true,
+      settingsColumn: "in_progress",
+    });
+    expect(
+      channelsRoutePath({
+        channelId: "ch-123",
+        view: "board",
+        settingsOpen: true,
+        settingsColumn: "in_progress",
+      }),
+    ).toBe("/channels/ch-123/board/settings/in_progress");
   });
 
   it("integrates with parseChatRoute, applyRoutePatch, chatRoutePath, and routePath", () => {

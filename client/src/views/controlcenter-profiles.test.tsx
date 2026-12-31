@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { parseServerFrame } from "@guild/wire/parse";
 import type { AdminProfileRow } from "@guild/wire/rest";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProfilesSection } from "./org/runtime/ProfilesSection";
 import { ControlSettings } from "./org/OrgSettings";
@@ -34,6 +34,7 @@ const sampleAdminProfile = (overrides: Partial<AdminProfileRow> = {}): AdminProf
 
 describe("Control Center Profiles live WebSocket push", () => {
   afterEach(() => {
+    cleanup();
     resetAdminProfiles();
     vi.restoreAllMocks();
   });
@@ -81,22 +82,30 @@ describe("Control Center Profiles live WebSocket push", () => {
 
 describe("Control Center Profile configuration", () => {
   afterEach(() => {
+    cleanup();
     resetAdminProfiles();
     vi.restoreAllMocks();
   });
 
-  it("opens the Profiles list from a retired Harnesses bookmark", () => {
+  it("shows the Agents workspace handoff for a retired Harnesses bookmark", () => {
     const pathname = "/control/settings/harnesses/new";
     const route = parseChatRoute(pathname);
     const patch = canonicalRoute(route, { pathname, hasEngine: false, role: "admin" });
     expect(routePath(applyRoutePatch(route, patch ?? {}))).toBe("/org/profiles");
 
+    const pushRoute = vi.fn();
     applyAdminProfiles([sampleAdminProfile()]);
-    const { container } = render(<ControlSettings route={route} pushRoute={vi.fn()} />);
+    const { container } = render(<ControlSettings route={route} pushRoute={pushRoute} />);
     const page = within(container);
-    expect(page.getByRole("heading", { name: "Profiles" })).toBeTruthy();
-    expect(page.getByText("Default Assistant")).toBeTruthy();
-    expect(page.queryByText(/harness|sandbox image/i)).toBeNull();
+    expect(page.getByRole("heading", { name: "Agents & Swarms" })).toBeTruthy();
+    expect(page.getByRole("heading", { name: "Managed in the Agents workspace" })).toBeTruthy();
+    fireEvent.click(page.getByRole("button", { name: "Open Agents workspace" }));
+    expect(pushRoute).toHaveBeenCalledWith({
+      tab: "chats",
+      agents: null,
+      agentsPage: true,
+      agentsProfileId: null,
+    });
   });
 
   it("submits a new profile without a harness binding", async () => {

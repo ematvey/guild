@@ -1,0 +1,954 @@
+package channels
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/db"
+)
+
+const (
+	SwarmRoleLead   = "lead"
+	SwarmRoleWorker = "worker"
+
+	SwarmStatusIdle    = "idle"
+	SwarmStatusWorking = "working"
+	SwarmStatusPaused  = "paused"
+	SwarmStatusDone    = "done"
+	SwarmStatusFailed  = "failed"
+
+	defaultSwarmMaxTurns      = 40
+	maxSwarmThreadTitleRunes  = 160
+	swarmThreadTitleSeparator = " · "
+)
+
+var (
+	reSwarmHandleInvalid     = regexp.MustCompile(`[^a-z0-9_-]+`)
+	pendingSwarmThreadTitles sync.Map // map[memberID string]string
+)
+
+// TaskSwarmMember is one agent in a Task's Swarm Roster (Lead or Worker).
+type TaskSwarmMember struct {
+	ID                string    `json:"id"`
+	OrgID             string    `json:"org_id,omitempty"`
+	TaskID            string    `json:"task_id"`
+	ProfileID         string    `json:"profile_id"`
+	ProfileSlug       string    `json:"profile_slug"`
+	ProfileLabel      string    `json:"profile_label"`
+	Handle            string    `json:"handle"`
+	ThreadTitle       string    `json:"thread_title,omitempty"`
+	Role              string    `json:"role"`
+	Status            string    `json:"status"`
+	ChatID            *string   `json:"chat_id"`
+	Brief             string    `json:"brief"`
+	ModelOverride     string    `json:"model_override"`
+	ModelRoute        string    `json:"model_route"`
+	RuntimeKind       string    `json:"runtime_kind"`
+	Harness           string    `json:"harness"`
+	MachineID         string    `json:"machine_id"`
+	TurnCount         int       `json:"turn_count"`
+	PendingWakeup     bool      `json:"pending_wakeup,omitempty"`
+	PendingWakeupNote string    `json:"-"`
+	LastActivityAt    time.Time `json:"last_activity_at"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+}
+
+// TaskSwarmState is the full Swarm Roster + controls snapshot for a Task.
+type TaskSwarmState struct {
+	TaskID     string            `json:"task_id"`
+	Paused     bool              `json:"paused"`
+	MaxTurns   int               `json:"max_turns"`
+	TotalTurns int               `json:"total_turns"`
+	DMCount    int               `json:"dm_count"`
+	Members    []TaskSwarmMember `json:"members"`
+}
+
+// AddSwarmMemberInput describes a Lead or Worker being added to a Task's Swarm Roster.
+type AddSwarmMemberInput struct {
+	ProfileID     string `json:"profile_id"`
+	ProfileSlug   string `json:"profile_slug"`
+	Handle        string `json:"handle"`
+	Title         string `json:"title"`
+	Role          string `json:"role"`
+	Brief         string `json:"brief"`
+	ModelOverride string `json:"model_override"`
+	MachineID     string `json:"machine_id"`
+	Harness       string `json:"harness"`
+	ChatID        string `json:"chat_id"`
+}
+
+const taskSwarmMemberSelect = `
+	m.id::text,
+	m.org_id::text,
+	m.task_id::text,
+	m.profile_id::text,
+	COALESCE(p.slug, ''),
+	COALESCE(NULLIF(p.label, ''), p.slug, ''),
+	m.handle,
+	m.role,
+	m.status,
+	m.chat_id::text,
+	m.brief,
+	m.model_override,
+	COALESCE(p.model_route, ''),
+	COALESCE(p.runtime_kind, 'guild'),
+	COALESCE(NULLIF(m.harness, ''), p.external_harness, ''),
+	COALESCE(NULLIF(m.machine_id, ''), (SELECT ces.machine_id FROM chat_external_sessions ces WHERE ces.chat_id = m.chat_id), ''),
+	m.turn_count,
+	COALESCE(m.pending_wakeup, false),
+	COALESCE(m.pending_wakeup_note, ''),
+	m.last_activity_at,
+	m.created_at,
+	m.updated_at
+`
+
+const taskSwarmMemberWithTitleSelect = taskSwarmMemberSelect + `,
+	COALESCE((SELECT c.title FROM chats c WHERE c.id = m.chat_id), '')
+`
+
+func normalizeSwarmThreadTitle(raw string) string {
+	s := strings.Join(strings.Fields(strings.TrimSpace(raw)), " ")
+	if utf8.RuneCountInString(s) > maxSwarmThreadTitleRunes {
+		runes := []rune(s)
+		s = strings.TrimSpace(string(runes[:maxSwarmThreadTitleRunes]))
+	}
+	return s
+}
+
+func extractSwarmThreadTitle(chatTitle string) string {
+	idx := strings.Index(chatTitle, swarmThreadTitleSeparator)
+	if idx <= 0 {
+		return ""
+	}
+	return strings.TrimSpace(chatTitle[idx+len(swarmThreadTitleSeparator):])
+}
+
+func formatSwarmChatTitle(handle, threadTitle string) string {
+	title := normalizeSwarmThreadTitle(threadTitle)
+	h := strings.TrimSpace(handle)
+	if title == "" {
+		return h
+	}
+	if h == "" || strings.EqualFold(h, title) {
+		return title
+	}
+	return h + swarmThreadTitleSeparator + title
+}
+
+func scanTaskSwarmMember(row pgx.Row) (TaskSwarmMember, error) {
+	var m TaskSwarmMember
+	var chatTitle string
+	err := row.Scan(
+		&m.ID,
+		&m.OrgID,
+		&m.TaskID,
+		&m.ProfileID,
+		&m.ProfileSlug,
+		&m.ProfileLabel,
+		&m.Handle,
+		&m.Role,
+		&m.Status,
+		&m.ChatID,
+		&m.Brief,
+		&m.ModelOverride,
+		&m.ModelRoute,
+		&m.RuntimeKind,
+		&m.Harness,
+		&m.MachineID,
+		&m.TurnCount,
+		&m.PendingWakeup,
+		&m.PendingWakeupNote,
+		&m.LastActivityAt,
+		&m.CreatedAt,
+		&m.UpdatedAt,
+		&chatTitle,
+	)
+	if err == nil {
+		m.ThreadTitle = extractSwarmThreadTitle(chatTitle)
+		if m.ThreadTitle == "" {
+			if pending, ok := pendingSwarmThreadTitles.Load(m.ID); ok {
+				if s, ok := pending.(string); ok {
+					m.ThreadTitle = s
+				}
+			}
+		}
+	}
+	return m, err
+}
+
+func normalizeSwarmHandle(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(raw, "@")))
+	s = reSwarmHandleInvalid.ReplaceAllString(s, "-")
+	s = strings.Trim(s, "-_")
+	if len(s) > 48 {
+		s = s[:48]
+	}
+	return s
+}
+
+func isValidSwarmRole(role string) bool {
+	return role == SwarmRoleLead || role == SwarmRoleWorker
+}
+
+func isValidSwarmStatus(status string) bool {
+	switch status {
+	case SwarmStatusIdle, SwarmStatusWorking, SwarmStatusPaused, SwarmStatusDone, SwarmStatusFailed:
+		return true
+	default:
+		return false
+	}
+}
+
+// GetTaskSwarm returns the Swarm Roster and state for taskID after verifying read access.
+func (s *Store) GetTaskSwarm(ctx context.Context, orgID, userID string, isAdmin bool, taskID string) (TaskSwarmState, error) {
+	if _, err := s.GetTaskByID(ctx, orgID, userID, isAdmin, taskID); err != nil {
+		return TaskSwarmState{}, err
+	}
+	return s.GetTaskSwarmInternal(ctx, orgID, taskID)
+}
+
+// GetTaskSwarmInternal returns the Swarm Roster and state for taskID without user ACL checks
+// (for internal agent dispatch and MCP tools that already authorized the task).
+func (s *Store) GetTaskSwarmInternal(ctx context.Context, orgID, taskID string) (TaskSwarmState, error) {
+	state := TaskSwarmState{
+		TaskID:   taskID,
+		MaxTurns: defaultSwarmMaxTurns,
+		Members:  make([]TaskSwarmMember, 0),
+	}
+	if err := s.pool.QueryRow(ctx,
+		`SELECT swarm_paused, swarm_max_turns
+		 FROM channel_tasks
+		 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
+		taskID, orgID,
+	).Scan(&state.Paused, &state.MaxTurns); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return TaskSwarmState{}, errNotFound("no such task")
+		}
+		return TaskSwarmState{}, err
+	}
+
+	_ = s.pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM channel_task_comments
+		 WHERE org_id = $1 AND task_id = $2 AND recipient_member_id IS NOT NULL`,
+		orgID, taskID,
+	).Scan(&state.DMCount)
+
+	rows, err := s.pool.Query(ctx,
+		`SELECT `+taskSwarmMemberWithTitleSelect+`
+		 FROM task_swarm_members m
+		 LEFT JOIN profiles p ON p.id = m.profile_id
+		 WHERE m.org_id = $1 AND m.task_id = $2
+		 ORDER BY CASE WHEN m.role = 'lead' THEN 0 ELSE 1 END, m.created_at ASC, m.id ASC`,
+		orgID, taskID,
+	)
+	if err != nil {
+		return TaskSwarmState{}, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		m, err := scanTaskSwarmMember(rows)
+		if err != nil {
+			return TaskSwarmState{}, err
+		}
+		state.TotalTurns += m.TurnCount
+		state.Members = append(state.Members, m)
+	}
+	return state, rows.Err()
+}
+
+// LookupSwarmMemberByHandle finds a swarm member on taskID by handle (case-insensitive, optional leading @).
+func (s *Store) LookupSwarmMemberByHandle(ctx context.Context, orgID, taskID, handle string) (*TaskSwarmMember, error) {
+	norm := normalizeSwarmHandle(handle)
+	if norm == "" {
+		return nil, nil
+	}
+	m, err := scanTaskSwarmMember(s.pool.QueryRow(ctx,
+		`SELECT `+taskSwarmMemberWithTitleSelect+`
+		 FROM task_swarm_members m
+		 LEFT JOIN profiles p ON p.id = m.profile_id
+		 WHERE m.org_id = $1 AND m.task_id = $2 AND lower(m.handle) = $3`,
+		orgID, taskID, norm,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// LookupSwarmMemberByID finds a swarm member on taskID by member UUID.
+func (s *Store) LookupSwarmMemberByID(ctx context.Context, orgID, taskID, memberID string) (*TaskSwarmMember, error) {
+	if !crypto.IsUUID(memberID) {
+		return nil, nil
+	}
+	m, err := scanTaskSwarmMember(s.pool.QueryRow(ctx,
+		`SELECT `+taskSwarmMemberWithTitleSelect+`
+		 FROM task_swarm_members m
+		 LEFT JOIN profiles p ON p.id = m.profile_id
+		 WHERE m.org_id = $1 AND m.task_id = $2 AND m.id = $3`,
+		orgID, taskID, memberID,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// LookupSwarmMemberByChatID resolves a swarm member from its inner execution chat_id.
+func (s *Store) LookupSwarmMemberByChatID(ctx context.Context, orgID, chatID string) (*TaskSwarmMember, error) {
+	if !crypto.IsUUID(chatID) {
+		return nil, nil
+	}
+	m, err := scanTaskSwarmMember(s.pool.QueryRow(ctx,
+		`SELECT `+taskSwarmMemberWithTitleSelect+`
+		 FROM task_swarm_members m
+		 LEFT JOIN profiles p ON p.id = m.profile_id
+		 WHERE m.org_id = $1 AND m.chat_id = $2
+		 ORDER BY m.updated_at DESC
+		 LIMIT 1`,
+		orgID, chatID,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// LookupSwarmLead returns the Lead member of taskID, if one is registered.
+func (s *Store) LookupSwarmLead(ctx context.Context, orgID, taskID string) (*TaskSwarmMember, error) {
+	m, err := scanTaskSwarmMember(s.pool.QueryRow(ctx,
+		`SELECT `+taskSwarmMemberWithTitleSelect+`
+		 FROM task_swarm_members m
+		 LEFT JOIN profiles p ON p.id = m.profile_id
+		 WHERE m.org_id = $1 AND m.task_id = $2 AND m.role = 'lead'
+		 ORDER BY m.created_at ASC
+		 LIMIT 1`,
+		orgID, taskID,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// AddSwarmMember adds a Lead or Worker to taskID's Swarm Roster, auto-assigning a unique handle
+// (e.g. "<slug>-1", "<slug>-2") when handle is omitted or collides, and notifies live subscribers.
+func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in AddSwarmMemberInput) (TaskSwarmMember, error) {
+	role := strings.ToLower(strings.TrimSpace(in.Role))
+	if role == "" {
+		role = SwarmRoleWorker
+	}
+	if !isValidSwarmRole(role) {
+		return TaskSwarmMember{}, errBadRequest("invalid swarm role")
+	}
+
+	prof, err := s.LookupProfile(ctx, orgID, in.ProfileID, in.ProfileSlug)
+	if err != nil {
+		return TaskSwarmMember{}, err
+	}
+	if prof == nil {
+		return TaskSwarmMember{}, errNotFound("no such agent profile")
+	}
+
+	baseHandle := normalizeSwarmHandle(in.Handle)
+	if baseHandle == "" {
+		baseHandle = normalizeSwarmHandle(prof.Slug)
+	}
+	if baseHandle == "" {
+		baseHandle = role
+	}
+
+	var chatIDPtr *string
+	if cid := strings.TrimSpace(in.ChatID); cid != "" && crypto.IsUUID(cid) {
+		chatIDPtr = &cid
+	}
+	threadTitle := normalizeSwarmThreadTitle(in.Title)
+
+	var created TaskSwarmMember
+	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var channelID, projectID *string
+		if err := tx.QueryRow(ctx,
+			`SELECT channel_id::text, project_id::text
+			 FROM channel_tasks
+			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
+			taskID, orgID,
+		).Scan(&channelID, &projectID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errNotFound("no such task")
+			}
+			return err
+		}
+
+		// Pick a unique handle within the task.
+		handle := baseHandle
+		for attempt := 0; attempt < 50; attempt++ {
+			candidate := handle
+			if attempt > 0 {
+				candidate = fmt.Sprintf("%s-%d", baseHandle, attempt+1)
+			}
+			var exists bool
+			if err := tx.QueryRow(ctx,
+				`SELECT EXISTS(SELECT 1 FROM task_swarm_members WHERE task_id = $1 AND lower(handle) = $2)`,
+				taskID, candidate,
+			).Scan(&exists); err != nil {
+				return err
+			}
+			if !exists {
+				handle = candidate
+				break
+			}
+		}
+
+		memberID := crypto.UUIDv7()
+		_, err := tx.Exec(ctx,
+			`INSERT INTO task_swarm_members (
+				id, org_id, task_id, profile_id, handle, role, status, chat_id,
+				brief, model_override, machine_id, harness
+			) VALUES ($1, $2, $3, $4, $5, $6, 'idle', $7, $8, $9, $10, $11)`,
+			memberID, orgID, taskID, prof.ID, handle, role, chatIDPtr,
+			strings.TrimSpace(in.Brief),
+			strings.TrimSpace(in.ModelOverride),
+			strings.TrimSpace(in.MachineID),
+			strings.TrimSpace(in.Harness),
+		)
+		if err != nil {
+			return err
+		}
+
+		if chatIDPtr != nil && threadTitle != "" {
+			combined := formatSwarmChatTitle(handle, threadTitle)
+			if _, err := tx.Exec(ctx,
+				`UPDATE chats
+				 SET title = CASE
+				       WHEN COALESCE(title, '') = '' THEN $3
+				       WHEN position($5 in title) > 0 THEN split_part(title, $5, 1) || $5 || $4
+				       WHEN lower(title) = lower($4) THEN $3
+				       ELSE title || $5 || $4
+				     END,
+				     updated_at = now()
+				 WHERE id = $1 AND org_id = $2`,
+				*chatIDPtr, orgID, combined, threadTitle, swarmThreadTitleSeparator,
+			); err != nil {
+				return err
+			}
+		}
+
+		if _, err := tx.Exec(ctx, `UPDATE channel_tasks SET updated_at = now() WHERE id = $1 AND org_id = $2`, taskID, orgID); err != nil {
+			return err
+		}
+
+		m, err := scanTaskSwarmMember(tx.QueryRow(ctx,
+			`SELECT `+taskSwarmMemberWithTitleSelect+`
+			 FROM task_swarm_members m
+			 LEFT JOIN profiles p ON p.id = m.profile_id
+			 WHERE m.id = $1`,
+			memberID,
+		))
+		if err != nil {
+			return err
+		}
+		if err := notifyTasksChanged(ctx, tx, orgID, channelID, projectID, taskID); err != nil {
+			return err
+		}
+		created = m
+		return nil
+	})
+	if err != nil {
+		return TaskSwarmMember{}, err
+	}
+	if threadTitle != "" {
+		if created.ChatID == nil {
+			pendingSwarmThreadTitles.Store(created.ID, threadTitle)
+		}
+		created.ThreadTitle = threadTitle
+	}
+	return created, nil
+}
+
+// SetSwarmChatThreadTitle stores a spawner-provided thread title alongside the
+// worker's monotonic instance handle on chats.title so thread provenance headers
+// can display both the handle and the distinct subtitle.
+func (s *Store) SetSwarmChatThreadTitle(ctx context.Context, orgID, chatID, memberID, handle, threadTitle string) error {
+	title := normalizeSwarmThreadTitle(threadTitle)
+	if title == "" || !crypto.IsUUID(chatID) {
+		return nil
+	}
+	combined := formatSwarmChatTitle(handle, title)
+	_, err := s.pool.Exec(ctx,
+		`UPDATE chats
+		 SET title = CASE
+		       WHEN COALESCE(title, '') = '' THEN $3
+		       WHEN position($5 in title) > 0 THEN split_part(title, $5, 1) || $5 || $4
+		       WHEN lower(title) = lower($4) THEN $3
+		       ELSE title || $5 || $4
+		     END,
+		     updated_at = now()
+		 WHERE id = $1 AND org_id = $2`,
+		chatID, orgID, combined, title, swarmThreadTitleSeparator,
+	)
+	if err == nil && memberID != "" {
+		pendingSwarmThreadTitles.Delete(memberID)
+	}
+	return err
+}
+
+// AllocateProfileInstanceHandle atomically allocates the next monotonic
+// instance handle ("<slug>-<N>") for profileID using profiles.next_thread_seq.
+func (s *Store) AllocateProfileInstanceHandle(ctx context.Context, orgID, profileID, slug string) string {
+	base := normalizeSwarmHandle(slug)
+	if base == "" {
+		base = "agent"
+	}
+	if s != nil && s.pool != nil && crypto.IsUUID(profileID) && crypto.IsUUID(orgID) {
+		var seq int64
+		if err := s.pool.QueryRow(ctx,
+			`UPDATE profiles
+			 SET next_thread_seq = next_thread_seq + 1
+			 WHERE id = $1::uuid AND org_id = $2::uuid
+			 RETURNING next_thread_seq - 1`,
+			profileID, orgID,
+		).Scan(&seq); err == nil && seq > 0 {
+			return fmt.Sprintf("%s-%d", base, seq)
+		}
+	}
+	return base
+}
+
+// EnsureSwarmLead returns the existing Lead on taskID or registers profileID as the Lead
+// with a pre-allocated monotonic instance handle ("<slug>-<N>").
+func (s *Store) EnsureSwarmLead(ctx context.Context, orgID, taskID, profileID, chatID string) (TaskSwarmMember, error) {
+	if existing, err := s.LookupSwarmLead(ctx, orgID, taskID); err == nil && existing != nil {
+		if chatID != "" && crypto.IsUUID(chatID) && (existing.ChatID == nil || *existing.ChatID != chatID) {
+			if updated, uerr := s.UpdateSwarmMemberState(ctx, orgID, taskID, existing.ID, "", chatID, false); uerr == nil {
+				return updated, nil
+			}
+		}
+		return *existing, nil
+	}
+	leadHandle := ""
+	if prof, err := s.LookupProfile(ctx, orgID, profileID, ""); err == nil && prof != nil {
+		leadHandle = s.AllocateProfileInstanceHandle(ctx, orgID, prof.ID, prof.Slug)
+	}
+	return s.AddSwarmMember(ctx, orgID, taskID, AddSwarmMemberInput{
+		ProfileID: profileID,
+		Handle:    leadHandle,
+		Role:      SwarmRoleLead,
+		ChatID:    chatID,
+	})
+}
+
+// ClaimSwarmMemberForTurn atomically transitions a non-working, non-paused, non-done
+// swarm member to 'working', increments turn_count, and clears pending_wakeup.
+// Returns (member, true, nil) if claimed, or (nil, false, nil) if already working/paused/done.
+func (s *Store) ClaimSwarmMemberForTurn(ctx context.Context, orgID, taskID, memberID string) (*TaskSwarmMember, bool, error) {
+	var claimed *TaskSwarmMember
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var channelID, projectID *string
+		var swarmPaused bool
+		var taskStatus string
+		if err := tx.QueryRow(ctx,
+			`SELECT channel_id::text, project_id::text, swarm_paused, status
+			 FROM channel_tasks
+			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
+			taskID, orgID,
+		).Scan(&channelID, &projectID, &swarmPaused, &taskStatus); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errNotFound("no such task")
+			}
+			return err
+		}
+		if swarmPaused || isClosedTaskStatus(taskStatus) {
+			return nil
+		}
+
+		tag, err := tx.Exec(ctx,
+			`UPDATE task_swarm_members
+			 SET status = 'working',
+			     turn_count = turn_count + 1,
+			     pending_wakeup = FALSE,
+			     pending_wakeup_note = '',
+			     last_activity_at = now(),
+			     updated_at = now()
+			 WHERE id = $1 AND task_id = $2 AND org_id = $3
+			   AND status NOT IN ('working', 'paused', 'done')`,
+			memberID, taskID, orgID,
+		)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `UPDATE channel_tasks SET updated_at = now() WHERE id = $1 AND org_id = $2`, taskID, orgID); err != nil {
+			return err
+		}
+		m, err := scanTaskSwarmMember(tx.QueryRow(ctx,
+			`SELECT `+taskSwarmMemberWithTitleSelect+`
+			 FROM task_swarm_members m
+			 LEFT JOIN profiles p ON p.id = m.profile_id
+			 WHERE m.id = $1`,
+			memberID,
+		))
+		if err != nil {
+			return err
+		}
+		if err := notifyTasksChanged(ctx, tx, orgID, channelID, projectID, taskID); err != nil {
+			return err
+		}
+		claimed = &m
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return claimed, claimed != nil, nil
+}
+
+// MarkSwarmMemberPendingWakeup atomically records a coalesced pending wakeup on
+// a member that is currently 'working'. Returns true if the member was working
+// and marked pending, or false if it is no longer working.
+func (s *Store) MarkSwarmMemberPendingWakeup(ctx context.Context, orgID, taskID, memberID, note string) (bool, error) {
+	trimmed := strings.TrimSpace(note)
+	if len(trimmed) > 500 {
+		trimmed = trimmed[:500]
+	}
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE task_swarm_members
+		 SET pending_wakeup = TRUE,
+		     pending_wakeup_note = CASE
+		       WHEN $4 = '' THEN pending_wakeup_note
+		       WHEN pending_wakeup_note = '' THEN $4
+		       WHEN position($4 in pending_wakeup_note) > 0 THEN pending_wakeup_note
+		       ELSE left(pending_wakeup_note || E'\n' || $4, 2000)
+		     END,
+		     updated_at = now()
+		 WHERE id = $1 AND task_id = $2 AND org_id = $3 AND status = 'working'`,
+		memberID, taskID, orgID, trimmed,
+	)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// CompleteSwarmMemberTurn atomically transitions a member at turn end under a
+// row lock, preserving 'done'/'paused' if changed mid-turn, clearing and returning
+// any coalesced pending_wakeup flag and note.
+func (s *Store) CompleteSwarmMemberTurn(ctx context.Context, orgID, taskID, memberID, targetStatus, chatID string) (TaskSwarmMember, bool, string, error) {
+	if targetStatus != "" && !isValidSwarmStatus(targetStatus) {
+		return TaskSwarmMember{}, false, "", errBadRequest("invalid swarm status")
+	}
+	var (
+		updated       TaskSwarmMember
+		pendingWakeup bool
+		pendingNote   string
+	)
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var channelID, projectID *string
+		if err := tx.QueryRow(ctx,
+			`SELECT channel_id::text, project_id::text
+			 FROM channel_tasks
+			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
+			taskID, orgID,
+		).Scan(&channelID, &projectID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errNotFound("no such task")
+			}
+			return err
+		}
+
+		var curStatus string
+		var curPending bool
+		var curNote string
+		if err := tx.QueryRow(ctx,
+			`SELECT status, COALESCE(pending_wakeup, false), COALESCE(pending_wakeup_note, '')
+			 FROM task_swarm_members
+			 WHERE id = $1 AND task_id = $2 AND org_id = $3
+			 FOR UPDATE`,
+			memberID, taskID, orgID,
+		).Scan(&curStatus, &curPending, &curNote); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errNotFound("no such swarm member")
+			}
+			return err
+		}
+
+		finalStatus := targetStatus
+		if finalStatus == "" {
+			finalStatus = curStatus
+		} else if finalStatus == SwarmStatusIdle && (curStatus == SwarmStatusDone || curStatus == SwarmStatusPaused) {
+			finalStatus = curStatus
+		}
+
+		var chatIDPtr *string
+		if cid := strings.TrimSpace(chatID); cid != "" && crypto.IsUUID(cid) {
+			chatIDPtr = &cid
+		}
+
+		if _, err := tx.Exec(ctx,
+			`UPDATE task_swarm_members
+			 SET status = $4,
+			     chat_id = COALESCE($5, chat_id),
+			     pending_wakeup = FALSE,
+			     pending_wakeup_note = '',
+			     last_activity_at = now(),
+			     updated_at = now()
+			 WHERE id = $1 AND task_id = $2 AND org_id = $3`,
+			memberID, taskID, orgID, finalStatus, chatIDPtr,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE channel_tasks SET updated_at = now() WHERE id = $1 AND org_id = $2`, taskID, orgID); err != nil {
+			return err
+		}
+		m, err := scanTaskSwarmMember(tx.QueryRow(ctx,
+			`SELECT `+taskSwarmMemberWithTitleSelect+`
+			 FROM task_swarm_members m
+			 LEFT JOIN profiles p ON p.id = m.profile_id
+			 WHERE m.id = $1`,
+			memberID,
+		))
+		if err != nil {
+			return err
+		}
+		if err := notifyTasksChanged(ctx, tx, orgID, channelID, projectID, taskID); err != nil {
+			return err
+		}
+		updated = m
+		if finalStatus == SwarmStatusIdle && curPending {
+			pendingWakeup = true
+			pendingNote = curNote
+		}
+		return nil
+	})
+	if err != nil {
+		return TaskSwarmMember{}, false, "", err
+	}
+	return updated, pendingWakeup, pendingNote, nil
+}
+
+// UpdateSwarmMemberState updates a swarm member's status and/or chat_id and optionally increments turn_count.
+func (s *Store) UpdateSwarmMemberState(ctx context.Context, orgID, taskID, memberID, status, chatID string, incrementTurn bool) (TaskSwarmMember, error) {
+	if status != "" && !isValidSwarmStatus(status) {
+		return TaskSwarmMember{}, errBadRequest("invalid swarm status")
+	}
+	var updated TaskSwarmMember
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var channelID, projectID *string
+		if err := tx.QueryRow(ctx,
+			`SELECT channel_id::text, project_id::text
+			 FROM channel_tasks
+			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
+			taskID, orgID,
+		).Scan(&channelID, &projectID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errNotFound("no such task")
+			}
+			return err
+		}
+
+		var chatIDPtr *string
+		if cid := strings.TrimSpace(chatID); cid != "" && crypto.IsUUID(cid) {
+			chatIDPtr = &cid
+		}
+		turnInc := 0
+		if incrementTurn {
+			turnInc = 1
+		}
+
+		tag, err := tx.Exec(ctx,
+			`UPDATE task_swarm_members
+			 SET status = CASE WHEN $4 <> '' THEN $4 ELSE status END,
+			     chat_id = COALESCE($5, chat_id),
+			     turn_count = turn_count + $6,
+			     last_activity_at = now(),
+			     updated_at = now()
+			 WHERE id = $1 AND task_id = $2 AND org_id = $3`,
+			memberID, taskID, orgID, status, chatIDPtr, turnInc,
+		)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errNotFound("no such swarm member")
+		}
+		if _, err := tx.Exec(ctx, `UPDATE channel_tasks SET updated_at = now() WHERE id = $1 AND org_id = $2`, taskID, orgID); err != nil {
+			return err
+		}
+		m, err := scanTaskSwarmMember(tx.QueryRow(ctx,
+			`SELECT `+taskSwarmMemberWithTitleSelect+`
+			 FROM task_swarm_members m
+			 LEFT JOIN profiles p ON p.id = m.profile_id
+			 WHERE m.id = $1`,
+			memberID,
+		))
+		if err != nil {
+			return err
+		}
+		if err := notifyTasksChanged(ctx, tx, orgID, channelID, projectID, taskID); err != nil {
+			return err
+		}
+		updated = m
+		return nil
+	})
+	if err != nil {
+		return TaskSwarmMember{}, err
+	}
+	return updated, nil
+}
+
+// SetTaskSwarmPaused pauses or resumes the entire swarm on taskID after verifying write access.
+func (s *Store) SetTaskSwarmPaused(ctx context.Context, orgID, userID string, isAdmin bool, taskID string, paused bool) (TaskSwarmState, error) {
+	task, err := s.GetTaskByID(ctx, orgID, userID, isAdmin, taskID)
+	if err != nil {
+		return TaskSwarmState{}, err
+	}
+	if err := s.CheckTaskWritePermission(ctx, orgID, userID, isAdmin, task); err != nil {
+		return TaskSwarmState{}, err
+	}
+
+	action := "resumed the swarm"
+	if paused {
+		action = "paused the swarm"
+	}
+
+	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx,
+			`UPDATE channel_tasks
+			 SET swarm_paused = $3, updated_at = now()
+			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
+			taskID, orgID, paused,
+		); err != nil {
+			return err
+		}
+		if paused {
+			_, _ = tx.Exec(ctx,
+				`UPDATE task_swarm_members
+				 SET status = 'paused', pending_wakeup = FALSE, pending_wakeup_note = '', updated_at = now()
+				 WHERE task_id = $1 AND org_id = $2 AND status IN ('idle', 'working')`,
+				taskID, orgID,
+			)
+		} else {
+			_, _ = tx.Exec(ctx,
+				`UPDATE task_swarm_members
+				 SET status = 'idle', updated_at = now()
+				 WHERE task_id = $1 AND org_id = $2 AND status = 'paused'`,
+				taskID, orgID,
+			)
+		}
+		if err := s.recordTaskEventTx(ctx, tx, orgID, taskID, &userID, nil, "", action, nil); err != nil {
+			return err
+		}
+		return notifyTasksChanged(ctx, tx, orgID, task.ChannelID, task.ProjectID, taskID)
+	})
+	if err != nil {
+		return TaskSwarmState{}, err
+	}
+
+	return s.GetTaskSwarmInternal(ctx, orgID, taskID)
+}
+
+// SetSwarmMemberStatus updates a single swarm member's status after verifying write access.
+func (s *Store) SetSwarmMemberStatus(ctx context.Context, orgID, userID string, isAdmin bool, taskID, memberID, status string) (TaskSwarmMember, error) {
+	task, err := s.GetTaskByID(ctx, orgID, userID, isAdmin, taskID)
+	if err != nil {
+		return TaskSwarmMember{}, err
+	}
+	if err := s.CheckTaskWritePermission(ctx, orgID, userID, isAdmin, task); err != nil {
+		return TaskSwarmMember{}, err
+	}
+	return s.UpdateSwarmMemberState(ctx, orgID, taskID, memberID, status, "", false)
+}
+
+// MarkSwarmMemberFailedIfWorking atomically transitions a member from 'working'
+// to 'failed' and notifies live subscribers. Returns true if the row was updated.
+func (s *Store) MarkSwarmMemberFailedIfWorking(ctx context.Context, orgID, taskID, memberID string) (bool, error) {
+	var updated bool
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var channelID, projectID *string
+		if err := tx.QueryRow(ctx,
+			`SELECT channel_id::text, project_id::text
+			 FROM channel_tasks
+			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
+			taskID, orgID,
+		).Scan(&channelID, &projectID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+
+		tag, err := tx.Exec(ctx,
+			`UPDATE task_swarm_members
+			 SET status = 'failed',
+			     pending_wakeup = FALSE,
+			     pending_wakeup_note = '',
+			     updated_at = now()
+			 WHERE id = $1 AND task_id = $2 AND org_id = $3 AND status = 'working'`,
+			memberID, taskID, orgID,
+		)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `UPDATE channel_tasks SET updated_at = now() WHERE id = $1 AND org_id = $2`, taskID, orgID); err != nil {
+			return err
+		}
+		updated = true
+		return notifyTasksChanged(ctx, tx, orgID, channelID, projectID, taskID)
+	})
+	return updated, err
+}
+
+// RetireTaskSwarm marks all non-failed active workers on taskID as done.
+func (s *Store) RetireTaskSwarm(ctx context.Context, orgID, taskID string) error {
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var channelID, projectID *string
+		if err := tx.QueryRow(ctx,
+			`SELECT channel_id::text, project_id::text
+			 FROM channel_tasks
+			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
+			taskID, orgID,
+		).Scan(&channelID, &projectID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE task_swarm_members
+			 SET status = 'done', pending_wakeup = FALSE, pending_wakeup_note = '', updated_at = now()
+			 WHERE task_id = $1 AND org_id = $2 AND status IN ('idle', 'working', 'paused')`,
+			taskID, orgID,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE channel_tasks SET updated_at = now() WHERE id = $1 AND org_id = $2`, taskID, orgID); err != nil {
+			return err
+		}
+		return notifyTasksChanged(ctx, tx, orgID, channelID, projectID, taskID)
+	})
+}

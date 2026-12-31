@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -48,6 +49,7 @@ type HarnessSupervisor struct {
 	mgr            *acp.SessionManager
 	defaultWorkdir string
 	activeRuns     int
+	runs           map[string]*machines.ActiveRunProbe
 }
 
 func NewHarnessSupervisor(defaultWorkdir string) *HarnessSupervisor {
@@ -58,6 +60,7 @@ func NewHarnessSupervisorWithFactory(defaultWorkdir string, factory acp.CommandF
 	return &HarnessSupervisor{
 		mgr:            acp.NewSessionManager(factory),
 		defaultWorkdir: defaultWorkdir,
+		runs:           make(map[string]*machines.ActiveRunProbe),
 	}
 }
 
@@ -65,6 +68,48 @@ func (s *HarnessSupervisor) ActiveRuns() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.activeRuns
+}
+
+func processAlive(pid int) bool {
+	if pid <= 0 {
+		return true
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+// ActiveRunDetails returns a snapshot of all currently active external harness
+// runs with OS-level process liveness checked via kill(pid, 0) when PID > 0.
+func (s *HarnessSupervisor) ActiveRunDetails() []machines.ActiveRunProbe {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.runs) == 0 {
+		return nil
+	}
+	out := make([]machines.ActiveRunProbe, 0, len(s.runs))
+	for _, p := range s.runs {
+		probe := *p
+		if probe.PID == 0 && s.mgr != nil && probe.ChatID != "" {
+			probe.PID = s.mgr.SessionPID(probe.ChatID)
+			p.PID = probe.PID
+		}
+		if probe.PID > 0 {
+			probe.Alive = processAlive(probe.PID)
+		}
+		out = append(out, probe)
+	}
+	return out
+}
+
+func (s *HarnessSupervisor) touchRun(runID string, pid int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p, ok := s.runs[runID]; ok {
+		p.LastEventAt = time.Now().UTC()
+		if pid > 0 {
+			p.PID = pid
+		}
+	}
 }
 
 // RunRequest invokes or resumes an external ACP harness session for chat_id.
@@ -118,18 +163,47 @@ func (s *HarnessSupervisor) RunStream(
 		workdir, _ = os.Getwd()
 	}
 
+	runID := strings.TrimSpace(req.StreamID)
+	if runID == "" {
+		runID = strings.TrimSpace(req.ChatID)
+	}
+	now := time.Now().UTC()
+
 	s.mu.Lock()
 	s.activeRuns++
+	if s.runs == nil {
+		s.runs = make(map[string]*machines.ActiveRunProbe)
+	}
+	s.runs[runID] = &machines.ActiveRunProbe{
+		RunID:       runID,
+		ChatID:      strings.TrimSpace(req.ChatID),
+		Harness:     harness,
+		Alive:       true,
+		StartedAt:   now,
+		LastEventAt: now,
+	}
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		s.activeRuns--
+		delete(s.runs, runID)
 		s.mu.Unlock()
 	}()
 
 	var timeout time.Duration
 	if req.TimeoutMs > 0 {
 		timeout = time.Duration(req.TimeoutMs) * time.Millisecond
+	}
+
+	wrappedOnEvent := func(ev acp.Event) {
+		var pid int
+		if s.mgr != nil {
+			pid = s.mgr.SessionPID(req.ChatID)
+		}
+		s.touchRun(runID, pid)
+		if onEvent != nil {
+			onEvent(ev)
+		}
 	}
 
 	return s.mgr.Run(ctx, acp.RunOptions{
@@ -143,7 +217,7 @@ func (s *HarnessSupervisor) RunStream(
 		Prompt:          req.Prompt,
 		MCPServers:      req.MCPServers,
 		Timeout:         timeout,
-	}, onEvent, onPerm)
+	}, wrappedOnEvent, onPerm)
 }
 
 // Run executes a synchronous ACP turn without interactive permission approval
@@ -257,7 +331,7 @@ func probeDisks(mounts []string) []machines.DiskTelemetry {
 func harnessDisplayName(h string) string {
 	switch h {
 	case "agy":
-		return "Antigravity (agy)"
+		return "Antigravity"
 	case "claude":
 		return "Claude Code"
 	case "codex":
@@ -316,35 +390,56 @@ func probePiModels(ctx context.Context, bin string) []string {
 }
 
 func probeAgyModelsAndAuth(ctx context.Context, bin string) (status string, signedIn bool, models []string, errMsg string) {
-	probeCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	outBytes, err := exec.CommandContext(probeCtx, bin, "models").CombinedOutput()
-	text := string(outBytes)
-	lower := strings.ToLower(text)
-	if strings.Contains(lower, "please sign in") || strings.Contains(lower, "expired") || strings.Contains(lower, "unauthenticated") {
-		return machines.HarnessStatusExpired, false, nil, "Not signed in (run agy to sign in)"
-	}
-	if strings.Contains(lower, "quota") || strings.Contains(lower, "usage limit") {
-		return machines.HarnessStatusOutOfUsage, true, nil, "Usage limit reached"
-	}
+
+	home, _ := os.UserHomeDir()
+	args := append([]string{"acp", "--process-per-session"}, acp.AgyProfileFlags(home)...)
+	client, err := acp.Start(probeCtx, acp.CommandSpec{Binary: bin, Args: args}, home)
 	if err != nil {
-		return machines.HarnessStatusUnavailable, false, nil, strings.TrimSpace(text)
+		return machines.HarnessStatusUnavailable, false, nil, err.Error()
 	}
+	defer client.Close()
+
+	classifyErr := func(e error) (string, bool, []string, string) {
+		msg := strings.TrimSpace(e.Error())
+		lower := strings.ToLower(msg)
+		if strings.Contains(lower, "authentication required") ||
+			strings.Contains(lower, "unauthenticated") ||
+			strings.Contains(lower, "please sign in") ||
+			strings.Contains(lower, "not signed in") ||
+			strings.Contains(lower, "expired") {
+			return machines.HarnessStatusExpired, false, nil, "Not signed in (run agy login to sign in)"
+		}
+		if strings.Contains(lower, "quota") || strings.Contains(lower, "usage limit") || strings.Contains(lower, "rate limit") {
+			return machines.HarnessStatusOutOfUsage, true, nil, "Usage limit reached"
+		}
+		return machines.HarnessStatusUnavailable, false, nil, msg
+	}
+
+	if _, err := client.Initialize(probeCtx); err != nil {
+		return classifyErr(err)
+	}
+	_, opts, err := client.NewSession(probeCtx, home, nil)
+	if err != nil {
+		return classifyErr(err)
+	}
+
 	seen := map[string]bool{}
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "Fetching") || strings.HasPrefix(line, "Available") || strings.HasPrefix(line, "-") {
+	for _, co := range opts.ConfigOptions {
+		if co.Category != "model" && co.ID != "model" {
 			continue
 		}
-		fields := strings.Fields(line)
-		if len(fields) == 0 {
-			continue
+		for _, opt := range co.Options {
+			m := strings.TrimSpace(opt.Value)
+			if m != "" && !seen[m] {
+				seen[m] = true
+				models = append(models, m)
+			}
 		}
-		m := strings.Trim(fields[0], "•*`")
-		if m != "" && !seen[m] && !strings.EqualFold(m, "model") && !strings.EqualFold(m, "id") {
-			seen[m] = true
-			models = append(models, m)
-		}
+	}
+	if len(models) == 0 && strings.TrimSpace(opts.Model) != "" {
+		models = append(models, strings.TrimSpace(opts.Model))
 	}
 	return machines.HarnessStatusHealthy, true, models, ""
 }
@@ -516,9 +611,10 @@ func main() {
 
 	reportOnce := func() {
 		tel := machines.MachineTelemetry{
-			GPUs:       probeGPUs(ctx),
-			Disks:      probeDisks(cfg.DiskMounts),
-			ActiveRuns: sup.ActiveRuns(),
+			GPUs:             probeGPUs(ctx),
+			Disks:            probeDisks(cfg.DiskMounts),
+			ActiveRuns:       sup.ActiveRuns(),
+			ActiveRunDetails: sup.ActiveRunDetails(),
 		}
 		harnesses := probeHarnessHealth(ctx, cfg.EnabledHarness)
 		if err := pushTelemetry(ctx, httpClient, cfg, tel, harnesses); err != nil {

@@ -370,7 +370,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                 No Personal or Shared connections configured on this integration yet.
               </p>
             ) : (
-              <div className="overflow-x-auto rounded-lg border border-border bg-card">
+              <div data-scrollable className="overflow-x-auto rounded-lg border border-border bg-card">
                 <table className="w-full text-left text-sm">
                   <thead className="border-b border-border bg-muted/40 text-muted-foreground">
                     <tr>
@@ -395,7 +395,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                             </span>
                             <span className="font-medium text-foreground">{c.label || c.name}</span>
                             {c.kind === "shared" && (
-                              <code className="rounded bg-muted px-1 py-0.5 font-mono text-sm text-muted-foreground">
+                              <code className="font-mono text-[0.9em] text-foreground">
                                 {c.name}
                               </code>
                             )}
@@ -495,7 +495,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                 No tools match the current filter.
               </p>
             ) : (
-              <div className="overflow-x-auto rounded-lg border border-border bg-card">
+              <div data-scrollable className="overflow-x-auto rounded-lg border border-border bg-card">
                 <table className="w-full text-left text-sm">
                   <thead className="border-b border-border bg-muted/40 text-muted-foreground">
                     <tr>

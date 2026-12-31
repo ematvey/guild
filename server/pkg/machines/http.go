@@ -10,7 +10,29 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"guild.dev/server/pkg/db"
 )
+
+const notifyWorkspaceSyncChannel = "guild_workspace_sync"
+
+func notifyTeamExecutorsSync(ctx context.Context, exec db.Querier, orgID, machineID string) {
+	if orgID == "" {
+		return
+	}
+	payload := map[string]any{
+		"org_id":   orgID,
+		"resource": "team_executors",
+	}
+	if machineID != "" {
+		payload["entity_id"] = machineID
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	_ = db.Notify(ctx, exec, notifyWorkspaceSyncChannel, string(raw))
+}
 
 // Caller identifies the authenticated Member making a machines request.
 type Caller struct {
@@ -458,6 +480,7 @@ func (h *Handler) handleUpdateTeamExecutor(w http.ResponseWriter, r *http.Reques
 	if h.hub != nil {
 		updated.Online = h.hub.IsMachineOnline(updated.MachineID)
 	}
+	notifyTeamExecutorsSync(r.Context(), h.store.pool, c.OrgID, updated.MachineID)
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -479,6 +502,7 @@ func (h *Handler) handleDeleteTeamExecutor(w http.ResponseWriter, r *http.Reques
 	if h.hub != nil {
 		h.hub.DisplaceMachine(machineID)
 	}
+	notifyTeamExecutorsSync(r.Context(), h.store.pool, c.OrgID, machineID)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -517,6 +541,7 @@ func (h *Handler) handleReportTelemetry(w http.ResponseWriter, r *http.Request) 
 		writeError(w, err)
 		return
 	}
+	notifyTeamExecutorsSync(r.Context(), h.store.pool, c.OrgID, machineID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"transitions": transitions,

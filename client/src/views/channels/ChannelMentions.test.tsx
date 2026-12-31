@@ -49,12 +49,22 @@ describe("parseInternalGuildLink", () => {
     });
     expect(parseInternalGuildLink("/channels/ch-1")).toEqual({ path: "/channels/ch-1", kind: "channel" });
     expect(parseInternalGuildLink("/apps/app-1")).toEqual({ path: "/apps/app-1", kind: "app" });
+    expect(parseInternalGuildLink("/org/users")).toEqual({ path: "/org/users", kind: "settings" });
+    expect(parseInternalGuildLink("/runs/r-1")).toEqual({ path: "/runs/r-1", kind: "activity" });
+    expect(parseInternalGuildLink("/traces/tr-1")).toEqual({ path: "/traces/tr-1", kind: "activity" });
+    expect(parseInternalGuildLink("/activity")).toEqual({ path: "/activity", kind: "activity" });
+    expect(parseInternalGuildLink("/chats")).toEqual({ path: "/chats", kind: "thread" });
+    expect(parseInternalGuildLink("/settings/account")).toEqual({ path: "/settings/account", kind: "settings" });
+    expect(parseInternalGuildLink("/connections")).toEqual({ path: "/connections", kind: "connection" });
+    expect(parseInternalGuildLink("/inbox")).toEqual({ path: "/inbox", kind: "attention" });
+    expect(parseInternalGuildLink("/task/t-1#comment-c1")).toEqual({ path: "/task/t-1#comment-c1", kind: "task" });
+    expect(parseInternalGuildLink("https://example.com/tasks/t-1")).toBeNull();
     expect(parseInternalGuildLink("https://example.com/external")).toBeNull();
   });
 });
 
 describe("ChannelMessageBody", () => {
-  it("highlights unmatched @mentions in plain semantic blue without breaking emails or code blocks", () => {
+  it("highlights unmatched @mentions in plain non-blue text without breaking emails or code blocks", () => {
     const body = [
       "Hey @alice, please ask @code-reviewer. Cc user@example.com.",
       "",
@@ -66,15 +76,15 @@ describe("ChannelMessageBody", () => {
     ].join("\n");
 
     const { container } = render(<ChannelMessageBody body={body} />);
-    const mentions = Array.from(container.querySelectorAll("span.text-blue-600")).map(
-      (el) => el.textContent,
-    );
+    const mentionEls = Array.from(container.querySelectorAll("span.font-medium.text-foreground"));
+    const mentions = mentionEls.map((el) => el.textContent);
     expect(mentions).toEqual(["@alice", "@code-reviewer"]);
 
-    // Plain semantic text only (no background pill or border).
-    for (const el of container.querySelectorAll("span.text-blue-600")) {
+    // Plain non-blue inline text only (no background pill, border, or blue link color).
+    for (const el of mentionEls) {
       expect(el.className).toContain("font-medium");
-      expect(el.className).toContain("dark:text-blue-400");
+      expect(el.className).toContain("text-foreground");
+      expect(el.className).not.toContain("text-blue-");
       expect(el.className).not.toContain("bg-");
       expect(el.className).not.toContain("border");
     }
@@ -121,8 +131,11 @@ describe("ChannelMessageBody", () => {
     expect(link?.textContent).toBe("#engineering");
     expect(link?.getAttribute("href")).toBe("/channels/ch-eng-1");
     expect(link?.getAttribute("title")).toBe("Core platform updates · 5 members");
-    expect(link?.className).toContain("text-blue-600");
+    expect(link?.className).toContain("text-foreground");
+    expect(link?.className).toContain("underline");
     expect(link?.className).not.toContain("bg-");
+    expect(link?.className).not.toContain("text-blue-");
+    expect(link?.className).not.toContain("inline-flex");
 
     fireEvent.click(link!);
     expect(onNavigatePath).toHaveBeenCalledWith("/channels/ch-eng-1");
@@ -170,17 +183,23 @@ describe("ChannelMessageBody", () => {
     const agentTrigger = container.querySelector('button[data-entity-kind="agent"]');
     expect(agentTrigger).not.toBeNull();
     expect(agentTrigger?.textContent).toBe("@default");
-    expect(agentTrigger?.className).toContain("text-blue-600");
+    expect(agentTrigger?.className).toContain("text-foreground");
+    expect(agentTrigger?.className).toContain("underline");
     expect(agentTrigger?.className).not.toContain("bg-");
+    expect(agentTrigger?.className).not.toContain("text-blue-");
+    expect(agentTrigger?.className).not.toContain("inline-flex");
 
     const personTrigger = container.querySelector('button[data-entity-kind="person"]');
     expect(personTrigger).not.toBeNull();
     expect(personTrigger?.textContent).toBe("@alice");
-    expect(personTrigger?.className).toContain("text-blue-600");
+    expect(personTrigger?.className).toContain("text-foreground");
+    expect(personTrigger?.className).toContain("underline");
+    expect(personTrigger?.className).not.toContain("text-blue-");
 
-    // Unmatched @unknown stays a plain semantic blue span.
-    const unmatched = container.querySelector("span.text-blue-600");
-    expect(unmatched?.textContent).toBe("@unknown");
+    // Unmatched @unknown stays a plain non-blue span.
+    const unmatched = Array.from(container.querySelectorAll("span")).find((el) => el.textContent === "@unknown");
+    expect(unmatched?.className).toContain("text-foreground");
+    expect(unmatched?.className).not.toContain("text-blue-");
   });
 
   it("intercepts internal /spaces/... and /project/... Markdown links for SPA navigation", () => {
@@ -198,9 +217,13 @@ describe("ChannelMessageBody", () => {
 
     expect(projectLink?.textContent).toContain("Roadmap");
     expect(projectLink?.getAttribute("href")).toBe("/project/proj-42");
-    expect(projectLink?.className).toContain("inline-flex");
+    expect(projectLink?.className).toContain("inline");
+    expect(projectLink?.className).not.toContain("inline-flex");
     expect(projectLink?.className).toContain("underline");
-    expect(projectLink?.className).toContain("hover:bg-muted/60");
+    expect(projectLink?.className).not.toContain("bg-");
+    expect(projectLink?.className).not.toContain("rounded");
+    expect(projectLink?.className).not.toContain("px-");
+    expect(projectLink?.className).not.toContain("py-");
 
     expect(spaceLink?.textContent).toContain("Handbook");
     expect(spaceLink?.getAttribute("href")).toBe("/spaces/sp-7");
@@ -264,5 +287,61 @@ describe("resolveComposerEntityTags", () => {
     const personChip = container.querySelector('button[data-entity-kind="person"]');
     expect(agentChip?.textContent).toBe("@Factory Coder (Pi ACP)");
     expect(personChip?.textContent).toBe("@Alice Smith");
+    expect(agentChip?.className).not.toContain("bg-");
+    expect(agentChip?.className).not.toContain("rounded");
+    expect(agentChip?.className).not.toContain("text-blue-");
+    expect(personChip?.className).not.toContain("bg-");
+    expect(personChip?.className).not.toContain("rounded");
+    expect(personChip?.className).not.toContain("text-blue-");
+  });
+
+  it("renders inline task refs as non-blue underlined inline links without pill chrome", () => {
+    const onOpenTask = vi.fn();
+    const { container } = render(
+      <ChannelMessageBody
+        body="Track [RES-3 Audit inline prose widgets](/task/task-123) in this sprint."
+        onOpenTask={onOpenTask}
+      />,
+    );
+
+    const taskLink = container.querySelector('a[data-task-ref="task-123"]') as HTMLAnchorElement | null;
+    expect(taskLink).not.toBeNull();
+    expect(taskLink?.className).toContain("inline");
+    expect(taskLink?.className).toContain("underline");
+    expect(taskLink?.className).toContain("text-foreground");
+    expect(taskLink?.className).not.toContain("inline-flex");
+    expect(taskLink?.className).not.toContain("bg-");
+    expect(taskLink?.className).not.toContain("rounded");
+    expect(taskLink?.className).not.toContain("px-");
+    expect(taskLink?.className).not.toContain("py-");
+    expect(taskLink?.textContent).toContain("RES-3");
+    expect(taskLink?.textContent).toContain("Audit inline prose widgets");
+
+    fireEvent.click(taskLink!);
+    expect(onOpenTask).toHaveBeenCalledWith("task-123");
+  });
+
+  it("preserves #comment-* and #event-* hashes on relative and same-origin /task/<id> links", () => {
+    const onNavigatePath = vi.fn();
+    const onOpenTask = vi.fn();
+    const origin = window.location.origin;
+    const { container } = render(
+      <ChannelMessageBody
+        body={`Jump to [RES-4 comment](/task/task-42#comment-c9) or [RES-4 event](${origin}/task/task-42#event-e3).`}
+        onNavigatePath={onNavigatePath}
+        onOpenTask={onOpenTask}
+      />,
+    );
+
+    const links = Array.from(container.querySelectorAll('a[data-task-ref="task-42"]')) as HTMLAnchorElement[];
+    expect(links).toHaveLength(2);
+    expect(links[0]?.getAttribute("href")).toBe("/tasks/task-42#comment-c9");
+    expect(links[1]?.getAttribute("href")).toBe("/tasks/task-42#event-e3");
+
+    fireEvent.click(links[0]!);
+    fireEvent.click(links[1]!);
+    expect(onOpenTask).not.toHaveBeenCalled();
+    expect(onNavigatePath).toHaveBeenNthCalledWith(1, "/tasks/task-42#comment-c9");
+    expect(onNavigatePath).toHaveBeenNthCalledWith(2, "/tasks/task-42#event-e3");
   });
 });

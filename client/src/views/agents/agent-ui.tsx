@@ -76,7 +76,7 @@ export function TabBar<T extends string>({
   onChange: (value: T) => void;
 }) {
   return (
-    <div role="tablist" aria-label={label} className="flex gap-0.5 overflow-x-auto">
+    <div role="tablist" aria-label={label} data-scrollable className="flex gap-0.5 overflow-x-auto overscroll-none">
       {tabs.map(([id, text]) => (
         <button
           key={id}
@@ -100,7 +100,7 @@ export function TabBar<T extends string>({
 /** Page body wrapper: caps the content width and owns the scroll pane. */
 export function PageBody({ children, className = "" }: { children: ReactNode; className?: string }) {
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto" data-scrollable>
+    <div className="min-h-0 flex-1 overflow-y-auto overscroll-none" data-scrollable>
       <div className={`mx-auto w-full max-w-[64rem] px-4 pb-16 pt-5 sm:px-6 ${className}`}>{children}</div>
     </div>
   );

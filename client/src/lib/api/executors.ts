@@ -70,10 +70,17 @@ export interface UpdateTeamExecutorPatch {
   exec_policy_name?: string;
 }
 
+function normalizeExecutor(ex: TeamExecutor): TeamExecutor {
+  return {
+    ...ex,
+    harnesses: ex.harnesses ?? ex.harness_status ?? [],
+  };
+}
+
 /** Lists all org-owned Team Executors with live online status and configured roots. */
 export async function listTeamExecutors(): Promise<TeamExecutor[]> {
   const res = await request<{ executors: TeamExecutor[] }>("GET", "/api/v1/org/executors");
-  return res.executors ?? [];
+  return (res.executors ?? []).map(normalizeExecutor);
 }
 
 /** Issues a one-time org enrollment token for a headless `guild-runner`. */
@@ -88,7 +95,8 @@ export async function updateTeamExecutor(
   machineId: string,
   patch: UpdateTeamExecutorPatch,
 ): Promise<TeamExecutor> {
-  return request<TeamExecutor>("PATCH", `/api/v1/org/executors/${encodeURIComponent(machineId)}`, patch);
+  const ex = await request<TeamExecutor>("PATCH", `/api/v1/org/executors/${encodeURIComponent(machineId)}`, patch);
+  return normalizeExecutor(ex);
 }
 
 /** Deletes an org-owned Team Executor and disconnects its live socket. */

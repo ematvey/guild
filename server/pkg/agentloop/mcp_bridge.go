@@ -83,6 +83,25 @@ func (p ToolPolicy) SpaceToolsDisabled() bool {
 	return false
 }
 
+// IsBuiltinOrchestrationTool reports whether (server, tool) is a built-in Guild
+// orchestration tool (tasks, swarms, boards, channels, machine discovery) that
+// remains available under third-party MCP integration selection modes
+// ("selected" / "allowlist") unless explicitly denied in ToolDenylist or
+// restricted by ToolAllowlist.
+func IsBuiltinOrchestrationTool(server, tool string) bool {
+	if server != "" && server != "guild-tools" {
+		return false
+	}
+	switch tool {
+	case "list_machines", "list_swarms", "list_boards", "channel_read_messages", "channel_post_message", "task_comment_post":
+		return true
+	}
+	return strings.HasPrefix(tool, "channel_task_") ||
+		strings.HasPrefix(tool, "channel_tasks_") ||
+		strings.HasPrefix(tool, "task_swarm_") ||
+		strings.HasPrefix(tool, "channel_board_")
+}
+
 func (p ToolPolicy) Allows(server, tool string) bool {
 	for _, constraint := range p.Inherited {
 		if !constraint.Allows(server, tool) {
@@ -132,9 +151,12 @@ func (p ToolPolicy) Allows(server, tool string) bool {
 	case "denylist":
 		return !listed
 	case "allowlist", "selected":
+		if IsBuiltinOrchestrationTool(server, tool) {
+			return true
+		}
 		return listed
 	case "", "all", "all_allowed":
-		return !configured || listed
+		return !configured || listed || IsBuiltinOrchestrationTool(server, tool)
 	default:
 		return false
 	}

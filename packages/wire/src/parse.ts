@@ -52,6 +52,8 @@ const SERVER_TAG_NAMES = [
   "channel_state",
   "channel_messages",
   "channel_tasks",
+  "channel_mentions",
+  "workspace_sync",
   "member_connections",
   "mcp_server_clients",
   "profiles",

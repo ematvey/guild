@@ -57,6 +57,10 @@
     "ChannelState": { "$ref": "#/$defs/ChannelState" },
     "ChannelMessages": { "$ref": "#/$defs/ChannelMessages" },
     "ChannelTasks": { "$ref": "#/$defs/ChannelTasks" },
+    "ChannelMention": { "$ref": "#/$defs/ChannelMention" },
+    "ChannelMentions": { "$ref": "#/$defs/ChannelMentions" },
+    "WorkspaceSyncResource": { "$ref": "#/$defs/WorkspaceSyncResource" },
+    "WorkspaceSync": { "$ref": "#/$defs/WorkspaceSync" },
     "MemberConnections": { "$ref": "#/$defs/MemberConnections" },
     "McpServerClients": { "$ref": "#/$defs/McpServerClients" },
     "Profiles": { "$ref": "#/$defs/Profiles" },
@@ -97,7 +101,7 @@
     "WorkServerFrame": {
       "allOf": [
         {"$ref": "#/$defs/ServerFrame"},
-        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "skill_catalog", "app_list", "space_list", "space_event", "channel_list", "channel_state", "channel_messages", "channel_tasks", "member_connections", "mcp_server_clients", "profiles", "org_event", "thread_list", "chat_status", "thread_events", "sync_begin", "thread_state", "sync_done", "live_frame", "subagent_tree", "machine_status", "archived_thread_list", "project_list", "machine_list", "chat_tree", "chat_row", "chat_deleted", "context_usage"]}}}
+        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "skill_catalog", "app_list", "space_list", "space_event", "channel_list", "channel_state", "channel_messages", "channel_tasks", "channel_mentions", "workspace_sync", "member_connections", "mcp_server_clients", "profiles", "org_event", "thread_list", "chat_status", "thread_events", "sync_begin", "thread_state", "sync_done", "live_frame", "subagent_tree", "machine_status", "archived_thread_list", "project_list", "machine_list", "chat_tree", "chat_row", "chat_deleted", "context_usage"]}}}
       ]
     },
     "ControlServerFrame": {
@@ -161,6 +165,8 @@
         { "$ref": "#/$defs/ChannelState" },
         { "$ref": "#/$defs/ChannelMessages" },
         { "$ref": "#/$defs/ChannelTasks" },
+        { "$ref": "#/$defs/ChannelMentions" },
+        { "$ref": "#/$defs/WorkspaceSync" },
         { "$ref": "#/$defs/MemberConnections" },
         { "$ref": "#/$defs/McpServerClients" },
         { "$ref": "#/$defs/Profiles" },
@@ -804,6 +810,49 @@
           "type": "array",
           "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/ChannelTask" }
         }
+      }
+    },
+    "ChannelMention": {
+      "type": "object",
+      "required": ["id", "channel_id", "channel_name", "message_id", "author_label", "excerpt", "created_at"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "channel_id": { "$ref": "#/$defs/Uuid" },
+        "channel_name": { "type": "string" },
+        "message_id": { "$ref": "#/$defs/Uuid" },
+        "parent_message_id": { "type": ["string", "null"] },
+        "author_label": { "type": "string" },
+        "excerpt": { "type": "string" },
+        "created_at": { "type": "string" }
+      }
+    },
+    "ChannelMentions": {
+      "description": "Unread @mentions for the signed-in member across Channels. Sent on connect/reconnect and whenever a mention is recorded or marked read.",
+      "type": "object",
+      "required": ["type", "mentions"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "channel_mentions" },
+        "mentions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ChannelMention" }
+        }
+      }
+    },
+    "WorkspaceSyncResource": {
+      "type": "string",
+      "enum": ["boards", "swarms", "team_executors", "profile_memory"]
+    },
+    "WorkspaceSync": {
+      "description": "Org-scoped real-time invalidation notice when boards, agent swarms, team executors, or agent memory change.",
+      "type": "object",
+      "required": ["type", "resource"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "workspace_sync" },
+        "resource": { "$ref": "#/$defs/WorkspaceSyncResource" },
+        "entity_id": { "type": "string" }
       }
     },
     "MemberConnections": {

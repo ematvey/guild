@@ -1281,5 +1281,28 @@
         "updated_at": "2026-01-02T12:34:00Z"
       }
     ]
+  },
+  {
+    "type": "channel_mentions",
+    "mentions": [
+      {
+        "id": "018f0b7c-0000-7000-8000-000000000231",
+        "channel_id": "018f0b7c-0000-7000-8000-000000000201",
+        "channel_name": "general",
+        "message_id": "018f0b7c-0000-7000-8000-000000000211",
+        "author_label": "Alice",
+        "excerpt": "@bob please review the rollout checklist",
+        "created_at": "2026-01-02T12:35:00Z"
+      }
+    ]
+  },
+  {
+    "type": "workspace_sync",
+    "resource": "boards",
+    "entity_id": "018f0b7c-0000-7000-8000-000000000241"
+  },
+  {
+    "type": "workspace_sync",
+    "resource": "team_executors"
   }
 ]

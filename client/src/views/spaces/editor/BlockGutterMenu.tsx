@@ -423,6 +423,7 @@ export function BlockGutterMenu({
           role="menu"
           aria-label="Insert block"
           style={{ top: menuCoords.top, left: menuCoords.left, width: 300 }}
+          data-scrollable
           className="fixed z-50 max-h-[22rem] space-y-0.5 overflow-y-auto rounded-lg border border-border bg-card p-1.5 text-foreground shadow-xl"
         >
           <div className="px-2.5 py-1.5 text-sm font-medium text-muted-foreground">Media &amp; data</div>

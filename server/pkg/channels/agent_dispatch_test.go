@@ -285,3 +285,143 @@ func TestMatchMentionedProfiles(t *testing.T) {
 }
 
 type testCallerKey struct{}
+
+func TestCoordinatorFeedbackDispatch(t *testing.T) {
+	_, store, orgID, aliceID, coordProfileID, workerProfileID, _, _, execSQL := setupBoardsFixture(t)
+	ctx := context.Background()
+
+	singletonChatID := crypto.UUIDv7()
+	execSQL(`INSERT INTO chats (id, org_id, user_id, title, internal) VALUES ($1, $2, $3, 'Coordinator', TRUE)`,
+		singletonChatID, orgID, aliceID)
+	execSQL(`UPDATE profiles SET slug = 'coordinator', label = 'Coordinator', session_mode = 'singleton', singleton_chat_id = $2 WHERE id = $1`,
+		coordProfileID, singletonChatID)
+
+	board, err := store.CreateBoard(ctx, orgID, aliceID, channels.CreateBoardInput{
+		BoardKey: "RES",
+		Name:     "Research",
+	})
+	if err != nil {
+		t.Fatalf("create board: %v", err)
+	}
+	ch, err := store.Create(ctx, orgID, aliceID, "research-chat", "", []access.Input{
+		{SubjectKind: access.SubjectOrg, Level: access.LevelRead},
+	})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	srcMsg, _, err := store.PostMessage(ctx, orgID, aliceID, true, ch.ID, "Please run benchmark", "", "", nil)
+	if err != nil {
+		t.Fatalf("post source message: %v", err)
+	}
+
+	task, err := store.CreateTask(ctx, orgID, aliceID, true, "", channels.CreateTaskInput{
+		BoardID:              &board.ID,
+		CoordinatorProfileID: &coordProfileID,
+		SourceChannelID:      &ch.ID,
+		SourceMessageID:      &srcMsg.ID,
+		Title:                "Run micro-benchmark",
+		Status:               "queued",
+	})
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+
+	if _, err := store.PostAgentTaskComment(ctx, orgID, task.ID, workerProfileID, "Worker Agent", "Benchmark complete: p99 dropped by 32%."); err != nil {
+		t.Fatalf("post task comment: %v", err)
+	}
+
+	runner := &fakeHeadlessRunner{
+		result:  channels.HeadlessRunResult{Status: "completed", FinalText: "Notified channel."},
+		invoked: make(chan struct{}, 4),
+	}
+	dispatcher := channels.NewAgentDispatcher(store, nil, runner, nil)
+
+	// 1. Transition to in_progress MUST NOT notify coordinator.
+	inProgTask := *task
+	inProgTask.Status = "in_progress"
+	dispatcher.HandleTaskAutoDispatch(ctx, channels.TaskAutoDispatchEvent{
+		OrgID:          orgID,
+		CallerUserID:   aliceID,
+		CallerIsAdmin:  true,
+		ActorProfileID: workerProfileID,
+		Task:           inProgTask,
+		StatusChanged:  true,
+		PreviousStatus: "queued",
+	})
+	select {
+	case <-runner.invoked:
+		t.Fatalf("expected in_progress transition NOT to trigger coordinator feedback")
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// 2. Self-transition by the coordinator itself MUST NOT trigger feedback loop.
+	doneTask := *task
+	doneTask.Status = "done"
+	dispatcher.HandleTaskAutoDispatch(ctx, channels.TaskAutoDispatchEvent{
+		OrgID:          orgID,
+		CallerUserID:   aliceID,
+		CallerIsAdmin:  true,
+		ActorProfileID: coordProfileID,
+		Task:           doneTask,
+		StatusChanged:  true,
+		PreviousStatus: "in_progress",
+	})
+	select {
+	case <-runner.invoked:
+		t.Fatalf("expected self-transition by coordinator NOT to trigger feedback loop")
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// 3. Transition by worker to done, needs_review, and blocked MUST notify coordinator
+	//    and route into its singleton chat with task link, transition, comment summary, and source channel/message.
+	for idx, status := range []string{"done", "needs_review", "blocked"} {
+		nextTask := *task
+		nextTask.Status = status
+		dispatcher.HandleTaskAutoDispatch(ctx, channels.TaskAutoDispatchEvent{
+			OrgID:          orgID,
+			CallerUserID:   aliceID,
+			CallerIsAdmin:  true,
+			ActorProfileID: workerProfileID,
+			Task:           nextTask,
+			StatusChanged:  true,
+			PreviousStatus: "in_progress",
+		})
+		select {
+		case <-runner.invoked:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for coordinator feedback on status=%s", status)
+		}
+
+		runner.mu.Lock()
+		if len(runner.calls) != idx+1 {
+			runner.mu.Unlock()
+			t.Fatalf("expected %d runner calls, got %d", idx+1, len(runner.calls))
+		}
+		call := runner.calls[idx]
+		runner.mu.Unlock()
+
+		if call.ProfileSlug != "coordinator" {
+			t.Fatalf("expected coordinator slug, got %q", call.ProfileSlug)
+		}
+		if call.Metadata["target_chat_id"] != singletonChatID {
+			t.Fatalf("expected singleton target_chat_id=%s, got %q", singletonChatID, call.Metadata["target_chat_id"])
+		}
+		if call.Metadata["session_mode"] != "singleton" {
+			t.Fatalf("expected session_mode=singleton, got %q", call.Metadata["session_mode"])
+		}
+		wantRef := "[RES-1 Run micro-benchmark](/task/" + task.ID + ")"
+		if !strings.Contains(call.Prompt, wantRef) {
+			t.Fatalf("expected inline task ref %q in prompt, got:\n%s", wantRef, call.Prompt)
+		}
+		wantTransition := "in_progress → " + status
+		if !strings.Contains(call.Prompt, wantTransition) {
+			t.Fatalf("expected transition %q in prompt, got:\n%s", wantTransition, call.Prompt)
+		}
+		if !strings.Contains(call.Prompt, "p99 dropped by 32%") {
+			t.Fatalf("expected latest comment summary in prompt, got:\n%s", call.Prompt)
+		}
+		if !strings.Contains(call.Prompt, ch.ID) || !strings.Contains(call.Prompt, srcMsg.ID) || !strings.Contains(call.Prompt, "channel_post_message") {
+			t.Fatalf("expected originating channel/message & channel_post_message instruction in prompt, got:\n%s", call.Prompt)
+		}
+	}
+}

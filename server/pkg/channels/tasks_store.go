@@ -31,10 +31,15 @@ var ErrTaskAlreadyClaimed = errConflict("task_already_claimed", "task is already
 // ChannelTask is the wire representation of a first-class Task that may optionally link
 // to a Channel, a Project, both, or neither (standalone).
 type ChannelTask struct {
-	ID              string    `json:"id"`
-	ChannelID       *string   `json:"channel_id"`
-	ProjectID       *string   `json:"project_id"`
-	Title           string    `json:"title"`
+	ID                   string    `json:"id"`
+	TaskNumber           int       `json:"task_number"`
+	TaskKey              string    `json:"task_key"`
+	BoardID              *string   `json:"board_id"`
+	ChannelID            *string   `json:"channel_id"`
+	ProjectID            *string   `json:"project_id"`
+	CoordinatorProfileID *string   `json:"coordinator_profile_id"`
+	SourceChannelID      *string   `json:"source_channel_id"`
+	Title                string    `json:"title"`
 	Description     string    `json:"description"`
 	Status          string    `json:"status"`
 	AssigneeType    *string   `json:"assignee_type"`
@@ -48,7 +53,13 @@ type ChannelTask struct {
 	BlockedByTaskID *string   `json:"blocked_by_task_id"`
 	SourceMessageID *string   `json:"source_message_id"`
 	ChatID          *string   `json:"chat_id"`
-	Position        float64   `json:"position"`
+	ChatTitle       string    `json:"chat_title,omitempty"`
+	SwarmTotal        int       `json:"swarm_total"`
+	SwarmWorking      int       `json:"swarm_working"`
+	SwarmPaused       int       `json:"swarm_paused"`
+	SwarmFailed       int       `json:"swarm_failed"`
+	SwarmInstanceSlug string    `json:"swarm_instance_slug"`
+	Position          float64   `json:"position"`
 	CreatedByUserID *string   `json:"created_by_user_id"`
 	CreatedByLabel  string    `json:"created_by_label"`
 	CreatedAt       time.Time `json:"created_at"`
@@ -57,9 +68,12 @@ type ChannelTask struct {
 
 // CreateTaskInput holds the fields for creating a Task.
 type CreateTaskInput struct {
-	ChannelID       *string `json:"channel_id"`
-	ProjectID       *string `json:"project_id"`
-	Title           string  `json:"title"`
+	BoardID              *string `json:"board_id"`
+	ChannelID            *string `json:"channel_id"`
+	ProjectID            *string `json:"project_id"`
+	CoordinatorProfileID *string `json:"coordinator_profile_id"`
+	SourceChannelID      *string `json:"source_channel_id"`
+	Title                string  `json:"title"`
 	Description     string  `json:"description"`
 	Status          string  `json:"status"`
 	AssigneeType    *string `json:"assignee_type"`
@@ -143,6 +157,7 @@ type ClaimTaskInput struct {
 
 // ListTasksFilter restricts which visible tasks are returned by ListVisibleTasks.
 type ListTasksFilter struct {
+	BoardID     string
 	ChannelID   string
 	ProjectID   string
 	Status      string
@@ -153,8 +168,13 @@ type ListTasksFilter struct {
 
 const channelTaskColumns = `
 	id::text,
+	COALESCE(task_number, 0),
+	COALESCE(task_key, ''),
+	board_id::text,
 	channel_id::text,
 	project_id::text,
+	coordinator_profile_id::text,
+	source_channel_id::text,
 	title,
 	description,
 	status,
@@ -169,6 +189,12 @@ const channelTaskColumns = `
 	blocked_by_task_id::text,
 	source_message_id::text,
 	chat_id::text,
+	COALESCE((SELECT title FROM chats WHERE id = channel_tasks.chat_id), ''),
+	COALESCE((SELECT count(*)::int FROM task_swarm_members WHERE task_id = channel_tasks.id AND status <> 'removed'), 0),
+	COALESCE((SELECT count(*)::int FROM task_swarm_members WHERE task_id = channel_tasks.id AND status = 'working'), 0),
+	COALESCE((SELECT count(*)::int FROM task_swarm_members WHERE task_id = channel_tasks.id AND status = 'paused'), 0),
+	COALESCE((SELECT count(*)::int FROM task_swarm_members WHERE task_id = channel_tasks.id AND status = 'failed'), 0),
+	COALESCE(swarm_instance_slug, ''),
 	position,
 	created_by_user_id::text,
 	created_by_label,
@@ -180,8 +206,13 @@ func scanChannelTask(row pgx.Row) (ChannelTask, error) {
 	var t ChannelTask
 	err := row.Scan(
 		&t.ID,
+		&t.TaskNumber,
+		&t.TaskKey,
+		&t.BoardID,
 		&t.ChannelID,
 		&t.ProjectID,
+		&t.CoordinatorProfileID,
+		&t.SourceChannelID,
 		&t.Title,
 		&t.Description,
 		&t.Status,
@@ -196,6 +227,12 @@ func scanChannelTask(row pgx.Row) (ChannelTask, error) {
 		&t.BlockedByTaskID,
 		&t.SourceMessageID,
 		&t.ChatID,
+		&t.ChatTitle,
+		&t.SwarmTotal,
+		&t.SwarmWorking,
+		&t.SwarmPaused,
+		&t.SwarmFailed,
+		&t.SwarmInstanceSlug,
 		&t.Position,
 		&t.CreatedByUserID,
 		&t.CreatedByLabel,
@@ -232,6 +269,29 @@ func notifyTasksChanged(ctx context.Context, tx pgx.Tx, orgID string, channelID,
 
 type taskQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func validateChatLinkAccess(ctx context.Context, q taskQuerier, orgID, userID string, isAdmin bool, chatID string) error {
+	var exists bool
+	var err error
+	if isAdmin || strings.TrimSpace(userID) == "" {
+		err = q.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM chats WHERE id = $1 AND org_id = $2)`,
+			chatID, orgID,
+		).Scan(&exists)
+	} else {
+		err = q.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM chats WHERE id = $1 AND org_id = $2 AND user_id = $3)`,
+			chatID, orgID, userID,
+		).Scan(&exists)
+	}
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return errBadRequest("unknown chat_id")
+	}
+	return nil
 }
 
 func resolveTaskActorLabel(ctx context.Context, q taskQuerier, orgID, actorType, actorID string) (string, error) {
@@ -304,7 +364,7 @@ func isStandaloneTaskParticipant(userID string, isAdmin bool, task *ChannelTask)
 	return false
 }
 
-// canReadTask checks read access for a task based on its scope (channel > project > standalone).
+// canReadTask checks read access for a task based on its scope (channel > project > board > standalone).
 func (s *Store) canReadTask(ctx context.Context, orgID, userID string, isAdmin bool, task *ChannelTask) (bool, error) {
 	if task.ChannelID != nil && *task.ChannelID != "" {
 		return s.CanAccess(ctx, orgID, userID, isAdmin, *task.ChannelID)
@@ -312,10 +372,13 @@ func (s *Store) canReadTask(ctx context.Context, orgID, userID string, isAdmin b
 	if task.ProjectID != nil && *task.ProjectID != "" {
 		return s.canReadProject(ctx, orgID, userID, isAdmin, *task.ProjectID)
 	}
+	if task.BoardID != nil && *task.BoardID != "" {
+		return true, nil
+	}
 	return isStandaloneTaskParticipant(userID, isAdmin, task), nil
 }
 
-// CheckTaskWritePermission verifies write permission for a task based on its scope (channel > project > standalone).
+// CheckTaskWritePermission verifies write permission for a task based on its scope (channel > project > board > standalone).
 func (s *Store) CheckTaskWritePermission(ctx context.Context, orgID, userID string, isAdmin bool, task *ChannelTask) error {
 	if task.ChannelID != nil && *task.ChannelID != "" {
 		return s.CheckPostPermission(ctx, orgID, userID, isAdmin, *task.ChannelID)
@@ -323,10 +386,26 @@ func (s *Store) CheckTaskWritePermission(ctx context.Context, orgID, userID stri
 	if task.ProjectID != nil && *task.ProjectID != "" {
 		return s.checkProjectWritePermission(ctx, orgID, userID, isAdmin, *task.ProjectID)
 	}
+	if task.BoardID != nil && *task.BoardID != "" {
+		return nil
+	}
 	if isStandaloneTaskParticipant(userID, isAdmin, task) {
 		return nil
 	}
 	return errNotFound("no such task")
+}
+
+// GetChatTitle returns the title of chatID (e.g. "factory-coder-10"), or "" if unavailable.
+func (s *Store) GetChatTitle(ctx context.Context, chatID string) string {
+	chatID = strings.TrimSpace(chatID)
+	if !crypto.IsUUID(chatID) {
+		return ""
+	}
+	var title string
+	if err := s.pool.QueryRow(ctx, `SELECT COALESCE(title, '') FROM chats WHERE id = $1::uuid`, chatID).Scan(&title); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(title)
 }
 
 // LookupProfile resolves an org Work Profile by ID or slug.
@@ -363,11 +442,17 @@ func (s *Store) LookupProfile(ctx context.Context, orgID, profileID, profileSlug
 
 // ListVisibleTasks returns all non-deleted tasks in orgID matching filter that the caller can read.
 func (s *Store) ListVisibleTasks(ctx context.Context, orgID, userID string, isAdmin bool, filter ListTasksFilter) ([]ChannelTask, error) {
+	boardID := strings.TrimSpace(filter.BoardID)
 	channelID := strings.TrimSpace(filter.ChannelID)
 	projectID := strings.TrimSpace(filter.ProjectID)
 	status := strings.TrimSpace(filter.Status)
 	assigneeID := strings.TrimSpace(filter.AssigneeID)
 
+	if boardID != "" {
+		if !crypto.IsUUID(boardID) {
+			return nil, errBadRequest("invalid board_id")
+		}
+	}
 	if channelID != "" {
 		if !crypto.IsUUID(channelID) {
 			return nil, errBadRequest("invalid channel_id")
@@ -407,6 +492,9 @@ func (s *Store) ListVisibleTasks(ctx context.Context, orgID, userID string, isAd
 		return fmt.Sprintf("$%d", len(args))
 	}
 
+	if boardID != "" {
+		fmt.Fprintf(&where, " AND board_id = %s", nextArg(boardID))
+	}
 	if channelID != "" {
 		fmt.Fprintf(&where, " AND channel_id = %s", nextArg(channelID))
 	}
@@ -428,7 +516,7 @@ func (s *Store) ListVisibleTasks(ctx context.Context, orgID, userID string, isAd
 	}
 
 	orderBy := "ORDER BY updated_at DESC, created_at DESC"
-	if channelID != "" || projectID != "" {
+	if boardID != "" || channelID != "" || projectID != "" {
 		orderBy = "ORDER BY status ASC, position ASC, created_at ASC"
 	}
 
@@ -479,6 +567,8 @@ func (s *Store) ListVisibleTasks(ctx context.Context, orgID, userID string, isAd
 				}
 				projectCache[pid] = allowed
 			}
+		} else if t.BoardID != nil && *t.BoardID != "" {
+			allowed = true
 		} else {
 			allowed = isStandaloneTaskParticipant(userID, isAdmin, &t)
 		}
@@ -559,13 +649,48 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 		}
 	}
 
+	targetBoardID, err := cleanOptionalUUID(in.BoardID, "board_id")
+	if err != nil {
+		return nil, err
+	}
 	targetProjectID, err := cleanOptionalUUID(in.ProjectID, "project_id")
 	if err != nil {
 		return nil, err
 	}
+	coordinatorProfileID, err := cleanOptionalUUID(in.CoordinatorProfileID, "coordinator_profile_id")
+	if err != nil {
+		return nil, err
+	}
+	sourceChannelID, err := cleanOptionalUUID(in.SourceChannelID, "source_channel_id")
+	if err != nil {
+		return nil, err
+	}
+	if sourceChannelID == nil && targetChannelID != nil {
+		sourceChannelID = targetChannelID
+	}
 
+	if targetBoardID != nil {
+		if _, err := s.GetBoard(ctx, orgID, *targetBoardID); err != nil {
+			return nil, err
+		}
+	}
+	if coordinatorProfileID != nil {
+		if err := s.verifyOrgProfilesExist(ctx, orgID, []string{*coordinatorProfileID}); err != nil {
+			return nil, err
+		}
+		if !isAdmin && strings.TrimSpace(userID) != "" {
+			if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, *coordinatorProfileID, ""); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if targetChannelID != nil {
 		if err := s.CheckPostPermission(ctx, orgID, userID, isAdmin, *targetChannelID); err != nil {
+			return nil, err
+		}
+	}
+	if sourceChannelID != nil && (targetChannelID == nil || *sourceChannelID != *targetChannelID) {
+		if err := s.CheckPostPermission(ctx, orgID, userID, isAdmin, *sourceChannelID); err != nil {
 			return nil, err
 		}
 	}
@@ -626,12 +751,57 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 	if err != nil {
 		return nil, err
 	}
-	if sourceMessageID != nil && targetChannelID == nil {
-		return nil, errBadRequest("source_message_id requires channel_id")
+	msgChannelID := sourceChannelID
+	if msgChannelID == nil {
+		msgChannelID = targetChannelID
+	}
+	if sourceMessageID != nil && msgChannelID == nil {
+		return nil, errBadRequest("source_message_id requires channel_id or source_channel_id")
 	}
 	chatID, err := cleanOptionalUUID(in.ChatID, "chat_id")
 	if err != nil {
 		return nil, err
+	}
+
+	if assigneeType != nil && *assigneeType == "profile" && assigneeID != nil {
+		if !crypto.IsUUID(*assigneeID) {
+			return nil, errBadRequest("invalid actor id")
+		}
+		if !isAdmin && strings.TrimSpace(userID) != "" {
+			if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, *assigneeID, ""); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	var (
+		resolvedSwarm     *AgentSwarm
+		swarmInstanceSlug string
+		swarmMaxTurns     = defaultSwarmMaxTurns
+	)
+	if assigneeType != nil && *assigneeType == "swarm" && assigneeID != nil {
+		if crypto.IsUUID(*assigneeID) {
+			resolvedSwarm, err = s.GetAgentSwarm(ctx, orgID, *assigneeID)
+		} else {
+			resolvedSwarm, err = s.GetAgentSwarmBySlug(ctx, orgID, *assigneeID)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if resolvedSwarm.LeadProfileID != nil && strings.TrimSpace(*resolvedSwarm.LeadProfileID) != "" && !isAdmin && strings.TrimSpace(userID) != "" {
+			if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, strings.TrimSpace(*resolvedSwarm.LeadProfileID), ""); err != nil {
+				return nil, err
+			}
+		}
+		resolvedID := resolvedSwarm.ID
+		assigneeID = &resolvedID
+		swarmInstanceSlug, err = s.NextSwarmInstanceSlug(ctx, orgID, resolvedSwarm.ID)
+		if err != nil {
+			return nil, err
+		}
+		if resolvedSwarm.MaxTurns > 0 {
+			swarmMaxTurns = resolvedSwarm.MaxTurns
+		}
 	}
 
 	var created ChannelTask
@@ -660,11 +830,16 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 				return errBadRequest("unknown blocked_by_task_id")
 			}
 		}
-		if sourceMessageID != nil && targetChannelID != nil {
+		if sourceMessageID != nil && msgChannelID != nil {
 			var exists bool
 			if err := tx.QueryRow(ctx,
-				`SELECT EXISTS (SELECT 1 FROM channel_messages WHERE id = $1 AND channel_id = $2)`,
-				*sourceMessageID, *targetChannelID,
+				`SELECT EXISTS (
+					SELECT 1
+					FROM channel_messages cm
+					JOIN channels c ON c.id = cm.channel_id
+					WHERE cm.id = $1 AND cm.channel_id = $2 AND c.org_id = $3 AND c.deleted_at IS NULL
+				)`,
+				*sourceMessageID, *msgChannelID, orgID,
 			).Scan(&exists); err != nil {
 				return err
 			}
@@ -673,20 +848,15 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 			}
 		}
 		if chatID != nil {
-			var exists bool
-			if err := tx.QueryRow(ctx,
-				`SELECT EXISTS (SELECT 1 FROM chats WHERE id = $1 AND org_id = $2)`,
-				*chatID, orgID,
-			).Scan(&exists); err != nil {
+			if err := validateChatLinkAccess(ctx, tx, orgID, userID, isAdmin, *chatID); err != nil {
 				return err
-			}
-			if !exists {
-				return errBadRequest("unknown chat_id")
 			}
 		}
 
 		assigneeLabel := ""
-		if assigneeType != nil && assigneeID != nil {
+		if resolvedSwarm != nil {
+			assigneeLabel = resolvedSwarm.Label
+		} else if assigneeType != nil && assigneeID != nil {
 			assigneeLabel, err = resolveTaskActorLabel(ctx, tx, orgID, *assigneeType, *assigneeID)
 			if err != nil {
 				return err
@@ -704,6 +874,11 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 		position := in.Position
 		if position == 0 {
 			switch {
+			case targetBoardID != nil:
+				err = tx.QueryRow(ctx,
+					`SELECT COALESCE(MAX(position), 0) + $3 FROM channel_tasks WHERE org_id = $1 AND board_id = $2 AND deleted_at IS NULL`,
+					orgID, *targetBoardID, taskPositionStep,
+				).Scan(&position)
 			case targetChannelID != nil:
 				err = tx.QueryRow(ctx,
 					`SELECT COALESCE(MAX(position), 0) + $3 FROM channel_tasks WHERE org_id = $1 AND channel_id = $2 AND deleted_at IS NULL`,
@@ -716,7 +891,7 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 				).Scan(&position)
 			default:
 				err = tx.QueryRow(ctx,
-					`SELECT COALESCE(MAX(position), 0) + $2 FROM channel_tasks WHERE org_id = $1 AND channel_id IS NULL AND project_id IS NULL AND deleted_at IS NULL`,
+					`SELECT COALESCE(MAX(position), 0) + $2 FROM channel_tasks WHERE org_id = $1 AND board_id IS NULL AND channel_id IS NULL AND project_id IS NULL AND deleted_at IS NULL`,
 					orgID, taskPositionStep,
 				).Scan(&position)
 			}
@@ -725,27 +900,50 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 			}
 		}
 
+		taskNumber, taskKey, err := allocateNextTaskKey(ctx, tx, orgID, targetBoardID, targetChannelID, targetProjectID)
+		if err != nil {
+			return err
+		}
+
 		taskID := crypto.UUIDv7()
 		t, err := scanChannelTask(tx.QueryRow(ctx,
 			`INSERT INTO channel_tasks (
-				id, org_id, channel_id, project_id, title, description, status,
+				id, org_id, board_id, channel_id, project_id, coordinator_profile_id, source_channel_id,
+				task_number, task_key, title, description, status,
 				assignee_type, assignee_id, assignee_label,
 				parent_task_id, blocked_by_task_id, source_message_id, chat_id,
+				swarm_instance_slug, swarm_max_turns,
 				position, created_by_user_id, created_by_label
 			) VALUES (
 				$1, $2, $3, $4, $5, $6, $7,
-				$8, $9, $10,
-				$11, $12, $13, $14,
-				$15, $16, $17
+				$8, $9, $10, $11, $12,
+				$13, $14, $15,
+				$16, $17, $18, $19,
+				$20, $21,
+				$22, $23, $24
 			)
 			RETURNING `+channelTaskColumns,
-			taskID, orgID, targetChannelID, targetProjectID, title, desc, status,
+			taskID, orgID, targetBoardID, targetChannelID, targetProjectID, coordinatorProfileID, sourceChannelID,
+			taskNumber, taskKey, title, desc, status,
 			assigneeType, assigneeID, assigneeLabel,
 			parentTaskID, blockedByTaskID, sourceMessageID, chatID,
+			swarmInstanceSlug, swarmMaxTurns,
 			position, userID, createdByLabel,
 		))
 		if err != nil {
 			return err
+		}
+		createdBody := FormatTaskCreatedEventBody(t.Title, t.Description)
+		if pid := strings.TrimSpace(in.ActorProfileID); pid != "" {
+			meta := BuildTaskCreatedEventMetadata(t.Title, t.Description, "agent", pid, strings.TrimSpace(in.ActorProfileLabel))
+			if err := s.recordTaskEventTx(ctx, tx, orgID, t.ID, nil, &pid, in.ActorProfileLabel, createdBody, meta); err != nil {
+				return err
+			}
+		} else {
+			meta := BuildTaskCreatedEventMetadata(t.Title, t.Description, "user", userID, strings.TrimSpace(t.CreatedByLabel))
+			if err := s.recordTaskEventTx(ctx, tx, orgID, t.ID, &userID, nil, t.CreatedByLabel, createdBody, meta); err != nil {
+				return err
+			}
 		}
 		if err := notifyTasksChanged(ctx, tx, orgID, t.ChannelID, t.ProjectID, t.ID); err != nil {
 			return err
@@ -755,12 +953,6 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 	})
 	if err != nil {
 		return nil, err
-	}
-	if strings.TrimSpace(in.ActorProfileID) != "" {
-		pid := strings.TrimSpace(in.ActorProfileID)
-		s.RecordTaskEvent(ctx, orgID, created.ID, nil, &pid, in.ActorProfileLabel, "created this task")
-	} else {
-		s.RecordTaskEvent(ctx, orgID, created.ID, &userID, nil, created.CreatedByLabel, "created this task")
 	}
 	if s.taskAutoDispatch != nil {
 		assignedProfID := ""
@@ -898,6 +1090,13 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 				newAssigneeID = &aid
 			}
 		}
+		if derefStr(existing.AssigneeType) != derefStr(newAssigneeType) || derefStr(existing.AssigneeID) != derefStr(newAssigneeID) {
+			var swarmRunning bool
+			_ = s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM task_swarm_members WHERE task_id = $1::uuid AND status = 'working')`, taskID).Scan(&swarmRunning)
+			if swarmRunning {
+				return nil, errConflict("swarm_running", "cannot reassign while swarm is running")
+			}
+		}
 	}
 
 	updateParent := patch.ClearParentTask || patch.ParentTaskID != nil
@@ -935,10 +1134,67 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 
 	clearClaim := patch.Status != nil && *patch.Status == "queued"
 
+	var (
+		resolvedSwarm           *AgentSwarm
+		updateSwarmInstanceSlug bool
+		newSwarmInstanceSlug    string
+		updateSwarmMaxTurns     bool
+		newSwarmMaxTurns        int
+	)
+	if updateAssignee {
+		if newAssigneeType != nil && *newAssigneeType == "profile" && newAssigneeID != nil {
+			if !crypto.IsUUID(*newAssigneeID) {
+				return nil, errBadRequest("invalid actor id")
+			}
+			if !isAdmin && strings.TrimSpace(userID) != "" {
+				if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, *newAssigneeID, ""); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if newAssigneeType != nil && *newAssigneeType == "swarm" && newAssigneeID != nil {
+			if crypto.IsUUID(*newAssigneeID) {
+				resolvedSwarm, err = s.GetAgentSwarm(ctx, orgID, *newAssigneeID)
+			} else {
+				resolvedSwarm, err = s.GetAgentSwarmBySlug(ctx, orgID, *newAssigneeID)
+			}
+			if err != nil {
+				return nil, err
+			}
+			if resolvedSwarm.LeadProfileID != nil && strings.TrimSpace(*resolvedSwarm.LeadProfileID) != "" && !isAdmin && strings.TrimSpace(userID) != "" {
+				if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, strings.TrimSpace(*resolvedSwarm.LeadProfileID), ""); err != nil {
+					return nil, err
+				}
+			}
+			resolvedID := resolvedSwarm.ID
+			newAssigneeID = &resolvedID
+			needNewSlug := derefStr(existing.AssigneeType) != "swarm" ||
+				derefStr(existing.AssigneeID) != resolvedSwarm.ID ||
+				strings.TrimSpace(existing.SwarmInstanceSlug) == ""
+			if needNewSlug {
+				newSwarmInstanceSlug, err = s.NextSwarmInstanceSlug(ctx, orgID, resolvedSwarm.ID)
+				if err != nil {
+					return nil, err
+				}
+				updateSwarmInstanceSlug = true
+				if resolvedSwarm.MaxTurns > 0 {
+					newSwarmMaxTurns = resolvedSwarm.MaxTurns
+					updateSwarmMaxTurns = true
+				}
+			}
+		} else {
+			// Unassigned or reassigned to a non-swarm ('member' / 'profile'): clear swarm_instance_slug.
+			updateSwarmInstanceSlug = true
+			newSwarmInstanceSlug = ""
+		}
+	}
+
 	var updated ChannelTask
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		newAssigneeLabel := ""
-		if updateAssignee && newAssigneeType != nil && newAssigneeID != nil {
+		if resolvedSwarm != nil {
+			newAssigneeLabel = resolvedSwarm.Label
+		} else if updateAssignee && newAssigneeType != nil && newAssigneeID != nil {
 			newAssigneeLabel, err = resolveTaskActorLabel(ctx, tx, orgID, *newAssigneeType, *newAssigneeID)
 			if err != nil {
 				return err
@@ -969,15 +1225,8 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			}
 		}
 		if updateChat && newChatID != nil {
-			var exists bool
-			if err := tx.QueryRow(ctx,
-				`SELECT EXISTS (SELECT 1 FROM chats WHERE id = $1 AND org_id = $2)`,
-				*newChatID, orgID,
-			).Scan(&exists); err != nil {
+			if err := validateChatLinkAccess(ctx, tx, orgID, userID, isAdmin, *newChatID); err != nil {
 				return err
-			}
-			if !exists {
-				return errBadRequest("unknown chat_id")
 			}
 		}
 
@@ -998,6 +1247,8 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			     claimed_by_type = CASE WHEN $21::boolean THEN NULL ELSE claimed_by_type END,
 			     claimed_by_id = CASE WHEN $21::boolean THEN NULL ELSE claimed_by_id END,
 			     claimed_by_label = CASE WHEN $21::boolean THEN '' ELSE claimed_by_label END,
+			     swarm_instance_slug = CASE WHEN $24::boolean THEN $25 ELSE swarm_instance_slug END,
+			     swarm_max_turns = CASE WHEN $26::boolean THEN $27 ELSE swarm_max_turns END,
 			     claim_version = claim_version + 1,
 			     updated_at = now()
 			 WHERE id = $1
@@ -1018,6 +1269,8 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			clearClaim,
 			requiredChannelID,
 			patch.ExpectedClaimVersion,
+			updateSwarmInstanceSlug, newSwarmInstanceSlug,
+			updateSwarmMaxTurns, newSwarmMaxTurns,
 		))
 		if errors.Is(err, pgx.ErrNoRows) {
 			var exists bool
@@ -1035,6 +1288,154 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 		if err != nil {
 			return err
 		}
+		recordEventTx := func(body string) error {
+			if strings.TrimSpace(patch.ActorProfileID) != "" {
+				pid := strings.TrimSpace(patch.ActorProfileID)
+				return s.recordTaskEventTx(ctx, tx, orgID, t.ID, nil, &pid, patch.ActorProfileLabel, body, nil)
+			}
+			return s.recordTaskEventTx(ctx, tx, orgID, t.ID, &userID, nil, "", body, nil)
+		}
+		titleChanged := existing.Title != t.Title
+		descChanged := existing.Description != t.Description
+		if titleChanged || descChanged {
+			changedFields := make([]string, 0, 2)
+			if titleChanged {
+				changedFields = append(changedFields, "title")
+			}
+			if descChanged {
+				changedFields = append(changedFields, "description")
+			}
+			editBody := FormatTaskUpdatedEventBody(changedFields, t.Title, t.Description)
+			if pid := strings.TrimSpace(patch.ActorProfileID); pid != "" {
+				meta := BuildTaskUpdatedEventMetadata(
+					changedFields,
+					t.Title, t.Description,
+					existing.Title, existing.Description,
+					"agent", pid, strings.TrimSpace(patch.ActorProfileLabel),
+				)
+				if err := s.recordTaskEventTx(ctx, tx, orgID, t.ID, nil, &pid, patch.ActorProfileLabel, editBody, meta); err != nil {
+					return err
+				}
+			} else {
+				meta := BuildTaskUpdatedEventMetadata(
+					changedFields,
+					t.Title, t.Description,
+					existing.Title, existing.Description,
+					"user", userID, "",
+				)
+				if err := s.recordTaskEventTx(ctx, tx, orgID, t.ID, &userID, nil, "", editBody, meta); err != nil {
+					return err
+				}
+			}
+		}
+		if existing.Status != t.Status {
+			if err := recordEventTx(fmt.Sprintf("moved to %s", taskStatusDisplayLabel(t.Status))); err != nil {
+				return err
+			}
+		}
+		if derefStr(existing.AssigneeType) != derefStr(t.AssigneeType) || derefStr(existing.AssigneeID) != derefStr(t.AssigneeID) {
+			prevName := strings.TrimSpace(existing.SwarmInstanceSlug)
+			if prevName == "" {
+				prevName = strings.TrimSpace(existing.AssigneeLabel)
+			}
+			if t.AssigneeID != nil && *t.AssigneeID != "" {
+				assigneeName := strings.TrimSpace(t.SwarmInstanceSlug)
+				if assigneeName == "" {
+					assigneeName = strings.TrimSpace(t.AssigneeLabel)
+				}
+				if assigneeName == "" {
+					assigneeName = *t.AssigneeID
+				}
+				if prevName != "" {
+					if err := recordEventTx(fmt.Sprintf("handed off from %s to %s", prevName, assigneeName)); err != nil {
+						return err
+					}
+				} else {
+					if err := recordEventTx(fmt.Sprintf("assigned to %s", assigneeName)); err != nil {
+						return err
+					}
+				}
+			} else if prevName != "" {
+				if err := recordEventTx(fmt.Sprintf("unassigned %s", prevName)); err != nil {
+					return err
+				}
+			} else {
+				if err := recordEventTx("unassigned"); err != nil {
+					return err
+				}
+			}
+		}
+		if derefStr(existing.ProjectID) != derefStr(t.ProjectID) {
+			if t.ProjectID != nil && *t.ProjectID != "" {
+				var projectName string
+				_ = tx.QueryRow(ctx, `SELECT name FROM projects WHERE id = $1 AND org_id = $2`, *t.ProjectID, orgID).Scan(&projectName)
+				if strings.TrimSpace(projectName) != "" {
+					if err := recordEventTx(fmt.Sprintf("moved to project %s", strings.TrimSpace(projectName))); err != nil {
+						return err
+					}
+				} else {
+					if err := recordEventTx("moved to a project"); err != nil {
+						return err
+					}
+				}
+			} else {
+				if err := recordEventTx("removed from project"); err != nil {
+					return err
+				}
+			}
+		}
+		if derefStr(existing.ChannelID) != derefStr(t.ChannelID) {
+			if t.ChannelID != nil && *t.ChannelID != "" {
+				var channelName string
+				_ = tx.QueryRow(ctx, `SELECT name FROM channels WHERE id = $1 AND org_id = $2`, *t.ChannelID, orgID).Scan(&channelName)
+				if strings.TrimSpace(channelName) != "" {
+					if err := recordEventTx(fmt.Sprintf("linked to #%s", strings.TrimSpace(channelName))); err != nil {
+						return err
+					}
+				} else {
+					if err := recordEventTx("linked to a channel"); err != nil {
+						return err
+					}
+				}
+			} else {
+				if err := recordEventTx("unlinked from channel"); err != nil {
+					return err
+				}
+			}
+		}
+		if derefStr(existing.ParentTaskID) != derefStr(t.ParentTaskID) {
+			if t.ParentTaskID != nil && *t.ParentTaskID != "" {
+				if err := recordEventTx("linked parent task"); err != nil {
+					return err
+				}
+			} else {
+				if err := recordEventTx("unlinked parent task"); err != nil {
+					return err
+				}
+			}
+		}
+		if derefStr(existing.BlockedByTaskID) != derefStr(t.BlockedByTaskID) {
+			if t.BlockedByTaskID != nil && *t.BlockedByTaskID != "" {
+				if err := recordEventTx("marked blocked by another task"); err != nil {
+					return err
+				}
+			} else {
+				if err := recordEventTx("cleared blocker"); err != nil {
+					return err
+				}
+			}
+		}
+		if derefStr(existing.ChatID) != derefStr(t.ChatID) {
+			if t.ChatID != nil && *t.ChatID != "" {
+				if err := recordEventTx("linked execution thread"); err != nil {
+					return err
+				}
+			} else {
+				if err := recordEventTx("unlinked execution thread"); err != nil {
+					return err
+				}
+			}
+		}
 		if err := notifyTasksChanged(ctx, tx, orgID, t.ChannelID, t.ProjectID, t.ID); err != nil {
 			return err
 		}
@@ -1049,93 +1450,18 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 	if err != nil {
 		return nil, err
 	}
-	recordEvent := func(body string) {
-		if strings.TrimSpace(patch.ActorProfileID) != "" {
-			pid := strings.TrimSpace(patch.ActorProfileID)
-			s.RecordTaskEvent(ctx, orgID, updated.ID, nil, &pid, patch.ActorProfileLabel, body)
-		} else {
-			s.RecordTaskEvent(ctx, orgID, updated.ID, &userID, nil, "", body)
-		}
-	}
-	if existing.Title != updated.Title {
-		recordEvent(fmt.Sprintf("renamed to %q", updated.Title))
-	}
-	if existing.Description != updated.Description {
-		if strings.TrimSpace(updated.Description) == "" {
-			recordEvent("cleared description")
-		} else {
-			recordEvent("updated description")
-		}
-	}
-	if existing.Status != updated.Status {
-		recordEvent(fmt.Sprintf("moved to %s", taskStatusDisplayLabel(updated.Status)))
-	}
-	if derefStr(existing.AssigneeType) != derefStr(updated.AssigneeType) || derefStr(existing.AssigneeID) != derefStr(updated.AssigneeID) {
-		if updated.AssigneeID != nil && *updated.AssigneeID != "" {
-			assigneeName := strings.TrimSpace(updated.AssigneeLabel)
-			if assigneeName == "" {
-				assigneeName = *updated.AssigneeID
-			}
-			recordEvent(fmt.Sprintf("assigned to %s", assigneeName))
-		} else {
-			recordEvent("unassigned")
-		}
-	}
-	if derefStr(existing.ProjectID) != derefStr(updated.ProjectID) {
-		if updated.ProjectID != nil && *updated.ProjectID != "" {
-			var projectName string
-			_ = s.pool.QueryRow(ctx, `SELECT name FROM projects WHERE id = $1 AND org_id = $2`, *updated.ProjectID, orgID).Scan(&projectName)
-			if strings.TrimSpace(projectName) != "" {
-				recordEvent(fmt.Sprintf("moved to project %s", strings.TrimSpace(projectName)))
-			} else {
-				recordEvent("moved to a project")
-			}
-		} else {
-			recordEvent("removed from project")
-		}
-	}
-	if derefStr(existing.ChannelID) != derefStr(updated.ChannelID) {
-		if updated.ChannelID != nil && *updated.ChannelID != "" {
-			var channelName string
-			_ = s.pool.QueryRow(ctx, `SELECT name FROM channels WHERE id = $1 AND org_id = $2`, *updated.ChannelID, orgID).Scan(&channelName)
-			if strings.TrimSpace(channelName) != "" {
-				recordEvent(fmt.Sprintf("linked to #%s", strings.TrimSpace(channelName)))
-			} else {
-				recordEvent("linked to a channel")
-			}
-		} else {
-			recordEvent("unlinked from channel")
-		}
-	}
-	if derefStr(existing.ParentTaskID) != derefStr(updated.ParentTaskID) {
-		if updated.ParentTaskID != nil && *updated.ParentTaskID != "" {
-			recordEvent("linked parent task")
-		} else {
-			recordEvent("unlinked parent task")
-		}
-	}
-	if derefStr(existing.BlockedByTaskID) != derefStr(updated.BlockedByTaskID) {
-		if updated.BlockedByTaskID != nil && *updated.BlockedByTaskID != "" {
-			recordEvent("marked blocked by another task")
-		} else {
-			recordEvent("cleared blocker")
-		}
-	}
-	if derefStr(existing.ChatID) != derefStr(updated.ChatID) {
-		if updated.ChatID != nil && *updated.ChatID != "" {
-			recordEvent("linked execution thread")
-		} else {
-			recordEvent("unlinked execution thread")
-		}
-	}
 	if s.taskAutoDispatch != nil {
 		statusChanged := existing.Status != updated.Status
+		assigneeChanged := derefStr(existing.AssigneeType) != derefStr(updated.AssigneeType) ||
+			derefStr(existing.AssigneeID) != derefStr(updated.AssigneeID)
 		newlyAssignedProfID := ""
-		if (derefStr(existing.AssigneeType) != derefStr(updated.AssigneeType) || derefStr(existing.AssigneeID) != derefStr(updated.AssigneeID)) &&
+		if assigneeChanged &&
 			updated.AssigneeType != nil && *updated.AssigneeType == "profile" && updated.AssigneeID != nil {
 			newlyAssignedProfID = *updated.AssigneeID
 		}
-		if statusChanged || newlyAssignedProfID != "" {
+		newlyAssignedSwarm := assigneeChanged &&
+			updated.AssigneeType != nil && *updated.AssigneeType == "swarm" && updated.AssigneeID != nil && *updated.AssigneeID != ""
+		if statusChanged || newlyAssignedProfID != "" || newlyAssignedSwarm {
 			ev := TaskAutoDispatchEvent{
 				OrgID:                  orgID,
 				CallerUserID:           userID,
@@ -1143,6 +1469,7 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 				ActorProfileID:         strings.TrimSpace(patch.ActorProfileID),
 				Task:                   updated,
 				StatusChanged:          statusChanged,
+				PreviousStatus:         existing.Status,
 				NewlyAssignedProfileID: newlyAssignedProfID,
 			}
 			go s.taskAutoDispatch(context.Background(), ev)
@@ -1251,6 +1578,16 @@ func (s *Store) claimTaskInternal(ctx context.Context, orgID, userID string, isA
 	if claimedByType == "member" && claimedByID == "" {
 		claimedByID = userID
 	}
+	if claimedByType == "profile" && claimedByID != "" {
+		if !crypto.IsUUID(claimedByID) {
+			return nil, errBadRequest("invalid actor id")
+		}
+		if !isAdmin && strings.TrimSpace(userID) != "" {
+			if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, claimedByID, ""); err != nil {
+				return nil, err
+			}
+		}
+	}
 
 	chatID, err := cleanOptionalUUID(in.ChatID, "chat_id")
 	if err != nil {
@@ -1264,15 +1601,8 @@ func (s *Store) claimTaskInternal(ctx context.Context, orgID, userID string, isA
 			return err
 		}
 		if chatID != nil {
-			var exists bool
-			if err := tx.QueryRow(ctx,
-				`SELECT EXISTS (SELECT 1 FROM chats WHERE id = $1 AND org_id = $2)`,
-				*chatID, orgID,
-			).Scan(&exists); err != nil {
+			if err := validateChatLinkAccess(ctx, tx, orgID, userID, isAdmin, *chatID); err != nil {
 				return err
-			}
-			if !exists {
-				return errBadRequest("unknown chat_id")
 			}
 		}
 
@@ -1317,6 +1647,23 @@ func (s *Store) claimTaskInternal(ctx context.Context, orgID, userID string, isA
 		if err != nil {
 			return err
 		}
+		if t.ClaimedByType != nil && *t.ClaimedByType == "profile" {
+			claimVerb := "claimed this task"
+			if t.AssigneeType != nil && *t.AssigneeType == "swarm" {
+				claimVerb = "was spawned for this task"
+			}
+			if err := s.recordTaskEventTx(ctx, tx, orgID, t.ID, nil, t.ClaimedByID, t.ClaimedByLabel, claimVerb, nil); err != nil {
+				return err
+			}
+		} else {
+			actorUID := t.ClaimedByID
+			if actorUID == nil {
+				actorUID = &userID
+			}
+			if err := s.recordTaskEventTx(ctx, tx, orgID, t.ID, actorUID, nil, t.ClaimedByLabel, "claimed this task", nil); err != nil {
+				return err
+			}
+		}
 		if err := notifyTasksChanged(ctx, tx, orgID, t.ChannelID, t.ProjectID, t.ID); err != nil {
 			return err
 		}
@@ -1325,15 +1672,6 @@ func (s *Store) claimTaskInternal(ctx context.Context, orgID, userID string, isA
 	})
 	if err != nil {
 		return nil, err
-	}
-	if claimed.ClaimedByType != nil && *claimed.ClaimedByType == "profile" {
-		s.RecordTaskEvent(ctx, orgID, claimed.ID, nil, claimed.ClaimedByID, claimed.ClaimedByLabel, "claimed this task")
-	} else {
-		actorUID := claimed.ClaimedByID
-		if actorUID == nil {
-			actorUID = &userID
-		}
-		s.RecordTaskEvent(ctx, orgID, claimed.ID, actorUID, nil, claimed.ClaimedByLabel, "claimed this task")
 	}
 	return &claimed, nil
 }
@@ -1350,4 +1688,212 @@ func cleanOptionalUUID(raw *string, field string) (*string, error) {
 		return nil, errBadRequest("invalid " + field)
 	}
 	return &v, nil
+}
+
+// deriveBoardKey derives an uppercase 2-6 alphanumeric board code from name
+// (default "TSK").
+func deriveBoardKey(name string) string {
+	var b strings.Builder
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c >= 'a' && c <= 'z':
+			b.WriteByte(c - 'a' + 'A')
+		case c >= 'A' && c <= 'Z':
+			b.WriteByte(c)
+		case c >= '0' && c <= '9':
+			b.WriteByte(c)
+		}
+		if b.Len() >= 3 {
+			break
+		}
+	}
+	s := b.String()
+	switch len(s) {
+	case 0:
+		return "TSK"
+	case 1:
+		return s + "XX"
+	default:
+		return s
+	}
+}
+
+// allocateUniqueBoardKey derives a board_key from name that is unique across both
+// channels and projects within orgID. Must be called inside a transaction.
+func allocateUniqueBoardKey(ctx context.Context, tx pgx.Tx, orgID, name string) (string, error) {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('board_key:' || $1))`, orgID); err != nil {
+		return "", err
+	}
+	base := deriveBoardKey(name)
+	candidate := base
+	for suffix := 2; ; suffix++ {
+		var taken bool
+		if err := tx.QueryRow(ctx,
+			`SELECT (
+				EXISTS (SELECT 1 FROM channels WHERE org_id = $1 AND board_key = $2)
+				OR EXISTS (SELECT 1 FROM projects WHERE org_id = $1 AND board_key = $2)
+			)`,
+			orgID, candidate,
+		).Scan(&taken); err != nil {
+			return "", err
+		}
+		if !taken {
+			return candidate, nil
+		}
+		suffixStr := fmt.Sprintf("%d", suffix)
+		prefix := base
+		if len(prefix)+len(suffixStr) > 6 {
+			maxPrefix := 6 - len(suffixStr)
+			if maxPrefix < 1 {
+				maxPrefix = 1
+			}
+			prefix = prefix[:maxPrefix]
+		}
+		candidate = prefix + suffixStr
+	}
+}
+
+// allocateNextTaskKey atomically allocates the next serial task_number and task_key
+// for a task scoped to targetBoardID, targetChannelID, targetProjectID, or standalone org-level.
+func allocateNextTaskKey(ctx context.Context, tx pgx.Tx, orgID string, targetBoardID, targetChannelID, targetProjectID *string) (int, string, error) {
+	if targetBoardID != nil {
+		var boardKey string
+		var num int
+		err := tx.QueryRow(ctx,
+			`UPDATE boards
+			 SET next_task_number = next_task_number + 1,
+			     updated_at = now()
+			 WHERE id = $1::uuid AND org_id = $2::uuid
+			 RETURNING board_key, next_task_number`,
+			*targetBoardID, orgID,
+		).Scan(&boardKey, &num)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, "", errNotFound("board not found")
+		}
+		if err != nil {
+			return 0, "", err
+		}
+		return num, fmt.Sprintf("%s-%d", boardKey, num), nil
+	}
+
+	if targetChannelID != nil {
+		var boardKey string
+		var num int
+		err := tx.QueryRow(ctx,
+			`UPDATE channels
+			 SET next_task_number = next_task_number + 1
+			 WHERE id = $1::uuid AND org_id = $2 AND board_key <> ''
+			 RETURNING board_key, next_task_number`,
+			*targetChannelID, orgID,
+		).Scan(&boardKey, &num)
+		if errors.Is(err, pgx.ErrNoRows) {
+			var chName, existingKey string
+			if err := tx.QueryRow(ctx,
+				`SELECT name, COALESCE(board_key, '') FROM channels WHERE id = $1::uuid AND org_id = $2 FOR UPDATE`,
+				*targetChannelID, orgID,
+			).Scan(&chName, &existingKey); err != nil {
+				return 0, "", err
+			}
+			if existingKey == "" {
+				existingKey, err = allocateUniqueBoardKey(ctx, tx, orgID, chName)
+				if err != nil {
+					return 0, "", err
+				}
+			}
+			if err := tx.QueryRow(ctx,
+				`UPDATE channels
+				 SET board_key = $3, next_task_number = next_task_number + 1
+				 WHERE id = $1::uuid AND org_id = $2
+				 RETURNING board_key, next_task_number`,
+				*targetChannelID, orgID, existingKey,
+			).Scan(&boardKey, &num); err != nil {
+				return 0, "", err
+			}
+		} else if err != nil {
+			return 0, "", err
+		}
+		return num, fmt.Sprintf("%s-%d", boardKey, num), nil
+	}
+
+	if targetProjectID != nil {
+		var boardKey string
+		var num int
+		err := tx.QueryRow(ctx,
+			`UPDATE projects
+			 SET next_task_number = next_task_number + 1
+			 WHERE id = $1::uuid AND org_id = $2 AND board_key <> ''
+			 RETURNING board_key, next_task_number`,
+			*targetProjectID, orgID,
+		).Scan(&boardKey, &num)
+		if errors.Is(err, pgx.ErrNoRows) {
+			var projName, existingKey string
+			if err := tx.QueryRow(ctx,
+				`SELECT name, COALESCE(board_key, '') FROM projects WHERE id = $1::uuid AND org_id = $2 FOR UPDATE`,
+				*targetProjectID, orgID,
+			).Scan(&projName, &existingKey); err != nil {
+				return 0, "", err
+			}
+			if existingKey == "" {
+				existingKey, err = allocateUniqueBoardKey(ctx, tx, orgID, projName)
+				if err != nil {
+					return 0, "", err
+				}
+			}
+			if err := tx.QueryRow(ctx,
+				`UPDATE projects
+				 SET board_key = $3, next_task_number = next_task_number + 1
+				 WHERE id = $1::uuid AND org_id = $2
+				 RETURNING board_key, next_task_number`,
+				*targetProjectID, orgID, existingKey,
+			).Scan(&boardKey, &num); err != nil {
+				return 0, "", err
+			}
+		} else if err != nil {
+			return 0, "", err
+		}
+		return num, fmt.Sprintf("%s-%d", boardKey, num), nil
+	}
+
+	// Standalone org-level task: TASK-<N>.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('standalone_task_num:' || $1))`, orgID); err != nil {
+		return 0, "", err
+	}
+	var num int
+	if err := tx.QueryRow(ctx,
+		`SELECT COALESCE(MAX(task_number), 0) + 1
+		 FROM channel_tasks
+		 WHERE org_id = $1 AND channel_id IS NULL AND project_id IS NULL`,
+		orgID,
+	).Scan(&num); err != nil {
+		return 0, "", err
+	}
+	return num, fmt.Sprintf("TASK-%d", num), nil
+}
+
+// ResolveTaskID resolves either a task UUID or a human-friendly task_key (e.g. "RES-1")
+// within orgID to the task's canonical UUID.
+func (s *Store) ResolveTaskID(ctx context.Context, orgID, idOrKey string) (string, error) {
+	v := strings.TrimSpace(idOrKey)
+	if v == "" {
+		return "", errBadRequest("task_id is required")
+	}
+	if crypto.IsUUID(v) {
+		return v, nil
+	}
+	var id string
+	err := s.pool.QueryRow(ctx,
+		`SELECT id::text
+		 FROM channel_tasks
+		 WHERE org_id = $1 AND UPPER(task_key) = UPPER($2) AND deleted_at IS NULL
+		 LIMIT 1`,
+		orgID, v,
+	).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", errNotFound("no such task")
+	}
+	if err != nil {
+		return "", err
+	}
+	return id, nil
 }

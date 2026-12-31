@@ -532,6 +532,44 @@ type createRunBody struct {
 	Metadata   map[string]string `json:"metadata,omitempty"`
 }
 
+// reservedRunMetadataKeys lists internal execution-control metadata keys that
+// external callers on POST /api/v1/runs must never be allowed to inject.
+var reservedRunMetadataKeys = map[string]struct{}{
+	"internal":            {},
+	"source":              {},
+	"swarm_member_id":     {},
+	"swarm_handle":        {},
+	"swarm_id":            {},
+	"swarm_instance_slug": {},
+	"task_id":             {},
+	"target_chat_id":      {},
+	"force_new_session":   {},
+	"session_mode":        {},
+	"machine_pool":        {},
+	"working_dir":         {},
+}
+
+func sanitizePublicRunMetadata(raw map[string]string) map[string]string {
+	if len(raw) == 0 {
+		return nil
+	}
+	clean := make(map[string]string, len(raw))
+	for k, v := range raw {
+		trimmed := strings.TrimSpace(k)
+		if trimmed == "" {
+			continue
+		}
+		if _, reserved := reservedRunMetadataKeys[strings.ToLower(trimmed)]; reserved {
+			continue
+		}
+		clean[trimmed] = v
+	}
+	if len(clean) == 0 {
+		return nil
+	}
+	return clean
+}
+
 func (h *Handler) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	if h.runtime == nil {
 		writeErr(w, &APIError{Status: http.StatusServiceUnavailable, Code: "execution_unavailable", Message: "execution is unavailable"})
@@ -627,7 +665,7 @@ func (h *Handler) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 		text,
 		attachmentIDs,
 		unattended,
-		body.Metadata,
+		sanitizePublicRunMetadata(body.Metadata),
 		principal,
 	)
 	if err != nil {

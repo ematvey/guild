@@ -61,7 +61,7 @@ const SECTION_DETAILS = {
 export type SettingsSectionId = keyof typeof SECTION_DETAILS;
 
 export const DEFAULT_SETTINGS_SECTION: SettingsSectionId = "account";
-export const DEFAULT_ORG_SECTION: SettingsSectionId = "profiles";
+export const DEFAULT_ORG_SECTION: SettingsSectionId = "workspace";
 
 export const LEGACY_PROFILE_SECTIONS: ReadonlySet<string> = new Set([
   "harnesses",

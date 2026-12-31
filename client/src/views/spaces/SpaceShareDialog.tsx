@@ -478,7 +478,7 @@ export function SpaceShareDialog({
                                 </Button>
                               </>
                             ) : (
-                              <span className="shrink-0 whitespace-nowrap rounded-md border border-border bg-muted/40 px-2.5 py-1 text-sm font-medium text-muted-foreground">
+                              <span className="shrink-0 whitespace-nowrap text-sm text-muted-foreground">
                                 {entry.level === "edit" ? "Can edit" : "Can read"}
                               </span>
                             )}

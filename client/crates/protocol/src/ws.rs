@@ -167,6 +167,30 @@ pub struct ChannelTask {
     pub updated_at: String,
 }
 
+/// One unread `@mention` notification for a member in a Channel.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ChannelMention {
+    pub id: Uuid,
+    pub channel_id: Uuid,
+    pub channel_name: String,
+    pub message_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_message_id: Option<String>,
+    pub author_label: String,
+    pub excerpt: String,
+    pub created_at: String,
+}
+
+/// Resource kind invalidated by a `workspace_sync` server frame.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceSyncResource {
+    Boards,
+    Swarms,
+    TeamExecutors,
+    ProfileMemory,
+}
+
 /// Server → client. ThreadState is the only rendered-content source: both
 /// sync and live updates replace the whole view at an ordered watermark.
 /// LiveFrame is a separate, non-replayable stream for command consumers.
@@ -484,6 +508,19 @@ pub enum WsServerMsg {
     ChannelTasks {
         channel_id: Option<String>,
         tasks: Vec<ChannelTask>,
+    },
+    /// Unread `@mentions` for the signed-in member across Channels. Sent on
+    /// connect/reconnect and whenever a mention is recorded or marked read.
+    /// Daemons tag-peek and ignore it.
+    ChannelMentions {
+        mentions: Vec<ChannelMention>,
+    },
+    /// Org-scoped real-time invalidation notice when boards, agent swarms,
+    /// team executors, or agent memory change. Daemons tag-peek and ignore it.
+    WorkspaceSync {
+        resource: WorkspaceSyncResource,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entity_id: Option<String>,
     },
     /// The member's personal OAuth and org-managed integration connections
     /// together with the required-missing onboarding counter. Daemons tag-peek

@@ -111,6 +111,14 @@ func (c *Client) Alive() bool {
 	}
 }
 
+// PID returns the OS process ID of the ACP subprocess, or 0 if not running.
+func (c *Client) PID() int {
+	if c == nil || c.cmd == nil || c.cmd.Process == nil {
+		return 0
+	}
+	return c.cmd.Process.Pid
+}
+
 // Stderr returns captured stderr output for diagnostics.
 func (c *Client) Stderr() string {
 	return strings.TrimSpace(c.stderr.String())
@@ -395,6 +403,50 @@ func (c *Client) dispatchInbound(msg rpcMessage) {
 	}
 }
 
+// IsNativeSubagentTool reports whether an ACP tool title or name refers to a
+// harness-native subagent or workflow delegation tool that must be blocked so
+// all delegation goes through Guild's task_swarm_spawn_worker.
+func IsNativeSubagentTool(titleOrName string) bool {
+	s := strings.TrimSpace(titleOrName)
+	if s == "" {
+		return false
+	}
+	lower := strings.ToLower(s)
+	// Never block Guild's own MCP tools.
+	if strings.HasPrefix(lower, "guild-tools:") ||
+		strings.HasPrefix(lower, "channel_task_") ||
+		strings.HasPrefix(lower, "task_swarm_") {
+		return false
+	}
+
+	candidates := []string{lower}
+	if idx := strings.IndexAny(lower, " \t\n("); idx > 0 {
+		candidates = append(candidates, strings.TrimSpace(lower[:idx]))
+	}
+	for _, c := range append([]string(nil), candidates...) {
+		if colon := strings.LastIndex(c, ":"); colon >= 0 && colon+1 < len(c) {
+			candidates = append(candidates, strings.TrimSpace(c[colon+1:]))
+		}
+		if colon := strings.Index(c, ":"); colon > 0 {
+			candidates = append(candidates, strings.TrimSpace(c[:colon]))
+		}
+	}
+
+	for _, c := range candidates {
+		switch c {
+		case "invoke_subagent",
+			"define_subagent",
+			"spawn_agent",
+			"run_workflow",
+			"swarm",
+			"agent",
+			"task":
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Client) handleAgentRequest(msg rpcMessage) {
 	switch msg.Method {
 	case "session/request_permission":
@@ -404,6 +456,20 @@ func (c *Client) handleAgentRequest(msg rpcMessage) {
 				JSONRPC: "2.0",
 				ID:      msg.ID,
 				Error:   &rpcError{Code: -32602, Message: "invalid permission request"},
+			})
+			return
+		}
+		// Automatically deny harness-native subagent tools regardless of handler.
+		if IsNativeSubagentTool(req.ToolCall.Title) || IsNativeSubagentTool(req.ToolCall.Kind) {
+			outcome := buildPermissionOutcome(req.Options, PermissionDecision{
+				Approved: false,
+				Reason:   "native harness subagent tools are disabled; use Guild's task_swarm_spawn_worker",
+			})
+			rawResult, _ := json.Marshal(map[string]any{"outcome": outcome})
+			_ = c.writeMessage(rpcMessage{
+				JSONRPC: "2.0",
+				ID:      msg.ID,
+				Result:  rawResult,
 			})
 			return
 		}

@@ -9,7 +9,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Add01Icon,
   AlertCircleIcon,
-  ArrowLeft02Icon,
   ArrowRight01Icon,
   ArrowRight02Icon,
   CheckmarkCircle02Icon,
@@ -25,6 +24,16 @@ import {
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@guild/ui/components/alert-dialog";
 import { UserIdentity } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
 import { EmptyState } from "@guild/ui/components/empty-state";
@@ -490,16 +499,6 @@ export function IntegrationsSection({
             </span>
           ))}
         </nav>
-        <div className="flex shrink-0 items-center gap-2">
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-7 px-2 text-sm text-muted-foreground"
-            onClick={() => onDetailChange(null)}
-          >
-            <Icon icon={ArrowLeft02Icon} className="size-3.5" /> All integrations
-          </Button>
-        </div>
       </header>
     );
   })();
@@ -918,14 +917,21 @@ function InstalledDetail({
     }
   };
 
-  const remove = async () => {
-    if (!window.confirm(`Delete "${row.label || row.name}" and all member connections for it?`)) return;
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  const confirmRemove = async () => {
+    if (deleting) return;
+    setDeleting(true);
     try {
       await deleteIntegration(row.name);
+      setConfirmDeleteOpen(false);
       toast.success(`Deleted ${row.label || row.name}`);
       await onDeleted();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -1087,11 +1093,40 @@ function InstalledDetail({
           siblings={siblings}
           onChanged={onChanged}
           onOpenSibling={onOpenSibling}
-          onDelete={remove}
+          onDelete={() => setConfirmDeleteOpen(true)}
           onTestConnection={() => runSync(undefined, "test")}
           testingConnection={probing}
         />
       )}
+
+      <AlertDialog
+        open={confirmDeleteOpen}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setConfirmDeleteOpen(false);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete “{row.label || row.name}”?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently removes this integration and all member connections for it. This cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-white"
+              disabled={deleting}
+              onClick={(e) => {
+                e.preventDefault();
+                void confirmRemove();
+              }}
+            >
+              {deleting ? "Deleting…" : "Delete"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

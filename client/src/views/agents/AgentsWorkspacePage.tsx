@@ -2,9 +2,9 @@
 // Built to Guild's modern Work UI standard (`DESIGN.md` / `docs/work-ui.md`):
 // - Shared 44px TOP_ROW toolbar with breadcrumb + chevron action menu
 // - Borderless document-style main canvas (inline title, @slug, role summary,
-//   auto-growing instructions editor, and clean delegation rows)
+//   auto-growing instructions editor, and per-agent memory workspace)
 // - Drag-resizable right-hand Properties inspector rail with ghost dropdown
-//   pickers, concrete MCP/tool configuration, and instant auto-save.
+//   pickers, concrete MCP/tool configuration, and explicit Save / Revert.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import {
@@ -13,7 +13,6 @@ import {
   ArrowRight01Icon,
   CpuIcon,
   Delete02Icon,
-  GitBranchIcon,
   LaptopPhoneSyncIcon,
   Layers01Icon,
   Message01Icon,
@@ -21,6 +20,7 @@ import {
   RefreshIcon,
   Robot01Icon,
   Tick02Icon,
+  UserGroupIcon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
@@ -46,8 +46,11 @@ import { FadeText } from "@guild/ui/components/fade-text";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { Spinner } from "@guild/ui/components/spinner";
 import { toast } from "sonner";
+import { HarnessIcon, formatHarnessName } from "../../components/HarnessIcon";
 import { trackDrag } from "../../lib/drag";
 import { listTeamExecutors, type HarnessHealthInfo, type TeamExecutor } from "../../lib/api/executors";
+import { listSwarms, type AgentSwarm } from "../../lib/api/swarms";
+import { useWorkspaceSyncRevision } from "../../lib/workspace-sync-store";
 import { useMachines } from "../../lib/machines-store";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { listIntegrations, type IntegrationRow } from "../org/integrations/gateway-api";
@@ -67,15 +70,124 @@ import {
   type UpsertProfileInput,
 } from "../org/runtime/runtime-api";
 import { useSpaces } from "../spaces/spaces-store";
+import { CompactMarkdownEditor } from "../spaces/editor/CompactMarkdownEditor";
+import { MobileShellHeaderLeading } from "../thread/surfaces/mobile-shell-context";
 import { useWorkProfiles } from "../thread/work-profiles-store";
 import { AgentMemoryWorkspace } from "./AgentMemoryWorkspace";
+import { SwarmEditorPanel } from "./SwarmEditorPanel";
 
-const EXTERNAL_HARNESSES = [
-  { id: "claude", label: "Claude Code" },
-  { id: "codex", label: "Codex CLI" },
-  { id: "agy", label: "Antigravity (agy)" },
-  { id: "pi", label: "Pi Agent" },
-] as const;
+type AgentHealthStatus = {
+  healthy: boolean;
+  reason?: string;
+};
+
+type ExecutorHarnessCompatibility = {
+  compatible: boolean;
+  reason?: string;
+  harnessInfo?: HarnessHealthInfo;
+};
+
+function formatHarnessUnhealthyReason(h: HarnessHealthInfo): string {
+  switch (h.status) {
+    case "expired":
+      return "auth expired";
+    case "rate_limited":
+      return "rate limited";
+    case "out_of_usage":
+      return "out of usage";
+    case "unavailable":
+      return "not available";
+    default:
+      return h.error || h.status || "unhealthy";
+  }
+}
+
+function getExecutorHarnessCompatibility(
+  executor: TeamExecutor,
+  harnessName: string,
+): ExecutorHarnessCompatibility {
+  if (!executor.online) {
+    return { compatible: false, reason: "Offline" };
+  }
+  const normalizedHarness = harnessName.trim().toLowerCase();
+  if (!normalizedHarness) {
+    return { compatible: true };
+  }
+  const displayHarness = formatHarnessName(harnessName);
+  const harnesses = executor.harnesses ?? [];
+  const harnessInfo = harnesses.find((h) => h.harness.toLowerCase() === normalizedHarness);
+  if (!harnessInfo || harnessInfo.installed === false || harnessInfo.status === "unavailable") {
+    return { compatible: false, reason: `${displayHarness} not available` };
+  }
+  if (harnessInfo.status !== "healthy") {
+    return {
+      compatible: false,
+      reason: `${displayHarness} ${formatHarnessUnhealthyReason(harnessInfo)}`,
+      harnessInfo,
+    };
+  }
+  if ((harnessInfo.models?.length ?? 0) === 0) {
+    return {
+      compatible: false,
+      reason: `${displayHarness} has no models`,
+      harnessInfo,
+    };
+  }
+  return { compatible: true, harnessInfo };
+}
+
+function findExecutorByPool(executors: TeamExecutor[], poolKey: string): TeamExecutor | null {
+  const key = poolKey.trim().toLowerCase();
+  if (!key) return null;
+  return (
+    executors.find(
+      (ex) =>
+        ex.machine_id.toLowerCase() === key ||
+        (ex.pool && ex.pool.toLowerCase() === key) ||
+        (ex.label && ex.label.toLowerCase() === key) ||
+        (ex.device_name && ex.device_name.toLowerCase() === key),
+    ) ?? null
+  );
+}
+
+function getAgentHealth(
+  profile: {
+    runtime_kind?: string | null;
+    machine_pool?: string | null;
+    external_harness?: string | null;
+  },
+  executors: TeamExecutor[],
+): AgentHealthStatus {
+  if (profile.runtime_kind !== "external_harness") {
+    return { healthy: true };
+  }
+  const harnessName = (profile.external_harness ?? "").trim();
+  if (!harnessName) {
+    return { healthy: false, reason: "no harness selected" };
+  }
+  const poolKey = (profile.machine_pool ?? "").trim();
+  if (!poolKey) {
+    const hasCompatible = executors.some(
+      (ex) => getExecutorHarnessCompatibility(ex, harnessName).compatible,
+    );
+    if (hasCompatible) {
+      return { healthy: true };
+    }
+    return {
+      healthy: false,
+      reason: `No online machine has a healthy ${formatHarnessName(harnessName)} harness`,
+    };
+  }
+  const executor = findExecutorByPool(executors, poolKey);
+  if (!executor || !executor.online) {
+    return { healthy: false, reason: "machine offline" };
+  }
+  const compat = getExecutorHarnessCompatibility(executor, harnessName);
+  if (!compat.compatible) {
+    return { healthy: false, reason: compat.reason || "harness unavailable" };
+  }
+  return { healthy: true };
+}
 
 const MCP_MODES = [
   { id: "all_allowed", label: "All allowed", hint: "Access all workspace MCP integrations" },
@@ -118,7 +230,6 @@ interface AgentDraft {
   runtime_kind: "guild" | "external_harness";
   external_harness: string;
   machine_pool: string;
-  can_invoke: string[];
   dream_enabled: boolean;
   dream_interval_hours: number;
   dream_min_events: number;
@@ -147,6 +258,23 @@ function slugify(input: string): string {
     .slice(0, 64);
 }
 
+function sanitizeHandleInput(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, "")
+    .slice(0, 64);
+}
+
+function normalizeHandle(slug: string, fallbackLabel: string): string {
+  const trimmed = slug
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+  return trimmed || slugify(fallbackLabel);
+}
+
 function parseList(csv: string): string[] {
   return csv
     .split(/[\n,]/)
@@ -165,7 +293,6 @@ function emptyDraft(): AgentDraft {
     runtime_kind: "guild",
     external_harness: "claude",
     machine_pool: "",
-    can_invoke: [],
     dream_enabled: true,
     dream_interval_hours: 6,
     dream_min_events: 5,
@@ -201,7 +328,6 @@ function draftFromProfile(p: ProfileRow): AgentDraft {
     runtime_kind: p.runtime_kind === "external_harness" ? "external_harness" : "guild",
     external_harness: p.external_harness || "claude",
     machine_pool: p.machine_pool ?? "",
-    can_invoke: Array.isArray(p.can_invoke) ? p.can_invoke : [],
     dream_enabled: p.dream_enabled ?? true,
     dream_interval_hours: p.dream_interval_hours ?? 6,
     dream_min_events: p.dream_min_events ?? 5,
@@ -225,7 +351,7 @@ function draftFromProfile(p: ProfileRow): AgentDraft {
 
 function buildPayload(draft: AgentDraft, base: ProfileRow | null): UpsertProfileInput {
   const label = draft.label.trim();
-  const slug = (draft.slug.trim() || slugify(label)).trim();
+  const slug = normalizeHandle(draft.slug, label);
   const toolAllowlist = parseList(draft.tool_allowlist_csv);
   const toolDenylist = parseList(draft.tool_denylist_csv);
   return {
@@ -248,17 +374,17 @@ function buildPayload(draft: AgentDraft, base: ProfileRow | null): UpsertProfile
     egress_profile: base?.egress_profile,
     subagent_policy: {
       ...(base?.subagent_policy ?? {}),
-      enabled: draft.can_invoke.length > 0,
+      enabled: false,
       max_depth: draft.subagents_max_depth,
       max_concurrent: draft.subagents_max_concurrent,
       default_timeout_seconds: draft.subagents_timeout_seconds,
-      allowed_profiles: draft.can_invoke,
+      allowed_profiles: [],
     },
     allowed_teams: draft.allowed_teams,
     default_space_ids: draft.default_space_ids,
     runtime_kind: draft.runtime_kind,
     session_mode: draft.session_mode,
-    can_invoke: draft.can_invoke,
+    can_invoke: [],
     external_harness: draft.runtime_kind === "external_harness" ? draft.external_harness : "",
     machine_pool: draft.machine_pool.trim(),
     dream_enabled: draft.dream_enabled,
@@ -353,6 +479,80 @@ export function AgentsWorkspacePage({
   const [integrations, setIntegrations] = useState<IntegrationRow[]>([]);
   const [executors, setExecutors] = useState<TeamExecutor[]>([]);
   const [refreshingExecutors, setRefreshingExecutors] = useState(false);
+  const [swarms, setSwarms] = useState<AgentSwarm[]>([]);
+  const [swarmsLoaded, setSwarmsLoaded] = useState(false);
+  const swarmIdFromRoute =
+    profileId && profileId.startsWith("swarm:")
+      ? profileId.slice("swarm:".length)
+      : null;
+  const effectiveProfileId = profileId && profileId.startsWith("swarm:") ? null : profileId;
+  const [selectedSwarmId, setSelectedSwarmId] = useState<string | null>(swarmIdFromRoute);
+  const swarmsSyncRev = useWorkspaceSyncRevision("swarms");
+  const executorsSyncRev = useWorkspaceSyncRevision("team_executors");
+  const memorySyncRev = useWorkspaceSyncRevision("profile_memory");
+
+  useEffect(() => {
+    let cancelled = false;
+    void listSwarms()
+      .then((rows) => {
+        if (!cancelled) setSwarms(Array.isArray(rows) ? rows : []);
+      })
+      .catch(() => {
+        /* ignore if swarms endpoint is unavailable */
+      })
+      .finally(() => {
+        if (!cancelled) setSwarmsLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [swarmsSyncRev]);
+
+  useEffect(() => {
+    if (swarmIdFromRoute) {
+      setSelectedSwarmId(swarmIdFromRoute);
+    } else if (effectiveProfileId) {
+      setSelectedSwarmId(null);
+    } else {
+      setSelectedSwarmId(null);
+    }
+  }, [swarmIdFromRoute, effectiveProfileId]);
+
+  const handleSelectSwarm = useCallback(
+    (nextSwarmId: string | null) => {
+      setSelectedSwarmId(nextSwarmId);
+      if (nextSwarmId) {
+        onSelectAgent(`swarm:${nextSwarmId}`);
+      } else {
+        onSelectAgent(null);
+      }
+    },
+    [onSelectAgent],
+  );
+
+  const handleSwarmSaved = useCallback(
+    (saved: AgentSwarm) => {
+      setSwarms((prev) => {
+        const idx = prev.findIndex((s) => s.id === saved.id);
+        const next = idx >= 0 ? prev.map((s) => (s.id === saved.id ? saved : s)) : [...prev, saved];
+        return [...next].sort((a, b) => a.label.localeCompare(b.label));
+      });
+      setSelectedSwarmId(saved.id);
+      onSelectAgent(`swarm:${saved.id}`);
+      window.dispatchEvent(new Event("guild:swarms-changed"));
+    },
+    [onSelectAgent],
+  );
+
+  const handleSwarmDeleted = useCallback(
+    (deletedId: string) => {
+      setSwarms((prev) => prev.filter((s) => s.id !== deletedId));
+      setSelectedSwarmId(null);
+      onSelectAgent(null);
+      window.dispatchEvent(new Event("guild:swarms-changed"));
+    },
+    [onSelectAgent],
+  );
 
   const refreshExecutors = useCallback(async () => {
     if (!isAdmin) return;
@@ -387,7 +587,7 @@ export function AgentsWorkspacePage({
     return () => {
       cancelled = true;
     };
-  }, [isAdmin]);
+  }, [isAdmin, executorsSyncRev]);
 
   // Resizable right-hand properties inspector rail.
   const [inspectorWidth, setInspectorWidth] = useState<number>(readInspectorWidth);
@@ -457,62 +657,91 @@ export function AgentsWorkspacePage({
 
   const loaded = isAdmin ? adminStore.loaded || workStore.loaded : workStore.loaded;
 
-  const isCreating = profileId === "new";
+  const isCreating = effectiveProfileId === "new";
   const selectedProfile = useMemo(
     () =>
-      !profileId || isCreating
+      !effectiveProfileId || isCreating
         ? null
-        : profiles.find((p) => p.id === profileId || p.slug === profileId) ?? null,
-    [profileId, isCreating, profiles],
+        : profiles.find((p) => p.id === effectiveProfileId || p.slug === effectiveProfileId) ?? null,
+    [effectiveProfileId, isCreating, profiles],
   );
 
   const [draft, setDraft] = useState<AgentDraft>(emptyDraft);
+  const [savedDraft, setSavedDraft] = useState<AgentDraft>(emptyDraft);
   const [slugTouched, setSlugTouched] = useState(false);
-  const [dirtyText, setDirtyText] = useState(false);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(saving);
+  useEffect(() => {
+    savingRef.current = saving;
+  }, [saving]);
   const [deleting, setDeleting] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [customModelInput, setCustomModelInput] = useState("");
-  const promptRef = useRef<HTMLTextAreaElement | null>(null);
+  const labelRef = useRef<HTMLTextAreaElement | null>(null);
+  const descriptionRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Per-agent built-in Memory & Dreaming state.
   const [memoryFiles, setMemoryFiles] = useState<AgentMemoryFile[]>([]);
   const [dreamRuns, setDreamRuns] = useState<AgentDreamRun[]>([]);
   const [lastDreamAt, setLastDreamAt] = useState<string | null>(null);
   const [loadingMemory, setLoadingMemory] = useState(false);
-  const [dreaming, setDreaming] = useState(false);
+  const [dreamingProfileId, setDreamingProfileId] = useState<string | null>(null);
+  const dreaming = Boolean(selectedProfile?.id && dreamingProfileId === selectedProfile.id);
+  const memoryReqSeqRef = useRef(0);
+  const lastMemoryProfileIdRef = useRef<string | null>(null);
 
   const refreshMemory = useCallback(async (id: string) => {
+    if (lastMemoryProfileIdRef.current !== id) return;
+    const seq = ++memoryReqSeqRef.current;
     setLoadingMemory(true);
     try {
       const snap = await getProfileMemory(id);
+      if (memoryReqSeqRef.current !== seq || lastMemoryProfileIdRef.current !== id) return;
       setMemoryFiles(snap.files ?? []);
       setDreamRuns(snap.dream_runs ?? []);
       setLastDreamAt(snap.last_dream_at ?? null);
     } catch {
+      if (memoryReqSeqRef.current !== seq || lastMemoryProfileIdRef.current !== id) return;
       setMemoryFiles([]);
       setDreamRuns([]);
+      setLastDreamAt(null);
     } finally {
-      setLoadingMemory(false);
+      if (memoryReqSeqRef.current === seq && lastMemoryProfileIdRef.current === id) {
+        setLoadingMemory(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     setDeleteDialogOpen(false);
     if (!selectedProfile?.id || isCreating) {
+      lastMemoryProfileIdRef.current = null;
+      memoryReqSeqRef.current += 1;
+      setLoadingMemory(false);
       setMemoryFiles([]);
       setDreamRuns([]);
       setLastDreamAt(null);
       return;
     }
+    const profileChanged = lastMemoryProfileIdRef.current !== selectedProfile.id;
+    lastMemoryProfileIdRef.current = selectedProfile.id;
+    if (profileChanged) {
+      setMemoryFiles([]);
+      setDreamRuns([]);
+      setLastDreamAt(null);
+      setLoadingMemory(true);
+    }
     void refreshMemory(selectedProfile.id);
-  }, [selectedProfile?.id, isCreating, refreshMemory]);
+  }, [selectedProfile?.id, isCreating, refreshMemory, memorySyncRev]);
 
   const handleSaveMemoryFile = async (path: string, content: string, title?: string) => {
     if (!isAdmin || !selectedProfile) return;
+    const targetProfileId = selectedProfile.id;
     try {
-      await upsertProfileMemoryFile(selectedProfile.id, { path, title, content });
-      await refreshMemory(selectedProfile.id);
+      await upsertProfileMemoryFile(targetProfileId, { path, title, content });
+      if (lastMemoryProfileIdRef.current === targetProfileId) {
+        await refreshMemory(targetProfileId);
+      }
       toast.success(`Saved ${path}.`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not save memory note.");
@@ -521,9 +750,12 @@ export function AgentsWorkspacePage({
 
   const handleDeleteMemoryFile = async (path: string) => {
     if (!isAdmin || !selectedProfile) return;
+    const targetProfileId = selectedProfile.id;
     try {
-      await deleteProfileMemoryFile(selectedProfile.id, path);
-      await refreshMemory(selectedProfile.id);
+      await deleteProfileMemoryFile(targetProfileId, path);
+      if (lastMemoryProfileIdRef.current === targetProfileId) {
+        await refreshMemory(targetProfileId);
+      }
       toast.success(`Removed ${path}.`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not delete memory note.");
@@ -532,10 +764,13 @@ export function AgentsWorkspacePage({
 
   const handleDreamNow = async () => {
     if (!isAdmin || !selectedProfile || dreaming) return;
-    setDreaming(true);
+    const targetProfileId = selectedProfile.id;
+    setDreamingProfileId(targetProfileId);
     try {
-      const run = await triggerProfileDream(selectedProfile.id);
-      await refreshMemory(selectedProfile.id);
+      const run = await triggerProfileDream(targetProfileId);
+      if (lastMemoryProfileIdRef.current === targetProfileId) {
+        await refreshMemory(targetProfileId);
+      }
       if (run.status === "failed") {
         toast.error("Dream failed", {
           description: run.error || "Memory consolidation failed.",
@@ -556,27 +791,58 @@ export function AgentsWorkspacePage({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not consolidate memory.");
     } finally {
-      setDreaming(false);
+      setDreamingProfileId((prev) => (prev === targetProfileId ? null : prev));
     }
   };
 
+  const isDirty = useMemo(
+    () => JSON.stringify(draft) !== JSON.stringify(savedDraft),
+    [draft, savedDraft],
+  );
+  const isDirtyRef = useRef(isDirty);
+  isDirtyRef.current = isDirty;
+  const loadedProfileKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
-    setDirtyText(false);
+    const nextKey = isCreating ? "__new__" : (selectedProfile?.id ?? null);
+    const switchedProfile = loadedProfileKeyRef.current !== nextKey;
+
     if (isCreating) {
-      setDraft(emptyDraft());
+      if (!switchedProfile && isDirtyRef.current) return;
+      loadedProfileKeyRef.current = nextKey;
+      const fresh = emptyDraft();
+      setDraft(fresh);
+      setSavedDraft(fresh);
       setSlugTouched(false);
     } else if (selectedProfile) {
-      setDraft(draftFromProfile(selectedProfile));
+      if (!switchedProfile && isDirtyRef.current) return;
+      loadedProfileKeyRef.current = nextKey;
+      const loadedDraft = draftFromProfile(selectedProfile);
+      setDraft(loadedDraft);
+      setSavedDraft(loadedDraft);
       setSlugTouched(true);
+    } else {
+      loadedProfileKeyRef.current = null;
+      const fresh = emptyDraft();
+      setDraft(fresh);
+      setSavedDraft(fresh);
+      setSlugTouched(false);
     }
   }, [isCreating, selectedProfile?.id, selectedProfile?.revision]);
 
   useLayoutEffect(() => {
-    const el = promptRef.current;
+    const el = labelRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.max(el.scrollHeight, 160)}px`;
-  }, [draft.system_prompt, selectedProfile?.id, isCreating]);
+    el.style.height = `${el.scrollHeight}px`;
+  }, [draft.label, selectedProfile?.id, isCreating]);
+
+  useLayoutEffect(() => {
+    const el = descriptionRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [draft.description, selectedProfile?.id, isCreating]);
 
   const modelChoices = useMemo(() => {
     const seen = new Set<string>();
@@ -590,99 +856,159 @@ export function AgentsWorkspacePage({
     return list;
   }, [llmConfig.routes]);
 
-  const otherProfiles = useMemo(
-    () => profiles.filter((p) => p.id !== selectedProfile?.id),
-    [profiles, selectedProfile?.id],
-  );
-
   // Match selected Machine (by machine_id, pool, or label) to inspect its live detected harnesses.
   const isExternalRuntime = draft.runtime_kind === "external_harness";
-  const selectedExecutor = useMemo(() => {
-    const key = draft.machine_pool.trim().toLowerCase();
-    if (!key) return null;
-    return (
-      executors.find(
-        (ex) =>
-          ex.machine_id.toLowerCase() === key ||
-          (ex.pool && ex.pool.toLowerCase() === key) ||
-          (ex.label && ex.label.toLowerCase() === key) ||
-          (ex.device_name && ex.device_name.toLowerCase() === key),
-      ) ?? null
-    );
-  }, [executors, draft.machine_pool]);
-
-  const detectedHarnesses: HarnessHealthInfo[] = useMemo(() => {
-    const raw = selectedExecutor?.harnesses ?? selectedExecutor?.harness_status ?? [];
-    return raw.filter((h) => h.installed === true || (h.installed === undefined && h.status !== "unavailable"));
-  }, [selectedExecutor]);
-
-  const selectedHarnessInfo = useMemo(
-    () => detectedHarnesses.find((h) => h.harness === draft.external_harness) ?? null,
-    [detectedHarnesses, draft.external_harness],
+  const selectedExecutor = useMemo(
+    () => findExecutorByPool(executors, draft.machine_pool),
+    [executors, draft.machine_pool],
   );
+
+  // Aggregate all unique harnesses detected across ALL enrolled executors
+  // (plus the currently selected draft.external_harness if not currently detected).
+  const aggregatedHarnesses = useMemo(() => {
+    const byKey = new Map<
+      string,
+      {
+        harness: string;
+        displayName: string;
+        compatibleMachineCount: number;
+      }
+    >();
+
+    for (const ex of executors) {
+      const raw = ex.harnesses ?? [];
+      for (const h of raw) {
+        const installed = h.installed === true || (h.installed === undefined && h.status !== "unavailable");
+        if (!installed) continue;
+        const key = h.harness.trim().toLowerCase();
+        if (!key) continue;
+        const existing = byKey.get(key) ?? {
+          harness: h.harness,
+          displayName: formatHarnessName(h.harness),
+          compatibleMachineCount: 0,
+        };
+        if (ex.online && h.status === "healthy" && (h.models?.length ?? 0) > 0) {
+          existing.compatibleMachineCount += 1;
+        }
+        byKey.set(key, existing);
+      }
+    }
+
+    const currentHarness = draft.external_harness.trim();
+    if (currentHarness && !byKey.has(currentHarness.toLowerCase())) {
+      byKey.set(currentHarness.toLowerCase(), {
+        harness: currentHarness,
+        displayName: formatHarnessName(currentHarness),
+        compatibleMachineCount: 0,
+      });
+    }
+
+    return Array.from(byKey.values()).sort((a, b) => a.displayName.localeCompare(b.displayName));
+  }, [executors, draft.external_harness]);
+
+  const availableExternalModels = useMemo(() => {
+    if (!isExternalRuntime) return [];
+    const harnessName = draft.external_harness.trim();
+    if (!harnessName) return [];
+
+    if (!draft.machine_pool.trim()) {
+      const seen = new Set<string>();
+      const union: string[] = [];
+      for (const ex of executors) {
+        const compat = getExecutorHarnessCompatibility(ex, harnessName);
+        if (!compat.compatible || !compat.harnessInfo?.models) continue;
+        for (const m of compat.harnessInfo.models) {
+          if (!m || seen.has(m)) continue;
+          seen.add(m);
+          union.push(m);
+        }
+      }
+      return union;
+    }
+
+    if (!selectedExecutor) return [];
+    const compat = getExecutorHarnessCompatibility(selectedExecutor, harnessName);
+    if (!compat.compatible || !compat.harnessInfo?.models) return [];
+    return compat.harnessInfo.models;
+  }, [isExternalRuntime, draft.external_harness, draft.machine_pool, executors, selectedExecutor]);
 
   const activeModelChoices = useMemo(() => {
     if (isExternalRuntime) {
-      return (selectedHarnessInfo?.models ?? []).map((m) => ({ value: m, label: m }));
+      return availableExternalModels.map((m) => ({ value: m, label: m }));
     }
     return modelChoices;
-  }, [isExternalRuntime, selectedHarnessInfo, modelChoices]);
+  }, [isExternalRuntime, availableExternalModels, modelChoices]);
+
+  const draftHealth = useMemo(() => getAgentHealth(draft, executors), [draft, executors]);
+  const externalModelUnavailableReason = useMemo(() => {
+    if (!isExternalRuntime || !draft.external_harness) return null;
+    if (!draftHealth.healthy) return draftHealth.reason ?? "unavailable";
+    return null;
+  }, [isExternalRuntime, draft.external_harness, draftHealth]);
 
   const persistDraft = useCallback(
     async (nextDraft: AgentDraft, opts?: { silent?: boolean }) => {
-      if (!isAdmin) return;
+      if (!isAdmin || savingRef.current) return;
       const label = nextDraft.label.trim();
-      const slug = (nextDraft.slug.trim() || slugify(label)).trim();
+      const slug = normalizeHandle(nextDraft.slug, label);
       if (!label || !slug) {
         if (!opts?.silent) toast.error("Name and handle are required.");
         return;
       }
+      const targetKey = isCreating ? "__new__" : (selectedProfile?.id ?? null);
+      const targetId = selectedProfile?.id ?? null;
+      const normalizedDraft = slug === nextDraft.slug ? nextDraft : { ...nextDraft, slug };
+      savingRef.current = true;
       setSaving(true);
       try {
-        const payload = buildPayload(nextDraft, selectedProfile);
+        const payload = buildPayload(normalizedDraft, selectedProfile);
         if (isCreating) {
           const created = await createProfile(payload);
-          setDirtyText(false);
           toast.success(`Created ${created.label}.`);
-          onSelectAgent(created.id);
-        } else if (selectedProfile) {
-          await updateProfile(selectedProfile.id, payload);
-          setDirtyText(false);
+          if (loadedProfileKeyRef.current === targetKey) {
+            setDraft(normalizedDraft);
+            setSavedDraft(normalizedDraft);
+            onSelectAgent(created.id);
+          }
+        } else if (targetId) {
+          await updateProfile(targetId, payload);
+          if (loadedProfileKeyRef.current === targetKey) {
+            setDraft(normalizedDraft);
+            setSavedDraft(normalizedDraft);
+          }
           if (!opts?.silent) toast.success("Saved.");
         }
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "Could not save agent.");
       } finally {
+        savingRef.current = false;
         setSaving(false);
       }
     },
     [isAdmin, isCreating, selectedProfile, onSelectAgent],
   );
 
-  const patchProperty = useCallback(
-    (updater: (prev: AgentDraft) => AgentDraft) => {
-      setDraft((prev) => {
-        const next = updater(prev);
-        if (!isCreating && selectedProfile && isAdmin) {
-          void persistDraft(next, { silent: true });
-        }
-        return next;
-      });
-    },
-    [isCreating, selectedProfile, isAdmin, persistDraft],
-  );
+  const patchProperty = useCallback((updater: (prev: AgentDraft) => AgentDraft) => {
+    setDraft((prev) => updater(prev));
+  }, []);
+
+  const handleRevert = useCallback(() => {
+    setDraft(savedDraft);
+  }, [savedDraft]);
 
   useEffect(() => {
-    if (!profileId || !isAdmin) return;
+    if (!effectiveProfileId || selectedSwarmId !== null || !isAdmin) return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.code === "KeyS") {
         e.preventDefault();
-        void persistDraft(draft);
+        if (!savingRef.current && (isCreating || isDirty)) {
+          void persistDraft(draft);
+        }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [profileId, isAdmin, draft, persistDraft]);
+  }, [effectiveProfileId, selectedSwarmId, isAdmin, isCreating, isDirty, draft, persistDraft]);
 
   const handleConfirmDelete = async () => {
     if (!isAdmin || !selectedProfile || deleting) return;
@@ -700,9 +1026,32 @@ export function AgentsWorkspacePage({
   };
 
   // =========================================================================
+  // Swarm Detail / Create View
+  // =========================================================================
+  if (selectedSwarmId !== null) {
+    const isCreatingSwarm = selectedSwarmId === "new";
+    const activeSwarm = isCreatingSwarm
+      ? null
+      : swarms.find((s) => s.id === selectedSwarmId || s.slug === selectedSwarmId) ?? null;
+    return (
+      <SwarmEditorPanel
+        swarm={activeSwarm}
+        isCreating={isCreatingSwarm}
+        profiles={profiles}
+        isAdmin={isAdmin}
+        onBack={() => handleSelectSwarm(null)}
+        onOpenAgent={(agentId) => onSelectAgent(agentId)}
+        onSaved={handleSwarmSaved}
+        onDeleted={handleSwarmDeleted}
+      />
+    );
+  }
+
+  // =========================================================================
   // Directory View (`/agents`)
   // =========================================================================
   if (!profileId) {
+    const profileLabelById = new Map(profiles.map((p) => [p.id, p.label]));
     return (
       <div className="flex min-h-0 flex-1 flex-col bg-background">
         <header
@@ -710,6 +1059,7 @@ export function AgentsWorkspacePage({
           className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
         >
           <div className="flex min-w-0 items-center gap-1.5">
+            <MobileShellHeaderLeading />
             <h1 className="text-sm font-semibold text-foreground">Agents</h1>
             {isAdmin && (
               <Button
@@ -769,7 +1119,7 @@ export function AgentsWorkspacePage({
               {profiles.map((p) => {
                 const isSingleton = p.session_mode === "singleton";
                 const isExternal = p.runtime_kind === "external_harness";
-                const delegates = p.can_invoke ?? [];
+                const health = getAgentHealth(p, executors);
                 return (
                   <div
                     key={p.id}
@@ -790,8 +1140,15 @@ export function AgentsWorkspacePage({
                       aria-hidden="true"
                     />
                     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <div className="flex min-w-0 items-baseline gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
                         <FadeText className="text-sm font-medium text-foreground">{p.label}</FadeText>
+                        {isExternal && !health.healthy && (
+                          <span
+                            className="size-1.5 shrink-0 rounded-full bg-amber-500"
+                            title={health.reason}
+                            aria-label={`Unhealthy: ${health.reason}`}
+                          />
+                        )}
                         <span className="shrink-0 font-mono text-xs text-muted-foreground/75">@{p.slug}</span>
                         {p.description && (
                           <FadeText className="hidden min-w-0 text-xs text-muted-foreground md:block">
@@ -799,37 +1156,45 @@ export function AgentsWorkspacePage({
                           </FadeText>
                         )}
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground/80">
-                        <span className="inline-flex items-center gap-1.5">
-                          <span
-                            className={`size-1.5 rounded-full ${
-                              isSingleton ? "bg-emerald-500" : "bg-muted-foreground/45"
-                            }`}
-                          />
-                          {isSingleton ? "Persistent" : "Per-task"}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {isExternal
-                            ? `Harness ${p.external_harness || "external"}`
-                            : p.model_route || "Auto model"}
-                        </span>
-                        {p.machine_pool && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span>{p.machine_pool}</span>
-                          </>
-                        )}
-                        {delegates.length > 0 && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="inline-flex items-center gap-1">
-                              <Icon icon={GitBranchIcon} className="size-3" aria-hidden="true" />
-                              {delegates.join(", ")}
-                            </span>
-                          </>
-                        )}
-                      </div>
+                      {(() => {
+                        const metaItems: React.ReactNode[] = [];
+                        if (isSingleton) {
+                          metaItems.push(
+                            <span key="persistence" className="inline-flex items-center gap-1.5">
+                              <span className="size-1.5 rounded-full bg-emerald-500" />
+                              Persistent
+                            </span>,
+                          );
+                        }
+                        if (isExternal && p.external_harness) {
+                          metaItems.push(
+                            <span key="harness" className="inline-flex items-center gap-1">
+                              <HarnessIcon
+                                harness={p.external_harness}
+                                className="size-3.5 shrink-0"
+                              />
+                              <span>{formatHarnessName(p.external_harness)}</span>
+                            </span>,
+                          );
+                        }
+                        if (p.model_route) {
+                          metaItems.push(<span key="model">{p.model_route}</span>);
+                        }
+                        if (p.machine_pool) {
+                          metaItems.push(<span key="machine">{p.machine_pool}</span>);
+                        }
+                        if (metaItems.length === 0) return null;
+                        return (
+                          <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground/80">
+                            {metaItems.map((item, idx) => (
+                              <span key={idx} className="inline-flex items-center gap-x-2">
+                                {idx > 0 && <span aria-hidden="true">·</span>}
+                                {item}
+                              </span>
+                            ))}
+                          </div>
+                        );
+                      })()}
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
                       {isSingleton && p.singleton_chat_id && (
@@ -841,7 +1206,7 @@ export function AgentsWorkspacePage({
                             e.stopPropagation();
                             onOpenChat(p.singleton_chat_id!);
                           }}
-                          className="h-7 gap-1 px-2 text-xs text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
+                          className="h-7 gap-1 px-2 text-xs text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
                         >
                           <Icon icon={Message01Icon} className="size-3.5" aria-hidden="true" />
                           Thread
@@ -858,6 +1223,112 @@ export function AgentsWorkspacePage({
               })}
             </div>
           )}
+
+          {/* Swarms section */}
+          <div className="border-t border-border/50">
+            <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+              <div className="flex items-center gap-1.5">
+                <h2 className="text-xs font-semibold text-muted-foreground">Swarms</h2>
+                {isAdmin && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label="New swarm"
+                    title="New swarm"
+                    onClick={() => handleSelectSwarm("new")}
+                    className="size-6 text-muted-foreground hover:text-foreground"
+                  >
+                    <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
+                  </Button>
+                )}
+              </div>
+              {swarms.length > 0 && (
+                <span className="text-xs text-muted-foreground/70 tabular-nums">
+                  {swarms.length}
+                </span>
+              )}
+            </div>
+
+            {swarms.length === 0 ? (
+              swarmsLoaded && (
+                <div className="flex flex-col items-start gap-1.5 px-4 pb-6 pt-1">
+                  <p className="text-xs text-muted-foreground">
+                    Group a Swarm Lead with participant agents to coordinate multi-step tasks.
+                  </p>
+                  {isAdmin && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => handleSelectSwarm("new")}
+                      className="-ml-2 h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+                    >
+                      <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
+                      New swarm
+                    </Button>
+                  )}
+                </div>
+              )
+            ) : (
+              <div className="divide-y divide-border/40">
+                {swarms.map((s) => {
+                  const leadName =
+                    s.lead_profile?.label ||
+                    (s.lead_profile_id ? profileLabelById.get(s.lead_profile_id) : null) ||
+                    "No lead";
+                  const participantCount = s.participant_profile_ids?.length ?? s.participants?.length ?? 0;
+                  return (
+                    <div
+                      key={s.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => handleSelectSwarm(s.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          handleSelectSwarm(s.id);
+                        }
+                      }}
+                      className="group flex cursor-pointer items-center gap-3 px-4 py-3 transition-colors hover:bg-accent/25"
+                    >
+                      <Icon
+                        icon={UserGroupIcon}
+                        className="size-4 shrink-0 text-violet-500 dark:text-violet-400"
+                        aria-hidden="true"
+                      />
+                      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <FadeText className="text-sm font-medium text-foreground">{s.label}</FadeText>
+                          <span className="shrink-0 font-mono text-xs text-muted-foreground/75">
+                            @{s.slug}
+                          </span>
+                          {s.description && (
+                            <FadeText className="hidden min-w-0 text-xs text-muted-foreground md:block">
+                              {s.description}
+                            </FadeText>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground/80">
+                          <span>{leadName}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="tabular-nums">
+                            {participantCount}{" "}
+                            {participantCount === 1 ? "participant" : "participants"}
+                          </span>
+                        </div>
+                      </div>
+                      <Icon
+                        icon={ArrowRight01Icon}
+                        className="size-3.5 shrink-0 text-muted-foreground/40 transition-colors group-hover:text-foreground"
+                        aria-hidden="true"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -868,11 +1339,28 @@ export function AgentsWorkspacePage({
   // =========================================================================
   if (!isCreating && loaded && !selectedProfile) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center p-8 text-center">
-        <p className="text-sm text-muted-foreground">Agent not found.</p>
-        <Button variant="ghost" size="sm" onClick={() => onSelectAgent(null)} className="mt-2 text-xs">
-          Back to Agents
-        </Button>
+      <div className="flex min-h-0 flex-1 flex-col bg-background">
+        <header
+          {...titleBarDragDeep}
+          className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
+        >
+          <div className="flex min-w-0 items-center gap-1.5 text-sm">
+            <MobileShellHeaderLeading />
+            <button
+              type="button"
+              onClick={() => onSelectAgent(null)}
+              className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
+            >
+              Agents
+            </button>
+          </div>
+        </header>
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center p-8 text-center">
+          <p className="text-sm text-muted-foreground">Agent not found.</p>
+          <Button variant="ghost" size="sm" onClick={() => onSelectAgent(null)} className="mt-2 text-xs">
+            Back to Agents
+          </Button>
+        </div>
       </div>
     );
   }
@@ -884,13 +1372,12 @@ export function AgentsWorkspacePage({
     DREAM_CADENCES.find((c) => c.hours === draft.dream_interval_hours)?.label ??
     `Every ${draft.dream_interval_hours}h`;
 
-  const selectedMachineLabel =
-    selectedExecutor?.label || selectedExecutor?.device_name || draft.machine_pool || "Select a machine…";
-  const selectedHarnessLabel =
-    selectedHarnessInfo?.display_name ||
-    EXTERNAL_HARNESSES.find((h) => h.id === draft.external_harness)?.label ||
-    draft.external_harness ||
-    (selectedExecutor ? "Select a harness…" : "Select a machine first");
+  const selectedMachineLabel = draft.machine_pool.trim()
+    ? selectedExecutor?.label || selectedExecutor?.device_name || draft.machine_pool
+    : "Any compatible machine";
+  const selectedHarnessLabel = draft.external_harness.trim()
+    ? formatHarnessName(draft.external_harness)
+    : "Select a harness…";
 
   const selectedModelLabel =
     activeModelChoices.find((c) => c.value === draft.model_route)?.label ||
@@ -906,6 +1393,7 @@ export function AgentsWorkspacePage({
         className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
       >
         <div className="flex min-w-0 items-center gap-1.5 text-sm">
+          <MobileShellHeaderLeading />
           <button
             type="button"
             onClick={() => onSelectAgent(null)}
@@ -959,22 +1447,53 @@ export function AgentsWorkspacePage({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          {!isCreating && isExternalRuntime && !draftHealth.healthy && (
+            <>
+              <span
+                className="inline-flex items-center xl:hidden"
+                role="status"
+                title={`Unhealthy · ${draftHealth.reason}`}
+                aria-label={`Unhealthy · ${draftHealth.reason}`}
+              >
+                <span className="size-1.5 shrink-0 rounded-full bg-amber-500" aria-hidden="true" />
+              </span>
+              <span
+                className="hidden max-w-56 items-center gap-1.5 text-xs text-muted-foreground xl:inline-flex"
+                title={draftHealth.reason}
+              >
+                <span className="size-1.5 shrink-0 rounded-full bg-amber-500" aria-hidden="true" />
+                <span className="shrink-0">Unhealthy ·</span>
+                <FadeText className="min-w-0">{draftHealth.reason}</FadeText>
+              </span>
+            </>
+          )}
           {saving && (
             <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
               <Spinner className="size-3" />
               Saving…
             </span>
           )}
-          {!saving && !isCreating && dirtyText && isAdmin && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => void persistDraft(draft)}
-              className="h-7 px-2.5 text-xs text-foreground"
-            >
-              Save
-            </Button>
+          {!saving && !isCreating && isDirty && isAdmin && (
+            <>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={handleRevert}
+                className="h-7 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+              >
+                Revert
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={!draft.label.trim()}
+                onClick={() => void persistDraft(draft)}
+                className="h-7 px-3 text-xs"
+              >
+                Save changes
+              </Button>
+            </>
           )}
           {isCreating && isAdmin && (
             <Button
@@ -1003,25 +1522,25 @@ export function AgentsWorkspacePage({
           <div className="mx-auto max-w-3xl space-y-6">
             {/* Inline borderless title + @handle + summary */}
             <div className="space-y-1.5">
-              <input
-                type="text"
+              <textarea
+                ref={labelRef}
+                rows={1}
                 value={draft.label}
                 disabled={!isAdmin}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") e.preventDefault();
+                }}
                 onChange={(e) => {
-                  const val = e.target.value;
-                  setDirtyText(true);
+                  const val = e.target.value.replace(/\r?\n/g, " ");
                   setDraft((prev) => ({
                     ...prev,
                     label: val,
                     ...(!slugTouched ? { slug: slugify(val) } : {}),
                   }));
                 }}
-                onBlur={() => {
-                  if (!isCreating && dirtyText) void persistDraft(draft, { silent: true });
-                }}
                 placeholder="Agent name"
                 aria-label="Agent name"
-                className="w-full border-0 bg-transparent text-lg font-semibold text-foreground placeholder:text-muted-foreground/50 shadow-none outline-none"
+                className="w-full resize-none overflow-hidden border-0 bg-transparent text-lg font-semibold leading-snug text-foreground placeholder:text-muted-foreground/50 shadow-none outline-none"
               />
               <div className="flex items-center gap-1 font-mono text-xs text-muted-foreground">
                 <span>@</span>
@@ -1031,31 +1550,24 @@ export function AgentsWorkspacePage({
                   disabled={!isAdmin}
                   onChange={(e) => {
                     setSlugTouched(true);
-                    setDirtyText(true);
-                    setDraft((prev) => ({ ...prev, slug: slugify(e.target.value) }));
-                  }}
-                  onBlur={() => {
-                    if (!isCreating && dirtyText) void persistDraft(draft, { silent: true });
+                    setDraft((prev) => ({ ...prev, slug: sanitizeHandleInput(e.target.value) }));
                   }}
                   placeholder="agent-handle"
                   aria-label="Agent handle"
                   className="min-w-0 flex-1 border-0 bg-transparent font-mono text-xs text-muted-foreground placeholder:text-muted-foreground/45 shadow-none outline-none"
                 />
               </div>
-              <input
-                type="text"
+              <textarea
+                ref={descriptionRef}
+                rows={1}
                 value={draft.description}
                 disabled={!isAdmin}
                 onChange={(e) => {
-                  setDirtyText(true);
                   setDraft((prev) => ({ ...prev, description: e.target.value }));
-                }}
-                onBlur={() => {
-                  if (!isCreating && dirtyText) void persistDraft(draft, { silent: true });
                 }}
                 placeholder="Add a short role summary…"
                 aria-label="Role summary"
-                className="w-full border-0 bg-transparent pt-1 text-sm text-muted-foreground placeholder:text-muted-foreground/45 shadow-none outline-none"
+                className="w-full resize-none overflow-hidden border-0 bg-transparent pt-1 text-sm leading-snug text-muted-foreground placeholder:text-muted-foreground/45 shadow-none outline-none"
               />
             </div>
 
@@ -1067,78 +1579,25 @@ export function AgentsWorkspacePage({
                 <span className="text-xs font-medium text-muted-foreground">Instructions</span>
                 <span className="text-xs text-muted-foreground/60">System prompt</span>
               </div>
-              <textarea
-                ref={promptRef}
+              <CompactMarkdownEditor
+                docKey={`agent:${isCreating ? "new" : (selectedProfile?.id ?? "unknown")}`}
                 value={draft.system_prompt}
-                disabled={!isAdmin}
-                onChange={(e) => {
-                  setDirtyText(true);
-                  setDraft((prev) => ({ ...prev, system_prompt: e.target.value }));
+                editable={isAdmin}
+                onChange={(md) => {
+                  setDraft((prev) => ({ ...prev, system_prompt: md }));
                 }}
-                onBlur={() => {
-                  if (!isCreating && dirtyText) void persistDraft(draft, { silent: true });
+                onSaveImmediate={(md) => {
+                  if (!isAdmin) return;
+                  const nextDraft = { ...draft, system_prompt: md };
+                  setDraft(nextDraft);
+                  if (isCreating || JSON.stringify(nextDraft) !== JSON.stringify(savedDraft)) {
+                    void persistDraft(nextDraft);
+                  }
                 }}
-                placeholder="Write this agent's responsibilities, delegation boundaries, and workflow instructions…"
-                aria-label="Agent instructions"
-                className="w-full resize-none overflow-hidden border-0 bg-transparent text-sm leading-relaxed text-foreground placeholder:text-muted-foreground/45 shadow-none outline-none"
+                placeholder="Write this agent's responsibilities, delegation boundaries, and workflow instructions… (type '/' for formatting)"
+                ariaLabel="Agent instructions"
+                minHeightClassName="min-h-[10rem]"
               />
-            </section>
-
-            <div className="h-px bg-border/40" />
-
-            {/* Borderless Delegation Graph list */}
-            <section className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                  <Icon icon={GitBranchIcon} className="size-3.5" aria-hidden="true" />
-                  Delegation
-                </span>
-                <span className="text-xs text-muted-foreground/60">
-                  {draft.can_invoke.length === 0
-                    ? "Cannot spawn subagents"
-                    : `Can invoke ${draft.can_invoke.length}`}
-                </span>
-              </div>
-              {otherProfiles.length === 0 ? (
-                <p className="py-2 text-xs text-muted-foreground">No other agents in this workspace yet.</p>
-              ) : (
-                <div className="divide-y divide-border/35">
-                  {otherProfiles.map((p) => {
-                    const active = draft.can_invoke.includes(p.slug);
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        disabled={!isAdmin}
-                        onClick={() =>
-                          patchProperty((prev) => ({
-                            ...prev,
-                            can_invoke: prev.can_invoke.includes(p.slug)
-                              ? prev.can_invoke.filter((s) => s !== p.slug)
-                              : [...prev.can_invoke, p.slug],
-                          }))
-                        }
-                        className="flex w-full items-center gap-2.5 py-2 text-left transition-colors hover:bg-accent/25 -mx-2 px-2 rounded-md"
-                      >
-                        <Icon
-                          icon={Robot01Icon}
-                          className={`size-3.5 shrink-0 ${
-                            active ? "text-blue-500 dark:text-blue-400" : "text-muted-foreground/50"
-                          }`}
-                          aria-hidden="true"
-                        />
-                        <FadeText className={`text-sm ${active ? "font-medium text-foreground" : "text-muted-foreground"}`}>
-                          {p.label}
-                        </FadeText>
-                        <span className="font-mono text-xs text-muted-foreground/65">@{p.slug}</span>
-                        <span className="ml-auto shrink-0">
-                          {active && <Icon icon={Tick02Icon} className="size-3.5 text-foreground" aria-hidden="true" />}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
             </section>
           </div>
 
@@ -1147,6 +1606,7 @@ export function AgentsWorkspacePage({
             <div className="mx-auto mt-8 max-w-5xl space-y-6">
               <div className="h-px bg-border/40" />
               <AgentMemoryWorkspace
+                key={selectedProfile.id}
                 files={memoryFiles}
                 dreamRuns={dreamRuns}
                 lastDreamAt={lastDreamAt}
@@ -1195,7 +1655,7 @@ export function AgentsWorkspacePage({
                         }`}
                       />
                       <FadeText className="flex-1">
-                        {isPersistent ? "Persistent (Unified brain)" : "Per-task (Fresh per job)"}
+                        {isPersistent ? "Persistent" : "Per-task"}
                       </FadeText>
                     </button>
                   </DropdownMenuTrigger>
@@ -1206,12 +1666,14 @@ export function AgentsWorkspacePage({
                       <span className="size-1.5 rounded-full bg-emerald-500" />
                       <div className="flex-1">
                         <div className="text-xs font-medium">Persistent (Unified brain)</div>
-                        <div className="text-2xs text-muted-foreground">One infinite APEC thread across channels</div>
+                        <div className="text-2xs text-muted-foreground">One persistent thread across channels</div>
                       </div>
                       {isPersistent && <Icon icon={Tick02Icon} className="size-3.5" />}
                     </DropdownMenuItem>
                     <DropdownMenuItem
-                      onSelect={() => patchProperty((prev) => ({ ...prev, session_mode: "per_task" }))}
+                      onSelect={() =>
+                        patchProperty((prev) => ({ ...prev, session_mode: "per_task" }))
+                      }
                     >
                       <span className="size-1.5 rounded-full bg-muted-foreground/50" />
                       <div className="flex-1">
@@ -1225,14 +1687,14 @@ export function AgentsWorkspacePage({
               </PropertyRow>
 
               {showPersistentThread && (
-                <PropertyRow label="Brain thread">
+                <PropertyRow label="Persistent thread">
                   <button
                     type="button"
                     onClick={() => onOpenChat(selectedProfile!.singleton_chat_id!)}
-                    className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-blue-500 transition-colors hover:bg-accent/50 dark:text-blue-400"
+                    className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-blue-500 whitespace-nowrap transition-colors hover:bg-accent/50 dark:text-blue-400"
                   >
-                    <Icon icon={Message01Icon} className="size-3.5" aria-hidden="true" />
-                    Open persistent thread
+                    <Icon icon={Message01Icon} className="size-3.5 shrink-0" aria-hidden="true" />
+                    Open
                   </button>
                 </PropertyRow>
               )}
@@ -1264,7 +1726,7 @@ export function AgentsWorkspacePage({
                     >
                       <div className="flex-1">
                         <div className="text-xs font-medium">Guild</div>
-                        <div className="text-2xs text-muted-foreground">Built-in runtime with APEC persistence</div>
+                        <div className="text-2xs text-muted-foreground">Guild hosted runtime with persistent thread</div>
                       </div>
                       {!isExternalRuntime && <Icon icon={Tick02Icon} className="size-3.5" />}
                     </DropdownMenuItem>
@@ -1274,6 +1736,7 @@ export function AgentsWorkspacePage({
                           ...prev,
                           runtime_kind: "external_harness",
                           external_harness: "",
+                          machine_pool: "",
                           model_route: "",
                         }))
                       }
@@ -1290,65 +1753,94 @@ export function AgentsWorkspacePage({
 
               {isExternalRuntime && (
                 <>
-                  <PropertyRow label="Machine">
+                  <PropertyRow label="Harness">
                     <div className="flex items-center gap-1">
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
                           <button
                             type="button"
                             disabled={!isAdmin}
-                            className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50 disabled:opacity-70"
+                            className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50 disabled:opacity-50"
                           >
-                            {selectedExecutor && (
+                            <HarnessIcon
+                              harness={draft.external_harness || "guild"}
+                              className="size-3.5 shrink-0"
+                            />
+                            {draft.external_harness && !draftHealth.healthy && (
                               <span
-                                className={`size-1.5 shrink-0 rounded-full ${
-                                  selectedExecutor.online ? "bg-emerald-500" : "bg-muted-foreground/40"
-                                }`}
+                                className="size-1.5 shrink-0 rounded-full bg-amber-500"
+                                aria-hidden="true"
                               />
                             )}
-                            <FadeText className="flex-1">{selectedMachineLabel}</FadeText>
+                            <FadeText className="flex-1">{selectedHarnessLabel}</FadeText>
                           </button>
                         </DropdownMenuTrigger>
-                        <DropdownMenuContent align="start" className="w-60">
+                        <DropdownMenuContent align="start" className="w-64">
                           <DropdownMenuLabel className="text-2xs font-normal text-muted-foreground">
-                            Select Team Machine
+                            Detected across Team Machines
                           </DropdownMenuLabel>
-                          {executors.length === 0 ? (
-                            <DropdownMenuItem disabled>No Team Machines enrolled</DropdownMenuItem>
+                          {aggregatedHarnesses.length === 0 ? (
+                            <DropdownMenuItem disabled>No installed harnesses detected yet</DropdownMenuItem>
                           ) : (
-                            executors.map((ex) => {
-                              const exKey = ex.pool || ex.machine_id;
-                              const exName = ex.label || ex.device_name || ex.machine_id;
-                              const installedCount = (ex.harness_status ?? []).filter(
-                                (h) => h.installed === true || (h.installed === undefined && h.status !== "unavailable"),
-                              ).length;
-                              const isSelected = selectedExecutor?.machine_id === ex.machine_id;
+                            aggregatedHarnesses.map((h) => {
+                              const hasHealthy = h.compatibleMachineCount > 0;
+                              const isSelected =
+                                draft.external_harness.trim().toLowerCase() === h.harness.toLowerCase();
                               return (
                                 <DropdownMenuItem
-                                  key={ex.machine_id}
+                                  key={h.harness}
                                   onSelect={() =>
-                                    patchProperty((prev) => ({
-                                      ...prev,
-                                      machine_pool: exKey,
-                                      external_harness: "",
-                                      model_route: "",
-                                    }))
+                                    patchProperty((prev) => {
+                                      const nextMachinePool =
+                                        prev.machine_pool.trim() &&
+                                        (() => {
+                                          const ex = findExecutorByPool(executors, prev.machine_pool);
+                                          return ex ? getExecutorHarnessCompatibility(ex, h.harness).compatible : false;
+                                        })()
+                                          ? prev.machine_pool
+                                          : "";
+                                      const nextModels = new Set<string>();
+                                      if (!nextMachinePool) {
+                                        for (const ex of executors) {
+                                          const c = getExecutorHarnessCompatibility(ex, h.harness);
+                                          if (c.compatible && c.harnessInfo?.models) {
+                                            for (const m of c.harnessInfo.models) nextModels.add(m);
+                                          }
+                                        }
+                                      } else {
+                                        const ex = findExecutorByPool(executors, nextMachinePool);
+                                        const c = ex ? getExecutorHarnessCompatibility(ex, h.harness) : null;
+                                        if (c?.compatible && c.harnessInfo?.models) {
+                                          for (const m of c.harnessInfo.models) nextModels.add(m);
+                                        }
+                                      }
+                                      return {
+                                        ...prev,
+                                        external_harness: h.harness,
+                                        machine_pool: nextMachinePool,
+                                        model_route: nextModels.has(prev.model_route) ? prev.model_route : "",
+                                      };
+                                    })
                                   }
                                 >
-                                  <span
-                                    className={`size-1.5 shrink-0 rounded-full ${
-                                      ex.online ? "bg-emerald-500" : "bg-muted-foreground/40"
-                                    }`}
-                                  />
+                                  <HarnessIcon harness={h.harness} className="size-3.5 shrink-0" />
+                                  {!hasHealthy && (
+                                    <span
+                                      className="size-1.5 shrink-0 rounded-full bg-amber-500"
+                                      aria-hidden="true"
+                                    />
+                                  )}
                                   <div className="min-w-0 flex-1">
-                                    <FadeText className="text-xs font-medium">{exName}</FadeText>
+                                    <div className="text-xs font-medium">{h.displayName}</div>
                                     <div className="text-2xs text-muted-foreground">
-                                      {installedCount > 0
-                                        ? `${installedCount} ${installedCount === 1 ? "harness" : "harnesses"} detected`
-                                        : "No harnesses detected"}
+                                      {hasHealthy
+                                        ? `${h.compatibleMachineCount} compatible ${
+                                            h.compatibleMachineCount === 1 ? "machine" : "machines"
+                                          }`
+                                        : "No healthy machine"}
                                     </div>
                                   </div>
-                                  {isSelected && <Icon icon={Tick02Icon} className="size-3.5" />}
+                                  {isSelected && <Icon icon={Tick02Icon} className="size-3.5 shrink-0" />}
                                 </DropdownMenuItem>
                               );
                             })
@@ -1374,64 +1866,95 @@ export function AgentsWorkspacePage({
                     </div>
                   </PropertyRow>
 
-                  <PropertyRow label="Harness">
+                  <PropertyRow label="Machine">
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <button
                           type="button"
-                          disabled={!isAdmin || !selectedExecutor}
-                          className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50 disabled:opacity-50"
+                          disabled={!isAdmin}
+                          className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50 disabled:opacity-70"
                         >
-                          {selectedHarnessInfo && (
+                          {draft.machine_pool.trim() !== "" && selectedExecutor && (
                             <span
                               className={`size-1.5 shrink-0 rounded-full ${
-                                selectedHarnessInfo.status === "healthy" ? "bg-emerald-500" : "bg-amber-500"
+                                getExecutorHarnessCompatibility(selectedExecutor, draft.external_harness).compatible
+                                  ? "bg-emerald-500"
+                                  : "bg-amber-500"
                               }`}
                             />
                           )}
-                          <FadeText className="flex-1">{selectedHarnessLabel}</FadeText>
+                          <FadeText className="flex-1">{selectedMachineLabel}</FadeText>
                         </button>
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start" className="w-60">
+                      <DropdownMenuContent align="start" className="w-64">
                         <DropdownMenuLabel className="text-2xs font-normal text-muted-foreground">
-                          Detected on {selectedMachineLabel}
+                          Machine placement
                         </DropdownMenuLabel>
-                        {detectedHarnesses.length === 0 ? (
-                          <DropdownMenuItem disabled>No installed harnesses reported yet</DropdownMenuItem>
+                        <DropdownMenuItem
+                          onSelect={() =>
+                            patchProperty((prev) => ({
+                              ...prev,
+                              machine_pool: "",
+                            }))
+                          }
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-medium">Any compatible machine</div>
+                            <div className="text-2xs text-muted-foreground">
+                              Auto-route to any online machine with this harness
+                            </div>
+                          </div>
+                          {draft.machine_pool.trim() === "" && (
+                            <Icon icon={Tick02Icon} className="size-3.5 shrink-0" />
+                          )}
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        {executors.length === 0 ? (
+                          <DropdownMenuItem disabled>No Team Machines enrolled</DropdownMenuItem>
                         ) : (
-                          detectedHarnesses.map((h) => {
-                            const healthy = h.status === "healthy";
-                            const modelsCount = h.models?.length ?? 0;
+                          executors.map((ex) => {
+                            const exKey = ex.pool || ex.machine_id;
+                            const exName = ex.label || ex.device_name || ex.machine_id;
+                            const compat = getExecutorHarnessCompatibility(ex, draft.external_harness);
+                            const isSelected =
+                              draft.machine_pool.trim() !== "" && selectedExecutor?.machine_id === ex.machine_id;
+                            const installedCount = (ex.harnesses ?? []).filter(
+                              (h) => h.installed === true || (h.installed === undefined && h.status !== "unavailable"),
+                            ).length;
                             return (
                               <DropdownMenuItem
-                                key={h.harness}
-                                onSelect={() =>
+                                key={ex.machine_id}
+                                disabled={!compat.compatible}
+                                onSelect={() => {
+                                  if (!compat.compatible) return;
                                   patchProperty((prev) => ({
                                     ...prev,
-                                    external_harness: h.harness,
+                                    machine_pool: exKey,
                                     model_route:
-                                      h.models && h.models.includes(prev.model_route) ? prev.model_route : "",
-                                  }))
-                                }
+                                      compat.harnessInfo?.models?.includes(prev.model_route)
+                                        ? prev.model_route
+                                        : "",
+                                  }));
+                                }}
                               >
                                 <span
                                   className={`size-1.5 shrink-0 rounded-full ${
-                                    healthy ? "bg-emerald-500" : "bg-amber-500"
+                                    compat.compatible ? "bg-emerald-500" : "bg-muted-foreground/40"
                                   }`}
                                 />
                                 <div className="min-w-0 flex-1">
-                                  <div className="text-xs font-medium">
-                                    {h.display_name || h.harness}
-                                  </div>
+                                  <FadeText className="text-xs font-medium">{exName}</FadeText>
                                   <div className="text-2xs text-muted-foreground">
-                                    {healthy
-                                      ? modelsCount > 0
-                                        ? `${modelsCount} ${modelsCount === 1 ? "model" : "models"}`
-                                        : "Ready"
-                                      : h.error || h.status}
+                                    {!compat.compatible
+                                      ? compat.reason
+                                      : draft.external_harness.trim()
+                                        ? `${formatHarnessName(draft.external_harness)} ready`
+                                        : installedCount > 0
+                                          ? `${installedCount} ${installedCount === 1 ? "harness" : "harnesses"} detected`
+                                          : "Online"}
                                   </div>
                                 </div>
-                                {draft.external_harness === h.harness && <Icon icon={Tick02Icon} className="size-3.5" />}
+                                {isSelected && <Icon icon={Tick02Icon} className="size-3.5 shrink-0" />}
                               </DropdownMenuItem>
                             );
                           })
@@ -1439,6 +1962,17 @@ export function AgentsWorkspacePage({
                       </DropdownMenuContent>
                     </DropdownMenu>
                   </PropertyRow>
+                  {!draftHealth.healthy && (
+                    <PropertyRow label="Status">
+                      <div
+                        className="flex items-center gap-1.5 px-1.5 py-1 text-xs text-muted-foreground"
+                        title={draftHealth.reason}
+                      >
+                        <span className="size-1.5 shrink-0 rounded-full bg-amber-500" aria-hidden="true" />
+                        <FadeText className="flex-1">Unhealthy · {draftHealth.reason}</FadeText>
+                      </div>
+                    </PropertyRow>
+                  )}
                 </>
               )}
 
@@ -1451,13 +1985,20 @@ export function AgentsWorkspacePage({
                   <DropdownMenuTrigger asChild>
                     <button
                       type="button"
-                      disabled={!isAdmin || (isExternalRuntime && !draft.external_harness)}
-                      className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50 disabled:opacity-50"
+                      disabled={
+                        !isAdmin ||
+                        (isExternalRuntime && (!draft.external_harness || Boolean(externalModelUnavailableReason)))
+                      }
+                      className={`flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs transition-colors hover:bg-accent/50 disabled:opacity-50 ${
+                        externalModelUnavailableReason ? "text-muted-foreground" : "text-foreground"
+                      }`}
                     >
                       <FadeText className="flex-1">
                         {isExternalRuntime && !draft.external_harness
                           ? "Select a harness first"
-                          : selectedModelLabel}
+                          : externalModelUnavailableReason
+                            ? `Unavailable (${externalModelUnavailableReason})`
+                            : selectedModelLabel}
                       </FadeText>
                     </button>
                   </DropdownMenuTrigger>
@@ -1686,11 +2227,7 @@ export function AgentsWorkspacePage({
                         value={draft.tool_allowlist_csv}
                         disabled={!isAdmin}
                         onChange={(e) => {
-                          setDirtyText(true);
                           setDraft((prev) => ({ ...prev, tool_allowlist_csv: e.target.value }));
-                        }}
-                        onBlur={() => {
-                          if (!isCreating && dirtyText) void persistDraft(draft, { silent: true });
                         }}
                         placeholder="All (*)"
                         className="w-full rounded-md border-0 bg-transparent px-1.5 py-1 font-mono text-2xs text-foreground placeholder:text-muted-foreground/50 shadow-none outline-none hover:bg-accent/30"
@@ -1702,11 +2239,7 @@ export function AgentsWorkspacePage({
                         value={draft.tool_denylist_csv}
                         disabled={!isAdmin}
                         onChange={(e) => {
-                          setDirtyText(true);
                           setDraft((prev) => ({ ...prev, tool_denylist_csv: e.target.value }));
-                        }}
-                        onBlur={() => {
-                          if (!isCreating && dirtyText) void persistDraft(draft, { silent: true });
                         }}
                         placeholder="None"
                         className="w-full rounded-md border-0 bg-transparent px-1.5 py-1 font-mono text-2xs text-foreground placeholder:text-muted-foreground/50 shadow-none outline-none hover:bg-accent/30"

@@ -3,7 +3,7 @@
 // collapsed.
 
 import Markdown from "react-markdown";
-import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, chatUrlTransform, mdComponents } from "../markdown";
+import { CHAT_MD_PLUGINS, MESSAGE_BODY_CLASS, chatUrlTransform, mdComponents } from "../markdown";
 import { JsonView } from "./JsonView";
 import type { Json, Message } from "@guild/wire/rest";
 import { FadeText } from "@guild/ui/components/fade-text";
@@ -107,13 +107,13 @@ export function MessagesView({ messages, className }: { messages: Message[]; cla
                 <summary className="cursor-pointer select-none text-sm text-muted-foreground hover:text-foreground">
                   Show prompt
                 </summary>
-                <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/30 p-2 font-mono text-sm leading-snug text-foreground">
+                <pre data-scrollable className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/30 p-2 font-mono text-sm leading-snug text-foreground">
                   {text}
                 </pre>
               </details>
             ) : text !== null ? (
               role === "assistant" ? (
-                <div className={`mt-1 text-base text-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`}>
+                <div className={`mt-1 ${MESSAGE_BODY_CLASS}`}>
                   <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents} urlTransform={chatUrlTransform}>
                     {text}
                   </Markdown>
@@ -149,7 +149,7 @@ export function MessagesView({ messages, className }: { messages: Message[]; cla
                 <summary className="cursor-pointer select-none text-sm text-muted-foreground hover:text-foreground">
                   Reasoning
                 </summary>
-                <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/30 p-2 font-mono text-sm leading-snug text-muted-foreground">
+                <pre data-scrollable className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/30 p-2 font-mono text-sm leading-snug text-muted-foreground">
                   {message.reasoning}
                 </pre>
               </details>

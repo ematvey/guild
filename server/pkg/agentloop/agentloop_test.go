@@ -1512,3 +1512,36 @@ func TestToolGuidanceForVisibleFamilies(t *testing.T) {
 		}
 	}
 }
+
+func TestSelectedModeAllowsBuiltinOrchestrationTools(t *testing.T) {
+	policy := ToolPolicy{Mode: "selected"}
+	for _, tool := range []string{
+		"list_machines",
+		"list_swarms",
+		"channel_tasks_list",
+		"channel_task_create",
+		"channel_task_claim",
+		"channel_task_update",
+		"task_swarm_roster",
+		"task_swarm_spawn_worker",
+		"task_swarm_post",
+		"task_swarm_read",
+		"task_swarm_set_status",
+		"channel_board_list",
+	} {
+		if !policy.Allows("guild-tools", tool) {
+			t.Fatalf("selected mode with no third-party integrations must allow built-in orchestration tool %q", tool)
+		}
+	}
+	if policy.Allows("slack", "post_message") {
+		t.Fatal("selected mode with no integrations must still deny third-party tools")
+	}
+	denied := ToolPolicy{Mode: "selected", ToolDenylist: []string{"task_swarm_spawn_worker"}}
+	if denied.Allows("guild-tools", "task_swarm_spawn_worker") {
+		t.Fatal("explicit ToolDenylist must still deny orchestration tool")
+	}
+	nonePolicy := ToolPolicy{Mode: "none"}
+	if nonePolicy.Allows("guild-tools", "list_machines") {
+		t.Fatal("mode=none must deny all tools including built-in orchestration tools")
+	}
+}

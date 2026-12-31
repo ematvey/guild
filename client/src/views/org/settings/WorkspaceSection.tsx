@@ -18,9 +18,9 @@ import { Button } from "@guild/ui/components/button";
 import { Input } from "@guild/ui/components/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import { SkeletonForm } from "@guild/ui/components/skeleton";
-import { Textarea } from "@guild/ui/components/textarea";
 import { PageHeader } from "../../../components/page-header";
 import { Field } from "../../settings/components/field";
+import { CompactMarkdownEditor } from "../../spaces/editor/CompactMarkdownEditor";
 import { request } from "../../../lib/api/request";
 import {
   deleteOrgLogo,
@@ -57,7 +57,7 @@ function DefaultProfileRow({
         {profile ? (
           <div className="flex flex-wrap items-center gap-2">
             <FadeText className="text-sm font-semibold text-foreground">{profile.label || profile.slug}</FadeText>
-            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-muted-foreground">
+            <code className="font-mono text-[0.9em] text-foreground">
               {profile.slug}
             </code>
             {profile.model_route && (
@@ -357,7 +357,21 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
             </p>
           )}
 
-          <div className="flex justify-end">
+          <div className="flex justify-end gap-2">
+            {brandDirty && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={savingBrand}
+                onClick={() => {
+                  setWorkspaceName(settings?.workspace_name ?? "");
+                  setBrandError(null);
+                }}
+              >
+                Revert
+              </Button>
+            )}
             <Button type="submit" size="sm" disabled={savingBrand || !brandDirty || !workspaceName.trim()}>
               {savingBrand && <Spinner className="" />}
               Save identity
@@ -435,7 +449,21 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
             </p>
           )}
 
-          <div className="flex justify-end">
+          <div className="flex justify-end gap-2">
+            {policyDirty && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={savingPolicy}
+                onClick={() => {
+                  setRemoteImages(settings?.remote_images ?? "auto");
+                  setPolicyError(null);
+                }}
+              >
+                Revert
+              </Button>
+            )}
             <Button type="submit" size="sm" disabled={savingPolicy || !policyDirty}>
               {savingPolicy && <Spinner className="" />}
               Save policy
@@ -464,14 +492,26 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
             label="Policy prompt"
             hint="Applied by the approval judge alongside tool name and arguments before auto-approving a call."
           >
-            <Textarea
-              rows={4}
-              maxLength={16000}
-              value={approvalPrompt}
-              placeholder="Approve routine read-only lookups and workspace edits; ask the member about external communications, financial actions, destructive operations, or privilege changes."
-              className="text-sm"
-              onChange={(e) => setApprovalPrompt(e.target.value)}
-            />
+            <div
+              data-scrollable
+              className="max-h-72 overflow-y-auto overscroll-none rounded-md border border-input bg-background px-3 py-2"
+            >
+              <CompactMarkdownEditor
+                docKey="workspace:approval-policy-prompt"
+                value={approvalPrompt}
+                editable={!savingApproval}
+                onChange={setApprovalPrompt}
+                onSaveImmediate={(md) => {
+                  setApprovalPrompt(md);
+                  if (md.trim() !== savedApprovalPrompt.trim()) {
+                    void saveApprovalPrompt(md);
+                  }
+                }}
+                placeholder="Approve routine read-only lookups and workspace edits; ask the member about external communications, financial actions, destructive operations, or privilege changes."
+                ariaLabel="Policy prompt"
+                minHeightClassName="min-h-24"
+              />
+            </div>
           </Field>
 
           {approvalError && (
@@ -490,6 +530,20 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
                 onClick={() => void saveApprovalPrompt("")}
               >
                 Reset to default
+              </Button>
+            )}
+            {approvalDirty && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={savingApproval}
+                onClick={() => {
+                  setApprovalPrompt(savedApprovalPrompt);
+                  setApprovalError(null);
+                }}
+              >
+                Revert
               </Button>
             )}
             <Button type="submit" size="sm" disabled={savingApproval || !approvalDirty}>

@@ -28,11 +28,14 @@ import {
   assignChatToFolder,
   createChatFolder,
   deleteChatFolder,
+  migrateProjectsToFolders,
   renameChatFolder,
   startNewChatInFolder,
   toggleChatFolderCollapsed,
   useWorkingFolders,
 } from "../../lib/working-folders";
+import { navigateInternalGuildPath } from "../markdown";
+import { projectsStore } from "../thread/chat-stores";
 import {
   byRecentActivity,
   chatActivityMs,
@@ -151,6 +154,7 @@ export const ChatsPanel = memo(function ChatsPanel({
   onOpenChannel,
   onOpenChannelsHome,
   onNewChannel,
+  onNewChat,
   onNewChatInProject,
   onNewProject,
   onOpenProject,
@@ -196,6 +200,7 @@ export const ChatsPanel = memo(function ChatsPanel({
   onOpenChannel?: (id: string) => void;
   onOpenChannelsHome?: () => void;
   onNewChannel?: () => void;
+  onNewChat?: () => void;
   onNewChatInProject?: (project: PickedProject) => void;
   onNewProject?: () => void;
   onOpenProject?: (id: string) => void;
@@ -318,14 +323,38 @@ export const ChatsPanel = memo(function ChatsPanel({
   // sorted by recent activity; active project threads also remain grouped under "Projects",
   // and pinned items also appear as shortcuts under "Pinned".
   const recent = allLiveChats;
-  const { folders: userFolders } = useWorkingFolders();
+  const { folders: userFolders, scopeKey: workingFoldersScopeKey } = useWorkingFolders();
+  const storeProjects = projectsStore.use();
+  const migrationProjects = projects ?? storeProjects;
+  useEffect(() => {
+    if (workingFoldersScopeKey === null || migrationProjects === null || loadingChats) return;
+    migrateProjectsToFolders(migrationProjects, allLiveChats);
+  }, [workingFoldersScopeKey, migrationProjects, loadingChats, allLiveChats]);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
   const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
   const [renameFolderDraft, setRenameFolderDraft] = useState("");
   const [folderContextMenu, setFolderContextMenu] = useState<{ folderId: string; point: ContextMenuPoint } | null>(null);
   const [folderDropId, setFolderDropId] = useState<string | null>(null);
-  const [foldersOpen, setFoldersOpen] = useState(true);
+  const [foldersOpen, setFoldersOpen] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem("guild:sidebar:folders-open");
+      return saved === null ? true : saved === "1";
+    } catch {
+      return true;
+    }
+  });
+  const toggleFoldersOpen = () => {
+    setFoldersOpen((v) => {
+      const next = !v;
+      try {
+        window.localStorage.setItem("guild:sidebar:folders-open", next ? "1" : "0");
+      } catch {
+        /* ignore storage errors */
+      }
+      return next;
+    });
+  };
 
   const renderChat = (chat: ChatSummary, { restricted = false, showChatIcon = false, showActivity = false } = {}) => {
     const sharedInbox = chat.shared_agent_inbox === true;
@@ -661,7 +690,7 @@ export const ChatsPanel = memo(function ChatsPanel({
           <ChatSection
             label="Folders"
             open={foldersOpen}
-            onToggle={() => setFoldersOpen((v) => !v)}
+            onToggle={toggleFoldersOpen}
             action={
               <button
                 type="button"
@@ -719,8 +748,11 @@ export const ChatsPanel = memo(function ChatsPanel({
               };
               const openNewChatInThisFolder = () => {
                 startNewChatInFolder(folder.id);
-                window.history.pushState(null, "", "/chats/new");
-                window.dispatchEvent(new PopStateEvent("popstate"));
+                if (onNewChat) {
+                  onNewChat();
+                } else {
+                  navigateInternalGuildPath("/chats/new");
+                }
               };
               const folderMenuItems = (
                 <>

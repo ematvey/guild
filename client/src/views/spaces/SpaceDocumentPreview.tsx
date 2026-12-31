@@ -307,7 +307,7 @@ export function SpaceDocumentPreview({ docId, chunk, page, onResolved }: SpaceDo
             <ProgressiveMarkdown
               content={detail.markdown_content}
               highlightText={citedChunk?.content ?? null}
-              className={`min-w-0 space-y-3.5 break-words text-sm leading-[1.75] text-foreground/90 [&_pre]:max-w-full [&_pre]:overflow-x-auto ${MD_CLASS} ${MD_TABLE_CLASS}`}
+              className={`min-w-0 space-y-3.5 break-words text-base leading-[1.75] text-foreground/90 [&_pre]:max-w-full [&_pre]:overflow-x-auto ${MD_CLASS} ${MD_TABLE_CLASS}`}
             />
           ) : (
             <p className="text-sm text-muted-foreground">No text preview available for this document.</p>

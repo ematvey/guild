@@ -20,48 +20,51 @@ type CommandSpec struct {
 func ResolveAgentCommand(harness string) (CommandSpec, error) {
 	switch strings.ToLower(strings.TrimSpace(harness)) {
 	case "claude":
+		env := []string{"CLAUDE_CODE_DISABLE_SUBAGENTS=1"}
 		if bin := findBinary("claude-agent-acp"); bin != "" {
-			return CommandSpec{Binary: bin}, nil
+			return CommandSpec{Binary: bin, Env: env}, nil
 		}
 		npx := findBinary("npx")
 		if npx == "" {
 			return CommandSpec{}, fmt.Errorf("claude ACP adapter not found (install @agentclientprotocol/claude-agent-acp or npx)")
 		}
-		return CommandSpec{Binary: npx, Args: []string{"-y", "@agentclientprotocol/claude-agent-acp"}}, nil
+		return CommandSpec{Binary: npx, Args: []string{"-y", "@agentclientprotocol/claude-agent-acp"}, Env: env}, nil
 
 	case "codex":
+		codexFlags := []string{"-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false"}
 		if bin := findBinary("codex-acp"); bin != "" {
-			return CommandSpec{Binary: bin}, nil
+			return CommandSpec{Binary: bin, Args: codexFlags}, nil
 		}
 		npx := findBinary("npx")
 		if npx == "" {
 			return CommandSpec{}, fmt.Errorf("codex ACP adapter not found (install @agentclientprotocol/codex-acp or npx)")
 		}
-		return CommandSpec{Binary: npx, Args: []string{"-y", "@agentclientprotocol/codex-acp"}}, nil
+		return CommandSpec{Binary: npx, Args: append([]string{"-y", "@agentclientprotocol/codex-acp"}, codexFlags...)}, nil
 
 	case "agy", "antigravity":
 		bin := findBinary("agy")
 		if bin == "" {
 			return CommandSpec{}, fmt.Errorf("agy binary not found on PATH")
 		}
-		return CommandSpec{Binary: bin, Args: []string{"acp", "--process-per-session"}}, nil
+		args := append([]string{"acp"}, AgyProfileFlags("")...)
+		return CommandSpec{Binary: bin, Args: args, Env: []string{"AGY_DISABLE_SUBAGENTS=1"}}, nil
 
 	case "gemini":
 		bin := findBinary("gemini")
 		if bin == "" {
 			return CommandSpec{}, fmt.Errorf("gemini binary not found on PATH")
 		}
-		return CommandSpec{Binary: bin, Args: []string{"--acp"}}, nil
+		return CommandSpec{Binary: bin, Args: []string{"--acp"}, Env: []string{"GEMINI_DISABLE_SUBAGENTS=1"}}, nil
 
 	case "pi":
 		if bin := findBinary("pi-acp"); bin != "" {
-			return CommandSpec{Binary: bin, Env: enrichedPathEnv(bin)}, nil
+			return CommandSpec{Binary: bin, Env: append(enrichedPathEnv(bin), "PI_DISABLE_SUBAGENTS=1")}, nil
 		}
 		npx := findBinary("npx")
 		if npx == "" {
 			return CommandSpec{}, fmt.Errorf("pi-acp adapter not found (install pi-acp or npx)")
 		}
-		return CommandSpec{Binary: npx, Args: []string{"-y", "pi-acp"}, Env: enrichedPathEnv(npx)}, nil
+		return CommandSpec{Binary: npx, Args: []string{"-y", "pi-acp"}, Env: append(enrichedPathEnv(npx), "PI_DISABLE_SUBAGENTS=1")}, nil
 
 	default:
 		return CommandSpec{}, fmt.Errorf("unsupported ACP harness %q", harness)
@@ -110,4 +113,45 @@ func findBinary(name string) string {
 		}
 	}
 	return ""
+}
+
+// AgyProfileFlags returns extra --gemini-dir / --app-data-dir flags for `agy acp`
+// when the default ~/.gemini/antigravity-cli profile has no OAuth token file but a
+// signed-in T3 Antigravity provider profile exists under
+// ~/.t3/userdata/providers/antigravity/<hash>/antigravity-acp/antigravity-oauth-token.
+func AgyProfileFlags(home string) []string {
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	if home == "" {
+		return nil
+	}
+	defaultToken := filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+	if info, err := os.Stat(defaultToken); err == nil && !info.IsDir() && info.Size() > 0 {
+		return nil
+	}
+	pattern := filepath.Join(home, ".t3", "userdata", "providers", "antigravity", "*", "antigravity-acp", "antigravity-oauth-token")
+	matches, err := filepath.Glob(pattern)
+	if err != nil || len(matches) == 0 {
+		return nil
+	}
+	var bestPath string
+	var bestMod int64
+	for _, m := range matches {
+		info, err := os.Stat(m)
+		if err != nil || info.IsDir() || info.Size() == 0 {
+			continue
+		}
+		mt := info.ModTime().UnixNano()
+		if bestPath == "" || mt > bestMod {
+			bestPath = m
+			bestMod = mt
+		}
+	}
+	if bestPath == "" {
+		return nil
+	}
+	acpDir := filepath.Dir(bestPath)
+	geminiDir := filepath.Dir(acpDir)
+	return []string{"--gemini-dir", geminiDir, "--app-data-dir", filepath.Base(acpDir)}
 }

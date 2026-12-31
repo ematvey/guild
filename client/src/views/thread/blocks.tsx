@@ -109,7 +109,7 @@ export function CompactionCard({ c }: { c: CompactionBlock }) {
   return (
     <Frame title={<span>{title}</span>}>
       <div className="space-y-2">
-        <div className={`max-h-64 overflow-y-auto leading-relaxed text-muted-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`}>
+        <div data-scrollable className={`max-h-64 overflow-y-auto leading-relaxed text-muted-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`}>
           <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents} urlTransform={chatUrlTransform}>
             {c.summary || title}
           </Markdown>

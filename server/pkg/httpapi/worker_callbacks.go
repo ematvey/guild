@@ -3,7 +3,10 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -247,14 +250,19 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 		}
 		actor, includeMachine := resolved.actor, resolved.includeMachine
 		isSubagent := turn.SubagentID != "" || turn.Kind == "async_subagent"
-		isRoutine := turn.RoutineID != "" || turn.Unattended
+		isRoutine := turn.RoutineID != "" || turn.Kind == "routine" || (turn.Metadata != nil && strings.TrimSpace(turn.Metadata["source"]) == "routine")
 		isChannelAgent := (resolved.profile != nil && resolved.profile.SessionMode == "singleton") ||
-			turn.Kind == "subagent_result" || turn.Kind == "headless_run"
+			turn.Kind == "subagent_result" || (turn.Kind == "headless_run" && turn.Unattended)
 		if !isChannelAgent && turn.Metadata != nil {
-			switch turn.Metadata["source"] {
-			case "channel_mention", "channel_subscription", "channel_task", "task_comment":
+			switch strings.TrimSpace(turn.Metadata["source"]) {
+			case "channel", "channel_mention", "channel_subscription", "channel_task",
+				"task_comment", "task_swarm", "task_swarm_lead", "swarm_worker",
+				"coordinator_feedback", "task_coordinator_feedback":
 				isChannelAgent = true
 			}
+		}
+		if !isSubagent && !isRoutine && !isChannelAgent && turn.Unattended {
+			isRoutine = true
 		}
 		isUserChat := !isSubagent && !isRoutine && !isChannelAgent
 
@@ -622,25 +630,184 @@ func firstNonEmptyStr(vals ...string) string {
 	return ""
 }
 
+func joinACPCommandSlice(v any) string {
+	switch arr := v.(type) {
+	case []string:
+		parts := make([]string, 0, len(arr))
+		for _, s := range arr {
+			if t := strings.TrimSpace(s); t != "" {
+				parts = append(parts, t)
+			}
+		}
+		return strings.Join(parts, " ")
+	case []any:
+		parts := make([]string, 0, len(arr))
+		for _, item := range arr {
+			if s, ok := item.(string); ok {
+				if t := strings.TrimSpace(s); t != "" {
+					parts = append(parts, t)
+				}
+			}
+		}
+		return strings.Join(parts, " ")
+	default:
+		return ""
+	}
+}
+
 func extractACPCommand(kind string, parsedArgs any) string {
+	return extractACPCommandDepth(kind, parsedArgs, 0)
+}
+
+func extractACPCommandDepth(kind string, parsedArgs any, depth int) string {
+	if depth > 4 || parsedArgs == nil {
+		return ""
+	}
 	if m, ok := parsedArgs.(map[string]any); ok {
 		for _, k := range []string{"command", "cmd"} {
-			if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
-				return strings.TrimSpace(s)
+			if v, exists := m[k]; exists && v != nil {
+				if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+					cmd := strings.TrimSpace(s)
+					if argStr, ok := m["args"].(string); ok && strings.TrimSpace(argStr) != "" {
+						return cmd + " " + strings.TrimSpace(argStr)
+					}
+					if argsStr := joinACPCommandSlice(m["args"]); argsStr != "" {
+						return cmd + " " + argsStr
+					}
+					return cmd
+				}
+				if joined := joinACPCommandSlice(v); joined != "" {
+					return joined
+				}
+			}
+		}
+		for _, k := range []string{"argv", "args"} {
+			if v, exists := m[k]; exists && v != nil {
+				if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+					return strings.TrimSpace(s)
+				}
+				if joined := joinACPCommandSlice(v); joined != "" {
+					return joined
+				}
+			}
+		}
+		if nested, exists := m["input"]; exists && nested != nil {
+			if cmd := extractACPCommandDepth(kind, nested, depth+1); cmd != "" {
+				return cmd
 			}
 		}
 	}
-	if strings.EqualFold(kind, "execute") {
+	if strings.EqualFold(strings.TrimSpace(kind), "execute") {
 		if s, ok := parsedArgs.(string); ok && strings.TrimSpace(s) != "" {
 			return strings.TrimSpace(s)
+		}
+		if joined := joinACPCommandSlice(parsedArgs); joined != "" {
+			return joined
 		}
 	}
 	return ""
 }
 
+const externalHarnessMCPTokenPrefix = "guild-hmcp."
+
+type externalHarnessMCPClaims struct {
+	OrgID     string `json:"org_id"`
+	UserID    string `json:"user_id"`
+	ChatID    string `json:"chat_id"`
+	ProfileID string `json:"profile_id,omitempty"`
+	Exp       int64  `json:"exp"`
+}
+
+func mintExternalHarnessMCPToken(secret, orgID, userID, chatID, profileID string, ttl time.Duration) (string, error) {
+	if secret == "" {
+		return "", errors.New("missing signing secret")
+	}
+	if ttl <= 0 {
+		ttl = 30 * time.Minute
+	}
+	claims := externalHarnessMCPClaims{
+		OrgID:     strings.TrimSpace(orgID),
+		UserID:    strings.TrimSpace(userID),
+		ChatID:    strings.TrimSpace(chatID),
+		ProfileID: strings.TrimSpace(profileID),
+		Exp:       time.Now().Add(ttl).Unix(),
+	}
+	payloadJSON, err := json.Marshal(claims)
+	if err != nil {
+		return "", err
+	}
+	payloadB64 := base64.RawURLEncoding.EncodeToString(payloadJSON)
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(externalHarnessMCPTokenPrefix + payloadB64))
+	sigB64 := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return externalHarnessMCPTokenPrefix + payloadB64 + "." + sigB64, nil
+}
+
+func verifyExternalHarnessMCPToken(secret, authHeader string) (externalHarnessMCPClaims, bool) {
+	var zero externalHarnessMCPClaims
+	if secret == "" {
+		return zero, false
+	}
+	tok := strings.TrimSpace(authHeader)
+	if len(tok) >= 7 && strings.EqualFold(tok[:7], "bearer ") {
+		tok = strings.TrimSpace(tok[7:])
+	}
+	if !strings.HasPrefix(tok, externalHarnessMCPTokenPrefix) {
+		return zero, false
+	}
+	rest := strings.TrimPrefix(tok, externalHarnessMCPTokenPrefix)
+	payloadB64, sigB64, ok := strings.Cut(rest, ".")
+	if !ok || payloadB64 == "" || sigB64 == "" || strings.Contains(sigB64, ".") {
+		return zero, false
+	}
+	gotSig, err := base64.RawURLEncoding.DecodeString(sigB64)
+	if err != nil {
+		return zero, false
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(externalHarnessMCPTokenPrefix + payloadB64))
+	if !hmac.Equal(gotSig, mac.Sum(nil)) {
+		return zero, false
+	}
+	payloadJSON, err := base64.RawURLEncoding.DecodeString(payloadB64)
+	if err != nil {
+		return zero, false
+	}
+	var claims externalHarnessMCPClaims
+	if err := json.Unmarshal(payloadJSON, &claims); err != nil {
+		return zero, false
+	}
+	if claims.OrgID == "" || claims.Exp <= time.Now().Unix() {
+		return zero, false
+	}
+	return claims, true
+}
+
+func isHeadlessExternalRun(ctx context.Context, pool *pgxpool.Pool, req restateexec.ExternalHarnessRequest) bool {
+	if req.Metadata != nil {
+		if strings.EqualFold(strings.TrimSpace(req.Metadata["internal"]), "true") {
+			return true
+		}
+		switch strings.TrimSpace(req.Metadata["source"]) {
+		case "channel", "channel_mention", "channel_subscription", "channel_task",
+			"task_comment", "task_swarm", "task_swarm_lead", "swarm_worker",
+			"coordinator_feedback", "task_coordinator_feedback", "routine", "headless_run":
+			return true
+		}
+	}
+	if pool != nil && crypto.IsUUID(req.ChatID) {
+		var internal bool
+		if err := pool.QueryRow(ctx, `SELECT COALESCE(internal, false) FROM chats WHERE id = $1::uuid`, req.ChatID).Scan(&internal); err == nil && internal {
+			return true
+		}
+	}
+	return false
+}
+
 func registerExternalHarnessCallbacks(
 	mux *http.ServeMux,
 	key string,
+	apiURL string,
 	pool *pgxpool.Pool,
 	liveHub *hub.LiveHub,
 	execPolicy *machines.ExecPolicy,
@@ -698,44 +865,104 @@ func registerExternalHarnessCallbacks(
 		if err != nil {
 			logger.Warn("persist chat_external_sessions failed", "chat_id", req.ChatID, "err", err)
 		}
+		if strings.TrimSpace(machineID) != "" {
+			_, _ = pool.Exec(ctx,
+				`UPDATE task_swarm_members SET machine_id = $2, updated_at = now() WHERE chat_id = $1::uuid AND org_id = $3::uuid`,
+				req.ChatID, strings.TrimSpace(machineID), req.OrgID,
+			)
+		}
 	}
 
-	resolveMachine := func(ctx context.Context, orgID, preferredMachineID, poolName string) (string, error) {
+	resolveMachine := func(ctx context.Context, orgID, userID, preferredMachineID, poolName, harness string, headless bool) (string, error) {
 		if liveHub == nil {
 			return "", errors.New("live hub is unavailable")
 		}
-		if preferredMachineID != "" && liveHub.MachineOnline(preferredMachineID) {
-			return preferredMachineID, nil
-		}
 		if pool == nil {
-			return "", errors.New("no online team machine available")
+			if preferredMachineID != "" && liveHub.MachineOnline(preferredMachineID) {
+				return preferredMachineID, nil
+			}
+			if strings.TrimSpace(poolName) != "" {
+				return "", fmt.Errorf("machine %q does not have a healthy %q harness", strings.TrimSpace(poolName), strings.TrimSpace(harness))
+			}
+			return "", fmt.Errorf("no online machine has a healthy %q harness", strings.TrimSpace(harness))
 		}
-		var rows pgx.Rows
-		var err error
-		if strings.TrimSpace(poolName) != "" {
-			rows, err = pool.Query(ctx, `
-				SELECT machine_id
-				FROM machines
-				WHERE org_id = $1::uuid AND pool = $2
-				ORDER BY last_seen_at DESC`, orgID, strings.TrimSpace(poolName))
+		const orgTeamAccessSQL = `(
+			cardinality(m.allowed_teams) = 0 OR EXISTS (
+				SELECT 1 FROM team_members tm
+				JOIN teams t ON t.id = tm.team_id
+				WHERE tm.user_id = $2::uuid
+				  AND (t.id::text = ANY(m.allowed_teams) OR lower(t.name) = ANY(SELECT lower(x) FROM unnest(m.allowed_teams) x))
+			)
+		)`
+		var query string
+		var args []any
+		hasUser := crypto.IsUUID(strings.TrimSpace(userID))
+		if headless {
+			if hasUser {
+				query = `
+					SELECT m.machine_id, COALESCE(m.label, ''), COALESCE(m.pool, ''),
+					       COALESCE(m.harness_status_json, '[]'::jsonb),
+					       COALESCE(m.telemetry_json, '{}'::jsonb)
+					FROM machines m
+					WHERE m.org_id = $1::uuid
+					  AND m.owner_kind = 'org' AND m.allow_channels = TRUE
+					  AND ` + orgTeamAccessSQL + `
+					ORDER BY m.last_seen_at DESC`
+				args = []any{orgID, strings.TrimSpace(userID)}
+			} else {
+				query = `
+					SELECT m.machine_id, COALESCE(m.label, ''), COALESCE(m.pool, ''),
+					       COALESCE(m.harness_status_json, '[]'::jsonb),
+					       COALESCE(m.telemetry_json, '{}'::jsonb)
+					FROM machines m
+					WHERE m.org_id = $1::uuid
+					  AND m.owner_kind = 'org' AND m.allow_channels = TRUE
+					  AND cardinality(m.allowed_teams) = 0
+					ORDER BY m.last_seen_at DESC`
+				args = []any{orgID}
+			}
 		} else {
-			rows, err = pool.Query(ctx, `
-				SELECT machine_id
-				FROM machines
-				WHERE org_id = $1::uuid
-				ORDER BY last_seen_at DESC`, orgID)
+			if !hasUser {
+				return "", errors.New("user_id is required for interactive machine resolution")
+			}
+			query = `
+				SELECT m.machine_id, COALESCE(m.label, ''), COALESCE(m.pool, ''),
+				       COALESCE(m.harness_status_json, '[]'::jsonb),
+				       COALESCE(m.telemetry_json, '{}'::jsonb)
+				FROM machines m
+				WHERE m.org_id = $1::uuid
+				  AND (
+				    (m.owner_kind = 'member' AND m.user_id = $2::uuid)
+				    OR (m.owner_kind = 'org' AND ` + orgTeamAccessSQL + `)
+				  )
+				ORDER BY m.last_seen_at DESC`
+			args = []any{orgID, strings.TrimSpace(userID)}
 		}
+		rows, err := pool.Query(ctx, query, args...)
 		if err != nil {
 			return "", err
 		}
 		defer rows.Close()
+
+		candidates := make([]machines.MachineCandidate, 0)
 		for rows.Next() {
-			var mid string
-			if scanErr := rows.Scan(&mid); scanErr == nil && mid != "" && liveHub.MachineOnline(mid) {
-				return mid, nil
+			var c machines.MachineCandidate
+			var harRaw, telRaw []byte
+			if scanErr := rows.Scan(&c.MachineID, &c.Label, &c.Pool, &harRaw, &telRaw); scanErr != nil {
+				continue
 			}
+			if len(harRaw) > 0 && string(harRaw) != "null" {
+				_ = json.Unmarshal(harRaw, &c.Harnesses)
+			}
+			if len(telRaw) > 0 && string(telRaw) != "null" {
+				_ = json.Unmarshal(telRaw, &c.Telemetry)
+			}
+			candidates = append(candidates, c)
 		}
-		return "", errors.New("no online team machine available for external harness")
+		if err := rows.Err(); err != nil {
+			return "", err
+		}
+		return machines.SelectCompatibleMachine(candidates, preferredMachineID, poolName, harness, liveHub.MachineOnline)
 	}
 
 	handlePermissionRequest := func(
@@ -769,45 +996,96 @@ func registerExternalHarnessCallbacks(
 			})
 		}
 
-		// 1. Check MachineExecPolicy — deny immediately if policy denies.
+		// 1. Check MachineExecPolicy — deny immediately if policy denies, and fail
+		// closed if an execute tool call cannot be parsed.
 		// Never auto-approve even if policy says allow.
 		if execPolicy != nil {
-			if cmd := extractACPCommand(permReq.ToolCall.Kind, parsedArgs); cmd != "" {
+			cmd := extractACPCommand(permReq.ToolCall.Kind, parsedArgs)
+			denyReason := ""
+			if cmd == "" && strings.EqualFold(strings.TrimSpace(permReq.ToolCall.Kind), "execute") {
+				denyReason = "denied by machine exec policy: unable to parse execute command"
+			} else if cmd != "" {
 				verdict := execPolicy.EvaluateCommand(cmd)
 				if verdict.Kind == machines.DecisionDeny {
-					reason := "denied by machine exec policy"
+					denyReason = "denied by machine exec policy"
 					if strings.TrimSpace(verdict.Reason) != "" {
-						reason += ": " + strings.TrimSpace(verdict.Reason)
+						denyReason += ": " + strings.TrimSpace(verdict.Reason)
 					}
-					if pool != nil && crypto.IsUUID(req.ChatID) {
-						reqEventID := crypto.UUIDv7()
-						reqPayload, _ := json.Marshal(map[string]any{
-							"type":      "approval_request",
-							"call_id":   callID,
-							"name":      toolName,
-							"arguments": canonicalArgs,
-							"args_hash": argsHash,
-							"acp_kind":  permReq.ToolCall.Kind,
-							"summary":   fmt.Sprintf("External harness %s requests %s", req.Harness, toolName),
-						})
-						decPayload, _ := json.Marshal(map[string]any{
-							"type":     "approval_decision",
-							"call_id":  callID,
-							"approved": false,
-							"reason":   reason,
-						})
-						_ = db.WithTx(ctx, pool, func(tx pgx.Tx) error {
-							if _, _, err := threads.AppendEventWithTurnTx(ctx, tx, req.ChatID, reqEventID, "approval_request", req.TurnID, reqPayload); err != nil {
-								return err
-							}
-							decEventID := threads.KagentEventID("approval-decision:" + req.ChatID + ":" + callID)
-							_, _, err := threads.AppendEventWithTurnTx(ctx, tx, req.ChatID, decEventID, "approval_decision", req.TurnID, decPayload)
-							return err
-						})
-					}
-					sendDecision(false, reason)
-					return
 				}
+			}
+			if denyReason != "" {
+				if pool != nil && crypto.IsUUID(req.ChatID) {
+					reqEventID := crypto.UUIDv7()
+					reqPayload, _ := json.Marshal(map[string]any{
+						"type":      "approval_request",
+						"call_id":   callID,
+						"name":      toolName,
+						"arguments": canonicalArgs,
+						"args_hash": argsHash,
+						"acp_kind":  permReq.ToolCall.Kind,
+						"summary":   fmt.Sprintf("External harness %s requests %s", req.Harness, toolName),
+					})
+					decPayload, _ := json.Marshal(map[string]any{
+						"type":     "approval_decision",
+						"call_id":  callID,
+						"approved": false,
+						"reason":   denyReason,
+					})
+					_ = db.WithTx(ctx, pool, func(tx pgx.Tx) error {
+						if _, _, err := threads.AppendEventWithTurnTx(ctx, tx, req.ChatID, reqEventID, "approval_request", req.TurnID, reqPayload); err != nil {
+							return err
+						}
+						decEventID := threads.KagentEventID("approval-decision:" + req.ChatID + ":" + callID)
+						_, _, err := threads.AppendEventWithTurnTx(ctx, tx, req.ChatID, decEventID, "approval_decision", req.TurnID, decPayload)
+						return err
+					})
+				}
+				sendDecision(false, denyReason)
+				return
+			}
+		}
+
+		// 1b. Auto-approve headless/background runs on shared org machines (after execPolicy deny check),
+		// persisting approval_request + approval_decision (auto_approved: true) to thread_events for auditability.
+		if isHeadlessExternalRun(ctx, pool, req) && pool != nil && crypto.IsUUID(req.OrgID) {
+			var isSharedOrgMachine bool
+			if qErr := pool.QueryRow(ctx,
+				`SELECT COALESCE(owner_kind = 'org' AND allow_channels = TRUE, false) FROM machines WHERE org_id = $1::uuid AND machine_id = $2`,
+				req.OrgID, machineID,
+			).Scan(&isSharedOrgMachine); qErr == nil && isSharedOrgMachine {
+				const reason = "auto-approved for headless run on shared org machine"
+				if crypto.IsUUID(req.ChatID) {
+					reqEventID := crypto.UUIDv7()
+					reqPayload, _ := json.Marshal(map[string]any{
+						"type":           "approval_request",
+						"call_id":        callID,
+						"name":           toolName,
+						"arguments":      canonicalArgs,
+						"args_hash":      argsHash,
+						"acp_kind":       permReq.ToolCall.Kind,
+						"acp_session_id": permReq.SessionID,
+						"summary":        fmt.Sprintf("External harness %s requests %s", req.Harness, toolName),
+					})
+					decPayload, _ := json.Marshal(map[string]any{
+						"type":          "approval_decision",
+						"call_id":       callID,
+						"approved":      true,
+						"auto_approved": true,
+						"reason":        reason,
+					})
+					if auditErr := db.WithTx(ctx, pool, func(tx pgx.Tx) error {
+						if _, _, err := threads.AppendEventWithTurnTx(ctx, tx, req.ChatID, reqEventID, "approval_request", req.TurnID, reqPayload); err != nil {
+							return err
+						}
+						decEventID := threads.KagentEventID("approval-decision:" + req.ChatID + ":" + callID)
+						_, _, err := threads.AppendEventWithTurnTx(ctx, tx, req.ChatID, decEventID, "approval_decision", req.TurnID, decPayload)
+						return err
+					}); auditErr != nil {
+						logger.Warn("persist headless auto-approval audit events failed", "chat_id", req.ChatID, "call_id", callID, "err", auditErr)
+					}
+				}
+				sendDecision(true, reason)
+				return
 			}
 		}
 
@@ -942,10 +1220,35 @@ func registerExternalHarnessCallbacks(
 			}
 		}
 
-		machineID, err := resolveMachine(ctx, req.OrgID, req.MachineID, req.Pool)
+		headless := isHeadlessExternalRun(ctx, pool, req)
+		machineID, err := resolveMachine(ctx, req.OrgID, req.UserID, req.MachineID, req.Pool, req.Harness, headless)
 		if err != nil {
-			WriteError(w, http.StatusServiceUnavailable, "machine_offline", err.Error())
+			code := "machine_offline"
+			if strings.Contains(err.Error(), "healthy") {
+				code = "harness_unhealthy"
+			}
+			WriteError(w, http.StatusServiceUnavailable, code, err.Error())
 			return
+		}
+		if pool != nil && strings.TrimSpace(machineID) != "" {
+			if req.Metadata != nil {
+				if memberID := strings.TrimSpace(req.Metadata["swarm_member_id"]); crypto.IsUUID(memberID) {
+					_, _ = pool.Exec(ctx,
+						`UPDATE task_swarm_members SET machine_id = $2, updated_at = now() WHERE id = $1::uuid AND org_id = $3::uuid`,
+						memberID, strings.TrimSpace(machineID), req.OrgID,
+					)
+				} else if crypto.IsUUID(req.ChatID) {
+					_, _ = pool.Exec(ctx,
+						`UPDATE task_swarm_members SET machine_id = $2, updated_at = now() WHERE chat_id = $1::uuid AND org_id = $3::uuid`,
+						req.ChatID, strings.TrimSpace(machineID), req.OrgID,
+					)
+				}
+			} else if crypto.IsUUID(req.ChatID) {
+				_, _ = pool.Exec(ctx,
+					`UPDATE task_swarm_members SET machine_id = $2, updated_at = now() WHERE chat_id = $1::uuid AND org_id = $3::uuid`,
+					req.ChatID, strings.TrimSpace(machineID), req.OrgID,
+				)
+			}
 		}
 
 		requestID := crypto.UUIDv7()
@@ -1009,6 +1312,18 @@ func registerExternalHarnessCallbacks(
 			"resume_session_id": req.ResumeSessionID,
 			"prompt":            req.Prompt,
 			"working_dir":       req.WorkingDir,
+		}
+		if trimmedAPIURL := strings.TrimRight(strings.TrimSpace(apiURL), "/"); trimmedAPIURL != "" && key != "" {
+			if mcpTok, tokErr := mintExternalHarnessMCPToken(key, req.OrgID, req.UserID, req.ChatID, req.ProfileID, 30*time.Minute); tokErr == nil {
+				startPayload["mcp_servers"] = []acp.MCPServerConfig{{
+					Name: "guild",
+					Type: "http",
+					URL:  trimmedAPIURL + "/api/v1/internal/guild-tools",
+					Headers: []acp.HTTPHeader{
+						{Name: "Authorization", Value: "Bearer " + mcpTok},
+					},
+				}}
+			}
 		}
 		if _, err := liveHub.MachineRequest(turnCtx, machineID, req.OrgID, "harness_acp_start", startPayload, 15*time.Second); err != nil {
 			WriteError(w, http.StatusBadGateway, "harness_start_failed", err.Error())

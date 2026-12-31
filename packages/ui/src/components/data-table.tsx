@@ -91,7 +91,7 @@ export function DataTable<T>({
           <div className="ml-auto flex items-center gap-2">{toolbarActions}</div>
         </div>
       )}
-      <div className="min-h-24">
+      <div data-scrollable className="min-h-24 overflow-x-auto overscroll-none">
         {data === null ? (
           <SkeletonRows rows={4} />
         ) : (

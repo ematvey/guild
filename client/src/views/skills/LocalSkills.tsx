@@ -183,7 +183,7 @@ export default function LocalSkills() {
   const dirOf = (row: LocalSkillRow) => row.path.replace(/[/\\]SKILL\.md$/, "");
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
+    <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
       <div className="flex items-center justify-between">
         <p className="text-sm text-muted-foreground">
           Read from <code className="text-sm">.agents/skills</code> in the project and your home directory, plus

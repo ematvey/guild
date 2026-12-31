@@ -462,8 +462,9 @@ func testHostedApprovalsAndTitles(t *testing.T, store *PGStore, input SubmitRequ
 	}, 5*time.Second, 50*time.Millisecond)
 	require.Equal(t, "Fixture Thread Title", title)
 	require.EqualValues(t, 1, titleCalls.Load())
-	require.NoError(t, store.Pool.QueryRow(ctx, `SELECT title IS NULL FROM chats WHERE id=$1`, childChat).Scan(&approved))
-	require.True(t, approved)
+	var childTitle string
+	require.NoError(t, store.Pool.QueryRow(ctx, `SELECT COALESCE(title, '') FROM chats WHERE id=$1`, childChat).Scan(&childTitle))
+	require.Regexp(t, `^general-[0-9]+$`, childTitle)
 
 	input.ChatID, input.MessageID, input.Text = crypto.UUIDv7(), crypto.UUIDv7(), "judge work"
 	_, err = store.Pool.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,title) VALUES($1,$2,$3,'Manual title')`, input.ChatID, input.OrgID, input.UserID)
@@ -1182,21 +1183,31 @@ func testPGStoreStepScopedSubagentsAndRoutineDelivery(t *testing.T, pool *pgxpoo
 	require.Equal(t, parentSubagentChat, target.ChatID)
 	require.Equal(t, req2.MessageID, target.TurnID)
 
-	var steerPath string
-	var steerBody SteerInput
+	type recordedReq struct {
+		path string
+		body []byte
+	}
+	var steerReqs []recordedReq
 	steerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		steerPath = r.URL.Path
 		raw, _ := io.ReadAll(r.Body)
-		_ = json.Unmarshal(raw, &steerBody)
+		steerReqs = append(steerReqs, recordedReq{path: r.URL.Path, body: raw})
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte("null"))
 	}))
 	defer steerSrv.Close()
 	steerAdapter := &TurnRuntimeAdapter{Ingress: NewIngressClient(steerSrv.URL), Store: store}
 	require.NoError(t, steerAdapter.SteerSubagent(ctx, parentSubID, "adjust continuation"))
-	require.Equal(t, "/"+chatService+"/"+parentSubagentChat+"/EnqueueSteer", steerPath)
+	require.Len(t, steerReqs, 2)
+	require.Equal(t, "/"+chatService+"/"+parentSubagentChat+"/EnqueueSteer", steerReqs[0].path)
+	var steerBody SteerInput
+	require.NoError(t, json.Unmarshal(steerReqs[0].body, &steerBody))
 	require.Empty(t, steerBody.TurnID)
 	require.Equal(t, "adjust continuation", steerBody.Text)
+	require.Equal(t, "/"+chatService+"/"+parentBase.ChatID+"/AppendPassiveEvent", steerReqs[1].path)
+	var passiveBody PassiveEventInput
+	require.NoError(t, json.Unmarshal(steerReqs[1].body, &passiveBody))
+	require.Equal(t, "worker_intervention", passiveBody.Source)
+	require.Equal(t, "[worker:"+parentSubID+"] human intervened: adjust continuation", passiveBody.Content)
 
 	require.NoError(t, store.Finish(ctx, req2, TurnResult{TurnID: req2.MessageID, Status: "completed", Text: "done"}))
 
