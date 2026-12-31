@@ -361,7 +361,7 @@ func (s *Store) UpsertConnected(ctx context.Context, in UpsertInput) (*UpsertOut
 			if existing.OrgID != in.OrgID {
 				return errForbidden("this machine belongs to another organization")
 			}
-			if existing.UserID != in.UserID {
+			if existing.UserID != "" && existing.UserID != in.UserID {
 				return errForbidden("this machine belongs to another user")
 			}
 			updated, err := scanMachine(tx.QueryRow(ctx,
