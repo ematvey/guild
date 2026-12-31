@@ -93,7 +93,13 @@ export interface ChannelMention {
 }
 
 /** Resource kind invalidated by a `workspace_sync` server frame. */
-export type WorkspaceSyncResource = "boards" | "swarms" | "team_executors" | "profile_memory" | "task_detail" | "board_statuses";
+export type WorkspaceSyncResource =
+  | "boards"
+  | "swarms"
+  | "team_executors"
+  | "profile_memory"
+  | "task_detail"
+  | "board_statuses";
 
 /** The 12 stream event variants. `live_frame.event` carries one. */
 export type StreamEvent =

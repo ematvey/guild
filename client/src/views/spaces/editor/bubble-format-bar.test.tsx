@@ -14,13 +14,7 @@ afterEach(() => {
 });
 
 vi.mock("@tiptap/react/menus", () => ({
-  BubbleMenu: ({
-    children,
-    options,
-  }: {
-    children: React.ReactNode;
-    options?: { onHide?: () => void };
-  }) => {
+  BubbleMenu: ({ children, options }: { children: React.ReactNode; options?: { onHide?: () => void } }) => {
     capturedBubbleMenuOptions = options;
     seenBubbleMenuOptions.push(options);
     return <div data-testid="bubble-menu">{children}</div>;

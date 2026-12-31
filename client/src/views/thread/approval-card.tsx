@@ -264,7 +264,10 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
         {detailsOpen && hasDetails && (
           <div className="space-y-2 rounded-lg border border-border/60 bg-muted/40 p-2.5">
             {commandLine !== null && (
-              <pre data-scrollable className="overflow-x-auto whitespace-pre-wrap rounded-md bg-muted px-2.5 py-2 font-mono text-sm leading-relaxed text-foreground/90">
+              <pre
+                data-scrollable
+                className="overflow-x-auto whitespace-pre-wrap rounded-md bg-muted px-2.5 py-2 font-mono text-sm leading-relaxed text-foreground/90"
+              >
                 <span className="select-none text-muted-foreground/60">$ </span>
                 {commandLine}
               </pre>
@@ -272,7 +275,10 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
             <div className="space-y-1">
               <div className="font-mono text-sm text-muted-foreground">{a.name}</div>
               {prettyArgs && prettyArgs.trim() !== "" && prettyArgs.trim() !== "{}" && (
-                <pre data-scrollable className="max-h-48 overflow-y-auto whitespace-pre-wrap font-mono text-sm text-muted-foreground">
+                <pre
+                  data-scrollable
+                  className="max-h-48 overflow-y-auto whitespace-pre-wrap font-mono text-sm text-muted-foreground"
+                >
                   {prettyArgs}
                 </pre>
               )}

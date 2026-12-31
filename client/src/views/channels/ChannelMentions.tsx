@@ -37,11 +37,7 @@ import { Icon, type IconData } from "@guild/ui/components/icon";
 import { Avatar } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuTrigger,
-} from "@guild/ui/components/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@guild/ui/components/dropdown-menu";
 import type { WorkProfile } from "@guild/wire/rest";
 import { listChannelMembers, type ChannelMember, type ChannelSummary } from "../../lib/api/channels";
 import { listAccessPeople } from "../access/access-api";
@@ -127,8 +123,7 @@ export function resolveComposerEntityTags(text: string, entities: EntityTagTarge
   const codeRe = /```[\s\S]*?```|`[^`\n]+`/g;
   let out = "";
   let cursor = 0;
-  let m: RegExpExecArray | null;
-  while ((m = codeRe.exec(text)) !== null) {
+  for (const m of text.matchAll(codeRe)) {
     if (m.index > cursor) out += replacePlain(text.slice(cursor, m.index));
     out += m[0];
     cursor = m.index + m[0].length;
@@ -286,11 +281,7 @@ export function useChannelMentions({
       const channelOpts: ChannelMentionOption[] = [];
       for (const ch of channels ?? []) {
         if (ch.archived) continue;
-        if (
-          q === "" ||
-          ch.name.toLowerCase().includes(q) ||
-          ch.topic.toLowerCase().includes(q)
-        ) {
+        if (q === "" || ch.name.toLowerCase().includes(q) || ch.topic.toLowerCase().includes(q)) {
           const memberLabel = `${ch.member_count} ${ch.member_count === 1 ? "member" : "members"}`;
           channelOpts.push({
             id: `channel:${ch.id}`,
@@ -345,12 +336,7 @@ export function useChannelMentions({
           handle,
           insertText: `@${handle} `,
           entityPath: `/mention/person/${encodeURIComponent(person.id)}`,
-          secondary:
-            person.access_level === "owner"
-              ? "Owner"
-              : email && email !== display
-                ? email
-                : undefined,
+          secondary: person.access_level === "owner" ? "Owner" : email && email !== display ? email : undefined,
           avatarUrl: person.avatar_url ?? null,
         });
       }
@@ -359,11 +345,7 @@ export function useChannelMentions({
     const projectOpts: ChannelMentionOption[] = [];
     for (const proj of projects ?? []) {
       const desc = proj.description?.trim() ?? "";
-      if (
-        q === "" ||
-        proj.name.toLowerCase().includes(q) ||
-        desc.toLowerCase().includes(q)
-      ) {
+      if (q === "" || proj.name.toLowerCase().includes(q) || desc.toLowerCase().includes(q)) {
         projectOpts.push({
           id: `project:${proj.id}`,
           kind: "project",
@@ -378,20 +360,14 @@ export function useChannelMentions({
     const spaceOpts: ChannelMentionOption[] = [];
     for (const space of spaces) {
       const desc = space.description?.trim() ?? "";
-      if (
-        q === "" ||
-        space.name.toLowerCase().includes(q) ||
-        desc.toLowerCase().includes(q)
-      ) {
+      if (q === "" || space.name.toLowerCase().includes(q) || desc.toLowerCase().includes(q)) {
         spaceOpts.push({
           id: `space:${space.id}`,
           kind: "space",
           label: space.name,
           insertText: `@${space.name} `,
           entityPath: `/spaces/${encodeURIComponent(space.id)}`,
-          secondary:
-            desc ||
-            `${space.document_count} ${space.document_count === 1 ? "document" : "documents"}`,
+          secondary: desc || `${space.document_count} ${space.document_count === 1 ? "document" : "documents"}`,
         });
       }
     }
@@ -591,9 +567,7 @@ export function useChannelMentions({
         if (start === end) {
           const spans = findComposerHighlightSpans(draft, profiles, people, channels, allMentionEntityNames);
           const hit = spans.find((s) =>
-            event.key === "Backspace"
-              ? start > s.start && start <= s.end
-              : start >= s.start && start < s.end,
+            event.key === "Backspace" ? start > s.start && start <= s.end : start >= s.start && start < s.end,
           );
           if (hit) {
             event.preventDefault();
@@ -609,7 +583,21 @@ export function useChannelMentions({
       }
       return false;
     },
-    [trigger, options, activeIndex, selectOption, cursorPos, draft, profiles, people, channels, allMentionEntityNames, setDraft, setCursorPos, focusAndResize],
+    [
+      trigger,
+      options,
+      activeIndex,
+      selectOption,
+      cursorPos,
+      draft,
+      profiles,
+      people,
+      channels,
+      allMentionEntityNames,
+      setDraft,
+      setCursorPos,
+      focusAndResize,
+    ],
   );
 
   const resetDismissed = useCallback(() => {
@@ -643,13 +631,7 @@ const SECTION_LABELS: Record<ChannelMentionKind, string> = {
 
 function OptionLeadingIcon({ option }: { option: ChannelMentionOption }) {
   if (option.kind === "person") {
-    return (
-      <Avatar
-        src={option.avatarUrl}
-        name={option.label}
-        className="size-5 shrink-0 text-3xs"
-      />
-    );
+    return <Avatar src={option.avatarUrl} name={option.label} className="size-5 shrink-0 text-3xs" />;
   }
   const icon =
     option.kind === "agent"
@@ -737,9 +719,7 @@ export function ChannelMentionPopover({
           <div key={option.id}>
             {showHeader && (
               <div
-                className={`px-2.5 pb-0.5 text-3xs font-medium text-muted-foreground ${
-                  idx > 0 ? "pt-1.5" : "pt-0.5"
-                }`}
+                className={`px-2.5 pb-0.5 text-3xs font-medium text-muted-foreground ${idx > 0 ? "pt-1.5" : "pt-0.5"}`}
               >
                 {SECTION_LABELS[option.kind]}
               </div>
@@ -790,12 +770,10 @@ const SKIP_MENTION_PARENTS = new Set(["code", "inlineCode", "link", "linkReferen
 const ENTITY_TOKEN_RE = /(^|\s)([@#][\p{L}\p{N}](?:[\p{L}\p{N}_-]*|\.(?=[\p{L}\p{N}_-]))*)/gu;
 
 function splitTextEntities(value: string): MdastNode[] | null {
-  ENTITY_TOKEN_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
   let lastIndex = 0;
   let nodes: MdastNode[] | null = null;
 
-  while ((match = ENTITY_TOKEN_RE.exec(value)) !== null) {
+  for (const match of value.matchAll(ENTITY_TOKEN_RE)) {
     const leading = match[1] ?? "";
     const token = match[2] ?? "";
     const tokenStart = match.index + leading.length;
@@ -809,9 +787,7 @@ function splitTextEntities(value: string): MdastNode[] | null {
       type: isMention ? "channelMention" : "channelReference",
       data: {
         hName: "span",
-        hProperties: isMention
-          ? { "data-channel-mention": identifier }
-          : { "data-channel-ref": identifier },
+        hProperties: isMention ? { "data-channel-mention": identifier } : { "data-channel-ref": identifier },
       },
       children: [{ type: "text", value: token }],
     });
@@ -1013,9 +989,7 @@ function AgentMentionCard({
             </FadeText>
           </div>
         </div>
-        {description && (
-          <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{description}</p>
-        )}
+        {description && <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{description}</p>}
         {onMention && (
           <Button
             type="button"
@@ -1065,12 +1039,7 @@ function PersonMentionCard({
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-72 p-3">
         <div className="flex items-start gap-2.5">
-          <Avatar
-            src={member.avatar_url}
-            name={display}
-            email={member.email}
-            className="size-9 shrink-0 text-xs"
-          />
+          <Avatar src={member.avatar_url} name={display} email={member.email} className="size-9 shrink-0 text-xs" />
           <div className="min-w-0 flex-1">
             <FadeText as="div" className="text-sm font-semibold text-foreground">
               {display}
@@ -1104,9 +1073,7 @@ function PersonMentionCard({
 
 function findMatchingProfile(profiles: WorkProfile[], handle: string): WorkProfile | undefined {
   const lower = handle.toLowerCase();
-  return profiles.find(
-    (p) => p.slug.toLowerCase() === lower || p.label.toLowerCase() === lower,
-  );
+  return profiles.find((p) => p.slug.toLowerCase() === lower || p.label.toLowerCase() === lower);
 }
 
 function findMatchingMember(members: ChannelMember[], handle: string): ChannelMember | undefined {
@@ -1150,8 +1117,7 @@ export function ChannelAuthorTrigger({
   const { profiles } = useWorkProfiles();
 
   if (authorProfileId) {
-    const profile =
-      profiles.find((p) => p.id === authorProfileId) ??
+    const profile = profiles.find((p) => p.id === authorProfileId) ??
       findMatchingProfile(profiles, authorLabel) ?? {
         id: authorProfileId,
         slug: authorLabel.toLowerCase().replace(/\s+/g, "-"),
@@ -1169,8 +1135,7 @@ export function ChannelAuthorTrigger({
     );
   }
 
-  const member =
-    (authorUserId ? members.find((m) => m.id === authorUserId) : undefined) ??
+  const member = (authorUserId ? members.find((m) => m.id === authorUserId) : undefined) ??
     findMatchingMember(members, authorLabel) ?? {
       id: authorUserId ?? authorLabel,
       label: authorLabel,
@@ -1305,11 +1270,7 @@ export function ChannelMessageBody({
               }}
               className={INLINE_ENTITY_LINK_CLASS}
             >
-              <Icon
-                icon={Task01Icon}
-                className={INLINE_ENTITY_ICON_CLASS}
-                aria-hidden="true"
-              />
+              <Icon icon={Task01Icon} className={INLINE_ENTITY_ICON_CLASS} aria-hidden="true" />
               {taskKey && (
                 <span
                   className={`font-mono text-[0.9em] tabular-nums ${
@@ -1319,11 +1280,7 @@ export function ChannelMessageBody({
                   {taskKey}
                 </span>
               )}
-              {taskTitle ? (
-                <span>{taskTitle}</span>
-              ) : !taskKey ? (
-                <span>{children}</span>
-              ) : null}
+              {taskTitle ? <span>{taskTitle}</span> : !taskKey ? <span>{children}</span> : null}
             </a>
           );
         }
@@ -1337,13 +1294,12 @@ export function ChannelMessageBody({
                 : "";
           const display = rawLabel.startsWith("@") ? rawLabel : `@${rawLabel}`;
           if (mentionObj.kind === "agent") {
-            const profile =
-              profiles.find((p) => p.id === mentionObj.id) ?? {
-                id: mentionObj.id,
-                slug: display.replace(/^@/, "").toLowerCase().replace(/\s+/g, "-"),
-                label: display.replace(/^@/, ""),
-                description: "",
-              };
+            const profile = profiles.find((p) => p.id === mentionObj.id) ?? {
+              id: mentionObj.id,
+              slug: display.replace(/^@/, "").toLowerCase().replace(/\s+/g, "-"),
+              label: display.replace(/^@/, ""),
+              description: "",
+            };
             return (
               <AgentMentionCard
                 profile={profile}
@@ -1353,14 +1309,13 @@ export function ChannelMessageBody({
               />
             );
           }
-          const member =
-            members.find((m) => m.id === mentionObj.id) ?? {
-              id: mentionObj.id,
-              label: display.replace(/^@/, ""),
-              email: "",
-              avatar_url: null,
-              access_level: "read" as const,
-            };
+          const member = members.find((m) => m.id === mentionObj.id) ?? {
+            id: mentionObj.id,
+            label: display.replace(/^@/, ""),
+            email: "",
+            avatar_url: null,
+            access_level: "read" as const,
+          };
           return (
             <PersonMentionCard
               member={member}
@@ -1420,41 +1375,27 @@ export function ChannelMessageBody({
           const rawText = `@${mentionHandle}`;
           const profile = findMatchingProfile(profiles, mentionHandle);
           if (profile) {
-            return (
-              <AgentMentionCard
-                profile={profile}
-                rawText={rawText}
-                onMention={onMention}
-              />
-            );
+            return <AgentMentionCard profile={profile} rawText={rawText} onMention={onMention} />;
           }
           const member = findMatchingMember(members, mentionHandle);
           if (member) {
-            return (
-              <PersonMentionCard
-                member={member}
-                rawText={rawText}
-                onMention={onMention}
-              />
-            );
+            return <PersonMentionCard member={member} rawText={rawText} onMention={onMention} />;
           }
           const lower = mentionHandle.toLowerCase();
           if (lower === "channel" || lower === "here") {
             return (
               <span
                 data-entity-kind="broadcast"
-                title={lower === "channel" ? "Notifies everyone in this channel" : "Notifies active members in this channel"}
+                title={
+                  lower === "channel" ? "Notifies everyone in this channel" : "Notifies active members in this channel"
+                }
                 className="font-medium text-foreground"
               >
                 {rawText}
               </span>
             );
           }
-          return (
-            <span className="font-medium text-foreground">
-              {rawText}
-            </span>
-          );
+          return <span className="font-medium text-foreground">{rawText}</span>;
         }
 
         const channelRefName = rest["data-channel-ref"];
@@ -1494,11 +1435,7 @@ export function ChannelMessageBody({
 
   if (body.trim() === "") return null;
   return (
-    <MessageMarkdown
-      remarkPlugins={CHANNEL_MD_PLUGINS}
-      components={components}
-      className={className}
-    >
+    <MessageMarkdown remarkPlugins={CHANNEL_MD_PLUGINS} components={components} className={className}>
       {body}
     </MessageMarkdown>
   );
@@ -1526,9 +1463,9 @@ export function findComposerHighlightSpans(
   // Match multi-word entity & mention names FIRST (longest match wins) so
   // "@Factory Coder (Pi ACP)" or "@Alice Example" is one atomic span rather than
   // getting truncated at the first space.
-  const cleanEntityNames = Array.from(
-    new Set(entityNames.map((n) => n.trim()).filter((n) => n.length > 0)),
-  ).sort((a, b) => b.length - a.length);
+  const cleanEntityNames = Array.from(new Set(entityNames.map((n) => n.trim()).filter((n) => n.length > 0))).sort(
+    (a, b) => b.length - a.length,
+  );
 
   if (cleanEntityNames.length > 0) {
     const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1536,8 +1473,7 @@ export function findComposerHighlightSpans(
       `(^|[\\s(])(@(?:${cleanEntityNames.map(escapeRe).join("|")}))(?=$|[\\s.,!?:;)\\]])`,
       "gi",
     );
-    let em: RegExpExecArray | null;
-    while ((em = entityRe.exec(draft)) !== null) {
+    for (const em of draft.matchAll(entityRe)) {
       const start = em.index + (em[1]?.length ?? 0);
       const end = start + (em[2]?.length ?? 0);
       const overlaps = spans.some((s) => start < s.end && end > s.start);
@@ -1545,9 +1481,7 @@ export function findComposerHighlightSpans(
     }
   }
 
-  COMPOSER_TOKEN_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = COMPOSER_TOKEN_RE.exec(draft)) !== null) {
+  for (const match of draft.matchAll(COMPOSER_TOKEN_RE)) {
     const full = match[0];
     const linkPath = match[1];
     const leading = match[2] ?? "";
@@ -1656,10 +1590,7 @@ export function ChannelComposerBackdrop({
     >
       {segments.map((seg) =>
         seg.highlighted ? (
-          <mark
-            key={seg.key}
-            className="rounded bg-primary/15 text-transparent ring-1 ring-inset ring-primary/25"
-          >
+          <mark key={seg.key} className="rounded bg-primary/15 text-transparent ring-1 ring-inset ring-primary/25">
             {seg.text}
           </mark>
         ) : (

@@ -6,7 +6,15 @@
 // - Drag-resizable right-hand Properties inspector rail with ghost dropdown
 //   pickers, concrete MCP/tool configuration, and explicit Save / Revert.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import {
   Add01Icon,
   ArrowDown01Icon,
@@ -88,7 +96,7 @@ type AgentHealthStatus = {
   reason?: string;
 };
 
-type ExecutorHarnessCompatibility = {
+type ExecutorHarnessSupport = {
   compatible: boolean;
   reason?: string;
   harnessInfo?: HarnessHealthInfo;
@@ -109,10 +117,7 @@ function formatHarnessUnhealthyReason(h: HarnessHealthInfo): string {
   }
 }
 
-function getExecutorHarnessCompatibility(
-  executor: TeamExecutor,
-  harnessName: string,
-): ExecutorHarnessCompatibility {
+function getExecutorHarnessSupport(executor: TeamExecutor, harnessName: string): ExecutorHarnessSupport {
   if (!executor.online) {
     return { compatible: false, reason: "Offline" };
   }
@@ -174,10 +179,8 @@ function getAgentHealth(
   }
   const poolKey = (profile.machine_pool ?? "").trim();
   if (!poolKey) {
-    const hasCompatible = executors.some(
-      (ex) => getExecutorHarnessCompatibility(ex, harnessName).compatible,
-    );
-    if (hasCompatible) {
+    const hasSupportingExecutor = executors.some((ex) => getExecutorHarnessSupport(ex, harnessName).compatible);
+    if (hasSupportingExecutor) {
       return { healthy: true };
     }
     return {
@@ -189,7 +192,7 @@ function getAgentHealth(
   if (!executor || !executor.online) {
     return { healthy: false, reason: "machine offline" };
   }
-  const compat = getExecutorHarnessCompatibility(executor, harnessName);
+  const compat = getExecutorHarnessSupport(executor, harnessName);
   if (!compat.compatible) {
     return { healthy: false, reason: compat.reason || "harness unavailable" };
   }
@@ -403,15 +406,7 @@ function buildPayload(draft: AgentDraft, base: ProfileRow | null): UpsertProfile
   };
 }
 
-function PropertyRow({
-  label,
-  title,
-  children,
-}: {
-  label: string;
-  title?: string;
-  children: React.ReactNode;
-}) {
+function PropertyRow({ label, title, children }: { label: string; title?: string; children: React.ReactNode }) {
   return (
     <div className="grid grid-cols-[104px_1fr] items-center gap-2 py-1 text-sm">
       <span title={title} className="text-xs text-muted-foreground">
@@ -488,10 +483,7 @@ export function AgentsWorkspacePage({
   const [refreshingExecutors, setRefreshingExecutors] = useState(false);
   const [swarms, setSwarms] = useState<AgentSwarm[]>([]);
   const [swarmsLoaded, setSwarmsLoaded] = useState(false);
-  const swarmIdFromRoute =
-    profileId && profileId.startsWith("swarm:")
-      ? profileId.slice("swarm:".length)
-      : null;
+  const swarmIdFromRoute = profileId && profileId.startsWith("swarm:") ? profileId.slice("swarm:".length) : null;
   const effectiveProfileId = profileId && profileId.startsWith("swarm:") ? null : profileId;
   const [selectedSwarmId, setSelectedSwarmId] = useState<string | null>(swarmIdFromRoute);
   const syncedSwarms = useSyncedSwarms();
@@ -695,7 +687,7 @@ export function AgentsWorkspacePage({
     () =>
       !effectiveProfileId || isCreating
         ? null
-        : profiles.find((p) => p.id === effectiveProfileId || p.slug === effectiveProfileId) ?? null,
+        : (profiles.find((p) => p.id === effectiveProfileId || p.slug === effectiveProfileId) ?? null),
     [effectiveProfileId, isCreating, profiles],
   );
 
@@ -827,10 +819,9 @@ export function AgentsWorkspacePage({
             description: "No new durable facts found since the last dream.",
           });
         } else {
-          toast.success(
-            `Memory updated (${changed} ${changed === 1 ? "note" : "notes"})`,
-            { description: run.summary || undefined },
-          );
+          toast.success(`Memory updated (${changed} ${changed === 1 ? "note" : "notes"})`, {
+            description: run.summary || undefined,
+          });
         }
       }
     } catch (err) {
@@ -840,10 +831,7 @@ export function AgentsWorkspacePage({
     }
   };
 
-  const isDirty = useMemo(
-    () => JSON.stringify(draft) !== JSON.stringify(savedDraft),
-    [draft, savedDraft],
-  );
+  const isDirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(savedDraft), [draft, savedDraft]);
   const isDirtyRef = useRef(isDirty);
   isDirtyRef.current = isDirty;
   const loadedProfileKeyRef = useRef<string | null>(null);
@@ -960,7 +948,7 @@ export function AgentsWorkspacePage({
       const seen = new Set<string>();
       const union: string[] = [];
       for (const ex of executors) {
-        const compat = getExecutorHarnessCompatibility(ex, harnessName);
+        const compat = getExecutorHarnessSupport(ex, harnessName);
         if (!compat.compatible || !compat.harnessInfo?.models) continue;
         for (const m of compat.harnessInfo.models) {
           if (!m || seen.has(m)) continue;
@@ -972,7 +960,7 @@ export function AgentsWorkspacePage({
     }
 
     if (!selectedExecutor) return [];
-    const compat = getExecutorHarnessCompatibility(selectedExecutor, harnessName);
+    const compat = getExecutorHarnessSupport(selectedExecutor, harnessName);
     if (!compat.compatible || !compat.harnessInfo?.models) return [];
     return compat.harnessInfo.models;
   }, [isExternalRuntime, draft.external_harness, draft.machine_pool, executors, selectedExecutor]);
@@ -1077,7 +1065,7 @@ export function AgentsWorkspacePage({
     const isCreatingSwarm = selectedSwarmId === "new";
     const activeSwarm = isCreatingSwarm
       ? null
-      : swarms.find((s) => s.id === selectedSwarmId || s.slug === selectedSwarmId) ?? null;
+      : (swarms.find((s) => s.id === selectedSwarmId || s.slug === selectedSwarmId) ?? null);
     return (
       <SwarmEditorPanel
         swarm={activeSwarm}
@@ -1214,10 +1202,7 @@ export function AgentsWorkspacePage({
                         if (isExternal && p.external_harness) {
                           metaItems.push(
                             <span key="harness" className="inline-flex items-center gap-1">
-                              <HarnessIcon
-                                harness={p.external_harness}
-                                className="size-3.5 shrink-0"
-                              />
+                              <HarnessIcon harness={p.external_harness} className="size-3.5 shrink-0" />
                               <span>{formatHarnessName(p.external_harness)}</span>
                             </span>,
                           );
@@ -1289,9 +1274,7 @@ export function AgentsWorkspacePage({
                 )}
               </div>
               {swarms.length > 0 && (
-                <span className="text-xs text-muted-foreground/70 tabular-nums">
-                  {swarms.length}
-                </span>
+                <span className="text-xs text-muted-foreground/70 tabular-nums">{swarms.length}</span>
               )}
             </div>
 
@@ -1345,9 +1328,7 @@ export function AgentsWorkspacePage({
                       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                         <div className="flex min-w-0 items-center gap-2">
                           <FadeText className="text-sm font-medium text-foreground">{s.label}</FadeText>
-                          <span className="shrink-0 font-mono text-xs text-muted-foreground/75">
-                            @{s.slug}
-                          </span>
+                          <span className="shrink-0 font-mono text-xs text-muted-foreground/75">@{s.slug}</span>
                           {s.description && (
                             <FadeText className="hidden min-w-0 text-xs text-muted-foreground md:block">
                               {s.description}
@@ -1358,8 +1339,7 @@ export function AgentsWorkspacePage({
                           <span>{leadName}</span>
                           <span aria-hidden="true">·</span>
                           <span className="tabular-nums">
-                            {participantCount}{" "}
-                            {participantCount === 1 ? "participant" : "participants"}
+                            {participantCount} {participantCount === 1 ? "participant" : "participants"}
                           </span>
                         </div>
                       </div>
@@ -1414,8 +1394,7 @@ export function AgentsWorkspacePage({
   const showPersistentThread = isPersistent && Boolean(selectedProfile?.singleton_chat_id);
   const linkedSpaces = spaces.filter((s) => draft.default_space_ids.includes(s.id));
   const selectedCadenceLabel =
-    DREAM_CADENCES.find((c) => c.hours === draft.dream_interval_hours)?.label ??
-    `Every ${draft.dream_interval_hours}h`;
+    DREAM_CADENCES.find((c) => c.hours === draft.dream_interval_hours)?.label ?? `Every ${draft.dream_interval_hours}h`;
 
   const selectedMachineLabel = draft.machine_pool.trim()
     ? selectedExecutor?.label || selectedExecutor?.device_name || draft.machine_pool
@@ -1560,10 +1539,7 @@ export function AgentsWorkspacePage({
         className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-none lg:flex-row lg:overflow-hidden"
       >
         {/* Left: borderless document canvas */}
-        <div
-          data-scrollable
-          className="px-6 py-7 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:overscroll-none lg:px-10"
-        >
+        <div data-scrollable className="px-6 py-7 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:overscroll-none lg:px-10">
           <div className="mx-auto max-w-3xl space-y-6">
             {/* Inline borderless title + @handle + summary */}
             <div className="space-y-1.5">
@@ -1686,7 +1662,10 @@ export function AgentsWorkspacePage({
           >
             {/* Persistence & Runtime */}
             <div className="space-y-0.5">
-              <PropertyRow label="Persistence" title="Whether this agent keeps one infinite thread or starts fresh per task">
+              <PropertyRow
+                label="Persistence"
+                title="Whether this agent keeps one infinite thread or starts fresh per task"
+              >
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <button
@@ -1699,9 +1678,7 @@ export function AgentsWorkspacePage({
                           isPersistent ? "bg-emerald-500" : "bg-muted-foreground/50"
                         }`}
                       />
-                      <FadeText className="flex-1">
-                        {isPersistent ? "Persistent" : "Per-task"}
-                      </FadeText>
+                      <FadeText className="flex-1">{isPersistent ? "Persistent" : "Per-task"}</FadeText>
                     </button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start" className="w-60">
@@ -1715,11 +1692,7 @@ export function AgentsWorkspacePage({
                       </div>
                       {isPersistent && <Icon icon={Tick02Icon} className="size-3.5" />}
                     </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onSelect={() =>
-                        patchProperty((prev) => ({ ...prev, session_mode: "per_task" }))
-                      }
-                    >
+                    <DropdownMenuItem onSelect={() => patchProperty((prev) => ({ ...prev, session_mode: "per_task" }))}>
                       <span className="size-1.5 rounded-full bg-muted-foreground/50" />
                       <div className="flex-1">
                         <div className="text-xs font-medium">Per-task (Fresh per job)</div>
@@ -1753,9 +1726,7 @@ export function AgentsWorkspacePage({
                       className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50 disabled:opacity-70"
                     >
                       <Icon icon={CpuIcon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                      <FadeText className="flex-1">
-                        {isExternalRuntime ? "External harness" : "Guild"}
-                      </FadeText>
+                      <FadeText className="flex-1">{isExternalRuntime ? "External harness" : "Guild"}</FadeText>
                     </button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start" className="w-56">
@@ -1771,7 +1742,9 @@ export function AgentsWorkspacePage({
                     >
                       <div className="flex-1">
                         <div className="text-xs font-medium">Guild</div>
-                        <div className="text-2xs text-muted-foreground">Guild hosted runtime with persistent thread</div>
+                        <div className="text-2xs text-muted-foreground">
+                          Guild hosted runtime with persistent thread
+                        </div>
                       </div>
                       {!isExternalRuntime && <Icon icon={Tick02Icon} className="size-3.5" />}
                     </DropdownMenuItem>
@@ -1807,15 +1780,9 @@ export function AgentsWorkspacePage({
                             disabled={!isAdmin}
                             className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50 disabled:opacity-50"
                           >
-                            <HarnessIcon
-                              harness={draft.external_harness || "guild"}
-                              className="size-3.5 shrink-0"
-                            />
+                            <HarnessIcon harness={draft.external_harness || "guild"} className="size-3.5 shrink-0" />
                             {draft.external_harness && !draftHealth.healthy && (
-                              <span
-                                className="size-1.5 shrink-0 rounded-full bg-amber-500"
-                                aria-hidden="true"
-                              />
+                              <span className="size-1.5 shrink-0 rounded-full bg-amber-500" aria-hidden="true" />
                             )}
                             <FadeText className="flex-1">{selectedHarnessLabel}</FadeText>
                           </button>
@@ -1840,21 +1807,21 @@ export function AgentsWorkspacePage({
                                         prev.machine_pool.trim() &&
                                         (() => {
                                           const ex = findExecutorByPool(executors, prev.machine_pool);
-                                          return ex ? getExecutorHarnessCompatibility(ex, h.harness).compatible : false;
+                                          return ex ? getExecutorHarnessSupport(ex, h.harness).compatible : false;
                                         })()
                                           ? prev.machine_pool
                                           : "";
                                       const nextModels = new Set<string>();
                                       if (!nextMachinePool) {
                                         for (const ex of executors) {
-                                          const c = getExecutorHarnessCompatibility(ex, h.harness);
+                                          const c = getExecutorHarnessSupport(ex, h.harness);
                                           if (c.compatible && c.harnessInfo?.models) {
                                             for (const m of c.harnessInfo.models) nextModels.add(m);
                                           }
                                         }
                                       } else {
                                         const ex = findExecutorByPool(executors, nextMachinePool);
-                                        const c = ex ? getExecutorHarnessCompatibility(ex, h.harness) : null;
+                                        const c = ex ? getExecutorHarnessSupport(ex, h.harness) : null;
                                         if (c?.compatible && c.harnessInfo?.models) {
                                           for (const m of c.harnessInfo.models) nextModels.add(m);
                                         }
@@ -1870,10 +1837,7 @@ export function AgentsWorkspacePage({
                                 >
                                   <HarnessIcon harness={h.harness} className="size-3.5 shrink-0" />
                                   {!hasHealthy && (
-                                    <span
-                                      className="size-1.5 shrink-0 rounded-full bg-amber-500"
-                                      aria-hidden="true"
-                                    />
+                                    <span className="size-1.5 shrink-0 rounded-full bg-amber-500" aria-hidden="true" />
                                   )}
                                   <div className="min-w-0 flex-1">
                                     <div className="text-xs font-medium">{h.displayName}</div>
@@ -1922,7 +1886,7 @@ export function AgentsWorkspacePage({
                           {draft.machine_pool.trim() !== "" && selectedExecutor && (
                             <span
                               className={`size-1.5 shrink-0 rounded-full ${
-                                getExecutorHarnessCompatibility(selectedExecutor, draft.external_harness).compatible
+                                getExecutorHarnessSupport(selectedExecutor, draft.external_harness).compatible
                                   ? "bg-emerald-500"
                                   : "bg-amber-500"
                               }`}
@@ -1949,9 +1913,7 @@ export function AgentsWorkspacePage({
                               Auto-route to any online machine with this harness
                             </div>
                           </div>
-                          {draft.machine_pool.trim() === "" && (
-                            <Icon icon={Tick02Icon} className="size-3.5 shrink-0" />
-                          )}
+                          {draft.machine_pool.trim() === "" && <Icon icon={Tick02Icon} className="size-3.5 shrink-0" />}
                         </DropdownMenuItem>
                         <DropdownMenuSeparator />
                         {executors.length === 0 ? (
@@ -1960,7 +1922,7 @@ export function AgentsWorkspacePage({
                           executors.map((ex) => {
                             const exKey = ex.pool || ex.machine_id;
                             const exName = ex.label || ex.device_name || ex.machine_id;
-                            const compat = getExecutorHarnessCompatibility(ex, draft.external_harness);
+                            const compat = getExecutorHarnessSupport(ex, draft.external_harness);
                             const isSelected =
                               draft.machine_pool.trim() !== "" && selectedExecutor?.machine_id === ex.machine_id;
                             const installedCount = (ex.harnesses ?? []).filter(
@@ -1975,10 +1937,9 @@ export function AgentsWorkspacePage({
                                   patchProperty((prev) => ({
                                     ...prev,
                                     machine_pool: exKey,
-                                    model_route:
-                                      compat.harnessInfo?.models?.includes(prev.model_route)
-                                        ? prev.model_route
-                                        : "",
+                                    model_route: compat.harnessInfo?.models?.includes(prev.model_route)
+                                      ? prev.model_route
+                                      : "",
                                   }));
                                 }}
                               >
@@ -2139,11 +2100,13 @@ export function AgentsWorkspacePage({
                       disabled={!isAdmin}
                       className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50 disabled:opacity-70"
                     >
-                      <Icon icon={Layers01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      <Icon
+                        icon={Layers01Icon}
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
                       <FadeText className="flex-1">
-                        {linkedSpaces.length === 0
-                          ? "None"
-                          : linkedSpaces.map((s) => s.name).join(", ")}
+                        {linkedSpaces.length === 0 ? "None" : linkedSpaces.map((s) => s.name).join(", ")}
                       </FadeText>
                     </button>
                   </DropdownMenuTrigger>
@@ -2196,7 +2159,11 @@ export function AgentsWorkspacePage({
                         disabled={!isAdmin}
                         className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50 disabled:opacity-70"
                       >
-                        <Icon icon={PlugSocketIcon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        <Icon
+                          icon={PlugSocketIcon}
+                          className="size-3.5 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
                         <FadeText className="flex-1">{currentMcpMode.label}</FadeText>
                       </button>
                     </DropdownMenuTrigger>
@@ -2266,7 +2233,10 @@ export function AgentsWorkspacePage({
 
                 {draft.mcp_mode !== "none" && (
                   <>
-                    <PropertyRow label="Allow tools" title="Comma-separated tool patterns (e.g. gitlab:*, channel_task_*)">
+                    <PropertyRow
+                      label="Allow tools"
+                      title="Comma-separated tool patterns (e.g. gitlab:*, channel_task_*)"
+                    >
                       <input
                         type="text"
                         value={draft.tool_allowlist_csv}
@@ -2352,9 +2322,7 @@ export function AgentsWorkspacePage({
                           }`}
                         />
                         <FadeText className="flex-1 text-foreground/90">{m.name}</FadeText>
-                        <span className="text-2xs text-muted-foreground">
-                          {m.connected ? "online" : "offline"}
-                        </span>
+                        <span className="text-2xs text-muted-foreground">{m.connected ? "online" : "offline"}</span>
                       </div>
                     ))}
                   </div>

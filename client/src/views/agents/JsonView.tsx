@@ -101,7 +101,10 @@ export function JsonView({
           </button>
         </div>
       )}
-      <div data-scrollable className={cn("overflow-auto p-3 font-mono text-sm leading-snug text-foreground", maxHeight)}>
+      <div
+        data-scrollable
+        className={cn("overflow-auto p-3 font-mono text-sm leading-snug text-foreground", maxHeight)}
+      >
         <JsonNode value={parsed} depth={0} name={null} arrayIndex={false} isLast mode={mode} revision={revision} />
       </div>
     </div>

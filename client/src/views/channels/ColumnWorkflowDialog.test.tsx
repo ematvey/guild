@@ -10,9 +10,7 @@ const mockUpsertBoardStatusByBoard = vi.fn();
 const mockListBoardStatusesByBoard = vi.fn();
 
 vi.mock("../../lib/api/channel-tasks", async () => {
-  const actual = await vi.importActual<typeof import("../../lib/api/channel-tasks")>(
-    "../../lib/api/channel-tasks",
-  );
+  const actual = await vi.importActual<typeof import("../../lib/api/channel-tasks")>("../../lib/api/channel-tasks");
   return {
     ...actual,
     upsertBoardStatus: (...args: unknown[]) => mockUpsertBoardStatus(...args),
@@ -20,9 +18,7 @@ vi.mock("../../lib/api/channel-tasks", async () => {
 });
 
 vi.mock("../../lib/api/boards", async () => {
-  const actual = await vi.importActual<typeof import("../../lib/api/boards")>(
-    "../../lib/api/boards",
-  );
+  const actual = await vi.importActual<typeof import("../../lib/api/boards")>("../../lib/api/boards");
   return {
     ...actual,
     upsertBoardStatusByBoard: (...args: unknown[]) => mockUpsertBoardStatusByBoard(...args),

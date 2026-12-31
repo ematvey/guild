@@ -2,7 +2,15 @@
 // mobile sheet, search dialog and account menu. It owns its store subscriptions
 // (chats, projects, channels, tasks, spaces, machines, agents, connections) so
 // chat state never renders it.
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import {
   Add01Icon,
   ArrowUp02Icon,
@@ -42,12 +50,7 @@ import {
   type InboxFilter,
 } from "../../attention/AttentionPage";
 import { useUnreadMentionCount } from "../../attention/inbox-mentions-store";
-import {
-  setSyncedBoards,
-  setSyncedSwarms,
-  useSyncedBoards,
-  useSyncedSwarms,
-} from "../../../lib/workspace-sync-store";
+import { setSyncedBoards, setSyncedSwarms, useSyncedBoards, useSyncedSwarms } from "../../../lib/workspace-sync-store";
 import { useMemberConnections } from "../../connections/connections-store";
 import { useSpaces } from "../../spaces/spaces-store";
 import { ActiveSpaceSidebarPanel, type SpaceWorkspaceNavigateTarget } from "../../spaces/SpacesPage";
@@ -213,7 +216,9 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       ? "channels"
       : route.agentsPage
         ? "agents"
-        : route.tasksPage || projectsDestination || (route.projectId !== null && route.chatId === null && !route.newChat)
+        : route.tasksPage ||
+            projectsDestination ||
+            (route.projectId !== null && route.chatId === null && !route.newChat)
           ? "work"
           : (route.spaces && !route.spaces.management) || route.apps || route.skills
             ? "knowledge"
@@ -414,9 +419,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
     }
     return route.tasksBoardId ?? null;
   }, [route.tasksPage, route.tasksBoardId, route.tasksTaskId, tasks]);
-  const totalTasksCount = tasksLoaded
-    ? allTasksCount
-    : sidebarBoards.reduce((sum, board) => sum + board.task_count, 0);
+  const totalTasksCount = tasksLoaded ? allTasksCount : sidebarBoards.reduce((sum, board) => sum + board.task_count, 0);
 
   useEffect(() => {
     if (syncedBoards !== null) {
@@ -678,10 +681,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
 
   const inboxFilterStrip =
     sidebarMode === "main" && panelMode === "inbox" ? (
-      <nav
-        aria-label="Inbox filter"
-        className="flex h-9 shrink-0 items-center gap-1 border-b border-border/40 px-2.5"
-      >
+      <nav aria-label="Inbox filter" className="flex h-9 shrink-0 items-center gap-1 border-b border-border/40 px-2.5">
         {INBOX_FILTER_TABS.map((tab) => {
           const active = inboxFilter === tab.id;
           return (
@@ -809,9 +809,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
                   </span>
                   <FadeText className="min-w-0 flex-1 whitespace-nowrap">{board.name}</FadeText>
                   {boardCount > 0 && (
-                    <span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">
-                      {boardCount}
-                    </span>
+                    <span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">{boardCount}</span>
                   )}
                 </button>
               );
@@ -873,7 +871,11 @@ export const ThreadSidebar = memo(function ThreadSidebar({
                       : "text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-foreground"
                   }`}
                 >
-                  <Icon icon={Robot01Icon} className="size-3.5 shrink-0 text-blue-500 dark:text-blue-400" aria-hidden="true" />
+                  <Icon
+                    icon={Robot01Icon}
+                    className="size-3.5 shrink-0 text-blue-500 dark:text-blue-400"
+                    aria-hidden="true"
+                  />
                   <FadeText className="min-w-0 flex-1 whitespace-nowrap">{agent.label}</FadeText>
                   {isSingleton && (
                     <span
@@ -918,8 +920,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
             sidebarSwarms.map((swarm) => {
               const isActive =
                 route.agentsPage === true &&
-                (route.agentsProfileId === `swarm:${swarm.id}` ||
-                  route.agentsProfileId === `swarm:${swarm.slug}`);
+                (route.agentsProfileId === `swarm:${swarm.id}` || route.agentsProfileId === `swarm:${swarm.slug}`);
               return (
                 <button
                   key={swarm.id}
@@ -982,9 +983,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
             />
             <p className="text-sm font-medium text-sidebar-foreground">All caught up</p>
             <p className="text-xs text-muted-foreground">
-              {inboxFilter === "all"
-                ? "Nothing needs your attention right now."
-                : `No ${inboxFilter} items right now.`}
+              {inboxFilter === "all" ? "Nothing needs your attention right now." : `No ${inboxFilter} items right now.`}
             </p>
           </div>
         ) : (
@@ -1003,11 +1002,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
               subtitleText = getInboxTaskSubtitle(item.task);
             } else if (item.kind === "mention") {
               iconNode = (
-                <Icon
-                  icon={AtIcon}
-                  className="size-3.5 shrink-0 text-blue-600 dark:text-blue-400"
-                  aria-hidden="true"
-                />
+                <Icon icon={AtIcon} className="size-3.5 shrink-0 text-blue-600 dark:text-blue-400" aria-hidden="true" />
               );
               titleText = item.mention.excerpt.trim() || `Mention in #${item.mention.channel_name}`;
               subtitleText = `#${item.mention.channel_name} · ${item.mention.author_label}`;
@@ -1050,21 +1045,13 @@ export const ThreadSidebar = memo(function ThreadSidebar({
                     : "text-sidebar-foreground/85 hover:bg-sidebar-accent hover:text-sidebar-foreground"
                 }`}
               >
-                <span className="mt-0.5 flex shrink-0 items-center justify-center">
-                  {iconNode}
-                </span>
+                <span className="mt-0.5 flex shrink-0 items-center justify-center">{iconNode}</span>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline justify-between gap-1.5">
                     <FadeText className="min-w-0 flex-1 text-sm">{titleText}</FadeText>
-                    {relTime && (
-                      <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
-                        {relTime}
-                      </span>
-                    )}
+                    {relTime && <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">{relTime}</span>}
                   </div>
-                  <FadeText className={`block text-xs font-normal ${subtitleClass}`}>
-                    {subtitleText}
-                  </FadeText>
+                  <FadeText className={`block text-xs font-normal ${subtitleClass}`}>{subtitleText}</FadeText>
                 </div>
               </button>
             );
@@ -1196,8 +1183,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
           className="absolute right-2 top-2 z-20 size-8 rounded-full border border-border bg-sidebar text-muted-foreground shadow-sm hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:bg-sidebar-accent focus-visible:text-sidebar-foreground"
           onClick={(event) => {
             const element = scroller.current;
-            if (event.detail === 0)
-              element?.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
+            if (event.detail === 0) element?.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
             element?.scrollTo({
               top: 0,
               behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
@@ -1382,12 +1368,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
           </Sidebar>
         </div>
       ) : (
-        <Sidebar
-          collapsed={false}
-          width={sidebar.width}
-          resizing={sidebar.resizing}
-          startDrag={sidebar.startDrag}
-        >
+        <Sidebar collapsed={false} width={sidebar.width} resizing={sidebar.resizing} startDrag={sidebar.startDrag}>
           {sidebarBody}
           {menu}
         </Sidebar>

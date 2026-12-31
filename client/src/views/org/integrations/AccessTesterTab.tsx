@@ -395,9 +395,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                             </span>
                             <span className="font-medium text-foreground">{c.label || c.name}</span>
                             {c.kind === "shared" && (
-                              <code className="font-mono text-[0.9em] text-foreground">
-                                {c.name}
-                              </code>
+                              <code className="font-mono text-[0.9em] text-foreground">{c.name}</code>
                             )}
                             {c.allow_autonomous && (
                               <span className="inline-flex items-center gap-1 text-sm text-muted-foreground">

@@ -275,12 +275,7 @@ export function NotificationsSection() {
                         : "Off. Nothing is sent to this device."}
               </span>
               <div className="flex shrink-0 items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={busy || testing}
-                  onClick={() => void sendTest()}
-                >
+                <Button variant="outline" size="sm" disabled={busy || testing} onClick={() => void sendTest()}>
                   {testing ? "Sending…" : "Send test notification"}
                 </Button>
                 {blocker === null && (

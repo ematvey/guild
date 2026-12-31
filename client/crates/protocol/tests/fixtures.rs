@@ -192,6 +192,9 @@ fn check_rest_root(root: &str) {
         }
         // The HTTP DTOs. These types carry no PartialEq, so the round trip
         // compares JSON instead.
+        "ChannelTask" => {
+            round_trip::<protocol::ws::ChannelTask>(&file, frames);
+        }
         "Chat" => {
             round_trip_json::<protocol::api::Chat>(&file, frames);
         }

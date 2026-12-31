@@ -1466,7 +1466,12 @@ export function ConnectionsTab({
           )}
 
           <div className="flex items-center gap-2">
-            <Button type="button" size="sm" onClick={() => void saveMemberAuth()} disabled={savingMember || !memberDirty}>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => void saveMemberAuth()}
+              disabled={savingMember || !memberDirty}
+            >
               {savingMember ? "Saving…" : "Save Member Auth"}
             </Button>
             {memberDirty && (

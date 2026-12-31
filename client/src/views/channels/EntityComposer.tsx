@@ -16,20 +16,12 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import {
-  ArrowUp02Icon,
-  AtIcon,
-  Attachment01Icon,
-  HashtagIcon,
-} from "@hugeicons/core-free-icons";
+import { ArrowUp02Icon, AtIcon, Attachment01Icon, HashtagIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import type { ChannelAttachment, ChannelMember } from "../../lib/api/channels";
 import { isImeEnter } from "../thread/route";
-import {
-  ChannelComposerAttachments,
-  useChannelComposerAttachments,
-} from "./ChannelAttachments";
+import { ChannelComposerAttachments, useChannelComposerAttachments } from "./ChannelAttachments";
 import {
   ChannelComposerBackdrop,
   ChannelMentionPopover,
@@ -119,10 +111,7 @@ export function EntityComposer({
   activeScopeRef.current = scopeKey;
 
   const attachmentsEnabled = Boolean(enableAttachments && channelId);
-  const attachments = useChannelComposerAttachments(
-    attachmentsEnabled ? channelId : null,
-    scopeKey,
-  );
+  const attachments = useChannelComposerAttachments(attachmentsEnabled ? channelId : null, scopeKey);
 
   const mentions = useChannelMentions({
     channelId,
@@ -209,19 +198,12 @@ export function EntityComposer({
   const mergedOptions = useMemo<ChannelMentionOption[]>(() => {
     if (extraOptions.length === 0) return mentions.options;
     const baseOptions = mentions.isOpen ? mentions.options : [];
-    const extraHandles = new Set(
-      extraOptions.map((o) => o.handle?.toLowerCase()).filter(Boolean),
-    );
-    const dedupedBase = baseOptions.filter(
-      (o) => !o.handle || !extraHandles.has(o.handle.toLowerCase()),
-    );
+    const extraHandles = new Set(extraOptions.map((o) => o.handle?.toLowerCase()).filter(Boolean));
+    const dedupedBase = baseOptions.filter((o) => !o.handle || !extraHandles.has(o.handle.toLowerCase()));
     return [...extraOptions, ...dedupedBase].slice(0, 14);
   }, [extraOptions, mentions.isOpen, mentions.options]);
 
-  const isMentionOpen =
-    trigger !== null &&
-    (extraOptions.length > 0 || mentions.isOpen) &&
-    mergedOptions.length > 0;
+  const isMentionOpen = trigger !== null && (extraOptions.length > 0 || mentions.isOpen) && mergedOptions.length > 0;
 
   useEffect(() => {
     setMergedActiveIndex(0);
@@ -384,20 +366,14 @@ export function EntityComposer({
 
   const cardClass = isFloating
     ? `rounded-2xl border border-border/50 bg-[var(--chat-composer-background,var(--secondary))] p-1.5 shadow-sm transition-colors ${
-        attachmentsEnabled && attachments.isDragging
-          ? "border-dashed border-foreground/40 bg-accent/40"
-          : ""
+        attachmentsEnabled && attachments.isDragging ? "border-dashed border-foreground/40 bg-accent/40" : ""
       }`
     : isDrawer
       ? `rounded-xl border border-border/70 bg-card/50 transition-colors ${
-          attachmentsEnabled && attachments.isDragging
-            ? "border-dashed border-foreground/40 bg-accent/40"
-            : ""
+          attachmentsEnabled && attachments.isDragging ? "border-dashed border-foreground/40 bg-accent/40" : ""
         }`
       : `rounded-2xl bg-[var(--chat-composer-background,var(--secondary))] p-2 transition-colors ${
-          attachmentsEnabled && attachments.isDragging
-            ? "ring-1 ring-dashed ring-foreground/40 bg-accent/40"
-            : ""
+          attachmentsEnabled && attachments.isDragging ? "ring-1 ring-dashed ring-foreground/40 bg-accent/40" : ""
         }`;
 
   const textLayoutClass =
@@ -405,11 +381,7 @@ export function EntityComposer({
       ? "px-3 pb-1 pt-2 font-sans text-base leading-6"
       : "px-2 pb-1 pt-1 font-sans text-sm leading-5";
 
-  const textareaSizeClass = isFloating
-    ? "min-h-9 max-h-40"
-    : isDrawer
-      ? "min-h-9 max-h-36"
-      : "min-h-7 max-h-36";
+  const textareaSizeClass = isFloating ? "min-h-9 max-h-40" : isDrawer ? "min-h-9 max-h-36" : "min-h-7 max-h-36";
 
   const innerContent = (
     <div className="pointer-events-auto relative w-full">
@@ -433,10 +405,7 @@ export function EntityComposer({
               aria-hidden="true"
               tabIndex={-1}
             />
-            <ChannelComposerAttachments
-              items={attachments.staged}
-              onRemove={attachments.removeAttachment}
-            />
+            <ChannelComposerAttachments items={attachments.staged} onRemove={attachments.removeAttachment} />
           </>
         )}
         <div className="relative">
@@ -547,11 +516,7 @@ export function EntityComposer({
   }
 
   if (isDrawer) {
-    return (
-      <div className="shrink-0 px-3 pt-1 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-        {innerContent}
-      </div>
-    );
+    return <div className="shrink-0 px-3 pt-1 pb-[max(0.75rem,env(safe-area-inset-bottom))]">{innerContent}</div>;
   }
 
   return (

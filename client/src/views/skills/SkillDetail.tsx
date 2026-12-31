@@ -428,7 +428,10 @@ export function SkillDetail({
     <pre className="whitespace-pre-wrap px-3.5 py-3 font-mono text-sm text-foreground">{source.skill_md}</pre>
   );
   const viewer = (
-    <div data-scrollable className="max-h-[55vh] min-w-0 flex-1 overflow-y-auto rounded-lg border border-border bg-card">
+    <div
+      data-scrollable
+      className="max-h-[55vh] min-w-0 flex-1 overflow-y-auto rounded-lg border border-border bg-card"
+    >
       <div className="sticky top-0 z-10 flex items-center gap-2 border-b border-border bg-card px-3.5 py-2 text-sm font-medium text-muted-foreground">
         <FadeText>{currentPath}</FadeText>
         <span className="flex-1" />
@@ -635,7 +638,10 @@ export function SkillDetail({
           <SectionHeading label="Files" count={fileCount} />
           {files !== null && files.length > 1 ? (
             <div className="flex items-start gap-3.5">
-              <div data-scrollable className="max-h-[55vh] w-[230px] shrink-0 overflow-y-auto rounded-lg border border-border bg-card p-1.5">
+              <div
+                data-scrollable
+                className="max-h-[55vh] w-[230px] shrink-0 overflow-y-auto rounded-lg border border-border bg-card p-1.5"
+              >
                 <FileTree nodes={tree} selected={currentPath} onSelect={(path) => onSelectFile?.(path)} />
               </div>
               {viewer}

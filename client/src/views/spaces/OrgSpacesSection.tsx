@@ -277,9 +277,7 @@ export function OrgSpacesSection({
     const savedContextRoute = settings.context_model_route || "";
     const savedOcrMode = normalizeOCRMode(settings.ocr_mode);
     const savedMinScore =
-      settings.min_relevance_score > 0
-        ? String(Math.round(settings.min_relevance_score * 1000) / 1000)
-        : "0";
+      settings.min_relevance_score > 0 ? String(Math.round(settings.min_relevance_score * 1000) / 1000) : "0";
     const savedCaption = Boolean(settings.caption_embedded_images);
     const savedPolicy: SpaceCreationPolicy = settings.creation_policy === "members" ? "members" : "admins";
     const savedMaxFileMb = String(

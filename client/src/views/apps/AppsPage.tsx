@@ -333,10 +333,7 @@ function AppHeader({
       {canDelete && (
         <>
           <DropdownMenuSeparator />
-          <DropdownMenuItem
-            className="text-destructive focus:text-destructive"
-            onSelect={() => setDeleteOpen(true)}
-          >
+          <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => setDeleteOpen(true)}>
             <Icon icon={Delete02Icon} className="size-4" /> Delete
           </DropdownMenuItem>
         </>

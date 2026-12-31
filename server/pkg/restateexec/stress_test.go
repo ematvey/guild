@@ -355,14 +355,6 @@ func TestStressEngineConcurrencyAndChaos(t *testing.T) {
 		require.NoError(t, err)
 		return res
 	}
-	waitRoutine := func(t *testing.T, occID string) TurnResult {
-		t.Helper()
-		wCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		defer cancel()
-		res, err := ingress.WorkflowHandle[TurnResult](env.Ingress(), routineService, occID).Attach(wCtx)
-		require.NoError(t, err)
-		return res
-	}
 	assertNoStuckState := func(t *testing.T, chatIDs []string) {
 		t.Helper()
 		var stuckCmds int
@@ -1296,9 +1288,9 @@ func TestStressEngineConcurrencyAndChaos(t *testing.T) {
 		close(start)
 		wg.Wait()
 
-		// Wait for all 10 RoutineRunWorkflow invocations to finish.
+		// RunNow returns before its asynchronous workflow is necessarily visible at ingress.
 		for i, rc := range cases {
-			res := waitRoutine(t, occIDs[i])
+			res := attachWorkflowEventually[TurnResult](t, env.Ingress(), routineService, occIDs[i], 20*time.Second)
 			if rc.fail {
 				require.Equal(t, "failed", res.Status, "routine %q expected failed", rc.name)
 			} else {

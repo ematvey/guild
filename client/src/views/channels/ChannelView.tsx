@@ -24,13 +24,7 @@ import { FadeText } from "@guild/ui/components/fade-text";
 import { Input } from "@guild/ui/components/input";
 import { Textarea } from "@guild/ui/components/textarea";
 import { Spinner } from "@guild/ui/components/spinner";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@guild/ui/components/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -80,12 +74,7 @@ import {
   useChannelList,
   useChannelMessages,
 } from "./channels-store";
-import {
-  applyChannelTasks,
-  channelTasksStore,
-  upsertChannelTask,
-  useChannelTasks,
-} from "./channel-tasks-store";
+import { applyChannelTasks, channelTasksStore, upsertChannelTask, useChannelTasks } from "./channel-tasks-store";
 import { ChannelBoardView } from "./ChannelBoardView";
 import { ChannelTaskDrawer } from "./ChannelTaskDrawer";
 import { ChannelThreadDrawer, type DeepLinkHashTarget } from "./ChannelThreadDrawer";
@@ -97,11 +86,7 @@ import {
   navigateInternalPath,
   useChannelMentionPeople,
 } from "./ChannelMentions";
-import {
-  EntityComposer,
-  type EntityComposerHandle,
-  type EntityComposerSendPayload,
-} from "./EntityComposer";
+import { EntityComposer, type EntityComposerHandle, type EntityComposerSendPayload } from "./EntityComposer";
 
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
 const MAX_HASH_PAGINATION_PAGES = 15;
@@ -117,9 +102,7 @@ function formatMessageTime(iso: string): string {
   if (Number.isNaN(date.getTime())) return "";
   const now = new Date();
   const sameDay =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate();
+    date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
   if (sameDay) {
     return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   }
@@ -140,11 +123,7 @@ function isSameCalendarDay(aIso: string, bIso: string): boolean {
   const a = new Date(aIso);
   const b = new Date(bIso);
   if (Number.isNaN(a.getTime()) || Number.isNaN(b.getTime())) return true;
-  return (
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate()
-  );
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 }
 
 function formatDateDivider(iso: string): string {
@@ -264,10 +243,8 @@ export function ChannelView({
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
 
   const isBoardSettingsOpen =
-    view === "board" &&
-    (boardSettingsOpen !== undefined ? boardSettingsOpen : localBoardSettingsOpen);
-  const activeBoardSettingsColumn =
-    boardSettingsColumn !== undefined ? boardSettingsColumn : localBoardSettingsColumn;
+    view === "board" && (boardSettingsOpen !== undefined ? boardSettingsOpen : localBoardSettingsOpen);
+  const activeBoardSettingsColumn = boardSettingsColumn !== undefined ? boardSettingsColumn : localBoardSettingsColumn;
 
   useEffect(() => {
     setLocalBoardSettingsOpen(false);
@@ -375,9 +352,7 @@ export function ChannelView({
         typeof CSS !== "undefined" && typeof CSS.escape === "function"
           ? CSS.escape(target)
           : target.replace(/["\\]/g, "\\$&");
-      let el: HTMLElement | null = container.querySelector<HTMLElement>(
-        `[id="msg-${escapedTarget}"]`,
-      );
+      let el: HTMLElement | null = container.querySelector<HTMLElement>(`[id="msg-${escapedTarget}"]`);
       let matchedId = target;
       if (!el && /^\d+$/.test(target)) {
         el = container.querySelector<HTMLElement>(`[data-msg-seq="${target}"]`);
@@ -516,8 +491,7 @@ export function ChannelView({
     }
     const isAttended = () =>
       typeof document === "undefined" ||
-      (document.visibilityState === "visible" &&
-        (typeof document.hasFocus !== "function" || document.hasFocus()));
+      (document.visibilityState === "visible" && (typeof document.hasFocus !== "function" || document.hasFocus()));
 
     const syncAttention = () => {
       if (isAttended()) {
@@ -548,12 +522,7 @@ export function ChannelView({
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     pinnedToBottomRef.current = distanceFromBottom < 80;
-    if (
-      hasMore &&
-      !loadingOlderRef.current &&
-      el.scrollHeight > el.clientHeight &&
-      el.scrollTop < 160
-    ) {
+    if (hasMore && !loadingOlderRef.current && el.scrollHeight > el.clientHeight && el.scrollTop < 160) {
       void handleLoadOlder();
     }
   }, [hasMore, handleLoadOlder]);
@@ -611,9 +580,7 @@ export function ChannelView({
         | (ChannelTask & { board_id?: string | null })
         | undefined;
       if (known?.board_id) {
-        navigateInternalPath(
-          `/boards/${encodeURIComponent(known.board_id)}/tasks/${encodeURIComponent(targetTaskId)}`,
-        );
+        navigateInternalPath(`/boards/${encodeURIComponent(known.board_id)}/tasks/${encodeURIComponent(targetTaskId)}`);
         return;
       }
       if (known && known.channel_id === channelId && onOpenTask) {
@@ -744,8 +711,7 @@ export function ChannelView({
   const canEdit =
     channel !== null &&
     (channel.access_level === "owner" || channel.access_level === "edit" || viewer.role === "admin");
-  const canDelete =
-    channel !== null && (channel.access_level === "owner" || viewer.role === "admin");
+  const canDelete = channel !== null && (channel.access_level === "owner" || viewer.role === "admin");
   const channelName = channel?.name ?? "channel";
   const isPrivate = channel?.visibility === "private";
   const memberCountText =
@@ -764,109 +730,109 @@ export function ChannelView({
       >
         {/* 44px shared toolbar row (suppressed when Channel Board Settings owns the header) */}
         {!isBoardSettingsOpen && (
-        <header
-          {...titleBarDragDeep}
-          className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3 sm:px-5 ${TOP_ROW} ${drawerOpen ? "" : CAPTION_BUTTONS_INSET}`}
-        >
-          <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-1.5">
-            <MobileShellHeaderLeading />
-            <button
-              type="button"
-              onClick={onNavigateChannelsHome}
-              className="hidden shrink-0 text-sm text-muted-foreground transition-colors hover:text-foreground sm:inline"
-            >
-              Channels
-            </button>
-            <span className="hidden shrink-0 text-muted-foreground/60 sm:inline" aria-hidden="true">
-              /
-            </span>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  aria-label={`Channel menu for ${channelName}`}
-                  className="flex min-w-0 items-center gap-1 rounded-md px-1 py-1 text-sm font-semibold text-foreground transition-colors hover:bg-accent/60 sm:px-1.5"
-                >
-                  <Icon
-                    icon={isPrivate ? LockIcon : HashtagIcon}
-                    className="size-3.5 shrink-0 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  <FadeText className="min-w-0 max-w-[14ch] whitespace-nowrap sm:max-w-[32ch]">{channelName}</FadeText>
-                  <Icon
-                    icon={ArrowDown01Icon}
-                    className="size-3.5 shrink-0 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="w-72">
-                {channel !== null && (
-                  <>
-                    <div className="space-y-1 px-2.5 py-2">
-                      {channel.topic.trim() !== "" && (
-                        <p className="text-sm text-foreground">{channel.topic}</p>
-                      )}
-                      <p className="text-xs text-muted-foreground">
-                        {memberCountText} · {visibilityLabel(channel.visibility)}
-                      </p>
-                    </div>
-                    <DropdownMenuSeparator />
-                  </>
-                )}
-                <DropdownMenuItem onSelect={() => setAccessOpen(true)}>
-                  <Icon icon={UserMultiple02Icon} className="size-4" aria-hidden="true" />
-                  Access &amp; members
-                </DropdownMenuItem>
-                {canEdit && (
-                  <DropdownMenuItem onSelect={openEditDialog}>
-                    <Icon icon={PencilEdit01Icon} className="size-4" aria-hidden="true" />
-                    Edit channel
-                  </DropdownMenuItem>
-                )}
-                {canDelete && (
-                  <>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      className="text-destructive focus:text-destructive"
-                      onSelect={() => setDeleteOpen(true)}
-                    >
-                      <Icon icon={Delete02Icon} className="size-4" aria-hidden="true" />
-                      Delete channel
-                    </DropdownMenuItem>
-                  </>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
-            {view === "board" && (
-              <>
-                <span className="shrink-0 text-muted-foreground/60" aria-hidden="true">
-                  /
-                </span>
-                <span className="shrink-0 text-sm font-medium text-foreground">Board</span>
-                {onChangeView && (
-                  <Button
+          <header
+            {...titleBarDragDeep}
+            className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3 sm:px-5 ${TOP_ROW} ${drawerOpen ? "" : CAPTION_BUTTONS_INSET}`}
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-1.5">
+              <MobileShellHeaderLeading />
+              <button
+                type="button"
+                onClick={onNavigateChannelsHome}
+                className="hidden shrink-0 text-sm text-muted-foreground transition-colors hover:text-foreground sm:inline"
+              >
+                Channels
+              </button>
+              <span className="hidden shrink-0 text-muted-foreground/60 sm:inline" aria-hidden="true">
+                /
+              </span>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
                     type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => onChangeView("messages")}
-                    className="ml-1 h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                    aria-label={`Channel menu for ${channelName}`}
+                    className="flex min-w-0 items-center gap-1 rounded-md px-1 py-1 text-sm font-semibold text-foreground transition-colors hover:bg-accent/60 sm:px-1.5"
                   >
-                    Messages
-                  </Button>
-                )}
-              </>
-            )}
-          </div>
-          <ChannelMembersPopover
-            channelId={channelId}
-            memberCount={channel?.member_count ?? 0}
-            canManage={canEdit}
-            refreshKey={membersRefreshKey}
-            onSelectMention={handleMentionHandle}
-            onManageAccess={() => setAccessOpen(true)}
-          />
-        </header>
+                    <Icon
+                      icon={isPrivate ? LockIcon : HashtagIcon}
+                      className="size-3.5 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <FadeText className="min-w-0 max-w-[14ch] whitespace-nowrap sm:max-w-[32ch]">
+                      {channelName}
+                    </FadeText>
+                    <Icon
+                      icon={ArrowDown01Icon}
+                      className="size-3.5 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-72">
+                  {channel !== null && (
+                    <>
+                      <div className="space-y-1 px-2.5 py-2">
+                        {channel.topic.trim() !== "" && <p className="text-sm text-foreground">{channel.topic}</p>}
+                        <p className="text-xs text-muted-foreground">
+                          {memberCountText} · {visibilityLabel(channel.visibility)}
+                        </p>
+                      </div>
+                      <DropdownMenuSeparator />
+                    </>
+                  )}
+                  <DropdownMenuItem onSelect={() => setAccessOpen(true)}>
+                    <Icon icon={UserMultiple02Icon} className="size-4" aria-hidden="true" />
+                    Access &amp; members
+                  </DropdownMenuItem>
+                  {canEdit && (
+                    <DropdownMenuItem onSelect={openEditDialog}>
+                      <Icon icon={PencilEdit01Icon} className="size-4" aria-hidden="true" />
+                      Edit channel
+                    </DropdownMenuItem>
+                  )}
+                  {canDelete && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        className="text-destructive focus:text-destructive"
+                        onSelect={() => setDeleteOpen(true)}
+                      >
+                        <Icon icon={Delete02Icon} className="size-4" aria-hidden="true" />
+                        Delete channel
+                      </DropdownMenuItem>
+                    </>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+              {view === "board" && (
+                <>
+                  <span className="shrink-0 text-muted-foreground/60" aria-hidden="true">
+                    /
+                  </span>
+                  <span className="shrink-0 text-sm font-medium text-foreground">Board</span>
+                  {onChangeView && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => onChangeView("messages")}
+                      className="ml-1 h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                    >
+                      Messages
+                    </Button>
+                  )}
+                </>
+              )}
+            </div>
+            <ChannelMembersPopover
+              channelId={channelId}
+              memberCount={channel?.member_count ?? 0}
+              canManage={canEdit}
+              refreshKey={membersRefreshKey}
+              onSelectMention={handleMentionHandle}
+              onManageAccess={() => setAccessOpen(true)}
+            />
+          </header>
         )}
 
         {view === "board" ? (
@@ -908,246 +874,243 @@ export function ChannelView({
             }}
           />
         ) : (
-        <div className="relative flex min-h-0 flex-1 flex-col">
-        {/* Flush-left, bottom-anchored Slack-style message stream */}
-        <div
-          ref={scrollerRef}
-          data-scrollable
-          onScroll={handleScroll}
-          className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-none"
-        >
-          <div className="mt-auto flex w-full flex-col pb-36 pt-6">
-            {hasMore && (
-              <div className="mb-4 flex justify-center px-5">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={loadingOlder}
-                  onClick={() => void handleLoadOlder()}
-                  className="text-muted-foreground hover:text-foreground"
-                >
-                  {loadingOlder ? (
-                    <>
-                      <Spinner className="size-3.5" />
-                      Loading older…
-                    </>
-                  ) : (
-                    "Load older messages"
-                  )}
-                </Button>
-              </div>
-            )}
-
-            {!loaded && messages.length === 0 ? (
-              <div className="flex items-center justify-center py-16 text-muted-foreground">
-                <Spinner className="size-5" />
-              </div>
-            ) : (
-              <>
-                {/* Channel intro header at top of history */}
-                {!hasMore && (
-                  <div className="mb-3 border-b border-border/40 px-5 pb-5">
-                    <div className="flex items-center gap-1.5 text-lg font-bold tracking-tight text-foreground">
-                      <Icon
-                        icon={isPrivate ? LockIcon : HashtagIcon}
-                        className="size-5 shrink-0 text-muted-foreground"
-                        aria-hidden="true"
-                      />
-                      <span>{channelName}</span>
-                    </div>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      {channel?.topic.trim()
-                        ? channel.topic
-                        : "This is the beginning of the channel. Say hello or @mention an agent below."}
-                    </p>
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            {/* Flush-left, bottom-anchored Slack-style message stream */}
+            <div
+              ref={scrollerRef}
+              data-scrollable
+              onScroll={handleScroll}
+              className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-none"
+            >
+              <div className="mt-auto flex w-full flex-col pb-36 pt-6">
+                {hasMore && (
+                  <div className="mb-4 flex justify-center px-5">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={loadingOlder}
+                      onClick={() => void handleLoadOlder()}
+                      className="text-muted-foreground hover:text-foreground"
+                    >
+                      {loadingOlder ? (
+                        <>
+                          <Spinner className="size-3.5" />
+                          Loading older…
+                        </>
+                      ) : (
+                        "Load older messages"
+                      )}
+                    </Button>
                   </div>
                 )}
 
-                {messages.length > 0 && (
-                  <div>
-                    {messages.map((msg, idx) => {
-                      const prev = idx > 0 ? messages[idx - 1] : undefined;
-                      const showDateDivider =
-                        idx === 0 || (prev !== undefined && !isSameCalendarDay(prev.created_at, msg.created_at));
-                      const grouped = !showDateDivider && prev !== undefined && isSameAuthorBurst(prev, msg);
-                      const pending = msg.seq <= 0;
-                      const systemAuthor = isSystemAuthor(msg);
-                      const replyCount = msg.reply_count ?? 0;
-                      const isThreadSelected = threadRootId === msg.id;
-                      const key = stableKeysRef.current.get(msg.id) ?? msg.id;
-                      return (
-                        <div key={key}>
-                          {showDateDivider && (
-                            <div className="flex items-center gap-3 px-5 pb-2 pt-3">
-                              <div className="h-px flex-1 bg-border/50" aria-hidden="true" />
-                              <span className="shrink-0 text-xs font-medium text-muted-foreground">
-                                {formatDateDivider(msg.created_at)}
-                              </span>
-                              <div className="h-px flex-1 bg-border/50" aria-hidden="true" />
-                            </div>
-                          )}
-                          <article
-                            id={`msg-${msg.id}`}
-                            data-msg-seq={msg.seq}
-                            className={`group/msg relative flex gap-3 px-5 transition-colors hover:bg-foreground/[0.03] ${
-                              grouped ? "py-0.5" : idx === 0 || showDateDivider ? "py-1.5" : "mt-2 py-1.5"
-                            } ${isThreadSelected ? "bg-foreground/[0.04]" : ""} ${
-                              highlightedMsgId === msg.id ? "bg-blue-500/10 ring-1 ring-inset ring-blue-500/30" : ""
-                            }`}
-                          >
-                            {grouped ? (
-                              <div className="flex w-9 shrink-0 items-start justify-end pt-1">
-                                <span className="select-none text-2xs tabular-nums text-muted-foreground opacity-0 transition-opacity group-hover/msg:opacity-80">
-                                  {formatShortTime(msg.created_at)}
-                                </span>
-                              </div>
-                            ) : (
-                              <div className="pt-0.5">
-                                {msg.author_profile_id ? (
-                                  <span
-                                    aria-hidden="true"
-                                    className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-blue-500/20 bg-blue-500/10 text-blue-600 dark:bg-blue-400/15 dark:text-blue-400"
-                                  >
-                                    <Icon icon={Robot01Icon} className="size-4" aria-hidden="true" />
+                {!loaded && messages.length === 0 ? (
+                  <div className="flex items-center justify-center py-16 text-muted-foreground">
+                    <Spinner className="size-5" />
+                  </div>
+                ) : (
+                  <>
+                    {/* Channel intro header at top of history */}
+                    {!hasMore && (
+                      <div className="mb-3 border-b border-border/40 px-5 pb-5">
+                        <div className="flex items-center gap-1.5 text-lg font-bold tracking-tight text-foreground">
+                          <Icon
+                            icon={isPrivate ? LockIcon : HashtagIcon}
+                            className="size-5 shrink-0 text-muted-foreground"
+                            aria-hidden="true"
+                          />
+                          <span>{channelName}</span>
+                        </div>
+                        <p className="mt-1 text-sm text-muted-foreground">
+                          {channel?.topic.trim()
+                            ? channel.topic
+                            : "This is the beginning of the channel. Say hello or @mention an agent below."}
+                        </p>
+                      </div>
+                    )}
+
+                    {messages.length > 0 && (
+                      <div>
+                        {messages.map((msg, idx) => {
+                          const prev = idx > 0 ? messages[idx - 1] : undefined;
+                          const showDateDivider =
+                            idx === 0 || (prev !== undefined && !isSameCalendarDay(prev.created_at, msg.created_at));
+                          const grouped = !showDateDivider && prev !== undefined && isSameAuthorBurst(prev, msg);
+                          const pending = msg.seq <= 0;
+                          const systemAuthor = isSystemAuthor(msg);
+                          const replyCount = msg.reply_count ?? 0;
+                          const isThreadSelected = threadRootId === msg.id;
+                          const key = stableKeysRef.current.get(msg.id) ?? msg.id;
+                          return (
+                            <div key={key}>
+                              {showDateDivider && (
+                                <div className="flex items-center gap-3 px-5 pb-2 pt-3">
+                                  <div className="h-px flex-1 bg-border/50" aria-hidden="true" />
+                                  <span className="shrink-0 text-xs font-medium text-muted-foreground">
+                                    {formatDateDivider(msg.created_at)}
                                   </span>
-                                ) : systemAuthor ? (
-                                  <span
-                                    aria-hidden="true"
-                                    className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-amber-500/20 bg-amber-500/10 text-amber-600 dark:bg-amber-400/15 dark:text-amber-400"
-                                  >
-                                    <Icon icon={AlertCircleIcon} className="size-4" aria-hidden="true" />
-                                  </span>
-                                ) : (
-                                  <Avatar
-                                    src={msg.author_avatar_url}
-                                    name={msg.author_label}
-                                    className="size-9 rounded-lg text-xs"
-                                  />
-                                )}
-                              </div>
-                            )}
-                            <div className="min-w-0 flex-1">
-                              {!grouped && (
-                                <div className="flex items-baseline gap-2">
-                                  {systemAuthor ? (
-                                    <span className="inline-flex items-baseline gap-1.5 text-sm font-medium text-muted-foreground">
-                                      <span>{msg.author_label}</span>
-                                      <span className="text-xs font-normal text-muted-foreground/75">· System</span>
-                                    </span>
-                                  ) : (
-                                    <ChannelAuthorTrigger
-                                      authorLabel={msg.author_label}
-                                      authorUserId={msg.author_user_id}
-                                      authorProfileId={msg.author_profile_id}
-                                      authorAvatarUrl={msg.author_avatar_url}
-                                      members={members}
-                                      onMention={handleMentionHandle}
-                                    />
-                                  )}
-                                  {msg.author_profile_id ? (
-                                    <span className="text-xs text-muted-foreground">
-                                      Agent ·{" "}
-                                      <time dateTime={msg.created_at}>{formatMessageTime(msg.created_at)}</time>
-                                    </span>
-                                  ) : (
-                                    <time
-                                      dateTime={msg.created_at}
-                                      className="text-xs text-muted-foreground"
-                                    >
-                                      {formatMessageTime(msg.created_at)}
-                                    </time>
-                                  )}
+                                  <div className="h-px flex-1 bg-border/50" aria-hidden="true" />
                                 </div>
                               )}
-                              <ChannelMessageBody
-                                body={msg.body}
-                                members={members}
-                                onNavigatePath={navigateInternalPath}
-                                onMention={handleMentionHandle}
-                                onOpenTask={handleOpenMessageTaskRef}
-                              />
-                              <ChannelAttachments attachments={msg.attachments} />
-                              {replyCount > 0 && onOpenThread && (
-                                <button
-                                  type="button"
-                                  onClick={() => onOpenThread(msg.id)}
-                                  className="-ml-1.5 mt-1.5 inline-flex items-center gap-2 rounded-lg border border-transparent px-2 py-1 text-xs transition-colors hover:border-border/60 hover:bg-foreground/[0.03]"
-                                >
-                                  <Icon
-                                    icon={Message01Icon}
-                                    className="size-3.5 text-blue-600 dark:text-blue-400"
-                                    aria-hidden="true"
-                                  />
-                                  <span className="font-semibold text-blue-600 dark:text-blue-400">
-                                    {replyCount === 1 ? "1 reply" : `${replyCount} replies`}
-                                  </span>
-                                  {msg.last_reply_at && (
-                                    <span className="text-muted-foreground">
-                                      Last reply {formatMessageTime(msg.last_reply_at)}
+                              <article
+                                id={`msg-${msg.id}`}
+                                data-msg-seq={msg.seq}
+                                className={`group/msg relative flex gap-3 px-5 transition-colors hover:bg-foreground/[0.03] ${
+                                  grouped ? "py-0.5" : idx === 0 || showDateDivider ? "py-1.5" : "mt-2 py-1.5"
+                                } ${isThreadSelected ? "bg-foreground/[0.04]" : ""} ${
+                                  highlightedMsgId === msg.id ? "bg-blue-500/10 ring-1 ring-inset ring-blue-500/30" : ""
+                                }`}
+                              >
+                                {grouped ? (
+                                  <div className="flex w-9 shrink-0 items-start justify-end pt-1">
+                                    <span className="select-none text-2xs tabular-nums text-muted-foreground opacity-0 transition-opacity group-hover/msg:opacity-80">
+                                      {formatShortTime(msg.created_at)}
                                     </span>
+                                  </div>
+                                ) : (
+                                  <div className="pt-0.5">
+                                    {msg.author_profile_id ? (
+                                      <span
+                                        aria-hidden="true"
+                                        className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-blue-500/20 bg-blue-500/10 text-blue-600 dark:bg-blue-400/15 dark:text-blue-400"
+                                      >
+                                        <Icon icon={Robot01Icon} className="size-4" aria-hidden="true" />
+                                      </span>
+                                    ) : systemAuthor ? (
+                                      <span
+                                        aria-hidden="true"
+                                        className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-amber-500/20 bg-amber-500/10 text-amber-600 dark:bg-amber-400/15 dark:text-amber-400"
+                                      >
+                                        <Icon icon={AlertCircleIcon} className="size-4" aria-hidden="true" />
+                                      </span>
+                                    ) : (
+                                      <Avatar
+                                        src={msg.author_avatar_url}
+                                        name={msg.author_label}
+                                        className="size-9 rounded-lg text-xs"
+                                      />
+                                    )}
+                                  </div>
+                                )}
+                                <div className="min-w-0 flex-1">
+                                  {!grouped && (
+                                    <div className="flex items-baseline gap-2">
+                                      {systemAuthor ? (
+                                        <span className="inline-flex items-baseline gap-1.5 text-sm font-medium text-muted-foreground">
+                                          <span>{msg.author_label}</span>
+                                          <span className="text-xs font-normal text-muted-foreground/75">· System</span>
+                                        </span>
+                                      ) : (
+                                        <ChannelAuthorTrigger
+                                          authorLabel={msg.author_label}
+                                          authorUserId={msg.author_user_id}
+                                          authorProfileId={msg.author_profile_id}
+                                          authorAvatarUrl={msg.author_avatar_url}
+                                          members={members}
+                                          onMention={handleMentionHandle}
+                                        />
+                                      )}
+                                      {msg.author_profile_id ? (
+                                        <span className="text-xs text-muted-foreground">
+                                          Agent ·{" "}
+                                          <time dateTime={msg.created_at}>{formatMessageTime(msg.created_at)}</time>
+                                        </span>
+                                      ) : (
+                                        <time dateTime={msg.created_at} className="text-xs text-muted-foreground">
+                                          {formatMessageTime(msg.created_at)}
+                                        </time>
+                                      )}
+                                    </div>
                                   )}
-                                </button>
-                              )}
+                                  <ChannelMessageBody
+                                    body={msg.body}
+                                    members={members}
+                                    onNavigatePath={navigateInternalPath}
+                                    onMention={handleMentionHandle}
+                                    onOpenTask={handleOpenMessageTaskRef}
+                                  />
+                                  <ChannelAttachments attachments={msg.attachments} />
+                                  {replyCount > 0 && onOpenThread && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenThread(msg.id)}
+                                      className="-ml-1.5 mt-1.5 inline-flex items-center gap-2 rounded-lg border border-transparent px-2 py-1 text-xs transition-colors hover:border-border/60 hover:bg-foreground/[0.03]"
+                                    >
+                                      <Icon
+                                        icon={Message01Icon}
+                                        className="size-3.5 text-blue-600 dark:text-blue-400"
+                                        aria-hidden="true"
+                                      />
+                                      <span className="font-semibold text-blue-600 dark:text-blue-400">
+                                        {replyCount === 1 ? "1 reply" : `${replyCount} replies`}
+                                      </span>
+                                      {msg.last_reply_at && (
+                                        <span className="text-muted-foreground">
+                                          Last reply {formatMessageTime(msg.last_reply_at)}
+                                        </span>
+                                      )}
+                                    </button>
+                                  )}
+                                </div>
+
+                                {/* Floating hover action bar (visible on touch via pointer-coarse) */}
+                                {!pending && (onOpenThread || onOpenTask) && (
+                                  <div className="pointer-events-none absolute top-1 right-5 z-10 flex items-center gap-0.5 rounded-lg border border-border/70 bg-card p-0.5 opacity-0 shadow-xs transition-opacity group-hover/msg:pointer-events-auto group-hover/msg:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100">
+                                    {onOpenThread && (
+                                      <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="icon"
+                                        aria-label="Reply in thread"
+                                        title="Reply in thread"
+                                        onClick={() => onOpenThread(msg.id)}
+                                        className="size-7 text-muted-foreground hover:text-foreground"
+                                      >
+                                        <Icon icon={Message01Icon} className="size-3.5" aria-hidden="true" />
+                                      </Button>
+                                    )}
+                                    {onOpenTask && (
+                                      <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="icon"
+                                        aria-label="Create task"
+                                        title="Create task"
+                                        onClick={() => void handlePromoteMessageToTask(msg)}
+                                        className="size-7 text-muted-foreground hover:text-foreground"
+                                      >
+                                        <Icon icon={TaskAdd01Icon} className="size-3.5" aria-hidden="true" />
+                                      </Button>
+                                    )}
+                                  </div>
+                                )}
+                              </article>
                             </div>
-
-                            {/* Floating hover action bar (visible on touch via pointer-coarse) */}
-                            {!pending && (onOpenThread || onOpenTask) && (
-                              <div className="pointer-events-none absolute top-1 right-5 z-10 flex items-center gap-0.5 rounded-lg border border-border/70 bg-card p-0.5 opacity-0 shadow-xs transition-opacity group-hover/msg:pointer-events-auto group-hover/msg:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100">
-                                {onOpenThread && (
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="icon"
-                                    aria-label="Reply in thread"
-                                    title="Reply in thread"
-                                    onClick={() => onOpenThread(msg.id)}
-                                    className="size-7 text-muted-foreground hover:text-foreground"
-                                  >
-                                    <Icon icon={Message01Icon} className="size-3.5" aria-hidden="true" />
-                                  </Button>
-                                )}
-                                {onOpenTask && (
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="icon"
-                                    aria-label="Create task"
-                                    title="Create task"
-                                    onClick={() => void handlePromoteMessageToTask(msg)}
-                                    className="size-7 text-muted-foreground hover:text-foreground"
-                                  >
-                                    <Icon icon={TaskAdd01Icon} className="size-3.5" aria-hidden="true" />
-                                  </Button>
-                                )}
-                              </div>
-                            )}
-                          </article>
-                        </div>
-                      );
-                    })}
-                  </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
                 )}
-              </>
-            )}
-          </div>
-        </div>
+              </div>
+            </div>
 
-        {/* Shared floating composer matching Chat's floating composer */}
-        <EntityComposer
-          scopeKey={channelId}
-          channelId={channelId}
-          enableAttachments
-          variant="floating"
-          placeholder={`Message #${channelName}`}
-          ariaLabel={`Message #${channelName}`}
-          sendAriaLabel="Send message"
-          maxHeight={180}
-          onSend={handleSend}
-          onMembersChange={setComposerMembers}
-          composerRef={composerHandleRef}
-        />
-        </div>
+            {/* Shared floating composer matching Chat's floating composer */}
+            <EntityComposer
+              scopeKey={channelId}
+              channelId={channelId}
+              enableAttachments
+              variant="floating"
+              placeholder={`Message #${channelName}`}
+              ariaLabel={`Message #${channelName}`}
+              sendAriaLabel="Send message"
+              maxHeight={180}
+              onSend={handleSend}
+              onMembersChange={setComposerMembers}
+              composerRef={composerHandleRef}
+            />
+          </div>
         )}
       </div>
 
@@ -1190,9 +1153,7 @@ export function ChannelView({
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>Access &amp; members</DialogTitle>
-            <DialogDescription>
-              Choose who can read and participate in #{channelName}.
-            </DialogDescription>
+            <DialogDescription>Choose who can read and participate in #{channelName}.</DialogDescription>
           </DialogHeader>
           <AccessPanel kind="channel" id={channelId} disabled={!canEdit} />
         </DialogContent>

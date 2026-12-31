@@ -237,7 +237,13 @@ export const ChatsPanel = memo(function ChatsPanel({
   loadingMoreArchived?: boolean;
   onLoadMoreArchived?: () => void;
 }) {
-  const [sections, setSections] = useState({ pinned: true, projects: true, channels: true, recent: true, archived: false });
+  const [sections, setSections] = useState({
+    pinned: true,
+    projects: true,
+    channels: true,
+    recent: true,
+    archived: false,
+  });
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [moveTarget, setMoveTarget] = useState<{ id: string; title: string; projectId: string | null } | null>(null);
   const [limits, setLimits] = useState<Record<string, number>>({});
@@ -334,7 +340,9 @@ export const ChatsPanel = memo(function ChatsPanel({
   const [newFolderName, setNewFolderName] = useState("");
   const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
   const [renameFolderDraft, setRenameFolderDraft] = useState("");
-  const [folderContextMenu, setFolderContextMenu] = useState<{ folderId: string; point: ContextMenuPoint } | null>(null);
+  const [folderContextMenu, setFolderContextMenu] = useState<{ folderId: string; point: ContextMenuPoint } | null>(
+    null,
+  );
   const [folderDropId, setFolderDropId] = useState<string | null>(null);
   const [foldersOpen, setFoldersOpen] = useState<boolean>(() => {
     try {
@@ -802,7 +810,11 @@ export const ChatsPanel = memo(function ChatsPanel({
                 >
                   {isRenaming ? (
                     <div className="flex h-8 items-center gap-1.5 rounded-md px-2">
-                      <Icon icon={Folder01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      <Icon
+                        icon={Folder01Icon}
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
                       <input
                         type="text"
                         autoFocus
@@ -844,7 +856,11 @@ export const ChatsPanel = memo(function ChatsPanel({
                           }`}
                           aria-hidden="true"
                         />
-                        <Icon icon={Folder01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        <Icon
+                          icon={Folder01Icon}
+                          className="size-3.5 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
                         <FadeText className="min-w-0 flex-1 text-sm">{folder.name}</FadeText>
                       </button>
                       <button
@@ -889,9 +905,7 @@ export const ChatsPanel = memo(function ChatsPanel({
               );
             })}
             {userFolders.length === 0 && !creatingFolder && (
-              <p className="px-2 py-0.5 text-xs text-muted-foreground/70">
-                Click + to group chats into folders.
-              </p>
+              <p className="px-2 py-0.5 text-xs text-muted-foreground/70">Click + to group chats into folders.</p>
             )}
           </ChatSection>
         )}

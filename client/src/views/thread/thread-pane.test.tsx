@@ -267,7 +267,12 @@ describe("ThreadPane automated trigger messages", () => {
         eventId: "00000000-0000-4000-8000-000000000012",
         ts: "2026-10-15T12:00:00.000Z",
       },
-      { kind: "text", text: "Here is your morning email digest.", key: "x-routine-hist", ts: "2026-10-15T12:00:05.000Z" },
+      {
+        kind: "text",
+        text: "Here is your morning email digest.",
+        key: "x-routine-hist",
+        ts: "2026-10-15T12:00:05.000Z",
+      },
     ];
     const html = render(false, { blocks: routineBlocks, threadType: "routine" });
     expect(html).toContain('data-automated-trigger="true"');

@@ -56,32 +56,32 @@ export function routePath(resolved: ChatRoute): string {
             ? `/agents/${encodeURIComponent(resolved.agentsProfileId)}`
             : "/agents"
           : resolved.connectionsPage
-      ? resolved.connectionDetail?.kind === "custom"
-        ? `/connections/custom/${encodeURIComponent(resolved.connectionDetail.id)}`
-        : resolved.connectionDetail?.kind === "integration"
-          ? resolved.connectionDetail.scope === "shared"
-            ? `/connections/shared/${encodeURIComponent(resolved.connectionDetail.id)}`
-            : resolved.connectionDetail.scope?.startsWith("shared:")
-              ? `/connections/shared/${encodeURIComponent(resolved.connectionDetail.id)}/${encodeURIComponent(resolved.connectionDetail.scope.slice("shared:".length))}`
-              : `/connections/${encodeURIComponent(resolved.connectionDetail.id)}`
-          : "/connections"
-      : chatRoutePath(
-          resolved.chatId,
-          resolved.projectId,
-          resolved.overlay,
-          resolved.skills,
-          resolved.tab,
-          resolved.settingsSection,
-          resolved.settingsDetail,
-          resolved.newChat,
-          resolved.agents,
-          resolved.usage,
-          resolved.apps ?? null,
-          resolved.spaces ?? null,
-          resolved.channels ?? null,
-          resolved.projectView,
-          resolved.projectTaskId ?? null,
-        );
+            ? resolved.connectionDetail?.kind === "custom"
+              ? `/connections/custom/${encodeURIComponent(resolved.connectionDetail.id)}`
+              : resolved.connectionDetail?.kind === "integration"
+                ? resolved.connectionDetail.scope === "shared"
+                  ? `/connections/shared/${encodeURIComponent(resolved.connectionDetail.id)}`
+                  : resolved.connectionDetail.scope?.startsWith("shared:")
+                    ? `/connections/shared/${encodeURIComponent(resolved.connectionDetail.id)}/${encodeURIComponent(resolved.connectionDetail.scope.slice("shared:".length))}`
+                    : `/connections/${encodeURIComponent(resolved.connectionDetail.id)}`
+                : "/connections"
+            : chatRoutePath(
+                resolved.chatId,
+                resolved.projectId,
+                resolved.overlay,
+                resolved.skills,
+                resolved.tab,
+                resolved.settingsSection,
+                resolved.settingsDetail,
+                resolved.newChat,
+                resolved.agents,
+                resolved.usage,
+                resolved.apps ?? null,
+                resolved.spaces ?? null,
+                resolved.channels ?? null,
+                resolved.projectView,
+                resolved.projectTaskId ?? null,
+              );
   const [pathname, existingQuery] = path.split("?");
   const query = new URLSearchParams(existingQuery);
   for (const [key, value] of new URLSearchParams(previewQuery(resolved))) {

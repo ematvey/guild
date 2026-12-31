@@ -10,20 +10,9 @@ import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { Input } from "@guild/ui/components/input";
 import { Textarea } from "@guild/ui/components/textarea";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@guild/ui/components/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
 import { toast } from "sonner";
-import {
-  createBoard,
-  listBoards,
-  listBoardTasks,
-  type Board,
-} from "../../lib/api/boards";
+import { createBoard, listBoards, listBoardTasks, type Board } from "../../lib/api/boards";
 import { listAllTasks, type ChannelTask } from "../../lib/api/channel-tasks";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { setSyncedBoards, useSyncedBoards } from "../../lib/workspace-sync-store";
@@ -31,12 +20,7 @@ import { listAccessPeople } from "../access/access-api";
 import { ChannelBoardView, type TaskAssigneePerson } from "../channels/ChannelBoardView";
 import { ChannelTaskDrawer } from "../channels/ChannelTaskDrawer";
 import type { DeepLinkHashTarget } from "../channels/ChannelThreadDrawer";
-import {
-  applyBoardTasks,
-  applyGlobalTasks,
-  useAllTasks,
-  useBoardTasksLoaded,
-} from "../channels/channel-tasks-store";
+import { applyBoardTasks, applyGlobalTasks, useAllTasks, useBoardTasksLoaded } from "../channels/channel-tasks-store";
 import type { TasksLayoutMode, TasksQuickFilter } from "../thread/route";
 import { MobileShellHeaderLeading } from "../thread/surfaces/mobile-shell-context";
 
@@ -207,19 +191,18 @@ export function TasksPage({
   }, [boards]);
 
   const selectedBoard = useMemo(
-    () => (selectedBoardId ? boardsById[selectedBoardId] ?? null : null),
+    () => (selectedBoardId ? (boardsById[selectedBoardId] ?? null) : null),
     [boardsById, selectedBoardId],
   );
 
   const activeTask = useMemo(
-    () => (taskId ? allTasks.find((t) => t.id === taskId) ?? null : null),
+    () => (taskId ? (allTasks.find((t) => t.id === taskId) ?? null) : null),
     [allTasks, taskId],
   );
 
   const activeTaskBoard = useMemo(() => {
-    const targetBoardId =
-      (activeTask as TaskWithBoardId | null)?.board_id ?? selectedBoardId;
-    return targetBoardId ? boardsById[targetBoardId] ?? null : null;
+    const targetBoardId = (activeTask as TaskWithBoardId | null)?.board_id ?? selectedBoardId;
+    return targetBoardId ? (boardsById[targetBoardId] ?? null) : null;
   }, [activeTask, selectedBoardId, boardsById]);
 
   const showBoardSettings = Boolean(boardSettings && selectedBoardId);
@@ -229,14 +212,9 @@ export function TasksPage({
     return allTasks.filter((t) => (t as TaskWithBoardId).board_id === selectedBoardId);
   }, [allTasks, selectedBoardId]);
 
-  const displayedLoaded = selectedBoardId
-    ? Boolean(boardTasksLoaded || allTasksLoaded)
-    : allTasksLoaded;
+  const displayedLoaded = selectedBoardId ? Boolean(boardTasksLoaded || allTasksLoaded) : allTasksLoaded;
 
-  const activeCount = useMemo(
-    () => displayedTasks.filter((t) => t.status !== "done").length,
-    [displayedTasks],
-  );
+  const activeCount = useMemo(() => displayedTasks.filter((t) => t.status !== "done").length, [displayedTasks]);
   const drawerOpen = taskId !== null && taskId !== "";
 
   const handleCreateBoard = async (e: FormEvent) => {
@@ -287,11 +265,7 @@ export function TasksPage({
   return (
     <div className="guild-chat-surface flex min-h-0 flex-1 overflow-hidden bg-background text-foreground">
       {/* Main tasks/board pane (hidden when task detail drawer is open) */}
-      <div
-        className={`min-h-0 min-w-0 flex-1 flex-col ${
-          drawerOpen ? "hidden" : "flex"
-        }`}
-      >
+      <div className={`min-h-0 min-w-0 flex-1 flex-col ${drawerOpen ? "hidden" : "flex"}`}>
         {!showBoardSettings && (
           <header
             {...titleBarDragDeep}
@@ -314,23 +288,15 @@ export function TasksPage({
                   <span className="shrink-0 font-mono text-xs uppercase tracking-wider text-muted-foreground">
                     {selectedBoard.board_key}
                   </span>
-                  <FadeText className="min-w-0 font-semibold text-foreground">
-                    {selectedBoard.name}
-                  </FadeText>
+                  <FadeText className="min-w-0 font-semibold text-foreground">{selectedBoard.name}</FadeText>
                   {activeCount > 0 && (
-                    <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                      {activeCount}
-                    </span>
+                    <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{activeCount}</span>
                   )}
                 </>
               ) : (
                 <>
                   <span className="font-semibold text-foreground">Tasks</span>
-                  {activeCount > 0 && (
-                    <span className="text-xs tabular-nums text-muted-foreground">
-                      {activeCount}
-                    </span>
-                  )}
+                  {activeCount > 0 && <span className="text-xs tabular-nums text-muted-foreground">{activeCount}</span>}
                 </>
               )}
             </div>

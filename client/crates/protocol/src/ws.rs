@@ -140,10 +140,51 @@ pub struct ChannelMessage {
     pub created_at: String,
 }
 
+// An absent link field and an explicit null must round-trip separately.
+fn present_task_link<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<Uuid>>, D::Error> {
+    Option::<Uuid>::deserialize(d).map(Some)
+}
+
 /// One task on a Channel's or org's shared task board.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ChannelTask {
     pub id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_number: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_key: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present_task_link",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub board_id: Option<Option<Uuid>>,
+    #[serde(
+        default,
+        deserialize_with = "present_task_link",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub coordinator_profile_id: Option<Option<Uuid>>,
+    #[serde(
+        default,
+        deserialize_with = "present_task_link",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub source_channel_id: Option<Option<Uuid>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_instance_slug: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_total: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_working: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_paused: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_failed: Option<u64>,
     pub channel_id: Option<String>,
     pub project_id: Option<String>,
     pub title: String,

@@ -1,12 +1,7 @@
 // @vitest-environment happy-dom
 import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import {
-  HARNESS_DISPLAY_NAMES,
-  HarnessIcon,
-  formatHarnessName,
-  normalizeHarness,
-} from "./HarnessIcon";
+import { HARNESS_DISPLAY_NAMES, HarnessIcon, formatHarnessName, normalizeHarness } from "./HarnessIcon";
 
 describe("HarnessIcon", () => {
   const cases: Array<[string, string]> = [

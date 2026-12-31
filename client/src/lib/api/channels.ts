@@ -58,10 +58,7 @@ export interface ChannelMember {
 
 /** Lists effective members of a channel. */
 export async function listChannelMembers(id: string): Promise<ChannelMember[]> {
-  const res = await request<{ members?: ChannelMember[] }>(
-    "GET",
-    `/api/v1/channels/${encodeURIComponent(id)}/members`,
-  );
+  const res = await request<{ members?: ChannelMember[] }>("GET", `/api/v1/channels/${encodeURIComponent(id)}/members`);
   return res?.members ?? [];
 }
 
@@ -152,11 +149,7 @@ export async function postChannelMessage(
   if (clientMsgId) payload.client_msg_id = clientMsgId;
   if (parentMessageId) payload.parent_message_id = parentMessageId;
   if (attachmentIds && attachmentIds.length > 0) payload.attachment_ids = attachmentIds;
-  return request<ChannelMessage>(
-    "POST",
-    `/api/v1/channels/${encodeURIComponent(id)}/messages`,
-    payload,
-  );
+  return request<ChannelMessage>("POST", `/api/v1/channels/${encodeURIComponent(id)}/messages`, payload);
 }
 
 export interface ChannelMentionItem {

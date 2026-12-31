@@ -161,8 +161,7 @@ export const INLINE_ENTITY_LINK_CLASS =
   "inline cursor-pointer font-medium text-foreground underline decoration-foreground/25 decoration-1 underline-offset-[3px] transition-colors hover:decoration-foreground/70 focus:outline-none";
 
 /** Shared inline icon styling paired with `INLINE_ENTITY_LINK_CLASS`. */
-export const INLINE_ENTITY_ICON_CLASS =
-  "inline size-[0.95em] align-[-0.15em] mr-1 text-muted-foreground";
+export const INLINE_ENTITY_ICON_CLASS = "inline size-[0.95em] align-[-0.15em] mr-1 text-muted-foreground";
 
 function MarkdownAnchor({ node: _node, href, children, ...rest }: ComponentPropsWithoutRef<"a"> & { node?: unknown }) {
   const openPreview = useOptionalPreview();
@@ -332,11 +331,7 @@ export function MessageMarkdown({
 }: MessageMarkdownProps) {
   return (
     <div className={cn(MESSAGE_BODY_CLASS, className)}>
-      <Markdown
-        remarkPlugins={remarkPlugins}
-        components={components}
-        urlTransform={chatUrlTransform}
-      >
+      <Markdown remarkPlugins={remarkPlugins} components={components} urlTransform={chatUrlTransform}>
         {children}
       </Markdown>
     </div>

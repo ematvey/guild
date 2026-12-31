@@ -24,10 +24,7 @@ export const WORKSPACE_RAIL_WIDTH = 52;
 /** True when running inside the Tauri or Electron desktop shell where
  *  Cmd/Ctrl+1..6 belong to the app instead of browser tab switching. */
 export function isDesktopShell(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    ("__TAURI_INTERNALS__" in window || "electron" in window)
-  );
+  return typeof window !== "undefined" && ("__TAURI_INTERNALS__" in window || "electron" in window);
 }
 
 /** Modifier prefix for numbered rail shortcuts: `mod` on desktop, `Alt` on web. */
@@ -156,11 +153,7 @@ export function WorkspaceRail({
         onClick={onToggleSidebar}
         className={modeButtonClass(false)}
       >
-        <Icon
-          icon={sidebarExpanded ? PanelLeftIcon : SidebarLeftIcon}
-          className="size-4"
-          aria-hidden="true"
-        />
+        <Icon icon={sidebarExpanded ? PanelLeftIcon : SidebarLeftIcon} className="size-4" aria-hidden="true" />
       </button>
     </RailTooltip>
   ) : null;

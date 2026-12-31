@@ -418,10 +418,7 @@ describe("SettingsSectionPane", () => {
     fireEvent.click(button);
 
     await waitFor(() =>
-      expect(fetchMock).toHaveBeenCalledWith(
-        "/api/v1/push/test",
-        expect.objectContaining({ method: "POST" }),
-      ),
+      expect(fetchMock).toHaveBeenCalledWith("/api/v1/push/test", expect.objectContaining({ method: "POST" })),
     );
   });
 });

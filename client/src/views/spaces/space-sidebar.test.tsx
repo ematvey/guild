@@ -302,7 +302,9 @@ describe("SpaceSidebar trash & deleted documents", () => {
 
     const folderActionContainer = screen.getByRole("button", { name: "Add to Runbooks" }).parentElement;
     const docActionContainer = screen.getByRole("button", { name: "Actions for Active Guide" }).parentElement;
-    const deletedDocActionContainer = screen.getByRole("button", { name: "Deleted actions for Old Runbook" }).parentElement;
+    const deletedDocActionContainer = screen.getByRole("button", {
+      name: "Deleted actions for Old Runbook",
+    }).parentElement;
 
     for (const el of [folderActionContainer, docActionContainer, deletedDocActionContainer]) {
       expect(el?.className).toContain("pointer-coarse:pointer-events-auto");

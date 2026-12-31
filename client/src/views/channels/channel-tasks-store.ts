@@ -240,7 +240,5 @@ export function useProjectTasks(projectId: string | null): {
 
 /** Subscribes to whether a board's tasks have been hydrated (directly or via global snapshot). */
 export function useBoardTasksLoaded(boardId: string | null): boolean {
-  return channelTasksStore.use((s) =>
-    boardId ? Boolean(s.loadedBoardIds[boardId] || s.globalLoaded) : false,
-  );
+  return channelTasksStore.use((s) => (boardId ? Boolean(s.loadedBoardIds[boardId] || s.globalLoaded) : false));
 }

@@ -245,20 +245,19 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
 
   const canEdit = useCallback(() => !disabledRef.current && editor.isEditable, [editor]);
 
-  const shouldShow = useCallback(
-    ({ editor: ed, state }: { editor: Editor; state: Editor["state"] }) => {
-      if (disabledRef.current || !ed.isEditable) return false;
-      if (state.selection instanceof NodeSelection) return false;
-      if (ed.isActive("codeBlock")) return false;
-      return !state.selection.empty;
-    },
-    [],
-  );
+  const shouldShow = useCallback(({ editor: ed, state }: { editor: Editor; state: Editor["state"] }) => {
+    if (disabledRef.current || !ed.isEditable) return false;
+    if (state.selection instanceof NodeSelection) return false;
+    if (ed.isActive("codeBlock")) return false;
+    return !state.selection.empty;
+  }, []);
 
   // Re-render toolbar active states on editor transactions (skipping
   // BubbleMenu's own meta-only option-update dispatches).
   useEffect(() => {
-    const bump = (payload?: { transaction?: { docChanged?: boolean; selectionSet?: boolean; storedMarksSet?: boolean } }) => {
+    const bump = (payload?: {
+      transaction?: { docChanged?: boolean; selectionSet?: boolean; storedMarksSet?: boolean };
+    }) => {
       const tr = payload?.transaction;
       if (tr && !tr.docChanged && !tr.selectionSet && !tr.storedMarksSet) return;
       setTick((t) => t + 1);

@@ -3,12 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, waitFor } from "@testing-library/react";
 import type { ChannelMessage, ChannelSummary } from "../../lib/api/channels";
-import {
-  applyChannelState,
-  applyChannelThreadReplies,
-  channelsStore,
-  resetChannelsStore,
-} from "./channels-store";
+import { applyChannelState, applyChannelThreadReplies, channelsStore, resetChannelsStore } from "./channels-store";
 import { ChannelThreadDrawer } from "./ChannelThreadDrawer";
 
 const mockListChannelMessages = vi.fn();

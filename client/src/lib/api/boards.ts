@@ -1,11 +1,6 @@
 // Top-level first-class Boards REST API client.
 
-import type {
-  BoardStatus,
-  ChannelTask,
-  CreateChannelTaskRequest,
-  UpsertBoardStatusRequest,
-} from "./channel-tasks";
+import type { BoardStatus, ChannelTask, CreateChannelTaskRequest, UpsertBoardStatusRequest } from "./channel-tasks";
 import { request } from "./request";
 import type { SwarmProfileSummary } from "./swarms";
 
@@ -64,10 +59,7 @@ export async function listBoards(profileId?: string): Promise<Board[]> {
 
 /** Fetches a single Board by ID or board_key. */
 export async function getBoard(boardId: string): Promise<Board> {
-  const res = await request<{ board: Board }>(
-    "GET",
-    `/api/v1/boards/${encodeURIComponent(boardId)}`,
-  );
+  const res = await request<{ board: Board }>("GET", `/api/v1/boards/${encodeURIComponent(boardId)}`);
   return res.board;
 }
 
@@ -78,15 +70,8 @@ export async function createBoard(input: CreateBoardInput): Promise<Board> {
 }
 
 /** Updates an existing Board. */
-export async function updateBoard(
-  boardId: string,
-  patch: UpdateBoardInput,
-): Promise<Board> {
-  const res = await request<{ board: Board }>(
-    "PATCH",
-    `/api/v1/boards/${encodeURIComponent(boardId)}`,
-    patch,
-  );
+export async function updateBoard(boardId: string, patch: UpdateBoardInput): Promise<Board> {
+  const res = await request<{ board: Board }>("PATCH", `/api/v1/boards/${encodeURIComponent(boardId)}`, patch);
   return res.board;
 }
 
@@ -97,18 +82,12 @@ export async function deleteBoard(boardId: string): Promise<void> {
 
 /** Lists tasks on a Board. */
 export async function listBoardTasks(boardId: string): Promise<ChannelTask[]> {
-  const res = await request<{ tasks?: ChannelTask[] }>(
-    "GET",
-    `/api/v1/boards/${encodeURIComponent(boardId)}/tasks`,
-  );
+  const res = await request<{ tasks?: ChannelTask[] }>("GET", `/api/v1/boards/${encodeURIComponent(boardId)}/tasks`);
   return res?.tasks ?? [];
 }
 
 /** Creates a task on a Board (allocating `<board_key>-<N>`). */
-export async function createBoardTask(
-  boardId: string,
-  input: CreateBoardTaskInput,
-): Promise<ChannelTask> {
+export async function createBoardTask(boardId: string, input: CreateBoardTaskInput): Promise<ChannelTask> {
   const res = await request<{ task: ChannelTask }>(
     "POST",
     `/api/v1/boards/${encodeURIComponent(boardId)}/tasks`,
@@ -141,12 +120,6 @@ export async function upsertBoardStatusByBoard(
 }
 
 /** Deletes a custom status column on a Board (moving its cards back to Queued). */
-export async function deleteBoardStatusByBoard(
-  boardId: string,
-  slug: string,
-): Promise<void> {
-  await request<void>(
-    "DELETE",
-    `/api/v1/boards/${encodeURIComponent(boardId)}/statuses/${encodeURIComponent(slug)}`,
-  );
+export async function deleteBoardStatusByBoard(boardId: string, slug: string): Promise<void> {
+  await request<void>("DELETE", `/api/v1/boards/${encodeURIComponent(boardId)}/statuses/${encodeURIComponent(slug)}`);
 }

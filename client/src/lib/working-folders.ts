@@ -138,9 +138,7 @@ export function setActiveWorkingFolder(ref: WorkingFolderRef | null): void {
 export function recordWorkingFolderUse(ref: Omit<WorkingFolderRef, "usedAt">): WorkingFolderRef {
   const stamped: WorkingFolderRef = { ...ref, usedAt: Date.now() };
   store.update((s) => {
-    const filtered = s.recents.filter(
-      (r) => !(r.machineId === stamped.machineId && r.folder === stamped.folder),
-    );
+    const filtered = s.recents.filter((r) => !(r.machineId === stamped.machineId && r.folder === stamped.folder));
     const recents = [stamped, ...filtered].slice(0, MAX_RECENTS);
     saveRecents(recents);
     const folders = s.pendingFolderId

@@ -47,8 +47,7 @@ function readWorkAppearance(): WorkAppearance {
     // Earlier versions eagerly wrote old defaults ("Slate" before v2, "System"
     // in v3); upgrade those defaults while preserving explicit choices and
     // versioned selections.
-    const migratedPalette =
-      stored?.version >= 2 ? rawPalette : rawPalette === "Slate" ? defaults.palette : rawPalette;
+    const migratedPalette = stored?.version >= 2 ? rawPalette : rawPalette === "Slate" ? defaults.palette : rawPalette;
     const migratedFont =
       stored?.version >= appearanceVersion ? rawFont : rawFont === "System" ? defaults.font : rawFont;
     return {

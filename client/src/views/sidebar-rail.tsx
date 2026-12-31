@@ -393,9 +393,7 @@ export function SidebarMenu({
                     <FadeText className="min-w-0 flex-1 text-sm font-medium text-foreground" fadeWidth={12}>
                       {m.name}
                     </FadeText>
-                    <span className="shrink-0 text-sm text-muted-foreground">
-                      {m.connected ? "online" : "offline"}
-                    </span>
+                    <span className="shrink-0 text-sm text-muted-foreground">{m.connected ? "online" : "offline"}</span>
                   </div>
                   {rootCount > 0 && (
                     <span className="pl-3.5 text-sm text-muted-foreground">

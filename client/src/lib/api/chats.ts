@@ -74,10 +74,7 @@ export interface ChatProvenanceResponse {
 /** Resolves a thread's permanent server-side provenance hierarchy (Board -> Task -> Ancestors -> Current). */
 export async function getChatProvenance(chatId: string): Promise<ChatProvenanceResponse | null> {
   try {
-    return await request<ChatProvenanceResponse>(
-      "GET",
-      `/api/v1/chats/${encodeURIComponent(chatId)}/provenance`,
-    );
+    return await request<ChatProvenanceResponse>("GET", `/api/v1/chats/${encodeURIComponent(chatId)}/provenance`);
   } catch {
     return null;
   }

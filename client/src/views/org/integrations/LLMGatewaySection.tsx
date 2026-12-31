@@ -547,9 +547,7 @@ export function LLMGatewaySection() {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono font-medium text-foreground">{r.alias || r.model}</span>
                     {r.alias && r.alias !== r.model && (
-                      <code className="font-mono text-[0.9em] text-foreground">
-                        {r.model}
-                      </code>
+                      <code className="font-mono text-[0.9em] text-foreground">{r.model}</code>
                     )}
                     <span className="text-muted-foreground">
                       → {r.provider}/{r.upstream_model}
@@ -767,9 +765,7 @@ export function LLMGatewaySection() {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium text-foreground">{k.name}</span>
                     <span className="text-sm text-muted-foreground">· {k.user_id ? "Member" : "Org-wide"}</span>
-                    <code className="font-mono text-[0.9em] text-foreground">
-                      {k.prefix}…
-                    </code>
+                    <code className="font-mono text-[0.9em] text-foreground">{k.prefix}…</code>
                   </div>
                   <div className="text-muted-foreground">
                     created {relativeTime(k.created_at) || k.created_at}

@@ -105,7 +105,7 @@ export function AgentMemoryWorkspace({
   }, [sortedFiles, filter]);
 
   const activeFile = useMemo(
-    () => (selectedPath ? files.find((f) => f.path === selectedPath) ?? null : null),
+    () => (selectedPath ? (files.find((f) => f.path === selectedPath) ?? null) : null),
     [files, selectedPath],
   );
 
@@ -203,9 +203,7 @@ export function AgentMemoryWorkspace({
           Memory
         </span>
         <span className="text-xs text-muted-foreground/65">
-          {files.length === 0
-            ? "Empty"
-            : `${files.length} ${files.length === 1 ? "note" : "notes"}`}
+          {files.length === 0 ? "Empty" : `${files.length} ${files.length === 1 ? "note" : "notes"}`}
         </span>
       </div>
 
@@ -280,17 +278,12 @@ export function AgentMemoryWorkspace({
                           aria-hidden="true"
                         />
                         <FadeText
-                          className={`min-w-0 flex-1 font-mono text-xs ${
-                            isSelected || pinned ? "font-medium" : ""
-                          }`}
+                          className={`min-w-0 flex-1 font-mono text-xs ${isSelected || pinned ? "font-medium" : ""}`}
                         >
                           {file.path}
                         </FadeText>
                         {fileDirty && (
-                          <span
-                            title="Unsaved changes"
-                            className="size-1.5 shrink-0 rounded-full bg-amber-500"
-                          />
+                          <span title="Unsaved changes" className="size-1.5 shrink-0 rounded-full bg-amber-500" />
                         )}
                       </div>
                       <div className="flex items-center gap-1 pl-5 text-2xs text-muted-foreground/70">
@@ -315,9 +308,7 @@ export function AgentMemoryWorkspace({
                 {latestDreamRun && (
                   <FadeText
                     className={`text-3xs ${
-                      latestDreamRun.status === "failed"
-                        ? "text-destructive/80"
-                        : "text-muted-foreground/65"
+                      latestDreamRun.status === "failed" ? "text-destructive/80" : "text-muted-foreground/65"
                     }`}
                   >
                     {latestDreamRun.status === "failed"
@@ -354,9 +345,7 @@ export function AgentMemoryWorkspace({
               {/* Document header */}
               <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border/40 px-3.5">
                 <div className="flex min-w-0 items-center gap-2">
-                  <FadeText className="font-mono text-xs font-medium text-foreground">
-                    {activeFile.path}
-                  </FadeText>
+                  <FadeText className="font-mono text-xs font-medium text-foreground">{activeFile.path}</FadeText>
                   {isDirty && (
                     <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-amber-600 dark:text-amber-400">
                       <span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />
@@ -451,10 +440,7 @@ export function AgentMemoryWorkspace({
               {/* Document canvas */}
               <div className="min-h-0 flex-1 overflow-hidden">
                 {effectiveMode === "preview" ? (
-                  <div
-                    data-scrollable
-                    className="h-full overflow-y-auto overscroll-none px-5 py-4"
-                  >
+                  <div data-scrollable className="h-full overflow-y-auto overscroll-none px-5 py-4">
                     {draftContent.trim() ? (
                       <MessageMarkdown>{draftContent}</MessageMarkdown>
                     ) : (
@@ -482,10 +468,7 @@ export function AgentMemoryWorkspace({
                       aria-label={`Edit ${activeFile.path}`}
                       className="h-full min-h-[200px] w-full resize-none border-0 bg-transparent px-4 py-3.5 font-mono text-xs leading-relaxed text-foreground placeholder:text-muted-foreground/50 shadow-none outline-none overscroll-none"
                     />
-                    <div
-                      data-scrollable
-                      className="h-full min-h-[200px] overflow-y-auto overscroll-none px-4 py-3.5"
-                    >
+                    <div data-scrollable className="h-full min-h-[200px] overflow-y-auto overscroll-none px-4 py-3.5">
                       {draftContent.trim() ? (
                         <MessageMarkdown>{draftContent}</MessageMarkdown>
                       ) : (

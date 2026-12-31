@@ -14,6 +14,8 @@
         "ChannelSummary",
         "ChannelAttachment",
         "ChannelMessage",
+        "ChannelMention",
+        "WorkspaceSyncResource",
         "ChannelTask"
       ],
       "aliases": [

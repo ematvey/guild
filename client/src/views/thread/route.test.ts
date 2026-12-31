@@ -276,7 +276,11 @@ describe("first-class tasks routing", () => {
     expect(routePath(projTaskDetail)).toBe("/project/proj-1/tasks/task-9");
 
     // Switching back to Overview drops projectView and projectTaskId.
-    const overview = applyRoutePatch(projTaskDetail, { projectId: "proj-1", projectView: "overview", projectTaskId: null });
+    const overview = applyRoutePatch(projTaskDetail, {
+      projectId: "proj-1",
+      projectView: "overview",
+      projectTaskId: null,
+    });
     expect(overview.projectId).toBe("proj-1");
     expect(overview.projectView).toBeUndefined();
     expect(overview.projectTaskId).toBeUndefined();
@@ -300,9 +304,9 @@ describe("hash-based message deep-linking", () => {
     expect(byNumericHash.messageSeq).toBe(27);
     expect(routePath(byNumericHash)).toBe("/thread/c1#msg-27");
 
-    const byLegacyQuery = parseChatRoute("/thread/c1", "?seq=8", "");
-    expect(byLegacyQuery.messageSeq).toBe(8);
-    expect(routePath(byLegacyQuery)).toBe("/thread/c1#msg-8");
+    const bySequenceQuery = parseChatRoute("/thread/c1", "?seq=8", "");
+    expect(bySequenceQuery.messageSeq).toBe(8);
+    expect(routePath(bySequenceQuery)).toBe("/thread/c1#msg-8");
 
     // Hash takes precedence over legacy ?seq=.
     expect(parseChatRoute("/thread/c1", "?seq=8", "#msg-19").messageSeq).toBe(19);
@@ -534,9 +538,9 @@ describe("rail tabs, boards, board settings, and filter URL state", () => {
       personalRoutines: true,
     });
     expect(routePath(agentRoutines)).toBe("/routines/a1");
-    expect(canonicalRoute(agentRoutines, { role: "member", hasEngine: false, pathname: "/agents/a1/routines" })).toEqual(
-      {},
-    );
+    expect(
+      canonicalRoute(agentRoutines, { role: "member", hasEngine: false, pathname: "/agents/a1/routines" }),
+    ).toEqual({});
 
     const agentRoutineRun = parseChatRoute("/agents/a1/routines/r1/runs/run-9");
     expect(isOrgRoute(agentRoutineRun)).toBe(false);

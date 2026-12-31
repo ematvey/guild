@@ -113,9 +113,7 @@ export function ChannelMembersPopover({
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-72 p-1">
         <div data-scrollable className="max-h-80 touch-pan-y overflow-y-auto">
-          <div className="px-2 pb-1 pt-1.5 text-2xs font-medium text-muted-foreground">
-            Agents
-          </div>
+          <div className="px-2 pb-1 pt-1.5 text-2xs font-medium text-muted-foreground">Agents</div>
           {profiles.length === 0 ? (
             <p className="px-2 py-1.5 text-xs text-muted-foreground">No agents available</p>
           ) : (
@@ -123,11 +121,7 @@ export function ChannelMembersPopover({
               const handle = profile.slug || profile.label;
               const hint = profile.description.trim() || `@${handle}`;
               return (
-                <DropdownMenuItem
-                  key={profile.id}
-                  onSelect={() => onSelectMention(handle)}
-                  className="gap-2.5 py-1.5"
-                >
+                <DropdownMenuItem key={profile.id} onSelect={() => onSelectMention(handle)} className="gap-2.5 py-1.5">
                   <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
                     <Icon icon={Robot01Icon} className="size-3.5" aria-hidden="true" />
                   </span>
@@ -158,11 +152,7 @@ export function ChannelMembersPopover({
               const display = member.label.trim() || member.email || member.id;
               const handle = memberMentionHandle(member);
               return (
-                <DropdownMenuItem
-                  key={member.id}
-                  onSelect={() => onSelectMention(handle)}
-                  className="gap-2.5 py-1.5"
-                >
+                <DropdownMenuItem key={member.id} onSelect={() => onSelectMention(handle)} className="gap-2.5 py-1.5">
                   <Avatar
                     src={member.avatar_url}
                     name={member.label}

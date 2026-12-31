@@ -46,10 +46,7 @@ import {
   type TeamExecutor,
 } from "../../../lib/api/executors";
 import { serverUrl } from "../../../lib/session";
-import {
-  setSyncedTeamExecutors,
-  useSyncedTeamExecutors,
-} from "../../../lib/workspace-sync-store";
+import { setSyncedTeamExecutors, useSyncedTeamExecutors } from "../../../lib/workspace-sync-store";
 
 function parseTeamsInput(raw: string): string[] {
   return raw
@@ -60,11 +57,7 @@ function parseTeamsInput(raw: string): string[] {
 
 function buildEnrollCommand(token: string, pool: string): string {
   const origin = serverUrl().replace(/\/$/, "") || "https://guild.example.com";
-  const lines = [
-    "guild-runner enroll \\",
-    `  --server ${origin} \\`,
-    `  --token ${token} \\`,
-  ];
+  const lines = ["guild-runner enroll \\", `  --server ${origin} \\`, `  --token ${token} \\`];
   if (pool.trim() !== "") {
     lines.push(`  --pool ${pool.trim()} \\`);
   }
@@ -367,9 +360,7 @@ export function TeamExecutorsSection() {
                         <span className="inline-flex items-center gap-1.5 text-xs">
                           <span
                             aria-hidden="true"
-                            className={`size-2 rounded-full ${
-                              ex.online ? "bg-emerald-500" : "bg-muted-foreground/40"
-                            }`}
+                            className={`size-2 rounded-full ${ex.online ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
                           />
                           <span className={ex.online ? "text-foreground" : "text-muted-foreground"}>
                             {ex.online ? "Online" : "Offline"}
@@ -417,8 +408,8 @@ export function TeamExecutorsSection() {
             <DialogTitle>Enroll a Team Machine</DialogTitle>
             <DialogDescription>
               Generate a one-time enrollment token and run guild-runner as an unprivileged service user on the target
-              host. It dials out over WebSocket to{" "}
-              <code className="font-mono text-xs text-foreground">/api/v1/ws</code> — no inbound ports required.
+              host. It dials out over WebSocket to <code className="font-mono text-xs text-foreground">/api/v1/ws</code>{" "}
+              — no inbound ports required.
             </DialogDescription>
           </DialogHeader>
 
@@ -500,7 +491,10 @@ export function TeamExecutorsSection() {
                     {copied ? "Copied" : "Copy"}
                   </Button>
                 </div>
-                <pre data-scrollable className="overflow-x-auto rounded-lg border border-border/60 bg-muted/40 p-3 font-mono text-xs leading-relaxed text-foreground">
+                <pre
+                  data-scrollable
+                  className="overflow-x-auto rounded-lg border border-border/60 bg-muted/40 p-3 font-mono text-xs leading-relaxed text-foreground"
+                >
                   {buildEnrollCommand(generatedToken.token, enrollPool)}
                 </pre>
                 <p className="text-xs text-muted-foreground">

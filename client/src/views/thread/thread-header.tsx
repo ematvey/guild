@@ -115,8 +115,7 @@ export function ThreadHeader({
   const [moveOpen, setMoveOpen] = useState(false);
   const [contextPoint, setContextPoint] = useState<ContextMenuPoint | null>(null);
   const mobileShell = useMobileShell();
-  const hasShellContext =
-    mobileShell.openDrawer !== undefined || mobileShell.collapsedTrafficInset !== undefined;
+  const hasShellContext = mobileShell.openDrawer !== undefined || mobileShell.collapsedTrafficInset !== undefined;
   const hasHeaderMenu = Boolean(showMenu);
 
   const headerMenuItems = (
@@ -201,7 +200,8 @@ export function ThreadHeader({
           </>
         )
       )}
-      {quiet ? null : provenance && (provenance.ancestors.length > 0 || provenance.task !== null || Boolean(provenance.board)) ? (
+      {quiet ? null : provenance &&
+        (provenance.ancestors.length > 0 || provenance.task !== null || Boolean(provenance.board)) ? (
         <ChildThreadHeader
           provenance={provenance}
           onOpenChat={onOpenChat}

@@ -120,10 +120,7 @@ describe("ChannelMessageBody", () => {
 
     const onNavigatePath = vi.fn();
     const { container } = render(
-      <ChannelMessageBody
-        body="See #engineering for details, not #nonexistent."
-        onNavigatePath={onNavigatePath}
-      />,
+      <ChannelMessageBody body="See #engineering for details, not #nonexistent." onNavigatePath={onNavigatePath} />,
     );
 
     const link = container.querySelector('a[data-entity-kind="channel"]') as HTMLAnchorElement | null;
@@ -256,13 +253,10 @@ describe("resolveComposerEntityTags", () => {
   });
 
   it("serializes multi-word agent and person mentions as inline objects and renders them as single chips", () => {
-    const body = resolveComposerEntityTags(
-      "Ping @Factory Coder (Pi ACP) and @Alice Smith about this.",
-      [
-        { label: "Factory Coder (Pi ACP)", path: "/mention/agent/prof-coder", aliases: ["factory-coder"] },
-        { label: "Alice Smith", path: "/mention/person/user-alice" },
-      ],
-    );
+    const body = resolveComposerEntityTags("Ping @Factory Coder (Pi ACP) and @Alice Smith about this.", [
+      { label: "Factory Coder (Pi ACP)", path: "/mention/agent/prof-coder", aliases: ["factory-coder"] },
+      { label: "Alice Smith", path: "/mention/person/user-alice" },
+    ]);
     expect(body).toBe(
       "Ping [@Factory Coder (Pi ACP)](/mention/agent/prof-coder) and [@Alice Smith](/mention/person/user-alice) about this.",
     );

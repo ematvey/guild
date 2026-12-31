@@ -67,10 +67,7 @@ export function ChildThreadHeader({
               <FadeText className="min-w-0">{ancestor.label}</FadeText>
             </button>
           ) : (
-            <span
-              title={ancestor.label}
-              className="flex min-w-0 max-w-44 font-mono text-xs text-muted-foreground"
-            >
+            <span title={ancestor.label} className="flex min-w-0 max-w-44 font-mono text-xs text-muted-foreground">
               <FadeText className="min-w-0">{ancestor.label}</FadeText>
             </span>
           )}
@@ -79,9 +76,7 @@ export function ChildThreadHeader({
           </span>
         </Fragment>
       ))}
-      <FadeText className="min-w-0 font-medium text-foreground">
-        {provenance.currentLabel}
-      </FadeText>
+      <FadeText className="min-w-0 font-medium text-foreground">{provenance.currentLabel}</FadeText>
       {provenance.subtitle && (
         <FadeText className="ml-2 hidden min-w-0 max-w-60 text-xs text-muted-foreground sm:inline">
           {provenance.subtitle}

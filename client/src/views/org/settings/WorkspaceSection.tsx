@@ -57,9 +57,7 @@ function DefaultProfileRow({
         {profile ? (
           <div className="flex flex-wrap items-center gap-2">
             <FadeText className="text-sm font-semibold text-foreground">{profile.label || profile.slug}</FadeText>
-            <code className="font-mono text-[0.9em] text-foreground">
-              {profile.slug}
-            </code>
+            <code className="font-mono text-[0.9em] text-foreground">{profile.slug}</code>
             {profile.model_route && (
               <span className="font-mono text-sm text-muted-foreground">· {profile.model_route}</span>
             )}

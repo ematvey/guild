@@ -11,9 +11,7 @@ const subagentProvenance: ThreadProvenance = {
     channelId: "ch-1",
     projectId: null,
   },
-  ancestors: [
-    { chatId: "swarm-chat", label: "research-swarm-3" },
-  ],
+  ancestors: [{ chatId: "swarm-chat", label: "research-swarm-3" }],
   currentLabel: "research-lead-4",
   subtitle: null,
 };
