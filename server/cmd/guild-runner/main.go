@@ -366,7 +366,7 @@ func findHarnessBinary(home, name string) (string, bool) {
 func probePiModels(ctx context.Context, bin string) []string {
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(probeCtx, bin, "--list-models").Output()
+	out, err := exec.CommandContext(probeCtx, bin, "--list-models").CombinedOutput()
 	if err != nil {
 		return nil
 	}
