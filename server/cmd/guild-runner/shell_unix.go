@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -22,6 +23,44 @@ func shellCommand(ctx context.Context, dir, command string) (*exec.Cmd, func(), 
 	go func() { defer writer.Close(); _, _ = io.WriteString(writer, command) }()
 	cmd.Dir = dir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	return cmd, func() { _ = script.Close() }, nil
+}
+
+// Wait reaps Bash and stops CommandContext's process-group cancellation.
+// Drain first so descendants holding the pipes remain cancellable even after
+// Bash exits. Close the readers on cancellation in case a writer left the group.
+func runShellCommand(cmd *exec.Cmd) error {
+	stdout, stderr := cmd.Stdout, cmd.Stderr
+	cmd.Stdout, cmd.Stderr = nil, nil
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	errs, err := cmd.StderrPipe()
+	if err != nil {
+		return err
+	}
+	defer errs.Close()
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = out.Close()
+		_ = errs.Close()
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	var outErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, outErr = io.Copy(stdout, out)
+	}()
+	_, err = io.Copy(stderr, errs)
+	<-done
+	if waitErr := cmd.Wait(); waitErr != nil {
+		return waitErr
+	}
+	return errors.Join(outErr, err)
 }

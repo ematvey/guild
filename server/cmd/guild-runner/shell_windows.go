@@ -32,3 +32,5 @@ func shellCommand(ctx context.Context, dir, command string) (*exec.Cmd, func(), 
 	}
 	return cmd, func() {}, nil
 }
+
+func runShellCommand(cmd *exec.Cmd) error { return cmd.Run() }

@@ -1040,7 +1040,7 @@ func runShellWithLog(ctx context.Context, rawPayload json.RawMessage, saveLog bo
 		cmd.Stdout = io.MultiWriter(stdout, &log)
 		cmd.Stderr = io.MultiWriter(stderr, &log)
 	}
-	err = cmd.Run()
+	err = runShellCommand(cmd)
 	notice := log.finish()
 	if ctx.Err() != nil {
 		return nil, fmt.Errorf("%w%s", ctx.Err(), notice)
