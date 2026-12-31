@@ -1572,7 +1572,7 @@ func (d *AgentDispatcher) runSubscribed(
 		rebindSub = true
 	}
 
-	prompt := formatChannelTriggerPrompt(chName, chTopic, ev.ChannelID, rootMessageID, ev.Message.ID, contextMsgs, profileName, useSingleton)
+	prompt := formatChannelTriggerPrompt(chName, chTopic, ev.ChannelID, rootMessageID, &ev.Message, contextMsgs, profileName, useSingleton)
 	metadata := map[string]string{
 		"source":          "channel_subscription",
 		"internal":        "true",
@@ -1625,7 +1625,7 @@ func (d *AgentDispatcher) runOne(
 		sessionMode = "per_task"
 	}
 
-	prompt := formatChannelTriggerPrompt(chName, chTopic, ev.ChannelID, rootMessageID, ev.Message.ID, contextMsgs, profileName, sessionMode == "singleton")
+	prompt := formatChannelTriggerPrompt(chName, chTopic, ev.ChannelID, rootMessageID, &ev.Message, contextMsgs, profileName, sessionMode == "singleton")
 	metadata := map[string]string{
 		"source":          "channel_mention",
 		"internal":        "true",
@@ -1747,7 +1747,7 @@ func formatChannelCoordinationContext(channelID, rootMessageID string) string {
 	return b.String()
 }
 
-func formatChannelTriggerPrompt(channelName, channelTopic, channelID, rootMessageID, triggerMessageID string, messages []ChannelMessage, profileName string, singleton bool) string {
+func formatChannelTriggerPrompt(channelName, channelTopic, channelID, rootMessageID string, triggerMsg *ChannelMessage, messages []ChannelMessage, profileName string, singleton bool) string {
 	var b strings.Builder
 	if singleton {
 		fmt.Fprintf(&b, "[conv: channel:%s:thread:%s · #%s]\n", channelID, rootMessageID, channelName)
@@ -1760,6 +1760,10 @@ func formatChannelTriggerPrompt(channelName, channelTopic, channelID, rootMessag
 	b.WriteString("\n")
 	b.WriteString(formatChannelCoordinationContext(channelID, rootMessageID))
 
+	triggerMessageID := ""
+	if triggerMsg != nil {
+		triggerMessageID = triggerMsg.ID
+	}
 	var prior []ChannelMessage
 	var trigger *ChannelMessage
 	for i := range messages {
@@ -1770,10 +1774,15 @@ func formatChannelTriggerPrompt(channelName, channelTopic, channelID, rootMessag
 			prior = append(prior, messages[i])
 		}
 	}
-	if trigger == nil && len(messages) > 0 {
-		m := messages[len(messages)-1]
-		trigger = &m
-		prior = messages[:len(messages)-1]
+	if trigger == nil {
+		if triggerMsg != nil {
+			m := *triggerMsg
+			trigger = &m
+		} else if len(messages) > 0 {
+			m := messages[len(messages)-1]
+			trigger = &m
+			prior = messages[:len(messages)-1]
+		}
 	}
 
 	if len(prior) > 0 {

@@ -164,16 +164,18 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 			chat = bound
 		}
 	}
+	src := ""
+	if metadata != nil {
+		src = strings.TrimSpace(metadata["source"])
+	}
+	isInternalRun := unattended || (metadata != nil && (strings.EqualFold(strings.TrimSpace(metadata["internal"]), "true") || isInternalRunSource(src)))
+	createdInternalChat := false
+	generatedTitle := ""
 	if chat == "" {
 		if len(attachments) != 0 {
 			return nil, nil, runtime.ErrBadRequest("attachment_ids require an existing thread_id owning those attachments")
 		}
-		src := ""
-		if metadata != nil {
-			src = strings.TrimSpace(metadata["source"])
-		}
-		isInternal := unattended || (metadata != nil && (strings.EqualFold(strings.TrimSpace(metadata["internal"]), "true") || isInternalRunSource(src)))
-		if isInternal {
+		if isInternalRun {
 			title := ""
 			if metadata != nil && (src == "task_swarm_lead" || src == "channel_task") {
 				if preHandle := strings.TrimSpace(metadata["swarm_handle"]); preHandle != "" && !strings.EqualFold(preHandle, strings.TrimSpace(profile.Slug)) {
@@ -188,76 +190,8 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 				return nil, nil, err
 			}
 			chat = row.ID
-			// Bind the execution thread immediately so live UI clicks open the Swarm Lead / Worker
-			// thread from second 0 (never waiting for the turn to finish or falling back to Coordinator).
-			if metadata != nil {
-				if memberID := strings.TrimSpace(metadata["swarm_member_id"]); crypto.IsUUID(memberID) {
-					if src == "task_swarm_lead" {
-						// Sync the Lead's handle with its generated monotonic instance title
-						// (e.g. "research-lead-1") when initially registered as the bare profile slug.
-						_, _ = a.Store.Pool.Exec(ctx,
-							`UPDATE task_swarm_members m
-							 SET chat_id = $2::uuid,
-							     handle = CASE
-							       WHEN lower(m.handle) = lower($3)
-							        AND NOT EXISTS (
-							          SELECT 1 FROM task_swarm_members o
-							          WHERE o.org_id = m.org_id AND o.task_id = m.task_id AND o.id <> m.id AND lower(o.handle) = lower($4)
-							        )
-							       THEN $4
-							       ELSE m.handle
-							     END,
-							     updated_at = now()
-							 WHERE m.id = $1::uuid AND m.org_id = $5::uuid`,
-							memberID, chat, strings.TrimSpace(profile.Slug), title, org)
-					} else {
-						_, _ = a.Store.Pool.Exec(ctx,
-							`UPDATE task_swarm_members SET chat_id = $2::uuid, updated_at = now() WHERE id = $1::uuid AND org_id = $3::uuid`,
-							memberID, chat, org)
-					}
-				}
-				if src == "task_swarm_lead" {
-					if strings.EqualFold(strings.TrimSpace(metadata["swarm_handle"]), strings.TrimSpace(profile.Slug)) {
-						cp := make(map[string]string, len(metadata))
-						for k, v := range metadata {
-							cp[k] = v
-						}
-						cp["swarm_handle"] = title
-						metadata = cp
-					}
-					if taskID := strings.TrimSpace(metadata["task_id"]); crypto.IsUUID(taskID) {
-						_, _ = a.Store.Pool.Exec(ctx,
-							`UPDATE channel_tasks SET chat_id = $2::uuid, updated_at = now() WHERE id = $1::uuid AND org_id = $3::uuid`,
-							taskID, chat, org)
-					}
-				}
-				if taskID := strings.TrimSpace(metadata["task_id"]); crypto.IsUUID(taskID) {
-					_, _ = a.Store.Pool.Exec(ctx,
-						`INSERT INTO task_execution_chats (org_id, task_id, chat_id)
-						 VALUES ($1::uuid, $2::uuid, $3::uuid)
-						 ON CONFLICT (task_id, chat_id) DO NOTHING`,
-						org, taskID, chat,
-					)
-					var chID, projID *string
-					_ = a.Store.Pool.QueryRow(ctx,
-						`SELECT channel_id::text, project_id::text FROM channel_tasks WHERE id = $1::uuid AND org_id = $2::uuid`,
-						taskID, org,
-					).Scan(&chID, &projID)
-					payload := map[string]any{
-						"org_id":  org,
-						"task_id": taskID,
-					}
-					if chID != nil && *chID != "" {
-						payload["channel_id"] = *chID
-					}
-					if projID != nil && *projID != "" {
-						payload["project_id"] = *projID
-					}
-					if raw, mErr := json.Marshal(payload); mErr == nil {
-						_ = db.Notify(ctx, a.Store.Pool, "guild_channel_tasks", string(raw))
-					}
-				}
-			}
+			createdInternalChat = true
+			generatedTitle = title
 		} else {
 			row, err := a.Store.Threads.CreateChat(ctx, org, user, nil, nil)
 			if err != nil {
@@ -267,6 +201,92 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 			title := nextAgentThreadTitle(ctx, a.Store.Pool, profile.ID, profile.Slug, chat)
 			if _, err := a.Store.Pool.Exec(ctx, `UPDATE chats SET title = $2 WHERE id = $1 AND COALESCE(title, '') = ''`, chat, title); err != nil {
 				return nil, nil, err
+			}
+		}
+	}
+	// Bind the execution thread immediately before admission — for both newly
+	// created per-task chats and reused singleton/target chats — so live UI
+	// clicks and first-turn MCP tools (e.g. task_swarm_spawn_worker) resolve the
+	// member-to-chat binding from second 0.
+	if isInternalRun && metadata != nil && crypto.IsUUID(chat) {
+		boundTask := false
+		if memberID := strings.TrimSpace(metadata["swarm_member_id"]); crypto.IsUUID(memberID) {
+			if createdInternalChat && src == "task_swarm_lead" && generatedTitle != "" {
+				// Sync the Lead's handle with its generated monotonic instance title
+				// (e.g. "research-lead-1") when initially registered as the bare profile slug.
+				_, _ = a.Store.Pool.Exec(ctx,
+					`UPDATE task_swarm_members m
+					 SET chat_id = $2::uuid,
+					     handle = CASE
+					       WHEN lower(m.handle) = lower($3)
+					        AND NOT EXISTS (
+					          SELECT 1 FROM task_swarm_members o
+					          WHERE o.org_id = m.org_id AND o.task_id = m.task_id AND o.id <> m.id AND lower(o.handle) = lower($4)
+					        )
+					       THEN $4
+					       ELSE m.handle
+					     END,
+					     updated_at = now()
+					 WHERE m.id = $1::uuid AND m.org_id = $5::uuid`,
+					memberID, chat, strings.TrimSpace(profile.Slug), generatedTitle, org)
+				boundTask = true
+			} else {
+				tag, execErr := a.Store.Pool.Exec(ctx,
+					`UPDATE task_swarm_members
+					 SET chat_id = $2::uuid, updated_at = now()
+					 WHERE id = $1::uuid AND org_id = $3::uuid AND (chat_id IS NULL OR chat_id <> $2::uuid)`,
+					memberID, chat, org)
+				if execErr == nil && tag.RowsAffected() > 0 {
+					boundTask = true
+				}
+			}
+		}
+		if src == "task_swarm_lead" {
+			if createdInternalChat && generatedTitle != "" && strings.EqualFold(strings.TrimSpace(metadata["swarm_handle"]), strings.TrimSpace(profile.Slug)) {
+				cp := make(map[string]string, len(metadata))
+				for k, v := range metadata {
+					cp[k] = v
+				}
+				cp["swarm_handle"] = generatedTitle
+				metadata = cp
+			}
+			if taskID := strings.TrimSpace(metadata["task_id"]); crypto.IsUUID(taskID) {
+				tag, execErr := a.Store.Pool.Exec(ctx,
+					`UPDATE channel_tasks
+					 SET chat_id = $2::uuid, updated_at = now()
+					 WHERE id = $1::uuid AND org_id = $3::uuid AND (chat_id IS NULL OR $4)`,
+					taskID, chat, org, createdInternalChat)
+				if execErr == nil && tag.RowsAffected() > 0 {
+					boundTask = true
+				}
+			}
+		}
+		if taskID := strings.TrimSpace(metadata["task_id"]); crypto.IsUUID(taskID) {
+			_, _ = a.Store.Pool.Exec(ctx,
+				`INSERT INTO task_execution_chats (org_id, task_id, chat_id)
+				 VALUES ($1::uuid, $2::uuid, $3::uuid)
+				 ON CONFLICT (task_id, chat_id) DO NOTHING`,
+				org, taskID, chat,
+			)
+			if createdInternalChat || boundTask {
+				var chID, projID *string
+				_ = a.Store.Pool.QueryRow(ctx,
+					`SELECT channel_id::text, project_id::text FROM channel_tasks WHERE id = $1::uuid AND org_id = $2::uuid`,
+					taskID, org,
+				).Scan(&chID, &projID)
+				payload := map[string]any{
+					"org_id":  org,
+					"task_id": taskID,
+				}
+				if chID != nil && *chID != "" {
+					payload["channel_id"] = *chID
+				}
+				if projID != nil && *projID != "" {
+					payload["project_id"] = *projID
+				}
+				if raw, mErr := json.Marshal(payload); mErr == nil {
+					_ = db.Notify(ctx, a.Store.Pool, "guild_channel_tasks", string(raw))
+				}
 			}
 		}
 	}
