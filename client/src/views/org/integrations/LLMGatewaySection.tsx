@@ -547,7 +547,7 @@ export function LLMGatewaySection() {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono font-medium text-foreground">{r.alias || r.model}</span>
                     {r.alias && r.alias !== r.model && (
-                      <code className="font-mono text-[0.9em] text-foreground">{r.model}</code>
+                      <code className="font-mono text-xs text-foreground">{r.model}</code>
                     )}
                     <span className="text-muted-foreground">
                       → {r.provider}/{r.upstream_model}
@@ -744,7 +744,7 @@ export function LLMGatewaySection() {
               <Icon icon={ShieldCheckIcon} className="size-4 text-muted-foreground" /> Organization API keys
             </div>
             <p className="mt-1 text-sm text-muted-foreground">
-              Mint org-wide <code className="font-mono text-[0.9em] text-foreground">gk_…</code> keys for shared
+              Mint org-wide <code className="font-mono text-xs text-foreground">gk_…</code> keys for shared
               workloads, CI, and external clients, or revoke existing workspace keys.
             </p>
           </div>
@@ -765,7 +765,7 @@ export function LLMGatewaySection() {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium text-foreground">{k.name}</span>
                     <span className="text-sm text-muted-foreground">· {k.user_id ? "Member" : "Org-wide"}</span>
-                    <code className="font-mono text-[0.9em] text-foreground">{k.prefix}…</code>
+                    <code className="font-mono text-xs text-foreground">{k.prefix}…</code>
                   </div>
                   <div className="text-muted-foreground">
                     created {relativeTime(k.created_at) || k.created_at}
@@ -799,9 +799,9 @@ export function LLMGatewaySection() {
           <DialogHeader>
             <DialogTitle>Mint organization API key</DialogTitle>
             <DialogDescription>
-              Org-wide <code className="font-mono text-[0.9em] text-foreground">gk_…</code> keys authenticate against{" "}
-              <code className="font-mono text-[0.9em] text-foreground">/v1/*</code> and{" "}
-              <code className="font-mono text-[0.9em] text-foreground">/mcp</code> at the workspace level.
+              Org-wide <code className="font-mono text-xs text-foreground">gk_…</code> keys authenticate against{" "}
+              <code className="font-mono text-xs text-foreground">/v1/*</code> and{" "}
+              <code className="font-mono text-xs text-foreground">/mcp</code> at the workspace level.
             </DialogDescription>
           </DialogHeader>
           <Input

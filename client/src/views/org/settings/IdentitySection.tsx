@@ -937,7 +937,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <h3 className="text-sm font-semibold text-foreground">{provider.name}</h3>
-                          <code className="font-mono text-[0.9em] text-foreground">{provider.slug}</code>
+                          <code className="font-mono text-xs text-foreground">{provider.slug}</code>
                           <span aria-hidden="true" className="text-muted-foreground">
                             ·
                           </span>
@@ -1195,7 +1195,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-medium text-foreground">{token.name}</span>
-                          <code className="font-mono text-[0.9em] text-foreground">{token.token_prefix}</code>
+                          <code className="font-mono text-xs text-foreground">{token.token_prefix}</code>
                           <span aria-hidden="true" className="text-muted-foreground">
                             ·
                           </span>

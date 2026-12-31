@@ -295,7 +295,7 @@ export const mdComponents: Components = {
 /// chrome/excerpts) without colliding with MD_CLASS.
 export const MD_CLASS =
   "[overflow-wrap:anywhere] " +
-  "[&_a:not([data-space-citation])]:underline [&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-3 [&_code]:font-mono [&_code]:text-[0.9em] [&_h1,&_h2,&_h3]:pt-1 [&_h1,&_h2,&_h3]:font-semibold [&_hr]:my-4 [&_hr]:border-border [&_li]:ml-0 [&_ol]:list-decimal [&_ol]:space-y-1.5 [&_ol]:pl-7 [&_ul]:space-y-1.5 [&_ul]:pl-7 [&_pre]:my-4 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3 [&_pre]:text-[0.875em] [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_pre_code]:text-[1em] [&_ul]:list-disc";
+  "[&_a:not([data-space-citation])]:underline [&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-3 [&_code]:font-mono [&_code]:text-sm [&_h1,&_h2,&_h3]:pt-1 [&_h1,&_h2,&_h3]:font-semibold [&_hr]:my-4 [&_hr]:border-border [&_li]:ml-0 [&_ol]:list-decimal [&_ol]:space-y-1.5 [&_ol]:pl-7 [&_ul]:space-y-1.5 [&_ul]:pl-7 [&_pre]:my-4 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3 [&_pre]:text-sm [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_pre_code]:text-sm [&_ul]:list-disc";
 // Long unbreakable tokens (inline code, URLs) must wrap inside the message
 // column, never widen it into a horizontal page scroll. overflow-wrap
 // inherits, so the one declaration at the top of MD_CLASS covers every
@@ -309,7 +309,7 @@ export const WRAP_ANYWHERE = "[overflow-wrap:anywhere]";
 /// while inline code and links inside cells use `anywhere` so long identifiers
 /// and hostnames wrap instead of blowing out column widths.
 export const MD_TABLE_CLASS =
-  "[&_table]:w-full [&_table]:border-collapse [&_table]:text-[0.9375em] [&_table]:[overflow-wrap:break-word] [&_th]:border-b-2 [&_th]:border-border [&_th]:px-3 [&_th]:py-1.5 [&_th]:text-left [&_th]:font-semibold [&_th_code]:[overflow-wrap:anywhere] [&_td]:border-t [&_td]:border-border [&_td]:px-3 [&_td]:py-1.5 [&_td]:align-top [&_td_code]:[overflow-wrap:anywhere] [&_td_a]:[overflow-wrap:anywhere] [&_tbody_tr:nth-child(even)]:bg-muted/40";
+  "[&_table]:w-full [&_table]:border-collapse [&_table]:text-sm [&_table]:[overflow-wrap:break-word] [&_th]:border-b-2 [&_th]:border-border [&_th]:px-3 [&_th]:py-1.5 [&_th]:text-left [&_th]:font-semibold [&_th_code]:[overflow-wrap:anywhere] [&_td]:border-t [&_td]:border-border [&_td]:px-3 [&_td]:py-1.5 [&_td]:align-top [&_td_code]:[overflow-wrap:anywhere] [&_td_a]:[overflow-wrap:anywhere] [&_tbody_tr:nth-child(even)]:bg-muted/40";
 
 /// Unified message prose container shared by Chats (`thread-pane.tsx`) and
 /// Channels / Task Comments (`ChannelMentions.tsx`) so typography, spacing,

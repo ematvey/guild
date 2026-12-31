@@ -340,7 +340,7 @@ codex --model "${exampleModel}"`,
           <div className="flex flex-wrap items-center justify-between gap-2 py-2">
             <dt className="text-muted-foreground">OpenAI-compatible Base URL</dt>
             <dd className="flex items-center gap-2">
-              <code className="font-mono text-[0.9em] text-foreground">{gatewayBase}</code>
+              <code className="font-mono text-xs text-foreground">{gatewayBase}</code>
               <Button
                 type="button"
                 variant="ghost"
@@ -356,7 +356,7 @@ codex --model "${exampleModel}"`,
           <div className="flex flex-wrap items-center justify-between gap-2 py-2">
             <dt className="text-muted-foreground">Anthropic / Claude Code Base URL</dt>
             <dd className="flex items-center gap-2">
-              <code className="font-mono text-[0.9em] text-foreground">{anthropicBase}</code>
+              <code className="font-mono text-xs text-foreground">{anthropicBase}</code>
               <Button
                 type="button"
                 variant="ghost"

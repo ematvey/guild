@@ -9,6 +9,7 @@ import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from typing import Any
 
 REQUIRED_MODEL = "deepseek-v4.1-flash"
@@ -170,6 +171,7 @@ class GuildClient:
         *,
         body: dict[str, Any] | None = None,
         params: dict[str, str] | None = None,
+        retry: bool | None = None,
     ) -> Any:
         import time as _time
 
@@ -177,15 +179,17 @@ class GuildClient:
         if params:
             url = f"{url}?{urllib.parse.urlencode(params)}"
         data = json.dumps(body).encode("utf-8") if body is not None else None
-        is_read = method.upper() == "GET"
-        max_attempts = 5 if is_read else 3
+        verb = method.upper()
+        is_read = verb in ("GET", "HEAD", "OPTIONS")
+        can_retry = retry if retry is not None else (is_read or verb in ("PUT", "DELETE"))
+        max_attempts = 5 if is_read else (3 if can_retry else 1)
         backoff = 1.0
         for attempt in range(max_attempts):
             req = urllib.request.Request(
                 url,
                 data=data,
                 headers=self._headers(json_body=body is not None),
-                method=method.upper(),
+                method=verb,
             )
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
@@ -195,13 +199,13 @@ class GuildClient:
                     return json.loads(raw)
             except urllib.error.HTTPError as exc:
                 err_body = exc.read().decode("utf-8", errors="replace")
-                if exc.code in (502, 503, 504) and attempt < max_attempts - 1:
+                if can_retry and exc.code in (502, 503, 504) and attempt < max_attempts - 1:
                     _time.sleep(backoff)
                     backoff = min(backoff * 2.0, 10.0)
                     continue
                 raise GuildAPIError(exc.code, err_body, url) from exc
             except urllib.error.URLError:
-                if is_read and attempt < max_attempts - 1:
+                if can_retry and attempt < max_attempts - 1:
                     _time.sleep(backoff)
                     backoff = min(backoff * 2.0, 10.0)
                     continue
@@ -250,11 +254,20 @@ class GuildClient:
         body: str,
         *,
         parent_message_id: str | None = None,
+        client_msg_id: str | None = None,
     ) -> dict[str, Any]:
-        payload: dict[str, Any] = {"body": body}
+        payload: dict[str, Any] = {
+            "body": body,
+            "client_msg_id": client_msg_id or str(uuid.uuid4()),
+        }
         if parent_message_id:
             payload["parent_message_id"] = parent_message_id
-        res = self.request("POST", f"/api/v1/channels/{channel_id}/messages", body=payload)
+        res = self.request(
+            "POST",
+            f"/api/v1/channels/{channel_id}/messages",
+            body=payload,
+            retry=True,
+        )
         return res.get("message", res)
 
     def list_channel_messages(

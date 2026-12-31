@@ -346,7 +346,7 @@ export function RagDetailsDrawer({
               </div>
               {backlinks.length === 0 ? (
                 <p className="rounded-xl border border-dashed border-border px-4 py-5 text-center text-sm text-muted-foreground">
-                  No other pages link here yet. Type <code className="font-mono text-[0.9em] text-foreground">[[</code>{" "}
+                  No other pages link here yet. Type <code className="font-mono text-xs text-foreground">[[</code>{" "}
                   in any Markdown page to link to this document.
                 </p>
               ) : (

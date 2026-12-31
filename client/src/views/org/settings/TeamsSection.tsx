@@ -273,7 +273,7 @@ function TeamOnboardingCard({ teamName }: { teamName: string }) {
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <FadeText className="font-medium text-foreground">{opt.label || opt.name}</FadeText>
-                      <code className="font-mono text-[0.9em] text-foreground">{opt.name}</code>
+                      <code className="font-mono text-xs text-foreground">{opt.name}</code>
                     </div>
                   </div>
                 </label>
