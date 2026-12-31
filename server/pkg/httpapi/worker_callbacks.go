@@ -716,10 +716,15 @@ type externalHarnessMCPClaims struct {
 	UserID    string `json:"user_id"`
 	ChatID    string `json:"chat_id"`
 	ProfileID string `json:"profile_id,omitempty"`
+	TurnID    string `json:"turn_id,omitempty"`
 	Exp       int64  `json:"exp"`
 }
 
 func mintExternalHarnessMCPToken(secret, orgID, userID, chatID, profileID string, ttl time.Duration) (string, error) {
+	return mintExternalHarnessMCPTokenForTurn(secret, orgID, userID, chatID, profileID, "", ttl)
+}
+
+func mintExternalHarnessMCPTokenForTurn(secret, orgID, userID, chatID, profileID, turnID string, ttl time.Duration) (string, error) {
 	if secret == "" {
 		return "", errors.New("missing signing secret")
 	}
@@ -731,6 +736,7 @@ func mintExternalHarnessMCPToken(secret, orgID, userID, chatID, profileID string
 		UserID:    strings.TrimSpace(userID),
 		ChatID:    strings.TrimSpace(chatID),
 		ProfileID: strings.TrimSpace(profileID),
+		TurnID:    strings.TrimSpace(turnID),
 		Exp:       time.Now().Add(ttl).Unix(),
 	}
 	payloadJSON, err := json.Marshal(claims)
@@ -745,6 +751,13 @@ func mintExternalHarnessMCPToken(secret, orgID, userID, chatID, profileID string
 }
 
 func verifyExternalHarnessMCPToken(secret, authHeader string) (externalHarnessMCPClaims, bool) {
+	return verifyExternalHarnessMCPTokenWithLiveness(context.Background(), nil, secret, authHeader)
+}
+
+// verifyExternalHarnessMCPTokenWithLiveness verifies the HMAC-signed external
+// harness MCP token and allows a turn-bound token to remain valid past its
+// nominal Exp for the full lifetime of its still-running turn in turn_commands.
+func verifyExternalHarnessMCPTokenWithLiveness(ctx context.Context, pool *pgxpool.Pool, secret, authHeader string) (externalHarnessMCPClaims, bool) {
 	var zero externalHarnessMCPClaims
 	if secret == "" {
 		return zero, false
@@ -778,8 +791,20 @@ func verifyExternalHarnessMCPToken(secret, authHeader string) (externalHarnessMC
 	if err := json.Unmarshal(payloadJSON, &claims); err != nil {
 		return zero, false
 	}
-	if claims.OrgID == "" || claims.Exp <= time.Now().Unix() {
+	if claims.OrgID == "" {
 		return zero, false
+	}
+	if claims.Exp <= time.Now().Unix() {
+		if pool == nil || !crypto.IsUUID(claims.TurnID) || !crypto.IsUUID(claims.ChatID) {
+			return zero, false
+		}
+		var active bool
+		if qErr := pool.QueryRow(ctx,
+			`SELECT EXISTS(SELECT 1 FROM turn_commands WHERE id = $1::uuid AND chat_id = $2::uuid AND status = 'running' AND finished_at IS NULL)`,
+			claims.TurnID, claims.ChatID,
+		).Scan(&active); qErr != nil || !active {
+			return zero, false
+		}
 	}
 	return claims, true
 }
@@ -1324,7 +1349,7 @@ func registerExternalHarnessCallbacks(
 			"working_dir":       req.WorkingDir,
 		}
 		if trimmedAPIURL := strings.TrimRight(strings.TrimSpace(apiURL), "/"); trimmedAPIURL != "" && key != "" {
-			if mcpTok, tokErr := mintExternalHarnessMCPToken(key, req.OrgID, req.UserID, req.ChatID, req.ProfileID, 4*time.Hour); tokErr == nil {
+			if mcpTok, tokErr := mintExternalHarnessMCPTokenForTurn(key, req.OrgID, req.UserID, req.ChatID, req.ProfileID, req.TurnID, 4*time.Hour); tokErr == nil {
 				startPayload["mcp_servers"] = []acp.MCPServerConfig{{
 					Name: "guild",
 					Type: "http",

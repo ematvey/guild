@@ -385,7 +385,21 @@ func (s *Store) GatherDreamEvidence(ctx context.Context, orgID, profileID string
 			WHERE c.org_id = $1::uuid
 			  AND c.internal = TRUE
 			  AND (
-			    c.id = p.singleton_chat_id
+			    (
+			      c.id = p.singleton_chat_id
+			      AND NOT EXISTS (
+			        SELECT 1
+			        FROM thread_subscriptions ts
+			        JOIN channels ch
+			          ON ts.source = 'channel_thread'
+			         AND split_part(ts.external_id, ':', 1) ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+			         AND ch.id = split_part(ts.external_id, ':', 1)::uuid
+			         AND ch.org_id = $1::uuid
+			        WHERE ts.org_id = $1::uuid
+			          AND ts.chat_id = c.id
+			          AND (ch.deleted_at IS NOT NULL OR ch.visibility <> 'org')
+			      )
+			    )
 			    OR (
 			      tc.profile_id = $2::uuid
 			      AND (

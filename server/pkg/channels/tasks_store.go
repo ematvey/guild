@@ -1930,3 +1930,44 @@ func (s *Store) ResolveTaskID(ctx context.Context, orgID, idOrKey string) (strin
 	}
 	return id, nil
 }
+
+// CanProfileInvoke enforces the calling Work Profile's agent-graph allowlist
+// (profiles.can_invoke) before spawning or delegating to targetProfileID/Slug.
+func (s *Store) CanProfileInvoke(ctx context.Context, orgID, callerProfileID, targetProfileID, targetProfileSlug string) error {
+	if s == nil || s.pool == nil || !crypto.IsUUID(orgID) || !crypto.IsUUID(callerProfileID) {
+		return nil
+	}
+	var canInvoke []string
+	if err := s.pool.QueryRow(ctx,
+		`SELECT COALESCE(can_invoke, '{}') FROM profiles WHERE org_id = $1::uuid AND id = $2::uuid`,
+		orgID, callerProfileID,
+	).Scan(&canInvoke); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if len(canInvoke) == 0 {
+		return nil
+	}
+	target, err := s.LookupProfile(ctx, orgID, targetProfileID, targetProfileSlug)
+	if err != nil {
+		return err
+	}
+	if target == nil {
+		return errNotFound("target profile not found")
+	}
+	if strings.EqualFold(target.ID, callerProfileID) {
+		return nil
+	}
+	for _, allowed := range canInvoke {
+		a := strings.TrimSpace(allowed)
+		if a == "" {
+			continue
+		}
+		if strings.EqualFold(a, target.ID) || strings.EqualFold(a, target.Slug) {
+			return nil
+		}
+	}
+	return errForbidden("calling profile is not permitted by can_invoke policy to spawn target profile")
+}

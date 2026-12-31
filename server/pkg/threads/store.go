@@ -135,12 +135,56 @@ func (s *Store) GetChat(ctx context.Context, orgID, chatID string, user *auth.Us
 	if err != nil {
 		return nil, err
 	}
-	if row.UserID != user.ID && user.Role != "admin" {
-		if !row.Internal || !s.canReadLinkedInternalChat(ctx, orgID, chatID, user.ID) {
+	if user.Role != "admin" {
+		if row.Internal && s.isLinkedInternalChat(ctx, orgID, chatID) {
+			if !s.canReadLinkedInternalChat(ctx, orgID, chatID, user.ID) {
+				return nil, ErrNotFound("no such thread")
+			}
+		} else if row.UserID != user.ID {
 			return nil, ErrNotFound("no such thread")
 		}
 	}
 	return row, nil
+}
+
+// isLinkedInternalChat reports whether chatID is a non-singleton internal
+// execution chat bound to a task, swarm member, channel comment, or channel
+// thread subscription whose current resource ACLs govern access even for the
+// member who originally triggered the execution.
+func (s *Store) isLinkedInternalChat(ctx context.Context, orgID, chatID string) bool {
+	if s == nil || s.pool == nil || !crypto.IsUUID(orgID) || !crypto.IsUUID(chatID) {
+		return false
+	}
+	var linked bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT (
+			NOT EXISTS (
+				SELECT 1 FROM profiles p
+				WHERE p.org_id = $2::uuid AND p.singleton_chat_id = $1::uuid
+			)
+			AND (
+				EXISTS (
+					SELECT 1 FROM channel_tasks ct
+					WHERE ct.org_id = $2::uuid AND ct.chat_id = $1::uuid
+				)
+				OR EXISTS (
+					SELECT 1 FROM task_swarm_members tsm
+					WHERE tsm.org_id = $2::uuid AND tsm.chat_id = $1::uuid
+				)
+				OR EXISTS (
+					SELECT 1 FROM channel_task_comments ctc
+					WHERE ctc.org_id = $2::uuid
+					  AND (ctc.metadata->>'chat_id' = $1::text OR ctc.metadata->>'origin_chat_id' = $1::text)
+				)
+				OR EXISTS (
+					SELECT 1 FROM thread_subscriptions ts
+					WHERE ts.org_id = $2::uuid AND ts.chat_id = $1::uuid AND ts.source = 'channel_thread'
+				)
+			)
+		)`,
+		chatID, orgID,
+	).Scan(&linked)
+	return err == nil && linked
 }
 
 // canReadLinkedInternalChat reports whether userID (a non-admin member in orgID)
@@ -1774,8 +1818,12 @@ func (s *Store) CaptureThreadState(
 	if err != nil {
 		return nil, err
 	}
-	if caller != nil && ownerID != caller.ID && caller.Role != "admin" {
-		if !internal || !s.canReadLinkedInternalChat(ctx, orgID, chatID, caller.ID) {
+	if caller != nil && caller.Role != "admin" {
+		if internal && s.isLinkedInternalChat(ctx, orgID, chatID) {
+			if !s.canReadLinkedInternalChat(ctx, orgID, chatID, caller.ID) {
+				return nil, ErrNotFound("no such thread")
+			}
+		} else if ownerID != caller.ID {
 			return nil, ErrNotFound("no such thread")
 		}
 	}

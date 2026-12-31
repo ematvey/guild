@@ -14,6 +14,7 @@ type TaskSwarmStore interface {
 	GetTaskByID(ctx context.Context, orgID, userID string, isAdmin bool, taskID string) (*channels.ChannelTask, error)
 	CheckTaskWritePermission(ctx context.Context, orgID, userID string, isAdmin bool, task *channels.ChannelTask) error
 	CanUserAccessProfile(ctx context.Context, orgID, userID string, isAdmin bool, profileID, profileSlug string) error
+	CanProfileInvoke(ctx context.Context, orgID, callerProfileID, targetProfileID, targetProfileSlug string) error
 	GetTaskSwarmInternal(ctx context.Context, orgID, taskID string) (channels.TaskSwarmState, error)
 	AddSwarmMember(ctx context.Context, orgID, taskID string, in channels.AddSwarmMemberInput) (channels.TaskSwarmMember, error)
 	UpdateSwarmMemberState(ctx context.Context, orgID, taskID, memberID, status, chatID string, incrementTurn bool) (channels.TaskSwarmMember, error)
@@ -221,6 +222,11 @@ func (h *Handler) callTaskSwarmSpawnWorker(ctx context.Context, actor *ActorIden
 	isAdmin := strings.EqualFold(strings.TrimSpace(actor.Role), "admin")
 	if !isAdmin && (callerMember == nil || strings.TrimSpace(actor.UserID) != "") {
 		if err := h.deps.TaskSwarm.CanUserAccessProfile(ctx, actor.OrgID, actor.UserID, isAdmin, profileID, profileSlug); err != nil {
+			return toolError(err.Error())
+		}
+	}
+	if strings.TrimSpace(actor.ProfileID) != "" {
+		if err := h.deps.TaskSwarm.CanProfileInvoke(ctx, actor.OrgID, actor.ProfileID, profileID, profileSlug); err != nil {
 			return toolError(err.Error())
 		}
 	}

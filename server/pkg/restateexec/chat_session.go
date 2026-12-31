@@ -60,7 +60,13 @@ func (s *ChatSession) hydrate(ctx restate.ObjectContext, state *ChatState) error
 	state.Hydrated, state.Messages = true, snapshot.Messages
 	state.Occupancy, state.Sandbox, state.TurnNumber = snapshot.Occupancy, snapshot.Sandbox, snapshot.TurnNumber
 	state.APECActiveChunks, state.APECArchivedCount = snapshot.APECActiveChunks, snapshot.APECArchivedCount
-	state.APECEvictedMsgs, state.APECBaseChunkIndex = snapshot.APECEvictedMsgs, snapshot.APECBaseChunkIndex
+	state.APECEvictedMsgs = snapshot.APECEvictedMsgs
+	if snapshot.APECBaseChunkIndex > 0 {
+		state.APECBaseChunkIndex = snapshot.APECBaseChunkIndex
+	}
+	if snapshot.APECNextChunkIndex > state.APECNextChunkIndex {
+		state.APECNextChunkIndex = snapshot.APECNextChunkIndex
+	}
 	return nil
 }
 

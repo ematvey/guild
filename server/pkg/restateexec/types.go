@@ -344,6 +344,7 @@ type ColdState struct {
 	APECArchivedCount  int                        `json:"apec_archived_count,omitempty"`
 	APECEvictedMsgs    int                        `json:"apec_evicted_msgs,omitempty"`
 	APECBaseChunkIndex int                        `json:"apec_base_chunk_index,omitempty"`
+	APECNextChunkIndex int                        `json:"apec_next_chunk_index,omitempty"`
 }
 
 type GatewayCallerStore interface {

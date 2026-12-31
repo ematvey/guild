@@ -113,6 +113,12 @@ func (s *PGStore) ColdState(ctx context.Context, chat string) (ColdState, error)
 	if err != nil {
 		return out, err
 	}
+	var maxPersistedIdx int
+	_ = s.Pool.QueryRow(ctx, `SELECT COALESCE(MAX(chunk_index), 0) FROM thread_apec_chunks WHERE chat_id = $1`, chat).Scan(&maxPersistedIdx)
+	if maxPersistedIdx > 0 {
+		out.APECNextChunkIndex = maxPersistedIdx + 1
+		out.APECBaseChunkIndex = maxPersistedIdx + 1
+	}
 	var cpRaw []byte
 	cpErr := s.Pool.QueryRow(ctx, `
 		SELECT payload->'restate_apec_checkpoint'

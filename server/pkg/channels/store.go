@@ -1864,6 +1864,19 @@ func (s *Store) GetChannelMeta(ctx context.Context, orgID, channelID string) (st
 	return name, topic, err
 }
 
+// IsChannelOrgVisible reports whether channelID is an active org-visible channel.
+func (s *Store) IsChannelOrgVisible(ctx context.Context, orgID, channelID string) bool {
+	if s == nil || s.pool == nil || !crypto.IsUUID(orgID) || !crypto.IsUUID(channelID) {
+		return false
+	}
+	var ok bool
+	_ = s.pool.QueryRow(ctx,
+		`SELECT EXISTS(SELECT 1 FROM channels WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL AND visibility = 'org')`,
+		orgID, channelID,
+	).Scan(&ok)
+	return ok
+}
+
 // GetMessageByID loads a single channel message by ID.
 func (s *Store) GetMessageByID(ctx context.Context, channelID, messageID string) (*ChannelMessage, error) {
 	msg, err := scanChannelMessage(s.pool.QueryRow(ctx,

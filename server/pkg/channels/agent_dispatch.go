@@ -412,14 +412,35 @@ func (d *AgentDispatcher) dispatchCoordinatorFeedback(ctx context.Context, ev Ta
 		sourceMessageID,
 	)
 
+	sessionMode := coord.SessionMode
+	targetChatID := ""
+	if sessionMode == "singleton" {
+		restricted := false
+		if ev.Task.ChannelID != nil && crypto.IsUUID(strings.TrimSpace(*ev.Task.ChannelID)) {
+			if !d.store.IsChannelOrgVisible(runCtx, ev.OrgID, strings.TrimSpace(*ev.Task.ChannelID)) {
+				restricted = true
+			}
+		}
+		if !restricted && crypto.IsUUID(sourceChannelID) {
+			if !d.store.IsChannelOrgVisible(runCtx, ev.OrgID, sourceChannelID) {
+				restricted = true
+			}
+		}
+		if restricted {
+			sessionMode = "per_task"
+		} else if crypto.IsUUID(strings.TrimSpace(coord.SingletonChatID)) {
+			targetChatID = strings.TrimSpace(coord.SingletonChatID)
+		}
+	}
+
 	metadata := map[string]string{
 		"source":       "task_coordinator_feedback",
 		"internal":     "true",
 		"task_id":      ev.Task.ID,
-		"session_mode": coord.SessionMode,
+		"session_mode": sessionMode,
 	}
-	if coord.SessionMode == "singleton" && crypto.IsUUID(strings.TrimSpace(coord.SingletonChatID)) {
-		metadata["target_chat_id"] = strings.TrimSpace(coord.SingletonChatID)
+	if targetChatID != "" {
+		metadata["target_chat_id"] = targetChatID
 	}
 	if sourceChannelID != "" {
 		metadata["source_channel_id"] = sourceChannelID
@@ -1415,14 +1436,27 @@ func (d *AgentDispatcher) runSubscribed(
 	if profileName == "" {
 		profileName = prof.Slug
 	}
-	prompt := formatChannelTriggerPrompt(chName, chTopic, ev.ChannelID, rootMessageID, ev.Message.ID, contextMsgs, profileName, prof.SessionMode == "singleton")
+	isOrgChannel := d.store.IsChannelOrgVisible(runCtx, ev.OrgID, ev.ChannelID)
+	useSingleton := prof.SessionMode == "singleton" && isOrgChannel
+	targetChatID := sub.ChatID
+	rebindSub := false
+	if !isOrgChannel && prof.SingletonChatID != "" && strings.EqualFold(strings.TrimSpace(sub.ChatID), strings.TrimSpace(prof.SingletonChatID)) {
+		targetChatID = ""
+		rebindSub = true
+	}
+
+	prompt := formatChannelTriggerPrompt(chName, chTopic, ev.ChannelID, rootMessageID, ev.Message.ID, contextMsgs, profileName, useSingleton)
 	metadata := map[string]string{
 		"source":          "channel_subscription",
 		"internal":        "true",
 		"channel_id":      ev.ChannelID,
 		"message_id":      ev.Message.ID,
 		"root_message_id": rootMessageID,
-		"target_chat_id":  sub.ChatID,
+	}
+	if targetChatID != "" {
+		metadata["target_chat_id"] = targetChatID
+	} else {
+		metadata["session_mode"] = "per_task"
 	}
 
 	if d.passiveEcho != nil && sub.ParentChatID != "" && !sub.WakeParent {
@@ -1434,6 +1468,9 @@ func (d *AgentDispatcher) runSubscribed(
 	}
 
 	res, err := d.runner.RunProfile(runCtx, ev.OrgID, ev.CallerUserID, prof.Slug, prompt, metadata)
+	if rebindSub && err == nil && crypto.IsUUID(res.ChatID) {
+		_, _ = d.store.SubscribeThread(context.Background(), ev.OrgID, "channel_thread", ev.ChannelID+":"+rootMessageID, res.ChatID, prof.ID, sub.ParentChatID, sub.WakeParent)
+	}
 	d.postAgentReply(ev.OrgID, ev.ChannelID, rootMessageID, prof, profileName, res, err)
 }
 
@@ -1452,14 +1489,19 @@ func (d *AgentDispatcher) runOne(
 		profileName = prof.Slug
 	}
 
-	prompt := formatChannelTriggerPrompt(chName, chTopic, ev.ChannelID, rootMessageID, ev.Message.ID, contextMsgs, profileName, prof.SessionMode == "singleton")
+	sessionMode := prof.SessionMode
+	if sessionMode == "singleton" && !d.store.IsChannelOrgVisible(runCtx, ev.OrgID, ev.ChannelID) {
+		sessionMode = "per_task"
+	}
+
+	prompt := formatChannelTriggerPrompt(chName, chTopic, ev.ChannelID, rootMessageID, ev.Message.ID, contextMsgs, profileName, sessionMode == "singleton")
 	metadata := map[string]string{
 		"source":          "channel_mention",
 		"internal":        "true",
 		"channel_id":      ev.ChannelID,
 		"message_id":      ev.Message.ID,
 		"root_message_id": rootMessageID,
-		"session_mode":    prof.SessionMode,
+		"session_mode":    sessionMode,
 	}
 
 	res, err := d.runner.RunProfile(runCtx, ev.OrgID, ev.CallerUserID, prof.Slug, prompt, metadata)

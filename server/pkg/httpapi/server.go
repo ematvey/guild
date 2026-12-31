@@ -796,7 +796,7 @@ func NewApp(
 
 	// 16. Built-in Guild Actor MCP tools (/api/v1/internal/guild-tools).
 	guildToolsResolver := mcptools.ActorResolverFunc(func(r *http.Request) (*mcptools.ActorIdentity, error) {
-		if claims, ok := verifyExternalHarnessMCPToken(internalKey, r.Header.Get("Authorization")); ok {
+		if claims, ok := verifyExternalHarnessMCPTokenWithLiveness(r.Context(), pool, internalKey, r.Header.Get("Authorization")); ok {
 			id := &mcptools.ActorIdentity{
 				OrgID:     claims.OrgID,
 				UserID:    claims.UserID,

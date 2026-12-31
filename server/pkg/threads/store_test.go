@@ -126,4 +126,17 @@ func TestGetChatLinkedInternalThreadAccessControl(t *testing.T) {
 	if _, err := f.store.CaptureThreadState(ctx, f.orgID, singletonChatID, f.alice, threads.LiveBuffers{}, false); err != nil {
 		t.Errorf("expected owner Alice to read singleton profile chat via CaptureThreadState, got err: %v", err)
 	}
+
+	// 8. Execution chat owned by Bob in Alice's private channel -> once Bob has no channel access,
+	// Bob (even as chat owner) is DENIED reading the linked execution chat via GetChat and CaptureThreadState.
+	revokedOwnerChatID := crypto.UUIDv7()
+	mustExec(`INSERT INTO chats (id, org_id, user_id, title, internal) VALUES ($1, $2, $3, 'revoked-ch-agent', true)`, revokedOwnerChatID, f.orgID, f.bob.ID)
+	mustExec(`INSERT INTO thread_subscriptions (id, org_id, source, external_id, chat_id, profile_id) VALUES ($1, $2, 'channel_thread', $3, $4, $5)`,
+		crypto.UUIDv7(), f.orgID, privateChannelID+":"+crypto.UUIDv7(), revokedOwnerChatID, profileID)
+	if _, err := f.store.GetChat(ctx, f.orgID, revokedOwnerChatID, f.bob); err == nil {
+		t.Errorf("expected revoked owner Bob to be DENIED reading private-channel execution chat via GetChat, but succeeded")
+	}
+	if _, err := f.store.CaptureThreadState(ctx, f.orgID, revokedOwnerChatID, f.bob, threads.LiveBuffers{}, false); err == nil {
+		t.Errorf("expected revoked owner Bob to be DENIED reading private-channel execution chat via CaptureThreadState, but succeeded")
+	}
 }
