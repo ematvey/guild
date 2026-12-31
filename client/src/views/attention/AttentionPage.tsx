@@ -24,7 +24,7 @@ import { listBoards, type Board } from "../../lib/api/boards";
 import { listAllTasks, type ChannelTask } from "../../lib/api/channel-tasks";
 import type { ChatSummary } from "../../lib/api/chats";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
-import { useWorkspaceSyncRevision } from "../../lib/workspace-sync-store";
+import { setSyncedBoards, useSyncedBoards } from "../../lib/workspace-sync-store";
 import { chatsStore, projectsStore } from "../thread/chat-stores";
 import { MobileShellHeaderLeading } from "../thread/surfaces/mobile-shell-context";
 import type { RouteHashTarget } from "../thread/route";
@@ -163,8 +163,8 @@ export function useInboxItems(filter: InboxFilter, active = true) {
   const channels = useChannelList();
   const { tasks: allTasks, loaded: globalLoaded } = useAllTasks();
   const { items: mentions, loaded: mentionsLoaded } = useInboxMentions();
-  const boardsSyncRevision = useWorkspaceSyncRevision("boards");
-  const [boards, setBoards] = useState<Board[]>([]);
+  const syncedBoards = useSyncedBoards();
+  const boards = syncedBoards ?? [];
 
   useEffect(() => {
     if (!active || globalLoaded) return;
@@ -189,24 +189,19 @@ export function useInboxItems(filter: InboxFilter, active = true) {
   }, [active, mentionsLoaded]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || syncedBoards !== null) return;
     let cancelled = false;
-    const loadBoards = () => {
-      void listBoards()
-        .then((rows) => {
-          if (!cancelled) setBoards(Array.isArray(rows) ? rows : []);
-        })
-        .catch(() => {
-          /* ignore */
-        });
-    };
-    loadBoards();
-    window.addEventListener("guild:boards-changed", loadBoards);
+    void listBoards()
+      .then((rows) => {
+        if (!cancelled) setSyncedBoards(Array.isArray(rows) ? rows : []);
+      })
+      .catch(() => {
+        /* ignore */
+      });
     return () => {
       cancelled = true;
-      window.removeEventListener("guild:boards-changed", loadBoards);
     };
-  }, [active, boardsSyncRevision]);
+  }, [active, syncedBoards]);
 
   const boardById = useMemo(() => {
     const map = new Map<string, Board>();

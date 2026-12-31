@@ -173,19 +173,17 @@ func (s *Store) verifyOrgSwarmsExist(ctx context.Context, orgID string, swarmIDs
 }
 
 // allocateUniqueBoardEntityKey derives a board_key from name that is unique
-// within orgID in the boards table. Must be called inside a transaction.
+// across the shared task-key namespace (boards, channels, and projects) within
+// orgID. Must be called inside a transaction.
 func allocateUniqueBoardEntityKey(ctx context.Context, tx pgx.Tx, orgID, name string) (string, error) {
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('boards_key:' || $1))`, orgID); err != nil {
+	if err := lockBoardKeyNamespace(ctx, tx, orgID); err != nil {
 		return "", err
 	}
 	base := deriveBoardKey(name)
 	candidate := base
 	for suffix := 2; ; suffix++ {
-		var taken bool
-		if err := tx.QueryRow(ctx,
-			`SELECT EXISTS (SELECT 1 FROM boards WHERE org_id = $1::uuid AND board_key = $2)`,
-			orgID, candidate,
-		).Scan(&taken); err != nil {
+		taken, err := boardKeyTaken(ctx, tx, orgID, candidate, nil, nil, nil)
+		if err != nil {
 			return "", err
 		}
 		if !taken {
@@ -512,6 +510,17 @@ func (s *Store) CreateBoard(ctx context.Context, orgID, userID string, in Create
 			if err != nil {
 				return err
 			}
+		} else {
+			if err := lockBoardKeyNamespace(ctx, tx, orgID); err != nil {
+				return err
+			}
+			taken, err := boardKeyTaken(ctx, tx, orgID, boardKey, nil, nil, nil)
+			if err != nil {
+				return err
+			}
+			if taken {
+				return errConflict("board_key_taken", "a board with this key already exists")
+			}
 		}
 		b, err := scanBoard(tx.QueryRow(ctx, `
 			INSERT INTO boards (
@@ -601,25 +610,46 @@ func (s *Store) UpdateBoard(ctx context.Context, orgID, idOrKey string, in Updat
 		memberSwarms = norm
 	}
 
-	updated, err := scanBoard(s.pool.QueryRow(ctx, `
-		UPDATE boards
-		SET board_key = $3,
-		    name = $4,
-		    description = $5,
-		    member_profile_ids = $6::uuid[],
-		    member_swarm_ids = $7::uuid[],
-		    updated_at = now()
-		WHERE org_id = $1::uuid AND id = $2::uuid
-		RETURNING `+boardSelectCols,
-		orgID, existing.ID, boardKey, name, desc, memberProfiles, memberSwarms,
-	))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, errNotFound("board not found")
-	}
-	if err != nil {
-		if isUniqueViolation(err) {
-			return nil, errConflict("board_key_taken", "a board with this key already exists")
+	var updated Board
+	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if !strings.EqualFold(boardKey, existing.BoardKey) {
+			if err := lockBoardKeyNamespace(ctx, tx, orgID); err != nil {
+				return err
+			}
+			excludeID := existing.ID
+			taken, err := boardKeyTaken(ctx, tx, orgID, boardKey, &excludeID, nil, nil)
+			if err != nil {
+				return err
+			}
+			if taken {
+				return errConflict("board_key_taken", "a board with this key already exists")
+			}
 		}
+		b, err := scanBoard(tx.QueryRow(ctx, `
+			UPDATE boards
+			SET board_key = $3,
+			    name = $4,
+			    description = $5,
+			    member_profile_ids = $6::uuid[],
+			    member_swarm_ids = $7::uuid[],
+			    updated_at = now()
+			WHERE org_id = $1::uuid AND id = $2::uuid
+			RETURNING `+boardSelectCols,
+			orgID, existing.ID, boardKey, name, desc, memberProfiles, memberSwarms,
+		))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound("board not found")
+		}
+		if err != nil {
+			if isUniqueViolation(err) {
+				return errConflict("board_key_taken", "a board with this key already exists")
+			}
+			return err
+		}
+		updated = b
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 

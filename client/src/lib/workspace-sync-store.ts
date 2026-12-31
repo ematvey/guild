@@ -1,98 +1,116 @@
-// Reactive revision counters for org-scoped resources pushed via
-// `workspace_sync` server frames (boards, agent swarms, team executors,
-// and agent profile memory). Views subscribe to a resource's revision
-// (optionally scoped to an entity ID) to re-read authoritative state on
-// live org changes and WebSocket reconnects without polling. Resets on sign-out.
+// Reactive snapshot store for org-scoped resources pushed via `workspace_sync`
+// server frames (boards, agent swarms, team executors, and agent profile memory).
+// Views read live state directly from this store and seed via HTTP only for
+// initial paint when a slice is not yet hydrated. Resets on sign-out.
 
 import type { WorkspaceSyncResource } from "@guild/wire/types";
+import type { Board } from "./api/boards";
+import type { TeamExecutor } from "./api/executors";
+import type { AgentSwarm } from "./api/swarms";
+import type { AgentMemorySnapshot } from "../views/org/runtime/runtime-api";
+import { registerSessionReset } from "./session-reset";
 import { createStore } from "./store";
 
 export type { WorkspaceSyncResource };
 
 export interface WorkspaceSyncState {
-  /** Monotonic revision bumped on any `workspace_sync` for a resource or on reconnect. */
-  revisions: Record<WorkspaceSyncResource, number>;
-  /** Monotonic revision bumped on unscoped `workspace_sync` (no entity_id) or on reconnect. */
-  globalRevisions: Record<WorkspaceSyncResource, number>;
-  /** Monotonic revision bumped on entity-scoped `workspace_sync`, keyed by `${resource}:${entityId}`. */
-  entityRevisions: Record<string, number>;
+  boards: Board[] | null;
+  swarms: AgentSwarm[] | null;
+  teamExecutors: TeamExecutor[] | null;
+  profileMemory: Record<string, AgentMemorySnapshot>;
 }
 
 const INITIAL_STATE: WorkspaceSyncState = {
-  revisions: {
-    boards: 0,
-    swarms: 0,
-    team_executors: 0,
-    profile_memory: 0,
-  },
-  globalRevisions: {
-    boards: 0,
-    swarms: 0,
-    team_executors: 0,
-    profile_memory: 0,
-  },
-  entityRevisions: {},
+  boards: null,
+  swarms: null,
+  teamExecutors: null,
+  profileMemory: {},
 };
 
 export const workspaceSyncStore = createStore<WorkspaceSyncState>(INITIAL_STATE);
 
-/** Applies a live `workspace_sync` frame by bumping the matching revision counters. */
-export function applyWorkspaceSync(resource: WorkspaceSyncResource, entityId?: string): void {
+registerSessionReset(() => {
+  workspaceSyncStore.set(INITIAL_STATE);
+});
+
+/** Applies a live `workspace_sync` server frame directly into the store without HTTP refetching. */
+export function applyWorkspaceSync(
+  resource: WorkspaceSyncResource,
+  entityId?: string,
+  data?: unknown,
+): void {
+  if (data === undefined || data === null) {
+    return;
+  }
   workspaceSyncStore.update((prev) => {
-    const nextRevisions = {
-      ...prev.revisions,
-      [resource]: (prev.revisions[resource] ?? 0) + 1,
-    };
-    if (!entityId) {
-      return {
-        ...prev,
-        revisions: nextRevisions,
-        globalRevisions: {
-          ...prev.globalRevisions,
-          [resource]: (prev.globalRevisions[resource] ?? 0) + 1,
-        },
-      };
+    switch (resource) {
+      case "boards":
+        if (!Array.isArray(data)) return prev;
+        return { ...prev, boards: data as Board[] };
+      case "swarms":
+        if (!Array.isArray(data)) return prev;
+        return { ...prev, swarms: data as AgentSwarm[] };
+      case "team_executors":
+        if (!Array.isArray(data)) return prev;
+        return { ...prev, teamExecutors: data as TeamExecutor[] };
+      case "profile_memory": {
+        if (typeof data !== "object") return prev;
+        const snap = data as AgentMemorySnapshot;
+        const key = entityId || snap.profile_id;
+        if (!key) return prev;
+        return {
+          ...prev,
+          profileMemory: {
+            ...prev.profileMemory,
+            [key]: snap,
+          },
+        };
+      }
+      default:
+        return prev;
     }
-    const key = `${resource}:${entityId}`;
-    return {
-      ...prev,
-      revisions: nextRevisions,
-      entityRevisions: {
-        ...prev.entityRevisions,
-        [key]: (prev.entityRevisions[key] ?? 0) + 1,
-      },
-    };
   });
 }
 
-/** Bumps all workspace sync revisions on WebSocket reconnect so mounted views refresh. */
-export function bumpAllWorkspaceSyncRevisions(): void {
+/** Seeds or updates the boards snapshot in the store (initial paint or local mutation). */
+export function setSyncedBoards(boards: Board[]): void {
+  workspaceSyncStore.update((prev) => ({ ...prev, boards }));
+}
+
+/** Seeds or updates the swarms snapshot in the store (initial paint or local mutation). */
+export function setSyncedSwarms(swarms: AgentSwarm[]): void {
+  workspaceSyncStore.update((prev) => ({ ...prev, swarms }));
+}
+
+/** Seeds or updates the team executors snapshot in the store (initial paint or local mutation). */
+export function setSyncedTeamExecutors(teamExecutors: TeamExecutor[]): void {
+  workspaceSyncStore.update((prev) => ({ ...prev, teamExecutors }));
+}
+
+/** Seeds or updates one profile's memory snapshot in the store (initial paint or local mutation). */
+export function setSyncedProfileMemory(profileId: string, snapshot: AgentMemorySnapshot): void {
+  if (!profileId) return;
   workspaceSyncStore.update((prev) => ({
     ...prev,
-    revisions: {
-      boards: prev.revisions.boards + 1,
-      swarms: prev.revisions.swarms + 1,
-      team_executors: prev.revisions.team_executors + 1,
-      profile_memory: prev.revisions.profile_memory + 1,
-    },
-    globalRevisions: {
-      boards: prev.globalRevisions.boards + 1,
-      swarms: prev.globalRevisions.swarms + 1,
-      team_executors: prev.globalRevisions.team_executors + 1,
-      profile_memory: prev.globalRevisions.profile_memory + 1,
+    profileMemory: {
+      ...prev.profileMemory,
+      [profileId]: snapshot,
     },
   }));
 }
 
-/** Subscribes to the live revision counter for one org resource (optionally scoped to an entity). */
-export function useWorkspaceSyncRevision(
-  resource: WorkspaceSyncResource,
-  entityId?: string | null,
-): number {
-  return workspaceSyncStore.use((s) => {
-    if (entityId) {
-      return (s.entityRevisions[`${resource}:${entityId}`] ?? 0) + (s.globalRevisions[resource] ?? 0);
-    }
-    return s.revisions[resource] ?? 0;
-  });
+export function useSyncedBoards(): Board[] | null {
+  return workspaceSyncStore.use((s) => s.boards);
+}
+
+export function useSyncedSwarms(): AgentSwarm[] | null {
+  return workspaceSyncStore.use((s) => s.swarms);
+}
+
+export function useSyncedTeamExecutors(): TeamExecutor[] | null {
+  return workspaceSyncStore.use((s) => s.teamExecutors);
+}
+
+export function useSyncedProfileMemory(profileId?: string | null): AgentMemorySnapshot | null {
+  return workspaceSyncStore.use((s) => (profileId ? (s.profileMemory[profileId] ?? null) : null));
 }

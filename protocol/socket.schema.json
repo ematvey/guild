@@ -845,14 +845,15 @@
       "enum": ["boards", "swarms", "team_executors", "profile_memory"]
     },
     "WorkspaceSync": {
-      "description": "Org-scoped real-time invalidation notice when boards, agent swarms, team executors, or agent memory change.",
+      "description": "Org-scoped real-time snapshot push when boards, agent swarms, team executors, or agent memory change.",
       "type": "object",
       "required": ["type", "resource"],
       "additionalProperties": false,
       "properties": {
         "type": { "const": "workspace_sync" },
         "resource": { "$ref": "#/$defs/WorkspaceSyncResource" },
-        "entity_id": { "type": "string" }
+        "entity_id": { "type": "string" },
+        "data": {}
       }
     },
     "MemberConnections": {

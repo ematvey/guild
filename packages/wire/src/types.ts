@@ -304,7 +304,7 @@ export type ServerFrame =
   /** Unread `@mentions` for the signed-in member across Channels. */
   | { type: "channel_mentions"; mentions: ChannelMention[] }
   /** Org-scoped real-time invalidation notice when boards, agent swarms, team executors, or agent memory change. */
-  | { type: "workspace_sync"; resource: WorkspaceSyncResource; entity_id?: string }
+  | { type: "workspace_sync"; resource: WorkspaceSyncResource; entity_id?: string; data?: unknown }
   /** The member's personal OAuth and org-managed integration connections. */
   | {
       type: "member_connections";

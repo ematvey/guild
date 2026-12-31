@@ -46,7 +46,10 @@ import {
   type TeamExecutor,
 } from "../../../lib/api/executors";
 import { serverUrl } from "../../../lib/session";
-import { useWorkspaceSyncRevision } from "../../../lib/workspace-sync-store";
+import {
+  setSyncedTeamExecutors,
+  useSyncedTeamExecutors,
+} from "../../../lib/workspace-sync-store";
 
 function parseTeamsInput(raw: string): string[] {
   return raw
@@ -104,9 +107,12 @@ export function TeamExecutorsSection() {
   const [deleting, setDeleting] = useState<TeamExecutor | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
 
+  const syncedExecutors = useSyncedTeamExecutors();
+
   const loadExecutors = useCallback(async () => {
     try {
       const list = await listTeamExecutors();
+      setSyncedTeamExecutors(list);
       setExecutors(list);
       setError(null);
     } catch (err) {
@@ -115,11 +121,14 @@ export function TeamExecutorsSection() {
     }
   }, []);
 
-  const executorsSyncRev = useWorkspaceSyncRevision("team_executors");
-
   useEffect(() => {
+    if (syncedExecutors !== null) {
+      setExecutors(syncedExecutors);
+      setError(null);
+      return;
+    }
     void loadExecutors();
-  }, [loadExecutors, executorsSyncRev]);
+  }, [syncedExecutors, loadExecutors]);
 
   const openEnrollDialog = () => {
     setGeneratedToken(null);

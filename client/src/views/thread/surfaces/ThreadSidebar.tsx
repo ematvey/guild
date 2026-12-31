@@ -42,7 +42,12 @@ import {
   type InboxFilter,
 } from "../../attention/AttentionPage";
 import { useUnreadMentionCount } from "../../attention/inbox-mentions-store";
-import { useWorkspaceSyncRevision } from "../../../lib/workspace-sync-store";
+import {
+  setSyncedBoards,
+  setSyncedSwarms,
+  useSyncedBoards,
+  useSyncedSwarms,
+} from "../../../lib/workspace-sync-store";
 import { useMemberConnections } from "../../connections/connections-store";
 import { useSpaces } from "../../spaces/spaces-store";
 import { ActiveSpaceSidebarPanel, type SpaceWorkspaceNavigateTarget } from "../../spaces/SpacesPage";
@@ -251,8 +256,8 @@ export const ThreadSidebar = memo(function ThreadSidebar({
     panelMode === "inbox",
   );
   const unreadMentionCount = useUnreadMentionCount();
-  const boardsSyncRev = useWorkspaceSyncRevision("boards");
-  const swarmsSyncRev = useWorkspaceSyncRevision("swarms");
+  const syncedBoards = useSyncedBoards();
+  const syncedSwarms = useSyncedSwarms();
   const inboxListRef = useRef<HTMLDivElement | null>(null);
 
   const scroller = useRef<HTMLDivElement | null>(null);
@@ -414,24 +419,36 @@ export const ThreadSidebar = memo(function ThreadSidebar({
     : sidebarBoards.reduce((sum, board) => sum + board.task_count, 0);
 
   useEffect(() => {
+    if (syncedBoards !== null) {
+      setSidebarBoards(syncedBoards);
+    }
+  }, [syncedBoards]);
+
+  useEffect(() => {
     if (panelMode !== "work") return;
     let cancelled = false;
     const load = () => {
       void listBoards()
         .then((rows) => {
-          if (!cancelled) setSidebarBoards(Array.isArray(rows) ? rows : []);
+          if (!cancelled) {
+            const list = Array.isArray(rows) ? rows : [];
+            setSyncedBoards(list);
+            setSidebarBoards(list);
+          }
         })
         .catch(() => {
           /* ignore */
         });
     };
-    load();
+    if (syncedBoards === null) {
+      load();
+    }
     window.addEventListener("guild:boards-changed", load);
     return () => {
       cancelled = true;
       window.removeEventListener("guild:boards-changed", load);
     };
-  }, [panelMode, boardsSyncRev]);
+  }, [panelMode, syncedBoards === null]);
 
   const openBoard = useCallback(
     (boardId: string | null, filter?: ChatRoute["tasksFilter"] | null) => {
@@ -466,26 +483,38 @@ export const ThreadSidebar = memo(function ThreadSidebar({
     });
   }, [onNewBoard, pushRoute, isMobile, onMobileOpenChange]);
 
-  const [sidebarSwarms, setSidebarSwarms] = useState<AgentSwarm[]>([]);
+  const [sidebarSwarms, setSidebarSwarms] = useState<AgentSwarm[]>(() => syncedSwarms ?? []);
+  useEffect(() => {
+    if (syncedSwarms !== null) {
+      setSidebarSwarms(syncedSwarms);
+    }
+  }, [syncedSwarms]);
+
   useEffect(() => {
     if (panelMode !== "agents") return;
     let cancelled = false;
     const load = () => {
       void listSwarms()
         .then((rows) => {
-          if (!cancelled) setSidebarSwarms(Array.isArray(rows) ? rows : []);
+          if (!cancelled) {
+            const list = Array.isArray(rows) ? rows : [];
+            setSyncedSwarms(list);
+            setSidebarSwarms(list);
+          }
         })
         .catch(() => {
           /* ignore */
         });
     };
-    load();
+    if (syncedSwarms === null) {
+      load();
+    }
     window.addEventListener("guild:swarms-changed", load);
     return () => {
       cancelled = true;
       window.removeEventListener("guild:swarms-changed", load);
     };
-  }, [panelMode, swarmsSyncRev]);
+  }, [panelMode, syncedSwarms === null]);
 
   const renderSidebarSurface = (mode: "chats" | "channels" | "projects") => (
     <SidebarSurface

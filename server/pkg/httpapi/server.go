@@ -12,6 +12,7 @@ import (
 	"net/url"
 
 	"runtime/debug"
+	"sort"
 
 	"strings"
 	"sync"
@@ -657,8 +658,16 @@ func NewApp(
 		turnRuntime, execution = adapter, adapter
 	}
 	rtHandler := runtime.NewHandler(execution, rtStore, threadsStore).WithSkipGetRunRoute()
+	var memoryGit *runtime.MemoryGitService
+	if objects != nil {
+		memoryGit = runtime.NewMemoryGitService(rtStore, objects)
+		rtHandler.WithMemoryGit(memoryGit)
+	}
 	if spacesGWAdapter != nil {
 		dreamer := runtime.NewDreamer(rtStore, spacesGWAdapter, slog.Default())
+		if memoryGit != nil {
+			dreamer.WithMemoryGit(memoryGit)
+		}
 		rtHandler.WithDreamer(dreamer)
 		dreamer.StartBackgroundLoop(context.Background())
 	}
@@ -1062,6 +1071,39 @@ func NewApp(
 			return nil, err
 		}
 		return json.Marshal(mentions)
+	}
+	providers.Boards = func(ctx context.Context, orgID string) (json.RawMessage, error) {
+		boards, err := channelsStore.ListBoards(ctx, orgID, "")
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(boards)
+	}
+	providers.Swarms = func(ctx context.Context, orgID string) (json.RawMessage, error) {
+		swarms, err := channelsStore.ListAgentSwarms(ctx, orgID)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(swarms)
+	}
+	providers.TeamExecutors = func(ctx context.Context, orgID string) (json.RawMessage, error) {
+		rows, err := machinesStore.ListTeamExecutors(ctx, orgID)
+		if err != nil {
+			return nil, err
+		}
+		for i := range rows {
+			rows[i].Online = liveHub.MachineOnline(rows[i].MachineID)
+		}
+		sort.SliceStable(rows, func(i, j int) bool {
+			if rows[i].Online != rows[j].Online {
+				return rows[i].Online
+			}
+			return rows[i].LastSeenAt > rows[j].LastSeenAt
+		})
+		return json.Marshal(rows)
+	}
+	providers.ProfileMemory = func(ctx context.Context, orgID, userID, userRole, profileID string) (json.RawMessage, bool, error) {
+		return rtStore.GetProfileMemorySnapshotForUser(ctx, orgID, userID, userRole, profileID)
 	}
 	providers.CanViewSpace = func(ctx context.Context, orgID, userID, spaceID string) (bool, error) {
 		if spacesSvc == nil {

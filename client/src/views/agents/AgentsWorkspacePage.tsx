@@ -50,7 +50,14 @@ import { HarnessIcon, formatHarnessName } from "../../components/HarnessIcon";
 import { trackDrag } from "../../lib/drag";
 import { listTeamExecutors, type HarnessHealthInfo, type TeamExecutor } from "../../lib/api/executors";
 import { listSwarms, type AgentSwarm } from "../../lib/api/swarms";
-import { useWorkspaceSyncRevision } from "../../lib/workspace-sync-store";
+import {
+  setSyncedProfileMemory,
+  setSyncedSwarms,
+  setSyncedTeamExecutors,
+  useSyncedProfileMemory,
+  useSyncedSwarms,
+  useSyncedTeamExecutors,
+} from "../../lib/workspace-sync-store";
 import { useMachines } from "../../lib/machines-store";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { listIntegrations, type IntegrationRow } from "../org/integrations/gateway-api";
@@ -487,15 +494,23 @@ export function AgentsWorkspacePage({
       : null;
   const effectiveProfileId = profileId && profileId.startsWith("swarm:") ? null : profileId;
   const [selectedSwarmId, setSelectedSwarmId] = useState<string | null>(swarmIdFromRoute);
-  const swarmsSyncRev = useWorkspaceSyncRevision("swarms");
-  const executorsSyncRev = useWorkspaceSyncRevision("team_executors");
-  const memorySyncRev = useWorkspaceSyncRevision("profile_memory");
+  const syncedSwarms = useSyncedSwarms();
+  const syncedExecutors = useSyncedTeamExecutors();
 
   useEffect(() => {
+    if (syncedSwarms !== null) {
+      setSwarms(syncedSwarms);
+      setSwarmsLoaded(true);
+      return;
+    }
     let cancelled = false;
     void listSwarms()
       .then((rows) => {
-        if (!cancelled) setSwarms(Array.isArray(rows) ? rows : []);
+        if (!cancelled) {
+          const list = Array.isArray(rows) ? rows : [];
+          setSyncedSwarms(list);
+          setSwarms(list);
+        }
       })
       .catch(() => {
         /* ignore if swarms endpoint is unavailable */
@@ -506,7 +521,7 @@ export function AgentsWorkspacePage({
     return () => {
       cancelled = true;
     };
-  }, [swarmsSyncRev]);
+  }, [syncedSwarms]);
 
   useEffect(() => {
     if (swarmIdFromRoute) {
@@ -559,7 +574,9 @@ export function AgentsWorkspacePage({
     setRefreshingExecutors(true);
     try {
       const rows = await listTeamExecutors();
-      setExecutors(rows ?? []);
+      const list = rows ?? [];
+      setSyncedTeamExecutors(list);
+      setExecutors(list);
     } catch {
       /* ignore */
     } finally {
@@ -577,9 +594,25 @@ export function AgentsWorkspacePage({
       .catch(() => {
         /* ignore if gateway integrations endpoint is unavailable */
       });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin]);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    if (syncedExecutors !== null) {
+      setExecutors(syncedExecutors);
+      return;
+    }
+    let cancelled = false;
     void listTeamExecutors()
       .then((rows) => {
-        if (!cancelled) setExecutors(rows ?? []);
+        if (!cancelled) {
+          const list = rows ?? [];
+          setSyncedTeamExecutors(list);
+          setExecutors(list);
+        }
       })
       .catch(() => {
         /* ignore */
@@ -587,7 +620,7 @@ export function AgentsWorkspacePage({
     return () => {
       cancelled = true;
     };
-  }, [isAdmin, executorsSyncRev]);
+  }, [isAdmin, syncedExecutors]);
 
   // Resizable right-hand properties inspector rail.
   const [inspectorWidth, setInspectorWidth] = useState<number>(readInspectorWidth);
@@ -689,6 +722,7 @@ export function AgentsWorkspacePage({
   const dreaming = Boolean(selectedProfile?.id && dreamingProfileId === selectedProfile.id);
   const memoryReqSeqRef = useRef(0);
   const lastMemoryProfileIdRef = useRef<string | null>(null);
+  const syncedMemory = useSyncedProfileMemory(selectedProfile?.id);
 
   const refreshMemory = useCallback(async (id: string) => {
     if (lastMemoryProfileIdRef.current !== id) return;
@@ -697,6 +731,7 @@ export function AgentsWorkspacePage({
     try {
       const snap = await getProfileMemory(id);
       if (memoryReqSeqRef.current !== seq || lastMemoryProfileIdRef.current !== id) return;
+      setSyncedProfileMemory(id, snap);
       setMemoryFiles(snap.files ?? []);
       setDreamRuns(snap.dream_runs ?? []);
       setLastDreamAt(snap.last_dream_at ?? null);
@@ -711,6 +746,14 @@ export function AgentsWorkspacePage({
       }
     }
   }, []);
+
+  useEffect(() => {
+    if (!selectedProfile?.id || isCreating || !syncedMemory) return;
+    setMemoryFiles(syncedMemory.files ?? []);
+    setDreamRuns(syncedMemory.dream_runs ?? []);
+    setLastDreamAt(syncedMemory.last_dream_at ?? null);
+    setLoadingMemory(false);
+  }, [selectedProfile?.id, isCreating, syncedMemory]);
 
   useEffect(() => {
     setDeleteDialogOpen(false);
@@ -731,8 +774,10 @@ export function AgentsWorkspacePage({
       setLastDreamAt(null);
       setLoadingMemory(true);
     }
-    void refreshMemory(selectedProfile.id);
-  }, [selectedProfile?.id, isCreating, refreshMemory, memorySyncRev]);
+    if (!syncedMemory) {
+      void refreshMemory(selectedProfile.id);
+    }
+  }, [selectedProfile?.id, isCreating, refreshMemory]);
 
   const handleSaveMemoryFile = async (path: string, content: string, title?: string) => {
     if (!isAdmin || !selectedProfile) return;

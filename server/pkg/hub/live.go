@@ -305,10 +305,40 @@ type toolDispatchOutcome struct {
 }
 
 type pendingHarnessStream struct {
-	connID string
-	orgID  string
-	ch     chan json.RawMessage
-	closed bool
+	connID        string
+	orgID         string
+	ch            chan json.RawMessage
+	remoteSubject string
+	closed        bool
+}
+
+type harnessStreamOpenRPC struct {
+	OrgID        string `json:"org_id"`
+	RequestID    string `json:"request_id"`
+	EventSubject string `json:"event_subject"`
+}
+
+type harnessStreamCloseRPC struct {
+	OrgID     string `json:"org_id"`
+	RequestID string `json:"request_id"`
+}
+
+type harnessControlRPC struct {
+	OrgID     string          `json:"org_id"`
+	RequestID string          `json:"request_id"`
+	Op        string          `json:"op"`
+	Payload   json.RawMessage `json:"payload"`
+}
+
+type harnessEventRPC struct {
+	Event  json.RawMessage `json:"event,omitempty"`
+	Closed bool            `json:"closed,omitempty"`
+}
+
+type harnessAckRPC struct {
+	OK        bool   `json:"ok"`
+	ErrorCode string `json:"error_code,omitempty"`
+	Error     string `json:"error,omitempty"`
 }
 
 // LiveHub tracks active Member sockets and singleton paired-Machine sockets.
@@ -673,6 +703,33 @@ func (h *LiveHub) ensureMachineRPCSubs(b *bus.Bus, machineID string) {
 	}
 	subs = append(subs, subReq)
 
+	subHarnessOpen, err := b.Subscribe(bus.MachineHarnessOpenSubject(machineID), func(msg *nats.Msg) {
+		h.handleRemoteHarnessOpenMsg(machineID, msg)
+	})
+	if err != nil {
+		cleanup()
+		return
+	}
+	subs = append(subs, subHarnessOpen)
+
+	subHarnessClose, err := b.Subscribe(bus.MachineHarnessCloseSubject(machineID), func(msg *nats.Msg) {
+		h.handleRemoteHarnessCloseMsg(msg)
+	})
+	if err != nil {
+		cleanup()
+		return
+	}
+	subs = append(subs, subHarnessClose)
+
+	subHarnessControl, err := b.Subscribe(bus.MachineHarnessControlSubject(machineID), func(msg *nats.Msg) {
+		h.handleRemoteHarnessControlMsg(machineID, msg)
+	})
+	if err != nil {
+		cleanup()
+		return
+	}
+	subs = append(subs, subHarnessControl)
+
 	h.mu.Lock()
 	if h.bus != b || h.machines[machineID] == nil || len(h.machineSubs[machineID]) > 0 {
 		h.mu.Unlock()
@@ -951,7 +1008,17 @@ func (h *LiveHub) drainPendingConnLocked(connID string) ([]*pendingMachineReq, [
 			delete(h.harnessStreams, reqID)
 			if !stream.closed {
 				stream.closed = true
-				close(stream.ch)
+				if stream.ch != nil {
+					close(stream.ch)
+				}
+				if stream.remoteSubject != "" && h.bus != nil {
+					b := h.bus
+					subj := stream.remoteSubject
+					go func() {
+						raw, _ := json.Marshal(harnessEventRPC{Closed: true})
+						_ = b.Publish(subj, raw)
+					}()
+				}
 			}
 		}
 	}
@@ -1502,46 +1569,187 @@ func (h *LiveHub) ResolveMachineResponse(m *LiveMember, requestID string, ok boo
 	}
 }
 
+func (h *LiveHub) handleRemoteHarnessOpenMsg(machineID string, msg *nats.Msg) {
+	if msg.Reply == "" {
+		return
+	}
+	var req harnessStreamOpenRPC
+	if err := json.Unmarshal(msg.Data, &req); err != nil || req.RequestID == "" || req.EventSubject == "" {
+		raw, _ := json.Marshal(harnessAckRPC{OK: false, ErrorCode: "invalid", Error: "invalid harness open request"})
+		_ = msg.Respond(raw)
+		return
+	}
+	h.mu.Lock()
+	slot := h.machines[machineID]
+	if slot == nil || slot.holder == nil || (req.OrgID != "" && slot.holder.OrgID != req.OrgID) {
+		h.mu.Unlock()
+		raw, _ := json.Marshal(harnessAckRPC{OK: false, ErrorCode: "offline", Error: ErrMachineOffline.Error()})
+		_ = msg.Respond(raw)
+		return
+	}
+	if h.harnessStreams == nil {
+		h.harnessStreams = make(map[string]*pendingHarnessStream)
+	}
+	h.harnessStreams[req.RequestID] = &pendingHarnessStream{
+		connID:        slot.holder.ConnID,
+		orgID:         slot.holder.OrgID,
+		remoteSubject: req.EventSubject,
+	}
+	h.mu.Unlock()
+
+	raw, _ := json.Marshal(harnessAckRPC{OK: true})
+	_ = msg.Respond(raw)
+}
+
+func (h *LiveHub) handleRemoteHarnessCloseMsg(msg *nats.Msg) {
+	var req harnessStreamCloseRPC
+	if err := json.Unmarshal(msg.Data, &req); err != nil || req.RequestID == "" {
+		return
+	}
+	h.mu.Lock()
+	if cur, ok := h.harnessStreams[req.RequestID]; ok && (req.OrgID == "" || cur.orgID == req.OrgID) {
+		cur.closed = true
+		delete(h.harnessStreams, req.RequestID)
+	}
+	h.mu.Unlock()
+}
+
+func (h *LiveHub) handleRemoteHarnessControlMsg(machineID string, msg *nats.Msg) {
+	if msg.Reply == "" {
+		return
+	}
+	var req harnessControlRPC
+	if err := json.Unmarshal(msg.Data, &req); err != nil || req.RequestID == "" {
+		raw, _ := json.Marshal(harnessAckRPC{OK: false, ErrorCode: "invalid", Error: "invalid harness control request"})
+		_ = msg.Respond(raw)
+		return
+	}
+	if err := h.sendHarnessControlLocal(machineID, req.OrgID, req.RequestID, req.Op, req.Payload); err != nil {
+		raw, _ := json.Marshal(harnessAckRPC{OK: false, ErrorCode: "offline", Error: err.Error()})
+		_ = msg.Respond(raw)
+		return
+	}
+	raw, _ := json.Marshal(harnessAckRPC{OK: true})
+	_ = msg.Respond(raw)
+}
+
 // OpenHarnessStream registers a streaming waiter for harness_event frames from
-// machineID correlated by requestID. The returned channel closes when closeFn
-// is called or if the machine disconnects.
+// machineID correlated by requestID. When machineID is connected on a peer
+// replica, registration and events are routed transparently over Core NATS.
+// The returned channel closes when closeFn is called or if the machine disconnects.
 func (h *LiveHub) OpenHarnessStream(machineID, orgID, requestID string) (<-chan json.RawMessage, func(), error) {
 	if h == nil || machineID == "" || requestID == "" {
 		return nil, nil, ErrMachineOffline
 	}
 	h.mu.Lock()
 	slot := h.machines[machineID]
-	if slot == nil || slot.holder == nil || (orgID != "" && slot.holder.OrgID != orgID) {
+	if slot != nil && slot.holder != nil && (orgID == "" || slot.holder.OrgID == orgID) {
+		stream := &pendingHarnessStream{
+			connID: slot.holder.ConnID,
+			orgID:  slot.holder.OrgID,
+			ch:     make(chan json.RawMessage, 128),
+		}
+		if h.harnessStreams == nil {
+			h.harnessStreams = make(map[string]*pendingHarnessStream)
+		}
+		h.harnessStreams[requestID] = stream
 		h.mu.Unlock()
-		return nil, nil, ErrMachineOffline
+
+		closeFn := func() {
+			h.mu.Lock()
+			if cur, ok := h.harnessStreams[requestID]; ok && cur == stream {
+				delete(h.harnessStreams, requestID)
+			}
+			if !stream.closed {
+				stream.closed = true
+				close(stream.ch)
+			}
+			h.mu.Unlock()
+		}
+		return stream.ch, closeFn, nil
 	}
-	stream := &pendingHarnessStream{
-		connID: slot.holder.ConnID,
-		orgID:  slot.holder.OrgID,
-		ch:     make(chan json.RawMessage, 128),
-	}
-	if h.harnessStreams == nil {
-		h.harnessStreams = make(map[string]*pendingHarnessStream)
-	}
-	h.harnessStreams[requestID] = stream
+	b := h.bus
 	h.mu.Unlock()
 
-	closeFn := func() {
-		h.mu.Lock()
-		if cur, ok := h.harnessStreams[requestID]; ok && cur == stream {
-			delete(h.harnessStreams, requestID)
-		}
-		if !stream.closed {
-			stream.closed = true
-			close(stream.ch)
-		}
-		h.mu.Unlock()
+	if b == nil {
+		return nil, nil, ErrMachineOffline
 	}
-	return stream.ch, closeFn, nil
+
+	eventSubject := bus.MachineHarnessEventSubject(requestID)
+	ch := make(chan json.RawMessage, 128)
+	var mu sync.Mutex
+	closed := false
+	closeCh := func() {
+		mu.Lock()
+		if !closed {
+			closed = true
+			close(ch)
+		}
+		mu.Unlock()
+	}
+
+	sub, err := b.Subscribe(eventSubject, func(msg *nats.Msg) {
+		var ev harnessEventRPC
+		if err := json.Unmarshal(msg.Data, &ev); err != nil {
+			return
+		}
+		if ev.Closed {
+			closeCh()
+			return
+		}
+		mu.Lock()
+		if !closed {
+			cp := append(json.RawMessage(nil), ev.Event...)
+			select {
+			case ch <- cp:
+			default:
+			}
+		}
+		mu.Unlock()
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	rawReq, err := json.Marshal(harnessStreamOpenRPC{
+		OrgID:        orgID,
+		RequestID:    requestID,
+		EventSubject: eventSubject,
+	})
+	if err != nil {
+		_ = sub.Unsubscribe()
+		return nil, nil, err
+	}
+	reqCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	respMsg, err := b.Request(reqCtx, bus.MachineHarnessOpenSubject(machineID), rawReq)
+	if err != nil {
+		_ = sub.Unsubscribe()
+		if errors.Is(err, nats.ErrNoResponders) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, nil, ErrMachineOffline
+		}
+		return nil, nil, err
+	}
+	var ack harnessAckRPC
+	if err := json.Unmarshal(respMsg.Data, &ack); err != nil || !ack.OK {
+		_ = sub.Unsubscribe()
+		return nil, nil, ErrMachineOffline
+	}
+
+	closeFn := func() {
+		_ = sub.Unsubscribe()
+		closeCh()
+		rawClose, _ := json.Marshal(harnessStreamCloseRPC{
+			OrgID:     orgID,
+			RequestID: requestID,
+		})
+		_ = b.Publish(bus.MachineHarnessCloseSubject(machineID), rawClose)
+	}
+	return ch, closeFn, nil
 }
 
 // DeliverHarnessEvent delivers an inbound harness_event frame from a paired
-// Machine to the open harness stream waiter for requestID.
+// Machine to the open harness stream waiter (local or remote over NATS) for requestID.
 func (h *LiveHub) DeliverHarnessEvent(m *LiveMember, requestID string, payload json.RawMessage) {
 	if h == nil || m == nil || requestID == "" {
 		return
@@ -1553,23 +1761,23 @@ func (h *LiveHub) DeliverHarnessEvent(m *LiveMember, requestID string, payload j
 		return
 	}
 	cp := append(json.RawMessage(nil), payload...)
-	select {
-	case stream.ch <- cp:
-	default:
+	remoteSubj := stream.remoteSubject
+	b := h.bus
+	if remoteSubj == "" && stream.ch != nil {
+		select {
+		case stream.ch <- cp:
+		default:
+		}
 	}
 	h.mu.RUnlock()
+
+	if remoteSubj != "" && b != nil {
+		raw, _ := json.Marshal(harnessEventRPC{Event: cp})
+		_ = b.Publish(remoteSubj, raw)
+	}
 }
 
-// SendHarnessControl sends a harness_control frame (cancel, steer,
-// permission_response, set_option) to the paired Machine socket.
-func (h *LiveHub) SendHarnessControl(machineID, orgID, requestID, op string, payload any) error {
-	if h == nil || machineID == "" || requestID == "" {
-		return ErrMachineOffline
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
+func (h *LiveHub) sendHarnessControlLocal(machineID, orgID, requestID, op string, raw json.RawMessage) error {
 	h.mu.RLock()
 	slot := h.machines[machineID]
 	if slot == nil || slot.holder == nil || (orgID != "" && slot.holder.OrgID != orgID) {
@@ -1586,6 +1794,52 @@ func (h *LiveHub) SendHarnessControl(machineID, orgID, requestID, op string, pay
 		Payload:   raw,
 	}
 	if !holder.Sink.Send(frame) {
+		return ErrMachineOffline
+	}
+	return nil
+}
+
+// SendHarnessControl sends a harness_control frame (cancel, steer,
+// permission_response, set_option) to the paired Machine socket, routing over
+// Core NATS when the machine is connected to a peer replica.
+func (h *LiveHub) SendHarnessControl(machineID, orgID, requestID, op string, payload any) error {
+	if h == nil || machineID == "" || requestID == "" {
+		return ErrMachineOffline
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	if err := h.sendHarnessControlLocal(machineID, orgID, requestID, op, raw); err == nil {
+		return nil
+	}
+
+	h.mu.RLock()
+	b := h.bus
+	h.mu.RUnlock()
+	if b == nil {
+		return ErrMachineOffline
+	}
+	rawReq, err := json.Marshal(harnessControlRPC{
+		OrgID:     orgID,
+		RequestID: requestID,
+		Op:        op,
+		Payload:   raw,
+	})
+	if err != nil {
+		return err
+	}
+	reqCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	respMsg, err := b.Request(reqCtx, bus.MachineHarnessControlSubject(machineID), rawReq)
+	if err != nil {
+		if errors.Is(err, nats.ErrNoResponders) || errors.Is(err, context.DeadlineExceeded) {
+			return ErrMachineOffline
+		}
+		return err
+	}
+	var ack harnessAckRPC
+	if err := json.Unmarshal(respMsg.Data, &ack); err != nil || !ack.OK {
 		return ErrMachineOffline
 	}
 	return nil

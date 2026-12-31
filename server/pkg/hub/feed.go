@@ -55,6 +55,10 @@ type SnapshotProviders struct {
 	ChannelMessages      func(ctx context.Context, orgID, userID, channelID string, afterSeq int64) (json.RawMessage, error)
 	ChannelTasks         func(ctx context.Context, orgID, userID, channelID string) (json.RawMessage, error)
 	ChannelMentions      func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
+	Boards               func(ctx context.Context, orgID string) (json.RawMessage, error)
+	Swarms               func(ctx context.Context, orgID string) (json.RawMessage, error)
+	TeamExecutors        func(ctx context.Context, orgID string) (json.RawMessage, error)
+	ProfileMemory        func(ctx context.Context, orgID, userID, userRole, profileID string) (json.RawMessage, bool, error)
 	MemberConnections    func(ctx context.Context, orgID, userID string) (int, json.RawMessage, error)
 	MCPServerClients     func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	WorkProfiles         func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
@@ -157,7 +161,7 @@ func NewFeedForwarder(
 			}
 		}
 		if orgID != "" {
-			f.broadcastWorkspaceSync(orgID, "team_executors", machineID)
+			f.broadcastWorkspaceSync(context.Background(), orgID, "team_executors", machineID)
 		}
 	}
 	hub.OnLiveResetCallback = func(ctx context.Context, chatID string) {
@@ -1080,7 +1084,7 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 				}
 			}
 			if msg.OrgID != "" {
-				f.broadcastWorkspaceSync(msg.OrgID, "team_executors", msg.MachineID)
+				f.broadcastWorkspaceSync(ctx, msg.OrgID, "team_executors", msg.MachineID)
 			}
 		}
 	case "guild_workspace_identity":
@@ -1443,7 +1447,7 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 		if json.Unmarshal([]byte(payload), &msg) == nil && msg.OrgID != "" {
 			switch msg.Resource {
 			case "boards", "swarms", "team_executors", "profile_memory":
-				f.broadcastWorkspaceSync(msg.OrgID, msg.Resource, msg.EntityID)
+				f.broadcastWorkspaceSync(ctx, msg.OrgID, msg.Resource, msg.EntityID)
 			}
 		}
 	case "guild_member_connections":
@@ -1958,20 +1962,110 @@ func (f *FeedForwarder) sendChatViewFrame(ctx context.Context, orgID, ownerUserI
 	}
 }
 
-func (f *FeedForwarder) broadcastWorkspaceSync(orgID, resource, entityID string) {
+func (f *FeedForwarder) broadcastWorkspaceSync(ctx context.Context, orgID, resource, entityID string) {
 	if orgID == "" || resource == "" {
 		return
 	}
-	frame := ServerFrame{
-		Type:     "workspace_sync",
-		Resource: resource,
-		EntityID: entityID,
+	members := f.hub.MembersOfOrg(orgID)
+	if len(members) == 0 {
+		return
 	}
-	for _, m := range f.hub.MembersOfOrg(orgID) {
-		if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "workspace_sync") {
-			continue
+	pctx, cancel := context.WithTimeout(ctx, catalogProviderTimeout)
+	defer cancel()
+
+	switch resource {
+	case "boards":
+		if f.providers.Boards == nil {
+			return
 		}
-		m.Sink.Send(frame)
+		raw, err := f.providers.Boards(pctx, orgID)
+		if err != nil {
+			f.logger.Warn("workspace_sync boards snapshot failed", "org_id", orgID, "err", err)
+			return
+		}
+		if len(raw) == 0 {
+			raw = json.RawMessage("[]")
+		}
+		frame := ServerFrame{Type: "workspace_sync", Resource: "boards", EntityID: entityID, Data: raw}
+		for _, m := range members {
+			if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "workspace_sync") {
+				continue
+			}
+			m.Sink.Send(frame)
+		}
+
+	case "swarms":
+		if f.providers.Swarms == nil {
+			return
+		}
+		raw, err := f.providers.Swarms(pctx, orgID)
+		if err != nil {
+			f.logger.Warn("workspace_sync swarms snapshot failed", "org_id", orgID, "err", err)
+			return
+		}
+		if len(raw) == 0 {
+			raw = json.RawMessage("[]")
+		}
+		frame := ServerFrame{Type: "workspace_sync", Resource: "swarms", EntityID: entityID, Data: raw}
+		for _, m := range members {
+			if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "workspace_sync") {
+				continue
+			}
+			m.Sink.Send(frame)
+		}
+
+	case "team_executors":
+		if f.providers.TeamExecutors == nil {
+			return
+		}
+		var adminTargets []*LiveMember
+		for _, m := range members {
+			if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "workspace_sync") {
+				continue
+			}
+			if u := m.CurrentUser(); u != nil && u.Role == "admin" {
+				adminTargets = append(adminTargets, m)
+			}
+		}
+		if len(adminTargets) == 0 {
+			return
+		}
+		raw, err := f.providers.TeamExecutors(pctx, orgID)
+		if err != nil {
+			f.logger.Warn("workspace_sync team_executors snapshot failed", "org_id", orgID, "err", err)
+			return
+		}
+		if len(raw) == 0 {
+			raw = json.RawMessage("[]")
+		}
+		frame := ServerFrame{Type: "workspace_sync", Resource: "team_executors", EntityID: entityID, Data: raw}
+		for _, m := range adminTargets {
+			m.Sink.Send(frame)
+		}
+
+	case "profile_memory":
+		if f.providers.ProfileMemory == nil || entityID == "" {
+			return
+		}
+		for _, m := range members {
+			if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "workspace_sync") {
+				continue
+			}
+			role := "member"
+			if u := m.CurrentUser(); u != nil && u.Role != "" {
+				role = u.Role
+			}
+			raw, allowed, err := f.providers.ProfileMemory(pctx, orgID, m.UserID, role, entityID)
+			if err != nil || !allowed || len(raw) == 0 {
+				continue
+			}
+			m.Sink.Send(ServerFrame{
+				Type:     "workspace_sync",
+				Resource: "profile_memory",
+				EntityID: entityID,
+				Data:     raw,
+			})
+		}
 	}
 }
 
@@ -2324,6 +2418,49 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 			return nil
 		})
 	}
+	if sinkAllows(sink, "workspace_sync") {
+		if f.providers.Boards != nil {
+			run("workspace_sync_boards", func(pctx context.Context) error {
+				raw, err := f.providers.Boards(pctx, orgID)
+				if err != nil {
+					return err
+				}
+				if len(raw) == 0 {
+					raw = json.RawMessage("[]")
+				}
+				sink.Send(ServerFrame{Type: "workspace_sync", Resource: "boards", Data: raw})
+				return nil
+			})
+		}
+		if f.providers.Swarms != nil {
+			run("workspace_sync_swarms", func(pctx context.Context) error {
+				raw, err := f.providers.Swarms(pctx, orgID)
+				if err != nil {
+					return err
+				}
+				if len(raw) == 0 {
+					raw = json.RawMessage("[]")
+				}
+				sink.Send(ServerFrame{Type: "workspace_sync", Resource: "swarms", Data: raw})
+				return nil
+			})
+		}
+		if f.providers.TeamExecutors != nil {
+			if u := member.CurrentUser(); u != nil && u.Role == "admin" {
+				run("workspace_sync_team_executors", func(pctx context.Context) error {
+					raw, err := f.providers.TeamExecutors(pctx, orgID)
+					if err != nil {
+						return err
+					}
+					if len(raw) == 0 {
+						raw = json.RawMessage("[]")
+					}
+					sink.Send(ServerFrame{Type: "workspace_sync", Resource: "team_executors", Data: raw})
+					return nil
+				})
+			}
+		}
+	}
 	if f.providers.AdminProfiles != nil && sinkAllows(sink, "admin_profiles") {
 		run("admin_profiles", func(pctx context.Context) error {
 			raw, err := f.providers.AdminProfiles(pctx, orgID, userID)
@@ -2635,14 +2772,6 @@ func (f *FeedForwarder) handleReconnect() {
 		// Republish workspace identity, member profile, sidebar lists, and domain catalogs,
 		// respecting per-member scoping and Work vs Control surface allowlists.
 		f.pushWorkspaceAndCatalogsToMember(ctx, m, false)
-		if sinkAllows(m.Sink, "workspace_sync") {
-			for _, res := range []string{"boards", "swarms", "team_executors", "profile_memory"} {
-				m.Sink.Send(ServerFrame{
-					Type:     "workspace_sync",
-					Resource: res,
-				})
-			}
-		}
 
 		// Refresh active Activity subscriptions with per-member authorization.
 		if q := m.Sink.ActivityListQuery(); q != nil && sinkAllows(m.Sink, "activity_list") {

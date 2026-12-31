@@ -44,9 +44,9 @@ import {
   type BoardStatus,
   type UpsertBoardStatusRequest,
 } from "../../lib/api/channel-tasks";
-import { listSwarms, type AgentSwarm } from "../../lib/api/swarms";
+import { listSwarms } from "../../lib/api/swarms";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
-import { useWorkspaceSyncRevision } from "../../lib/workspace-sync-store";
+import { setSyncedSwarms, useSyncedSwarms } from "../../lib/workspace-sync-store";
 import { CompactMarkdownEditor } from "../spaces/editor/CompactMarkdownEditor";
 import { MobileShellHeaderLeading } from "../thread/surfaces/mobile-shell-context";
 import { CHANNEL_TASK_COLUMNS, TaskStatusIcon } from "./ChannelBoardView";
@@ -203,8 +203,8 @@ export function BoardSettingsPage({
   const [deletingBoard, setDeletingBoard] = useState(false);
 
   // Top-level Board metadata & Board Collective (when editing a Board).
-  const swarmsSyncRev = useWorkspaceSyncRevision("swarms");
-  const [swarms, setSwarms] = useState<AgentSwarm[]>([]);
+  const syncedSwarms = useSyncedSwarms();
+  const swarms = syncedSwarms ?? [];
   const [boardDraft, setBoardDraft] = useState<BoardDetailsDraft>(() =>
     boardDetailsDraftFromBoard(board, initialBoardKey ?? ""),
   );
@@ -215,19 +215,19 @@ export function BoardSettingsPage({
   const [boardError, setBoardError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!boardId) return;
+    if (!boardId || syncedSwarms !== null) return;
     let cancelled = false;
     void listSwarms()
       .then((rows) => {
-        if (!cancelled) setSwarms(Array.isArray(rows) ? rows : []);
+        if (!cancelled) setSyncedSwarms(Array.isArray(rows) ? rows : []);
       })
       .catch(() => {
-        if (!cancelled) setSwarms([]);
+        /* live workspace_sync frame will populate swarms */
       });
     return () => {
       cancelled = true;
     };
-  }, [boardId, swarmsSyncRev]);
+  }, [boardId, syncedSwarms]);
 
   const boardDirty = useMemo(
     () => Boolean(boardId) && JSON.stringify(boardDraft) !== JSON.stringify(savedBoardDraft),

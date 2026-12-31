@@ -68,7 +68,7 @@ import {
   type ChannelTaskStatus,
 } from "../../lib/api/channel-tasks";
 import { listSwarms, type AgentSwarm } from "../../lib/api/swarms";
-import { useWorkspaceSyncRevision } from "../../lib/workspace-sync-store";
+import { setSyncedSwarms, useSyncedSwarms } from "../../lib/workspace-sync-store";
 import { registerSessionReset } from "../../lib/session-reset";
 import { chatStatusStore, projectsStore } from "../thread/chat-stores";
 import { isImeEnter } from "../thread/route";
@@ -363,13 +363,17 @@ export function ChannelBoardView({
     setLocalBoardSettingsInitialSlug(null);
   }, [boardId, channelId]);
 
-  const swarmsSyncRev = useWorkspaceSyncRevision("swarms");
+  const syncedSwarms = useSyncedSwarms();
 
   useEffect(() => {
+    if (syncedSwarms !== null) {
+      setSwarms(syncedSwarms);
+      return;
+    }
     let cancelled = false;
     void listSwarms()
       .then((rows) => {
-        if (!cancelled) setSwarms(Array.isArray(rows) ? rows : []);
+        if (!cancelled) setSyncedSwarms(Array.isArray(rows) ? rows : []);
       })
       .catch(() => {
         if (!cancelled) setSwarms([]);
@@ -377,7 +381,7 @@ export function ChannelBoardView({
     return () => {
       cancelled = true;
     };
-  }, [swarmsSyncRev]);
+  }, [syncedSwarms]);
 
   const prevStatusCacheKeyRef = useRef<string | null>(statusCacheKey);
   useEffect(() => {

@@ -515,12 +515,14 @@ pub enum WsServerMsg {
     ChannelMentions {
         mentions: Vec<ChannelMention>,
     },
-    /// Org-scoped real-time invalidation notice when boards, agent swarms,
+    /// Org-scoped real-time snapshot push when boards, agent swarms,
     /// team executors, or agent memory change. Daemons tag-peek and ignore it.
     WorkspaceSync {
         resource: WorkspaceSyncResource,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         entity_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data: Option<serde_json::Value>,
     },
     /// The member's personal OAuth and org-managed integration connections
     /// together with the required-missing onboarding counter. Daemons tag-peek

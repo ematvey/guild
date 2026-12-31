@@ -527,8 +527,13 @@ func TestFeedForwarder_ChannelMentionsAndWorkspaceSync(t *testing.T) {
 	defer liveHub.UnregisterMember(aliceID, "conn-mentions-control")
 
 	mentionsPayload := json.RawMessage(`[{"id":"` + crypto.UUIDv7() + `","channel_id":"` + crypto.UUIDv7() + `","channel_name":"general","message_id":"` + crypto.UUIDv7() + `","author_label":"Bob","excerpt":"@alice check this","created_at":"2026-01-02T12:35:00Z"}]`)
+	boardsPayload := json.RawMessage(`[{"id":"` + boardID + `","board_key":"ENG","name":"Engineering"}]`)
 
-	feed := hub.NewFeedForwarder(liveHub, nil, nh, hub.SnapshotProviders{}, nil)
+	feed := hub.NewFeedForwarder(liveHub, nil, nh, hub.SnapshotProviders{
+		Boards: func(_ context.Context, _ string) (json.RawMessage, error) {
+			return boardsPayload, nil
+		},
+	}, nil)
 	feed.SetChannelMentionsProvider(func(_ context.Context, _, uid string) (json.RawMessage, error) {
 		if uid == aliceID {
 			return mentionsPayload, nil
@@ -583,7 +588,7 @@ func TestFeedForwarder_ChannelMentionsAndWorkspaceSync(t *testing.T) {
 		}
 	}
 
-	// 3. guild_workspace_sync notifies all work sockets in the org with resource & entity_id.
+	// 3. guild_workspace_sync pushes board snapshot data to all work sockets in the org.
 	if err := db.Notify(ctx, nil, "guild_workspace_sync", `{"org_id":"`+orgID+`","resource":"boards","entity_id":"`+boardID+`"}`); err != nil {
 		t.Fatalf("db.Notify(guild_workspace_sync): %v", err)
 	}
@@ -594,12 +599,12 @@ func TestFeedForwarder_ChannelMentionsAndWorkspaceSync(t *testing.T) {
 		items, _, _, _, _, _ := sink.Drain()
 		var sawSync bool
 		for _, it := range items {
-			if it.Frame.Type == "workspace_sync" && it.Frame.Resource == "boards" && it.Frame.EntityID == boardID {
+			if it.Frame.Type == "workspace_sync" && it.Frame.Resource == "boards" && it.Frame.EntityID == boardID && string(it.Frame.Data) == string(boardsPayload) {
 				sawSync = true
 			}
 		}
 		if !sawSync {
-			t.Fatalf("expected %s to receive workspace_sync(boards, %s)", name, boardID)
+			t.Fatalf("expected %s to receive workspace_sync(boards, %s) with snapshot data", name, boardID)
 		}
 	}
 	ctrlItems, _, _, _, _, _ = controlSink.Drain()
@@ -755,7 +760,7 @@ func TestFeedForwarder_TeamExecutorMachineStatusAndReconnectWorkspaceSync(t *tes
 
 	aliceSink := hub.NewSocketSink("work", nil)
 	aliceMember := &hub.LiveMember{ConnID: "conn-te-alice", UserID: aliceID, OrgID: orgID, Sink: aliceSink, Surface: "work"}
-	aliceMember.SetUser(&auth.User{ID: aliceID, OrgID: orgID, Role: "member"})
+	aliceMember.SetUser(&auth.User{ID: aliceID, OrgID: orgID, Role: "admin"})
 	liveHub.RegisterMember(aliceMember)
 	defer liveHub.UnregisterMember(aliceID, "conn-te-alice")
 
@@ -771,23 +776,34 @@ func TestFeedForwarder_TeamExecutorMachineStatusAndReconnectWorkspaceSync(t *tes
 	liveHub.RegisterMember(ctrlMember)
 	defer liveHub.UnregisterMember(aliceID, "conn-te-ctrl")
 
-	feed := hub.NewFeedForwarder(liveHub, nil, nh, hub.SnapshotProviders{}, nil)
+	boardsSnap := json.RawMessage(`[{"id":"b1","board_key":"ENG","name":"Engineering"}]`)
+	swarmsSnap := json.RawMessage(`[{"id":"s1","name":"Core Swarm"}]`)
+	execSnap := json.RawMessage(`[{"machine_id":"` + machineID + `","online":true}]`)
+	feed := hub.NewFeedForwarder(liveHub, nil, nh, hub.SnapshotProviders{
+		Boards:        func(_ context.Context, _ string) (json.RawMessage, error) { return boardsSnap, nil },
+		Swarms:        func(_ context.Context, _ string) (json.RawMessage, error) { return swarmsSnap, nil },
+		TeamExecutors: func(_ context.Context, _ string) (json.RawMessage, error) { return execSnap, nil },
+	}, nil)
 	feed.Start()
 	defer feed.Close()
 
 	// 1. Live machine connect/disconnect triggers OnMachineStatus -> workspace_sync("team_executors", machineID)
-	// for all connected work sockets in orgID (even when userID is empty for org-owned executors).
+	// with snapshot data for admin work sockets only (never non-admin members or control sockets).
 	liveHub.OnMachineStatus(machineID, "", orgID, true)
-	for name, sink := range map[string]*hub.SocketSink{"alice": aliceSink, "bob": bobSink} {
-		items, _, _, _, _, _ := sink.Drain()
-		var saw bool
-		for _, it := range items {
-			if it.Frame.Type == "workspace_sync" && it.Frame.Resource == "team_executors" && it.Frame.EntityID == machineID {
-				saw = true
-			}
+	aliceItems, _, _, _, _, _ := aliceSink.Drain()
+	var aliceSaw bool
+	for _, it := range aliceItems {
+		if it.Frame.Type == "workspace_sync" && it.Frame.Resource == "team_executors" && it.Frame.EntityID == machineID && string(it.Frame.Data) == string(execSnap) {
+			aliceSaw = true
 		}
-		if !saw {
-			t.Fatalf("expected %s to receive workspace_sync(team_executors, %s) on OnMachineStatus", name, machineID)
+	}
+	if !aliceSaw {
+		t.Fatalf("expected admin alice to receive workspace_sync(team_executors, %s) with snapshot data on OnMachineStatus", machineID)
+	}
+	bobItems, _, _, _, _, _ := bobSink.Drain()
+	for _, it := range bobItems {
+		if it.Frame.Type == "workspace_sync" && it.Frame.Resource == "team_executors" {
+			t.Fatalf("non-admin bob must not receive admin-only team_executors snapshot")
 		}
 	}
 	ctrlItems, _, _, _, _, _ := ctrlSink.Drain()
@@ -797,42 +813,54 @@ func TestFeedForwarder_TeamExecutorMachineStatusAndReconnectWorkspaceSync(t *tes
 		}
 	}
 
-	// 2. guild_machine_status notification with empty user_id also broadcasts workspace_sync("team_executors").
+	// 2. guild_machine_status notification with empty user_id broadcasts team_executors snapshot to admins.
 	if err := db.Notify(ctx, nil, "guild_machine_status", `{"org_id":"`+orgID+`","user_id":"","machine_id":"`+machineID+`","online":false}`); err != nil {
 		t.Fatalf("db.Notify(guild_machine_status): %v", err)
 	}
 	if err := nh.Barrier(ctx); err != nil {
 		t.Fatalf("Barrier(guild_machine_status): %v", err)
 	}
-	for name, sink := range map[string]*hub.SocketSink{"alice": aliceSink, "bob": bobSink} {
-		items, _, _, _, _, _ := sink.Drain()
-		var saw bool
-		for _, it := range items {
-			if it.Frame.Type == "workspace_sync" && it.Frame.Resource == "team_executors" && it.Frame.EntityID == machineID {
-				saw = true
-			}
-		}
-		if !saw {
-			t.Fatalf("expected %s to receive workspace_sync(team_executors, %s) on guild_machine_status", name, machineID)
+	aliceItems, _, _, _, _, _ = aliceSink.Drain()
+	aliceSaw = false
+	for _, it := range aliceItems {
+		if it.Frame.Type == "workspace_sync" && it.Frame.Resource == "team_executors" && it.Frame.EntityID == machineID && string(it.Frame.Data) == string(execSnap) {
+			aliceSaw = true
 		}
 	}
+	if !aliceSaw {
+		t.Fatalf("expected admin alice to receive workspace_sync(team_executors, %s) on guild_machine_status", machineID)
+	}
 
-	// 3. HandleReconnect emits workspace_sync for boards, swarms, team_executors, and profile_memory to work sockets.
+	// 3. HandleReconnect pushes snapshots for boards and swarms to all work sockets, and team_executors to admins.
 	feed.HandleReconnect()
-	wantResources := []string{"boards", "swarms", "team_executors", "profile_memory"}
-	for name, sink := range map[string]*hub.SocketSink{"alice": aliceSink, "bob": bobSink} {
-		items, _, _, _, _, _ := sink.Drain()
-		got := make(map[string]bool)
-		for _, it := range items {
-			if it.Frame.Type == "workspace_sync" {
-				got[it.Frame.Resource] = true
-			}
+	aliceItems, _, _, _, _, _ = aliceSink.Drain()
+	aliceGot := make(map[string]string)
+	for _, it := range aliceItems {
+		if it.Frame.Type == "workspace_sync" {
+			aliceGot[it.Frame.Resource] = string(it.Frame.Data)
 		}
-		for _, res := range wantResources {
-			if !got[res] {
-				t.Errorf("expected %s to receive workspace_sync(%q) on HandleReconnect, got %+v", name, res, got)
-			}
+	}
+	for res, want := range map[string]string{
+		"boards":         string(boardsSnap),
+		"swarms":         string(swarmsSnap),
+		"team_executors": string(execSnap),
+	} {
+		if aliceGot[res] != want {
+			t.Errorf("expected admin alice to receive workspace_sync(%q)=%s on HandleReconnect, got %q", res, want, aliceGot[res])
 		}
+	}
+	bobItems, _, _, _, _, _ = bobSink.Drain()
+	bobGot := make(map[string]string)
+	for _, it := range bobItems {
+		if it.Frame.Type == "workspace_sync" {
+			bobGot[it.Frame.Resource] = string(it.Frame.Data)
+		}
+	}
+	if bobGot["boards"] != string(boardsSnap) || bobGot["swarms"] != string(swarmsSnap) {
+		t.Errorf("expected member bob to receive boards and swarms snapshots on HandleReconnect, got %+v", bobGot)
+	}
+	if _, leaked := bobGot["team_executors"]; leaked {
+		t.Errorf("non-admin bob must not receive team_executors on HandleReconnect")
 	}
 	ctrlItems, _, _, _, _, _ = ctrlSink.Drain()
 	for _, it := range ctrlItems {

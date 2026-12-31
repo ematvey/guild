@@ -410,9 +410,7 @@ func (h *Handler) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 				Message:       *msg,
 			}
 			go func() {
-				triggerCtx, cancel := context.WithTimeout(context.Background(), DefaultAgentRunTimeout)
-				defer cancel()
-				h.agentTrigger(triggerCtx, ev)
+				h.agentTrigger(context.Background(), ev)
 			}()
 		}
 	}

@@ -124,8 +124,8 @@ export interface SocketHandlers {
   onChannelTasks?: (payload: { channel_id: string | null; tasks: ChannelTask[] }) => void;
   /** Unread `@mentions` pushed for the signed-in member across Channels. */
   onChannelMentions?: (mentions: ChannelMention[]) => void;
-  /** Org-scoped real-time invalidation notice for boards, swarms, team executors, or profile memory. */
-  onWorkspaceSync?: (resource: WorkspaceSyncResource, entityId?: string) => void;
+  /** Org-scoped real-time snapshot push for boards, swarms, team executors, or profile memory. */
+  onWorkspaceSync?: (resource: WorkspaceSyncResource, entityId?: string, data?: unknown) => void;
   /** The member's personal OAuth and org-managed integration connections. */
   onMemberConnections?: (requiredMissingCount: number, connections: MemberConnection[]) => void;
   /** The member's connected external MCP clients. */
@@ -324,7 +324,7 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
       handlers.onChannelMentions?.(message.mentions);
       return;
     case "workspace_sync":
-      handlers.onWorkspaceSync?.(message.resource, message.entity_id);
+      handlers.onWorkspaceSync?.(message.resource, message.entity_id, message.data);
       return;
     case "member_connections":
       handlers.onMemberConnections?.(message.required_missing_count, message.connections);

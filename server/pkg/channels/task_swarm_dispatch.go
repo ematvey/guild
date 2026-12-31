@@ -135,11 +135,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	}
 	member = claimed
 
-	runTimeout := d.timeout
-	if runTimeout <= 0 {
-		runTimeout = DefaultAgentRunTimeout
-	}
-	runCtx, cancel := context.WithTimeout(ctx, runTimeout)
+	runCtx, cancel := d.runContext(ctx)
 	defer cancel()
 
 	recentMsgs, _ := d.store.ListSwarmMessagesInternal(runCtx, ev.OrgID, ev.TaskID, "", member.ID, true, 30)

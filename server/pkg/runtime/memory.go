@@ -355,7 +355,10 @@ type DreamEvidenceItem struct {
 }
 
 // GatherDreamEvidence loads compact recent activity for profileID since cursor
-// across its completed turns (and singleton thread) and task comments.
+// strictly from explicitly shared org-visible execution contexts (the profile's
+// shared singleton thread, org-visible board/channel/project tasks & swarms,
+// and org-visible channel thread subscriptions). Private member conversations
+// and private channel/project threads are never included in shared profile memory.
 func (s *Store) GatherDreamEvidence(ctx context.Context, orgID, profileID string, since time.Time, limit int) ([]DreamEvidenceItem, error) {
 	if limit <= 0 || limit > 40 {
 		limit = 30
@@ -370,7 +373,55 @@ func (s *Store) GatherDreamEvidence(ctx context.Context, orgID, profileID string
 			LEFT JOIN turn_commands tc ON tc.chat_id = c.id
 			LEFT JOIN profiles p ON p.id = $2::uuid
 			WHERE c.org_id = $1::uuid
-			  AND (tc.profile_id = $2::uuid OR c.id = p.singleton_chat_id)
+			  AND c.internal = TRUE
+			  AND (
+			    c.id = p.singleton_chat_id
+			    OR (
+			      tc.profile_id = $2::uuid
+			      AND (
+			        EXISTS (
+			          SELECT 1
+			          FROM channel_tasks ct
+			          WHERE ct.org_id = $1::uuid
+			            AND ct.deleted_at IS NULL
+			            AND (
+			              ct.chat_id = c.id
+			              OR EXISTS (
+			                SELECT 1 FROM task_swarm_members tsm
+			                WHERE tsm.org_id = $1::uuid AND tsm.task_id = ct.id AND tsm.chat_id = c.id
+			              )
+			            )
+			            AND (
+			              (ct.board_id IS NOT NULL AND EXISTS (
+			                SELECT 1 FROM boards b WHERE b.id = ct.board_id AND b.org_id = $1::uuid
+			              ))
+			              OR (ct.channel_id IS NOT NULL AND EXISTS (
+			                SELECT 1 FROM channels ch
+			                WHERE ch.id = ct.channel_id AND ch.org_id = $1::uuid AND ch.deleted_at IS NULL AND ch.visibility = 'org'
+			              ))
+			              OR (ct.project_id IS NOT NULL AND EXISTS (
+			                SELECT 1 FROM projects pr
+			                WHERE pr.id = ct.project_id AND pr.org_id = $1::uuid AND pr.archived_at IS NULL AND pr.visibility = 'org'
+			              ))
+			            )
+			        )
+			        OR EXISTS (
+			          SELECT 1
+			          FROM thread_subscriptions ts
+			          JOIN channels ch
+			            ON ts.source = 'channel_thread'
+			           AND split_part(ts.external_id, ':', 1) ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+			           AND ch.id = split_part(ts.external_id, ':', 1)::uuid
+			           AND ch.org_id = $1::uuid
+			           AND ch.deleted_at IS NULL
+			           AND ch.visibility = 'org'
+			          WHERE ts.org_id = $1::uuid
+			            AND ts.chat_id = c.id
+			            AND ts.profile_id = $2::uuid
+			        )
+			      )
+			    )
+			  )
 		)
 		SELECT e.type, e.created_at,
 		       left(regexp_replace(trim(COALESCE(e.payload->>'text', e.payload->>'content', '')), '\s+', ' ', 'g'), 700) AS snippet
@@ -434,4 +485,50 @@ func (s *Store) ListProfilesDueForAutoDream(ctx context.Context) ([]ProfileRow, 
 		out = append(out, *p)
 	}
 	return out, rows.Err()
+}
+
+// GetProfileMemorySnapshotForUser builds the authorized profile memory snapshot
+// (matching GET /api/v1/profiles/{id}/memory) for userID/userRole. Returns
+// (nil, false, nil) when the member is not authorized to view profileID.
+func (s *Store) GetProfileMemorySnapshotForUser(ctx context.Context, orgID, userID, userRole, profileID string) (json.RawMessage, bool, error) {
+	if s == nil || orgID == "" || profileID == "" {
+		return nil, false, nil
+	}
+	profile, err := s.GetProfile(ctx, orgID, profileID)
+	if err != nil {
+		return nil, false, err
+	}
+	if userRole != "admin" {
+		if !profile.AvailableInWork {
+			return nil, false, nil
+		}
+		var userTeams []string
+		if resolved, rErr := s.ResolvePrincipal(ctx, orgID, userID); rErr == nil && resolved != nil {
+			userTeams = resolved.Teams
+		}
+		if !userAllowedForProfile(userRole, userTeams, profile.AllowedTeams) {
+			return nil, false, nil
+		}
+	}
+	files, err := s.ListAgentMemoryFiles(ctx, profile.ID)
+	if err != nil {
+		return nil, false, err
+	}
+	runs, err := s.ListAgentDreamRuns(ctx, profile.ID, 10)
+	if err != nil {
+		return nil, false, err
+	}
+	raw, err := json.Marshal(map[string]any{
+		"profile_id":           profile.ID,
+		"dream_enabled":        profile.DreamEnabled,
+		"dream_interval_hours": profile.DreamIntervalHours,
+		"dream_min_events":     profile.DreamMinEvents,
+		"last_dream_at":        profile.LastDreamAt,
+		"files":                files,
+		"dream_runs":           runs,
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return raw, true, nil
 }

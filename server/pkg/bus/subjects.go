@@ -43,6 +43,30 @@ func MachineRequestSubject(machineID string) string {
 	return "guild.machine." + machineID + ".req"
 }
 
+// MachineHarnessOpenSubject returns the Core NATS request-reply subject for registering
+// a remote harness event stream on the replica owning machineID's socket.
+func MachineHarnessOpenSubject(machineID string) string {
+	return "guild.machine." + machineID + ".harness.open"
+}
+
+// MachineHarnessCloseSubject returns the Core NATS subject for releasing a remote
+// harness event stream on the replica owning machineID's socket.
+func MachineHarnessCloseSubject(machineID string) string {
+	return "guild.machine." + machineID + ".harness.close"
+}
+
+// MachineHarnessControlSubject returns the Core NATS request-reply subject for
+// forwarding harness_control frames to the replica owning machineID's socket.
+func MachineHarnessControlSubject(machineID string) string {
+	return "guild.machine." + machineID + ".harness.control"
+}
+
+// MachineHarnessEventSubject returns the Core NATS subject carrying harness_event
+// frames for requestID back to the replica that opened the stream.
+func MachineHarnessEventSubject(requestID string) string {
+	return "guild.machine.harness.event." + requestID
+}
+
 // MachineDisplaceSubject returns the Core NATS subject used to displace an older connection for a machine.
 func MachineDisplaceSubject(machineID string) string {
 	return "guild.machine." + machineID + ".displace"

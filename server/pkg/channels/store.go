@@ -565,21 +565,16 @@ func (s *Store) Update(ctx context.Context, orgID, userID string, isAdmin bool, 
 		}
 
 		if patch.BoardKey != nil {
-			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('board_key:' || $1))`, orgID); err != nil {
+			if err := lockBoardKeyNamespace(ctx, tx, orgID); err != nil {
 				return err
 			}
-			var taken bool
-			if err := tx.QueryRow(ctx,
-				`SELECT (
-					EXISTS (SELECT 1 FROM channels WHERE org_id = $1 AND board_key = $2 AND id <> $3)
-					OR EXISTS (SELECT 1 FROM projects WHERE org_id = $1 AND board_key = $2)
-				)`,
-				orgID, *patch.BoardKey, channelID,
-			).Scan(&taken); err != nil {
+			excludeChanID := channelID
+			taken, err := boardKeyTaken(ctx, tx, orgID, *patch.BoardKey, nil, &excludeChanID, nil)
+			if err != nil {
 				return err
 			}
 			if taken {
-				return errConflict("board_key_exists", "that board code is already in use by another channel or project")
+				return errConflict("board_key_exists", "that board code is already in use by another board, channel, or project")
 			}
 		}
 

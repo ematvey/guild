@@ -238,6 +238,7 @@ func (m *SessionManager) Run(
 				onEvent(ev)
 			}
 		}, onPermission)
+		promptCancelled := promptCtx.Err() != nil
 		cancel()
 		sess.steerMu.Lock()
 		sess.cancelPrompt = nil
@@ -268,7 +269,7 @@ func (m *SessionManager) Run(
 		}
 
 		if promptErr != nil {
-			if ctx.Err() != nil || promptCtx.Err() != nil || strings.EqualFold(stopReason, "cancelled") {
+			if ctx.Err() != nil || promptCancelled || strings.EqualFold(stopReason, "cancelled") {
 				interrupted = true
 				if stopReason == "" {
 					stopReason = "cancelled"

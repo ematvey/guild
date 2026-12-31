@@ -23,6 +23,7 @@ type APECStore interface {
 type APECBackgroundRequest struct {
 	Turn       SubmitRequest            `json:"turn"`
 	ChunkIndex int                      `json:"chunk_index"`
+	Generation int64                    `json:"generation,omitempty"`
 	StartSeq   int64                    `json:"start_seq"`
 	EndSeq     int64                    `json:"end_seq"`
 	Segment    []agentloop.ModelMessage `json:"segment"`
@@ -126,6 +127,7 @@ func (w *APECCompactionWorkflow) Run(ctx restate.WorkflowContext, in APECBackgro
 		chunk = saved
 	}
 
+	chunk.Generation = in.Generation
 	restate.ObjectSend(ctx, chatService, in.Turn.ChatID, "RegisterAPECChunk").Send(chunk)
 	return chunk, nil
 }

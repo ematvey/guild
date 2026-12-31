@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"testing"
 	"time"
+
+	"guild.dev/server/pkg/bus"
+	"guild.dev/server/pkg/bus/bustest"
 )
 
 func nextSinkFrame(t *testing.T, sink *SocketSink, timeout time.Duration) ServerFrame {
@@ -118,5 +121,84 @@ func TestHarnessStreamIDCorrelationAndDisconnect(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for streamCh close on disconnect")
+	}
+}
+
+func TestHarnessStream_CrossReplicaNATS(t *testing.T) {
+	b1, natsURL := bustest.Start(t)
+	b2, err := bus.Connect(t.Context(), natsURL, nil)
+	if err != nil {
+		t.Fatalf("bus.Connect: %v", err)
+	}
+	t.Cleanup(b2.Close)
+
+	podA := NewLiveHub()
+	t.Cleanup(podA.Close)
+	podA.AttachBus(b1)
+
+	podB := NewLiveHub()
+	t.Cleanup(podB.Close)
+	podB.AttachBus(b2)
+
+	const (
+		orgID     = "01a085ff-4ccd-7e91-809b-52eaf0eccad6"
+		userID    = "01a09217-74f3-7441-8ddd-0efe8534b275"
+		machineID = "peer-replica-box"
+		streamID  = "stream-cross-pod-001"
+	)
+
+	sink := NewSocketSink("", nil)
+	member := &LiveMember{
+		ConnID: "conn-podA-1",
+		UserID: userID,
+		OrgID:  orgID,
+		Sink:   sink,
+	}
+	if _, err := podA.RegisterMachine(member, machineID, "inst-podA"); err != nil {
+		t.Fatalf("RegisterMachine on podA: %v", err)
+	}
+	defer podA.UnregisterMachine(machineID, member.ConnID)
+
+	// Wait for NATS subscription propagation on podA.
+	time.Sleep(50 * time.Millisecond)
+
+	// Pod B opens a harness stream to the machine connected on Pod A.
+	streamCh, closeStream, err := podB.OpenHarnessStream(machineID, orgID, streamID)
+	if err != nil {
+		t.Fatalf("podB.OpenHarnessStream: %v", err)
+	}
+	defer closeStream()
+
+	// Machine emits a harness_event on Pod A; Pod B must receive it.
+	evPayload := json.RawMessage(`{"type":"acp_event","event":{"kind":"delta","text":"cross-pod"}}`)
+	podA.DeliverHarnessEvent(member, streamID, evPayload)
+
+	select {
+	case got := <-streamCh:
+		if string(got) != string(evPayload) {
+			t.Fatalf("unexpected cross-pod payload: %s", string(got))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for cross-pod harness_event")
+	}
+
+	// Pod B sends harness_control; machine socket on Pod A must receive it.
+	if err := podB.SendHarnessControl(machineID, orgID, streamID, "steer", map[string]any{"text": "cross-pod steer"}); err != nil {
+		t.Fatalf("podB.SendHarnessControl: %v", err)
+	}
+	ctrl := nextSinkFrame(t, sink, 2*time.Second)
+	if ctrl.Type != "harness_control" || ctrl.RequestID != streamID || ctrl.Op != "steer" {
+		t.Fatalf("unexpected cross-pod harness_control frame: %+v", ctrl)
+	}
+
+	// Machine disconnect on Pod A must close the remote stream on Pod B.
+	podA.UnregisterMachine(machineID, member.ConnID)
+	select {
+	case _, ok := <-streamCh:
+		if ok {
+			t.Fatal("expected remote streamCh to close on machine disconnect")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for remote streamCh close on disconnect")
 	}
 }

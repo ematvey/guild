@@ -1299,10 +1299,12 @@
   {
     "type": "workspace_sync",
     "resource": "boards",
-    "entity_id": "018f0b7c-0000-7000-8000-000000000241"
+    "entity_id": "018f0b7c-0000-7000-8000-000000000241",
+    "data": []
   },
   {
     "type": "workspace_sync",
-    "resource": "team_executors"
+    "resource": "team_executors",
+    "data": []
   }
 ]

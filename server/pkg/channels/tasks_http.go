@@ -203,18 +203,14 @@ func (h *Handler) dispatchManualTaskRun(ev TaskRunEvent, swarm *AgentSwarm) {
 		if sld, ok := h.swarmDispatcher.(swarmLeadDispatcher); ok {
 			swarmCopy := *swarm
 			go func() {
-				runCtx, cancel := context.WithTimeout(context.Background(), DefaultAgentRunTimeout)
-				defer cancel()
-				sld.DispatchSwarmLead(runCtx, ev, swarmCopy)
+				sld.DispatchSwarmLead(context.Background(), ev, swarmCopy)
 			}()
 			return
 		}
 	}
 	if h.taskRunner != nil {
 		go func() {
-			runCtx, cancel := context.WithTimeout(context.Background(), DefaultAgentRunTimeout)
-			defer cancel()
-			h.taskRunner(runCtx, ev)
+			h.taskRunner(context.Background(), ev)
 		}()
 	}
 }
@@ -496,9 +492,7 @@ func (h *Handler) handlePostTaskComment(w http.ResponseWriter, r *http.Request) 
 			Comment:       comment,
 		}
 		go func() {
-			triggerCtx, cancel := context.WithTimeout(context.Background(), DefaultAgentRunTimeout)
-			defer cancel()
-			h.taskCommentTrigger(triggerCtx, ev)
+			h.taskCommentTrigger(context.Background(), ev)
 		}()
 	}
 	writeJSON(w, http.StatusCreated, comment)

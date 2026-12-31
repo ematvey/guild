@@ -1726,23 +1726,35 @@ func deriveBoardKey(name string) string {
 	}
 }
 
-// allocateUniqueBoardKey derives a board_key from name that is unique across both
-// channels and projects within orgID. Must be called inside a transaction.
+func lockBoardKeyNamespace(ctx context.Context, tx pgx.Tx, orgID string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('board_key:' || $1))`, orgID)
+	return err
+}
+
+func boardKeyTaken(ctx context.Context, tx pgx.Tx, orgID, candidate string, excludeBoardID, excludeChannelID, excludeProjectID *string) (bool, error) {
+	var taken bool
+	err := tx.QueryRow(ctx,
+		`SELECT (
+			EXISTS (SELECT 1 FROM boards WHERE org_id = $1::uuid AND UPPER(board_key) = UPPER($2) AND ($3::uuid IS NULL OR id <> $3::uuid))
+			OR EXISTS (SELECT 1 FROM channels WHERE org_id = $1 AND UPPER(board_key) = UPPER($2) AND ($4::uuid IS NULL OR id <> $4::uuid))
+			OR EXISTS (SELECT 1 FROM projects WHERE org_id = $1 AND UPPER(board_key) = UPPER($2) AND ($5::uuid IS NULL OR id <> $5::uuid))
+		)`,
+		orgID, candidate, excludeBoardID, excludeChannelID, excludeProjectID,
+	).Scan(&taken)
+	return taken, err
+}
+
+// allocateUniqueBoardKey derives a board_key from name that is unique across
+// boards, channels, and projects within orgID. Must be called inside a transaction.
 func allocateUniqueBoardKey(ctx context.Context, tx pgx.Tx, orgID, name string) (string, error) {
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('board_key:' || $1))`, orgID); err != nil {
+	if err := lockBoardKeyNamespace(ctx, tx, orgID); err != nil {
 		return "", err
 	}
 	base := deriveBoardKey(name)
 	candidate := base
 	for suffix := 2; ; suffix++ {
-		var taken bool
-		if err := tx.QueryRow(ctx,
-			`SELECT (
-				EXISTS (SELECT 1 FROM channels WHERE org_id = $1 AND board_key = $2)
-				OR EXISTS (SELECT 1 FROM projects WHERE org_id = $1 AND board_key = $2)
-			)`,
-			orgID, candidate,
-		).Scan(&taken); err != nil {
+		taken, err := boardKeyTaken(ctx, tx, orgID, candidate, nil, nil, nil)
+		if err != nil {
 			return "", err
 		}
 		if !taken {

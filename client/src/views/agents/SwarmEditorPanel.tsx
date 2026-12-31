@@ -50,7 +50,10 @@ import { toast } from "sonner";
 import { HarnessIcon, formatHarnessName } from "../../components/HarnessIcon";
 import { trackDrag } from "../../lib/drag";
 import { listTeamExecutors, type HarnessHealthInfo, type TeamExecutor } from "../../lib/api/executors";
-import { useWorkspaceSyncRevision } from "../../lib/workspace-sync-store";
+import {
+  setSyncedTeamExecutors,
+  useSyncedTeamExecutors,
+} from "../../lib/workspace-sync-store";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import {
   createSwarm,
@@ -279,16 +282,25 @@ export function SwarmEditorPanel({
   }, [saving]);
   const [deleting, setDeleting] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const [executors, setExecutors] = useState<TeamExecutor[]>([]);
-  const [executorsLoaded, setExecutorsLoaded] = useState(false);
-  const executorsSyncRev = useWorkspaceSyncRevision("team_executors");
+  const syncedExecutors = useSyncedTeamExecutors();
+  const [executors, setExecutors] = useState<TeamExecutor[]>(() => syncedExecutors ?? []);
+  const [executorsLoaded, setExecutorsLoaded] = useState(() => syncedExecutors !== null);
 
   useEffect(() => {
     if (!isAdmin) return;
+    if (syncedExecutors !== null) {
+      setExecutors(syncedExecutors);
+      setExecutorsLoaded(true);
+      return;
+    }
     let cancelled = false;
     void listTeamExecutors()
       .then((rows) => {
-        if (!cancelled) setExecutors(rows ?? []);
+        if (!cancelled) {
+          const list = rows ?? [];
+          setSyncedTeamExecutors(list);
+          setExecutors(list);
+        }
       })
       .catch(() => {
         /* ignore */
@@ -299,7 +311,7 @@ export function SwarmEditorPanel({
     return () => {
       cancelled = true;
     };
-  }, [isAdmin, executorsSyncRev]);
+  }, [isAdmin, syncedExecutors]);
 
   const labelRef = useRef<HTMLTextAreaElement | null>(null);
   const descriptionRef = useRef<HTMLTextAreaElement | null>(null);

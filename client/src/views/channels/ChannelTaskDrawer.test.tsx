@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import type { ChannelTask, TaskComment, TaskSwarmState } from "../../lib/api/channel-tasks";
-import { applyWorkspaceSync } from "../../lib/workspace-sync-store";
+import { applyWorkspaceSync, workspaceSyncStore } from "../../lib/workspace-sync-store";
 import { applyGlobalTasks, resetChannelTasksStore } from "./channel-tasks-store";
 import { ChannelTaskDrawer } from "./ChannelTaskDrawer";
 
@@ -326,7 +326,8 @@ describe("ChannelTaskDrawer", () => {
     }
   });
 
-  it("dispatches hashchange on permalink click and refreshes board/swarms on workspace_sync", async () => {
+  it("dispatches hashchange on permalink click and applies board/swarms snapshots on workspace_sync without refetching", async () => {
+    workspaceSyncStore.set({ boards: null, swarms: null, teamExecutors: null, profileMemory: {} });
     const task = makeTask();
     mockGetTaskSwarm.mockResolvedValue(SWARM_STATE);
     const comment: TaskComment = {
@@ -368,12 +369,27 @@ describe("ChannelTaskDrawer", () => {
       expect(window.location.hash).toBe("#comment-c-link");
       expect(hashChanges).toHaveBeenCalledTimes(1);
 
-      applyWorkspaceSync("boards", "board-1");
-      applyWorkspaceSync("swarms");
+      applyWorkspaceSync("boards", "board-1", [
+        {
+          id: "board-1",
+          org_id: "org-1",
+          board_key: "ENG",
+          name: "Engineering",
+          description: "",
+          member_profile_ids: [],
+          member_swarm_ids: [],
+          task_count: 1,
+          next_task_number: 2,
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      ]);
+      applyWorkspaceSync("swarms", undefined, []);
 
+      // Live workspace_sync pushes snapshots directly into the store without HTTP refetching.
       await waitFor(() => {
-        expect(mockGetBoard).toHaveBeenCalledTimes(2);
-        expect(mockListSwarms).toHaveBeenCalledTimes(2);
+        expect(mockGetBoard).toHaveBeenCalledTimes(1);
+        expect(mockListSwarms).toHaveBeenCalledTimes(1);
       });
     } finally {
       window.removeEventListener("hashchange", hashChanges);

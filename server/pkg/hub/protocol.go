@@ -102,6 +102,7 @@ type ServerFrame struct {
 	Mentions             json.RawMessage `json:"mentions,omitempty"`
 	Resource             string          `json:"resource,omitempty"`
 	EntityID             string          `json:"entity_id,omitempty"`
+	Data                 json.RawMessage `json:"data,omitempty"`
 	RequiredMissingCount *int            `json:"required_missing_count,omitempty"`
 	Connections          json.RawMessage `json:"connections,omitempty"`
 	MCPClients           json.RawMessage `json:"clients,omitempty"`

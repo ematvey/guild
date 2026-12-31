@@ -672,6 +672,47 @@ func (s *ChatSession) InvalidateHistory(ctx restate.ObjectContext) error {
 		state.Messages = nil
 		state.HistoryStale = false
 	}
+	resetAPECState(&state)
+	restate.Set(ctx, chatStateKey, state)
+	return nil
+}
+
+func resetAPECState(state *ChatState) {
+	state.APECHistoryGen++
+	nextIdx := state.APECNextChunkIndex
+	if minNext := state.APECArchivedCount + len(state.APECActiveChunks) + len(state.APECReadyChunks) + 1; minNext > nextIdx {
+		nextIdx = minNext
+	}
+	for _, c := range state.APECActiveChunks {
+		if c.Index >= nextIdx {
+			nextIdx = c.Index + 1
+		}
+	}
+	for _, c := range state.APECReadyChunks {
+		if c.Index >= nextIdx {
+			nextIdx = c.Index + 1
+		}
+	}
+	if nextIdx < 1 {
+		nextIdx = 1
+	}
+	state.APECNextChunkIndex = nextIdx
+	state.APECBaseChunkIndex = nextIdx
+	state.APECActiveChunks = nil
+	state.APECReadyChunks = nil
+	state.APECArchivedCount = 0
+	state.APECPendingEndIdx = 0
+}
+
+// InvalidateAPEC advances the APEC history generation and discards any active,
+// ready, or in-flight APEC chunks after conventional compaction rewrites the
+// thread history.
+func (s *ChatSession) InvalidateAPEC(ctx restate.ObjectContext) error {
+	state, err := s.GetState(ctx)
+	if err != nil {
+		return err
+	}
+	resetAPECState(&state)
 	restate.Set(ctx, chatStateKey, state)
 	return nil
 }
@@ -729,6 +770,9 @@ func (s *ChatSession) RegisterAPECChunk(ctx restate.ObjectContext, chunk agentlo
 	state, err := s.GetState(ctx)
 	if err != nil {
 		return err
+	}
+	if chunk.Generation != state.APECHistoryGen {
+		return nil
 	}
 	for _, existing := range state.APECActiveChunks {
 		if existing.Index == chunk.Index {
@@ -788,13 +832,14 @@ func (s *ChatSession) ScheduleAPECBackground(ctx restate.ObjectContext, req APEC
 	restate.Set(ctx, chatStateKey, state)
 
 	segment := slices.Clone(rawTail[plan.StartIdx:plan.EndIdx])
-	workflowID := fmt.Sprintf("apec:%s:%d", restate.Key(ctx), nextIndex)
+	workflowID := fmt.Sprintf("apec:%s:g%d:%d", restate.Key(ctx), state.APECHistoryGen, nextIndex)
 	restate.WorkflowSend(ctx, apecService, workflowID, "Run").Send(APECBackgroundRequest{
-		Turn:           req.Turn,
-		ChunkIndex:     nextIndex,
-		StartSeq:       int64(plan.StartIdx + 1),
-		EndSeq:         int64(plan.EndIdx),
-		Segment:        segment,
+		Turn:       req.Turn,
+		ChunkIndex: nextIndex,
+		Generation: state.APECHistoryGen,
+		StartSeq:   int64(plan.StartIdx + 1),
+		EndSeq:     int64(plan.EndIdx),
+		Segment:    segment,
 		Model:      req.Model,
 		Protocol:   req.Protocol,
 	})
@@ -813,13 +858,19 @@ func (s *ChatSession) SwapAPECHead(ctx restate.ObjectContext, req APECSwapReques
 		return APECSwapResult{Swapped: false}, nil
 	}
 	// Only swap a contiguous prefix of ready chunks starting right after the last
-	// active/archived chunk so out-of-order completions never drop unsummarized spans.
-	expectedIdx := state.APECArchivedCount + 1
+	// active/archived chunk for the current history generation so stale or
+	// out-of-order completions never drop unsummarized spans.
+	expectedIdx := state.APECBaseChunkIndex
+	if expectedIdx <= 0 {
+		expectedIdx = state.APECArchivedCount + 1
+	}
 	if n := len(state.APECActiveChunks); n > 0 {
 		expectedIdx = state.APECActiveChunks[n-1].Index + 1
 	}
 	contiguous := 0
-	for contiguous < len(state.APECReadyChunks) && state.APECReadyChunks[contiguous].Index == expectedIdx {
+	for contiguous < len(state.APECReadyChunks) &&
+		state.APECReadyChunks[contiguous].Generation == state.APECHistoryGen &&
+		state.APECReadyChunks[contiguous].Index == expectedIdx {
 		expectedIdx++
 		contiguous++
 	}
@@ -858,6 +909,9 @@ func (s *ChatSession) SwapAPECHead(ctx restate.ObjectContext, req APECSwapReques
 		}
 		state.APECActiveChunks = slices.Clone(state.APECActiveChunks[archiveN:])
 		state.APECArchivedCount += archiveN
+		if len(state.APECActiveChunks) == 0 && len(archiveIndices) > 0 {
+			state.APECBaseChunkIndex = archiveIndices[len(archiveIndices)-1] + 1
+		}
 	}
 
 	assembled := agentloop.AssembleAPECMessages(state.APECActiveChunks, state.APECArchivedCount, remainingTail)

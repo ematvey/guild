@@ -138,6 +138,8 @@ type ChatState struct {
 	APECArchivedCount  int                        `json:"apec_archived_count,omitempty"`
 	APECPendingEndIdx  int                        `json:"apec_pending_end_idx,omitempty"`
 	APECNextChunkIndex int                        `json:"apec_next_chunk_index,omitempty"`
+	APECBaseChunkIndex int                        `json:"apec_base_chunk_index,omitempty"`
+	APECHistoryGen     int64                      `json:"apec_history_gen,omitempty"`
 }
 
 type SessionEndRequest struct {

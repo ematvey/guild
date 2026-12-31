@@ -35,6 +35,7 @@ const (
 type APECChunk struct {
 	ID            string `json:"id,omitempty"`
 	Index         int    `json:"chunk_index"`
+	Generation    int64  `json:"generation,omitempty"`
 	StartSeq      int64  `json:"start_seq"`
 	EndSeq        int64  `json:"end_seq"`
 	CoveredMsgs   int    `json:"covered_msgs,omitempty"` // Message count in the raw slice covered up to EndSeq

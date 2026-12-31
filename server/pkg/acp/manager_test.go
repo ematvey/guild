@@ -138,6 +138,17 @@ func runFakeThoughtACPAgent() {
 			})
 
 		case "session/prompt":
+			if errMsg := os.Getenv("FAKE_PROMPT_ERROR"); errMsg != "" {
+				send(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      msg.ID,
+					"error": map[string]any{
+						"code":    -32000,
+						"message": errMsg,
+					},
+				})
+				continue
+			}
 			send(map[string]any{
 				"jsonrpc": "2.0",
 				"method":  "session/update",
@@ -309,5 +320,26 @@ func TestResolveAgentCommandAgyOmitsProcessPerSession(t *testing.T) {
 	}
 	if !slices.Contains(spec.Env, "AGY_DISABLE_SUBAGENTS=1") {
 		t.Fatalf("agy env missing AGY_DISABLE_SUBAGENTS=1: %v", spec.Env)
+	}
+}
+
+func TestSessionManager_PropagatesPromptProviderError(t *testing.T) {
+	t.Setenv("FAKE_PROMPT_ERROR", "upstream provider rejected request")
+	mgr := NewSessionManager(fakeThoughtCommandFactory(t, "medium", []string{"medium"}))
+	defer mgr.CloseAll()
+
+	res, err := mgr.Run(t.Context(), RunOptions{
+		ChatID:  "chat-provider-err",
+		Harness: "claude",
+		Prompt:  "hello",
+	}, nil, nil)
+	if err == nil {
+		t.Fatalf("expected provider error from Run, got nil (result=%+v)", res)
+	}
+	if !strings.Contains(err.Error(), "upstream provider rejected request") {
+		t.Fatalf("expected error to mention provider failure, got %v", err)
+	}
+	if res.Interrupted {
+		t.Fatalf("provider error must not be classified as Interrupted=true (stop_reason=%q)", res.StopReason)
 	}
 }

@@ -15,10 +15,10 @@ import (
 )
 
 const (
-	// DefaultAgentRunTimeout bounds asynchronous @Profile execution in channels.
-	// SwarmMonitor independently reaps dead/crashed processes via live runner probes,
-	// so this ceiling should accommodate real multi-step engineering turns.
-	DefaultAgentRunTimeout = 20 * time.Minute
+	// DefaultAgentRunTimeout is 0 (unbounded) so healthy channel and swarm turns
+	// are never terminated by an arbitrary wall-clock deadline. An explicit
+	// GUILD_AGENT_RUN_TIMEOUT env var may still override it if desired.
+	DefaultAgentRunTimeout time.Duration = 0
 
 	defaultChannelContextLimit = 15
 	defaultThreadContextLimit  = 50
@@ -115,6 +115,13 @@ func NewAgentDispatcher(store *Store, listProfiles ProfileLister, runner Headles
 		logger:       logger,
 		timeout:      timeout,
 	}
+}
+
+func (d *AgentDispatcher) runContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if d != nil && d.timeout > 0 {
+		return context.WithTimeout(ctx, d.timeout)
+	}
+	return ctx, func() {}
 }
 
 // Trigger returns an AgentTrigger callback suitable for Handler.WithAgentTrigger.
@@ -356,11 +363,7 @@ func FormatCoordinatorFeedbackPrompt(
 }
 
 func (d *AgentDispatcher) dispatchCoordinatorFeedback(ctx context.Context, ev TaskAutoDispatchEvent, coord ProfileCandidate) {
-	runTimeout := d.timeout
-	if runTimeout <= 0 {
-		runTimeout = DefaultAgentRunTimeout
-	}
-	runCtx, cancel := context.WithTimeout(ctx, runTimeout)
+	runCtx, cancel := d.runContext(ctx)
 	defer cancel()
 
 	latestSummary := ""
@@ -760,11 +763,7 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 		return
 	}
 
-	runTimeout := d.timeout
-	if runTimeout <= 0 {
-		runTimeout = DefaultAgentRunTimeout
-	}
-	runCtx, cancel := context.WithTimeout(ctx, runTimeout)
+	runCtx, cancel := d.runContext(ctx)
 	defer cancel()
 
 	channelID := strings.TrimSpace(ev.ChannelID)
@@ -1161,11 +1160,7 @@ func (d *AgentDispatcher) runOneTaskComment(
 	comments []TaskComment,
 	rule *ColumnWorkflowRule,
 ) {
-	runTimeout := d.timeout
-	if runTimeout <= 0 {
-		runTimeout = DefaultAgentRunTimeout
-	}
-	runCtx, cancel := context.WithTimeout(ctx, runTimeout)
+	runCtx, cancel := d.runContext(ctx)
 	defer cancel()
 
 	profileName := strings.TrimSpace(prof.Label)
@@ -1360,11 +1355,7 @@ func (d *AgentDispatcher) runSubscribed(
 	chName, chTopic, rootMessageID string,
 	contextMsgs []ChannelMessage,
 ) {
-	runTimeout := d.timeout
-	if runTimeout <= 0 {
-		runTimeout = DefaultAgentRunTimeout
-	}
-	runCtx, cancel := context.WithTimeout(ctx, runTimeout)
+	runCtx, cancel := d.runContext(ctx)
 	defer cancel()
 
 	profileName := strings.TrimSpace(prof.Label)
@@ -1400,11 +1391,7 @@ func (d *AgentDispatcher) runOne(
 	chName, chTopic, rootMessageID string,
 	contextMsgs []ChannelMessage,
 ) {
-	runTimeout := d.timeout
-	if runTimeout <= 0 {
-		runTimeout = DefaultAgentRunTimeout
-	}
-	runCtx, cancel := context.WithTimeout(ctx, runTimeout)
+	runCtx, cancel := d.runContext(ctx)
 	defer cancel()
 
 	profileName := strings.TrimSpace(prof.Label)

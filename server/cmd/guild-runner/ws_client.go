@@ -109,18 +109,52 @@ type activeACPStream struct {
 // so long-running ACP streams survive transient proxy/network drops and deliver
 // their completion events once reconnected.
 type wsConnHub struct {
-	mu        sync.Mutex
-	conn      *websocket.Conn
-	writeMu   sync.Mutex
-	reconnCh  chan struct{}
-	streamsMu sync.Mutex
-	streams   map[string]*activeACPStream
+	mu          sync.Mutex
+	conn        *websocket.Conn
+	writeMu     sync.Mutex
+	reconnCh    chan struct{}
+	streamsMu   sync.Mutex
+	streams     map[string]*activeACPStream
+	toolCallsMu sync.Mutex
+	toolCalls   map[string]context.CancelFunc
 }
 
 func newWSConnHub() *wsConnHub {
 	return &wsConnHub{
-		reconnCh: make(chan struct{}),
-		streams:  make(map[string]*activeACPStream),
+		reconnCh:  make(chan struct{}),
+		streams:   make(map[string]*activeACPStream),
+		toolCalls: make(map[string]context.CancelFunc),
+	}
+}
+
+func (h *wsConnHub) registerToolCall(callID string, cancel context.CancelFunc) {
+	if callID == "" {
+		return
+	}
+	h.toolCallsMu.Lock()
+	h.toolCalls[callID] = cancel
+	h.toolCallsMu.Unlock()
+}
+
+func (h *wsConnHub) unregisterToolCall(callID string) {
+	if callID == "" {
+		return
+	}
+	h.toolCallsMu.Lock()
+	delete(h.toolCalls, callID)
+	h.toolCallsMu.Unlock()
+}
+
+func (h *wsConnHub) cancelToolCall(callID string) {
+	if callID == "" {
+		return
+	}
+	h.toolCallsMu.Lock()
+	cancel := h.toolCalls[callID]
+	delete(h.toolCalls, callID)
+	h.toolCallsMu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 }
 
@@ -209,6 +243,14 @@ func (h *wsConnHub) cancelAllStreams() {
 		delete(h.streams, id)
 	}
 	h.streamsMu.Unlock()
+	h.toolCallsMu.Lock()
+	for id, cancel := range h.toolCalls {
+		if cancel != nil {
+			cancel()
+		}
+		delete(h.toolCalls, id)
+	}
+	h.toolCallsMu.Unlock()
 }
 
 // runMachineWSLoop maintains an outbound WebSocket connection to guild-server
@@ -558,9 +600,26 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 					}
 				}
 			}(frame)
+		case "tool_cancel":
+			if frame.CallID != "" {
+				hub.cancelToolCall(frame.CallID)
+			}
 		case "tool_dispatch":
-			go func(f wsMachineFrame) {
-				content, isErr := handleToolDispatch(ctx, f, sup)
+			callCtx, callCancel := context.WithCancel(ctx)
+			if frame.CallID != "" {
+				hub.registerToolCall(frame.CallID, callCancel)
+			}
+			go func(f wsMachineFrame, c context.Context, cancel context.CancelFunc) {
+				defer func() {
+					if f.CallID != "" {
+						hub.unregisterToolCall(f.CallID)
+					}
+					cancel()
+				}()
+				content, isErr := handleToolDispatch(c, f, sup)
+				if c.Err() != nil {
+					return
+				}
 				resp := wsMachineFrame{
 					Type:    "tool_result",
 					ChatID:  f.ChatID,
@@ -569,7 +628,7 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 					IsError: &isErr,
 				}
 				_ = writeJSON(resp)
-			}(frame)
+			}(frame, callCtx, callCancel)
 		}
 	}
 }
@@ -606,9 +665,6 @@ func handleToolDispatch(ctx context.Context, f wsMachineFrame, sup *HarnessSuper
 		return err.Error(), true
 	}
 	if m, ok := res.(map[string]any); ok {
-		if s, ok := m["content"].(string); ok {
-			return s, false
-		}
 		if out, ok := m["stdout"].(string); ok {
 			stderr, _ := m["stderr"].(string)
 			exitCode, _ := m["exit_code"].(int)

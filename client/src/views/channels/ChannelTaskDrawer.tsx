@@ -81,7 +81,11 @@ import { listSwarms, type AgentSwarm } from "../../lib/api/swarms";
 import { ResizeHandle, useResizableWidth } from "../../components/ResizeHandle";
 import { TaskReviewBar, TaskSwarmRoster } from "./TaskSwarmPanel";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
-import { useWorkspaceSyncRevision } from "../../lib/workspace-sync-store";
+import {
+  setSyncedSwarms,
+  useSyncedBoards,
+  useSyncedSwarms,
+} from "../../lib/workspace-sync-store";
 import { chatStatusStore, chatsStore, projectsStore } from "../thread/chat-stores";
 import { isImeEnter } from "../thread/route";
 import { MobileShellHeaderLeading } from "../thread/surfaces/mobile-shell-context";
@@ -566,19 +570,25 @@ export function ChannelTaskDrawer({
   const effectiveChannelId = task?.channel_id ?? channelId ?? null;
   const taskBoardId =
     (task as (ChannelTask & { board_id?: string | null }) | null)?.board_id ?? null;
-  const boardSyncRev = useWorkspaceSyncRevision("boards", taskBoardId);
-  const swarmsSyncRev = useWorkspaceSyncRevision("swarms");
+  const syncedBoards = useSyncedBoards();
+  const syncedSwarms = useSyncedSwarms();
   const [fetchedBoard, setFetchedBoard] = useState<Board | null>(null);
   const resolvedBoard = useMemo(() => {
     if (!taskBoardId) return null;
     if (board && board.id === taskBoardId) return board;
+    const fromSync = syncedBoards?.find((b) => b.id === taskBoardId) ?? null;
+    if (fromSync) return fromSync;
     if (fetchedBoard && fetchedBoard.id === taskBoardId) return fetchedBoard;
     return null;
-  }, [taskBoardId, board, fetchedBoard]);
-  const swarms = swarmsProp ?? fetchedSwarms;
+  }, [taskBoardId, board, syncedBoards, fetchedBoard]);
+  const swarms = swarmsProp ?? syncedSwarms ?? fetchedSwarms;
 
   useEffect(() => {
-    if (!taskBoardId || (board && board.id === taskBoardId)) {
+    if (
+      !taskBoardId ||
+      (board && board.id === taskBoardId) ||
+      syncedBoards?.some((b) => b.id === taskBoardId)
+    ) {
       setFetchedBoard(null);
       return;
     }
@@ -593,14 +603,18 @@ export function ChannelTaskDrawer({
     return () => {
       cancelled = true;
     };
-  }, [taskBoardId, board, boardSyncRev]);
+  }, [taskBoardId, board, syncedBoards]);
 
   useEffect(() => {
-    if (swarmsProp !== undefined) return;
+    if (swarmsProp !== undefined || syncedSwarms !== null) return;
     let cancelled = false;
     void listSwarms()
       .then((rows) => {
-        if (!cancelled) setFetchedSwarms(Array.isArray(rows) ? rows : []);
+        if (!cancelled) {
+          const list = Array.isArray(rows) ? rows : [];
+          setSyncedSwarms(list);
+          setFetchedSwarms(list);
+        }
       })
       .catch(() => {
         if (!cancelled) setFetchedSwarms([]);
@@ -608,7 +622,7 @@ export function ChannelTaskDrawer({
     return () => {
       cancelled = true;
     };
-  }, [swarmsProp, swarmsSyncRev]);
+  }, [swarmsProp, syncedSwarms]);
 
   // Hash deep-linking for `#comment-<id>` and `#event-<id>`: scroll into view
   // and highlight on initial comments load, prop change, `hashchange`, or `popstate`.

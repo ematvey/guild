@@ -123,6 +123,9 @@ func (d Deps) compact(ctx restate.WorkflowContext, in TurnInput, settings TurnSe
 		Payload: payload}); err != nil {
 		return err
 	}
+	if _, err := restate.Object[restate.Void](ctx, chatService, in.ChatID, "InvalidateAPEC").Request(restate.Void{}); err != nil {
+		return err
+	}
 	result.Messages = compacted.Messages
 	result.Compaction = &threads.CompactionResult{OK: true, Status: "completed", TaskID: in.MessageID, Compacted: true, Summary: compacted.Summary}
 	before, after := int(compacted.TokensBefore), int(compacted.TokensAfter)

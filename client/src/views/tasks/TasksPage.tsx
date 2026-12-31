@@ -26,7 +26,7 @@ import {
 } from "../../lib/api/boards";
 import { listAllTasks, type ChannelTask } from "../../lib/api/channel-tasks";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
-import { useWorkspaceSyncRevision } from "../../lib/workspace-sync-store";
+import { setSyncedBoards, useSyncedBoards } from "../../lib/workspace-sync-store";
 import { listAccessPeople } from "../access/access-api";
 import { ChannelBoardView, type TaskAssigneePerson } from "../channels/ChannelBoardView";
 import { ChannelTaskDrawer } from "../channels/ChannelTaskDrawer";
@@ -86,9 +86,9 @@ export function TasksPage({
   const { tasks: allTasks, loaded: allTasksLoaded } = useAllTasks();
   const selectedBoardId = boardId ?? null;
   const boardTasksLoaded = useBoardTasksLoaded(selectedBoardId);
-  const boardsSyncRevision = useWorkspaceSyncRevision("boards");
+  const syncedBoards = useSyncedBoards();
   const [people, setPeople] = useState<TaskAssigneePerson[]>([]);
-  const [boards, setBoards] = useState<Board[]>([]);
+  const [boards, setBoards] = useState<Board[]>(() => syncedBoards ?? []);
 
   // `+ New board` dialog state (driven by `boardNew` prop or local button click)
   const [createBoardOpen, setCreateBoardOpen] = useState(() => Boolean(boardNew));
@@ -111,25 +111,37 @@ export function TasksPage({
     };
   }, []);
 
-  // Load boards list and refresh on `guild:boards-changed` and live `workspace_sync` frames.
+  // Sync boards list from live `workspace_sync` frames; seed once over HTTP on initial paint.
+  useEffect(() => {
+    if (syncedBoards !== null) {
+      setBoards(syncedBoards);
+    }
+  }, [syncedBoards]);
+
   useEffect(() => {
     let cancelled = false;
     const load = () => {
       void listBoards()
         .then((rows) => {
-          if (!cancelled) setBoards(Array.isArray(rows) ? rows : []);
+          if (!cancelled) {
+            const list = Array.isArray(rows) ? rows : [];
+            setSyncedBoards(list);
+            setBoards(list);
+          }
         })
         .catch(() => {
           /* ignore */
         });
     };
-    load();
+    if (syncedBoards === null) {
+      load();
+    }
     window.addEventListener("guild:boards-changed", load);
     return () => {
       cancelled = true;
       window.removeEventListener("guild:boards-changed", load);
     };
-  }, [boardsSyncRevision]);
+  }, [syncedBoards === null]);
 
   // Seed all tasks once if store hasn't loaded them yet.
   useEffect(() => {
