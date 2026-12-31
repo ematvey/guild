@@ -1383,3 +1383,28 @@ func TestExternalHarnessMCPTokenPolicyEnforcement(t *testing.T) {
 		t.Fatalf("expected 401 Unauthorized for deactivated external harness user, got %d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestGuildOrchestrationPermissionEnvelope(t *testing.T) {
+	for _, tc := range []struct {
+		server, name, title string
+		args                any
+		want                bool
+	}{
+		{"guild", "list_boards", "MCP Tool list_boards", map[string]any{}, true},
+		{"guild", "channel_task_create", "MCP Tool channel_task_create", map[string]any{"title": "Probe"}, true},
+		{"other", "list_boards", "MCP Tool list_boards", map[string]any{}, false},
+		{"guild", "list_boards", "Shell", map[string]any{}, false},
+		{"guild", "list_boards", "MCP Tool list_boards", nil, false},
+		{"guild", "machine_exec", "MCP Tool machine_exec", map[string]any{}, false},
+		{"guild", "list_boards", "MCP Tool list_boards", map[string]any{"command": "echo test"}, false},
+	} {
+		raw := map[string]any{"ServerName": tc.server, "ToolName": tc.name, "Arguments": tc.args}
+		if got := isGuildOrchestrationCall("agy", tc.title, raw); got != tc.want {
+			t.Errorf("%s: got %t", tc.title, got)
+		}
+		raw["argv"] = []string{"echo"}
+		if isGuildOrchestrationCall("agy", tc.title, raw) {
+			t.Error("unexpected fields accepted")
+		}
+	}
+}

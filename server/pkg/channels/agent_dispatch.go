@@ -1408,7 +1408,7 @@ func (d *AgentDispatcher) runOneTaskComment(
 	} else {
 		replyBody = strings.TrimSpace(res.FinalText)
 		if replyBody == "" {
-			replyBody = "Done."
+			replyBody = "The agent ended its turn without a report."
 		}
 	}
 
@@ -1655,7 +1655,7 @@ func (d *AgentDispatcher) postAgentReply(
 	} else {
 		replyBody = strings.TrimSpace(res.FinalText)
 		if replyBody == "" {
-			replyBody = "Done."
+			replyBody = "The agent ended its turn without a report."
 		}
 	}
 

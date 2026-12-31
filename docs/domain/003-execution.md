@@ -293,3 +293,11 @@ and tells the model to inspect it with `exec` and shell tools such as `grep`,
 the model, and the loop adds an advisory context message when the same tool
 call repeats three, five, or eight times. Each attachment may contain up to 64 MiB.
 Local project folders stay on their owner's paired Machine; the Project keeps only the link to the approved root.
+
+### External harness permissions
+
+The agy adapter labels shell execution and MCP calls as execute requests.
+Guild recognizes a structured Guild orchestration call by its server, registered
+tool, matching title and argument object. These calls follow the MCP permission
+path. Unknown execute requests without a parseable command fail closed.
+An empty final response in a channel or task comment carries no claim of success.
