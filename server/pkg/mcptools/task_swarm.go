@@ -2,6 +2,7 @@ package mcptools
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 
 	"guild.dev/server/pkg/channels"
@@ -11,6 +12,11 @@ import (
 // TaskSwarmStore is the narrow Design A Swarm Roster + Task Message Board boundary
 // implemented by channels.Store.
 type TaskSwarmStore interface {
+	AskDecision(context.Context, string, string, string, string, string) (string, error)
+	Delegations(context.Context, string, string, string) (json.RawMessage, error)
+	AcknowledgeDelegation(context.Context, string, string, string, string) error
+	SubmitDelegation(context.Context, string, string, string, string, any) (string, error)
+	ContinueDelegation(context.Context, string, string, string, string, string, json.RawMessage) (string, error)
 	GetTaskByID(ctx context.Context, orgID, userID string, isAdmin bool, taskID string) (*channels.ChannelTask, error)
 	CheckTaskWritePermission(ctx context.Context, orgID, userID string, isAdmin bool, task *channels.ChannelTask) error
 	CanUserAccessProfile(ctx context.Context, orgID, userID string, isAdmin bool, profileID, profileSlug string) error
@@ -27,6 +33,11 @@ type TaskSwarmStore interface {
 
 func taskSwarmToolDefinitions() []toolDefinition {
 	return []toolDefinition{
+		{Name: "task_swarm_assignment", Description: "Ask a human by posting a public task question with action ask, assignment_id and brief. List your open assignments and child results. Submit result by assignment_id, acknowledge a child result by assignment_id after reading, or continue an acknowledged worker by handle with a new brief. Submit before ending your final turn. Wait for and acknowledge children before submitting.",
+			InputSchema: map[string]any{"type": "object", "required": []string{"task_id", "action"}, "properties": map[string]any{
+				"task_id": map[string]any{"type": "string"}, "action": map[string]any{"type": "string", "enum": []string{"list", "submit", "acknowledge", "continue", "ask"}},
+				"assignment_id": map[string]any{"type": "string"}, "result": map[string]any{}, "handle": map[string]any{"type": "string"}, "brief": map[string]any{"type": "string"}, "output_schema": map[string]any{"type": "object"},
+			}}},
 		{
 			Name:        "task_swarm_roster",
 			Description: "List all agents (Lead and Workers) in a Task's Swarm Roster, including their @handles, roles, live status, model/harness, and turn counts.",
@@ -72,6 +83,10 @@ func taskSwarmToolDefinitions() []toolDefinition {
 						"type":        "string",
 						"description": "Clear assignment describing what this worker owns and what done looks like.",
 					},
+					"output_schema":       map[string]any{"type": "object", "description": "Optional JSON Schema for the worker result."},
+					"source_assignment":   map[string]any{"type": "string", "description": "Copy the completed result of your child assignment into this new worker brief."},
+					"destination_machine": map[string]any{"type": "string", "description": "Exact authorized team executor for a fresh worker or handoff. The commit must already exist there. Uncommitted files do not transfer."},
+					"worktree_base":       map[string]any{"type": "string", "pattern": "^[0-9a-f]{40}$", "description": "Full commit for an isolated Git worktree on an external executor. Omit for shared checkout."},
 					"model_override": map[string]any{
 						"type":        "string",
 						"description": "Optional model override for heterogeneous multi-model swarms.",
@@ -231,8 +246,28 @@ func (h *Handler) callTaskSwarmSpawnWorker(ctx context.Context, actor *ActorIden
 		}
 	}
 
+	var supervisor string
+	if callerMember != nil {
+		supervisor = callerMember.ID
+	} else if actor.ProfileID != "" {
+		return toolError("agent must be bound to this task")
+	}
+
+	if supervisor == "" && (strArg(args, "source_assignment") != "" || strArg(args, "destination_machine") != "" || args["output_schema"] != nil) {
+		return toolError("assignment options require a supervisor")
+	}
+	var schema json.RawMessage
+	if v, ok := args["output_schema"]; ok {
+		schema, err = json.Marshal(v)
+		if err != nil {
+			return toolError(err.Error())
+		}
+	}
 	title := strings.TrimSpace(strArg(args, "title"))
 	member, err := h.deps.TaskSwarm.AddSwarmMember(ctx, actor.OrgID, taskID, channels.AddSwarmMemberInput{
+		SourceAssignment: strArg(args, "source_assignment"), DestinationMachine: strArg(args, "destination_machine"), WorktreeBase: strArg(args, "worktree_base"),
+		SupervisorID:  supervisor,
+		OutputSchema:  schema,
 		ProfileID:     profileID,
 		ProfileSlug:   profileSlug,
 		Handle:        strArg(args, "handle"),
@@ -385,9 +420,96 @@ func (h *Handler) callTaskSwarmSetStatus(ctx context.Context, actor *ActorIdenti
 		return toolError("could not resolve swarm member; pass handle explicitly")
 	}
 
+	if (callerMember == nil && actor.ProfileID != "") || (callerMember != nil && target.ID != callerMember.ID && target.SupervisorID != callerMember.ID) {
+		return toolError("only self or directly supervised workers may be controlled")
+	}
+	if callerMember != nil && target.ID == callerMember.ID && target.DelegationID != "" && status == "done" {
+		return toolError("submit your result using task_swarm_assignment")
+	}
+	if status == "idle" && target.Status != "paused" && target.Status != "idle" {
+		return toolError("only paused workers can resume")
+	}
 	updated, err := h.deps.TaskSwarm.UpdateSwarmMemberState(ctx, actor.OrgID, taskID, target.ID, status, "", false)
 	if err != nil {
 		return toolError("failed to update swarm member status: " + err.Error())
 	}
 	return toolJSON(map[string]any{"member": updated})
+}
+
+func (h *Handler) callSwarmAssignment(ctx context.Context, a *ActorIdentity, args map[string]any) map[string]any {
+	s := h.deps.TaskSwarm
+	task, id, action := strArg(args, "task_id"), strArg(args, "assignment_id"), strArg(args, "action")
+	if s == nil || !crypto.IsUUID(task) {
+		return toolError("valid swarm task required")
+	}
+	m, err := h.authorizeTaskSwarmAccess(ctx, a, task, true)
+	if err != nil || m == nil {
+		return toolError("a bound swarm member is required")
+	}
+	wake := func(member, summary string) {
+		go h.deps.SwarmDispatch.DispatchSwarmMember(context.Background(), channels.SwarmDispatchEvent{OrgID: a.OrgID, TaskID: task, MemberID: member, CallerUserID: a.UserID, CallerIsAdmin: strings.EqualFold(a.Role, "admin"), TriggerSummary: summary})
+	}
+	switch action {
+	case "list":
+		rows, err := s.Delegations(ctx, a.OrgID, task, m.ID)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		return toolJSON(map[string]any{"assignments": rows})
+	case "ask":
+		if !crypto.IsUUID(id) || id != m.DelegationID || h.deps.SwarmDispatch == nil {
+			return toolError("active assignment required")
+		}
+		comment, err := s.AskDecision(ctx, a.OrgID, task, m.ID, id, strArg(args, "brief"))
+		if err != nil {
+			return toolError(err.Error())
+		}
+		wake(m.SupervisorID, "Human decision requested on the task board for "+id+".")
+		return toolJSON(map[string]any{"comment_id": comment, "state": "waiting_for_human"})
+	case "submit":
+		value, ok := args["result"]
+		if !crypto.IsUUID(id) || !ok || h.deps.SwarmDispatch == nil {
+			return toolError("assignment_id, result and dispatcher required")
+		}
+		parent, err := s.SubmitDelegation(ctx, a.OrgID, task, m.ID, id, value)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		wake(parent, "Result available for "+id+". Read and acknowledge it with task_swarm_assignment.")
+	case "acknowledge":
+		if !crypto.IsUUID(id) {
+			return toolError("assignment_id required")
+		}
+		if err := s.AcknowledgeDelegation(ctx, a.OrgID, task, m.ID, id); err != nil {
+			return toolError(err.Error())
+		}
+	case "continue":
+		child, err := s.LookupSwarmMemberByHandle(ctx, a.OrgID, task, strArg(args, "handle"))
+		if err != nil || child == nil || child.SupervisorID != m.ID || h.deps.SwarmDispatch == nil {
+			return toolError("direct worker and dispatcher required")
+		}
+		if err := s.CanProfileInvoke(ctx, a.OrgID, m.ProfileID, child.ProfileID, ""); err != nil {
+			return toolError(err.Error())
+		}
+		if a.UserID != "" {
+			if err := s.CanUserAccessProfile(ctx, a.OrgID, a.UserID, strings.EqualFold(a.Role, "admin"), child.ProfileID, ""); err != nil {
+				return toolError(err.Error())
+			}
+		}
+		var schema json.RawMessage
+		if v, ok := args["output_schema"]; ok {
+			schema, err = json.Marshal(v)
+			if err != nil {
+				return toolError(err.Error())
+			}
+		}
+		id, err = s.ContinueDelegation(ctx, a.OrgID, task, m.ID, child.ID, strArg(args, "brief"), schema)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		wake(child.ID, "New assignment "+id)
+	default:
+		return toolError("unknown assignment action")
+	}
+	return toolJSON(map[string]any{"assignment_id": id, "action": action})
 }

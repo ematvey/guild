@@ -145,6 +145,48 @@ the parent settles, then enqueue a result Turn for that parent Thread.
 Restate enforces the Profile’s execution deadline for both modes. Child Runs
 and their status appear in the subagent tree.
 
+## Supervision and assignments
+
+A Thread has one ownership kind. Personal Chats contains user roots. A Profile,
+Routine, native Subagent, or Task Swarm owns its execution Threads. The
+supervisor of a native child is its parent Thread. A Swarm worker reports to
+the member that delegated its assignment. The Lead is the root of the Task
+Swarm. Peer messages carry information and grant no control rights.
+
+A Task is the shared business outcome. A Swarm member has a persistent
+Thread and may receive successive assignments. Each assignment has its own
+ID, brief, optional JSON Schema, result, and acknowledgement. A Turn can
+end while the assignment remains open. A supervisor can start a permitted
+participant, pause or retire its subtree, and continue a worker after
+acknowledgement. Profile invocation rules and Team access apply at spawn
+and continuation. A blocked Task suppresses dispatch and retains the roster.
+
+A worker uses `task_swarm_assignment` to list work, ask a public question,
+or submit a result. A Member with Task write access answers by replying to
+the question on the Task Message Board. The reply wakes the requesting
+worker. A decision does not grant Tool approval. A worker waits for active
+native children, human answers, and acknowledgement of child results before
+submission. An external worker without the assignment tool can submit the assignment ID
+and result as a JSON object in its final reply. Only the currently working
+Turn can settle the assignment through a final reply. Progress text leaves work open.
+A rejected result leaves the assignment open. Only the direct
+supervisor can acknowledge it. Guild retries missed start and result
+notifications, interrupted assignments after resume, and pending human answers.
+After resume, the interrupted Turn cannot complete the idle worker or its replacement.
+Retirement cannot acknowledge a descendant's unread result. A cancellation
+inside a retired subtree needs no acknowledgement from its retired supervisor.
+Closing a Task as done requires settled assignments, acknowledged results,
+and no active native children.
+
+A new worker can receive a completed result selected by its supervisor
+from the same Task. The recipient reads it through the assignment tool.
+A fresh external worker may target an authorized Team Machine and request
+an isolated Git worktree at a full commit ID in the runner's configured
+repository. An isolated request cannot select another directory.
+The runner keeps the branch and checkout for the Thread across Turns.
+A handoff to a fresh worker carries the selected result and commit reference.
+Local edits and provider sessions remain on the originating Machine.
+
 ## Routines
 
 A Routine stores its owner, schedule, timezone, prompt, optional Profile

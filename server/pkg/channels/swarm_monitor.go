@@ -278,6 +278,9 @@ func (m *SwarmMonitor) SweepOnce(ctx context.Context) (reaped int, err error) {
 		return 0, nil
 	}
 
+	if err := m.recoverResults(ctx); err != nil {
+		return 0, err
+	}
 	cutoff := m.now().UTC().Add(-m.graceWindow)
 	rows, err := m.store.pool.Query(ctx,
 		`SELECT `+taskSwarmMemberSelect+`, COALESCE(ct.created_by_user_id::text, '')
@@ -323,6 +326,7 @@ func (m *SwarmMonitor) SweepOnce(ctx context.Context) (reaped int, err error) {
 			&c.member.LastActivityAt,
 			&c.member.CreatedAt,
 			&c.member.UpdatedAt,
+			&c.member.DestinationMachine, &c.member.WorktreeBase, &c.member.SupervisorID, &c.member.DelegationID,
 			&c.callerUserID,
 		); err != nil {
 			return 0, err
@@ -374,7 +378,13 @@ func (m *SwarmMonitor) SweepOnce(ctx context.Context) (reaped int, err error) {
 			// If the dead member was a worker (not lead), wake the Swarm Lead so it
 			// can retry, reassign, or handle the failure.
 			if c.member.Role != SwarmRoleLead && m.dispatcher != nil {
-				lead, lerr := m.store.LookupSwarmLead(ctx, c.member.OrgID, c.member.TaskID)
+				var lead *TaskSwarmMember
+				var lerr error
+				if c.member.SupervisorID != "" {
+					lead, lerr = m.store.LookupSwarmMemberByID(ctx, c.member.OrgID, c.member.TaskID, c.member.SupervisorID)
+				} else {
+					lead, lerr = m.store.LookupSwarmLead(ctx, c.member.OrgID, c.member.TaskID)
+				}
 				if lerr == nil && lead != nil && lead.ID != c.member.ID &&
 					lead.Status != SwarmStatusPaused && lead.Status != SwarmStatusDone {
 					trigger := fmt.Sprintf("Worker @%s failed liveness probe (%s). Decide whether to retry, reassign, or continue without it.", c.member.Handle, reason)

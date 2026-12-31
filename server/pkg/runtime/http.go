@@ -547,6 +547,8 @@ var reservedRunMetadataKeys = map[string]struct{}{
 	"session_mode":        {},
 	"machine_pool":        {},
 	"working_dir":         {},
+	"worktree_base":       {},
+	"destination_machine": {},
 }
 
 func sanitizePublicRunMetadata(raw map[string]string) map[string]string {

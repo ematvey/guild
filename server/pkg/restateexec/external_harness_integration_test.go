@@ -208,13 +208,6 @@ func runExternalHarnessFakeACP() {
 				}
 
 				userText := strings.TrimSpace(strings.TrimSuffix(text, externalHarnessNoSubagentsGuardrail))
-				// The fake harness echoes and parses commands from the user message.
-				// A fresh session also receives an Agent Memory preamble.
-				if strings.HasPrefix(userText, "<system_instructions>\n") {
-					if instructions, message, ok := strings.Cut(userText, "\n</system_instructions>\n\n"); ok && strings.Contains(instructions, "## Agent Memory") {
-						userText = message
-					}
-				}
 				switch {
 				case strings.Contains(userText, "DO_SLOW"):
 					emit(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "working..."}})
@@ -228,7 +221,8 @@ func runExternalHarnessFakeACP() {
 					}
 
 				case strings.Contains(userText, "PERM_CMD:"):
-					cmdStr := strings.TrimSpace(strings.TrimPrefix(userText, "PERM_CMD:"))
+					_, cmdStr, _ := strings.Cut(userText, "PERM_CMD:")
+					cmdStr = strings.TrimSpace(cmdStr)
 					callID := "tc-perm-" + crypto.SHA256HexString(cmdStr)[:8]
 					emit(map[string]any{
 						"sessionUpdate": "tool_call",
@@ -667,7 +661,8 @@ func TestExternalHarnessACPIntegration(t *testing.T) {
 	require.NoError(t, err)
 	res1 := attachWorkflowEventually[TurnResult](t, env.Ingress(), turnService, msg1, 20*time.Second)
 	require.Equal(t, "completed", res1.Status, "turn 1 error: %s", res1.Error)
-	require.Contains(t, res1.Text, "reply(inspect README|model=claude-sonnet-4-6|mode=plan|thought=high|loaded=false)")
+	require.Contains(t, res1.Text, "reply(<system_instructions>\n## Agent Memory")
+	require.Contains(t, res1.Text, "</system_instructions>\n\ninspect README|model=claude-sonnet-4-6|mode=plan|thought=high|loaded=false)")
 	require.Equal(t, int64(150), res1.Usage.InputTokens)
 	require.Equal(t, int64(60), res1.Usage.OutputTokens)
 
@@ -680,11 +675,11 @@ func TestExternalHarnessACPIntegration(t *testing.T) {
 		}
 		switch c.Kind {
 		case agentloop.LiveDelta:
-			if strings.Contains(c.Content, "reply(inspect README") {
+			if strings.Contains(c.Content, "reply(<system_instructions>") && strings.Contains(c.Content, "</system_instructions>\n\ninspect README") {
 				sawDelta = true
 			}
 		case agentloop.LiveThinkingDelta:
-			if strings.Contains(c.Thinking, "plan for inspect README") {
+			if strings.Contains(c.Thinking, "plan for <system_instructions>") && strings.Contains(c.Thinking, "</system_instructions>\n\ninspect README") {
 				sawThought = true
 			}
 		case agentloop.LiveToolStarted:

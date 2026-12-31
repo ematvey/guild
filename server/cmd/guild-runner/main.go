@@ -122,6 +122,8 @@ type RunRequest struct {
 	MCPServers        []acp.MCPServerConfig `json:"mcp_servers,omitempty"`
 	TimeoutMs         int                   `json:"timeout_ms,omitempty"`
 	MaxConcurrentRuns int                   `json:"max_concurrent_runs,omitempty"`
+	Isolated          bool                  `json:"-"`
+	WorktreeBase      string                `json:"worktree_base,omitempty"`
 }
 
 // RunResponse carries the external harness output and session identifier.
@@ -158,6 +160,17 @@ func (s *HarnessSupervisor) RunStream(
 	}
 	if workdir == "" {
 		workdir, _ = os.Getwd()
+	}
+
+	if req.Isolated {
+		if strings.TrimSpace(req.WorkingDir) != "" && req.WorkingDir != s.defaultWorkdir {
+			return acp.RunResult{}, errors.New("isolated checkout requires the configured runner repository")
+		}
+		checkout, err := prepareWorkerCheckout(ctx, s.defaultWorkdir, req.ChatID, req.WorktreeBase)
+		if err != nil {
+			return acp.RunResult{}, err
+		}
+		workdir = checkout
 	}
 
 	runID := strings.TrimSpace(req.StreamID)
@@ -552,10 +565,11 @@ func enrollRunner(ctx context.Context, client *http.Client, serverURL, enrollTok
 	if base == "" {
 		return "", "", errors.New("--server is required for enroll")
 	}
+	scoped := *client
+	scoped.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	if strings.TrimSpace(enrollToken) == "" {
 		return "", "", errors.New("--token is required for enroll")
 	}
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	if strings.TrimSpace(machineID) == "" {
 		machineID = crypto.UUIDv7()
 	}
@@ -588,8 +602,8 @@ func enrollRunner(ctx context.Context, client *http.Client, serverURL, enrollTok
 	// The operator selects the Guild origin. Only fixed API paths and a
 	// single escaped registration ID are appended. Never follow redirects.
 	origin, err := url.Parse(base)
-	if err != nil {
-		return "", "", err
+	if err != nil || origin.ForceQuery {
+		return "", "", errors.New("invalid enrollment origin")
 	}
 	post := func(endpoint string, data []byte, sessionTok string) (*http.Response, error) {
 		target := origin.JoinPath(endpoint)
@@ -606,7 +620,7 @@ func enrollRunner(ctx context.Context, client *http.Client, serverURL, enrollTok
 			req.Header.Set("Authorization", "Bearer "+sessionTok)
 		}
 		// #nosec G704 -- the origin is pinned above and enrollment redirects are disabled.
-		return client.Do(req)
+		return scoped.Do(req)
 	}
 	pairBody, _ := json.Marshal(body)
 	pairResp, err := post(path, pairBody, "")

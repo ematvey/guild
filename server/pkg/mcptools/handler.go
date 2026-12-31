@@ -709,6 +709,8 @@ func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name s
 		return h.callListSwarms(ctx, actor), nil
 	case "list_boards":
 		return h.callListBoards(ctx, actor, args), nil
+	case "task_swarm_assignment":
+		return h.callSwarmAssignment(ctx, actor, args), nil
 	case "task_swarm_roster":
 		return h.callTaskSwarmRoster(ctx, actor, args), nil
 	case "task_swarm_spawn_worker":

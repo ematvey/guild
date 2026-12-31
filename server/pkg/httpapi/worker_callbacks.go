@@ -900,7 +900,7 @@ func registerExternalHarnessCallbacks(
 		}
 	}
 
-	resolveAndReserveMachine := func(ctx context.Context, orgID, userID, preferredMachineID, poolName, harness string, headless bool) (string, int, func(), error) {
+	resolveAndReserveMachine := func(ctx context.Context, orgID, userID, preferredMachineID, poolName, harness, exactMachine string, headless bool) (string, int, func(), error) {
 		noop := func() {}
 		if liveHub == nil {
 			return "", 0, noop, errors.New("live hub is unavailable")
@@ -988,6 +988,9 @@ func registerExternalHarnessCallbacks(
 			}
 			if len(telRaw) > 0 && string(telRaw) != "null" {
 				_ = json.Unmarshal(telRaw, &c.Telemetry)
+			}
+			if exactMachine != "" && c.MachineID != exactMachine {
+				continue
 			}
 			limitsByID[c.MachineID] = c.MaxConcurrentRuns
 			candidates = append(candidates, c)
@@ -1286,7 +1289,19 @@ func registerExternalHarnessCallbacks(
 		}
 
 		headless := isHeadlessExternalRun(ctx, pool, req)
-		machineID, maxConcurrentRuns, releaseMachineSlot, err := resolveAndReserveMachine(ctx, req.OrgID, req.UserID, req.MachineID, req.Pool, req.Harness, headless)
+		exactMachine := req.Metadata["destination_machine"]
+		if req.Metadata["worktree_base"] != "" && req.MachineID != "" {
+			if exactMachine != "" && exactMachine != req.MachineID {
+				WriteError(w, http.StatusConflict, "executor_mismatch", "worktree and session belong to different machines")
+				return
+			}
+			exactMachine = req.MachineID
+		}
+		if exactMachine != "" && (!headless || pool == nil) {
+			WriteError(w, http.StatusBadRequest, "invalid_executor", "a team executor is required")
+			return
+		}
+		machineID, maxConcurrentRuns, releaseMachineSlot, err := resolveAndReserveMachine(ctx, req.OrgID, req.UserID, req.MachineID, req.Pool, req.Harness, exactMachine, headless)
 		if err != nil {
 			code := "machine_offline"
 			status := http.StatusServiceUnavailable
@@ -1303,10 +1318,15 @@ func registerExternalHarnessCallbacks(
 		if pool != nil && strings.TrimSpace(machineID) != "" {
 			if req.Metadata != nil {
 				if memberID := strings.TrimSpace(req.Metadata["swarm_member_id"]); crypto.IsUUID(memberID) {
-					_, _ = pool.Exec(ctx,
-						`UPDATE task_swarm_members SET machine_id = $2, updated_at = now() WHERE id = $1::uuid AND org_id = $3::uuid`,
+					tag, bindErr := pool.Exec(ctx,
+						`UPDATE task_swarm_members SET machine_id = $2, updated_at = now()
+						 WHERE id = $1::uuid AND org_id = $3::uuid AND (worktree_base='' OR machine_id='' OR machine_id=$2)`,
 						memberID, strings.TrimSpace(machineID), req.OrgID,
 					)
+					if bindErr != nil || tag.RowsAffected() != 1 {
+						WriteError(w, http.StatusConflict, "executor_binding_failed", "cannot bind swarm member to executor")
+						return
+					}
 				} else if crypto.IsUUID(req.ChatID) {
 					_, _ = pool.Exec(ctx,
 						`UPDATE task_swarm_members SET machine_id = $2, updated_at = now() WHERE chat_id = $1::uuid AND org_id = $3::uuid`,
@@ -1425,7 +1445,12 @@ func registerExternalHarnessCallbacks(
 				}}
 			}
 		}
-		if _, err := liveHub.MachineRequest(turnCtx, machineID, req.OrgID, "harness_acp_start", startPayload, 15*time.Second); err != nil {
+		op := "harness_acp_start"
+		if base := req.Metadata["worktree_base"]; base != "" {
+			op = "harness_acp_start_worktree"
+			startPayload["worktree_base"] = base
+		}
+		if _, err := liveHub.MachineRequest(turnCtx, machineID, req.OrgID, op, startPayload, 15*time.Second); err != nil {
 			WriteError(w, http.StatusBadGateway, "harness_start_failed", err.Error())
 			return
 		}
