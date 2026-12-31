@@ -147,38 +147,50 @@ func (s *Store) GetChat(ctx context.Context, orgID, chatID string, user *auth.Us
 	return row, nil
 }
 
-// isLinkedInternalChat reports whether chatID is a non-singleton internal
-// execution chat bound to a task, swarm member, channel comment, or channel
-// thread subscription whose current resource ACLs govern access even for the
-// member who originally triggered the execution.
+// isLinkedInternalChat reports whether chatID (or any ancestor execution chat
+// via parent_chat_id) is a non-singleton internal execution chat bound to a
+// task, swarm member, channel comment, or channel thread subscription whose
+// current resource ACLs govern access even for the member who originally
+// triggered the execution.
 func (s *Store) isLinkedInternalChat(ctx context.Context, orgID, chatID string) bool {
 	if s == nil || s.pool == nil || !crypto.IsUUID(orgID) || !crypto.IsUUID(chatID) {
 		return false
 	}
 	var linked bool
 	err := s.pool.QueryRow(ctx, `
+		WITH RECURSIVE ancestry AS (
+			SELECT id, parent_chat_id, 0 AS depth
+			FROM chats
+			WHERE id = $1::uuid AND org_id = $2::uuid
+			UNION ALL
+			SELECT c.id, c.parent_chat_id, a.depth + 1
+			FROM chats c
+			JOIN ancestry a ON c.id = a.parent_chat_id
+			WHERE c.org_id = $2::uuid AND a.depth < 16
+		)
 		SELECT (
 			NOT EXISTS (
 				SELECT 1 FROM profiles p
-				WHERE p.org_id = $2::uuid AND p.singleton_chat_id = $1::uuid
+				WHERE p.org_id = $2::uuid AND p.singleton_chat_id IN (SELECT id FROM ancestry)
 			)
 			AND (
 				EXISTS (
 					SELECT 1 FROM channel_tasks ct
-					WHERE ct.org_id = $2::uuid AND ct.chat_id = $1::uuid
+					WHERE ct.org_id = $2::uuid AND ct.chat_id IN (SELECT id FROM ancestry)
 				)
 				OR EXISTS (
 					SELECT 1 FROM task_swarm_members tsm
-					WHERE tsm.org_id = $2::uuid AND tsm.chat_id = $1::uuid
+					WHERE tsm.org_id = $2::uuid AND tsm.chat_id IN (SELECT id FROM ancestry)
 				)
 				OR EXISTS (
 					SELECT 1 FROM channel_task_comments ctc
 					WHERE ctc.org_id = $2::uuid
-					  AND (ctc.metadata->>'chat_id' = $1::text OR ctc.metadata->>'origin_chat_id' = $1::text)
+					  AND (ctc.metadata->>'chat_id' IN (SELECT id::text FROM ancestry)
+					       OR ctc.metadata->>'origin_chat_id' IN (SELECT id::text FROM ancestry))
 				)
 				OR EXISTS (
 					SELECT 1 FROM thread_subscriptions ts
-					WHERE ts.org_id = $2::uuid AND ts.chat_id = $1::uuid AND ts.source = 'channel_thread'
+					WHERE ts.org_id = $2::uuid AND ts.chat_id IN (SELECT id FROM ancestry) AND ts.source = 'channel_thread'
 				)
 			)
 		)`,
@@ -188,20 +200,30 @@ func (s *Store) isLinkedInternalChat(ctx context.Context, orgID, chatID string) 
 }
 
 // canReadLinkedInternalChat reports whether userID (a non-admin member in orgID)
-// is authorized to read an internal execution thread linked to a visible task,
-// task swarm member, or channel subscription in orgID.
+// is authorized to read an internal execution thread (or descendant subagent
+// thread) linked to a visible task, task swarm member, or channel subscription in orgID.
 func (s *Store) canReadLinkedInternalChat(ctx context.Context, orgID, chatID, userID string) bool {
 	if s == nil || s.pool == nil || !crypto.IsUUID(orgID) || !crypto.IsUUID(chatID) || !crypto.IsUUID(userID) {
 		return false
 	}
 	var allowed bool
 	err := s.pool.QueryRow(ctx, `
+		WITH RECURSIVE ancestry AS (
+			SELECT id, parent_chat_id, 0 AS depth
+			FROM chats
+			WHERE id = $1::uuid AND org_id = $2::uuid
+			UNION ALL
+			SELECT c.id, c.parent_chat_id, a.depth + 1
+			FROM chats c
+			JOIN ancestry a ON c.id = a.parent_chat_id
+			WHERE c.org_id = $2::uuid AND a.depth < 16
+		)
 		SELECT (
 			NOT EXISTS (
 				SELECT 1
 				FROM profiles p
 				WHERE p.org_id = $2::uuid
-				  AND p.singleton_chat_id = $1::uuid
+				  AND p.singleton_chat_id IN (SELECT id FROM ancestry)
 			)
 			AND (
 				EXISTS (
@@ -210,15 +232,16 @@ func (s *Store) canReadLinkedInternalChat(ctx context.Context, orgID, chatID, us
 					WHERE ct.org_id = $2::uuid
 					  AND ct.deleted_at IS NULL
 					  AND (
-					    ct.chat_id = $1::uuid
+					    ct.chat_id IN (SELECT id FROM ancestry)
 					    OR EXISTS (
 					      SELECT 1 FROM task_swarm_members tsm
-					      WHERE tsm.org_id = $2::uuid AND tsm.task_id = ct.id AND tsm.chat_id = $1::uuid
+					      WHERE tsm.org_id = $2::uuid AND tsm.task_id = ct.id AND tsm.chat_id IN (SELECT id FROM ancestry)
 					    )
 					    OR EXISTS (
 					      SELECT 1 FROM channel_task_comments ctc
 					      WHERE ctc.org_id = $2::uuid AND ctc.task_id = ct.id
-					        AND (ctc.metadata->>'chat_id' = $1::text OR ctc.metadata->>'origin_chat_id' = $1::text)
+					        AND (ctc.metadata->>'chat_id' IN (SELECT id::text FROM ancestry)
+					             OR ctc.metadata->>'origin_chat_id' IN (SELECT id::text FROM ancestry))
 					    )
 					  )
 					  AND (
@@ -277,7 +300,7 @@ func (s *Store) canReadLinkedInternalChat(ctx context.Context, orgID, chatID, us
 					 AND ch.org_id = $2::uuid
 					 AND ch.deleted_at IS NULL
 					WHERE ts.org_id = $2::uuid
-					  AND ts.chat_id = $1::uuid
+					  AND ts.chat_id IN (SELECT id FROM ancestry)
 					  AND (
 					    ch.owner_user_id = $3::uuid
 					    OR ch.visibility = 'org'
