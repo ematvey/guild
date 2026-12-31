@@ -1291,7 +1291,11 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 	}
 
 	var updated ChannelTask
-	var retiredSwarmChatIDs []string
+	type retiredTurnTarget struct {
+		chatID string
+		turnID string
+	}
+	var retiredCancelTargets []retiredTurnTarget
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		newAssigneeLabel := ""
 		if resolvedSwarm != nil {
@@ -1424,22 +1428,44 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			); histErr != nil {
 				return histErr
 			}
-			rows, qErr := tx.Query(ctx,
-				`DELETE FROM task_swarm_members
-				 WHERE org_id = $1 AND task_id = $2
-				 RETURNING COALESCE(chat_id::text, '')`,
+			tRows, tErr := tx.Query(ctx,
+				`SELECT tc.chat_id::text, tc.id::text
+				 FROM turn_commands tc
+				 WHERE tc.org_id = $1::uuid
+				   AND tc.status = 'running' AND tc.finished_at IS NULL
+				   AND tc.chat_id IN (
+				     SELECT chat_id FROM task_swarm_members
+				     WHERE org_id = $1::uuid AND task_id = $2::uuid AND chat_id IS NOT NULL
+				   )
+				   AND (
+				     tc.request->'metadata'->>'task_id' = $2::text
+				     OR (
+				       COALESCE(tc.request->'metadata'->>'task_id', '') = ''
+				       AND NOT EXISTS (
+				         SELECT 1 FROM task_swarm_members other
+				         WHERE other.org_id = $1::uuid AND other.chat_id = tc.chat_id AND other.task_id <> $2::uuid
+				       )
+				     )
+				   )`,
 				orgID, t.ID,
 			)
-			if qErr != nil {
-				return qErr
+			if tErr != nil {
+				return tErr
 			}
-			for rows.Next() {
-				var cid string
-				if sErr := rows.Scan(&cid); sErr == nil && crypto.IsUUID(cid) {
-					retiredSwarmChatIDs = append(retiredSwarmChatIDs, cid)
+			for tRows.Next() {
+				var cid, tid string
+				if sErr := tRows.Scan(&cid, &tid); sErr == nil && crypto.IsUUID(cid) && crypto.IsUUID(tid) {
+					retiredCancelTargets = append(retiredCancelTargets, retiredTurnTarget{chatID: cid, turnID: tid})
 				}
 			}
-			rows.Close()
+			tRows.Close()
+			if _, delErr := tx.Exec(ctx,
+				`DELETE FROM task_swarm_members
+				 WHERE org_id = $1 AND task_id = $2`,
+				orgID, t.ID,
+			); delErr != nil {
+				return delErr
+			}
 		}
 		recordEventTx := func(body string) error {
 			if strings.TrimSpace(patch.ActorProfileID) != "" {
@@ -1603,16 +1629,33 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 	if err != nil {
 		return nil, err
 	}
-	if len(retiredSwarmChatIDs) > 0 && s.runCanceller != nil {
-		canceller := s.runCanceller
-		chatIDs := retiredSwarmChatIDs
-		go func() {
-			cancelCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			for _, cid := range chatIDs {
-				canceller(cancelCtx, orgID, cid)
-			}
-		}()
+	if len(retiredCancelTargets) > 0 && (s.runTurnCanceller != nil || s.runCanceller != nil) {
+		if s.runTurnCanceller != nil {
+			turnCanceller := s.runTurnCanceller
+			targets := retiredCancelTargets
+			go func() {
+				cancelCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				for _, target := range targets {
+					turnCanceller(cancelCtx, orgID, target.chatID, target.turnID)
+				}
+			}()
+		} else {
+			canceller := s.runCanceller
+			targets := retiredCancelTargets
+			go func() {
+				cancelCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				seen := make(map[string]struct{}, len(targets))
+				for _, target := range targets {
+					if _, dup := seen[target.chatID]; dup {
+						continue
+					}
+					seen[target.chatID] = struct{}{}
+					canceller(cancelCtx, orgID, target.chatID)
+				}
+			}()
+		}
 	}
 	if existing.Status != updated.Status && updated.Status != "blocked" && isClosedTaskStatus(updated.Status) {
 		_ = s.RetireTaskSwarm(ctx, orgID, taskID)

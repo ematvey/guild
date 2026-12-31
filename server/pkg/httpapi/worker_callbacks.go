@@ -662,6 +662,47 @@ func extractACPCommand(kind string, parsedArgs any) string {
 	return extractACPCommandDepth(kind, parsedArgs, 0)
 }
 
+// resolveACPApprovalDenyMode evaluates the effective approval policy for an ACP
+// permission request and returns "deny" or "never" when the call is explicitly
+// prohibited by chat, inherited delivery-thread, or user approval policy.
+func resolveACPApprovalDenyMode(ctx context.Context, pool *pgxpool.Pool, req restateexec.ExternalHarnessRequest, toolName, acpKind string) string {
+	modes := req.Approval
+	if strings.TrimSpace(modes.ChatMode) == "" && strings.TrimSpace(modes.UserDefault) == "" && len(modes.UserOverrides) == 0 && pool != nil && crypto.IsUUID(req.ChatID) {
+		if policy, err := threads.NewStore(pool, nil).ApprovalPolicyOf(ctx, req.ChatID); err == nil && policy != nil {
+			if policy.ChatMode != nil {
+				modes.ChatMode = *policy.ChatMode
+			}
+			if policy.UserPolicy != nil {
+				if policy.UserPolicy.Default != nil {
+					modes.UserDefault = *policy.UserPolicy.Default
+				}
+				modes.UserOverrides = policy.UserPolicy.Overrides
+			}
+		}
+	}
+	candidates := []string{strings.TrimSpace(toolName)}
+	switch strings.ToLower(strings.TrimSpace(acpKind)) {
+	case "execute":
+		candidates = append(candidates, "machine_exec")
+	case "edit":
+		candidates = append(candidates, "machine_edit")
+	case "write":
+		candidates = append(candidates, "machine_write")
+	}
+	for _, name := range candidates {
+		if name == "" {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(modes.EffectiveMode(name))) {
+		case "deny":
+			return "deny"
+		case "never":
+			return "never"
+		}
+	}
+	return ""
+}
+
 func extractACPCommandDepth(kind string, parsedArgs any, depth int) string {
 	if depth > 4 || parsedArgs == nil {
 		return ""
@@ -1121,7 +1162,43 @@ func registerExternalHarnessCallbacks(
 			}
 		}
 
-		// 1b. Auto-approve headless/background runs on shared org machines (after execPolicy deny check),
+		// 1a. Honor explicit deny/never approval policies (e.g. Routine inheriting
+		// a delivery thread's {"default":"deny"} policy) before any headless
+		// auto-approval. Skipping the LLM approval judge must never skip explicit denials.
+		if denyMode := resolveACPApprovalDenyMode(ctx, pool, req, toolName, permReq.ToolCall.Kind); denyMode != "" {
+			denyReason := fmt.Sprintf("denied by approval policy (%s)", denyMode)
+			if pool != nil && crypto.IsUUID(req.ChatID) {
+				reqEventID := crypto.UUIDv7()
+				reqPayload, _ := json.Marshal(map[string]any{
+					"type":           "approval_request",
+					"call_id":        callID,
+					"name":           toolName,
+					"arguments":      canonicalArgs,
+					"args_hash":      argsHash,
+					"acp_kind":       permReq.ToolCall.Kind,
+					"acp_session_id": permReq.SessionID,
+					"summary":        fmt.Sprintf("External harness %s requests %s", req.Harness, toolName),
+				})
+				decPayload, _ := json.Marshal(map[string]any{
+					"type":     "approval_decision",
+					"call_id":  callID,
+					"approved": false,
+					"reason":   denyReason,
+				})
+				_ = db.WithTx(ctx, pool, func(tx pgx.Tx) error {
+					if _, _, err := threads.AppendEventWithTurnTx(ctx, tx, req.ChatID, reqEventID, "approval_request", req.TurnID, reqPayload); err != nil {
+						return err
+					}
+					decEventID := threads.KagentEventID("approval-decision:" + req.ChatID + ":" + callID)
+					_, _, err := threads.AppendEventWithTurnTx(ctx, tx, req.ChatID, decEventID, "approval_decision", req.TurnID, decPayload)
+					return err
+				})
+			}
+			sendDecision(false, denyReason)
+			return
+		}
+
+		// 1b. Auto-approve headless/background runs on shared org machines (after execPolicy and explicit deny policy checks),
 		// persisting approval_request + approval_decision (auto_approved: true) to thread_events for auditability.
 		if isHeadlessExternalRun(ctx, pool, req) && pool != nil && crypto.IsUUID(req.OrgID) {
 			var isSharedOrgMachine bool

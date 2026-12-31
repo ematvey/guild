@@ -119,8 +119,9 @@ type ExternalHarnessRequest struct {
 	Prompt          string            `json:"prompt"`
 	FallbackPrompt  string            `json:"fallback_prompt,omitempty"`
 	Attachments     []acp.ContentBlock `json:"attachments,omitempty"`
-	WorkingDir      string            `json:"working_dir,omitempty"`
-	Metadata        map[string]string `json:"metadata,omitempty"`
+	WorkingDir      string                  `json:"working_dir,omitempty"`
+	Metadata        map[string]string       `json:"metadata,omitempty"`
+	Approval        agentloop.ApprovalModes `json:"approval,omitempty"`
 }
 
 // ExternalHarnessResult is returned by an external harness run on a Team Machine.
@@ -768,6 +769,7 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 			Attachments:     stepAttachments,
 			WorkingDir:      workingDir,
 			Metadata:        in.Metadata,
+			Approval:        settings.Approval,
 		}
 
 		stepSystemPrompt := ""

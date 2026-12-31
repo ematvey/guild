@@ -425,6 +425,22 @@ func (s *Store) PostTaskCommentThreaded(ctx context.Context, orgID, userID strin
 			return err
 		}
 
+		if parentPtr != nil {
+			var parentExists bool
+			if err := tx.QueryRow(ctx,
+				`SELECT EXISTS (
+					SELECT 1 FROM channel_task_comments
+					WHERE id = $1::uuid AND org_id = $2::uuid AND task_id = $3::uuid
+				)`,
+				*parentPtr, orgID, task.ID,
+			).Scan(&parentExists); err != nil {
+				return err
+			}
+			if !parentExists {
+				return errBadRequest("parent_comment_id does not belong to this task")
+			}
+		}
+
 		commentID := crypto.UUIDv7()
 		c, err := scanTaskComment(tx.QueryRow(ctx,
 			`INSERT INTO channel_task_comments (
@@ -482,7 +498,10 @@ func (s *Store) PostSwarmMessage(ctx context.Context, orgID, taskID string, in P
 	if pid := strings.TrimSpace(in.ProfileID); pid != "" && crypto.IsUUID(pid) {
 		profIDPtr = &pid
 	}
-	if pid := strings.TrimSpace(in.ParentCommentID); pid != "" && crypto.IsUUID(pid) {
+	if pid := strings.TrimSpace(in.ParentCommentID); pid != "" {
+		if !crypto.IsUUID(pid) {
+			return TaskComment{}, errBadRequest("invalid parent_comment_id")
+		}
 		parentPtr = &pid
 	}
 	if sid := strings.TrimSpace(in.SenderMemberID); sid != "" && crypto.IsUUID(sid) {
@@ -507,6 +526,22 @@ func (s *Store) PostSwarmMessage(ctx context.Context, orgID, taskID string, in P
 		}
 		if err != nil {
 			return err
+		}
+
+		if parentPtr != nil {
+			var parentExists bool
+			if err := tx.QueryRow(ctx,
+				`SELECT EXISTS (
+					SELECT 1 FROM channel_task_comments
+					WHERE id = $1::uuid AND org_id = $2::uuid AND task_id = $3::uuid
+				)`,
+				*parentPtr, orgID, taskID,
+			).Scan(&parentExists); err != nil {
+				return err
+			}
+			if !parentExists {
+				return errBadRequest("parent_comment_id does not belong to this task")
+			}
 		}
 
 		if label == "" && profIDPtr != nil {
