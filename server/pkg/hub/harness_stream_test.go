@@ -202,3 +202,52 @@ func TestHarnessStream_CrossReplicaNATS(t *testing.T) {
 		t.Fatal("timed out waiting for remote streamCh close on disconnect")
 	}
 }
+
+func TestHarnessEventQueuePreservesToolEventsUnderBurst(t *testing.T) {
+	q := newHarnessEventQueue(16)
+	defer q.CloseImmediate()
+
+	// Flood disposable deltas well past the watermark, interleaved with tool_call
+	// and tool_call_update events, then a terminal completed frame.
+	const wantToolEvents = 40
+	for i := 0; i < 200; i++ {
+		q.Push(json.RawMessage(`{"type":"acp_event","event":{"kind":"delta","text":"x"}}`))
+	}
+	for i := 0; i < wantToolEvents; i++ {
+		if i%2 == 0 {
+			q.Push(json.RawMessage(`{"type":"acp_event","event":{"kind":"tool_call","tool_call_id":"tc-1","tool_name":"exec"}}`))
+		} else {
+			q.Push(json.RawMessage(`{"type":"acp_event","event":{"kind":"tool_call_update","tool_call_id":"tc-1","tool_status":"completed"}}`))
+		}
+		q.Push(json.RawMessage(`{"type":"acp_event","event":{"kind":"thinking_delta","thinking":"t"}}`))
+	}
+	q.Push(json.RawMessage(`{"type":"completed","result":{"text":"done"}}`))
+	q.CloseGraceful()
+
+	gotToolEvents := 0
+	gotCompleted := false
+	for raw := range q.out {
+		var frame struct {
+			Type  string `json:"type"`
+			Event *struct {
+				Kind string `json:"kind"`
+			} `json:"event"`
+		}
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if frame.Type == "acp_event" && frame.Event != nil &&
+			(frame.Event.Kind == "tool_call" || frame.Event.Kind == "tool_call_update") {
+			gotToolEvents++
+		}
+		if frame.Type == "completed" {
+			gotCompleted = true
+		}
+	}
+	if gotToolEvents != wantToolEvents {
+		t.Fatalf("expected all %d tool events preserved under burst, got %d", wantToolEvents, gotToolEvents)
+	}
+	if !gotCompleted {
+		t.Fatal("expected completed frame preserved under burst")
+	}
+}

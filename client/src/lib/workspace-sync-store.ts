@@ -159,11 +159,13 @@ export function setSyncedBoardStatuses(scopeKey: string, statuses: BoardStatus[]
   }));
 }
 
-/** Clears cached task detail snapshots on socket reconnect so open/reopened drawers re-seed fresh state. */
+/** Clears cached scoped snapshots on socket reconnect so open/reopened views re-seed fresh state. */
 export function invalidateWorkspaceTaskDetails(): void {
   workspaceSyncStore.update((prev) => ({
     ...prev,
     taskDetails: {},
+    boardStatuses: {},
+    profileMemory: {},
     taskDetailReconnectEpoch: prev.taskDetailReconnectEpoch + 1,
   }));
 }

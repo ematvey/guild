@@ -65,6 +65,7 @@ import {
   useSyncedProfileMemory,
   useSyncedSwarms,
   useSyncedTeamExecutors,
+  useTaskDetailReconnectEpoch,
 } from "../../lib/workspace-sync-store";
 import { useMachines } from "../../lib/machines-store";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
@@ -715,6 +716,7 @@ export function AgentsWorkspacePage({
   const memoryReqSeqRef = useRef(0);
   const lastMemoryProfileIdRef = useRef<string | null>(null);
   const syncedMemory = useSyncedProfileMemory(selectedProfile?.id);
+  const workspaceReconnectEpoch = useTaskDetailReconnectEpoch();
 
   const refreshMemory = useCallback(async (id: string) => {
     if (lastMemoryProfileIdRef.current !== id) return;
@@ -741,6 +743,7 @@ export function AgentsWorkspacePage({
 
   useEffect(() => {
     if (!selectedProfile?.id || isCreating || !syncedMemory) return;
+    memoryReqSeqRef.current += 1;
     setMemoryFiles(syncedMemory.files ?? []);
     setDreamRuns(syncedMemory.dream_runs ?? []);
     setLastDreamAt(syncedMemory.last_dream_at ?? null);
@@ -774,7 +777,7 @@ export function AgentsWorkspacePage({
       }
       void refreshMemory(selectedProfile.id);
     }
-  }, [selectedProfile?.id, isCreating, refreshMemory]);
+  }, [selectedProfile?.id, isCreating, refreshMemory, workspaceReconnectEpoch]);
 
   const handleSaveMemoryFile = async (path: string, content: string, title?: string) => {
     if (!isAdmin || !selectedProfile) return;

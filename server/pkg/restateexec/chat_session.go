@@ -489,21 +489,23 @@ func (s *ChatSession) settle(ctx restate.ObjectContext, state *ChatState, result
 	if !state.HistoryStale && !state.Deleted && !ephemeral && result.Messages != nil &&
 		state.APECEvictedMsgs > 0 && (len(state.APECActiveChunks) > 0 || state.APECArchivedCount > 0) {
 		if store, ok := s.deps.Store.(APECCheckpointStore); ok {
-			activeIndices := make([]int, 0, len(state.APECActiveChunks))
-			for _, c := range state.APECActiveChunks {
-				activeIndices = append(activeIndices, c.Index)
+			if _, flushErr := restate.Object[restate.Void](ctx, eventSinkService, chat, "Flush").Request(restate.Void{}); flushErr == nil {
+				activeIndices := make([]int, 0, len(state.APECActiveChunks))
+				for _, c := range state.APECActiveChunks {
+					activeIndices = append(activeIndices, c.Index)
+				}
+				cp := APECCheckpoint{
+					ActiveIndices:  activeIndices,
+					ArchivedCount:  state.APECArchivedCount,
+					EvictedMsgs:    state.APECEvictedMsgs,
+					BaseChunkIndex: state.APECBaseChunkIndex,
+					RemainingTail:  agentloop.StripAPECPrefix(state.Messages),
+				}
+				turnID := state.ActiveTurnID
+				_ = runWrite(ctx, "apec-refresh-checkpoint", func(rc restate.RunContext) error {
+					return store.SaveAPECCheckpoint(rc, chat, turnID, cp)
+				})
 			}
-			cp := APECCheckpoint{
-				ActiveIndices:  activeIndices,
-				ArchivedCount:  state.APECArchivedCount,
-				EvictedMsgs:    state.APECEvictedMsgs,
-				BaseChunkIndex: state.APECBaseChunkIndex,
-				RemainingTail:  agentloop.StripAPECPrefix(state.Messages),
-			}
-			turnID := state.ActiveTurnID
-			_ = runWrite(ctx, "apec-refresh-checkpoint", func(rc restate.RunContext) error {
-				return store.SaveAPECCheckpoint(rc, chat, turnID, cp)
-			})
 		}
 	}
 	if result.Occupancy.ContextLimit > 0 {
@@ -1024,6 +1026,15 @@ func (s *ChatSession) SwapAPECHead(ctx restate.ObjectContext, req APECSwapReques
 	if dropMsgs <= 0 || dropMsgs > len(rawTail) {
 		return APECSwapResult{Swapped: false}, nil
 	}
+	chat := restate.Key(ctx)
+	if _, ok := s.deps.Store.(APECCheckpointStore); ok {
+		// Flush queued ChatEventSink writes before anchoring the APEC checkpoint so
+		// SaveAPECCheckpoint captures a MAX(seq) that already includes every message
+		// represented in remainingTail (preventing duplicate replay on cold hydration).
+		if _, flushErr := restate.Object[restate.Void](ctx, eventSinkService, chat, "Flush").Request(restate.Void{}); flushErr != nil {
+			return APECSwapResult{}, flushErr
+		}
+	}
 	remainingTail := slices.Clone(rawTail[dropMsgs:])
 	state.APECActiveChunks = append(state.APECActiveChunks, readyBatch...)
 	state.APECReadyChunks = slices.Clone(state.APECReadyChunks[contiguous:])
@@ -1041,7 +1052,6 @@ func (s *ChatSession) SwapAPECHead(ctx restate.ObjectContext, req APECSwapReques
 			archiveIndices = append(archiveIndices, state.APECActiveChunks[i].Index)
 		}
 		if store, ok := s.deps.Store.(APECStore); ok {
-			chat := restate.Key(ctx)
 			_ = runWrite(ctx, "apec-archive-chunks", func(rc restate.RunContext) error {
 				return store.ArchiveAPECChunks(rc, chat, archiveIndices)
 			})
@@ -1054,7 +1064,6 @@ func (s *ChatSession) SwapAPECHead(ctx restate.ObjectContext, req APECSwapReques
 	}
 
 	if store, ok := s.deps.Store.(APECCheckpointStore); ok {
-		chat := restate.Key(ctx)
 		activeIndices := make([]int, 0, len(state.APECActiveChunks))
 		for _, c := range state.APECActiveChunks {
 			activeIndices = append(activeIndices, c.Index)

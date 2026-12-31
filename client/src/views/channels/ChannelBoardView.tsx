@@ -68,6 +68,7 @@ import {
   setSyncedSwarms,
   useSyncedBoardStatuses,
   useSyncedSwarms,
+  useTaskDetailReconnectEpoch,
 } from "../../lib/workspace-sync-store";
 import { registerSessionReset } from "../../lib/session-reset";
 import { chatStatusStore, projectsStore } from "../thread/chat-stores";
@@ -201,9 +202,11 @@ function formatSwarmSummary(swarm: AgentSwarm): string {
 }
 
 let boardStatusesCacheEpoch = 0;
+let lastBoardStatusesReconnectEpoch = 0;
 const boardStatusesCache = new Map<string, BoardStatus[]>();
 registerSessionReset(() => {
   boardStatusesCacheEpoch += 1;
+  lastBoardStatusesReconnectEpoch = 0;
   boardStatusesCache.clear();
 });
 
@@ -354,6 +357,13 @@ export function ChannelBoardView({
 
   const syncedSwarms = useSyncedSwarms();
   const syncedBoardStatuses = useSyncedBoardStatuses(statusCacheKey);
+  const workspaceReconnectEpoch = useTaskDetailReconnectEpoch();
+
+  if (workspaceReconnectEpoch !== lastBoardStatusesReconnectEpoch) {
+    lastBoardStatusesReconnectEpoch = workspaceReconnectEpoch;
+    boardStatusesCacheEpoch += 1;
+    boardStatusesCache.clear();
+  }
 
   useEffect(() => {
     if (syncedBoardStatuses !== null && statusCacheKey) {
@@ -412,10 +422,10 @@ export function ChannelBoardView({
         : Promise.resolve([]);
     void fetcher
       .then((list) => {
-        if (fetchEpoch !== boardStatusesCacheEpoch) return;
+        if (cancelled || fetchEpoch !== boardStatusesCacheEpoch) return;
         boardStatusesCache.set(statusCacheKey, list);
         setSyncedBoardStatuses(statusCacheKey, list);
-        if (!cancelled) setBoardStatuses(list);
+        setBoardStatuses(list);
       })
       .catch(() => {
         /* fallback to default columns */

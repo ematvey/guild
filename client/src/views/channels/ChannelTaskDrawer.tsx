@@ -635,8 +635,9 @@ export function ChannelTaskDrawer({
     const fetcher = taskBoardId ? listBoardStatusesByBoard(taskBoardId) : listBoardStatuses(effectiveChannelId!);
     void fetcher
       .then((list) => {
+        if (cancelled) return;
         setSyncedBoardStatuses(boardStatusScopeKey, list);
-        if (!cancelled) setBoardStatuses(list);
+        setBoardStatuses(list);
       })
       .catch(() => {
         if (!cancelled) setBoardStatuses([]);

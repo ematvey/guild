@@ -311,7 +311,7 @@ type toolDispatchOutcome struct {
 type pendingHarnessStream struct {
 	connID        string
 	orgID         string
-	ch            chan json.RawMessage
+	queue         *harnessEventQueue
 	remoteSubject string
 	closed        bool
 }
@@ -1012,8 +1012,8 @@ func (h *LiveHub) drainPendingConnLocked(connID string) ([]*pendingMachineReq, [
 			delete(h.harnessStreams, reqID)
 			if !stream.closed {
 				stream.closed = true
-				if stream.ch != nil {
-					close(stream.ch)
+				if stream.queue != nil {
+					stream.queue.CloseGraceful()
 				}
 				if stream.remoteSubject != "" && h.bus != nil {
 					b := h.bus
@@ -1664,10 +1664,11 @@ func (h *LiveHub) OpenHarnessStream(machineID, orgID, requestID string) (<-chan 
 	h.mu.Lock()
 	slot := h.machines[machineID]
 	if slot != nil && slot.holder != nil && (orgID == "" || slot.holder.OrgID == orgID) {
+		q := newHarnessEventQueue(128)
 		stream := &pendingHarnessStream{
 			connID: slot.holder.ConnID,
 			orgID:  slot.holder.OrgID,
-			ch:     make(chan json.RawMessage, 128),
+			queue:  q,
 		}
 		if h.harnessStreams == nil {
 			h.harnessStreams = make(map[string]*pendingHarnessStream)
@@ -1682,11 +1683,13 @@ func (h *LiveHub) OpenHarnessStream(machineID, orgID, requestID string) (<-chan 
 			}
 			if !stream.closed {
 				stream.closed = true
-				close(stream.ch)
+				if stream.queue != nil {
+					stream.queue.CloseImmediate()
+				}
 			}
 			h.mu.Unlock()
 		}
-		return stream.ch, closeFn, nil
+		return q.out, closeFn, nil
 	}
 	b := h.bus
 	h.mu.Unlock()
@@ -1696,17 +1699,7 @@ func (h *LiveHub) OpenHarnessStream(machineID, orgID, requestID string) (<-chan 
 	}
 
 	eventSubject := bus.MachineHarnessEventSubject(requestID)
-	ch := make(chan json.RawMessage, 256)
-	var mu sync.Mutex
-	closed := false
-	closeCh := func() {
-		mu.Lock()
-		if !closed {
-			closed = true
-			close(ch)
-		}
-		mu.Unlock()
-	}
+	q := newHarnessEventQueue(256)
 
 	sub, err := b.Subscribe(eventSubject, func(msg *nats.Msg) {
 		var ev harnessEventRPC
@@ -1714,17 +1707,14 @@ func (h *LiveHub) OpenHarnessStream(machineID, orgID, requestID string) (<-chan 
 			return
 		}
 		if ev.Closed {
-			closeCh()
+			q.CloseGraceful()
 			return
 		}
-		mu.Lock()
-		if !closed {
-			cp := append(json.RawMessage(nil), ev.Event...)
-			enqueueHarnessEvent(ch, cp)
-		}
-		mu.Unlock()
+		cp := append(json.RawMessage(nil), ev.Event...)
+		q.Push(cp)
 	})
 	if err != nil {
+		q.CloseImmediate()
 		return nil, nil, err
 	}
 
@@ -1735,6 +1725,7 @@ func (h *LiveHub) OpenHarnessStream(machineID, orgID, requestID string) (<-chan 
 	})
 	if err != nil {
 		_ = sub.Unsubscribe()
+		q.CloseImmediate()
 		return nil, nil, err
 	}
 	reqCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1742,6 +1733,7 @@ func (h *LiveHub) OpenHarnessStream(machineID, orgID, requestID string) (<-chan 
 	respMsg, err := b.Request(reqCtx, bus.MachineHarnessOpenSubject(machineID), rawReq)
 	if err != nil {
 		_ = sub.Unsubscribe()
+		q.CloseImmediate()
 		if errors.Is(err, nats.ErrNoResponders) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, nil, ErrMachineOffline
 		}
@@ -1750,19 +1742,20 @@ func (h *LiveHub) OpenHarnessStream(machineID, orgID, requestID string) (<-chan 
 	var ack harnessAckRPC
 	if err := json.Unmarshal(respMsg.Data, &ack); err != nil || !ack.OK {
 		_ = sub.Unsubscribe()
+		q.CloseImmediate()
 		return nil, nil, ErrMachineOffline
 	}
 
 	closeFn := func() {
 		_ = sub.Unsubscribe()
-		closeCh()
+		q.CloseImmediate()
 		rawClose, _ := json.Marshal(harnessStreamCloseRPC{
 			OrgID:     orgID,
 			RequestID: requestID,
 		})
 		_ = b.Publish(bus.MachineHarnessCloseSubject(machineID), rawClose)
 	}
-	return ch, closeFn, nil
+	return q.out, closeFn, nil
 }
 
 // DeliverHarnessEvent delivers an inbound harness_event frame from a paired
@@ -1779,11 +1772,14 @@ func (h *LiveHub) DeliverHarnessEvent(m *LiveMember, requestID string, payload j
 	}
 	cp := append(json.RawMessage(nil), payload...)
 	remoteSubj := stream.remoteSubject
+	q := stream.queue
 	b := h.bus
-	if remoteSubj == "" && stream.ch != nil {
-		enqueueHarnessEvent(stream.ch, cp)
-	}
 	h.mu.Unlock()
+
+	if remoteSubj == "" && q != nil {
+		q.Push(cp)
+		return
+	}
 
 	if remoteSubj != "" && b != nil {
 		raw, _ := json.Marshal(harnessEventRPC{Event: cp})
@@ -1793,55 +1789,129 @@ func (h *LiveHub) DeliverHarnessEvent(m *LiveMember, requestID string, payload j
 
 func isCriticalHarnessEvent(raw json.RawMessage) bool {
 	var header struct {
-		Type string `json:"type"`
+		Type  string `json:"type"`
+		Event *struct {
+			Kind      string          `json:"kind"`
+			SessionID string          `json:"session_id"`
+			Options   json.RawMessage `json:"options"`
+		} `json:"event"`
 	}
 	if json.Unmarshal(raw, &header) != nil {
 		return true
 	}
-	return header.Type != "acp_event"
+	if header.Type != "acp_event" {
+		return true
+	}
+	if header.Event == nil {
+		return false
+	}
+	// Pure streaming text/thinking deltas without session or option metadata are
+	// disposable under backpressure. Tool calls, tool updates, session/option
+	// announcements, and unknown kinds must be preserved for persisted transcripts
+	// and recovery context.
+	if header.Event.SessionID != "" || (len(header.Event.Options) > 0 && string(header.Event.Options) != "null") {
+		return true
+	}
+	return header.Event.Kind != "delta" && header.Event.Kind != "thinking_delta"
 }
 
-// enqueueHarnessEvent delivers a harness stream frame without ever dropping
-// terminal (`completed`, `error`) or interactive (`permission_request`) frames
-// when the streaming delta buffer is saturated.
-func enqueueHarnessEvent(ch chan json.RawMessage, cp json.RawMessage) {
-	select {
-	case ch <- cp:
-		return
-	default:
+// harnessEventQueue buffers inbound harness_event frames for a stream consumer.
+// Pure streaming text/thinking deltas are shed once the disposable watermark is
+// reached, whereas critical frames (tool_call, tool_call_update, session/option
+// updates, permission_request, completed, error) are never dropped or evicted.
+type harnessEventQueue struct {
+	mu                 sync.Mutex
+	cond               *sync.Cond
+	items              []json.RawMessage
+	maxDisposableDepth int
+	closed             bool
+	stopCh             chan struct{}
+	stopOnce           sync.Once
+	out                chan json.RawMessage
+}
+
+func newHarnessEventQueue(maxDisposableDepth int) *harnessEventQueue {
+	if maxDisposableDepth <= 0 {
+		maxDisposableDepth = 256
 	}
-	if !isCriticalHarnessEvent(cp) {
+	q := &harnessEventQueue{
+		maxDisposableDepth: maxDisposableDepth,
+		stopCh:             make(chan struct{}),
+		out:                make(chan json.RawMessage, maxDisposableDepth),
+	}
+	q.cond = sync.NewCond(&q.mu)
+	go q.pump()
+	return q
+}
+
+func (q *harnessEventQueue) Push(cp json.RawMessage) {
+	critical := isCriticalHarnessEvent(cp)
+	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
 		return
 	}
-	// Buffer is full and this frame is critical: evict one buffered non-critical
-	// delta (or the oldest frame if all are full) so the terminal/control event
-	// is preserved.
-	n := len(ch)
-	var kept []json.RawMessage
-	evicted := false
-	for i := 0; i < n; i++ {
+	if !critical && len(q.items) >= q.maxDisposableDepth {
+		q.mu.Unlock()
+		return
+	}
+	q.items = append(q.items, cp)
+	q.cond.Signal()
+	q.mu.Unlock()
+}
+
+// CloseGraceful marks the producer side closed so any already-queued items
+// drain to the consumer before out is closed.
+func (q *harnessEventQueue) CloseGraceful() {
+	q.mu.Lock()
+	if !q.closed {
+		q.closed = true
+		q.cond.Broadcast()
+	}
+	q.mu.Unlock()
+}
+
+// CloseImmediate stops the pump immediately (used when the consumer cancels).
+func (q *harnessEventQueue) CloseImmediate() {
+	q.stopOnce.Do(func() { close(q.stopCh) })
+	q.CloseGraceful()
+}
+
+func (q *harnessEventQueue) pump() {
+	defer close(q.out)
+	for {
 		select {
-		case item := <-ch:
-			if !evicted && !isCriticalHarnessEvent(item) {
-				evicted = true
-				continue
-			}
-			kept = append(kept, item)
+		case <-q.stopCh:
+			return
 		default:
 		}
-	}
-	if !evicted && len(kept) > 0 {
-		kept = kept[1:]
-	}
-	for _, item := range kept {
+		q.mu.Lock()
+		for len(q.items) == 0 && !q.closed {
+			q.cond.Wait()
+		}
 		select {
-		case ch <- item:
+		case <-q.stopCh:
+			q.mu.Unlock()
+			return
 		default:
 		}
-	}
-	select {
-	case ch <- cp:
-	default:
+		if len(q.items) == 0 && q.closed {
+			q.mu.Unlock()
+			return
+		}
+		item := q.items[0]
+		q.items[0] = nil
+		q.items = q.items[1:]
+		if len(q.items) == 0 {
+			q.items = nil
+		}
+		q.mu.Unlock()
+
+		select {
+		case q.out <- item:
+		case <-q.stopCh:
+			return
+		}
 	}
 }
 
