@@ -185,6 +185,8 @@ func (m *SwarmMonitor) recoverResults(ctx context.Context) error {
 
 // AskDecision publishes a human question on the task. Only a threaded reply
 // from a human with task write access resolves it. It grants no permissions.
+const decisionPrefix = "Decision requested: "
+
 func (s *Store) AskDecision(ctx context.Context, org, task, worker, id, body string) (string, error) {
 	if strings.TrimSpace(body) == "" {
 		return "", errors.New("question required")
@@ -196,7 +198,7 @@ func (s *Store) AskDecision(ctx context.Context, org, task, worker, id, body str
 			return err
 		}
 		if err := tx.QueryRow(ctx, `INSERT INTO channel_task_comments(id,org_id,task_id,kind,author_profile_id,author_label,sender_member_id,sender_handle,body)
- SELECT gen_random_uuid(),org_id,task_id,'comment',profile_id,handle,id,handle,$4 FROM task_swarm_members WHERE org_id=$1 AND task_id=$2 AND id=$3 AND status IN ('working','idle') RETURNING id::text`, org, task, worker, "Decision requested: "+body).Scan(&comment); err != nil {
+ SELECT gen_random_uuid(),org_id,task_id,'comment',profile_id,handle,id,handle,$4 FROM task_swarm_members WHERE org_id=$1 AND task_id=$2 AND id=$3 AND status IN ('working','idle') RETURNING id::text`, org, task, worker, decisionPrefix+body).Scan(&comment); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `UPDATE swarm_delegations SET question_id=$5,answer_id=NULL,answer_pending=false WHERE org_id=$1 AND task_id=$2 AND worker_id=$3 AND id=$4 AND outcome IS NULL AND (question_id IS NULL OR answer_id IS NOT NULL)`, org, task, worker, id, comment)

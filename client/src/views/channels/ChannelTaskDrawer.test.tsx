@@ -1,12 +1,20 @@
 // @vitest-environment happy-dom
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import type { ChannelTask, TaskComment, TaskSwarmState } from "../../lib/api/channel-tasks";
 import { applyWorkspaceSync, workspaceSyncStore } from "../../lib/workspace-sync-store";
 import { applyGlobalTasks, resetChannelTasksStore } from "./channel-tasks-store";
 import { ChannelTaskDrawer } from "./ChannelTaskDrawer";
 
+import { ApiError } from "../../lib/api/request";
+import { AttentionPage } from "../attention/AttentionPage";
+import { applyInboxMentions, resetInboxMentionsStore } from "../attention/inbox-mentions-store";
+import { decisionTarget, taskInboxItems } from "../attention/task-inbox";
+import { parseChatRoute } from "../thread/route";
+import { routePath } from "../thread/hooks/use-thread-route";
+
+const mockPostTaskComment = vi.fn();
 const mockGetTaskSwarm = vi.fn();
 const mockListTaskComments = vi.fn();
 const mockGetBoard = vi.fn().mockResolvedValue(null);
@@ -16,6 +24,7 @@ vi.mock("../../lib/api/channel-tasks", async () => {
   const actual = await vi.importActual<typeof import("../../lib/api/channel-tasks")>("../../lib/api/channel-tasks");
   return {
     ...actual,
+    postTaskComment: (...args: unknown[]) => mockPostTaskComment(...args),
     getTaskSwarm: (...args: unknown[]) => mockGetTaskSwarm(...args),
     listTaskComments: (...args: unknown[]) => mockListTaskComments(...args),
     listBoardStatuses: vi.fn().mockResolvedValue([]),
@@ -26,6 +35,7 @@ vi.mock("../../lib/api/boards", async () => {
   const actual = await vi.importActual<typeof import("../../lib/api/boards")>("../../lib/api/boards");
   return {
     ...actual,
+    listBoards: vi.fn().mockResolvedValue([]),
     getBoard: (...args: unknown[]) => mockGetBoard(...args),
     listBoardStatusesByBoard: vi.fn().mockResolvedValue([]),
   };
@@ -143,6 +153,8 @@ afterEach(() => {
   cleanup();
   resetChannelTasksStore();
   mockGetTaskSwarm.mockReset();
+  mockPostTaskComment.mockReset();
+  resetInboxMentionsStore();
   mockListTaskComments.mockReset();
   mockGetBoard.mockReset().mockResolvedValue(null);
   mockListSwarms.mockReset().mockResolvedValue([]);
@@ -159,6 +171,77 @@ afterEach(() => {
 });
 
 describe("ChannelTaskDrawer", () => {
+  const question = {
+    assignment_id: "a1",
+    comment_id: "c1",
+    worker_handle: "worker-1",
+    body: "Should trials count?",
+    created_at: "2026-01-01T18:01:00Z",
+  };
+
+  it("routes each waiting assignment to its own question independently of Task status", () => {
+    const second = { ...question, assignment_id: "a2", comment_id: "c2" };
+    const task = makeTask({ open_decisions: [question, second] });
+    const rows = taskInboxItems(task);
+    expect(rows.map((row) => row.key)).toEqual(["decision:task-1:a1:c1", "decision:task-1:a2:c2"]);
+    const key = rows[1]!.key;
+    const route = parseChatRoute("/attention", "?filter=tasks");
+    const path = routePath({ ...route, attentionItemKey: key, hashTarget: decisionTarget(key) });
+    expect(path).toBe("/attention/decision%3Atask-1%3Aa2%3Ac2?filter=tasks#comment-c2");
+    const url = new URL(path, "https://example.test");
+    expect(parseChatRoute(url.pathname, url.search, url.hash)).toMatchObject({
+      attentionItemKey: key,
+      hashTarget: { kind: "comment", value: "c2" },
+    });
+    expect(taskInboxItems({ ...task, status: "blocked", open_decisions: [second] }).map((row) => row.key)).toEqual([
+      key,
+      "task:task-1",
+    ]);
+    expect(taskInboxItems({ ...task, open_decisions: [] })).toEqual([]);
+  });
+
+  it("keeps the decision draft and assignment on a concurrent answer and conflict", async () => {
+    const task = makeTask({ open_decisions: [question] });
+    mockGetTaskSwarm.mockResolvedValue(SWARM_STATE);
+    mockListTaskComments.mockResolvedValue([
+      {
+        id: question.comment_id,
+        task_id: task.id,
+        kind: "comment",
+        author_profile_id: "prof-worker",
+        author_label: "Worker",
+        sender_handle: question.worker_handle,
+        body: question.body,
+        created_at: question.created_at,
+      },
+    ]);
+    mockPostTaskComment.mockRejectedValue(new ApiError("conflict", "Already answered", 409));
+    applyGlobalTasks([task]);
+    applyInboxMentions([]);
+    const select = vi.fn();
+    const view = render(
+      <AttentionPage
+        selectedItemKey={taskInboxItems(task)[0]!.key}
+        onSelectItemKey={select}
+        onOpenChannel={vi.fn()}
+        onOpenChat={vi.fn()}
+      />,
+    );
+    fireEvent.click(await view.findByRole("button", { name: "Answer question" }));
+    const draft = view.getByLabelText("Add task comment") as HTMLTextAreaElement;
+    fireEvent.change(draft, { target: { value: "Exclude trials." } });
+    act(() => applyGlobalTasks([{ ...task, open_decisions: [] }]));
+    fireEvent.click(view.getByRole("button", { name: "Post comment" }));
+    await waitFor(() => {
+      expect(mockPostTaskComment).toHaveBeenCalledWith(task.id, "Exclude trials.", "c1", "a1");
+      expect(view.getByText("Answering @worker-1")).toBeTruthy();
+      expect(draft.value).toBe("Exclude trials.");
+    });
+    expect(select).not.toHaveBeenCalled();
+    fireEvent.click(view.getByRole("button", { name: "Cancel reply" }));
+    expect(select).toHaveBeenCalledWith(null, { replace: true });
+  });
+
   it("shows a loading spinner instead of 'Task not found.' while loaded is false", () => {
     const { queryByText } = render(
       <ChannelTaskDrawer taskId="task-missing" tasks={[]} loaded={false} onClose={() => {}} />,

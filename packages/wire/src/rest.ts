@@ -1357,6 +1357,13 @@ export interface ChannelTask {
   swarm_working?: number;
   swarm_paused?: number;
   swarm_failed?: number;
+  open_decisions?: Array<{
+    assignment_id: string;
+    comment_id: string;
+    worker_handle: string;
+    body: string;
+    created_at: string;
+  }>;
   position: number;
   created_by_user_id: string | null;
   created_by_label: string;

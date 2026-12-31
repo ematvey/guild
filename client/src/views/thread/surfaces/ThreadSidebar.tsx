@@ -49,6 +49,7 @@ import {
   useInboxItems,
   type InboxFilter,
 } from "../../attention/AttentionPage";
+import { decisionTarget, taskInboxItems } from "../../attention/task-inbox";
 import { useUnreadMentionCount } from "../../attention/inbox-mentions-store";
 import { setSyncedBoards, setSyncedSwarms, useSyncedBoards, useSyncedSwarms } from "../../../lib/workspace-sync-store";
 import { useMemberConnections } from "../../connections/connections-store";
@@ -199,7 +200,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
         }
       }
       if (task.status === "needs_review") needsReview += 1;
-      if (task.status === "needs_review" || task.status === "blocked") attentionTasks += 1;
+      attentionTasks += taskInboxItems(task).length;
     }
     return {
       allTasksCount: activeTasks,
@@ -583,6 +584,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
         agents: null,
         attentionPage: true,
         attentionItemKey: itemKey,
+        hashTarget: decisionTarget(itemKey),
       });
     },
     [pushRoute, isMobile, onMobileOpenChange],
@@ -996,7 +998,17 @@ export const ThreadSidebar = memo(function ThreadSidebar({
             let subtitleText: string;
             let subtitleClass = "text-muted-foreground";
 
-            if (item.kind === "task") {
+            if (item.kind === "task" && item.decision) {
+              iconNode = (
+                <Icon
+                  icon={Message01Icon}
+                  className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+                  aria-hidden="true"
+                />
+              );
+              titleText = item.decision.body;
+              subtitleText = `@${item.decision.worker_handle} needs an answer · ${item.task.title}`;
+            } else if (item.kind === "task") {
               iconNode = <TaskStatusIcon status={item.task.status} className="size-3.5 shrink-0" />;
               titleText = item.task.title;
               subtitleText = getInboxTaskSubtitle(item.task);

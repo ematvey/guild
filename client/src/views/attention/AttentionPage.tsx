@@ -16,7 +16,7 @@ import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { useIsMobile } from "@guild/ui/hooks/use-mobile";
-import { type ChannelMentionItem, type ChannelSummary } from "../../lib/api/channels";
+import type { ChannelMentionItem, ChannelSummary } from "../../lib/api/channels";
 import { listBoards, type Board } from "../../lib/api/boards";
 import { listAllTasks, type ChannelTask } from "../../lib/api/channel-tasks";
 import type { ChatSummary } from "../../lib/api/chats";
@@ -32,19 +32,14 @@ import { ChannelMessageBody, navigateInternalPath } from "../channels/ChannelMen
 import { ChannelTaskDrawer } from "../channels/ChannelTaskDrawer";
 import { markInboxMentionReadLocal, refreshInboxMentions, useInboxMentions } from "./inbox-mentions-store";
 
+import { decisionTarget, taskInboxItems, type TaskInboxItem } from "./task-inbox";
+
 export { refreshInboxMentions };
 
 export type InboxFilter = "all" | "tasks" | "mentions" | "chats";
 
 export type InboxItem =
-  | {
-      kind: "task";
-      key: string;
-      category: "tasks";
-      timestamp: number;
-      isoTime: string;
-      task: ChannelTask;
-    }
+  | TaskInboxItem
   | {
       kind: "chat";
       key: string;
@@ -158,7 +153,7 @@ export function useInboxItems(filter: InboxFilter, active = true) {
     let cancelled = false;
     void listAllTasks()
       .then((list) => {
-        if (!cancelled) applyGlobalTasks(list);
+        if (!cancelled && !channelTasksStore.get().globalLoaded) applyGlobalTasks(list);
       })
       .catch(() => {
         /* live socket frames will populate tasks when available */
@@ -212,16 +207,7 @@ export function useInboxItems(filter: InboxFilter, active = true) {
     const list: InboxItem[] = [];
 
     for (const task of allTasks) {
-      if (task.status !== "needs_review" && task.status !== "blocked") continue;
-      const isoTime = task.updated_at || task.created_at || "";
-      list.push({
-        kind: "task",
-        key: `task:${task.id}`,
-        category: "tasks",
-        timestamp: Date.parse(isoTime) || 0,
-        isoTime,
-        task,
-      });
+      for (const item of taskInboxItems(task)) list.push(item);
     }
 
     for (const chat of chats ?? []) {
@@ -337,10 +323,19 @@ export function AttentionPage({
     true,
   );
 
-  const selectedItem = useMemo(
-    () => (selectedKey ? (filteredItems.find((item) => item.key === selectedKey) ?? null) : null),
-    [filteredItems, selectedKey],
-  );
+  // Keep an active answer mounted when a concurrent response removes its Inbox
+  // row. Only retain a reference to the Task while it remains visible.
+  const [draft, setDraft] = useState<{ key: string; taskId: string } | null>(null);
+  const selectedItem = useMemo(() => {
+    const current = filteredItems.find((item) => item.key === selectedKey);
+    if (current) return current;
+    if (!draft || draft.key !== selectedKey) return null;
+    const task = allTasks.find((task) => task.id === draft.taskId);
+    return task ? { kind: "task" as const, key: draft.key, task } : null;
+  }, [filteredItems, selectedKey, draft, allTasks]);
+  useEffect(() => {
+    if (draft && draft.key !== selectedKey) setDraft(null);
+  }, [draft, selectedKey]);
 
   const handleOpenTaskPreservingBoard = useCallback(
     (targetTaskId: string) => {
@@ -369,18 +364,17 @@ export function AttentionPage({
     if (!globalLoaded || !mentionsLoaded) return;
     if (selectedKey?.startsWith("chat:") && chats === null) return;
     if (selectedKey?.startsWith("channel:") && channels === null) return;
+    if (selectedItem) return;
     if (filteredItems.length === 0) {
       if (selectedKey !== null) setSelectedKey(null, { replace: true });
       return;
     }
-    const stillValid = selectedKey !== null && filteredItems.some((item) => item.key === selectedKey);
-    if (stillValid) return;
     if (typeof window !== "undefined" && window.innerWidth >= 768) {
       setSelectedKey(filteredItems[0]!.key, { replace: true });
     } else if (selectedKey !== null) {
       setSelectedKey(null, { replace: true });
     }
-  }, [globalLoaded, mentionsLoaded, chats, channels, filteredItems, selectedKey]);
+  }, [globalLoaded, mentionsLoaded, chats, channels, filteredItems, selectedKey, selectedItem]);
 
   const handleBackToInbox = () => {
     setSelectedKey(null);
@@ -432,6 +426,16 @@ export function AttentionPage({
         </>
       ) : selectedItem.kind === "task" ? (
         <ChannelTaskDrawer
+          key={selectedItem.key}
+          onDecisionDraftChange={(active) => {
+            setDraft((prev) =>
+              active
+                ? { key: selectedItem.key, taskId: selectedItem.task.id }
+                : prev?.key === selectedItem.key
+                  ? null
+                  : prev,
+            );
+          }}
           taskId={selectedItem.task.id}
           channelId={selectedItem.task.channel_id}
           board={(() => {
@@ -440,7 +444,7 @@ export function AttentionPage({
           })()}
           tasks={allTasks}
           loaded={globalLoaded}
-          hashTarget={hashTarget}
+          hashTarget={hashTarget ?? decisionTarget(selectedItem.key)}
           embedded={!isMobile}
           onClose={handleBackToInbox}
           onOpenTask={handleOpenTaskPreservingBoard}

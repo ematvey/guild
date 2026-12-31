@@ -1,6 +1,7 @@
 // The thread view shell: the route model and the sidebar layout own this
 // component. The chat column is a memoized sibling that owns all chat,
 // composer and socket state, so the sidebar and the chat never share state.
+import { decisionTarget } from "../attention/task-inbox";
 import { Component, useCallback, useEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 
 import { ShieldAlertIcon } from "@hugeicons/core-free-icons";
@@ -548,6 +549,7 @@ function ThreadView(props: ThreadProps) {
               agents: null,
               attentionPage: true,
               attentionItemKey: itemKey,
+              hashTarget: decisionTarget(itemKey),
             },
             opts,
           )

@@ -32,6 +32,15 @@
     "swarm_total": 3,
     "swarm_working": 1,
     "swarm_paused": 1,
-    "swarm_failed": 0
+    "swarm_failed": 0,
+    "open_decisions": [
+      {
+        "assignment_id": "018f0b7c-0000-7000-8000-000000000226",
+        "comment_id": "018f0b7c-0000-7000-8000-000000000227",
+        "worker_handle": "reviewer",
+        "body": "Include rollback steps?",
+        "created_at": "2026-01-02T12:35:00Z"
+      }
+    ]
   }
 ]

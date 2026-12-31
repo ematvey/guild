@@ -67,6 +67,7 @@ import {
 import type { ChannelMember } from "../../lib/api/channels";
 import { listSwarms, type AgentSwarm } from "../../lib/api/swarms";
 import { ResizeHandle, useResizableWidth } from "../../components/ResizeHandle";
+import { ApiError } from "../../lib/api/request";
 import { TaskReviewBar, TaskSwarmRoster } from "./TaskSwarmPanel";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import {
@@ -359,6 +360,8 @@ function TaskAuditEventRow({
   );
 }
 
+type ReplyTarget = TaskComment & { decisionAssignmentId?: string };
+
 export function ChannelTaskDrawer({
   channelId = null,
   board = null,
@@ -373,6 +376,7 @@ export function ChannelTaskDrawer({
   onOpenTask,
   onOpenChat,
   onOpenSourceMessage,
+  onDecisionDraftChange,
 }: {
   channelId?: string | null;
   board?: Board | null;
@@ -387,6 +391,7 @@ export function ChannelTaskDrawer({
   onOpenTask?: (taskId: string) => void;
   onOpenChat?: (chatId: string, messageSeq?: number | null) => void;
   onOpenSourceMessage?: (messageId: string) => void;
+  onDecisionDraftChange?: (active: boolean) => void;
 }) {
   const task = useMemo(() => tasks.find((t) => t.id === taskId) ?? null, [tasks, taskId]);
   const otherTasks = useMemo(() => tasks.filter((t) => t.id !== taskId), [tasks, taskId]);
@@ -484,7 +489,7 @@ export function ChannelTaskDrawer({
   const [swarm, setSwarm] = useState<TaskSwarmState | null>(null);
   const [swarmReloadTick, setSwarmReloadTick] = useState(0);
   const [showDMs, setShowDMs] = useState(false);
-  const [replyingTo, setReplyingTo] = useState<TaskComment | null>(null);
+  const [replyingTo, setReplyingTo] = useState<ReplyTarget | null>(null);
 
   const hasWorkingSwarmMember = Boolean(
     swarm?.members?.some(
@@ -506,7 +511,7 @@ export function ChannelTaskDrawer({
   const commentStableKeysRef = useRef<Map<string, string>>(new Map());
   const activeTaskIdRef = useRef<string | undefined>(task?.id);
   activeTaskIdRef.current = task?.id;
-  const failedReplyingToRef = useRef<TaskComment | null>(null);
+  const failedReplyingToRef = useRef<ReplyTarget | null>(null);
 
   const {
     width: propertiesWidth,
@@ -872,7 +877,13 @@ export function ChannelTaskDrawer({
         if (scroller) scroller.scrollTop = scroller.scrollHeight;
       });
       try {
-        const confirmed = await postTaskComment(targetTaskId, finalBody, parentId);
+        const confirmed = await postTaskComment(
+          targetTaskId,
+          finalBody,
+          parentId,
+          savedReplyingTo?.decisionAssignmentId,
+        );
+        if (savedReplyingTo?.decisionAssignmentId) onDecisionDraftChange?.(false);
         if (activeTaskIdRef.current !== targetTaskId) return;
         commentStableKeysRef.current.set(confirmed.id, tempId);
         setComments((prev) => {
@@ -887,11 +898,17 @@ export function ChannelTaskDrawer({
           setComments((prev) => prev.filter((c) => c.id !== tempId));
           failedReplyingToRef.current = savedReplyingTo;
         }
-        toast.error(err instanceof Error ? err.message : "Could not post comment.");
+        toast.error(
+          savedReplyingTo?.decisionAssignmentId && err instanceof ApiError && err.status === 409
+            ? "This question is no longer open. Your answer is still in the composer."
+            : err instanceof Error
+              ? err.message
+              : "Could not post comment.",
+        );
         throw err;
       }
     },
-    [task, replyingTo],
+    [task, replyingTo, onDecisionDraftChange],
   );
 
   const handleSendCommentError = useCallback(() => {
@@ -1669,6 +1686,7 @@ export function ChannelTaskDrawer({
     <>
       <TaskReviewBar task={task} onReviewed={() => setSwarmReloadTick((n) => n + 1)} />
       <TaskSwarmRoster
+        openDecisions={task.open_decisions}
         taskId={task.id}
         swarm={swarm}
         swarmInstanceSlug={task.swarm_instance_slug ?? null}
@@ -1872,6 +1890,7 @@ export function ChannelTaskDrawer({
             );
             const commentLinkedThreadId =
               itemThreadId ?? matchedCommentMember?.chat_id ?? (item.author_profile_id ? task.chat_id : null);
+            const decision = task.open_decisions?.find((question) => question.comment_id === item.id);
             const isReply = Boolean(item.parent_comment_id);
             const parentComment = item.parent_comment_id
               ? (comments.find((c) => c.id === item.parent_comment_id) ?? null)
@@ -1965,12 +1984,17 @@ export function ChannelTaskDrawer({
                         <button
                           type="button"
                           onClick={() => {
-                            setReplyingTo(item);
+                            setReplyingTo({ ...item, decisionAssignmentId: decision?.assignment_id });
+                            onDecisionDraftChange?.(Boolean(decision));
                             requestAnimationFrame(() => commentComposerRef.current?.focus());
                           }}
-                          className="text-xs text-muted-foreground transition-colors hover:text-foreground"
+                          className={
+                            decision
+                              ? "text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
+                              : "text-xs text-muted-foreground transition-colors hover:text-foreground"
+                          }
                         >
-                          Reply
+                          {decision ? "Answer question" : "Reply"}
                         </button>
                       </>
                     )}
@@ -2087,11 +2111,15 @@ export function ChannelTaskDrawer({
         replyingTo ? (
           <div className="mb-1.5 flex items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
             <FadeText className="min-w-0 flex-1">
-              Replying to {replyingTo.sender_handle ? `@${replyingTo.sender_handle}` : replyingTo.author_label}
+              {replyingTo.decisionAssignmentId ? "Answering" : "Replying to"}{" "}
+              {replyingTo.sender_handle ? `@${replyingTo.sender_handle}` : replyingTo.author_label}
             </FadeText>
             <button
               type="button"
-              onClick={() => setReplyingTo(null)}
+              onClick={() => {
+                setReplyingTo(null);
+                onDecisionDraftChange?.(false);
+              }}
               aria-label="Cancel reply"
               className="text-muted-foreground hover:text-foreground"
             >

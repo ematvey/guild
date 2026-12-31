@@ -193,6 +193,7 @@ export function TaskSwarmRoster({
   isAssignedWorking,
   onReload,
   onOpenChat,
+  openDecisions,
   onSteerHandle,
 }: {
   taskId: string;
@@ -204,6 +205,7 @@ export function TaskSwarmRoster({
   isAssignedWorking?: boolean;
   onReload: () => void;
   onOpenChat: (chatId: string) => void;
+  openDecisions?: ChannelTask["open_decisions"];
   onSteerHandle: (handle: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -429,15 +431,20 @@ export function TaskSwarmRoster({
       {members.length > 0 && (
         <ul className="mt-2 divide-y divide-border/40">
           {members.map((m) => {
-            const metaParts = [m.role, m.model_override || m.model_route, m.harness, swarmStatusLabel(m.status)].filter(
-              Boolean,
-            );
+            const question = openDecisions?.find((decision) => decision.worker_handle === m.handle);
+            const metaParts = [
+              m.role,
+              question ? "Awaiting decision" : swarmStatusLabel(m.status),
+              question && m.status === "paused" ? "paused" : null,
+              m.model_override || m.model_route,
+              m.harness,
+            ].filter(Boolean);
             return (
               <li key={m.id} className="group flex items-center justify-between gap-2 py-1.5 text-xs">
                 <div className="flex min-w-0 flex-1 items-center gap-2">
                   <span
                     aria-hidden="true"
-                    className={`size-1.5 shrink-0 rounded-full ${swarmStatusDotClass(m.status)}`}
+                    className={`size-1.5 shrink-0 rounded-full ${question ? "bg-amber-500" : swarmStatusDotClass(m.status)}`}
                   />
                   <span className="shrink-0 font-medium text-foreground">@{m.handle}</span>
                   <FadeText className="min-w-0 flex-1 text-muted-foreground">{metaParts.join(" · ")}</FadeText>

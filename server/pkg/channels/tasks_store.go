@@ -28,6 +28,15 @@ const (
 // or fails an optimistic claim_version check.
 var ErrTaskAlreadyClaimed = errConflict("task_already_claimed", "task is already claimed or not queued")
 
+// TaskDecision links an unanswered public question to its active assignment.
+type TaskDecision struct {
+	AssignmentID string    `json:"assignment_id"`
+	CommentID    string    `json:"comment_id"`
+	WorkerHandle string    `json:"worker_handle"`
+	Body         string    `json:"body"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
 // ChannelTask is the wire representation of a first-class Task that may optionally link
 // to a Channel, a Project, both, or neither (standalone).
 type ChannelTask struct {
@@ -58,6 +67,7 @@ type ChannelTask struct {
 	SwarmWorking      int       `json:"swarm_working"`
 	SwarmPaused       int       `json:"swarm_paused"`
 	SwarmFailed       int       `json:"swarm_failed"`
+	OpenDecisions     []TaskDecision `json:"open_decisions,omitempty"`
 	SwarmInstanceSlug string    `json:"swarm_instance_slug"`
 	Position          float64   `json:"position"`
 	CreatedByUserID *string   `json:"created_by_user_id"`
@@ -194,6 +204,16 @@ const channelTaskColumns = `
 	COALESCE((SELECT count(*)::int FROM task_swarm_members WHERE task_id = channel_tasks.id AND status = 'working'), 0),
 	COALESCE((SELECT count(*)::int FROM task_swarm_members WHERE task_id = channel_tasks.id AND status = 'paused'), 0),
 	COALESCE((SELECT count(*)::int FROM task_swarm_members WHERE task_id = channel_tasks.id AND status = 'failed'), 0),
+	(SELECT jsonb_agg(jsonb_build_object(
+		'assignment_id', d.id, 'comment_id', q.id, 'worker_handle', m.handle,
+		'body', q.body, 'created_at', q.created_at
+	) ORDER BY q.created_at, q.id)
+	FROM task_swarm_members m
+	JOIN swarm_delegations d ON d.worker_id=m.id AND d.task_id=m.task_id AND d.org_id=m.org_id
+	JOIN channel_task_comments q ON q.id=d.question_id AND q.task_id=d.task_id AND q.org_id=d.org_id
+	WHERE m.task_id=channel_tasks.id AND m.org_id=channel_tasks.org_id
+	  AND d.outcome IS NULL AND d.answer_id IS NULL
+	  AND q.recipient_member_id IS NULL AND COALESCE(q.recipient_handle, '')=''),
 	COALESCE(swarm_instance_slug, ''),
 	position,
 	created_by_user_id::text,
@@ -232,6 +252,7 @@ func scanChannelTask(row pgx.Row) (ChannelTask, error) {
 		&t.SwarmWorking,
 		&t.SwarmPaused,
 		&t.SwarmFailed,
+		&t.OpenDecisions,
 		&t.SwarmInstanceSlug,
 		&t.Position,
 		&t.CreatedByUserID,
@@ -239,6 +260,10 @@ func scanChannelTask(row pgx.Row) (ChannelTask, error) {
 		&t.CreatedAt,
 		&t.UpdatedAt,
 	)
+	for i := range t.OpenDecisions {
+		q := &t.OpenDecisions[i]
+		q.Body = strings.TrimPrefix(q.Body, decisionPrefix)
+	}
 	return t, err
 }
 

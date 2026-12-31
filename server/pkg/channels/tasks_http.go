@@ -471,14 +471,15 @@ func (h *Handler) handlePostTaskComment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var body struct {
-		Body            string `json:"body"`
-		ParentCommentID string `json:"parent_comment_id,omitempty"`
+		Body                 string `json:"body"`
+		ParentCommentID      string `json:"parent_comment_id,omitempty"`
+		DecisionAssignmentID string `json:"decision_assignment_id,omitempty"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, err)
 		return
 	}
-	comment, err := h.store.PostTaskCommentThreaded(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID, body.Body, body.ParentCommentID)
+	comment, err := h.store.PostTaskReply(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID, body.Body, body.ParentCommentID, body.DecisionAssignmentID)
 	if err != nil {
 		writeError(w, err)
 		return

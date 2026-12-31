@@ -35,6 +35,7 @@ Two kinds of data stay as HTTP reads because they are not live state:
 | Admin sockets (Organization settings) | `admin_profiles`, `admin_integrations`, `admin_llm_config`, `admin_identity` |
 | Sockets showing a Conversation in Activity | `activity_conversation` carries the newest durable page to the Thread owner or an Org admin |
 | Sockets subscribed to the Activity list | `activity_list` carries the authorized list backed by PostgreSQL totals; `activity_list_unavailable` reports a query failure for retry |
+| Members who may read a Task | `channel_tasks` carries each open public assignment question with its worker, assignment, comment, text and creation time. The Inbox shows the question even when the Task is in progress. The first authorized answer or assignment settlement removes it from the next snapshot. |
 | Members who may read a Run in Activity | `activity_run` carries the Run, durable steps, and counts; `activity_run_unavailable` reports an inaccessible or missing Run |
 | Every socket of the Org | `org_event`, `workspace_identity` |
 | One socket | `hello`, `pong`, `error`, `sync_begin`, `sync_done`, `auth_required`, `displaced` |

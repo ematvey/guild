@@ -2306,6 +2306,21 @@
         "swarm_working": { "type": "integer", "minimum": 0 },
         "swarm_paused": { "type": "integer", "minimum": 0 },
         "swarm_failed": { "type": "integer", "minimum": 0 },
+        "open_decisions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["assignment_id", "comment_id", "worker_handle", "body", "created_at"],
+            "properties": {
+              "assignment_id": { "$ref": "#/$defs/Uuid" },
+              "comment_id": { "$ref": "#/$defs/Uuid" },
+              "worker_handle": { "type": "string" },
+              "body": { "type": "string" },
+              "created_at": { "$ref": "#/$defs/DateTime" }
+            }
+          }
+        },
         "channel_id": { "type": ["string", "null"] },
         "project_id": { "type": ["string", "null"] },
         "title": { "type": "string" },

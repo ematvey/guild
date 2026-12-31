@@ -147,6 +147,16 @@ fn present_task_link<'de, D: serde::Deserializer<'de>>(
     Option::<Uuid>::deserialize(d).map(Some)
 }
 
+/// An unanswered public question on an active swarm assignment.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TaskDecision {
+    pub assignment_id: Uuid,
+    pub comment_id: Uuid,
+    pub worker_handle: String,
+    pub body: String,
+    pub created_at: String,
+}
+
 /// One task on a Channel's or org's shared task board.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ChannelTask {
@@ -185,6 +195,8 @@ pub struct ChannelTask {
     pub swarm_paused: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swarm_failed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_decisions: Option<Vec<TaskDecision>>,
     pub channel_id: Option<String>,
     pub project_id: Option<String>,
     pub title: String,

@@ -239,8 +239,10 @@ export async function postTaskComment(
   taskId: string,
   body: string,
   parentCommentId?: string | null,
+  decisionAssignmentId?: string,
 ): Promise<TaskComment> {
-  const payload: { body: string; parent_comment_id?: string } = { body };
+  const payload: { body: string; parent_comment_id?: string; decision_assignment_id?: string } = { body };
+  if (decisionAssignmentId) payload.decision_assignment_id = decisionAssignmentId;
   if (parentCommentId) payload.parent_comment_id = parentCommentId;
   return request<TaskComment>("POST", `/api/v1/tasks/${encodeURIComponent(taskId)}/comments`, payload);
 }

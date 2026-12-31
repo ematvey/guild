@@ -164,7 +164,9 @@ and continuation. A blocked Task suppresses dispatch and retains the roster.
 A worker uses `task_swarm_assignment` to list work, ask a public question,
 or submit a result. A Member with Task write access answers by replying to
 the question on the Task Message Board. The reply wakes the requesting
-worker. A decision does not grant Tool approval. A worker waits for active
+worker. An explicit decision answer names the assignment and question.
+Only the first answer succeeds. A stale explicit answer posts no comment.
+A decision does not grant Tool approval. A worker waits for active
 native children, human answers, and acknowledgement of child results before
 submission. An external worker without the assignment tool can submit the assignment ID
 and result as a JSON object in its final reply. Only the currently working
