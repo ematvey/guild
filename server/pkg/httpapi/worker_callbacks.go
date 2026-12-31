@@ -668,7 +668,7 @@ func extractACPCommand(kind string, parsedArgs any) string {
 func resolveACPApprovalDenyMode(ctx context.Context, pool *pgxpool.Pool, req restateexec.ExternalHarnessRequest, toolName, acpKind string) string {
 	modes := req.Approval
 	if strings.TrimSpace(modes.ChatMode) == "" && strings.TrimSpace(modes.UserDefault) == "" && len(modes.UserOverrides) == 0 && pool != nil && crypto.IsUUID(req.ChatID) {
-		if policy, err := threads.NewStore(pool, nil).ApprovalPolicyOf(ctx, req.ChatID); err == nil && policy != nil {
+		if policy, err := threads.NewStore(pool, nil).ApprovalPolicyForUser(ctx, req.ChatID, req.UserID); err == nil && policy != nil {
 			if policy.ChatMode != nil {
 				modes.ChatMode = *policy.ChatMode
 			}

@@ -1294,15 +1294,34 @@ type EffectiveApprovalPolicy struct {
 // ApprovalPolicyOf resolves the Thread's per-chat approval default and the owner's
 // account-level approval policy in one query.
 func (s *Store) ApprovalPolicyOf(ctx context.Context, chatID string) (*EffectiveApprovalPolicy, error) {
+	return s.ApprovalPolicyForUser(ctx, chatID, "")
+}
+
+// ApprovalPolicyForUser resolves the thread-level approval mode from chatID
+// and the account-level approval policy from userID (falling back to the chat's
+// creator when userID is empty). Shared internal/singleton chats require
+// resolving account-level rules from the invoking turn's user rather than chats.user_id.
+func (s *Store) ApprovalPolicyForUser(ctx context.Context, chatID, userID string) (*EffectiveApprovalPolicy, error) {
 	var chatMode *string
 	var userRaw []byte
-	err := s.pool.QueryRow(ctx,
-		`SELECT c.approval->>'default', u.approval
-		 FROM chats c
-		 JOIN users u ON u.id = c.user_id
-		 WHERE c.id = $1::uuid`,
-		chatID,
-	).Scan(&chatMode, &userRaw)
+	var err error
+	if crypto.IsUUID(userID) {
+		err = s.pool.QueryRow(ctx,
+			`SELECT c.approval->>'default', u.approval
+			 FROM chats c
+			 LEFT JOIN users u ON u.id = $2::uuid AND u.org_id = c.org_id
+			 WHERE c.id = $1::uuid`,
+			chatID, userID,
+		).Scan(&chatMode, &userRaw)
+	} else {
+		err = s.pool.QueryRow(ctx,
+			`SELECT c.approval->>'default', u.approval
+			 FROM chats c
+			 JOIN users u ON u.id = c.user_id
+			 WHERE c.id = $1::uuid`,
+			chatID,
+		).Scan(&chatMode, &userRaw)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

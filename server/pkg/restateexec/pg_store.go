@@ -508,7 +508,7 @@ func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings,
 	if in.ApprovalChatID != "" {
 		approvalChat = in.ApprovalChatID
 	}
-	if approval, err := s.Threads.ApprovalPolicyOf(ctx, approvalChat); err != nil {
+	if approval, err := s.Threads.ApprovalPolicyForUser(ctx, approvalChat, in.UserID); err != nil {
 		return TurnSettings{}, err
 	} else if approval != nil {
 		if approval.ChatMode != nil {
