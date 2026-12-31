@@ -407,7 +407,11 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 		case "auth_required":
 			return fmt.Errorf("auth required")
 		case "machine_request":
+			isolated := frame.Op == "harness_acp_start_worktree" || (frame.Op == "" && frame.Command == "harness_acp_start_worktree")
 			op := frame.Op
+			if isolated {
+				op = "harness_acp_start"
+			}
 			if op == "" {
 				op = frame.Command
 			}
@@ -427,6 +431,7 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 					})
 					continue
 				}
+				req.Isolated = isolated
 				streamID := strings.TrimSpace(req.StreamID)
 				if streamID == "" {
 					streamID = frame.RequestID
