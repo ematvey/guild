@@ -194,10 +194,9 @@ func (m *SessionManager) Run(
 	}()
 
 	// Re-apply requested model/mode/thought_level on BOTH fresh and resumed sessions
-	// so model selection is never dropped on resume.
+	// so model selection is never dropped on resume, and surface errors for advertised options.
 	if err := m.applyOptions(ctx, sess, opts.Model, opts.Mode, opts.ThoughtLevel); err != nil {
-		// Non-fatal if agent doesn't advertise a specific option, but record requested values.
-		_ = err
+		return RunResult{}, err
 	}
 
 	if onEvent != nil {

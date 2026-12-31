@@ -190,7 +190,7 @@ func (s *Store) ListTaskCommentsFiltered(ctx context.Context, orgID, userID stri
 	query := `SELECT ` + taskCommentSelectColumns + taskCommentJoinChats + `
 		 WHERE ctc.org_id = $1 AND ctc.task_id = $2`
 	if !includeDMs {
-		query += ` AND ctc.recipient_member_id IS NULL`
+		query += ` AND ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = ''`
 	}
 	query += ` ORDER BY ctc.created_at ASC, ctc.id ASC`
 	rows, err := s.pool.Query(ctx, query, orgID, taskID)
@@ -227,7 +227,7 @@ func (s *Store) ListSwarmMessagesInternal(ctx context.Context, orgID, taskID, pa
 					SELECT `+taskCommentSelectColumns+taskCommentJoinChats+`
 					WHERE ctc.org_id = $1 AND ctc.task_id = $2
 					  AND (ctc.id = $3 OR ctc.parent_comment_id = $3)
-					  AND (ctc.recipient_member_id IS NULL OR ctc.recipient_member_id = $4 OR ctc.sender_member_id = $4)
+					  AND ((ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = '') OR ctc.recipient_member_id = $4 OR ctc.sender_member_id = $4)
 					ORDER BY ctc.created_at DESC, ctc.id DESC
 					LIMIT $5
 				 ) sub
@@ -241,7 +241,7 @@ func (s *Store) ListSwarmMessagesInternal(ctx context.Context, orgID, taskID, pa
 					WHERE ctc.org_id = $1 AND ctc.task_id = $2
 					  AND (ctc.id = $3 OR ctc.parent_comment_id = $3)`
 			if !includeDMs {
-				q += ` AND ctc.recipient_member_id IS NULL`
+				q += ` AND ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = ''`
 			}
 			q += ` ORDER BY ctc.created_at DESC, ctc.id DESC LIMIT $4
 				 ) sub
@@ -254,7 +254,7 @@ func (s *Store) ListSwarmMessagesInternal(ctx context.Context, orgID, taskID, pa
 			 FROM (
 				SELECT `+taskCommentSelectColumns+taskCommentJoinChats+`
 				WHERE ctc.org_id = $1 AND ctc.task_id = $2
-				  AND (ctc.recipient_member_id IS NULL OR ctc.recipient_member_id = $3 OR ctc.sender_member_id = $3)
+				  AND ((ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = '') OR ctc.recipient_member_id = $3 OR ctc.sender_member_id = $3)
 				ORDER BY ctc.created_at DESC, ctc.id DESC
 				LIMIT $4
 			 ) sub
@@ -267,7 +267,7 @@ func (s *Store) ListSwarmMessagesInternal(ctx context.Context, orgID, taskID, pa
 				SELECT ` + taskCommentSelectColumns + taskCommentJoinChats + `
 				WHERE ctc.org_id = $1 AND ctc.task_id = $2`
 		if !includeDMs {
-			q += ` AND ctc.recipient_member_id IS NULL`
+			q += ` AND ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = ''`
 		}
 		q += ` ORDER BY ctc.created_at DESC, ctc.id DESC LIMIT $3
 			 ) sub

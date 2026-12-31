@@ -772,6 +772,11 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 				return nil, err
 			}
 		}
+		if actorProfID := strings.TrimSpace(in.ActorProfileID); actorProfID != "" {
+			if err := s.CanProfileInvoke(ctx, orgID, actorProfID, *assigneeID, ""); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	var (
@@ -788,9 +793,17 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 		if err != nil {
 			return nil, err
 		}
-		if resolvedSwarm.LeadProfileID != nil && strings.TrimSpace(*resolvedSwarm.LeadProfileID) != "" && !isAdmin && strings.TrimSpace(userID) != "" {
-			if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, strings.TrimSpace(*resolvedSwarm.LeadProfileID), ""); err != nil {
-				return nil, err
+		if resolvedSwarm.LeadProfileID != nil && strings.TrimSpace(*resolvedSwarm.LeadProfileID) != "" {
+			leadID := strings.TrimSpace(*resolvedSwarm.LeadProfileID)
+			if !isAdmin && strings.TrimSpace(userID) != "" {
+				if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, leadID, ""); err != nil {
+					return nil, err
+				}
+			}
+			if actorProfID := strings.TrimSpace(in.ActorProfileID); actorProfID != "" {
+				if err := s.CanProfileInvoke(ctx, orgID, actorProfID, leadID, ""); err != nil {
+					return nil, err
+				}
 			}
 		}
 		resolvedID := resolvedSwarm.ID
@@ -1151,6 +1164,11 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 					return nil, err
 				}
 			}
+			if actorProfID := strings.TrimSpace(patch.ActorProfileID); actorProfID != "" {
+				if err := s.CanProfileInvoke(ctx, orgID, actorProfID, *newAssigneeID, ""); err != nil {
+					return nil, err
+				}
+			}
 		}
 		if newAssigneeType != nil && *newAssigneeType == "swarm" && newAssigneeID != nil {
 			if crypto.IsUUID(*newAssigneeID) {
@@ -1161,9 +1179,17 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			if err != nil {
 				return nil, err
 			}
-			if resolvedSwarm.LeadProfileID != nil && strings.TrimSpace(*resolvedSwarm.LeadProfileID) != "" && !isAdmin && strings.TrimSpace(userID) != "" {
-				if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, strings.TrimSpace(*resolvedSwarm.LeadProfileID), ""); err != nil {
-					return nil, err
+			if resolvedSwarm.LeadProfileID != nil && strings.TrimSpace(*resolvedSwarm.LeadProfileID) != "" {
+				leadID := strings.TrimSpace(*resolvedSwarm.LeadProfileID)
+				if !isAdmin && strings.TrimSpace(userID) != "" {
+					if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, leadID, ""); err != nil {
+						return nil, err
+					}
+				}
+				if actorProfID := strings.TrimSpace(patch.ActorProfileID); actorProfID != "" {
+					if err := s.CanProfileInvoke(ctx, orgID, actorProfID, leadID, ""); err != nil {
+						return nil, err
+					}
 				}
 			}
 			resolvedID := resolvedSwarm.ID

@@ -1475,6 +1475,7 @@ func (d *AgentDispatcher) runSubscribed(
 
 	res, err := d.runner.RunProfile(runCtx, ev.OrgID, ev.CallerUserID, prof.Slug, prompt, metadata)
 	if rebindSub && err == nil && crypto.IsUUID(res.ChatID) {
+		_ = d.store.UnsubscribeThread(context.Background(), ev.OrgID, "channel_thread", ev.ChannelID+":"+rootMessageID, sub.ChatID)
 		_, _ = d.store.SubscribeThread(context.Background(), ev.OrgID, "channel_thread", ev.ChannelID+":"+rootMessageID, res.ChatID, prof.ID, sub.ParentChatID, sub.WakeParent)
 	}
 	d.postAgentReply(ev.OrgID, ev.ChannelID, rootMessageID, prof, profileName, res, err)
