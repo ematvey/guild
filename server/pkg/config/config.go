@@ -231,7 +231,7 @@ func LoadFrom(lookup func(string) (string, bool)) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	clientToolTimeoutMs, err := positiveInt(lookup, "GUILD_CLIENT_TOOL_TIMEOUT_MS", 300000)
+	clientToolTimeoutMs, err := positiveInt(lookup, "GUILD_CLIENT_TOOL_TIMEOUT_MS", 1800000)
 	if err != nil {
 		return nil, err
 	}

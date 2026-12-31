@@ -1404,8 +1404,25 @@ func (d *AgentDispatcher) runOneTaskComment(
 			commentMeta["message_seq"] = seq
 		}
 	}
+	failed := err != nil || res.Status == "failed" || res.Status == "cancelled"
 	if _, postErr := d.store.PostAgentTaskCommentWithMetadata(postCtx, ev.OrgID, task.ID, prof.ID, actorLabel, replyBody, commentMeta); postErr != nil {
 		d.logger.Warn("task comment agent post reply failed", "task_id", task.ID, "profile", prof.Slug, "err", postErr)
+	}
+	if !failed && rule != nil {
+		if target := normalizeBoardStatusSlug(rule.AutoMoveToStatus); target != "" {
+			if current, getErr := d.store.GetTaskByID(postCtx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin, task.ID); getErr == nil && current != nil && current.Status == task.Status && current.Status != target {
+				patch := UpdateTaskPatch{
+					Status:            &target,
+					ActorProfileID:    prof.ID,
+					ActorProfileLabel: actorLabel,
+				}
+				if _, updErr := d.store.UpdateTaskByID(postCtx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin, task.ID, patch); updErr != nil {
+					d.logger.Warn("task comment workflow status update failed", "task_id", task.ID, "err", updErr)
+				} else if len(commentMeta) > 0 {
+					d.store.EnrichRecentTaskEventsMetadata(postCtx, ev.OrgID, task.ID, prof.ID, commentMeta)
+				}
+			}
+		}
 	}
 }
 

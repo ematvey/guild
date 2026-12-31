@@ -310,7 +310,7 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			}
 		}
 		if includeMachine {
-			if machineSection := machineTools.BuildMachinesPromptSection(ctx, turn.OrgID, turn.UserID); machineSection != "" {
+			if machineSection := machineTools.BuildMachinesPromptSectionForChat(ctx, turn.OrgID, turn.UserID, turn.ChatID); machineSection != "" {
 				instructionParts = append(instructionParts, machineSection)
 			}
 		}

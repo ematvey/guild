@@ -262,7 +262,15 @@ func (h *ToolHandler) loadMemberMachinesWithRoots(ctx context.Context, orgID, us
 // calling Member's paired Machines, their live online/offline status, and their
 // approved local root folders. Strictly scoped to the calling Member.
 func (h *ToolHandler) BuildMachinesPromptSection(ctx context.Context, orgID, userID string) string {
-	machines, err := h.loadMemberMachinesWithRoots(ctx, orgID, userID, false)
+	return h.BuildMachinesPromptSectionForChat(ctx, orgID, userID, "")
+}
+
+// BuildMachinesPromptSectionForChat builds the paired-Machine dynamic context
+// block for chatID, filtering out personal member Machines when chatID belongs
+// to a shared channel, task, swarm, or singleton execution.
+func (h *ToolHandler) BuildMachinesPromptSectionForChat(ctx context.Context, orgID, userID, chatID string) string {
+	channelOnly := h.isChannelOriginatedChat(ctx, orgID, chatID)
+	machines, err := h.loadMemberMachinesWithRoots(ctx, orgID, userID, channelOnly)
 	if err != nil || len(machines) == 0 {
 		return ""
 	}
