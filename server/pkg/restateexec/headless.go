@@ -339,6 +339,18 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 			}
 		}
 	}
+	if metadata != nil && a.Store != nil && a.Store.Pool != nil && strings.TrimSpace(metadata["source"]) == "channel_mention" {
+		chID := strings.TrimSpace(metadata["channel_id"])
+		rootID := strings.TrimSpace(metadata["root_message_id"])
+		if crypto.IsUUID(chID) && crypto.IsUUID(rootID) && crypto.IsUUID(chat) && profile != nil && crypto.IsUUID(profile.ID) {
+			_, _ = a.Store.Pool.Exec(ctx,
+				`INSERT INTO thread_subscriptions (id, org_id, source, external_id, chat_id, profile_id, parent_chat_id, wake_parent)
+				 VALUES ($1::uuid, $2::uuid, 'channel_thread', $3, $4::uuid, $5::uuid, NULL, FALSE)
+				 ON CONFLICT (org_id, source, external_id, chat_id) DO NOTHING`,
+				crypto.UUIDv7(), org, chID+":"+rootID, chat, profile.ID,
+			)
+		}
+	}
 	modelOverride := ""
 	if metadata != nil {
 		modelOverride = strings.TrimSpace(metadata["model"])

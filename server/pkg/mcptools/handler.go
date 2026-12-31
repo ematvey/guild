@@ -43,9 +43,10 @@ type ActorIdentity struct {
 	DisableSpaceTools   bool
 	ProjectID           string
 	SpaceRefs           []SpaceRefPrompt
-	ToolAllowlist       []string
-	ToolDenylist        []string
-	ToolPolicy          *agentloop.ToolPolicy
+	ToolAllowlist         []string
+	ToolDenylist          []string
+	ApprovalRequiredTools []string
+	ToolPolicy            *agentloop.ToolPolicy
 }
 
 // AllowsTool reports whether actor's effective tool policy permits toolName on
@@ -58,6 +59,21 @@ func (a *ActorIdentity) AllowsTool(toolName string) bool {
 		return a.ToolPolicy.Allows("guild-tools", toolName)
 	}
 	return mcp.ToolPermitted(a.ToolAllowlist, a.ToolDenylist, "guild-tools", toolName)
+}
+
+// RequiresApproval reports whether actor's profile/inherited tool policy marks
+// toolName as requiring explicit human approval.
+func (a *ActorIdentity) RequiresApproval(toolName string) bool {
+	if a == nil {
+		return false
+	}
+	if a.ToolPolicy != nil && a.ToolPolicy.RequiresApproval("guild-tools", toolName) {
+		return true
+	}
+	if len(a.ApprovalRequiredTools) > 0 {
+		return (agentloop.ToolPolicy{ApprovalRequiredTools: a.ApprovalRequiredTools}).RequiresApproval("guild-tools", toolName)
+	}
+	return false
 }
 
 // ActorResolver authenticates an inbound guild-tools HTTP request and returns its ActorIdentity.
@@ -405,6 +421,10 @@ func (h *Handler) handleRPC(w http.ResponseWriter, r *http.Request, actor *Actor
 		}
 		if !actor.AllowsTool(params.Name) {
 			writeRPCError(w, req.ID, -32602, fmt.Sprintf("tool %q is not permitted by actor tool policy", params.Name))
+			return
+		}
+		if actor.RequiresApproval(params.Name) {
+			writeRPCResult(w, req.ID, toolError(fmt.Sprintf("tool %q requires explicit human approval and cannot be executed unattended via the external MCP endpoint", params.Name)))
 			return
 		}
 		if params.Arguments == nil {

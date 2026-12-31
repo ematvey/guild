@@ -165,6 +165,7 @@ type Store struct {
 	access           *access.Store
 	taskAutoDispatch TaskAutoDispatcher
 	runCanceller     func(ctx context.Context, orgID, chatID string)
+	runTurnCanceller func(ctx context.Context, orgID, chatID, turnID string)
 }
 
 // SetRunCanceller configures a callback to cancel active Restate turns for a
@@ -172,6 +173,14 @@ type Store struct {
 func (s *Store) SetRunCanceller(fn func(ctx context.Context, orgID, chatID string)) {
 	if s != nil {
 		s.runCanceller = fn
+	}
+}
+
+// SetTurnCanceller configures a turn-scoped callback to cancel a specific
+// interrupted Restate turn_id on chat_id without affecting any replacement turn.
+func (s *Store) SetTurnCanceller(fn func(ctx context.Context, orgID, chatID, turnID string)) {
+	if s != nil {
+		s.runTurnCanceller = fn
 	}
 }
 

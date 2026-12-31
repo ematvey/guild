@@ -871,6 +871,11 @@ func (s *Store) UpdateSwarmMemberStateWithWakeups(ctx context.Context, orgID, ta
 	}
 	var updated TaskSwarmMember
 	var cancelled []string
+	type cancelTurnTarget struct {
+		chatID string
+		turnID string
+	}
+	var cancelTargets []cancelTurnTarget
 	var wakeups []SwarmResumeWakeup
 	var taskChatID *string
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
@@ -1075,27 +1080,70 @@ func (s *Store) UpdateSwarmMemberStateWithWakeups(ctx context.Context, orgID, ta
 			return err
 		}
 		updated = m
+		if status == "paused" || status == "done" {
+			targetChats := make([]string, 0, len(cancelled)+1)
+			for _, cid := range cancelled {
+				if crypto.IsUUID(cid) {
+					targetChats = append(targetChats, cid)
+				}
+			}
+			if updated.ChatID != nil && crypto.IsUUID(*updated.ChatID) {
+				targetChats = append(targetChats, *updated.ChatID)
+			} else if updated.Role == SwarmRoleLead && taskChatID != nil && crypto.IsUUID(*taskChatID) {
+				targetChats = append(targetChats, *taskChatID)
+			}
+			if len(targetChats) > 0 {
+				tRows, tErr := tx.Query(ctx,
+					`SELECT chat_id::text, id::text
+					 FROM turn_commands
+					 WHERE chat_id = ANY($1::uuid[]) AND status = 'running' AND finished_at IS NULL`,
+					targetChats,
+				)
+				if tErr == nil {
+					for tRows.Next() {
+						var cid, tid string
+						if sErr := tRows.Scan(&cid, &tid); sErr == nil && crypto.IsUUID(cid) && crypto.IsUUID(tid) {
+							cancelTargets = append(cancelTargets, cancelTurnTarget{chatID: cid, turnID: tid})
+						}
+					}
+					tRows.Close()
+				}
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		return TaskSwarmMember{}, nil, err
 	}
-	if (status == "paused" || status == "done") && s.runCanceller != nil {
-		canceller := s.runCanceller
-		if updated.ChatID != nil && crypto.IsUUID(*updated.ChatID) {
-			cancelled = append(cancelled, *updated.ChatID)
-		} else if updated.Role == SwarmRoleLead && taskChatID != nil {
-			cancelled = append(cancelled, *taskChatID)
-		}
-		for _, cid := range cancelled {
-			if !crypto.IsUUID(cid) {
-				continue
+	if (status == "paused" || status == "done") && (s.runTurnCanceller != nil || s.runCanceller != nil) {
+		if s.runTurnCanceller != nil {
+			turnCanceller := s.runTurnCanceller
+			for _, target := range cancelTargets {
+				t := target
+				go func() {
+					cancelCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+					defer cancel()
+					turnCanceller(cancelCtx, orgID, t.chatID, t.turnID)
+				}()
 			}
-			go func() {
-				cancelCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				defer cancel()
-				canceller(cancelCtx, orgID, cid)
-			}()
+		} else {
+			canceller := s.runCanceller
+			if updated.ChatID != nil && crypto.IsUUID(*updated.ChatID) {
+				cancelled = append(cancelled, *updated.ChatID)
+			} else if updated.Role == SwarmRoleLead && taskChatID != nil {
+				cancelled = append(cancelled, *taskChatID)
+			}
+			for _, cid := range cancelled {
+				if !crypto.IsUUID(cid) {
+					continue
+				}
+				chatID := cid
+				go func() {
+					cancelCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+					defer cancel()
+					canceller(cancelCtx, orgID, chatID)
+				}()
+			}
 		}
 	}
 	return updated, wakeups, nil
@@ -1131,6 +1179,11 @@ func (s *Store) SetTaskSwarmPausedWithWakeups(ctx context.Context, orgID, userID
 		action = "paused the swarm"
 	}
 
+	type swarmCancelTarget struct {
+		chatID string
+		turnID string
+	}
+	var cancelTargets []swarmCancelTarget
 	var wakeups []SwarmResumeWakeup
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx,
@@ -1156,6 +1209,25 @@ func (s *Store) SetTaskSwarmPausedWithWakeups(ctx context.Context, orgID, userID
 				taskID, orgID,
 			); err != nil {
 				return err
+			}
+			tRows, tErr := tx.Query(ctx,
+				`SELECT tc.chat_id::text, tc.id::text
+				 FROM turn_commands tc
+				 WHERE tc.status = 'running' AND tc.finished_at IS NULL
+				   AND tc.chat_id IN (
+				     SELECT chat_id FROM task_swarm_members
+				     WHERE task_id = $1::uuid AND org_id = $2::uuid AND chat_id IS NOT NULL
+				   )`,
+				taskID, orgID,
+			)
+			if tErr == nil {
+				for tRows.Next() {
+					var cid, tid string
+					if sErr := tRows.Scan(&cid, &tid); sErr == nil && crypto.IsUUID(cid) && crypto.IsUUID(tid) {
+						cancelTargets = append(cancelTargets, swarmCancelTarget{chatID: cid, turnID: tid})
+					}
+				}
+				tRows.Close()
 			}
 		} else {
 			rows, err := tx.Query(ctx,
@@ -1209,7 +1281,19 @@ func (s *Store) SetTaskSwarmPausedWithWakeups(ctx context.Context, orgID, userID
 		return TaskSwarmState{}, nil, err
 	}
 	if paused {
-		s.cancelSwarmMemberRuns(orgID, taskID)
+		if s.runTurnCanceller != nil {
+			turnCanceller := s.runTurnCanceller
+			for _, target := range cancelTargets {
+				t := target
+				go func() {
+					cancelCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+					defer cancel()
+					turnCanceller(cancelCtx, orgID, t.chatID, t.turnID)
+				}()
+			}
+		} else {
+			s.cancelSwarmMemberRuns(orgID, taskID)
+		}
 	}
 
 	state, err := s.GetTaskSwarmInternal(ctx, orgID, taskID)

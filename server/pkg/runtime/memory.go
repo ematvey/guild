@@ -556,7 +556,7 @@ func (s *Store) GatherDreamEvidenceWithTotal(ctx context.Context, orgID, profile
 		  AND e.created_at > $3
 		  AND trim(guild_thread_event_text(e.type, e.payload)) <> ''
 		ORDER BY e.created_at ASC
-		LIMIT $4`,
+		FETCH FIRST $4 ROWS WITH TIES`,
 		orgID, profileID, since, limit,
 	)
 	if err != nil {

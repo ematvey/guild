@@ -739,6 +739,13 @@ func NewApp(
 				_ = stopper.Stop(ctx, orgID, "", chatID)
 			})
 		}
+		if turnStopper, ok := turnRuntime.(interface {
+			StopTurn(context.Context, string, string, string) error
+		}); ok {
+			channelsStore.SetTurnCanceller(func(ctx context.Context, orgID, chatID, turnID string) {
+				_ = turnStopper.StopTurn(ctx, orgID, chatID, turnID)
+			})
+		}
 	}
 	machinesHandler.WithAlertPoster(&channelHarnessAlertPoster{store: channelsStore})
 
@@ -2217,6 +2224,13 @@ func applyProfileMCPPolicyToActor(id *mcptools.ActorIdentity, policy runtime.MCP
 			denylist = append(denylist, trimmed)
 		}
 	}
+	approvalRequired := make([]string, 0, len(policy.ApprovalRequiredTools))
+	for _, entry := range policy.ApprovalRequiredTools {
+		if trimmed := strings.TrimSpace(entry); trimmed != "" {
+			approvalRequired = append(approvalRequired, trimmed)
+		}
+	}
+	id.ApprovalRequiredTools = approvalRequired
 	allowlist := make([]string, 0, len(policy.ToolAllowlist))
 	for _, entry := range policy.ToolAllowlist {
 		trimmed := strings.TrimSpace(entry)
