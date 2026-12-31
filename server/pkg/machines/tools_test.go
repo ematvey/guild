@@ -194,6 +194,22 @@ func TestToolHandlerApprovedRootsAndExactApprovals(t *testing.T) {
 		t.Fatalf("expected unapproved machine_exec to fail, got isErr=%v out=%q", isErr, out)
 	}
 
+	// The connector needs the original approved root to reject symlink escapes.
+	transport.mu.Lock()
+	transport.dispatchedCh = make(chan machines.MachineOutboundFrame, 1)
+	transport.mu.Unlock()
+	scopedExec := fmt.Sprintf(`{"root_id":%q,"command":"pwd","cwd":"sub/folder"}`, root.ID)
+	if out, failed := handler.ExecuteTool(ctx, orgID, userID, chatID, turnID, "machine_exec", scopedExec, "", nil, nil); failed {
+		t.Fatal(out)
+	}
+	select {
+	case frame := <-transport.dispatchedCh:
+		if frame.Workdir != "/home/user/notes" || frame.Args["cwd"] != "sub/folder" || frame.Tool != "project_exec" {
+			t.Fatalf("unexpected command scope: %+v", frame)
+		}
+	default:
+		t.Fatal("missing dispatch")
+	}
 	// 9. RemoveRoot revokes access cleanly.
 	if err := store.RemoveRoot(ctx, orgID, userID, machineID, root.ID); err != nil {
 		t.Fatalf("RemoveRoot: %v", err)

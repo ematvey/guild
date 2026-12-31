@@ -3,22 +3,22 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 	"guild.dev/server/pkg/acp"
@@ -27,7 +27,7 @@ import (
 const (
 	fsListMaxEntries         = 1000
 	maxRunnerExecOutputBytes = 512 * 1024
-	maxRunnerFileReadBytes   = 2 * 1024 * 1024
+	maxRunnerFileReadBytes   = 8 * 1024 * 1024
 )
 
 type limitedBuffer struct {
@@ -98,6 +98,9 @@ func mintWSTicket(ctx context.Context, client *http.Client, serverURL, token str
 		return "", err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return "", errAuthRequired
+	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return "", fmt.Errorf("ws/ticket returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
@@ -114,7 +117,8 @@ func mintWSTicket(ctx context.Context, client *http.Client, serverURL, token str
 	return out.Ticket, nil
 }
 
-func buildWSURL(serverURL, ticket, machineID, machineLabel string) (string, error) {
+func buildWSURL(cfg runnerConfig, ticket string) (string, error) {
+	serverURL, machineID, machineLabel := cfg.ServerURL, cfg.MachineID, cfg.MachineLabel
 	u, err := url.Parse(strings.TrimRight(serverURL, "/") + "/api/v1/ws")
 	if err != nil {
 		return "", err
@@ -131,8 +135,12 @@ func buildWSURL(serverURL, ticket, machineID, machineLabel string) (string, erro
 	if machineLabel != "" {
 		q.Set("machine_name", machineLabel)
 	}
-	q.Set("machine_os", "linux")
-	q.Set("app_version", "guild-runner-0.1")
+	q.Set("machine_os", runtime.GOOS)
+	q.Set("machine_fingerprint", cfg.HardwareFingerprint)
+	q.Set("machine_os_version", cfg.OSVersion)
+	q.Set("machine_app_version", connectorVersion)
+	q.Set("instance_id", cfg.InstanceID)
+	q.Set("resume", "false")
 	u.RawQuery = q.Encode()
 	return u.String(), nil
 }
@@ -292,8 +300,24 @@ func (h *wsConnHub) cancelAllStreams() {
 	h.toolCallsMu.Unlock()
 }
 
+var (
+	errDisplaced    = errors.New("displaced by newer connection")
+	errAuthRequired = errors.New("auth required")
+)
+
+func reconnectDelay(err error, backoff time.Duration) time.Duration {
+	switch {
+	case errors.Is(err, errDisplaced):
+		return 5 * time.Minute
+	case errors.Is(err, errAuthRequired):
+		return time.Minute
+	default:
+		return rand.N(backoff)
+	}
+}
+
 // runMachineWSLoop maintains an outbound WebSocket connection to guild-server
-// (/api/v1/ws) so the Team Machine shows Online and serves live machine RPCs
+// (/api/v1/ws) so the Machine shows Online and serves live machine RPCs
 // (fs_home, fs_list, project_read, project_write, project_exec, execute, harness_run).
 func runMachineWSLoop(ctx context.Context, client *http.Client, cfg runnerConfig, sup *HarnessSupervisor) {
 	if cfg.ServerURL == "" || cfg.MachineID == "" {
@@ -314,15 +338,14 @@ func runMachineWSLoop(ctx context.Context, client *http.Client, cfg runnerConfig
 		if time.Since(started) > 10*time.Second {
 			backoff = 2 * time.Second
 		}
-		slog.Warn("machine websocket disconnected, reconnecting", "machine_id", cfg.MachineID, "err", err, "backoff", backoff)
+		delay := reconnectDelay(err, backoff)
+		slog.Warn("machine websocket disconnected, reconnecting", "machine_id", cfg.MachineID, "err", err, "backoff", delay)
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(backoff):
+		case <-time.After(delay):
 		}
-		if backoff < 30*time.Second {
-			backoff *= 2
-		}
+		backoff = min(2*backoff, 30*time.Second)
 	}
 }
 
@@ -331,7 +354,7 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 	if err != nil {
 		return err
 	}
-	wsURL, err := buildWSURL(cfg.ServerURL, ticket, cfg.MachineID, cfg.MachineLabel)
+	wsURL, err := buildWSURL(cfg, ticket)
 	if err != nil {
 		return err
 	}
@@ -343,9 +366,22 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 		hub.clearConn(conn)
 		_ = conn.Close()
 	}()
+	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopClose()
+	sessionCtx, cancelSession := context.WithCancel(ctx)
+	defer cancelSession()
+	link := machineLink{cfg: cfg, client: client}
 	hub.setConn(conn)
-	slog.Info("machine websocket connected", "machine_id", cfg.MachineID)
-
+	// Protocol ping/pong frames count toward inbound liveness even on quiet machines.
+	renew := func() error { return conn.SetReadDeadline(time.Now().Add(45 * time.Second)) }
+	ping := conn.PingHandler()
+	conn.SetPingHandler(func(data string) error {
+		if err := renew(); err != nil {
+			return err
+		}
+		return ping(data)
+	})
+	conn.SetPongHandler(func(string) error { return renew() })
 	writeJSON := hub.writeJSON
 
 	emitHarnessEvent := func(requestID string, payload any, reliable bool) {
@@ -382,6 +418,7 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 				return
 			case <-ticker.C:
 				if err := hub.writePing(); err != nil {
+					_ = conn.Close()
 					return
 				}
 			}
@@ -389,32 +426,62 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 	}()
 
 	for {
+		if err := renew(); err != nil {
+			return err
+		}
 		_, data, err := conn.ReadMessage()
 		if err != nil {
 			return err
 		}
 		var frame wsMachineFrame
 		if err := json.Unmarshal(data, &frame); err != nil {
-			slog.Warn("machine ws unmarshal failed", "err", err, "raw", string(data[:min(200, len(data))]))
+			slog.Warn("machine ws unmarshal failed", "err", err)
 			continue
 		}
 		if frame.Type != "pong" {
 			slog.Info("machine ws recv", "type", frame.Type, "op", frame.Op, "req_id", frame.RequestID)
 		}
 		switch frame.Type {
+		case "hello":
+			connectorHealthy()
+			if cfg.Personal && updateWork.begin() {
+				go func() {
+					defer updateWork.end()
+					if _, e := link.syncSkills(sessionCtx, nil); e != nil && sessionCtx.Err() == nil {
+						slog.Warn("machine skill pull failed", "err", e)
+					}
+				}()
+			}
+			slog.Info("machine websocket connected", "machine_id", cfg.MachineID)
+
 		case "displaced":
-			return fmt.Errorf("displaced by newer connection")
+			return errDisplaced
 		case "auth_required":
-			return fmt.Errorf("auth required")
+			return errAuthRequired
 		case "machine_request":
 			op := frame.Op
 			if op == "" {
 				op = frame.Command
 			}
+			if cfg.Personal && strings.HasPrefix(op, "harness_") {
+				ok := false
+				_ = writeJSON(wsMachineFrame{Type: "machine_response", RequestID: frame.RequestID, OK: &ok, Error: "harness execution requires a Team Machine"})
+				continue
+			}
+			if op == "connector.update" || op == "connector.status" {
+				_ = writeJSON(updateResponse(frame, op))
+				continue
+			}
+			if !updateWork.begin() {
+				ok := false
+				_ = writeJSON(wsMachineFrame{Type: "machine_response", RequestID: frame.RequestID, OK: &ok, Error: "connector updating"})
+				continue
+			}
 			if op == "harness_acp_start" {
 				var req RunRequest
 				if err := json.Unmarshal(frame.Payload, &req); err != nil || strings.TrimSpace(req.ChatID) == "" || strings.TrimSpace(req.Harness) == "" {
 					ok := false
+					updateWork.end()
 					errMsg := "invalid harness_acp_start payload"
 					if err != nil {
 						errMsg = err.Error()
@@ -451,6 +518,7 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 				})
 
 				go func(requestID string, runReq RunRequest, stream *activeACPStream) {
+					defer updateWork.end()
 					slog.Info("harness acp stream starting", "stream_id", requestID, "chat_id", runReq.ChatID, "harness", runReq.Harness, "model", runReq.Model)
 					defer func() {
 						stream.cancel()
@@ -517,7 +585,8 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 				continue
 			}
 			go func(f wsMachineFrame, rpcOp string) {
-				payload, rpcErr := handleMachineRPC(ctx, rpcOp, f.Payload, sup)
+				defer updateWork.end()
+				payload, rpcErr := link.rpc(sessionCtx, rpcOp, f.Payload, sup)
 				ok := rpcErr == nil
 				resp := wsMachineFrame{
 					Type:      "machine_response",
@@ -535,6 +604,9 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 				}
 			}(frame, op)
 		case "harness_control":
+			if cfg.Personal {
+				continue
+			}
 			go func(f wsMachineFrame) {
 				hub.streamsMu.Lock()
 				st := hub.streams[f.RequestID]
@@ -644,18 +716,24 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 				hub.cancelToolCall(frame.CallID)
 			}
 		case "tool_dispatch":
-			callCtx, callCancel := context.WithCancel(ctx)
+			if !updateWork.begin() {
+				isErr := true
+				_ = writeJSON(wsMachineFrame{Type: "tool_result", ChatID: frame.ChatID, CallID: frame.CallID, Content: "connector updating", IsError: &isErr})
+				continue
+			}
+			callCtx, callCancel := context.WithCancel(sessionCtx)
 			if frame.CallID != "" {
 				hub.registerToolCall(frame.CallID, callCancel)
 			}
 			go func(f wsMachineFrame, c context.Context, cancel context.CancelFunc) {
+				defer updateWork.end()
 				defer func() {
 					if f.CallID != "" {
 						hub.unregisterToolCall(f.CallID)
 					}
 					cancel()
 				}()
-				content, isErr := handleToolDispatch(c, f, sup)
+				content, isErr := link.dispatch(c, f)
 				if c.Err() != nil {
 					return
 				}
@@ -666,13 +744,23 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 					Content: content,
 					IsError: &isErr,
 				}
+				// Account for JSON escaping and base64 expansion before the hub read limit.
+				if encoded, _ := json.Marshal(resp); len(encoded) >= 8<<20 {
+					isErr = true
+					resp.Content, _ = toolError(fileFailure{"too_large", "tool result exceeds the machine socket frame limit"})
+				}
 				_ = writeJSON(resp)
 			}(frame, callCtx, callCancel)
 		}
 	}
 }
 
-func handleToolDispatch(ctx context.Context, f wsMachineFrame, sup *HarnessSupervisor) (string, bool) {
+type machineLink struct {
+	cfg    runnerConfig
+	client *http.Client
+}
+
+func (link machineLink) dispatch(ctx context.Context, f wsMachineFrame) (string, bool) {
 	toolName := f.Name
 	if toolName == "" {
 		toolName = f.Tool
@@ -684,24 +772,34 @@ func handleToolDispatch(ctx context.Context, f wsMachineFrame, sup *HarnessSuper
 	if len(payload) == 0 {
 		payload = f.Payload
 	}
-	// Inject workdir into payload if absent.
-	var argMap map[string]any
-	if err := json.Unmarshal(payload, &argMap); err == nil && argMap != nil {
-		if f.Workdir != "" {
-			if _, ok := argMap["folder"]; !ok {
-				argMap["folder"] = f.Workdir
-			}
-			if _, ok := argMap["cwd"]; !ok {
-				argMap["cwd"] = f.Workdir
-			}
-		}
-		if patched, err := json.Marshal(argMap); err == nil {
-			payload = patched
+	// The server binds the approved root on the envelope. Arguments cannot replace it.
+	if !validMachineRoot(f.Workdir) {
+		return toolError(fmt.Errorf("expected an absolute workspace folder"))
+	}
+	var args map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &args); err != nil || args == nil {
+		return toolError(fmt.Errorf("invalid tool arguments"))
+	}
+	for key := range args {
+		if strings.EqualFold(key, "folder") {
+			delete(args, key)
 		}
 	}
-	res, err := handleMachineRPC(ctx, toolName, payload, sup)
+	args["folder"], _ = json.Marshal(f.Workdir)
+	payload, _ = json.Marshal(args)
+	var res any
+	var err error
+	switch toolName {
+	case "execute", "project_exec", "machine_exec":
+		res, err = runShell(ctx, payload)
+	default:
+		res, err = link.fileOperation(ctx, toolName, payload)
+	}
 	if err != nil {
-		return err.Error(), true
+		return toolError(err)
+	}
+	if text, ok := res.(string); ok {
+		return text, false
 	}
 	if m, ok := res.(map[string]any); ok {
 		if out, ok := m["stdout"].(string); ok {
@@ -720,8 +818,21 @@ func handleToolDispatch(ctx context.Context, f wsMachineFrame, sup *HarnessSuper
 	return string(raw), false
 }
 
-func handleMachineRPC(ctx context.Context, op string, rawPayload json.RawMessage, sup *HarnessSupervisor) (any, error) {
+func (link machineLink) rpc(ctx context.Context, op string, rawPayload json.RawMessage, sup *HarnessSupervisor) (any, error) {
 	switch op {
+	case "capabilities":
+		ops := []string{"fs_home", "fs_list", "fs.read_raw_v1", "fs.read_project_v1", "fs.write_project_v1", "fs.stat_v1", "machine_read", "machine_write", "machine_edit", "machine_exec", "project_read", "project_write", "project_edit", "project_exec", "execute", "connector.status", "connector.update"}
+		if link.cfg.Personal {
+			ops = append(ops, "skills.sync_v1", "fs.fetch_v1")
+		} else {
+			ops = append(ops, "harness_run", "harness_acp_start")
+		}
+		return map[string]any{"operations": ops}, nil
+	case "skills.sync_v1":
+		if !link.cfg.Personal {
+			return nil, fmt.Errorf("skill sync requires a personal machine")
+		}
+		return link.syncSkills(ctx, rawPayload)
 	case "fs_home":
 		home, err := os.UserHomeDir()
 		if err != nil || home == "" {
@@ -740,221 +851,148 @@ func handleMachineRPC(ctx context.Context, op string, rawPayload json.RawMessage
 		if p == "" {
 			return nil, fmt.Errorf("missing path")
 		}
-		if !filepath.IsAbs(p) {
+		if !validMachineRoot(p) {
 			return nil, fmt.Errorf("path must be absolute")
 		}
-		entries, err := os.ReadDir(p)
+		dir, err := os.Open(p)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", p, err)
+			return nil, err
 		}
-		type fsEntry struct {
-			Name  string `json:"name"`
-			IsDir bool   `json:"is_dir"`
-		}
-		var dirs, files []fsEntry
-		truncated := false
-		for _, e := range entries {
-			if len(dirs)+len(files) >= fsListMaxEntries {
-				truncated = true
-				break
-			}
-			item := fsEntry{Name: e.Name(), IsDir: e.IsDir()}
-			if item.IsDir {
-				dirs = append(dirs, item)
-			} else {
-				files = append(files, item)
-			}
-		}
-		sort.Slice(dirs, func(i, j int) bool { return dirs[i].Name < dirs[j].Name })
-		sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
-		all := append(dirs, files...)
-		if all == nil {
-			all = []fsEntry{}
-		}
-		res := map[string]any{"entries": all}
-		if truncated {
-			res["truncated"] = true
-		}
-		return res, nil
+		defer dir.Close()
+		return listMachineDirectory(dir, "")
 
 	case "harness_run":
+		if link.cfg.Personal {
+			return nil, fmt.Errorf("harness execution requires a Team Machine")
+		}
 		var req RunRequest
 		if err := json.Unmarshal(rawPayload, &req); err != nil {
 			return nil, fmt.Errorf("invalid harness_run payload: %w", err)
 		}
 		return sup.Run(ctx, req)
 
-	case "project_read":
-		var req struct {
-			Folder   string `json:"folder"`
-			Path     string `json:"path"`
-			Encoding string `json:"encoding"`
-		}
-		if err := json.Unmarshal(rawPayload, &req); err != nil {
-			return nil, err
-		}
-		full, err := safeJoinUnder(req.Folder, req.Path)
-		if err != nil {
-			return nil, err
-		}
-		info, err := os.Stat(full)
-		if err != nil {
-			return nil, err
-		}
-		if info.Size() > maxRunnerFileReadBytes {
-			return nil, fmt.Errorf("file %q exceeds maximum readable size (%d bytes > %d bytes); read a smaller range or use machine_exec", req.Path, info.Size(), maxRunnerFileReadBytes)
-		}
-		f, err := os.Open(full)
-		if err != nil {
-			return nil, err
-		}
-		defer f.Close()
-		data, err := io.ReadAll(io.LimitReader(f, maxRunnerFileReadBytes+1))
-		if err != nil {
-			return nil, err
-		}
-		if len(data) > maxRunnerFileReadBytes {
-			return nil, fmt.Errorf("file %q exceeds maximum readable size (%d bytes); read a smaller range or use machine_exec", req.Path, maxRunnerFileReadBytes)
-		}
-		if strings.EqualFold(req.Encoding, "base64") || !utf8.Valid(data) {
-			return map[string]any{"data_b64": base64.StdEncoding.EncodeToString(data), "size": len(data)}, nil
-		}
-		return map[string]any{"content": string(data), "size": len(data)}, nil
-
-	case "project_write":
-		var req struct {
-			Folder   string `json:"folder"`
-			Path     string `json:"path"`
-			Content  string `json:"content"`
-			DataB64  string `json:"data_b64"`
-			Encoding string `json:"encoding"`
-		}
-		if err := json.Unmarshal(rawPayload, &req); err != nil {
-			return nil, err
-		}
-		full, err := safeJoinUnder(req.Folder, req.Path)
-		if err != nil {
-			return nil, err
-		}
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			return nil, err
-		}
-		var data []byte
-		if strings.EqualFold(req.Encoding, "base64") || req.DataB64 != "" {
-			var err error
-			data, err = base64.StdEncoding.DecodeString(req.DataB64)
-			if err != nil {
-				return nil, err
-			}
-		} else {
-			data = []byte(req.Content)
-		}
-		if err := os.WriteFile(full, data, 0o644); err != nil {
-			return nil, err
-		}
-		return map[string]any{"ok": true, "bytes": len(data)}, nil
-
-	case "execute", "project_exec":
-		var req struct {
-			Folder      string `json:"folder"`
-			Cwd         string `json:"cwd"`
-			Command     string `json:"command"`
-			ListDir     string `json:"list_dir"`
-			DiscoverDir string `json:"discover_dir"`
-			Timeout     int    `json:"timeout_seconds"`
-			TimeoutMs   int    `json:"timeout_ms"`
-		}
-		if err := json.Unmarshal(rawPayload, &req); err != nil {
-			return nil, err
-		}
-		workdir := strings.TrimSpace(req.Cwd)
-		if workdir == "" {
-			workdir = strings.TrimSpace(req.Folder)
-		}
-		listTarget := strings.TrimSpace(req.ListDir)
-		if listTarget == "" {
-			listTarget = strings.TrimSpace(req.DiscoverDir)
-		}
-		if listTarget != "" {
-			targetDir, err := safeJoinUnder(workdir, listTarget)
-			if err != nil {
-				return nil, err
-			}
-			entries, err := os.ReadDir(targetDir)
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", targetDir, err)
-			}
-			type dirEntry struct {
-				Name  string `json:"name"`
-				IsDir bool   `json:"is_dir"`
-			}
-			var dirs, files []dirEntry
-			truncated := false
-			for _, e := range entries {
-				if len(dirs)+len(files) >= fsListMaxEntries {
-					truncated = true
-					break
-				}
-				item := dirEntry{Name: e.Name(), IsDir: e.IsDir()}
-				if item.IsDir {
-					dirs = append(dirs, item)
-				} else {
-					files = append(files, item)
-				}
-			}
-			sort.Slice(dirs, func(i, j int) bool { return dirs[i].Name < dirs[j].Name })
-			sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
-			all := append(dirs, files...)
-			if all == nil {
-				all = []dirEntry{}
-			}
-			res := map[string]any{"entries": all}
-			if truncated {
-				res["truncated"] = true
-			}
-			return res, nil
-		}
-		timeout := 60 * time.Second
-		if req.TimeoutMs > 0 {
-			timeout = time.Duration(req.TimeoutMs) * time.Millisecond
-		} else if req.Timeout > 0 {
-			timeout = time.Duration(req.Timeout) * time.Second
-		}
-		runCtx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-		cmd := exec.CommandContext(runCtx, "bash", "-lc", req.Command)
-		if workdir != "" {
-			cmd.Dir = workdir
-		}
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		cmd.Cancel = func() error {
-			if cmd.Process != nil {
-				return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			}
-			return nil
-		}
-		stdout := &limitedBuffer{limit: maxRunnerExecOutputBytes}
-		stderr := &limitedBuffer{limit: maxRunnerExecOutputBytes}
-		cmd.Stdout = stdout
-		cmd.Stderr = stderr
-		err := cmd.Run()
-		exitCode := 0
-		if err != nil {
-			if ee, ok := err.(*exec.ExitError); ok {
-				exitCode = ee.ExitCode()
-			} else {
-				exitCode = 1
-			}
-		}
-		return map[string]any{
-			"exit_code": exitCode,
-			"stdout":    stdout.String(),
-			"stderr":    stderr.String(),
-		}, nil
-
 	default:
-		return nil, fmt.Errorf("unsupported machine op %q", op)
+		// Personal files are reached only through server-scoped tool dispatch.
+		if link.cfg.Personal {
+			return nil, fmt.Errorf("unsupported machine RPC %q", op)
+		}
+		if op == "execute" || op == "project_exec" || op == "machine_exec" {
+			return runShell(ctx, rawPayload)
+		}
+		return link.fileOperation(ctx, op, rawPayload)
 	}
+}
+
+func listMachineDirectory(dir *os.File, path string) (map[string]any, error) {
+	entries, err := dir.ReadDir(fsListMaxEntries + 1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	type entry struct {
+		Name  string `json:"name"`
+		IsDir bool   `json:"is_dir"`
+	}
+	items := make([]entry, 0, len(entries))
+	for _, e := range entries[:min(len(entries), fsListMaxEntries)] {
+		items = append(items, entry{e.Name(), e.IsDir()})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].IsDir != items[j].IsDir {
+			return items[i].IsDir
+		}
+		return items[i].Name < items[j].Name
+	})
+	result := map[string]any{"entries": items}
+	if len(entries) > fsListMaxEntries {
+		result["truncated"] = true
+	}
+	if path != "" {
+		result["path"] = path
+	}
+	return result, nil
+}
+
+func runShell(ctx context.Context, rawPayload json.RawMessage) (any, error) {
+	var req struct {
+		Folder      string `json:"folder"`
+		Subdir      string `json:"subdir"`
+		Cwd         string `json:"cwd"`
+		Command     string `json:"command"`
+		ListDir     string `json:"list_dir"`
+		DiscoverDir string `json:"discover_dir"`
+		Timeout     int    `json:"timeout_seconds"`
+		TimeoutMs   int    `json:"timeout_ms"`
+	}
+	if err := json.Unmarshal(rawPayload, &req); err != nil {
+		return nil, err
+	}
+	workdir := req.Folder
+	if !validMachineRoot(workdir) {
+		return nil, fmt.Errorf("invalid workspace")
+	}
+	if req.Cwd == "" {
+		req.Cwd = req.Subdir
+	}
+	if req.Cwd != "" && req.Cwd != "." {
+		if !validRelative(req.Cwd) {
+			return nil, fmt.Errorf("invalid relative cwd")
+		}
+		var err error
+		workdir, err = safeJoinUnder(workdir, req.Cwd)
+		if err != nil {
+			return nil, err
+		}
+	}
+	listTarget := strings.TrimSpace(req.ListDir)
+	if listTarget == "" {
+		listTarget = strings.TrimSpace(req.DiscoverDir)
+	}
+	if listTarget != "" && req.Command == "" {
+		if !validRelative(listTarget) {
+			return nil, fmt.Errorf("invalid directory")
+		}
+		dir, err := os.OpenInRoot(workdir, listTarget)
+		if err != nil {
+			return nil, err
+		}
+		defer dir.Close()
+		return listMachineDirectory(dir, listTarget)
+	}
+	if req.Command == "" {
+		return nil, fmt.Errorf("missing command")
+	}
+	timeout := time.Duration(req.TimeoutMs) * time.Millisecond
+	if timeout <= 0 {
+		timeout = time.Duration(req.Timeout) * time.Second
+	}
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	cmd := shellCommand(ctx, workdir, req.Command)
+	stdout := &limitedBuffer{limit: maxRunnerExecOutputBytes}
+	stderr := &limitedBuffer{limit: maxRunnerExecOutputBytes}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	exitCode := 0
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			exitCode = ee.ExitCode()
+		} else {
+			return nil, err
+		}
+	}
+	return map[string]any{
+		"exit_code": exitCode,
+		"stdout":    stdout.String(),
+		"stderr":    stderr.String(),
+	}, nil
+
 }
 
 func safeJoinUnder(baseDir, relPath string) (string, error) {

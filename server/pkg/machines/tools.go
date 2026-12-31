@@ -23,12 +23,10 @@ const (
 	maxMachineWriteBytes = 2 * 1024 * 1024 // 2 MiB exact binary write cap
 	maxExecOutputBytes   = 32 * 1024
 
-	// Desktop daemon WebSocket RPC command names. Kept compatible with
-	// currently installed desktop daemons while newer daemons accept both.
-	daemonOpRead    = "project_read"
-	daemonOpWrite   = "project_write"
-	daemonOpListDir = "project_exec"
-	daemonOpExec    = "execute"
+	// The connector resolves relative paths against the approved root.
+	daemonOpRead  = "project_read"
+	daemonOpWrite = "project_write"
+	daemonOpExec  = "project_exec"
 )
 
 // MachineCallScope holds the verified Member, Turn, and approved local folder
@@ -120,27 +118,6 @@ func ValidateMachineRelPath(p string) error {
 		return errors.New("path traversal outside the approved folder is forbidden")
 	}
 	return nil
-}
-
-// joinMachineWorkdir resolves an optional relative subdirectory inside folder without escaping it.
-func joinMachineWorkdir(folder, relCwd string) (string, error) {
-	relCwd = strings.TrimSpace(relCwd)
-	if relCwd == "" || relCwd == "." {
-		return folder, nil
-	}
-	if err := ValidateMachineRelPath(relCwd); err != nil {
-		return "", err
-	}
-	sep := "/"
-	if strings.Contains(folder, `\`) && !strings.Contains(folder, "/") {
-		sep = `\`
-	}
-	trimmedBase := strings.TrimRight(folder, `\/`)
-	rel := path.Clean(strings.ReplaceAll(relCwd, `\`, "/"))
-	if sep == `\` {
-		rel = strings.ReplaceAll(rel, "/", `\`)
-	}
-	return trimmedBase + sep + rel, nil
 }
 
 // HasDynamicRoots reports whether (orgID, userID) has at least one approved local
@@ -548,7 +525,7 @@ func (h *ToolHandler) execMachineList(ctx context.Context, orgID, userID, chatID
 		MachineID: machineID,
 		OrgID:     orgID,
 		ChatID:    chatID,
-		Tool:      daemonOpListDir,
+		Tool:      daemonOpExec,
 		Args:      map[string]any{"list_dir": rel},
 		Workdir:   folder,
 		Timeout:   8 * time.Second,
@@ -894,9 +871,12 @@ func (h *ToolHandler) execMachineExec(ctx context.Context, scope *MachineCallSco
 	if strings.TrimSpace(args.Command) == "" || strings.ContainsRune(args.Command, 0) {
 		return "Expected a non-empty command without NUL bytes.", true
 	}
-	workdir, err := joinMachineWorkdir(scope.Folder, args.Cwd)
-	if err != nil {
-		return "Invalid cwd: " + err.Error(), true
+	cwd := strings.TrimSpace(args.Cwd)
+	if cwd != "" {
+		if err := ValidateMachineRelPath(cwd); err != nil {
+			return "Invalid cwd: " + err.Error(), true
+		}
+		cwd = path.Clean(strings.ReplaceAll(cwd, `\`, "/"))
 	}
 	timeoutMs := args.TimeoutMs
 	if timeoutMs <= 0 {
@@ -937,9 +917,10 @@ func (h *ToolHandler) execMachineExec(ctx context.Context, scope *MachineCallSco
 		Tool:      daemonOpExec,
 		Args: map[string]any{
 			"command":    args.Command,
+			"cwd":        cwd,
 			"timeout_ms": timeoutMs,
 		},
-		Workdir: workdir,
+		Workdir: scope.Folder,
 		Timeout: time.Duration(timeoutMs+2000) * time.Millisecond,
 	})
 	if err != nil {

@@ -35,7 +35,7 @@ Any hosted Turn owned by a Member with approved local folders (`machine_roots`) 
 | `machine_read` | Reads paged UTF-8 text or exact bytes/binary files (`fs.read_raw_v1`) | Scoped to the addressed `root_id` and installed skill read roots |
 | `machine_write` | Writes UTF-8 text or staged binary files (`fs.fetch_v1`) | Requires exact-call approval claim; confined to the addressed `root_id` |
 | `machine_edit` | Applies targeted text edits to a file in the addressed root | Requires exact-call approval claim; confined to the addressed `root_id` |
-| `machine_exec` | Executes a shell command in the addressed root directory | Passes `server/assets/exec_policy_base.rules`; allowlisted read-only commands execute directly, others claim exact-call approval |
+| `machine_exec` | Executes a shell command in the addressed root or a relative subdirectory. The connector resolves the subdirectory and rejects paths that escape the root | Passes `server/assets/exec_policy_base.rules`; allowlisted read-only commands execute directly, others claim exact-call approval |
 
 ## Guild Actor Tools (`/api/v1/internal/guild-tools`)
 
