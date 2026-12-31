@@ -268,6 +268,8 @@ export function EntityComposer({
   );
 
   const sending = sendingScope === scopeKey;
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
 
   const handleSend = useCallback(async () => {
     if (sending || (attachmentsEnabled && attachments.hasUploading)) return;
@@ -293,8 +295,10 @@ export function EntityComposer({
       }
     } catch (err) {
       if (activeScopeRef.current === targetScopeKey) {
-        setDraft(rawBody);
-        setCursorPos(rawBody.length);
+        if (draftRef.current === "") {
+          setDraft(rawBody);
+          setCursorPos(rawBody.length);
+        }
         if (taken.length > 0) {
           attachments.restoreFailedSend(taken);
         }

@@ -191,6 +191,16 @@ function triggerDownload(href: string, filename: string): void {
 
 function ChannelImageAttachment({ att }: { att: ChannelAttachment }) {
   const src = useResolvedAttachmentUrl(att.url, true);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+
+  useEffect(() => {
+    if (!lightboxOpen) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") setLightboxOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [lightboxOpen]);
 
   const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
     if (!src) {
@@ -199,7 +209,11 @@ function ChannelImageAttachment({ att }: { att: ChannelAttachment }) {
     }
     if (HAS_SHELL) {
       event.preventDefault();
-      openExternal(src, { link: true });
+      if (src.startsWith("blob:") || src.startsWith("data:")) {
+        setLightboxOpen(true);
+      } else {
+        openExternal(src, { link: true });
+      }
     }
   };
 
@@ -212,21 +226,63 @@ function ChannelImageAttachment({ att }: { att: ChannelAttachment }) {
   }
 
   return (
-    <a
-      href={src}
-      target="_blank"
-      rel="noopener noreferrer"
-      title={att.filename}
-      onClick={handleClick}
-      className="block w-fit max-w-full"
-    >
-      <img
-        src={src}
-        alt={att.filename}
-        loading="lazy"
-        className="max-h-72 max-w-full rounded-lg border border-border/50 object-contain transition-opacity hover:opacity-95"
-      />
-    </a>
+    <>
+      <a
+        href={src}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={att.filename}
+        onClick={handleClick}
+        className="block w-fit max-w-full"
+      >
+        <img
+          src={src}
+          alt={att.filename}
+          loading="lazy"
+          className="max-h-72 max-w-full rounded-lg border border-border/50 object-contain transition-opacity hover:opacity-95"
+        />
+      </a>
+      {lightboxOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={att.filename}
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/80 p-6"
+          onClick={() => setLightboxOpen(false)}
+        >
+          <div
+            className="mb-3 flex w-full max-w-5xl items-center justify-between gap-3 text-sm text-white/90"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <span className="min-w-0 flex-1 overflow-hidden whitespace-nowrap">{att.filename}</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => triggerDownload(src, att.filename)}
+                className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs text-white/90 hover:bg-white/10"
+              >
+                <Icon icon={Download01Icon} className="size-3.5" />
+                Download
+              </button>
+              <button
+                type="button"
+                onClick={() => setLightboxOpen(false)}
+                aria-label="Close image preview"
+                className="inline-flex items-center justify-center rounded-md p-1.5 text-white/90 hover:bg-white/10"
+              >
+                <Icon icon={Cancel01Icon} className="size-4" />
+              </button>
+            </div>
+          </div>
+          <img
+            src={src}
+            alt={att.filename}
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[82vh] max-w-[92vw] rounded-lg object-contain"
+          />
+        </div>
+      )}
+    </>
   );
 }
 

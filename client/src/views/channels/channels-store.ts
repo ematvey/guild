@@ -481,19 +481,58 @@ export function removeOptimisticChannelMessage(channelId: string, tempId: string
   });
 }
 
-/** Stores a loaded page of thread replies for `rootId` (initial load or older page). */
-export function applyChannelThreadReplies(rootId: string, replies: ChannelMessage[], hasMore: boolean): void {
+/** Stores a loaded page of thread replies for `rootId` (initial/latest refresh or older page). */
+export function applyChannelThreadReplies(
+  rootId: string,
+  replies: ChannelMessage[],
+  hasMore: boolean,
+  mode: "latest" | "older" = "latest",
+): void {
   channelsStore.update((prev) => {
     const existing = prev.repliesByRoot[rootId] ?? EMPTY_MESSAGES;
+    let nextReplies: ChannelMessage[];
+    let nextHasMore = Boolean(hasMore);
+    if (mode === "older") {
+      nextReplies = mergeChannelMessages(replies, existing);
+    } else {
+      let minIncomingSeq = Infinity;
+      for (const m of replies) {
+        if (m.seq > 0 && m.seq < minIncomingSeq) minIncomingSeq = m.seq;
+      }
+      let maxExistingSeq = 0;
+      let minExistingSeq = Infinity;
+      for (const m of existing) {
+        if (m.seq > 0) {
+          if (m.seq > maxExistingSeq) maxExistingSeq = m.seq;
+          if (m.seq < minExistingSeq) minExistingSeq = m.seq;
+        }
+      }
+      const hasGap =
+        hasMore &&
+        minIncomingSeq !== Infinity &&
+        maxExistingSeq > 0 &&
+        maxExistingSeq < minIncomingSeq;
+      if (hasGap) {
+        // More than one page arrived while unsubscribed/disconnected: drop stale
+        // pre-gap confirmed replies so pagination stays contiguous from minIncomingSeq.
+        const keep = existing.filter((m) => m.seq <= 0 || m.seq >= minIncomingSeq);
+        nextReplies = mergeChannelMessages(replies, keep);
+      } else {
+        nextReplies = mergeChannelMessages(replies, existing);
+        if (minExistingSeq < minIncomingSeq && prev.hasMoreRepliesByRoot[rootId] !== undefined) {
+          nextHasMore = Boolean(prev.hasMoreRepliesByRoot[rootId]) && Boolean(hasMore);
+        }
+      }
+    }
     return {
       ...prev,
       repliesByRoot: {
         ...prev.repliesByRoot,
-        [rootId]: mergeChannelMessages(replies, existing),
+        [rootId]: nextReplies,
       },
       hasMoreRepliesByRoot: {
         ...prev.hasMoreRepliesByRoot,
-        [rootId]: Boolean(hasMore),
+        [rootId]: nextHasMore,
       },
       loadedRepliesByRoot: {
         ...prev.loadedRepliesByRoot,

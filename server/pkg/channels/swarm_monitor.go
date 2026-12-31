@@ -2,6 +2,7 @@ package channels
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -430,10 +431,10 @@ func (m *SwarmMonitor) reconcileTerminalTurn(ctx context.Context, c workingSwarm
 	if !crypto.IsUUID(chatID) {
 		return false
 	}
-	var status string
+	var turnID, status string
 	var finishedAt *time.Time
 	err := m.store.pool.QueryRow(ctx,
-		`SELECT COALESCE(status, ''), finished_at
+		`SELECT id::text, COALESCE(status, ''), finished_at
 		 FROM turn_commands
 		 WHERE org_id = $1::uuid AND chat_id = $2::uuid
 		   AND (
@@ -446,7 +447,7 @@ func (m *SwarmMonitor) reconcileTerminalTurn(ctx context.Context, c workingSwarm
 		 ORDER BY position DESC
 		 LIMIT 1`,
 		c.member.OrgID, chatID, c.member.TaskID, c.member.ID,
-	).Scan(&status, &finishedAt)
+	).Scan(&turnID, &status, &finishedAt)
 	if err != nil || finishedAt == nil {
 		return false
 	}
@@ -472,6 +473,26 @@ func (m *SwarmMonitor) reconcileTerminalTurn(ctx context.Context, c workingSwarm
 	if strings.EqualFold(strings.TrimSpace(status), "failed") {
 		targetStatus = SwarmStatusFailed
 	}
+
+	// Recover final-reply JSON assignment submissions for tool-less workers whose
+	// turn finished durably before guild-server restarted.
+	var resultParent string
+	var rejection error
+	if targetStatus == SwarmStatusIdle && c.member.DelegationID != "" && crypto.IsUUID(turnID) {
+		if finalReply := m.loadTurnFinalAssistantText(ctx, chatID, turnID); finalReply != "" {
+			var envelope struct {
+				ID     string          `json:"assignment_id"`
+				Result json.RawMessage `json:"result"`
+			}
+			if json.Unmarshal([]byte(finalReply), &envelope) == nil && envelope.ID == c.member.DelegationID && envelope.Result != nil {
+				var value any
+				if rejection = json.Unmarshal(envelope.Result, &value); rejection == nil {
+					resultParent, rejection = m.store.submitDelegation(ctx, c.member.OrgID, c.member.TaskID, c.member.ID, c.member.DelegationID, value, &c.member.TurnCount)
+				}
+			}
+		}
+	}
+
 	updatedMember, hadPendingWakeup, pendingNote, pendingCallerUserID, pendingCallerIsAdmin, cerr := m.store.CompleteSwarmMemberTurnWithCaller(
 		ctx, c.member.OrgID, c.member.TaskID, c.member.ID, targetStatus, chatID, c.member.TurnCount,
 	)
@@ -487,6 +508,22 @@ func (m *SwarmMonitor) reconcileTerminalTurn(ctx context.Context, c workingSwarm
 		"member_status", updatedMember.Status,
 		"pending_wakeup", hadPendingWakeup,
 	)
+
+	if resultParent != "" && rejection == nil && m.dispatcher != nil {
+		go m.dispatcher.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
+			OrgID:          c.member.OrgID,
+			TaskID:         c.member.TaskID,
+			MemberID:       resultParent,
+			CallerUserID:   c.callerUserID,
+			CallerIsAdmin:  true,
+			TriggerSummary: "Read and acknowledge the submitted result for " + c.member.DelegationID + " using task_swarm_assignment.",
+		})
+		return true
+	}
+	if rejection != nil && updatedMember.Status == SwarmStatusIdle {
+		hadPendingWakeup = true
+		pendingNote = strings.TrimSpace(pendingNote + "\nAssignment submission rejected: " + rejection.Error())
+	}
 
 	if hadPendingWakeup && updatedMember.Status == SwarmStatusIdle && m.dispatcher != nil {
 		note := strings.TrimSpace(pendingNote)
@@ -531,6 +568,55 @@ func (m *SwarmMonitor) reconcileTerminalTurn(ctx context.Context, c workingSwarm
 		}
 	}
 	return true
+}
+
+// loadTurnFinalAssistantText reads the persisted final assistant reply text for
+// turnID in chatID from thread_events so restart reconciliation can recover
+// JSON assignment submissions from tool-less workers.
+func (m *SwarmMonitor) loadTurnFinalAssistantText(ctx context.Context, chatID, turnID string) string {
+	if m == nil || m.store == nil || m.store.pool == nil || !crypto.IsUUID(chatID) || !crypto.IsUUID(turnID) {
+		return ""
+	}
+	var raw []byte
+	err := m.store.pool.QueryRow(ctx,
+		`SELECT payload
+		 FROM thread_events
+		 WHERE chat_id = $1::uuid
+		   AND type = 'assistant_message'
+		   AND (turn_id = $2::uuid OR payload->>'run_id' = $2::text)
+		 ORDER BY seq DESC
+		 LIMIT 1`,
+		chatID, turnID,
+	).Scan(&raw)
+	if err != nil || len(raw) == 0 {
+		return ""
+	}
+	var payload struct {
+		Text    string `json:"text"`
+		Content string `json:"content"`
+		Blocks  []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"blocks"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return ""
+	}
+	if len(payload.Blocks) > 0 {
+		var parts []string
+		for _, b := range payload.Blocks {
+			if (b.Type == "" || b.Type == "text") && strings.TrimSpace(b.Text) != "" {
+				parts = append(parts, b.Text)
+			}
+		}
+		if len(parts) > 0 {
+			return strings.TrimSpace(strings.Join(parts, "\n"))
+		}
+	}
+	if s := strings.TrimSpace(payload.Text); s != "" {
+		return s
+	}
+	return strings.TrimSpace(payload.Content)
 }
 
 // Run executes SweepOnce on a ticker until ctx is cancelled.

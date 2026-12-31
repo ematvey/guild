@@ -167,7 +167,7 @@ export function ChannelThreadDrawer({
         if (page.root_message) {
           setFetchedRoot(page.root_message);
         }
-        applyChannelThreadReplies(rootMessageId, page.messages, page.has_more);
+        applyChannelThreadReplies(rootMessageId, page.messages, page.has_more, "latest");
       })
       .catch(() => {
         // Live socket frames will still populate replies as they arrive.
@@ -270,7 +270,7 @@ export function ChannelThreadDrawer({
         parentMessageId: rootMessageId,
         beforeSeq: oldest.seq,
       });
-      applyChannelThreadReplies(rootMessageId, page.messages, page.has_more);
+      applyChannelThreadReplies(rootMessageId, page.messages, page.has_more, "older");
       requestAnimationFrame(() => {
         if (!scroller) return;
         scroller.scrollTop = prevTop + (scroller.scrollHeight - prevHeight);
