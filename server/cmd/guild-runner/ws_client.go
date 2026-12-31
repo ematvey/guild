@@ -503,7 +503,7 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 				if streamID == "" {
 					streamID = frame.RequestID
 				}
-				runCtx, cancelRun := context.WithCancel(ctx)
+				runCtx, cancelRun := context.WithCancel(sessionCtx)
 				st := &activeACPStream{
 					chatID:      req.ChatID,
 					cancel:      cancelRun,

@@ -730,6 +730,7 @@ func (s *Store) ApplyDreamMemoryPatch(ctx context.Context, orgID, profileID stri
 				changed = append(changed, "-"+norm)
 			}
 		}
+		writtenInPatch := make(map[string]bool, len(upserts))
 		for _, up := range upserts {
 			content := strings.TrimSpace(up.Content)
 			if content == "" {
@@ -761,18 +762,35 @@ func (s *Store) ApplyDreamMemoryPatch(ctx context.Context, orgID, profileID stri
 			if count >= MaxMemoryFiles {
 				return ErrBadRequest(fmt.Sprintf("agent memory limit reached (%d files); consolidate or delete obsolete notes first", MaxMemoryFiles))
 			}
-			if _, err := tx.Exec(ctx, `
-				INSERT INTO agent_memory_files (id, org_id, profile_id, path, title, content, updated_by)
-				VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, 'dream')
-				ON CONFLICT (profile_id, path) DO UPDATE SET
-					title = EXCLUDED.title,
-					content = EXCLUDED.content,
-					updated_by = EXCLUDED.updated_by,
-					updated_at = now()`,
-				crypto.UUIDv7(), orgID, profileID, path, title, content,
-			); err != nil {
-				return err
+			_, existedInSnapshot := expectedSnapshot[path]
+			if expectedSnapshot != nil && !existedInSnapshot && !writtenInPatch[path] {
+				tag, err := tx.Exec(ctx, `
+					INSERT INTO agent_memory_files (id, org_id, profile_id, path, title, content, updated_by)
+					VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, 'dream')
+					ON CONFLICT (profile_id, path) DO NOTHING`,
+					crypto.UUIDv7(), orgID, profileID, path, title, content,
+				)
+				if err != nil {
+					return err
+				}
+				if tag.RowsAffected() == 0 {
+					return ErrDreamMemoryConflict
+				}
+			} else {
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO agent_memory_files (id, org_id, profile_id, path, title, content, updated_by)
+					VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, 'dream')
+					ON CONFLICT (profile_id, path) DO UPDATE SET
+						title = EXCLUDED.title,
+						content = EXCLUDED.content,
+						updated_by = EXCLUDED.updated_by,
+						updated_at = now()`,
+					crypto.UUIDv7(), orgID, profileID, path, title, content,
+				); err != nil {
+					return err
+				}
 			}
+			writtenInPatch[path] = true
 			changed = append(changed, path)
 		}
 		return nil
