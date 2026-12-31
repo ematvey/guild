@@ -168,7 +168,7 @@ type Store struct {
 }
 
 // SetRunCanceller configures a callback to cancel active Restate turns for a
-// chat_id when a task swarm is paused, retired, closed, or deleted.
+// chat_id when a task swarm is paused, retired, or deleted.
 func (s *Store) SetRunCanceller(fn func(ctx context.Context, orgID, chatID string)) {
 	if s != nil {
 		s.runCanceller = fn

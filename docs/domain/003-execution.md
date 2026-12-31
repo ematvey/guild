@@ -159,7 +159,7 @@ ID, brief, optional JSON Schema, result, and acknowledgement. A Turn can
 end while the assignment remains open. A supervisor can start a permitted
 participant, pause or retire its subtree, and continue a worker after
 acknowledgement. Profile invocation rules and Team access apply at spawn
-and continuation. A blocked Task suppresses dispatch and retains the roster.
+and continuation. Task status describes the outcome. It does not control the roster or running Turns.
 
 A worker uses `task_swarm_assignment` to list work, ask a public question,
 or submit a result. A Member with Task write access answers by replying to
@@ -196,10 +196,10 @@ A Task can go directly to an individual Profile or to a Swarm. A Swarm has
 a Lead and at least one other distinct Profile. Its roster and instructions
 guide how the Lead involves participants. A Task keeps a single chronological
 timeline of comments and events, including agent messages, decisions,
-assignment changes and status changes. A human comment on a blocked Task
-can wake its Lead even after the Lead finished its turn. The Task stays
-blocked until an explicit status change. Paused and retired members stay
-inactive.
+assignment changes and status changes. A human comment can wake the Lead in any
+column, including Done, without reopening the Task. Mentions, direct messages,
+and results reach their recipients regardless of Task status. Explicit pause,
+retirement, reassignment and deletion control execution.
 
 A Member can read a decision on the Task without changing the Profile.
 An administrator can review and edit a public reply to a worker before saving
@@ -232,7 +232,7 @@ the Lead to revisit. A stale result stays available for comparison. The
 reviewer requests fresh work or records why the earlier evidence still
 applies. Independent verification requirements still apply.
 
-Review uses the revision of the evidence displayed to the reviewer. A
+Agents can keep working during review. Changes to shared work or artifacts advance the review revision. Review uses the revision of the evidence displayed to the reviewer. A
 concurrent submission, acknowledgement or instruction invalidates that
 version. The review comment and Task state change commit together.
 An acknowledgement records receipt by a supervisor. A human decision

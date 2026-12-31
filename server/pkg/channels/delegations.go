@@ -36,11 +36,11 @@ func compileOutput(raw json.RawMessage) (*jsonschema.Schema, error) {
 func (s *Store) Delegations(ctx context.Context, org, task, member string) (json.RawMessage, error) {
 	var out json.RawMessage
 	err := s.pool.QueryRow(ctx, `SELECT coalesce(jsonb_agg(to_jsonb(d) || jsonb_build_object('source_result',src.result,'question',q.body,'answer',a.body,'state',
- coalesce(d.outcome,case when d.question_id IS NOT NULL AND d.answer_id IS NULL then 'waiting_for_human' when t.status='blocked' then 'blocked'
+ coalesce(d.outcome,case when d.question_id IS NOT NULL AND d.answer_id IS NULL then 'waiting_for_human'
  when exists(select 1 from active_swarm_children n where n.member_id=d.worker_id) or exists(select 1 from swarm_delegations c where c.supervisor_id=d.worker_id and c.outcome is null) then 'waiting_for_children'
  when exists(select 1 from swarm_delegations c where c.supervisor_id=d.worker_id and c.acknowledged_at is null) then 'result_available'
  else m.status end)) order by d.created_at,d.id),'[]')
- FROM swarm_delegations d JOIN task_swarm_members m ON m.id=d.worker_id JOIN channel_tasks t ON t.id=d.task_id
+ FROM swarm_delegations d JOIN task_swarm_members m ON m.id=d.worker_id
  LEFT JOIN swarm_delegations src ON src.id=d.source_assignment AND src.task_id=d.task_id
  LEFT JOIN channel_task_comments q ON q.id=d.question_id LEFT JOIN channel_task_comments a ON a.id=d.answer_id
  WHERE d.org_id=$1 AND d.task_id=$2 AND (d.supervisor_id=$3 OR d.worker_id=$3) AND d.acknowledged_at IS NULL`, org, task, member).Scan(&out)
@@ -82,7 +82,7 @@ func (s *Store) ContinueDelegation(ctx context.Context, org, task, parent, worke
 	var id string
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var channel, project *string
-		if err := tx.QueryRow(ctx, `SELECT channel_id::text,project_id::text FROM channel_tasks WHERE id=$1 AND org_id=$2 AND deleted_at IS NULL AND status NOT IN ('blocked','done','cancelled') AND NOT swarm_paused FOR UPDATE`, task, org).Scan(&channel, &project); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT channel_id::text,project_id::text FROM channel_tasks WHERE id=$1 AND org_id=$2 AND deleted_at IS NULL AND NOT swarm_paused FOR UPDATE`, task, org).Scan(&channel, &project); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `UPDATE task_swarm_members m SET status='idle',brief=$5,updated_at=now()
@@ -115,7 +115,7 @@ func (s *Store) submitDelegation(ctx context.Context, org, task, worker, id stri
 	var parent string
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var channel, project *string
-		if err := tx.QueryRow(ctx, `SELECT channel_id::text,project_id::text FROM channel_tasks WHERE id=$1 AND org_id=$2 AND deleted_at IS NULL AND status NOT IN ('done','cancelled') FOR UPDATE`, task, org).Scan(&channel, &project); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT channel_id::text,project_id::text FROM channel_tasks WHERE id=$1 AND org_id=$2 AND deleted_at IS NULL FOR UPDATE`, task, org).Scan(&channel, &project); err != nil {
 			return err
 		}
 		var pending bool
@@ -171,7 +171,7 @@ func (m *SwarmMonitor) recoverResults(ctx context.Context) error {
 	if m.dispatcher == nil {
 		return nil
 	}
-	if err := m.recoverBlockedComments(ctx); err != nil {
+	if err := m.recoverTaskComments(ctx); err != nil {
 		return err
 	}
 	if err := m.recoverSteering(ctx); err != nil {
@@ -188,7 +188,7 @@ func (m *SwarmMonitor) recoverResults(ctx context.Context) error {
  (d.outcome IS NULL AND (d.started_at IS NULL OR d.answer_pending OR d.resume_pending) AND w.status='idle' AND p.status IN ('working','idle')))
  AND coalesce(d.last_notified_at,d.settled_at,d.created_at)<$1
  AND NOT t.swarm_paused AND t.deleted_at IS NULL AND c.deleted_at IS NULL
- AND t.status NOT IN ('blocked','done','cancelled') FOR UPDATE OF d SKIP LOCKED
+ FOR UPDATE OF d SKIP LOCKED
  ), leased AS (
  UPDATE swarm_delegations d SET last_notified_at=now() FROM ready r WHERE d.id=r.id
  RETURNING d.org_id,d.task_id,r.target,r.user_id)

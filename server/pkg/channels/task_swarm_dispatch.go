@@ -100,9 +100,6 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		d.logger.Warn("swarm dispatch: load task failed", "task_id", ev.TaskID, "err", err)
 		return
 	}
-	if isClosedTaskStatus(task.Status) && !(humanLead && task.Status == "blocked") {
-		return
-	}
 
 	// Capture previous consumed-message watermark before claiming so resumed
 	// turns send delta-only board updates without dropping messages that arrived
@@ -117,7 +114,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	// wakeup into pending_wakeup = TRUE; if it just finished between Claim and
 	// MarkPending, retry Claim once.
 	var requestAt *time.Time
-	if humanLead && task.Status == "blocked" {
+	if humanLead {
 		requestAt = &msg.CreatedAt
 	}
 	claimed, ok, claimErr := d.store.claimMemberTurn(ctx, ev.OrgID, ev.TaskID, member.ID, requestAt)
@@ -175,9 +172,6 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		}
 	}
 	b.WriteString("\n" + sharedWorkInstructions + "\n")
-	if humanLead && task.Status == "blocked" {
-		fmt.Fprintf(&b, "A human commented on blocked task %s. Respond to the latest request. Use channel_task_update for requested status changes. Do not resume the blocked work unless requested.\n", task.ID)
-	}
 	if len(swarm.Members) > 0 {
 		b.WriteString("\nSwarm Roster:\n")
 		for _, m := range swarm.Members {
@@ -415,36 +409,27 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		// Wake the Swarm Lead on worker failure so recoverable worker errors never
 		// silently deadlock the swarm (SRS-46a).
 		if member.Role != SwarmRoleLead {
-			latestClosed := false
-			if d.store.pool != nil {
-				var curStatus string
-				if qerr := d.store.pool.QueryRow(postCtx, `SELECT status FROM channel_tasks WHERE id = $1::uuid AND org_id = $2::uuid`, task.ID, ev.OrgID).Scan(&curStatus); qerr == nil {
-					latestClosed = isClosedTaskStatus(curStatus)
-				}
-			}
-			if !latestClosed {
-				if latestSwarm, serr := d.store.GetTaskSwarmInternal(postCtx, ev.OrgID, task.ID); serr == nil && !latestSwarm.Paused {
-					if latestSwarm.MaxTurns <= 0 || latestSwarm.TotalTurns < latestSwarm.MaxTurns {
-						for _, m := range latestSwarm.Members {
-							if (member.SupervisorID != "" && m.ID != member.SupervisorID) || (member.SupervisorID == "" && m.Role != SwarmRoleLead) || m.ID == member.ID {
-								continue
-							}
-							if m.Status == SwarmStatusPaused || m.Status == SwarmStatusDone {
-								break
-							}
-							leadID := m.ID
-							trigger := fmt.Sprintf("Worker @%s failed (%s). Inspect the error, retry or delegate to another worker, or mark the task blocked if unrecoverable.", member.Handle, replyBody)
-							go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
-								OrgID:          ev.OrgID,
-								TaskID:         task.ID,
-								MemberID:       leadID,
-								CallerUserID:   ev.CallerUserID,
-								CallerIsAdmin:  ev.CallerIsAdmin,
-								TriggerSummary: trigger,
-								PostFinalText:  false,
-							})
+			if latestSwarm, serr := d.store.GetTaskSwarmInternal(postCtx, ev.OrgID, task.ID); serr == nil && !latestSwarm.Paused {
+				if latestSwarm.MaxTurns <= 0 || latestSwarm.TotalTurns < latestSwarm.MaxTurns {
+					for _, m := range latestSwarm.Members {
+						if (member.SupervisorID != "" && m.ID != member.SupervisorID) || (member.SupervisorID == "" && m.Role != SwarmRoleLead) || m.ID == member.ID {
+							continue
+						}
+						if m.Status == SwarmStatusPaused || m.Status == SwarmStatusDone {
 							break
 						}
+						leadID := m.ID
+						trigger := fmt.Sprintf("Worker @%s failed (%s). Inspect the error, retry or delegate to another worker, or mark the task blocked if unrecoverable.", member.Handle, replyBody)
+						go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
+							OrgID:          ev.OrgID,
+							TaskID:         task.ID,
+							MemberID:       leadID,
+							CallerUserID:   ev.CallerUserID,
+							CallerIsAdmin:  ev.CallerIsAdmin,
+							TriggerSummary: trigger,
+							PostFinalText:  false,
+						})
+						break
 					}
 				}
 			}
@@ -489,18 +474,10 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		}
 	}
 
-	latestTaskClosed := false
-	if d.store.pool != nil {
-		var curStatus string
-		if qerr := d.store.pool.QueryRow(postCtx, `SELECT status FROM channel_tasks WHERE id = $1::uuid AND org_id = $2::uuid`, task.ID, ev.OrgID).Scan(&curStatus); qerr == nil {
-			latestTaskClosed = isClosedTaskStatus(curStatus)
-		}
-	}
-
 	// Always notify the Swarm Lead when a worker finishes an initial spawn turn
 	// or a follow-up turn delegated by the Lead, unless the worker already woke
-	// the Lead or the task is closed / at max turns.
-	if member.Role != SwarmRoleLead && member.DelegationID == "" && !latestTaskClosed {
+	// the Lead or the swarm reached its turn limit.
+	if member.Role != SwarmRoleLead && member.DelegationID == "" {
 		if latestSwarm, serr := d.store.GetTaskSwarmInternal(postCtx, ev.OrgID, task.ID); serr == nil && !latestSwarm.Paused {
 			if latestSwarm.MaxTurns <= 0 || latestSwarm.TotalTurns < latestSwarm.MaxTurns {
 				for _, m := range latestSwarm.Members {
@@ -541,8 +518,8 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	}
 
 	// If a wakeup arrived while this member was working, dispatch it immediately
-	// now that the member is idle (unless the task is terminal or swarm is paused/retired).
-	if hadPendingWakeup && updatedMember.Status == SwarmStatusIdle && !latestTaskClosed {
+	// now that the member is idle (unless the swarm is paused/retired).
+	if hadPendingWakeup && updatedMember.Status == SwarmStatusIdle {
 		if latestSwarm, serr := d.store.GetTaskSwarmInternal(postCtx, ev.OrgID, task.ID); serr == nil && !latestSwarm.Paused {
 			if latestSwarm.MaxTurns <= 0 || latestSwarm.TotalTurns < latestSwarm.MaxTurns {
 				summary := strings.TrimSpace(pendingNote)
@@ -562,17 +539,6 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 				})
 			}
 		}
-	}
-}
-
-// isClosedTaskStatus reports whether a task is in a terminal/closed state
-// where swarm peer wakeups should be suppressed.
-func isClosedTaskStatus(status string) bool {
-	switch normalizeBoardStatusSlug(status) {
-	case "done", "blocked", "cancelled":
-		return true
-	default:
-		return false
 	}
 }
 
@@ -656,14 +622,6 @@ func stripMarkdownCode(body string) string {
 func (d *AgentDispatcher) WakeSwarmPeersForMessage(ctx context.Context, orgID, taskID, callerUserID string, callerIsAdmin bool, msg TaskComment) {
 	if d == nil || d.store == nil || d.runner == nil {
 		return
-	}
-	if d.store.pool != nil && crypto.IsUUID(taskID) && crypto.IsUUID(orgID) {
-		var taskStatus string
-		if err := d.store.pool.QueryRow(ctx, `SELECT status FROM channel_tasks WHERE id = $1::uuid AND org_id = $2::uuid`, taskID, orgID).Scan(&taskStatus); err == nil {
-			if isClosedTaskStatus(taskStatus) {
-				return
-			}
-		}
 	}
 	swarm, err := d.store.GetTaskSwarmInternal(ctx, orgID, taskID)
 	if err != nil || swarm.Paused || len(swarm.Members) == 0 {

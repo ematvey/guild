@@ -255,7 +255,7 @@ func TestDesignATaskSwarmRosterSteeringDMsAndReview(t *testing.T) {
 		t.Fatalf("expected request_changes to wake lead %q, got %q", lead.Handle, got)
 	}
 
-	// Approve -> moves task to done and retires active swarm members.
+	// Approve -> moves task to done without retiring the team.
 	approveBody, _ := json.Marshal(map[string]any{"action": "approve"})
 	rec2 := httptest.NewRecorder()
 	mux.ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/api/v1/tasks/"+task.ID+"/review", bytes.NewReader(approveBody)))
@@ -267,19 +267,19 @@ func TestDesignATaskSwarmRosterSteeringDMsAndReview(t *testing.T) {
 		t.Fatalf("GetTaskSwarm: %v", err)
 	}
 	for _, m := range swarmState.Members {
-		if m.Status != channels.SwarmStatusDone {
-			t.Fatalf("expected retired member %s status=done, got %q", m.Handle, m.Status)
+		if m.Status == channels.SwarmStatusDone {
+			t.Fatalf("approval retired member %s, got %q", m.Handle, m.Status)
 		}
 	}
 }
 
-func TestWakeSwarmPeersIgnoresCodeMentionsAndClosedTasks(t *testing.T) {
+func TestWakeSwarmPeersIgnoresCodeMentionsAndRespectsMessagesInAnyColumn(t *testing.T) {
 	store, orgID, aliceID, _, _, profileID, channelID, _ := setupTasksFixture(t)
 	ctx := context.Background()
 
 	task, err := store.CreateTask(ctx, orgID, aliceID, false, channelID, channels.CreateTaskInput{
 		Title:       "Verify swarm peer wakeup guards",
-		Description: "Ensure backtick-quoted handles and closed tasks do not re-wake peers.",
+		Description: "Only real mentions and DMs wake peers.",
 		Status:      "in_progress",
 	})
 	if err != nil {
@@ -372,25 +372,33 @@ func TestWakeSwarmPeersIgnoresCodeMentionsAndClosedTasks(t *testing.T) {
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	beforeClosed := runner.count()
+	expectWorker := func(msg channels.TaskComment) {
+		t.Helper()
+		before := runner.count()
+		dispatcher.WakeSwarmPeersForMessage(ctx, orgID, task.ID, aliceID, false, msg)
+		waitForCount(t, runner, before+2)
+		if got := runner.snapshot()[before].Metadata["swarm_handle"]; got != w2.Handle {
+			t.Fatalf("expected worker, got %s", got)
+		}
+	}
 
-	// 3. Messages posted on a blocked or done task must NOT wake swarm members.
-	for _, closedStatus := range []string{"blocked", "done"} {
-		st := closedStatus
+	// Public mentions and DMs still reach the worker and its supervisor.
+	for _, column := range []string{"blocked", "done"} {
+		st := column
 		if _, err := store.UpdateTaskByID(ctx, orgID, aliceID, false, task.ID, channels.UpdateTaskPatch{Status: &st}); err != nil {
-			t.Fatalf("set status=%s: %v", closedStatus, err)
+			t.Fatalf("set status=%s: %v", column, err)
 		}
 
 		pubMsg, err := store.PostSwarmMessage(ctx, orgID, task.ID, channels.PostSwarmMessageInput{
 			ProfileID:      profileID,
 			SenderMemberID: lead.ID,
 			SenderHandle:   lead.Handle,
-			Body:           "@worker-2 please double check after " + closedStatus,
+			Body:           "@worker-2 please double check after " + column,
 		})
 		if err != nil {
-			t.Fatalf("PostSwarmMessage (%s): %v", closedStatus, err)
+			t.Fatalf("PostSwarmMessage (%s): %v", column, err)
 		}
-		dispatcher.WakeSwarmPeersForMessage(ctx, orgID, task.ID, aliceID, false, pubMsg)
+		expectWorker(pubMsg)
 
 		dmMsg, err := store.PostSwarmMessage(ctx, orgID, task.ID, channels.PostSwarmMessageInput{
 			ProfileID:         profileID,
@@ -398,17 +406,12 @@ func TestWakeSwarmPeersIgnoresCodeMentionsAndClosedTasks(t *testing.T) {
 			SenderHandle:      lead.Handle,
 			RecipientMemberID: w2.ID,
 			RecipientHandle:   w2.Handle,
-			Body:              "DM on " + closedStatus + " task",
+			Body:              "DM on " + column + " task",
 		})
 		if err != nil {
-			t.Fatalf("PostSwarmMessage DM (%s): %v", closedStatus, err)
+			t.Fatalf("PostSwarmMessage DM (%s): %v", column, err)
 		}
-		dispatcher.WakeSwarmPeersForMessage(ctx, orgID, task.ID, aliceID, false, dmMsg)
-
-		time.Sleep(100 * time.Millisecond)
-		if got := runner.count(); got != beforeClosed {
-			t.Fatalf("expected no wakeups when task status=%s, got %d total runs (beforeClosed=%d)", closedStatus, got, beforeClosed)
-		}
+		expectWorker(dmMsg)
 	}
 }
 
@@ -1143,14 +1146,14 @@ func TestInitialLeadCancellationAfterRetirement(t *testing.T) {
 	}
 }
 
-func TestBlockedTaskCommentWakesFinishedLead(t *testing.T) {
-	for _, route := range []string{"direct", "recovery"} {
-		t.Run(route, func(t *testing.T) {
-			testBlockedComment(t, route)
-		})
+func TestTaskCommentWakesFinishedLeadInAnyColumn(t *testing.T) {
+	for _, column := range []string{"blocked", "done", "cancelled", "in_progress"} {
+		for _, route := range []string{"direct", "recovery"} {
+			t.Run(column+"/"+route, func(t *testing.T) { testTaskComment(t, route, column) })
+		}
 	}
 }
-func testBlockedComment(t *testing.T, route string) {
+func testTaskComment(t *testing.T, route, column string) {
 	ctx := context.Background()
 	s, org, user, _, _, profile, ch, _ := setupTasksFixture(t)
 	check := func(err error) {
@@ -1163,14 +1166,14 @@ func testBlockedComment(t *testing.T, route string) {
 	check(err)
 	lead, err := s.EnsureSwarmLead(ctx, org, task.ID, profile, "")
 	check(err)
-	_, err = s.UpdateTaskByID(ctx, org, user, false, task.ID, channels.UpdateTaskPatch{Status: strPtr("blocked")})
+	_, err = s.UpdateTaskByID(ctx, org, user, false, task.ID, channels.UpdateTaskPatch{Status: strPtr(column)})
 	check(err)
 	_, err = s.UpdateSwarmMemberState(ctx, org, task.ID, lead.ID, "done", "", false)
 	check(err)
 	if _, ok, err := s.ClaimSwarmMemberForTurn(ctx, org, task.ID, lead.ID); err != nil || ok {
 		t.Fatalf("automatic claim: %v %v", ok, err)
 	}
-	comment, err := s.PostTaskComment(ctx, org, user, false, task.ID, "Please close it.")
+	comment, err := s.PostTaskComment(ctx, org, user, false, task.ID, "What did you find?")
 	check(err)
 	runner := &recordingSwarmRunner{}
 	d := channels.NewAgentDispatcher(s, nil, runner, nil)
@@ -1204,7 +1207,7 @@ func testBlockedComment(t *testing.T, route string) {
 	}
 	current, err := s.GetTaskByID(ctx, org, user, false, task.ID)
 	check(err)
-	if current.Status != "blocked" {
+	if current.Status != column {
 		t.Fatal("comment reopened task")
 	}
 }

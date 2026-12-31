@@ -145,5 +145,5 @@ func TestSharedWorkDiscoveryAndHandoff(t *testing.T) {
 	review := "needs_review"
 	_, err = s.UpdateTaskByID(ctx, org, user, false, task.ID, channels.UpdateTaskPatch{Status: &review})
 	check(err)
-	reject(second, input{Action: "work_create", Title: "Changed after review started"})
+	call(second, input{Action: "work_create", Title: "Changed after review started"})
 }

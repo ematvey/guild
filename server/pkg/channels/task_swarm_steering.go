@@ -70,12 +70,11 @@ func (h *Handler) handleSteerTaskSwarm(w http.ResponseWriter, r *http.Request) {
 	var recipients []string
 	err = db.WithTx(ctx, h.store.pool, func(tx pgx.Tx) error {
 		var current int64
-		var status string
 		var ch, project *string
-		if err := tx.QueryRow(ctx, `SELECT status,review_revision,channel_id::text,project_id::text FROM channel_tasks WHERE id=$1 AND org_id=$2 AND deleted_at IS NULL FOR UPDATE`, id, c.OrgID).Scan(&status, &current, &ch, &project); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT review_revision,channel_id::text,project_id::text FROM channel_tasks WHERE id=$1 AND org_id=$2 AND deleted_at IS NULL FOR UPDATE`, id, c.OrgID).Scan(&current, &ch, &project); err != nil {
 			return err
 		}
-		if current != *in.Revision || status == "done" || status == "cancelled" {
+		if current != *in.Revision {
 			return reviewChanged()
 		}
 		var err error
@@ -206,7 +205,7 @@ func (m *SwarmMonitor) recoverSteering(ctx context.Context) error {
  FROM swarm_steer_recipients r JOIN swarm_steers s USING(task_id,revision)
  JOIN channel_tasks t ON t.id=r.task_id JOIN task_swarm_members w ON w.id=r.member_id
  JOIN users u ON u.id=s.author_id AND u.org_id=t.org_id
- WHERE w.status='idle' AND r.claimed_turn IS NULL AND NOT t.swarm_paused AND t.status NOT IN ('blocked','done','cancelled')
+ WHERE w.status='idle' AND r.claimed_turn IS NULL AND NOT t.swarm_paused
  AND t.deleted_at IS NULL AND s.created_at<$1 ORDER BY w.id,s.revision DESC`, m.now().Add(-m.graceWindow))
 	if err != nil {
 		return err
@@ -232,15 +231,15 @@ func (m *SwarmMonitor) dispatchHumanRequests(ctx context.Context, events []Swarm
 }
 
 // A public comment and its task timestamp are written together. Recover only
-// plain, unanswered requests that are still the latest change on a blocked task.
+// plain, unanswered requests that are still the latest change on a task.
 // Explicit mentions and decision replies have their own recipients.
-func (m *SwarmMonitor) recoverBlockedComments(ctx context.Context) error {
+func (m *SwarmMonitor) recoverTaskComments(ctx context.Context) error {
 	rows, err := m.store.pool.Query(ctx, `SELECT t.org_id::text,t.id::text,w.id::text,u.id::text,u.role='admin',
  c.id::text,c.author_label,c.body,c.created_at
  FROM channel_tasks t JOIN task_swarm_members w ON w.task_id=t.id AND w.role='lead'
  JOIN channel_task_comments c ON c.task_id=t.id AND c.created_at=t.updated_at
  JOIN users u ON u.id=c.author_user_id AND u.org_id=t.org_id
- WHERE t.status='blocked' AND NOT t.swarm_paused AND t.deleted_at IS NULL
+ WHERE u.active AND NOT t.swarm_paused AND t.deleted_at IS NULL
  AND w.status IN ('idle','done') AND c.kind='comment' AND c.author_profile_id IS NULL
  AND c.parent_comment_id IS NULL AND c.recipient_member_id IS NULL AND position('@' in c.body)=0
  AND c.created_at > coalesce(w.last_consumed_message_at,w.created_at) AND c.created_at<$1`, m.now().Add(-m.graceWindow))

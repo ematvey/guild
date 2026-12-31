@@ -484,7 +484,7 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 			var allowed bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM task_swarm_members m JOIN channel_tasks t ON t.id=m.task_id
  WHERE m.org_id=$1 AND m.task_id=$2 AND m.id=$3 AND m.status IN ('working','idle')
- AND NOT t.swarm_paused AND t.status NOT IN ('done','blocked','cancelled')
+ AND NOT t.swarm_paused
  AND (t.assignee_type IS DISTINCT FROM 'swarm' OR EXISTS(SELECT 1 FROM agent_swarms a WHERE a.id=t.assignee_id AND a.org_id=t.org_id AND $4=ANY(a.participant_profile_ids))))`, orgID, taskID, in.SupervisorID, prof.ID).Scan(&allowed); err != nil {
 				return err
 			}
@@ -647,23 +647,19 @@ func (s *Store) claimMemberTurn(ctx context.Context, orgID, taskID, memberID str
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var channelID, projectID *string
 		var swarmPaused bool
-		var taskStatus string
+
 		if err := tx.QueryRow(ctx,
-			`SELECT channel_id::text, project_id::text, swarm_paused, status
+			`SELECT channel_id::text, project_id::text, swarm_paused
 			 FROM channel_tasks
 			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL FOR UPDATE`,
 			taskID, orgID,
-		).Scan(&channelID, &projectID, &swarmPaused, &taskStatus); err != nil {
+		).Scan(&channelID, &projectID, &swarmPaused); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return errNotFound("no such task")
 			}
 			return err
 		}
-		blockedReply := requestAt != nil && taskStatus == "blocked"
-		if requestAt != nil && !blockedReply {
-			return nil
-		}
-		if swarmPaused || (isClosedTaskStatus(taskStatus) && !blockedReply) {
+		if swarmPaused {
 			return nil
 		}
 
@@ -676,11 +672,12 @@ func (s *Store) claimMemberTurn(ctx context.Context, orgID, taskID, memberID str
 			     last_activity_at = now(),
 			     updated_at = now()
 			 WHERE id = $1 AND task_id = $2 AND org_id = $3
-			   AND status NOT IN ('working','paused') AND (status<>'done' OR $4)
-               AND (NOT $4 OR (role='lead' AND (last_consumed_message_at IS NULL OR last_consumed_message_at<$5)))
+			   AND status NOT IN ('working','paused')
+               AND (status <> 'done' OR ($4::timestamptz IS NOT NULL AND role='lead'))
+               AND ($4 IS NULL OR last_consumed_message_at IS NULL OR last_consumed_message_at < $4)
                AND (NOT EXISTS (SELECT 1 FROM swarm_delegations WHERE worker_id=$1)
                     OR EXISTS (SELECT 1 FROM swarm_delegations WHERE worker_id=$1 AND outcome IS NULL))`,
-			memberID, taskID, orgID, blockedReply, requestAt,
+			memberID, taskID, orgID, requestAt,
 		)
 		if err != nil {
 			return err
@@ -1306,43 +1303,8 @@ func (s *Store) MarkSwarmMemberFailedIfWorking(ctx context.Context, orgID, taskI
 	return updated, err
 }
 
-// RetireTaskSwarm marks all non-failed active workers on taskID as done and cancels active runs.
-func (s *Store) RetireTaskSwarm(ctx context.Context, orgID, taskID string) error {
-	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		var channelID, projectID *string
-		if err := tx.QueryRow(ctx,
-			`SELECT channel_id::text, project_id::text
-			 FROM channel_tasks
-			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
-			 FOR UPDATE`,
-			taskID, orgID,
-		).Scan(&channelID, &projectID); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
-			return err
-		}
-		if _, err := tx.Exec(ctx,
-			`UPDATE task_swarm_members
-			 SET status = 'done', pending_wakeup = FALSE, pending_wakeup_note = '', updated_at = now()
-			 WHERE task_id = $1 AND org_id = $2 AND status IN ('idle', 'working', 'paused')`,
-			taskID, orgID,
-		); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `UPDATE channel_tasks SET updated_at = now() WHERE id = $1 AND org_id = $2`, taskID, orgID); err != nil {
-			return err
-		}
-		return notifyTasksChanged(ctx, tx, orgID, channelID, projectID, taskID)
-	})
-	if err == nil {
-		s.cancelSwarmMemberRuns(orgID, taskID)
-	}
-	return err
-}
-
 // cancelSwarmMemberRuns best-effort cancels all active Restate turns bound to
-// swarm members of taskID so paused/retired/deleted/closed tasks never leak runs.
+// swarm members of taskID so paused/retired/deleted tasks never leak runs.
 func (s *Store) cancelSwarmMemberRuns(orgID, taskID string) {
 	if s == nil || s.runCanceller == nil || s.pool == nil || !crypto.IsUUID(taskID) {
 		return

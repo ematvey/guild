@@ -110,5 +110,14 @@ func TestSharedArtifacts(t *testing.T) {
 	}
 
 	check(review())
-	act(lead.ID, input{Action: "publish_artifact", Title: "Late change", Body: "Text"}, nil)
+	state, err := s.GetTaskSwarm(ctx, org, user, true, task.ID)
+	check(err)
+	var seen struct {
+		Revision int64 `json:"revision"`
+	}
+	check(json.Unmarshal(state.Review, &seen))
+	act(lead.ID, input{Action: "publish_artifact", Kind: "fact", Title: "Late change", Body: "Text"}, &next)
+	if _, err = s.UpdateTaskByID(ctx, org, user, false, task.ID, channels.UpdateTaskPatch{Status: strPtr("done"), ReviewAction: "approve", ReviewRevision: &seen.Revision}); err == nil {
+		t.Fatal("approved a superseded snapshot")
+	}
 }

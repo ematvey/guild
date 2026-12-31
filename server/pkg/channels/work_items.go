@@ -32,17 +32,17 @@ func (s *Store) CollaborateWork(ctx context.Context, org, task, member string, i
 	var result json.RawMessage
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var channel, project *string
-		var status, handle string
+		var handle string
 		var paused bool
-		err := tx.QueryRow(ctx, `SELECT channel_id::text,project_id::text,status,swarm_paused
- FROM channel_tasks WHERE id=$1 AND org_id=$2 AND deleted_at IS NULL FOR UPDATE`, task, org).Scan(&channel, &project, &status, &paused)
+		err := tx.QueryRow(ctx, `SELECT channel_id::text,project_id::text,swarm_paused
+ FROM channel_tasks WHERE id=$1 AND org_id=$2 AND deleted_at IS NULL FOR UPDATE`, task, org).Scan(&channel, &project, &paused)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("no such task")
 		}
 		if err != nil {
 			return err
 		}
-		if paused || isClosedTaskStatus(status) {
+		if paused {
 			return errBadRequest("Task is not active")
 		}
 		err = tx.QueryRow(ctx, `SELECT handle FROM task_swarm_members
@@ -56,9 +56,6 @@ func (s *Store) CollaborateWork(ctx context.Context, org, task, member string, i
 		if in.Action == "work_list" {
 			return tx.QueryRow(ctx, "SELECT "+workSnapshotSQL, task).Scan(&result)
 		}
-		if status == "needs_review" {
-			return errConflict("in_review", "Return the Task to active work before changing shared work")
-		}
 		var id string
 		if in.Action == "work_create" {
 			id, err = discoverWork(ctx, tx, task, handle, in)
@@ -71,7 +68,7 @@ func (s *Store) CollaborateWork(ctx context.Context, org, task, member string, i
 		if err := tx.QueryRow(ctx, `SELECT to_jsonb(w) - 'task_id' FROM swarm_work_snapshot w WHERE task_id=$1 AND id=$2`, task, id).Scan(&result); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE channel_tasks SET updated_at=now() WHERE id=$1`, task); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE channel_tasks SET updated_at=now(),review_revision=review_revision+1 WHERE id=$1`, task); err != nil {
 			return err
 		}
 		return notifyTasksChanged(ctx, tx, org, channel, project, task)

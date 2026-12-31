@@ -1275,7 +1275,7 @@ func (s *Store) ReserveSubagentRun(
 			var active bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM task_swarm_members m JOIN channel_tasks t ON t.id=m.task_id
 				WHERE m.id=$1 AND t.id=$2 AND m.status IN ('idle','working') AND NOT t.swarm_paused
-				AND t.deleted_at IS NULL AND t.status NOT IN ('blocked','done','cancelled'))`, swarmMember, swarmTask).Scan(&active); err != nil {
+				AND t.deleted_at IS NULL)`, swarmMember, swarmTask).Scan(&active); err != nil {
 				return err
 			}
 			if !active {

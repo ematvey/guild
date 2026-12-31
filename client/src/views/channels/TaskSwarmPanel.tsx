@@ -95,7 +95,7 @@ export function TaskReviewBar({ task, swarm }: { task: ChannelTask; swarm: TaskS
     r.recipients.some((m) => m.turn === null && m.status !== "done" && m.status !== "failed"),
   );
   const changed = base !== null && revision !== base;
-  const steering = eligible.length > 0 && task.status !== "done" && task.status !== "cancelled";
+  const steering = eligible.length > 0;
   const reviewable = task.status === "needs_review";
   if (!steering && !reviewable && !assignments.length && !revisions.length) return null;
   async function submit(action: "steer" | "approve" | "request_changes") {

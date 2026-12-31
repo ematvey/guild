@@ -32,11 +32,11 @@ func (s *Store) CollaborateArtifacts(ctx context.Context, org, task, member stri
 	var result json.RawMessage
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var channel, project *string
-		var handle, role, status string
+		var handle, role string
 		// Match review's lock order so a decision cannot race an amendment.
-		err := tx.QueryRow(ctx, `SELECT channel_id::text,project_id::text,status FROM channel_tasks
+		err := tx.QueryRow(ctx, `SELECT channel_id::text,project_id::text FROM channel_tasks
   WHERE id=$1 AND org_id=$2 AND deleted_at IS NULL AND NOT swarm_paused
-  AND status NOT IN ('blocked','done','cancelled') FOR UPDATE`, task, org).Scan(&channel, &project, &status)
+  FOR UPDATE`, task, org).Scan(&channel, &project)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errBadRequest("An active Task is required.")
 		}
@@ -54,9 +54,6 @@ func (s *Store) CollaborateArtifacts(ctx context.Context, org, task, member stri
 
 		if in.Action == "list_artifacts" {
 			return tx.QueryRow(ctx, "SELECT "+artifactSnapshotSQL, task).Scan(&result)
-		}
-		if status == "needs_review" {
-			return errConflict("in_review", "Return the Task to active work before changing artifacts.")
 		}
 		id := in.ArtifactID
 		if in.Action == "resolve_dispute" {
@@ -123,7 +120,7 @@ func (s *Store) CollaborateArtifacts(ctx context.Context, org, task, member stri
 		if err = tx.QueryRow(ctx, `SELECT `+artifactObjectSQL+` FROM swarm_artifact_versions a WHERE task_id=$1 AND id=$2 ORDER BY revision DESC LIMIT 1`, task, id).Scan(&result); err != nil {
 			return err
 		}
-		if _, err = tx.Exec(ctx, `UPDATE channel_tasks SET updated_at=now() WHERE id=$1`, task); err != nil {
+		if _, err = tx.Exec(ctx, `UPDATE channel_tasks SET updated_at=now(),review_revision=review_revision+1 WHERE id=$1`, task); err != nil {
 			return err
 		}
 		return notifyTasksChanged(ctx, tx, org, channel, project, task)
