@@ -429,9 +429,36 @@ func (h *Handler) callTaskSwarmSetStatus(ctx context.Context, actor *ActorIdenti
 	if status == "idle" && target.Status != "paused" && target.Status != "idle" {
 		return toolError("only paused workers can resume")
 	}
-	updated, err := h.deps.TaskSwarm.UpdateSwarmMemberState(ctx, actor.OrgID, taskID, target.ID, status, "", false)
+	type swarmStateWithWakeups interface {
+		UpdateSwarmMemberStateWithWakeups(ctx context.Context, orgID, taskID, memberID, status, chatID string, incrementTurn bool) (channels.TaskSwarmMember, []channels.SwarmResumeWakeup, error)
+	}
+	var updated channels.TaskSwarmMember
+	var wakeups []channels.SwarmResumeWakeup
+	if sww, ok := h.deps.TaskSwarm.(swarmStateWithWakeups); ok {
+		updated, wakeups, err = sww.UpdateSwarmMemberStateWithWakeups(ctx, actor.OrgID, taskID, target.ID, status, "", false)
+	} else {
+		updated, err = h.deps.TaskSwarm.UpdateSwarmMemberState(ctx, actor.OrgID, taskID, target.ID, status, "", false)
+	}
 	if err != nil {
 		return toolError("failed to update swarm member status: " + err.Error())
+	}
+	if status == channels.SwarmStatusIdle && h.deps.SwarmDispatch != nil {
+		isAdmin := strings.EqualFold(strings.TrimSpace(actor.Role), "admin")
+		for _, w := range wakeups {
+			note := strings.TrimSpace(w.Note)
+			if note == "" {
+				note = "Swarm member resumed after being paused. Continue your work on the task."
+			}
+			go h.deps.SwarmDispatch.DispatchSwarmMember(context.Background(), channels.SwarmDispatchEvent{
+				OrgID:          actor.OrgID,
+				TaskID:         taskID,
+				MemberID:       w.MemberID,
+				CallerUserID:   actor.UserID,
+				CallerIsAdmin:  isAdmin,
+				TriggerSummary: note,
+				PostFinalText:  w.Role == channels.SwarmRoleLead,
+			})
+		}
 	}
 	return toolJSON(map[string]any{"member": updated})
 }

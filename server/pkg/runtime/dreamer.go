@@ -105,11 +105,17 @@ func (d *Dreamer) RunDream(ctx context.Context, orgID, profileID, trigger string
 		return nil, ErrConflict("dream_in_progress", "a memory consolidation pass is already running for this agent")
 	}
 
+	finishRun := func(status, summary string, changed []string, evidenceCount int, errMsg string, cursor time.Time) (*AgentDreamRun, error) {
+		finCtx, finCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer finCancel()
+		return d.store.FinishDreamRun(finCtx, run.ID, profileID, status, summary, changed, evidenceCount, errMsg, cursor)
+	}
+
 	if len(evidence) == 0 {
-		return d.store.FinishDreamRun(ctx, run.ID, profileID, "skipped", "No recent activity since last consolidation.", nil, 0, "", now)
+		return finishRun("skipped", "No recent activity since last consolidation.", nil, 0, "", now)
 	}
 	if d.completer == nil {
-		return d.store.FinishDreamRun(ctx, run.ID, profileID, "failed", "", nil, len(evidence), "LLM gateway completer unavailable", now)
+		return finishRun("failed", "", nil, len(evidence), "LLM gateway completer unavailable", now)
 	}
 
 	var (
@@ -119,7 +125,7 @@ func (d *Dreamer) RunDream(ctx context.Context, orgID, profileID, trigger string
 	for attempt := 0; attempt < 2; attempt++ {
 		existingFiles, err := d.store.ListAgentMemoryFiles(ctx, profileID)
 		if err != nil {
-			return d.store.FinishDreamRun(ctx, run.ID, profileID, "failed", "", nil, len(evidence), err.Error(), now)
+			return finishRun("failed", "", nil, len(evidence), err.Error(), now)
 		}
 		expectedSnapshot := make(map[string]time.Time, len(existingFiles))
 		for _, f := range existingFiles {
@@ -143,12 +149,12 @@ func (d *Dreamer) RunDream(ctx context.Context, orgID, profileID, trigger string
 
 		raw, err := d.completer.CompleteDream(ctx, orgID, profile.ModelRoute, dreamSystemPrompt, userPrompt.String())
 		if err != nil {
-			return d.store.FinishDreamRun(ctx, run.ID, profileID, "failed", "", nil, len(evidence), err.Error(), now)
+			return finishRun("failed", "", nil, len(evidence), err.Error(), now)
 		}
 
 		patch, err = parseDreamPatch(raw)
 		if err != nil {
-			return d.store.FinishDreamRun(ctx, run.ID, profileID, "failed", "", nil, len(evidence), fmt.Sprintf("invalid dream output: %v", err), now)
+			return finishRun("failed", "", nil, len(evidence), fmt.Sprintf("invalid dream output: %v", err), now)
 		}
 
 		upserts := make([]DreamMemoryUpsert, 0, len(patch.Upsert))
@@ -166,7 +172,7 @@ func (d *Dreamer) RunDream(ctx context.Context, orgID, profileID, trigger string
 		}
 		if err != nil {
 			d.logger.Warn("dream memory patch failed", "profile_id", profileID, "error", err)
-			return d.store.FinishDreamRun(ctx, run.ID, profileID, "failed", "", nil, len(evidence), fmt.Sprintf("apply dream patch: %v", err), now)
+			return finishRun("failed", "", nil, len(evidence), fmt.Sprintf("apply dream patch: %v", err), now)
 		}
 		break
 	}
@@ -183,7 +189,7 @@ func (d *Dreamer) RunDream(ctx context.Context, orgID, profileID, trigger string
 	if len(evidence) > 0 {
 		cursor = evidence[len(evidence)-1].Timestamp
 	}
-	return d.store.FinishDreamRun(ctx, run.ID, profileID, "completed", summary, changed, len(evidence), "", cursor)
+	return finishRun("completed", summary, changed, len(evidence), "", cursor)
 }
 
 func parseDreamPatch(raw string) (*dreamPatch, error) {

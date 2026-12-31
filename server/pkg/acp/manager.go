@@ -97,10 +97,11 @@ type SessionManager struct {
 	factory CommandFactory
 	idleTTL time.Duration
 
-	mu         sync.Mutex
-	sessions   map[string]*managedSession
-	stopReaper chan struct{}
-	stopOnce   sync.Once
+	mu            sync.Mutex
+	sessions      map[string]*managedSession
+	pendingSteers map[string][]string
+	stopReaper    chan struct{}
+	stopOnce      sync.Once
 }
 
 // NewSessionManager creates a SessionManager. If factory is nil, ResolveAgentCommand is used.
@@ -109,10 +110,11 @@ func NewSessionManager(factory CommandFactory) *SessionManager {
 		factory = ResolveAgentCommand
 	}
 	m := &SessionManager{
-		factory:    factory,
-		idleTTL:    defaultIdleSessionTTL,
-		sessions:   make(map[string]*managedSession),
-		stopReaper: make(chan struct{}),
+		factory:       factory,
+		idleTTL:       defaultIdleSessionTTL,
+		sessions:      make(map[string]*managedSession),
+		pendingSteers: make(map[string][]string),
+		stopReaper:    make(chan struct{}),
 	}
 	go m.reapIdleLoop()
 	return m
@@ -353,6 +355,7 @@ func (m *SessionManager) Run(
 func (m *SessionManager) Cancel(chatID string) error {
 	m.mu.Lock()
 	sess := m.sessions[chatID]
+	delete(m.pendingSteers, chatID)
 	m.mu.Unlock()
 	if sess == nil {
 		return nil
@@ -371,6 +374,8 @@ func (m *SessionManager) Cancel(chatID string) error {
 
 // Steer queues a steering message on chatID's active ACP session and cancels
 // the in-flight prompt so the session immediately resumes with the steer text.
+// If ACP session initialization is still underway, the steer is buffered and
+// attached as soon as the session registers.
 func (m *SessionManager) Steer(chatID, text string) error {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -378,10 +383,12 @@ func (m *SessionManager) Steer(chatID, text string) error {
 	}
 	m.mu.Lock()
 	sess := m.sessions[chatID]
-	m.mu.Unlock()
 	if sess == nil {
-		return fmt.Errorf("no active ACP session for chat %s", chatID)
+		m.pendingSteers[chatID] = append(m.pendingSteers[chatID], text)
+		m.mu.Unlock()
+		return nil
 	}
+	m.mu.Unlock()
 	sess.steerMu.Lock()
 	sess.steerQueue = append(sess.steerQueue, text)
 	sess.steerMu.Unlock()
@@ -573,6 +580,12 @@ func (m *SessionManager) acquireSession(ctx context.Context, opts RunOptions, cw
 	}
 	m.mu.Lock()
 	m.sessions[opts.ChatID] = sess
+	if buffered := m.pendingSteers[opts.ChatID]; len(buffered) > 0 {
+		delete(m.pendingSteers, opts.ChatID)
+		sess.steerMu.Lock()
+		sess.steerQueue = append(sess.steerQueue, buffered...)
+		sess.steerMu.Unlock()
+	}
 	m.mu.Unlock()
 	return sess, resumed, nil
 }
