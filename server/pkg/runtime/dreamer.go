@@ -86,12 +86,12 @@ func (d *Dreamer) RunDream(ctx context.Context, orgID, profileID, trigger string
 	}
 	now := time.Now().UTC()
 
-	evidence, err := d.store.GatherDreamEvidence(ctx, orgID, profileID, since, 30)
+	evidence, totalEvents, err := d.store.GatherDreamEvidenceWithTotal(ctx, orgID, profileID, since, 30)
 	if err != nil {
 		return nil, err
 	}
 	minEvents := max(1, profile.DreamMinEvents)
-	if trigger == "auto" && len(evidence) < minEvents {
+	if trigger == "auto" && totalEvents < minEvents {
 		_ = d.store.TouchLastDreamAt(ctx, profileID)
 		return nil, nil
 	}

@@ -658,16 +658,8 @@ func NewApp(
 		turnRuntime, execution = adapter, adapter
 	}
 	rtHandler := runtime.NewHandler(execution, rtStore, threadsStore).WithSkipGetRunRoute()
-	var memoryGit *runtime.MemoryGitService
-	if objects != nil {
-		memoryGit = runtime.NewMemoryGitService(rtStore, objects)
-		rtHandler.WithMemoryGit(memoryGit)
-	}
 	if spacesGWAdapter != nil {
 		dreamer := runtime.NewDreamer(rtStore, spacesGWAdapter, slog.Default())
-		if memoryGit != nil {
-			dreamer.WithMemoryGit(memoryGit)
-		}
 		rtHandler.WithDreamer(dreamer)
 		dreamer.StartBackgroundLoop(context.Background())
 	}

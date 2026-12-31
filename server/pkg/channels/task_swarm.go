@@ -341,8 +341,8 @@ func (s *Store) LookupSwarmLead(ctx context.Context, orgID, taskID string) (*Tas
 		`SELECT `+taskSwarmMemberWithTitleSelect+`
 		 FROM task_swarm_members m
 		 LEFT JOIN profiles p ON p.id = m.profile_id
-		 WHERE m.org_id = $1 AND m.task_id = $2 AND m.role = 'lead'
-		 ORDER BY m.created_at ASC
+		 WHERE m.org_id = $1 AND m.task_id = $2 AND m.role = 'lead' AND m.status <> 'removed'
+		 ORDER BY m.created_at DESC
 		 LIMIT 1`,
 		orgID, taskID,
 	))

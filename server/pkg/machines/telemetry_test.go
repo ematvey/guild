@@ -201,4 +201,22 @@ func TestSelectCompatibleMachine(t *testing.T) {
 	if !strings.Contains(err.Error(), `machine "cpu-pool" does not have a healthy "agy" harness`) {
 		t.Fatalf("unexpected error: %v", err)
 	}
+
+	// 8. Machines at MaxConcurrentRuns capacity are skipped and rejected when none have capacity.
+	capped := []MachineCandidate{
+		{
+			MachineID:         "mach-cap-1",
+			Label:             "Cap 1",
+			Pool:              "gpu-pool",
+			MaxConcurrentRuns: 1,
+			Harnesses:         []HarnessHealth{{Harness: "pi", Installed: true, Status: HarnessStatusHealthy, Models: []string{"m1"}}},
+			Telemetry:         MachineTelemetry{ActiveRuns: 1},
+		},
+	}
+	if _, err := SelectCompatibleMachine(capped, "mach-cap-1", "gpu-pool", "pi", func(string) bool { return true }); err == nil || !strings.Contains(err.Error(), "capacity") {
+		t.Fatalf("expected capacity error for saturated machine, got: %v", err)
+	}
+	if _, err := SelectCompatibleMachine(capped, "", "", "pi", func(string) bool { return true }); err == nil || !strings.Contains(err.Error(), "capacity") {
+		t.Fatalf("expected capacity error when all compatible machines are saturated, got: %v", err)
+	}
 }

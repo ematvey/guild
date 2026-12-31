@@ -1189,7 +1189,14 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 		}
 	}
 
+	resetSwarmBinding := updateSwarmInstanceSlug && newSwarmInstanceSlug != ""
+	if resetSwarmBinding && !updateChat {
+		updateChat = true
+		newChatID = nil
+	}
+
 	var updated ChannelTask
+	var retiredSwarmChatIDs []string
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		newAssigneeLabel := ""
 		if resolvedSwarm != nil {
@@ -1287,6 +1294,25 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 		}
 		if err != nil {
 			return err
+		}
+		if resetSwarmBinding {
+			rows, qErr := tx.Query(ctx,
+				`UPDATE task_swarm_members
+				 SET status = 'removed', updated_at = now()
+				 WHERE org_id = $1 AND task_id = $2 AND status <> 'removed'
+				 RETURNING COALESCE(chat_id::text, '')`,
+				orgID, t.ID,
+			)
+			if qErr != nil {
+				return qErr
+			}
+			for rows.Next() {
+				var cid string
+				if sErr := rows.Scan(&cid); sErr == nil && crypto.IsUUID(cid) {
+					retiredSwarmChatIDs = append(retiredSwarmChatIDs, cid)
+				}
+			}
+			rows.Close()
 		}
 		recordEventTx := func(body string) error {
 			if strings.TrimSpace(patch.ActorProfileID) != "" {
@@ -1449,6 +1475,17 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 	})
 	if err != nil {
 		return nil, err
+	}
+	if len(retiredSwarmChatIDs) > 0 && s.runCanceller != nil {
+		canceller := s.runCanceller
+		chatIDs := retiredSwarmChatIDs
+		go func() {
+			cancelCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			for _, cid := range chatIDs {
+				canceller(cancelCtx, orgID, cid)
+			}
+		}()
 	}
 	if existing.Status != updated.Status && isClosedTaskStatus(updated.Status) {
 		_ = s.RetireTaskSwarm(ctx, orgID, taskID)

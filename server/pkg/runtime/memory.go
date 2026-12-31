@@ -370,6 +370,14 @@ type DreamEvidenceItem struct {
 // and org-visible channel thread subscriptions). Private member conversations
 // and private channel/project threads are never included in shared profile memory.
 func (s *Store) GatherDreamEvidence(ctx context.Context, orgID, profileID string, since time.Time, limit int) ([]DreamEvidenceItem, error) {
+	items, _, err := s.GatherDreamEvidenceWithTotal(ctx, orgID, profileID, since, limit)
+	return items, err
+}
+
+// GatherDreamEvidenceWithTotal loads up to limit compact evidence items for the
+// Dreamer prompt AND returns the total count of eligible activity events since
+// cursor so dream_min_events thresholds above limit are evaluated accurately.
+func (s *Store) GatherDreamEvidenceWithTotal(ctx context.Context, orgID, profileID string, since time.Time, limit int) ([]DreamEvidenceItem, int, error) {
 	if limit <= 0 || limit > 40 {
 		limit = 30
 	}
@@ -451,7 +459,8 @@ func (s *Store) GatherDreamEvidence(ctx context.Context, orgID, profileID string
 			  )
 		)
 		SELECT e.type, e.created_at,
-		       left(regexp_replace(trim(COALESCE(e.payload->>'text', e.payload->>'content', '')), '\s+', ' ', 'g'), 700) AS snippet
+		       left(regexp_replace(trim(COALESCE(e.payload->>'text', e.payload->>'content', '')), '\s+', ' ', 'g'), 700) AS snippet,
+		       COUNT(*) OVER()::int AS total_count
 		FROM thread_events e
 		JOIN target_chats tc ON tc.id = e.chat_id
 		WHERE e.type IN ('user_message', 'assistant_message')
@@ -462,19 +471,24 @@ func (s *Store) GatherDreamEvidence(ctx context.Context, orgID, profileID string
 		orgID, profileID, since, limit,
 	)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 
 	out := make([]DreamEvidenceItem, 0, limit)
+	totalCount := 0
 	for rows.Next() {
 		var item DreamEvidenceItem
-		if err := rows.Scan(&item.Kind, &item.Timestamp, &item.Snippet); err != nil {
-			return nil, err
+		var rowTotal int
+		if err := rows.Scan(&item.Kind, &item.Timestamp, &item.Snippet, &rowTotal); err != nil {
+			return nil, 0, err
+		}
+		if rowTotal > totalCount {
+			totalCount = rowTotal
 		}
 		out = append(out, item)
 	}
-	return out, rows.Err()
+	return out, totalCount, rows.Err()
 }
 
 func truncateUTF8Bytes(s string, maxBytes int) string {

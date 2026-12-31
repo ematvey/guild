@@ -126,7 +126,8 @@ type RunRequest struct {
 	Attachments     []acp.ContentBlock    `json:"attachments,omitempty"`
 	WorkingDir      string                `json:"working_dir,omitempty"`
 	MCPServers      []acp.MCPServerConfig `json:"mcp_servers,omitempty"`
-	TimeoutMs       int                   `json:"timeout_ms,omitempty"`
+	TimeoutMs         int                   `json:"timeout_ms,omitempty"`
+	MaxConcurrentRuns int                   `json:"max_concurrent_runs,omitempty"`
 }
 
 // RunResponse carries the external harness output and session identifier.
@@ -172,6 +173,11 @@ func (s *HarnessSupervisor) RunStream(
 	now := time.Now().UTC()
 
 	s.mu.Lock()
+	if req.MaxConcurrentRuns > 0 && s.activeRuns >= req.MaxConcurrentRuns {
+		cur := s.activeRuns
+		s.mu.Unlock()
+		return acp.RunResult{}, fmt.Errorf("executor at maximum concurrent run capacity (%d/%d active runs)", cur, req.MaxConcurrentRuns)
+	}
 	s.activeRuns++
 	if s.runs == nil {
 		s.runs = make(map[string]*machines.ActiveRunProbe)

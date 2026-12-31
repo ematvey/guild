@@ -420,11 +420,12 @@ func HarnessIsHealthy(harnesses []HarnessHealth, harness string) (HarnessHealth,
 
 // MachineCandidate is the minimal machine record evaluated by SelectCompatibleMachine.
 type MachineCandidate struct {
-	MachineID string
-	Label     string
-	Pool      string
-	Harnesses []HarnessHealth
-	Telemetry MachineTelemetry
+	MachineID         string
+	Label             string
+	Pool              string
+	MaxConcurrentRuns int
+	Harnesses         []HarnessHealth
+	Telemetry         MachineTelemetry
 }
 
 func candidateMatchesPool(c MachineCandidate, poolOrMachine string) bool {
@@ -479,6 +480,7 @@ func SelectCompatibleMachine(
 	bestScore := -1e9
 	var matchedPoolOffline bool
 	var matchedPoolReason string
+	var matchedAtCapacity bool
 
 	for _, c := range candidates {
 		if !candidateMatchesPool(c, poolOrMachine) {
@@ -503,6 +505,10 @@ func SelectCompatibleMachine(
 				score = *h.RemainingPct
 			}
 		}
+		if c.MaxConcurrentRuns > 0 && c.Telemetry.ActiveRuns >= c.MaxConcurrentRuns {
+			matchedAtCapacity = true
+			continue
+		}
 		if preferredMachineID != "" && c.MachineID == preferredMachineID {
 			return c.MachineID, nil
 		}
@@ -516,6 +522,13 @@ func SelectCompatibleMachine(
 
 	if bestID != "" {
 		return bestID, nil
+	}
+
+	if matchedAtCapacity {
+		if poolOrMachine != "" {
+			return "", fmt.Errorf("machine %q is at maximum concurrent run capacity", poolOrMachine)
+		}
+		return "", errors.New("all compatible team machines are at maximum concurrent run capacity")
 	}
 
 	if poolOrMachine != "" {
@@ -556,11 +569,12 @@ func (s *Store) SelectTeamExecutorForHarness(
 			label = *ex.Label
 		}
 		candidates = append(candidates, MachineCandidate{
-			MachineID: ex.MachineID,
-			Label:     label,
-			Pool:      ex.Pool,
-			Harnesses: ex.Harnesses,
-			Telemetry: ex.Telemetry,
+			MachineID:         ex.MachineID,
+			Label:             label,
+			Pool:              ex.Pool,
+			MaxConcurrentRuns: ex.MaxConcurrentRuns,
+			Harnesses:         ex.Harnesses,
+			Telemetry:         ex.Telemetry,
 		})
 		byID[ex.MachineID] = ex
 	}

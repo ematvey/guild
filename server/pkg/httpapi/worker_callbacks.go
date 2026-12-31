@@ -845,6 +845,7 @@ func registerExternalHarnessCallbacks(
 	}
 	var activeMu sync.Mutex
 	activeRuns := make(map[string]*activeExternalHarnessRun) // chatID -> active run
+	machineInFlight := make(map[string]int)                  // machineID -> reserved slots
 
 	lookupActive := func(chatID string) *activeExternalHarnessRun {
 		activeMu.Lock()
@@ -899,18 +900,19 @@ func registerExternalHarnessCallbacks(
 		}
 	}
 
-	resolveMachine := func(ctx context.Context, orgID, userID, preferredMachineID, poolName, harness string, headless bool) (string, error) {
+	resolveAndReserveMachine := func(ctx context.Context, orgID, userID, preferredMachineID, poolName, harness string, headless bool) (string, int, func(), error) {
+		noop := func() {}
 		if liveHub == nil {
-			return "", errors.New("live hub is unavailable")
+			return "", 0, noop, errors.New("live hub is unavailable")
 		}
 		if pool == nil {
 			if preferredMachineID != "" && liveHub.MachineOnline(preferredMachineID) {
-				return preferredMachineID, nil
+				return preferredMachineID, 0, noop, nil
 			}
 			if strings.TrimSpace(poolName) != "" {
-				return "", fmt.Errorf("machine %q does not have a healthy %q harness", strings.TrimSpace(poolName), strings.TrimSpace(harness))
+				return "", 0, noop, fmt.Errorf("machine %q does not have a healthy %q harness", strings.TrimSpace(poolName), strings.TrimSpace(harness))
 			}
-			return "", fmt.Errorf("no online machine has a healthy %q harness", strings.TrimSpace(harness))
+			return "", 0, noop, fmt.Errorf("no online machine has a healthy %q harness", strings.TrimSpace(harness))
 		}
 		const orgTeamAccessSQL = `(
 			cardinality(m.allowed_teams) = 0 OR EXISTS (
@@ -927,6 +929,7 @@ func registerExternalHarnessCallbacks(
 			if hasUser {
 				query = `
 					SELECT m.machine_id, COALESCE(m.label, ''), COALESCE(m.pool, ''),
+					       COALESCE(m.max_concurrent_runs, 0),
 					       COALESCE(m.harness_status_json, '[]'::jsonb),
 					       COALESCE(m.telemetry_json, '{}'::jsonb)
 					FROM machines m
@@ -938,6 +941,7 @@ func registerExternalHarnessCallbacks(
 			} else {
 				query = `
 					SELECT m.machine_id, COALESCE(m.label, ''), COALESCE(m.pool, ''),
+					       COALESCE(m.max_concurrent_runs, 0),
 					       COALESCE(m.harness_status_json, '[]'::jsonb),
 					       COALESCE(m.telemetry_json, '{}'::jsonb)
 					FROM machines m
@@ -949,10 +953,11 @@ func registerExternalHarnessCallbacks(
 			}
 		} else {
 			if !hasUser {
-				return "", errors.New("user_id is required for interactive machine resolution")
+				return "", 0, noop, errors.New("user_id is required for interactive machine resolution")
 			}
 			query = `
 				SELECT m.machine_id, COALESCE(m.label, ''), COALESCE(m.pool, ''),
+				       COALESCE(m.max_concurrent_runs, 0),
 				       COALESCE(m.harness_status_json, '[]'::jsonb),
 				       COALESCE(m.telemetry_json, '{}'::jsonb)
 				FROM machines m
@@ -966,15 +971,16 @@ func registerExternalHarnessCallbacks(
 		}
 		rows, err := pool.Query(ctx, query, args...)
 		if err != nil {
-			return "", err
+			return "", 0, noop, err
 		}
 		defer rows.Close()
 
 		candidates := make([]machines.MachineCandidate, 0)
+		limitsByID := make(map[string]int)
 		for rows.Next() {
 			var c machines.MachineCandidate
 			var harRaw, telRaw []byte
-			if scanErr := rows.Scan(&c.MachineID, &c.Label, &c.Pool, &harRaw, &telRaw); scanErr != nil {
+			if scanErr := rows.Scan(&c.MachineID, &c.Label, &c.Pool, &c.MaxConcurrentRuns, &harRaw, &telRaw); scanErr != nil {
 				continue
 			}
 			if len(harRaw) > 0 && string(harRaw) != "null" {
@@ -983,12 +989,38 @@ func registerExternalHarnessCallbacks(
 			if len(telRaw) > 0 && string(telRaw) != "null" {
 				_ = json.Unmarshal(telRaw, &c.Telemetry)
 			}
+			limitsByID[c.MachineID] = c.MaxConcurrentRuns
 			candidates = append(candidates, c)
 		}
 		if err := rows.Err(); err != nil {
-			return "", err
+			return "", 0, noop, err
 		}
-		return machines.SelectCompatibleMachine(candidates, preferredMachineID, poolName, harness, liveHub.MachineOnline)
+		activeMu.Lock()
+		for i := range candidates {
+			if inFlight := machineInFlight[candidates[i].MachineID]; inFlight > candidates[i].Telemetry.ActiveRuns {
+				candidates[i].Telemetry.ActiveRuns = inFlight
+			}
+		}
+		chosenID, selErr := machines.SelectCompatibleMachine(candidates, preferredMachineID, poolName, harness, liveHub.MachineOnline)
+		if selErr != nil {
+			activeMu.Unlock()
+			return "", 0, noop, selErr
+		}
+		machineInFlight[chosenID]++
+		activeMu.Unlock()
+		var releaseOnce sync.Once
+		release := func() {
+			releaseOnce.Do(func() {
+				activeMu.Lock()
+				if machineInFlight[chosenID] > 1 {
+					machineInFlight[chosenID]--
+				} else {
+					delete(machineInFlight, chosenID)
+				}
+				activeMu.Unlock()
+			})
+		}
+		return chosenID, limitsByID[chosenID], release, nil
 	}
 
 	handlePermissionRequest := func(
@@ -1254,15 +1286,20 @@ func registerExternalHarnessCallbacks(
 		}
 
 		headless := isHeadlessExternalRun(ctx, pool, req)
-		machineID, err := resolveMachine(ctx, req.OrgID, req.UserID, req.MachineID, req.Pool, req.Harness, headless)
+		machineID, maxConcurrentRuns, releaseMachineSlot, err := resolveAndReserveMachine(ctx, req.OrgID, req.UserID, req.MachineID, req.Pool, req.Harness, headless)
 		if err != nil {
 			code := "machine_offline"
-			if strings.Contains(err.Error(), "healthy") {
+			status := http.StatusServiceUnavailable
+			if strings.Contains(err.Error(), "capacity") {
+				code = "machine_at_capacity"
+				status = http.StatusTooManyRequests
+			} else if strings.Contains(err.Error(), "healthy") {
 				code = "harness_unhealthy"
 			}
-			WriteError(w, http.StatusServiceUnavailable, code, err.Error())
+			WriteError(w, status, code, err.Error())
 			return
 		}
+		defer releaseMachineSlot()
 		if pool != nil && strings.TrimSpace(machineID) != "" {
 			if req.Metadata != nil {
 				if memberID := strings.TrimSpace(req.Metadata["swarm_member_id"]); crypto.IsUUID(memberID) {
@@ -1346,7 +1383,8 @@ func registerExternalHarnessCallbacks(
 			"prompt":            req.Prompt,
 			"fallback_prompt":   req.FallbackPrompt,
 			"attachments":       req.Attachments,
-			"working_dir":       req.WorkingDir,
+			"working_dir":         req.WorkingDir,
+			"max_concurrent_runs": maxConcurrentRuns,
 		}
 		if trimmedAPIURL := strings.TrimRight(strings.TrimSpace(apiURL), "/"); trimmedAPIURL != "" && key != "" {
 			if mcpTok, tokErr := mintExternalHarnessMCPTokenForTurn(key, req.OrgID, req.UserID, req.ChatID, req.ProfileID, req.TurnID, 4*time.Hour); tokErr == nil {
