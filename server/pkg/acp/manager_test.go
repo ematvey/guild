@@ -175,13 +175,14 @@ func runFakeThoughtACPAgent() {
 			replyText := fmt.Sprintf("thought=%s|setCalls=%d", currentThought, setConfigCalls)
 			if os.Getenv("FAKE_ECHO_PROMPT") == "1" {
 				var p struct {
-					Prompt []struct {
-						Text string `json:"text"`
-					} `json:"prompt"`
+					Prompt []ContentBlock `json:"prompt"`
 				}
 				_ = json.Unmarshal(msg.Params, &p)
 				if len(p.Prompt) > 0 {
-					replyText = p.Prompt[0].Text
+					replyText = fmt.Sprintf("blocks=%d|%s", len(p.Prompt), p.Prompt[0].Text)
+					if len(p.Prompt) > 1 {
+						replyText += fmt.Sprintf("|extra=%s:%s", p.Prompt[1].Type, p.Prompt[1].MimeType)
+					}
 				}
 			}
 			send(map[string]any{
@@ -419,5 +420,26 @@ func TestSessionManager_UsesAdvertisedReasoningEffortConfigID(t *testing.T) {
 	}
 	if res.Text != "thought=high|setCalls=1" {
 		t.Fatalf("expected thought=high|setCalls=1, got %q", res.Text)
+	}
+}
+
+func TestSessionManager_ForwardsAttachmentContentBlocks(t *testing.T) {
+	t.Setenv("FAKE_ECHO_PROMPT", "1")
+	mgr := NewSessionManager(fakeThoughtCommandFactory(t, "medium", []string{"medium"}))
+	defer mgr.CloseAll()
+
+	res, err := mgr.Run(t.Context(), RunOptions{
+		ChatID:  "chat-attachments",
+		Harness: "claude",
+		Prompt:  "analyze this screenshot",
+		Attachments: []ContentBlock{
+			{Type: "image", MimeType: "image/png", Data: "iVBORw0KGgo="},
+		},
+	}, nil, nil)
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if !strings.Contains(res.Text, "blocks=2|analyze this screenshot|extra=image:image/png") {
+		t.Fatalf("expected attachment content block to be forwarded, got %q", res.Text)
 	}
 }

@@ -1320,6 +1320,7 @@ func registerExternalHarnessCallbacks(
 			"resume_session_id": req.ResumeSessionID,
 			"prompt":            req.Prompt,
 			"fallback_prompt":   req.FallbackPrompt,
+			"attachments":       req.Attachments,
 			"working_dir":       req.WorkingDir,
 		}
 		if trimmedAPIURL := strings.TrimRight(strings.TrimSpace(apiURL), "/"); trimmedAPIURL != "" && key != "" {

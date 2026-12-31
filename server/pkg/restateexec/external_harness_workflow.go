@@ -2,14 +2,17 @@ package restateexec
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/restatedev/sdk-go"
+	"guild.dev/server/pkg/acp"
 	"guild.dev/server/pkg/agentloop"
 )
 
@@ -113,6 +116,7 @@ type ExternalHarnessRequest struct {
 	ThoughtLevel    string            `json:"thought_level,omitempty"`
 	Prompt          string            `json:"prompt"`
 	FallbackPrompt  string            `json:"fallback_prompt,omitempty"`
+	Attachments     []acp.ContentBlock `json:"attachments,omitempty"`
 	WorkingDir      string            `json:"working_dir,omitempty"`
 	Metadata        map[string]string `json:"metadata,omitempty"`
 }
@@ -525,9 +529,91 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 	if strings.TrimSpace(resumeSessionID) != "" {
 		fallbackPrompt = buildExternalHarnessFallbackPrompt(in.Text, settings.SystemPrompt, in.Messages)
 	}
+
+	var promptAttachments []acp.ContentBlock
+	if len(in.AttachmentIDs) > 0 && len(result.Messages) > 0 {
+		lastMsg := result.Messages[len(result.Messages)-1]
+		var attRefs []agentloop.AttachmentRef
+		for _, part := range lastMsg.Parts {
+			if part.Type == "attachment" && part.Attachment != nil && part.Attachment.ID != "" {
+				attRefs = append(attRefs, *part.Attachment)
+			}
+		}
+		if len(attRefs) > 0 {
+			hydrated, _ := restate.Run(ctx, func(rc restate.RunContext) ([]acp.ContentBlock, error) {
+				const maxInlineAttachmentBytes = 4 * 1024 * 1024
+				const maxInlineTextBytes = 256 * 1024
+				attStore, hasHydrate := w.deps.Store.(interface {
+					HydrateAttachment(ctx context.Context, in SubmitRequest, id string) ([]byte, string, error)
+				})
+				var blocks []acp.ContentBlock
+				for _, ref := range attRefs {
+					var data []byte
+					mime := ref.ContentType
+					if hasHydrate {
+						if raw, ct, hErr := attStore.HydrateAttachment(rc, in.SubmitRequest, ref.ID); hErr == nil {
+							data = raw
+							if ct != "" {
+								mime = ct
+							}
+						}
+					}
+					if len(data) == 0 {
+						blocks = append(blocks, acp.ContentBlock{
+							Type: "text",
+							Text: fmt.Sprintf("[Attached file: %s (%s, %d bytes)]", ref.Filename, mime, ref.SizeBytes),
+						})
+						continue
+					}
+					if strings.HasPrefix(strings.ToLower(mime), "image/") && len(data) <= maxInlineAttachmentBytes {
+						blocks = append(blocks, acp.ContentBlock{
+							Type:     "image",
+							MimeType: mime,
+							Data:     base64.StdEncoding.EncodeToString(data),
+						})
+						continue
+					}
+					uri := fmt.Sprintf("guild://attachment/%s/%s", ref.ID, ref.Filename)
+					if utf8.Valid(data) && len(data) <= maxInlineTextBytes {
+						blocks = append(blocks, acp.ContentBlock{
+							Type: "resource",
+							Resource: &acp.EmbeddedResource{
+								URI:      uri,
+								MimeType: mime,
+								Text:     string(data),
+							},
+						})
+						continue
+					}
+					if len(data) <= maxInlineAttachmentBytes {
+						blocks = append(blocks, acp.ContentBlock{
+							Type: "resource",
+							Resource: &acp.EmbeddedResource{
+								URI:      uri,
+								MimeType: mime,
+								Blob:     base64.StdEncoding.EncodeToString(data),
+							},
+						})
+						continue
+					}
+					blocks = append(blocks, acp.ContentBlock{
+						Type: "text",
+						Text: fmt.Sprintf("[Attached file: %s (%s, %d bytes — too large to inline)]", ref.Filename, mime, len(data)),
+					})
+				}
+				return blocks, nil
+			}, restate.WithName("external-harness-hydrate-attachments"), restate.WithMaxRetryAttempts(2))
+			promptAttachments = hydrated
+		}
+	}
+
 	for step := 1; ; step++ {
 		w.phaseStep(ctx, in, step, "working")
 
+		var stepAttachments []acp.ContentBlock
+		if step == 1 {
+			stepAttachments = promptAttachments
+		}
 		req := ExternalHarnessRequest{
 			OrgID:           in.OrgID,
 			UserID:          in.UserID,
@@ -543,6 +629,7 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 			ThoughtLevel:    thoughtLevel,
 			Prompt:          currentPrompt,
 			FallbackPrompt:  fallbackPrompt,
+			Attachments:     stepAttachments,
 			WorkingDir:      workingDir,
 			Metadata:        in.Metadata,
 		}

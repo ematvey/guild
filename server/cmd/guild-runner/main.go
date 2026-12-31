@@ -123,6 +123,7 @@ type RunRequest struct {
 	StreamID        string                `json:"stream_id,omitempty"`
 	Prompt          string                `json:"prompt"`
 	FallbackPrompt  string                `json:"fallback_prompt,omitempty"`
+	Attachments     []acp.ContentBlock    `json:"attachments,omitempty"`
 	WorkingDir      string                `json:"working_dir,omitempty"`
 	MCPServers      []acp.MCPServerConfig `json:"mcp_servers,omitempty"`
 	TimeoutMs       int                   `json:"timeout_ms,omitempty"`
@@ -217,6 +218,7 @@ func (s *HarnessSupervisor) RunStream(
 		ThoughtLevel:    strings.TrimSpace(req.ThoughtLevel),
 		Prompt:          req.Prompt,
 		FallbackPrompt:  req.FallbackPrompt,
+		Attachments:     req.Attachments,
 		MCPServers:      req.MCPServers,
 		Timeout:         timeout,
 	}, wrappedOnEvent, onPerm)

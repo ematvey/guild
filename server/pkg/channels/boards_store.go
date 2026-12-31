@@ -661,21 +661,68 @@ func (s *Store) UpdateBoard(ctx context.Context, orgID, idOrKey string, in Updat
 	return &slice[0], nil
 }
 
-// DeleteBoard deletes a Board identified by UUID or board_key.
+// DeleteBoard deletes a Board identified by UUID or board_key and cancels any
+// active swarm or task executions whose bindings cascade away with the board.
 func (s *Store) DeleteBoard(ctx context.Context, orgID, idOrKey string) error {
 	existing, err := s.GetBoard(ctx, orgID, idOrKey)
 	if err != nil {
 		return err
 	}
-	tag, err := s.pool.Exec(ctx, `
-		DELETE FROM boards
-		WHERE org_id = $1::uuid AND id = $2::uuid
-	`, orgID, existing.ID)
+	var activeChatIDs []string
+	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		rows, qErr := tx.Query(ctx, `
+			SELECT DISTINCT chat_id::text
+			FROM (
+				SELECT tsm.chat_id
+				FROM task_swarm_members tsm
+				JOIN channel_tasks ct ON ct.id = tsm.task_id
+				WHERE ct.org_id = $1::uuid AND ct.board_id = $2::uuid AND tsm.chat_id IS NOT NULL
+				UNION
+				SELECT ct.chat_id
+				FROM channel_tasks ct
+				WHERE ct.org_id = $1::uuid AND ct.board_id = $2::uuid AND ct.chat_id IS NOT NULL
+			) sub`,
+			orgID, existing.ID,
+		)
+		if qErr != nil {
+			return qErr
+		}
+		for rows.Next() {
+			var cid string
+			if scanErr := rows.Scan(&cid); scanErr == nil && crypto.IsUUID(cid) {
+				activeChatIDs = append(activeChatIDs, cid)
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+
+		tag, err := tx.Exec(ctx, `
+			DELETE FROM boards
+			WHERE org_id = $1::uuid AND id = $2::uuid
+		`, orgID, existing.ID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errNotFound("board not found")
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return errNotFound("board not found")
+	if len(activeChatIDs) > 0 && s.runCanceller != nil {
+		canceller := s.runCanceller
+		chatIDs := activeChatIDs
+		go func() {
+			cancelCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			for _, cid := range chatIDs {
+				canceller(cancelCtx, orgID, cid)
+			}
+		}()
 	}
 	notifyWorkspaceSync(ctx, s.pool, orgID, "boards", existing.ID)
 	return nil

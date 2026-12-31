@@ -22,6 +22,7 @@ type RunOptions struct {
 	ThoughtLevel    string
 	Prompt          string
 	FallbackPrompt  string
+	Attachments     []ContentBlock
 	MCPServers      []MCPServerConfig
 	Timeout         time.Duration
 }
@@ -214,6 +215,7 @@ func (m *SessionManager) Run(
 	if opts.ResumeSessionID != "" && !resumed && strings.TrimSpace(opts.FallbackPrompt) != "" {
 		currentPrompt = opts.FallbackPrompt
 	}
+	pendingAttachments := opts.Attachments
 	for {
 		promptCtx := ctx
 		var cancel context.CancelFunc
@@ -226,7 +228,12 @@ func (m *SessionManager) Run(
 		sess.cancelPrompt = cancel
 		sess.steerMu.Unlock()
 
-		res, promptErr := sess.client.Prompt(promptCtx, sess.sessionID, currentPrompt, func(ev Event) {
+		blocks := []ContentBlock{{Type: "text", Text: currentPrompt}}
+		if len(pendingAttachments) > 0 {
+			blocks = append(blocks, pendingAttachments...)
+			pendingAttachments = nil
+		}
+		res, promptErr := sess.client.PromptBlocks(promptCtx, sess.sessionID, blocks, func(ev Event) {
 			switch ev.Kind {
 			case EventDelta:
 				textBuf.WriteString(ev.Text)

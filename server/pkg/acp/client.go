@@ -61,9 +61,7 @@ func Start(ctx context.Context, spec CommandSpec, cwd string) (*Client, error) {
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
-	if len(spec.Env) > 0 {
-		cmd.Env = append(os.Environ(), spec.Env...)
-	}
+	cmd.Env = sanitizedSubprocessEnv(spec.Env)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	stdin, err := cmd.StdinPipe()
@@ -92,6 +90,23 @@ func Start(ctx context.Context, spec CommandSpec, cwd string) (*Client, error) {
 
 	go c.readLoop()
 	return c, nil
+}
+
+// sanitizedSubprocessEnv strips runner/server credentials from os.Environ before
+// appending explicit spec.Env overrides so external agent harnesses never inherit
+// host secrets such as GUILD_RUNNER_TOKEN.
+func sanitizedSubprocessEnv(extra []string) []string {
+	base := os.Environ()
+	out := make([]string, 0, len(base)+len(extra))
+	for _, entry := range base {
+		k, _, _ := strings.Cut(entry, "=")
+		switch k {
+		case "GUILD_RUNNER_TOKEN", "GUILD_INTERNAL_KEY", "GUILD_GATEWAY_INTERNAL_KEY":
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, extra...)
 }
 
 // Capabilities returns the AgentCapabilities negotiated during Initialize.
@@ -230,6 +245,10 @@ func (c *Client) Cancel(sessionID string) error {
 // Prompt sends a user prompt to sessionID, streaming session/update notifications
 // to onEvent and routing session/request_permission requests to onPermission.
 func (c *Client) Prompt(ctx context.Context, sessionID, text string, onEvent EventHandler, onPermission PermissionHandler) (PromptResult, error) {
+	return c.PromptBlocks(ctx, sessionID, []ContentBlock{{Type: "text", Text: text}}, onEvent, onPermission)
+}
+
+func (c *Client) PromptBlocks(ctx context.Context, sessionID string, blocks []ContentBlock, onEvent EventHandler, onPermission PermissionHandler) (PromptResult, error) {
 	c.handlerMu.Lock()
 	c.onEvent = onEvent
 	c.onPermission = onPermission
@@ -246,7 +265,7 @@ func (c *Client) Prompt(ctx context.Context, sessionID, text string, onEvent Eve
 	var res PromptResult
 	err := c.call(ctx, "session/prompt", PromptParams{
 		SessionID: sessionID,
-		Prompt:    []ContentBlock{{Type: "text", Text: text}},
+		Prompt:    blocks,
 	}, &res)
 	if err != nil {
 		if ctx.Err() != nil {

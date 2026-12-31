@@ -402,17 +402,20 @@ func (s *Store) GatherDreamEvidence(ctx context.Context, orgID, profileID string
 			              )
 			            )
 			            AND (
-			              (ct.board_id IS NOT NULL AND EXISTS (
-			                SELECT 1 FROM boards b WHERE b.id = ct.board_id AND b.org_id = $1::uuid
-			              ))
-			              OR (ct.channel_id IS NOT NULL AND EXISTS (
-			                SELECT 1 FROM channels ch
-			                WHERE ch.id = ct.channel_id AND ch.org_id = $1::uuid AND ch.deleted_at IS NULL AND ch.visibility = 'org'
-			              ))
-			              OR (ct.project_id IS NOT NULL AND EXISTS (
-			                SELECT 1 FROM projects pr
-			                WHERE pr.id = ct.project_id AND pr.org_id = $1::uuid AND pr.archived_at IS NULL AND pr.visibility = 'org'
-			              ))
+			              CASE
+			                WHEN ct.channel_id IS NOT NULL THEN EXISTS (
+			                  SELECT 1 FROM channels ch
+			                  WHERE ch.id = ct.channel_id AND ch.org_id = $1::uuid AND ch.deleted_at IS NULL AND ch.visibility = 'org'
+			                )
+			                WHEN ct.project_id IS NOT NULL THEN EXISTS (
+			                  SELECT 1 FROM projects pr
+			                  WHERE pr.id = ct.project_id AND pr.org_id = $1::uuid AND pr.archived_at IS NULL AND pr.visibility = 'org'
+			                )
+			                WHEN ct.board_id IS NOT NULL THEN EXISTS (
+			                  SELECT 1 FROM boards b WHERE b.id = ct.board_id AND b.org_id = $1::uuid
+			                )
+			                ELSE FALSE
+			              END
 			            )
 			        )
 			        OR EXISTS (
