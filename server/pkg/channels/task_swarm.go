@@ -744,7 +744,7 @@ func (s *Store) AdvanceSwarmMemberConsumedAt(ctx context.Context, orgID, taskID,
 // CompleteSwarmMemberTurn atomically transitions a member at turn end under a
 // row lock, preserving 'done'/'paused' if changed mid-turn, clearing and returning
 // any coalesced pending_wakeup flag and note.
-func (s *Store) CompleteSwarmMemberTurn(ctx context.Context, orgID, taskID, memberID, targetStatus, chatID string, expectedTurn ...int) (TaskSwarmMember, bool, string, error) {
+func (s *Store) CompleteSwarmMemberTurn(ctx context.Context, orgID, taskID, memberID, targetStatus, chatID string, expectedTurn int) (TaskSwarmMember, bool, string, error) {
 	if targetStatus != "" && !isValidSwarmStatus(targetStatus) {
 		return TaskSwarmMember{}, false, "", errBadRequest("invalid swarm status")
 	}
@@ -785,7 +785,9 @@ func (s *Store) CompleteSwarmMemberTurn(ctx context.Context, orgID, taskID, memb
 			return err
 		}
 
-		if len(expectedTurn) > 0 && turn != expectedTurn[0] {
+		// Resume returns the member to idle before the next claim increments
+		// turn_count. The interrupted turn no longer owns that idle member.
+		if turn != expectedTurn || curStatus == SwarmStatusIdle || curStatus == SwarmStatusFailed {
 			return errBadRequest("superseded swarm turn")
 		}
 		finalStatus := targetStatus

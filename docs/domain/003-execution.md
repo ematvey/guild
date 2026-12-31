@@ -162,6 +162,7 @@ Turn can settle the assignment through a final reply. Progress text leaves work 
 A rejected result leaves the assignment open. Only the direct
 supervisor can acknowledge it. Guild retries missed start and result
 notifications, interrupted assignments after resume, and pending human answers.
+After resume, the interrupted Turn cannot complete the idle worker or its replacement.
 Retirement cannot acknowledge a descendant's unread result. A cancellation
 inside a retired subtree needs no acknowledgement from its retired supervisor.
 Closing a Task as done requires settled assignments, acknowledged results,

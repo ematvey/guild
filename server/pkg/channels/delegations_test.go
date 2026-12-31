@@ -169,10 +169,10 @@ func TestRecoverDelegationAnswerAndInterruptedTurn(t *testing.T) {
 		}
 		return m
 	}
-	claim()
+	first := claim()
 	question, err := s.AskDecision(ctx, org, task.ID, w.ID, w.DelegationID, "Proceed?")
 	check(err)
-	_, _, _, err = s.CompleteSwarmMemberTurn(ctx, org, task.ID, w.ID, "idle", "")
+	_, _, _, err = s.CompleteSwarmMemberTurn(ctx, org, task.ID, w.ID, "idle", "", first.TurnCount)
 	check(err)
 	_, err = s.PostTaskCommentThreaded(ctx, org, user, false, task.ID, "Yes", question)
 	check(err)
@@ -193,18 +193,23 @@ func TestRecoverDelegationAnswerAndInterruptedTurn(t *testing.T) {
 		}
 	}
 	sweep(1)
-	if m := claim(); m.DecisionAnswer != "Yes" {
-		t.Fatalf("missing answer: %+v", m)
+	interrupted := claim()
+	if interrupted.DecisionAnswer != "Yes" {
+		t.Fatalf("missing answer: %+v", interrupted)
 	}
 	_, err = s.SetTaskSwarmPaused(ctx, org, user, false, task.ID, true)
 	check(err)
 	_, err = s.SetTaskSwarmPaused(ctx, org, user, false, task.ID, false)
 	check(err)
+	if _, _, _, err := s.CompleteSwarmMemberTurn(ctx, org, task.ID, w.ID, "failed", "", interrupted.TurnCount); err == nil {
+		t.Fatal("cancelled turn completed after resume")
+	}
 	sweep(2)
-	if m := claim(); m.DestinationMachine != "team-a" {
+	replacement := claim()
+	if replacement.DestinationMachine != "team-a" {
 		t.Fatal("lost executor")
 	}
-	_, _, _, err = s.CompleteSwarmMemberTurn(ctx, org, task.ID, w.ID, "failed", "")
+	_, _, _, err = s.CompleteSwarmMemberTurn(ctx, org, task.ID, w.ID, "failed", "", replacement.TurnCount)
 	check(err)
 	if _, ok, err := s.ClaimSwarmMemberForTurn(ctx, org, task.ID, w.ID); err != nil || ok {
 		t.Fatal("failed worker restarted without continuation")

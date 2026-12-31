@@ -863,7 +863,8 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 			_, _ = d.store.MarkSwarmMemberPendingWakeup(runCtx, ev.OrgID, ev.Task.ID, preRegisteredLead.ID, "New lead task run requested while already working.")
 			return
 		} else {
-			leadMember = preRegisteredLead
+			d.logger.Warn("swarm lead claim failed", "task_id", ev.Task.ID, "err", cerr)
+			return
 		}
 	} else if m, lerr := d.store.EnsureSwarmLead(runCtx, ev.OrgID, ev.Task.ID, ev.Profile.ID, ""); lerr == nil {
 		if claimed, ok, cerr := d.store.ClaimSwarmMemberForTurn(runCtx, ev.OrgID, ev.Task.ID, m.ID); cerr == nil && ok && claimed != nil {
@@ -872,7 +873,8 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 			_, _ = d.store.MarkSwarmMemberPendingWakeup(runCtx, ev.OrgID, ev.Task.ID, m.ID, "New lead task run requested while already working.")
 			return
 		} else {
-			leadMember = &m
+			d.logger.Warn("swarm lead claim failed", "task_id", ev.Task.ID, "err", cerr)
+			return
 		}
 	}
 
@@ -959,10 +961,13 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 		if failed {
 			nextLeadStatus = SwarmStatusFailed
 		}
-		if updatedLead, hadPending, note, cerr := d.store.CompleteSwarmMemberTurn(postCtx, ev.OrgID, ev.Task.ID, leadMember.ID, nextLeadStatus, strings.TrimSpace(res.ChatID)); cerr == nil {
+		if updatedLead, hadPending, note, cerr := d.store.CompleteSwarmMemberTurn(postCtx, ev.OrgID, ev.Task.ID, leadMember.ID, nextLeadStatus, strings.TrimSpace(res.ChatID), leadMember.TurnCount); cerr == nil {
 			leadHadPendingWakeup = hadPending
 			leadPendingNote = note
 			leadFinalStatus = updatedLead.Status
+		} else {
+			d.logger.Warn("swarm lead completion rejected", "task_id", ev.Task.ID, "err", cerr)
+			return
 		}
 	}
 
