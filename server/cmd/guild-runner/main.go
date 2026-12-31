@@ -638,6 +638,57 @@ func enrollRunner(ctx context.Context, client *http.Client, serverURL, enrollTok
 	return strings.TrimSpace(res.Token), machineID, nil
 }
 
+
+type persistedRunnerCredentials struct {
+	ServerURL      string   `json:"server_url"`
+	MachineID      string   `json:"machine_id"`
+	MachineLabel   string   `json:"machine_label,omitempty"`
+	Token          string   `json:"token"`
+	DefaultWorkdir string   `json:"default_workdir,omitempty"`
+	WorktreeRoots  []string `json:"worktree_roots,omitempty"`
+}
+
+func defaultCredentialsPath() string {
+	if v := strings.TrimSpace(os.Getenv("GUILD_RUNNER_CONFIG")); v != "" {
+		return v
+	}
+	if dir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(dir) != "" {
+		return filepath.Join(dir, "guild-runner", "credentials.json")
+	}
+	return filepath.Join(os.TempDir(), "guild-runner-credentials.json")
+}
+
+func saveRunnerCredentials(path string, creds persistedRunnerCredentials) error {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(creds, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, raw, 0o600)
+}
+
+func loadRunnerCredentials(path string) (*persistedRunnerCredentials, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var creds persistedRunnerCredentials
+	if err := json.Unmarshal(raw, &creds); err != nil {
+		return nil, err
+	}
+	return &creds, nil
+}
+
 func main() {
 	enrollMode := len(os.Args) > 1 && os.Args[1] == "enroll"
 	fs := flag.NewFlagSet("guild-runner", flag.ExitOnError)
@@ -657,6 +708,7 @@ func main() {
 		mountsCSV    = fs.String("mounts", "/", "Comma-separated disk mount points to monitor")
 		pollSec      = fs.Int("poll-seconds", 30, "Telemetry poll interval in seconds")
 		listenAddr   = fs.String("listen", os.Getenv("GUILD_RUNNER_LISTEN"), "Optional local HTTP supervisor listen address (e.g. 127.0.0.1:9099)")
+		configPath   = fs.String("config", defaultCredentialsPath(), "Path to persist and load enrolled runner credentials")
 		roots        stringSliceFlag
 	)
 	fs.Var(&roots, "root", "Approved folder root (may be repeated; optional :worktree|:rw|:ro suffix)")
@@ -678,9 +730,11 @@ func main() {
 		}
 	}
 
+	resolvedServerURL := strings.TrimSpace(*serverURL)
+	resolvedLabel := strings.TrimSpace(*machineLabel)
 	if enrollMode {
 		enrollCtx, enrollCancel := context.WithTimeout(context.Background(), 30*time.Second)
-		sessTok, enrolledID, err := enrollRunner(enrollCtx, &http.Client{Timeout: 15 * time.Second}, *serverURL, resolvedToken, resolvedMachineID, *machineLabel, *pool, roots)
+		sessTok, enrolledID, err := enrollRunner(enrollCtx, &http.Client{Timeout: 15 * time.Second}, resolvedServerURL, resolvedToken, resolvedMachineID, resolvedLabel, *pool, roots)
 		enrollCancel()
 		if err != nil {
 			slog.Error("guild-runner enrollment failed", "err", err)
@@ -688,13 +742,44 @@ func main() {
 		}
 		resolvedToken = sessTok
 		resolvedMachineID = enrolledID
+		if saveErr := saveRunnerCredentials(*configPath, persistedRunnerCredentials{
+			ServerURL:      resolvedServerURL,
+			MachineID:      resolvedMachineID,
+			MachineLabel:   resolvedLabel,
+			Token:          resolvedToken,
+			DefaultWorkdir: resolvedWorkdir,
+			WorktreeRoots:  worktreeRoots,
+		}); saveErr != nil {
+			slog.Warn("failed to persist enrolled runner credentials", "path", *configPath, "err", saveErr)
+		} else {
+			slog.Info("persisted enrolled runner credentials", "path", *configPath)
+		}
 		slog.Info("guild-runner enrolled", "machine_id", resolvedMachineID, "pool", strings.TrimSpace(*pool))
+	} else if saved, loadErr := loadRunnerCredentials(*configPath); loadErr == nil && saved != nil {
+		if resolvedServerURL == "" {
+			resolvedServerURL = strings.TrimSpace(saved.ServerURL)
+		}
+		if resolvedMachineID == "" {
+			resolvedMachineID = strings.TrimSpace(saved.MachineID)
+		}
+		if resolvedLabel == "" {
+			resolvedLabel = strings.TrimSpace(saved.MachineLabel)
+		}
+		if resolvedToken == "" {
+			resolvedToken = strings.TrimSpace(saved.Token)
+		}
+		if resolvedWorkdir == "" {
+			resolvedWorkdir = strings.TrimSpace(saved.DefaultWorkdir)
+		}
+		if len(worktreeRoots) == 0 && len(saved.WorktreeRoots) > 0 {
+			worktreeRoots = saved.WorktreeRoots
+		}
 	}
 
 	cfg := runnerConfig{
-		ServerURL:      strings.TrimSpace(*serverURL),
+		ServerURL:      resolvedServerURL,
 		MachineID:      resolvedMachineID,
-		MachineLabel:   strings.TrimSpace(*machineLabel),
+		MachineLabel:   resolvedLabel,
 		Token:          resolvedToken,
 		DefaultWorkdir: resolvedWorkdir,
 		WorktreeRoots:  worktreeRoots,
