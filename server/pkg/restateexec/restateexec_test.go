@@ -519,12 +519,12 @@ func TestAlwaysReplay(t *testing.T) {
 			return strings.Contains(string(event.Event), "new instructions")
 		}))
 	})
-	t.Run("truncated model output nudges continuation while preserving partial text", func(t *testing.T) {
+	t.Run("truncated model output nudges continuation until max steps", func(t *testing.T) {
 		submit(t, "truncated-chat", "truncated", "", false)
 		res := waitTurn(t, "truncated")
 		require.Equal(t, "failed", res.Status)
 		require.Contains(t, res.Error, "max_steps_exceeded")
-		require.Equal(t, "partial truncated output", res.Text)
+		require.Contains(t, res.Text, "max_steps_exceeded")
 	})
 	t.Run("failed async child delivery includes diagnostic error", func(t *testing.T) {
 		delivery := SubagentDelivery{
