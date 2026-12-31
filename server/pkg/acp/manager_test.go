@@ -68,10 +68,14 @@ func runFakeThoughtACPAgent() {
 	sessionID := "acp-thought-sess-001"
 	setConfigCalls := 0
 
+	thoughtConfigID := os.Getenv("FAKE_THOUGHT_CONFIG_ID")
+	if thoughtConfigID == "" {
+		thoughtConfigID = "thought_level"
+	}
 	buildConfigOptions := func() []ConfigOption {
 		return []ConfigOption{
 			{ID: "model", Category: "model", CurrentValue: "default-model", Options: []ConfigOptionValue{{Value: "default-model"}}},
-			{ID: "thought_level", Category: "thought_level", CurrentValue: currentThought, Options: thoughtOptions},
+			{ID: thoughtConfigID, Category: "thought_level", CurrentValue: currentThought, Options: thoughtOptions},
 		}
 	}
 
@@ -136,8 +140,16 @@ func runFakeThoughtACPAgent() {
 		case "session/set_config_option":
 			var p SetConfigOptionParams
 			_ = json.Unmarshal(msg.Params, &p)
+			if p.ConfigID != "model" && p.ConfigID != "mode" && p.ConfigID != thoughtConfigID {
+				send(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      msg.ID,
+					"error":   map[string]any{"code": -32602, "message": "unknown config option: " + p.ConfigID},
+				})
+				continue
+			}
 			setConfigCalls++
-			if p.ConfigID == "thought_level" {
+			if p.ConfigID == thoughtConfigID {
 				currentThought = p.Value
 			}
 			send(map[string]any{
@@ -385,5 +397,27 @@ func TestSessionManager_UsesFallbackPromptWhenResumeFails(t *testing.T) {
 	}
 	if !strings.Contains(res.Text, "<system_instructions>be thorough</system_instructions>") {
 		t.Fatalf("expected FallbackPrompt to be sent when session/load failed, got %q", res.Text)
+	}
+}
+
+func TestSessionManager_UsesAdvertisedReasoningEffortConfigID(t *testing.T) {
+	t.Setenv("FAKE_THOUGHT_CONFIG_ID", "reasoning_effort")
+	mgr := NewSessionManager(fakeThoughtCommandFactory(t, "low", []string{"low", "medium", "high"}))
+	defer mgr.CloseAll()
+
+	res, err := mgr.Run(t.Context(), RunOptions{
+		ChatID:       "chat-reasoning-effort",
+		Harness:      "codex",
+		ThoughtLevel: "high",
+		Prompt:       "ping",
+	}, nil, nil)
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if res.Options.ThoughtLevel != "high" {
+		t.Fatalf("expected ThoughtLevel=high via advertised reasoning_effort ID, got %q", res.Options.ThoughtLevel)
+	}
+	if res.Text != "thought=high|setCalls=1" {
+		t.Fatalf("expected thought=high|setCalls=1, got %q", res.Text)
 	}
 }

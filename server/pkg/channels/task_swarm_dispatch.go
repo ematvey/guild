@@ -251,6 +251,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	metadata := map[string]string{
 		"source":          "task_swarm",
 		"internal":        "true",
+		"session_mode":    "per_task",
 		"task_id":         task.ID,
 		"swarm_member_id": member.ID,
 		"swarm_handle":    member.Handle,

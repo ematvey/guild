@@ -565,6 +565,19 @@ func (m *SessionManager) acquireSession(ctx context.Context, opts RunOptions, cw
 	return sess, resumed, nil
 }
 
+func resolveConfigOptionID(opts SessionOptions, fallbackID string, aliases ...string) string {
+	for _, co := range opts.ConfigOptions {
+		for _, alias := range aliases {
+			if strings.EqualFold(strings.TrimSpace(co.Category), alias) || strings.EqualFold(strings.TrimSpace(co.ID), alias) {
+				if id := strings.TrimSpace(co.ID); id != "" {
+					return id
+				}
+			}
+		}
+	}
+	return fallbackID
+}
+
 func (m *SessionManager) applyOptions(ctx context.Context, sess *managedSession, model, mode, thoughtLevel string) error {
 	applyOne := func(configID, value string, current *string) {
 		value = strings.TrimSpace(value)
@@ -578,15 +591,15 @@ func (m *SessionManager) applyOptions(ctx context.Context, sess *managedSession,
 			*current = value
 		}
 	}
-	applyOne("model", model, &sess.options.Model)
-	applyOne("mode", mode, &sess.options.Mode)
+	applyOne(resolveConfigOptionID(sess.options, "model", "model"), model, &sess.options.Model)
+	applyOne(resolveConfigOptionID(sess.options, "mode", "mode"), mode, &sess.options.Mode)
 	thoughtLevel = strings.TrimSpace(thoughtLevel)
 	if thoughtLevel == "" && isAgyHarness(sess.harness) {
 		if def, ok := defaultAgyThoughtLevel(sess.options); ok {
 			thoughtLevel = def
 		}
 	}
-	applyOne("thought_level", thoughtLevel, &sess.options.ThoughtLevel)
+	applyOne(resolveConfigOptionID(sess.options, "thought_level", "thought_level", "reasoning_effort"), thoughtLevel, &sess.options.ThoughtLevel)
 	return nil
 }
 

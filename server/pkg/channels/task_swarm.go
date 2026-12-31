@@ -815,6 +815,15 @@ func (s *Store) UpdateSwarmMemberState(ctx context.Context, orgID, taskID, membe
 	if err != nil {
 		return TaskSwarmMember{}, err
 	}
+	if (status == "paused" || status == "done") && updated.ChatID != nil && crypto.IsUUID(*updated.ChatID) && s.runCanceller != nil {
+		canceller := s.runCanceller
+		cid := *updated.ChatID
+		go func() {
+			cancelCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			canceller(cancelCtx, orgID, cid)
+		}()
+	}
 	return updated, nil
 }
 

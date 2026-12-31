@@ -69,3 +69,84 @@ func TestWSConnHub_CancelToolCallCancelsActiveCommand(t *testing.T) {
 		t.Fatalf("expected callCtx to be cancelled")
 	}
 }
+
+func TestSafeJoinUnder_RejectsSymlinkEscape(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	secretPath := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secretPath, []byte("top-secret"), 0o600); err != nil {
+		t.Fatalf("write secret: %v", err)
+	}
+	if err := os.Symlink(secretPath, filepath.Join(root, "leak.txt")); err != nil {
+		t.Fatalf("symlink file: %v", err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "escape_dir")); err != nil {
+		t.Fatalf("symlink dir: %v", err)
+	}
+
+	if _, err := safeJoinUnder(root, "leak.txt"); err == nil {
+		t.Fatalf("expected symlink file escape to be rejected")
+	}
+	if _, err := safeJoinUnder(root, "escape_dir/new_file.txt"); err == nil {
+		t.Fatalf("expected new file inside symlinked directory to be rejected")
+	}
+}
+
+func TestHandleToolDispatch_ProjectReadBinaryUsesBase64(t *testing.T) {
+	dir := t.TempDir()
+	wantBytes := []byte{0x89, 0x50, 0x4e, 0x47, 0x00, 0xff}
+	if err := os.WriteFile(filepath.Join(dir, "img.png"), wantBytes, 0o644); err != nil {
+		t.Fatalf("write img.png: %v", err)
+	}
+
+	rawArgs, _ := json.Marshal(map[string]any{"path": "img.png"})
+	content, isErr := handleToolDispatch(context.Background(), wsMachineFrame{
+		Name:    "project_read",
+		Workdir: dir,
+		Args:    rawArgs,
+	}, nil)
+	if isErr {
+		t.Fatalf("expected isErr=false, got true (%s)", content)
+	}
+	var decoded struct {
+		DataB64 string `json:"data_b64"`
+		Size    int    `json:"size"`
+	}
+	if err := json.Unmarshal([]byte(content), &decoded); err != nil {
+		t.Fatalf("unmarshal binary read response: %v", err)
+	}
+	if decoded.DataB64 == "" || decoded.Size != len(wantBytes) {
+		t.Fatalf("expected base64 payload with size=%d, got %+v", len(wantBytes), decoded)
+	}
+}
+
+func TestHandleToolDispatch_ProjectExecListDir(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rawArgs, _ := json.Marshal(map[string]any{"list_dir": "."})
+	content, isErr := handleToolDispatch(context.Background(), wsMachineFrame{
+		Name:    "project_exec",
+		Workdir: dir,
+		Args:    rawArgs,
+	}, nil)
+	if isErr {
+		t.Fatalf("expected isErr=false, got true (%s)", content)
+	}
+	var decoded struct {
+		Entries []struct {
+			Name  string `json:"name"`
+			IsDir bool   `json:"is_dir"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal([]byte(content), &decoded); err != nil {
+		t.Fatalf("unmarshal list_dir response: %v", err)
+	}
+	if len(decoded.Entries) != 2 || decoded.Entries[0].Name != "sub" || !decoded.Entries[0].IsDir || decoded.Entries[1].Name != "notes.txt" {
+		t.Fatalf("unexpected list_dir entries: %+v", decoded.Entries)
+	}
+}

@@ -18,6 +18,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 	"guild.dev/server/pkg/acp"
@@ -762,7 +763,7 @@ func handleMachineRPC(ctx context.Context, op string, rawPayload json.RawMessage
 		if err != nil {
 			return nil, err
 		}
-		if strings.EqualFold(req.Encoding, "base64") {
+		if strings.EqualFold(req.Encoding, "base64") || !utf8.Valid(data) {
 			return map[string]any{"data_b64": base64.StdEncoding.EncodeToString(data), "size": len(data)}, nil
 		}
 		return map[string]any{"content": string(data), "size": len(data)}, nil
@@ -802,11 +803,13 @@ func handleMachineRPC(ctx context.Context, op string, rawPayload json.RawMessage
 
 	case "execute", "project_exec":
 		var req struct {
-			Folder    string `json:"folder"`
-			Cwd       string `json:"cwd"`
-			Command   string `json:"command"`
-			Timeout   int    `json:"timeout_seconds"`
-			TimeoutMs int    `json:"timeout_ms"`
+			Folder      string `json:"folder"`
+			Cwd         string `json:"cwd"`
+			Command     string `json:"command"`
+			ListDir     string `json:"list_dir"`
+			DiscoverDir string `json:"discover_dir"`
+			Timeout     int    `json:"timeout_seconds"`
+			TimeoutMs   int    `json:"timeout_ms"`
 		}
 		if err := json.Unmarshal(rawPayload, &req); err != nil {
 			return nil, err
@@ -815,14 +818,54 @@ func handleMachineRPC(ctx context.Context, op string, rawPayload json.RawMessage
 		if workdir == "" {
 			workdir = strings.TrimSpace(req.Folder)
 		}
+		listTarget := strings.TrimSpace(req.ListDir)
+		if listTarget == "" {
+			listTarget = strings.TrimSpace(req.DiscoverDir)
+		}
+		if listTarget != "" {
+			targetDir, err := safeJoinUnder(workdir, listTarget)
+			if err != nil {
+				return nil, err
+			}
+			entries, err := os.ReadDir(targetDir)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", targetDir, err)
+			}
+			type dirEntry struct {
+				Name  string `json:"name"`
+				IsDir bool   `json:"is_dir"`
+			}
+			var dirs, files []dirEntry
+			truncated := false
+			for _, e := range entries {
+				if len(dirs)+len(files) >= fsListMaxEntries {
+					truncated = true
+					break
+				}
+				item := dirEntry{Name: e.Name(), IsDir: e.IsDir()}
+				if item.IsDir {
+					dirs = append(dirs, item)
+				} else {
+					files = append(files, item)
+				}
+			}
+			sort.Slice(dirs, func(i, j int) bool { return dirs[i].Name < dirs[j].Name })
+			sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
+			all := append(dirs, files...)
+			if all == nil {
+				all = []dirEntry{}
+			}
+			res := map[string]any{"entries": all}
+			if truncated {
+				res["truncated"] = true
+			}
+			return res, nil
+		}
 		timeout := 60 * time.Second
 		if req.TimeoutMs > 0 {
 			timeout = time.Duration(req.TimeoutMs) * time.Millisecond
 		} else if req.Timeout > 0 {
 			timeout = time.Duration(req.Timeout) * time.Second
-		}
-		if timeout > 10*time.Minute {
-			timeout = 10 * time.Minute
 		}
 		runCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
@@ -865,17 +908,46 @@ func safeJoinUnder(baseDir, relPath string) (string, error) {
 	if err != nil || baseAbs == "" {
 		return "", fmt.Errorf("invalid base folder")
 	}
-	if strings.TrimSpace(relPath) == "" {
-		return baseAbs, nil
+	baseReal, err := filepath.EvalSymlinks(baseAbs)
+	if err != nil {
+		return "", fmt.Errorf("invalid base folder: %w", err)
 	}
-	joined := filepath.Join(baseAbs, relPath)
+	if strings.TrimSpace(relPath) == "" || strings.TrimSpace(relPath) == "." {
+		return baseReal, nil
+	}
+	joined := filepath.Join(baseReal, relPath)
 	targetAbs, err := filepath.Abs(joined)
 	if err != nil {
 		return "", err
 	}
-	rel, err := filepath.Rel(baseAbs, targetAbs)
+	rel, err := filepath.Rel(baseReal, targetAbs)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("path escapes base folder")
 	}
-	return targetAbs, nil
+	// Resolve symlinks on the target or its deepest existing ancestor so symlinks
+	// inside the approved root cannot escape the boundary on read or write.
+	probe := targetAbs
+	var suffix []string
+	for {
+		resolved, evalErr := filepath.EvalSymlinks(probe)
+		if evalErr == nil {
+			for i := len(suffix) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, suffix[i])
+			}
+			resolvedRel, relErr := filepath.Rel(baseReal, resolved)
+			if relErr != nil || resolvedRel == ".." || strings.HasPrefix(resolvedRel, ".."+string(filepath.Separator)) {
+				return "", fmt.Errorf("path escapes base folder")
+			}
+			return resolved, nil
+		}
+		if !os.IsNotExist(evalErr) {
+			return "", evalErr
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			return "", fmt.Errorf("path escapes base folder")
+		}
+		suffix = append(suffix, filepath.Base(probe))
+		probe = parent
+	}
 }

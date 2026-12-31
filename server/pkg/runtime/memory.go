@@ -289,32 +289,42 @@ func (s *Store) ListAgentDreamRuns(ctx context.Context, profileID string, limit 
 	return out, rows.Err()
 }
 
-// TryStartDreamRun inserts a running dream row iff no dream is currently running
-// for profileID (within the last 15 minutes). Returns (nil, nil) if locked.
+// TryStartDreamRun atomically admits a running dream row iff no dream is currently
+// running for profileID (within the last 15 minutes), serialized via advisory lock.
 func (s *Store) TryStartDreamRun(ctx context.Context, orgID, profileID, trigger string) (*AgentDreamRun, error) {
-	var running int
-	if err := s.pool.QueryRow(ctx, `
-		SELECT count(*) FROM agent_dream_runs
-		WHERE profile_id = $1::uuid AND status = 'running' AND started_at > now() - interval '15 minutes'`,
-		profileID,
-	).Scan(&running); err != nil {
-		return nil, err
-	}
-	if running > 0 {
-		return nil, nil
-	}
-	var r AgentDreamRun
-	err := s.pool.QueryRow(ctx, `
-		INSERT INTO agent_dream_runs (id, org_id, profile_id, status, trigger)
-		VALUES ($1::uuid, $2::uuid, $3::uuid, 'running', $4)
-		RETURNING id::text, org_id::text, profile_id::text, status, trigger, summary,
-		          COALESCE(files_changed, '{}'), sources_scanned, COALESCE(error, ''), started_at, finished_at`,
-		crypto.UUIDv7(), orgID, profileID, trigger,
-	).Scan(&r.ID, &r.OrgID, &r.ProfileID, &r.Status, &r.Trigger, &r.Summary, &r.FilesChanged, &r.SourcesScanned, &r.Error, &r.StartedAt, &r.FinishedAt)
+	var out *AgentDreamRun
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('dream_admit:' || $1))`, profileID); err != nil {
+			return err
+		}
+		var running int
+		if err := tx.QueryRow(ctx, `
+			SELECT count(*) FROM agent_dream_runs
+			WHERE profile_id = $1::uuid AND status = 'running' AND started_at > now() - interval '15 minutes'`,
+			profileID,
+		).Scan(&running); err != nil {
+			return err
+		}
+		if running > 0 {
+			return nil
+		}
+		var r AgentDreamRun
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO agent_dream_runs (id, org_id, profile_id, status, trigger)
+			VALUES ($1::uuid, $2::uuid, $3::uuid, 'running', $4)
+			RETURNING id::text, org_id::text, profile_id::text, status, trigger, summary,
+			          COALESCE(files_changed, '{}'), sources_scanned, COALESCE(error, ''), started_at, finished_at`,
+			crypto.UUIDv7(), orgID, profileID, trigger,
+		).Scan(&r.ID, &r.OrgID, &r.ProfileID, &r.Status, &r.Trigger, &r.Summary, &r.FilesChanged, &r.SourcesScanned, &r.Error, &r.StartedAt, &r.FinishedAt); err != nil {
+			return err
+		}
+		out = &r
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	return &r, nil
+	return out, nil
 }
 
 // FinishDreamRun marks a dream run finished and updates profile watermarks on completion.
