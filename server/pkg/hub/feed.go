@@ -39,6 +39,7 @@ type SpaceEventSnapshotPayload struct {
 // SnapshotProviders supplies optional domain snapshots pushed by FeedForwarder.
 // Each field is nil-safe so packages can be wired incrementally in cmd/guild-server.
 type SnapshotProviders struct {
+	NativeDirectory      func(context.Context, string, string) json.RawMessage
 	OrgIdentity          func(ctx context.Context, orgID string) (*org.Identity, error)
 	OrgEventByID         func(ctx context.Context, orgID, eventID string) (json.RawMessage, error)
 	MemberProfile        func(ctx context.Context, userID string) (json.RawMessage, error)
@@ -832,7 +833,7 @@ func (f *FeedForwarder) HandleRoleChange(ctx context.Context, member *LiveMember
 				if len(scimTokens) == 0 {
 					scimTokens = json.RawMessage("[]")
 				}
-				member.Sink.Send(ServerFrame{Type: "admin_identity", Providers: providers, SCIMTokens: scimTokens, SCIMBaseURL: scimBaseURL})
+				member.Sink.Send(ServerFrame{Type: "admin_identity", Directory: f.directory(ctx, member.OrgID, member.UserID), Providers: providers, SCIMTokens: scimTokens, SCIMBaseURL: scimBaseURL})
 			}
 		} else {
 			member.Sink.Send(ServerFrame{Type: "admin_identity", Providers: json.RawMessage("[]"), SCIMTokens: json.RawMessage("[]"), SCIMBaseURL: ""})
@@ -2611,7 +2612,7 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 			if len(scimTokens) == 0 {
 				scimTokens = json.RawMessage("[]")
 			}
-			sink.Send(ServerFrame{Type: "admin_identity", Providers: providers, SCIMTokens: scimTokens, SCIMBaseURL: scimBaseURL})
+			sink.Send(ServerFrame{Type: "admin_identity", Directory: f.directory(pctx, orgID, userID), Providers: providers, SCIMTokens: scimTokens, SCIMBaseURL: scimBaseURL})
 			return nil
 		})
 	}
@@ -2936,6 +2937,13 @@ func (f *FeedForwarder) handleReconnect() {
 	}
 }
 
+func (f *FeedForwarder) directory(ctx context.Context, org, user string) json.RawMessage {
+	if f.providers.NativeDirectory == nil {
+		return nil
+	}
+	return f.providers.NativeDirectory(ctx, org, user)
+}
+
 // PushAdminIdentity broadcasts the authoritative admin_identity snapshot to all
 // eligible Control Center sockets in orgID.
 func (f *FeedForwarder) PushAdminIdentity(ctx context.Context, orgID string) {
@@ -2954,7 +2962,7 @@ func (f *FeedForwarder) PushAdminIdentity(ctx context.Context, orgID string) {
 				scimTokens = json.RawMessage("[]")
 			}
 			m.Sink.Send(ServerFrame{
-				Type:        "admin_identity",
+				Type: "admin_identity", Directory: f.directory(ctx, m.OrgID, m.UserID),
 				Providers:   providers,
 				SCIMTokens:  scimTokens,
 				SCIMBaseURL: scimBaseURL,

@@ -65,6 +65,8 @@ spec:
             - name: GUILD_API_URL
               value: {{ . | quote }}
             {{- end }}
+            - name: GUILD_IDENTITY_MODE
+              value: {{ .Values.identityMode | default "external" | quote }}
             {{- with .Values.oidc }}
             {{- with .rolesClaim }}
             - name: GUILD_OIDC_ROLES_CLAIM

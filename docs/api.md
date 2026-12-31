@@ -307,3 +307,21 @@ A successful response returns the public reply with status 201. A stale
 assignment or an already answered question returns 409 (`decision_closed`)
 without posting a second comment. Ordinary threaded replies omit
 `decision_assignment_id`. The first human reply to an open question answers it.
+
+## Native directory
+
+When `GET /api/v1/auth/providers` returns `native: true`, send `email` and
+`password` as JSON to `POST /api/v1/auth/login`. Use the returned `token` as a
+session bearer. A native admin session can use these routes under `/api/v1/admin`.
+
+| Method and path | Input |
+| --- | --- |
+| POST /users | email, password, optional name and role |
+| PUT /users/{id} | name, role, active or replacement password |
+| DELETE /users/{id} | Deactivate the account |
+| POST /teams or PUT /teams/{id} | name |
+| DELETE /teams/{id} | Delete a team |
+| POST /teams/{id}/members | user_id |
+| DELETE /teams/{id}/members/{userId} | Remove a member |
+
+The admin socket sends the user and team lists in `admin_identity.directory`.

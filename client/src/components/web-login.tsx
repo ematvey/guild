@@ -15,7 +15,8 @@ import { request } from "../lib/api/request";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { Spinner } from "@guild/ui/components/spinner";
 
-/// Web-mode login (served by the Guild server): OIDC / SAML SSO only.
+import { setToken } from "../lib/session";
+import { Input } from "@guild/ui/components/input";
 
 export type Profile = {
   email: string;
@@ -26,12 +27,14 @@ export type Profile = {
 };
 
 interface ProvidersPayload {
+  native?: boolean;
   providers?: PublicAuthProvider[];
   org_id?: string;
   configured?: boolean;
 }
 
 interface LoginDiscovery {
+  native?: boolean;
   providers: PublicAuthProvider[];
   orgId: string | null;
   legacyOrgId: string | null;
@@ -119,6 +122,7 @@ async function discoverLoginProviders(): Promise<LoginDiscovery> {
     const res = await request<ProvidersPayload>("GET", "/api/v1/auth/providers");
     if (Array.isArray(res?.providers)) {
       return {
+        native: Boolean(res.native),
         providers: orderProviders(res.providers),
         orgId: res.org_id ?? null,
         legacyOrgId: null,
@@ -162,6 +166,7 @@ export function WebLogin({
   const [error, setError] = useState<string | null>(() => readSsoError(window.location.search, window.location.hash));
   const [signedOut] = useState<boolean>(() => consumeSignedOut() || readSignedOutParam(window.location.search));
   const [discovery, setDiscovery] = useState<LoginDiscovery | null>(null);
+  const [sending, setSending] = useState(false);
   const [loading, setLoading] = useState(true);
   const [redirecting, setRedirecting] = useState(false);
   const [pendingRedirect, setPendingRedirect] = useState<AutoRedirectTarget | null>(null);
@@ -196,7 +201,7 @@ export function WebLogin({
     discoverLoginProviders()
       .then((result) => {
         if (!live) return;
-        const hasAny = result.providers.length > 0 || result.legacyOrgId !== null;
+        const hasAny = result.native || result.providers.length > 0 || result.legacyOrgId !== null;
         if (hasAny) {
           setDiscovery(result);
           const target = allowAutoRedirectRef.current ? pickAutoRedirectTarget(result) : null;
@@ -278,6 +283,40 @@ export function WebLogin({
 
           {loading ? (
             <Button disabled>Checking sign-in…</Button>
+          ) : discovery?.native ? (
+            <form
+              className="grid gap-3"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (sending) return;
+                const data = new FormData(e.currentTarget);
+                setSending(true);
+                setError(null);
+                try {
+                  const { token } = await request<{ token: string }>("POST", "/api/v1/auth/login", {
+                    email: data.get("email"),
+                    password: data.get("password"),
+                  });
+                  setToken(token);
+                  window.location.reload();
+                } catch (cause) {
+                  setError(cause instanceof Error ? cause.message : "Sign-in failed.");
+                  setSending(false);
+                }
+              }}
+            >
+              <label className="grid gap-1 text-sm">
+                Email
+                <Input type="email" name="email" autoComplete="username" required />
+              </label>
+              <label className="grid gap-1 text-sm">
+                Password
+                <Input type="password" name="password" autoComplete="current-password" required />
+              </label>
+              <Button type="submit" disabled={sending}>
+                {sending ? "Signing in…" : "Sign in"}
+              </Button>
+            </form>
           ) : providers.length > 0 ? (
             providers.map((provider, index) => {
               const isPrimary = index === 0;

@@ -640,6 +640,8 @@ pub enum WsServerMsg {
         providers: Vec<serde_json::Value>,
         scim_tokens: Vec<serde_json::Value>,
         scim_base_url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        directory: Option<serde_json::Value>,
     },
     /// One chat's tree facts for its header: sent inside the chat's sync
     /// bracket and whenever its title, run status, parent or flags change.

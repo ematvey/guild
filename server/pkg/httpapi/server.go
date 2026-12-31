@@ -1275,8 +1275,10 @@ func NewApp(
 	authHandler.RegisterRoutes(apiMux)
 	mcpOAuthHandler := newMCPOAuthHandler(pool, authStore, cfg, logger)
 	mcpOAuthHandler.RegisterMemberRoutes(apiMux, authHandler.RequireUser)
-	scimHandler.RegisterRoutes(apiMux)
-	registerSCIMAdminRoutes(apiMux, scimStore, cfg, authHandler.RequireAdmin, onAdminIdentityChange)
+	if !cfg.NativeDirectory {
+		scimHandler.RegisterRoutes(apiMux)
+		registerSCIMAdminRoutes(apiMux, scimStore, cfg, authHandler.RequireAdmin, onAdminIdentityChange)
+	}
 	orgHandler.RegisterRoutes(apiMux)
 	rtHandler.RegisterRoutes(apiMux, authHandler.RequireUser, authHandler.RequireAdmin, requireAutomationOrUser)
 	accessHandler.RegisterRoutes(apiMux)

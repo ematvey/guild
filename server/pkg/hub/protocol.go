@@ -113,6 +113,7 @@ type ServerFrame struct {
 	Providers            json.RawMessage `json:"providers,omitempty"`
 	Routes               json.RawMessage `json:"routes,omitempty"`
 	SCIMTokens           json.RawMessage `json:"scim_tokens,omitempty"`
+	Directory            json.RawMessage `json:"directory,omitempty"`
 	SCIMBaseURL          string          `json:"scim_base_url,omitempty"`
 	Tree                 json.RawMessage `json:"tree,omitempty"`
 	User                 json.RawMessage `json:"user,omitempty"`

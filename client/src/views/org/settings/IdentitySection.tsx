@@ -544,7 +544,18 @@ function TestResultBanner({ result }: { result: AuthProviderTestResult }) {
   );
 }
 
-export default function IdentitySection({ detail = null, onDetailChange }: IdentitySectionProps = {}) {
+export default function IdentitySection(props: IdentitySectionProps = {}) {
+  const { directory } = useAdminIdentity();
+  if (directory)
+    return (
+      <PageHeader
+        title="Guild directory"
+        description="Manage accounts and access in Users and Teams. This installation uses Guild sign-in."
+      />
+    );
+  return <ExternalIdentitySection {...props} />;
+}
+function ExternalIdentitySection({ detail = null, onDetailChange }: IdentitySectionProps) {
   const [localTab, setLocalTab] = useState<IdentityTab>(() => (detail === "scim" ? "scim" : "providers"));
   const activeTab: IdentityTab = onDetailChange ? (detail === "scim" ? "scim" : "providers") : localTab;
 

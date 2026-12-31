@@ -1,6 +1,5 @@
-//! TeamsSection — Identity-provider-owned organization groups (read-only directory)
-//! plus per-team required personal integrations for Member onboarding.
-
+import { useAdminIdentity } from "./identity-store";
+import { TeamEditor, RemoveMember } from "./DirectoryControls";
 import { useEffect, useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { InformationCircleIcon, Plug01Icon, UserGroupIcon } from "@hugeicons/core-free-icons";
@@ -42,8 +41,9 @@ interface UserRow {
 }
 
 export default function TeamsSection({ detail = null, onDetailChange }: SectionDetailProps) {
-  const teamsRes = useCachedGet<{ teams: TeamRow[] }>(SETTINGS_PATHS.teams);
-  const teams = teamsRes.data?.teams ?? null;
+  const { directory } = useAdminIdentity();
+  const teamsRes = useCachedGet<{ teams: TeamRow[] }>(directory ? null : SETTINGS_PATHS.teams);
+  const teams = directory?.teams ?? teamsRes.data?.teams ?? null;
   const error = teamsRes.error;
 
   const columns = useMemo<ColumnDef<TeamRow, unknown>[]>(
@@ -112,15 +112,23 @@ export default function TeamsSection({ detail = null, onDetailChange }: SectionD
     <div className="space-y-4">
       <PageHeader
         title="Teams"
-        description="Groups synchronized from your identity provider / SCIM directory for shared access."
+        description={
+          directory
+            ? "Organize members into teams for shared access."
+            : "Groups synchronized from your identity provider / SCIM directory for shared access."
+        }
       />
-      <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
-        <Icon icon={InformationCircleIcon} className="mt-0.5 size-4 shrink-0" />
-        <span>
-          Identity provider / SCIM groups own teams and team membership. Create, rename, or delete groups and manage
-          members in your identity provider.
-        </span>
-      </div>
+      {directory ? (
+        <TeamEditor />
+      ) : (
+        <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
+          <Icon icon={InformationCircleIcon} className="mt-0.5 size-4 shrink-0" />
+          <span>
+            Identity provider / SCIM groups own teams and team membership. Create, rename, or delete groups and manage
+            members in your identity provider.
+          </span>
+        </div>
+      )}
       {error && <p className="text-sm text-destructive">{error}</p>}
       <DataTable
         columns={columns}
@@ -288,8 +296,9 @@ function TeamOnboardingCard({ teamName }: { teamName: string }) {
 }
 
 function TeamDetail({ team, onBack }: { team: TeamRow; onBack: () => void }) {
-  const membersRes = useCachedGet<{ members: UserRow[] }>(teamMembersPath(team.id));
-  const members = membersRes.data?.members ?? null;
+  const { directory } = useAdminIdentity();
+  const membersRes = useCachedGet<{ members: UserRow[] }>(directory ? null : teamMembersPath(team.id));
+  const members = directory?.users.filter((u) => u.teams.includes(team.name)) ?? membersRes.data?.members ?? null;
 
   return (
     <div className="space-y-5">
@@ -309,13 +318,17 @@ function TeamDetail({ team, onBack }: { team: TeamRow; onBack: () => void }) {
         }
         back={{ label: "Teams", onClick: onBack }}
       />
-      <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
-        <Icon icon={InformationCircleIcon} className="mt-0.5 size-4 shrink-0" />
-        <span>
-          Membership for this team is owned by your identity provider / SCIM directory. Add or remove members in the
-          matching identity provider group.
-        </span>
-      </div>
+      {directory ? (
+        <TeamEditor key={team.id} team={team} onBack={onBack} />
+      ) : (
+        <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
+          <Icon icon={InformationCircleIcon} className="mt-0.5 size-4 shrink-0" />
+          <span>
+            Membership for this team is owned by your identity provider / SCIM directory. Add or remove members in the
+            matching identity provider group.
+          </span>
+        </div>
+      )}
 
       <TeamOnboardingCard teamName={team.name} />
 
@@ -330,7 +343,7 @@ function TeamDetail({ team, onBack }: { team: TeamRow; onBack: () => void }) {
             <SkeletonRows rows={3} />
           </div>
         ) : members.length === 0 ? (
-          <p className="p-5 text-sm text-muted-foreground">No members synced for this group yet.</p>
+          <p className="p-5 text-sm text-muted-foreground">This team has no members.</p>
         ) : (
           <ul className="divide-y divide-border">
             {members.map((member) => (
@@ -349,6 +362,7 @@ function TeamDetail({ team, onBack }: { team: TeamRow; onBack: () => void }) {
                 >
                   {member.role}
                 </span>
+                {directory && !team.scim_managed && <RemoveMember teamId={team.id} userId={member.id} />}
               </li>
             ))}
           </ul>

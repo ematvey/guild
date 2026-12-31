@@ -1,7 +1,7 @@
 // The member socket client: connect with a one-use ticket, route server
 // frames to handlers, and resync the open thread on every reconnect.
 
-import type { ChannelMention, ServerFrame, WorkspaceSyncResource } from "@guild/wire/types";
+import type { NativeDirectory, ChannelMention, ServerFrame, WorkspaceSyncResource } from "@guild/wire/types";
 import type {
   Agent,
   ActivityListQuery,
@@ -141,7 +141,12 @@ export interface SocketHandlers {
   /** Sanitized Hosted LLM Gateway providers and model routes pushed to Control Center admins. */
   onAdminLLMConfig?: (providers: AdminLLMProviderRow[], routes: AdminLLMModelRouteRow[]) => void;
   /** Sanitized upstream identity providers and SCIM bearer tokens pushed to Control Center admins. */
-  onAdminIdentity?: (providers: AdminAuthProviderRow[], scimTokens: AdminSCIMTokenRow[], scimBaseUrl: string) => void;
+  onAdminIdentity?: (
+    providers: AdminAuthProviderRow[],
+    scimTokens: AdminSCIMTokenRow[],
+    scimBaseUrl: string,
+    directory?: NativeDirectory,
+  ) => void;
   /** One chat's tree facts for its header. */
   onChatTree?: (tree: ChatTree) => void;
   /** The workspace's identity (name, logo, telemetry switch, served web
@@ -350,7 +355,7 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
       handlers.onAdminLLMConfig?.(message.providers, message.routes);
       return;
     case "admin_identity":
-      handlers.onAdminIdentity?.(message.providers, message.scim_tokens, message.scim_base_url);
+      handlers.onAdminIdentity?.(message.providers, message.scim_tokens, message.scim_base_url, message.directory);
       return;
     case "chat_tree":
       handlers.onChatTree?.(message.tree);
