@@ -56,12 +56,14 @@ func Start(ctx context.Context, spec CommandSpec, cwd string) (*Client, error) {
 	if spec.Binary == "" {
 		return nil, errors.New("acp: command binary is required")
 	}
-	cmd := exec.Command(spec.Binary, spec.Args...)
+	cmd, err := agentCommand(spec)
+	if err != nil {
+		return nil, err
+	}
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
 	cmd.Env = sanitizedSubprocessEnv(spec.Env)
-	configureGroup(cmd)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
