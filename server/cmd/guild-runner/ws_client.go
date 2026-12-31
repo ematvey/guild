@@ -847,7 +847,10 @@ func (link machineLink) dispatch(ctx context.Context, f wsMachineFrame) (string,
 				}
 				out += stderr
 			}
-			return out, exitCode != 0
+			if out != "" && !strings.HasSuffix(out, "\n") {
+				out += "\n"
+			}
+			return out + fmt.Sprintf("exit code: %d", exitCode), exitCode != 0
 		}
 	}
 	raw, _ := json.Marshal(res)

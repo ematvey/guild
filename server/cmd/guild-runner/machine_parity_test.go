@@ -341,3 +341,21 @@ func TestConnectorDownloadStaysOnConfiguredOrigin(t *testing.T) {
 		t.Fatalf("version changed URL structure: %v %v", req, err)
 	}
 }
+
+func TestDispatchPreservesShellExitCode(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		command, want string
+		failed        bool
+	}{
+		{"exit 42", "exit code: 42", true},
+		{"exit 0", "exit code: 0", false},
+		{"echo result; exit 7", "result\nexit code: 7", true},
+	} {
+		args, _ := json.Marshal(map[string]string{"command": tc.command})
+		got, failed := (machineLink{cfg: runnerConfig{Personal: true}}).dispatch(t.Context(), wsMachineFrame{Name: "project_exec", Workdir: dir, Args: args})
+		if strings.ReplaceAll(got, "\r\n", "\n") != tc.want || failed != tc.failed {
+			t.Errorf("%q returned %q, failed=%t", tc.command, got, failed)
+		}
+	}
+}
