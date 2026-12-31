@@ -519,8 +519,13 @@ func (w *TurnWorkflow) runExternalHarness(ctx restate.WorkflowContext, in TurnIn
 		workingDir = in.Metadata["working_dir"]
 		metaPool = in.Metadata["machine_pool"]
 	}
+	acpInputMode := strings.TrimSpace(in.Mode)
+	switch strings.ToLower(acpInputMode) {
+	case "queue", "stop_and_send", "steer":
+		acpInputMode = ""
+	}
 	model := firstNonEmpty(in.ModelOverride, metaModel, settings.Model, prevModel)
-	mode := firstNonEmpty(in.Mode, metaMode, prevMode)
+	mode := firstNonEmpty(metaMode, acpInputMode, prevMode)
 	thoughtLevel := firstNonEmpty(metaThought, prevThought)
 	pool := firstNonEmpty(metaPool, settings.MachinePool)
 

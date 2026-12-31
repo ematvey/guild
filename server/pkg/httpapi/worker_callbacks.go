@@ -141,8 +141,10 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 		    COALESCE(NULLIF(tc.payload->>'project_id',''), c.project_id::text),
 		    tc.request
 		  FROM turn_commands tc
-		  JOIN chats c ON c.id=tc.chat_id AND c.org_id=tc.org_id AND c.user_id=tc.user_id
-		  WHERE tc.id=$1 AND c.id=$2 AND c.org_id=$3 AND c.user_id=$4 AND tc.status='running'
+		  JOIN chats c ON c.id=tc.chat_id AND c.org_id=tc.org_id
+		  WHERE tc.id=$1 AND c.id=$2 AND c.org_id=$3
+		    AND tc.user_id=$4 AND (c.user_id=$4 OR c.internal = TRUE)
+		    AND tc.status='running'
 		    AND NOT tc.stop_requested AND c.deleted_at IS NULL AND c.archived_at IS NULL`,
 			turn.MessageID, turn.ChatID, turn.OrgID, turn.UserID).Scan(&profileIDPtr, &chatProjectID, &rawRequest)
 		if err != nil {
