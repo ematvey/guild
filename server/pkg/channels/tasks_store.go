@@ -84,8 +84,6 @@ type ChannelTask struct {
 
 // CreateTaskInput holds the fields for creating a Task.
 type CreateTaskInput struct {
-	Coordination         string  `json:"coordination,omitempty"`
-	Collaboration        string  `json:"collaboration,omitempty"`
 	OwnerUserID          *string `json:"owner_user_id,omitempty"`
 	ReviewerUserID       *string `json:"reviewer_user_id,omitempty"`
 	BoardID              *string `json:"board_id"`
@@ -109,8 +107,6 @@ type CreateTaskInput struct {
 
 // UpdateTaskPatch holds optional fields for updating a Task.
 type UpdateTaskPatch struct {
-	Coordination         string   `json:"coordination,omitempty"`
-	Collaboration        string   `json:"collaboration,omitempty"`
 	AgentInitiated       bool     `json:"-"`
 	ReviewRevision       *int64   `json:"-"`
 	ReviewAssignmentID   string   `json:"-"`
@@ -960,17 +956,18 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 		if err != nil {
 			return nil, err
 		}
-		if resolvedSwarm.LeadProfileID != nil && strings.TrimSpace(*resolvedSwarm.LeadProfileID) != "" {
-			leadID := strings.TrimSpace(*resolvedSwarm.LeadProfileID)
-			if !isAdmin && strings.TrimSpace(userID) != "" {
-				if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, leadID, ""); err != nil {
-					return nil, err
-				}
+		if resolvedSwarm.LeadProfileID == nil || !hasOtherParticipant(*resolvedSwarm.LeadProfileID, resolvedSwarm.ParticipantProfileIDs) {
+			return nil, errBadRequest("Assign an individual agent or choose a swarm with at least two agents.")
+		}
+		leadID := strings.TrimSpace(*resolvedSwarm.LeadProfileID)
+		if !isAdmin && strings.TrimSpace(userID) != "" {
+			if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, leadID, ""); err != nil {
+				return nil, err
 			}
-			if actorProfID := strings.TrimSpace(in.ActorProfileID); actorProfID != "" {
-				if err := s.CanProfileInvoke(ctx, orgID, actorProfID, leadID, ""); err != nil {
-					return nil, err
-				}
+		}
+		if actorProfID := strings.TrimSpace(in.ActorProfileID); actorProfID != "" {
+			if err := s.CanProfileInvoke(ctx, orgID, actorProfID, leadID, ""); err != nil {
+				return nil, err
 			}
 		}
 		resolvedID := resolvedSwarm.ID
@@ -1129,9 +1126,7 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 		if err != nil {
 			return err
 		}
-		if err := configureCollaboration(ctx, tx, t.ID, derefStr(assigneeType) == "swarm", in.Coordination, in.Collaboration); err != nil {
-			return err
-		}
+
 		createdBody := FormatTaskCreatedEventBody(t.Title, t.Description)
 		if pid := strings.TrimSpace(in.ActorProfileID); pid != "" {
 			meta := BuildTaskCreatedEventMetadata(t.Title, t.Description, "agent", pid, strings.TrimSpace(in.ActorProfileLabel))
@@ -1365,17 +1360,18 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			if err != nil {
 				return nil, err
 			}
-			if resolvedSwarm.LeadProfileID != nil && strings.TrimSpace(*resolvedSwarm.LeadProfileID) != "" {
-				leadID := strings.TrimSpace(*resolvedSwarm.LeadProfileID)
-				if !isAdmin && strings.TrimSpace(userID) != "" {
-					if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, leadID, ""); err != nil {
-						return nil, err
-					}
+			if resolvedSwarm.LeadProfileID == nil || !hasOtherParticipant(*resolvedSwarm.LeadProfileID, resolvedSwarm.ParticipantProfileIDs) {
+				return nil, errBadRequest("Assign an individual agent or choose a swarm with at least two agents.")
+			}
+			leadID := strings.TrimSpace(*resolvedSwarm.LeadProfileID)
+			if !isAdmin && strings.TrimSpace(userID) != "" {
+				if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, leadID, ""); err != nil {
+					return nil, err
 				}
-				if actorProfID := strings.TrimSpace(patch.ActorProfileID); actorProfID != "" {
-					if err := s.CanProfileInvoke(ctx, orgID, actorProfID, leadID, ""); err != nil {
-						return nil, err
-					}
+			}
+			if actorProfID := strings.TrimSpace(patch.ActorProfileID); actorProfID != "" {
+				if err := s.CanProfileInvoke(ctx, orgID, actorProfID, leadID, ""); err != nil {
+					return nil, err
 				}
 			}
 			resolvedID := resolvedSwarm.ID
@@ -1543,9 +1539,7 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			if err := checkArtifacts(ctx, tx, taskID); err != nil {
 				return err
 			}
-			if err := checkCoordination(ctx, tx, orgID, taskID); err != nil {
-				return err
-			}
+
 		}
 		t, err := scanChannelTask(tx.QueryRow(ctx,
 			`UPDATE channel_tasks
@@ -1608,9 +1602,7 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 		if err != nil {
 			return err
 		}
-		if err := configureCollaboration(ctx, tx, t.ID, assigneeChanged && derefStr(newAssigneeType) == "swarm", patch.Coordination, patch.Collaboration); err != nil {
-			return err
-		}
+
 		if updateChat && existing.ChatID != nil && crypto.IsUUID(*existing.ChatID) && derefStr(existing.ChatID) != derefStr(t.ChatID) {
 			if _, histErr := tx.Exec(ctx,
 				`INSERT INTO task_execution_chats (org_id, task_id, chat_id)

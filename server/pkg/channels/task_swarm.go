@@ -73,20 +73,15 @@ type TaskSwarmMember struct {
 
 // TaskSwarmState is the full Swarm Roster + controls snapshot for a Task.
 type TaskSwarmState struct {
-	CollaborationReason string            `json:"collaboration_reason,omitempty"`
-	Collaboration       string            `json:"collaboration"`
-	WorkItems           json.RawMessage   `json:"work_items"`
-	Artifacts           json.RawMessage   `json:"artifacts"`
-	Review              json.RawMessage   `json:"review,omitempty"`
-	CoordinationPolicy  string            `json:"coordination_policy,omitempty"`
-	CoordinationPlan    string            `json:"coordination_plan,omitempty"`
-	CoordinationReason  string            `json:"coordination_reason,omitempty"`
-	TaskID              string            `json:"task_id"`
-	Paused              bool              `json:"paused"`
-	MaxTurns            int               `json:"max_turns"`
-	TotalTurns          int               `json:"total_turns"`
-	DMCount             int               `json:"dm_count"`
-	Members             []TaskSwarmMember `json:"members"`
+	WorkItems  json.RawMessage   `json:"work_items"`
+	Artifacts  json.RawMessage   `json:"artifacts"`
+	Review     json.RawMessage   `json:"review,omitempty"`
+	TaskID     string            `json:"task_id"`
+	Paused     bool              `json:"paused"`
+	MaxTurns   int               `json:"max_turns"`
+	TotalTurns int               `json:"total_turns"`
+	DMCount    int               `json:"dm_count"`
+	Members    []TaskSwarmMember `json:"members"`
 }
 
 // AddSwarmMemberInput describes a Lead or Worker being added to a Task's Swarm Roster.
@@ -263,11 +258,11 @@ func (s *Store) GetTaskSwarmInternal(ctx context.Context, orgID, taskID string) 
 		Members:  make([]TaskSwarmMember, 0),
 	}
 	if err := s.pool.QueryRow(ctx,
-		`SELECT swarm_paused, swarm_max_turns, coordination_policy, coordination_plan, coordination_reason, collaboration, collaboration_reason, `+workSnapshotSQL+`, `+artifactSnapshotSQL+`
+		`SELECT swarm_paused, swarm_max_turns, `+workSnapshotSQL+`, `+artifactSnapshotSQL+`
 		 FROM channel_tasks
 		 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
 		taskID, orgID,
-	).Scan(&state.Paused, &state.MaxTurns, &state.CoordinationPolicy, &state.CoordinationPlan, &state.CoordinationReason, &state.Collaboration, &state.CollaborationReason, &state.WorkItems, &state.Artifacts); err != nil {
+	).Scan(&state.Paused, &state.MaxTurns, &state.WorkItems, &state.Artifacts); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return TaskSwarmState{}, errNotFound("no such task")
 		}
@@ -444,25 +439,6 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 			return err
 		}
 
-		if role == SwarmRoleWorker {
-			var policy, plan string
-			if err := tx.QueryRow(ctx, `SELECT coordination_policy,coordination_plan FROM channel_tasks WHERE id=$1 AND org_id=$2`, taskID, orgID).Scan(&policy, &plan); err != nil {
-				return err
-			}
-			if plan == "verified" && in.SourceAssignment != "" {
-				if in.OutputSchema != nil {
-					return errBadRequest("omit output_schema for independent checks. Guild supplies the verdict and evidence contract")
-				}
-				in.OutputSchema = json.RawMessage(verificationContract)
-				in.Brief += "\nIndependently verify the supplied output against the Task and original evidence. Submit a verdict of pass or revise and concrete evidence."
-			}
-			if plan == "solo" {
-				return errBadRequest("this Task is assigned to the Lead alone")
-			}
-			if in.SupervisorID != "" && policy == "adaptive" && plan == "" {
-				return errBadRequest("the Lead must choose a coordination plan before delegating")
-			}
-		}
 		// Pick a unique handle within the task without an arbitrary ceiling.
 		rows, qErr := tx.Query(ctx,
 			`SELECT lower(handle) FROM task_swarm_members WHERE task_id = $1`,
@@ -663,6 +639,10 @@ func (s *Store) EnsureSwarmLead(ctx context.Context, orgID, taskID, profileID, c
 // swarm member to 'working', increments turn_count, and clears pending_wakeup.
 // Returns (member, true, nil) if claimed, or (nil, false, nil) if already working/paused/done.
 func (s *Store) ClaimSwarmMemberForTurn(ctx context.Context, orgID, taskID, memberID string) (*TaskSwarmMember, bool, error) {
+	return s.claimMemberTurn(ctx, orgID, taskID, memberID, nil)
+}
+
+func (s *Store) claimMemberTurn(ctx context.Context, orgID, taskID, memberID string, requestAt *time.Time) (*TaskSwarmMember, bool, error) {
 	var claimed *TaskSwarmMember
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var channelID, projectID *string
@@ -679,7 +659,11 @@ func (s *Store) ClaimSwarmMemberForTurn(ctx context.Context, orgID, taskID, memb
 			}
 			return err
 		}
-		if swarmPaused || isClosedTaskStatus(taskStatus) {
+		blockedReply := requestAt != nil && taskStatus == "blocked"
+		if requestAt != nil && !blockedReply {
+			return nil
+		}
+		if swarmPaused || (isClosedTaskStatus(taskStatus) && !blockedReply) {
 			return nil
 		}
 
@@ -692,10 +676,11 @@ func (s *Store) ClaimSwarmMemberForTurn(ctx context.Context, orgID, taskID, memb
 			     last_activity_at = now(),
 			     updated_at = now()
 			 WHERE id = $1 AND task_id = $2 AND org_id = $3
-			   AND status NOT IN ('working', 'paused', 'done')
+			   AND status NOT IN ('working','paused') AND (status<>'done' OR $4)
+               AND (NOT $4 OR (role='lead' AND (last_consumed_message_at IS NULL OR last_consumed_message_at<$5)))
                AND (NOT EXISTS (SELECT 1 FROM swarm_delegations WHERE worker_id=$1)
                     OR EXISTS (SELECT 1 FROM swarm_delegations WHERE worker_id=$1 AND outcome IS NULL))`,
-			memberID, taskID, orgID,
+			memberID, taskID, orgID, blockedReply, requestAt,
 		)
 		if err != nil {
 			return err

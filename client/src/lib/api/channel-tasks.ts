@@ -13,11 +13,7 @@ export interface ChannelTask extends Omit<WireChannelTask, "assignee_type"> {
 
 export type { ChannelTaskStatus };
 
-export interface TaskSwarmOptions {
-  coordination?: import("./coordination").Coordination;
-  collaboration?: import("./coordination").Collaboration;
-}
-export interface CreateChannelTaskRequest extends TaskSwarmOptions {
+export interface CreateChannelTaskRequest {
   title: string;
   description?: string;
   status?: ChannelTaskStatus;
@@ -33,7 +29,7 @@ export interface CreateChannelTaskRequest extends TaskSwarmOptions {
   position?: number;
 }
 
-export interface UpdateChannelTaskRequest extends TaskSwarmOptions {
+export interface UpdateChannelTaskRequest {
   expected_claim_version?: number;
   title?: string;
   description?: string;
@@ -292,14 +288,9 @@ export interface SwarmArtifact extends SwarmArtifactVersion {
   }>;
 }
 export interface TaskSwarmState {
-  collaboration?: import("./coordination").Collaboration;
-  collaboration_reason?: string;
   work_items?: SwarmWorkItem[];
   artifacts?: SwarmArtifact[];
   review?: SwarmReview;
-  coordination_policy?: import("./coordination").Coordination;
-  coordination_plan?: import("./coordination").Coordination;
-  coordination_reason?: string;
   task_id: string;
   paused: boolean;
   max_turns: number;

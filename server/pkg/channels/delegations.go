@@ -171,6 +171,9 @@ func (m *SwarmMonitor) recoverResults(ctx context.Context) error {
 	if m.dispatcher == nil {
 		return nil
 	}
+	if err := m.recoverBlockedComments(ctx); err != nil {
+		return err
+	}
 	if err := m.recoverSteering(ctx); err != nil {
 		return err
 	}

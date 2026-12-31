@@ -3,7 +3,6 @@
 // rows with inline dropdown pickers, agent run callout, and `Esc` to close.
 
 import { TaskSharedWork } from "./TaskSharedWork";
-import { TaskSwarmOptionsDialog, swarmAssignment, type SwarmChoice } from "./TaskSwarmOptions";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import {
   Add01Icon,
@@ -71,7 +70,6 @@ import type { ChannelMember } from "../../lib/api/channels";
 import { listSwarms, type AgentSwarm } from "../../lib/api/swarms";
 import { ResizeHandle, useResizableWidth } from "../../components/ResizeHandle";
 import { RememberAnswer } from "./RememberAnswer";
-import { strategies } from "../../lib/api/coordination";
 import { ApiError } from "../../lib/api/request";
 import { TaskReviewBar, TaskSwarmRoster } from "./TaskSwarmPanel";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
@@ -513,7 +511,6 @@ export function ChannelTaskDrawer({
   const [description, setDescription] = useState(task?.description ?? "");
   const [savingText, setSavingText] = useState(false);
   const [claiming, setClaiming] = useState(false);
-  const [choosing, setChoosing] = useState<{ taskId: string; swarm: AgentSwarm } | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -813,7 +810,7 @@ export function ChannelTaskDrawer({
   useEffect(() => {
     if (embedded) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || deleteOpen || choosing || event.defaultPrevented) return;
+      if (event.key !== "Escape" || deleteOpen || event.defaultPrevented) return;
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
         target.blur();
@@ -823,11 +820,10 @@ export function ChannelTaskDrawer({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose, deleteOpen, embedded, choosing]);
+  }, [onClose, deleteOpen, embedded]);
 
   // Reset activity state when switching tasks.
   useEffect(() => {
-    setChoosing(null);
     setComments([]);
     setCommentsLoaded(false);
     setSwarm(null);
@@ -1047,7 +1043,6 @@ export function ChannelTaskDrawer({
     assignee_type: ChannelTaskAssigneeType,
     assignee_id: string | null,
     assignee_label: string,
-    choice?: SwarmChoice,
   ) => {
     if (!task) return;
     if (task.assignee_type === assignee_type && task.assignee_id === assignee_id) return;
@@ -1060,7 +1055,7 @@ export function ChannelTaskDrawer({
       swarm_instance_slug: assignee_type === "swarm" ? task.swarm_instance_slug : undefined,
     });
     try {
-      const updated = await updateTask(task.id, { assignee_type, assignee_id, ...swarmAssignment(choice ?? null) });
+      const updated = await updateTask(task.id, { assignee_type, assignee_id });
       upsertChannelTask(updated);
       if (assignee_type === "swarm") {
         setSwarmReloadTick((n) => n + 1);
@@ -1400,7 +1395,7 @@ export function ChannelTaskDrawer({
                       <DropdownMenuItem
                         key={s.id}
                         onSelect={() => {
-                          if (!selected) setChoosing({ taskId: task.id, swarm: s });
+                          if (!selected) void handleAssigneeChange("swarm", s.id, s.label);
                         }}
                         className="items-start py-1.5"
                       >
@@ -1734,27 +1729,8 @@ export function ChannelTaskDrawer({
 
   const swarmSection = task && (
     <>
-      {swarm && (
-        <TaskSharedWork
-          swarm={swarm}
-          comments={comments}
-          onJump={(item) => (item.kind === "event" ? jumpToEvent(item.id) : jumpToComment(item.id))}
-        />
-      )}
+      {swarm && <TaskSharedWork swarm={swarm} />}
       <TaskReviewBar key={task.id} task={task} swarm={swarm} />
-      {swarm?.coordination_policy && (
-        <section aria-label="Coordination strategy" className="space-y-1 py-2 text-xs">
-          <div className="font-medium">
-            {swarm.coordination_plan ? strategies[swarm.coordination_plan][0] : "Waiting for the Lead’s plan"}
-            {swarm.coordination_policy === "adaptive" && swarm.coordination_plan && (
-              <span className="text-muted-foreground"> · Chosen by Lead</span>
-            )}
-          </div>
-          <p className="whitespace-pre-wrap break-words text-muted-foreground">
-            {swarm.coordination_reason || strategies[swarm.coordination_policy][1]}
-          </p>
-        </section>
-      )}
       <TaskSwarmRoster
         openDecisions={task.open_decisions}
         taskId={task.id}
@@ -1780,9 +1756,7 @@ export function ChannelTaskDrawer({
   const activitySection = task && (
     <section aria-label="Activity" className="border-t border-border/50 pt-4">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="text-xs font-medium text-muted-foreground">
-          {swarm && swarm.members.length > 0 ? "Message Board" : "Activity"}
-        </h3>
+        <h3 className="text-xs font-medium text-muted-foreground">Activity</h3>
         {swarm && swarm.dm_count > 0 && (
           <button
             type="button"
@@ -2436,16 +2410,6 @@ export function ChannelTaskDrawer({
         </div>
       )}
 
-      {choosing && choosing.taskId === task?.id && (
-        <TaskSwarmOptionsDialog
-          swarms={[choosing.swarm]}
-          onCancel={() => setChoosing(null)}
-          onConfirm={(choice) => {
-            setChoosing(null);
-            void handleAssigneeChange("swarm", choice.swarm.id, choice.swarm.label, choice);
-          }}
-        />
-      )}
       {/* Delete confirmation */}
       <AlertDialog open={deleteOpen} onOpenChange={(open) => !deleting && setDeleteOpen(open)}>
         <AlertDialogContent>

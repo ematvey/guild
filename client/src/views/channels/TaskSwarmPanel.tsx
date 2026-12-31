@@ -88,12 +88,9 @@ export function TaskReviewBar({ task, swarm }: { task: ChannelTask; swarm: TaskS
     (m) => recipient === "task" || (recipient === "lead" ? m.role === "lead" : m.id === recipient),
   );
   const results = assignments.filter((a) => a.state === "completed");
-  const outdated =
-    swarm.coordination_plan === "verified"
-      ? []
-      : results.filter(
-          (a) => a.stale_since !== null && !results.some((n) => n.worker === a.worker && n.stale_since === null),
-        );
+  const outdated = results.filter(
+    (a) => a.stale_since !== null && !results.some((n) => n.worker === a.worker && n.stale_since === null),
+  );
   const queued = revisions.some((r) =>
     r.recipients.some((m) => m.turn === null && m.status !== "done" && m.status !== "failed"),
   );

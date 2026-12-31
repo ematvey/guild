@@ -64,7 +64,10 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	if member == nil {
 		return
 	}
-	if member.Status == SwarmStatusPaused || member.Status == SwarmStatusDone {
+	msg := ev.TriggerMessage
+	humanLead := member.Role == SwarmRoleLead && msg != nil && msg.Kind == "comment" && msg.TaskID == ev.TaskID &&
+		msg.AuthorUserID != nil && *msg.AuthorUserID == ev.CallerUserID && msg.AuthorProfileID == nil
+	if member.Status == SwarmStatusPaused || (member.Status == SwarmStatusDone && !humanLead) {
 		return
 	}
 
@@ -97,7 +100,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		d.logger.Warn("swarm dispatch: load task failed", "task_id", ev.TaskID, "err", err)
 		return
 	}
-	if isClosedTaskStatus(task.Status) {
+	if isClosedTaskStatus(task.Status) && !(humanLead && task.Status == "blocked") {
 		return
 	}
 
@@ -113,7 +116,11 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	// never double-dispatch. If the member is currently working, coalesce the
 	// wakeup into pending_wakeup = TRUE; if it just finished between Claim and
 	// MarkPending, retry Claim once.
-	claimed, ok, claimErr := d.store.ClaimSwarmMemberForTurn(ctx, ev.OrgID, ev.TaskID, member.ID)
+	var requestAt *time.Time
+	if humanLead && task.Status == "blocked" {
+		requestAt = &msg.CreatedAt
+	}
+	claimed, ok, claimErr := d.store.claimMemberTurn(ctx, ev.OrgID, ev.TaskID, member.ID, requestAt)
 	if claimErr != nil {
 		d.logger.Warn("swarm dispatch: claim member failed", "task_id", ev.TaskID, "member_id", member.ID, "err", claimErr)
 		return
@@ -129,7 +136,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 			return
 		}
 		// Member may have transitioned out of 'working' right before MarkPending; retry Claim once.
-		claimed, ok, claimErr = d.store.ClaimSwarmMemberForTurn(ctx, ev.OrgID, ev.TaskID, member.ID)
+		claimed, ok, claimErr = d.store.claimMemberTurn(ctx, ev.OrgID, ev.TaskID, member.ID, requestAt)
 		if claimErr != nil || !ok {
 			if claimErr == nil && !ok {
 				_, _ = d.store.MarkSwarmMemberPendingWakeup(ctx, ev.OrgID, ev.TaskID, member.ID, triggerNote)
@@ -167,9 +174,9 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 			fmt.Fprintf(&b, "\nYour brief:\n%s\n", brief)
 		}
 	}
-	b.WriteString("\n" + collaborationInstructions(swarm) + "\n")
-	if member.Role == SwarmRoleLead && swarm.CoordinationPolicy != "" {
-		fmt.Fprintf(&b, "\nTask coordination: %s\n", CoordinationInstructions(swarm.CoordinationPlan))
+	b.WriteString("\n" + sharedWorkInstructions + "\n")
+	if humanLead && task.Status == "blocked" {
+		fmt.Fprintf(&b, "A human commented on blocked task %s. Respond to the latest request. Use channel_task_update for requested status changes. Do not resume the blocked work unless requested.\n", task.ID)
 	}
 	if len(swarm.Members) > 0 {
 		b.WriteString("\nSwarm Roster:\n")
@@ -268,9 +275,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		b.WriteString("- Use task_swarm_post(task_id, body) to share findings on the Task Message Board, or pass to_handle to DM a peer directly.\n")
 		b.WriteString("- Use task_swarm_read(task_id) and task_swarm_roster(task_id) to inspect peer updates.\n")
 		if member.Role == SwarmRoleLead {
-			if swarm.CoordinationPlan != "solo" {
-				b.WriteString("- As Lead, you may spawn workers with task_swarm_spawn_worker(task_id, profile_slug, handle, brief, title) and call channel_task_update(task_id, status) to move the task to blocked, needs_review, or done when converged.\n")
-			}
+			b.WriteString("- As Lead, you may spawn workers with task_swarm_spawn_worker(task_id, profile_slug, handle, brief, title) and call channel_task_update(task_id, status) to move the task to blocked, needs_review, or done when converged.\n")
 		} else {
 			b.WriteString("- Share dead ends or blockers early with peers via DM or board post, and submit your assignment with task_swarm_assignment when complete. For unassigned work use task_swarm_set_status.\n")
 		}

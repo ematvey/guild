@@ -97,9 +97,10 @@ func TestAgentSwarmsCRUDHydrationAndSlugUniqueness(t *testing.T) {
 
 	// Duplicate slug fails with 409 conflict.
 	_, err = store.CreateAgentSwarm(ctx, orgID, aliceID, channels.CreateAgentSwarmInput{
-		Slug:          "delivery-swarm",
-		Label:         "Another Delivery Swarm",
-		LeadProfileID: &leadID,
+		Slug:                  "delivery-swarm",
+		Label:                 "Another Delivery Swarm",
+		LeadProfileID:         &leadID,
+		ParticipantProfileIDs: []string{workerID},
 	})
 	var apiErr *channels.APIError
 	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusConflict {
@@ -201,13 +202,14 @@ func TestAgentSwarmsCRUDHydrationAndSlugUniqueness(t *testing.T) {
 }
 
 func TestNextSwarmInstanceSlug(t *testing.T) {
-	store, orgID, aliceID, leadID, _, _, _ := setupSwarmsFixture(t)
+	store, orgID, aliceID, leadID, workerID, _, _ := setupSwarmsFixture(t)
 	ctx := context.Background()
 
 	sw, err := store.CreateAgentSwarm(ctx, orgID, aliceID, channels.CreateAgentSwarmInput{
-		Slug:          "delivery-swarm",
-		Label:         "Delivery Swarm",
-		LeadProfileID: &leadID,
+		Slug:                  "delivery-swarm",
+		Label:                 "Delivery Swarm",
+		LeadProfileID:         &leadID,
+		ParticipantProfileIDs: []string{workerID},
 	})
 	if err != nil {
 		t.Fatalf("CreateAgentSwarm: %v", err)
@@ -401,5 +403,25 @@ func TestAgentSwarmsHTTPRequiresAdmin(t *testing.T) {
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/v1/swarms/"+existing.ID, nil))
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("DELETE /api/v1/swarms/{id} as member: expected 403, got %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSwarmRequiresDistinctParticipant(t *testing.T) {
+	s, org, user, lead, worker, _, _ := setupSwarmsFixture(t)
+	ctx := context.Background()
+	in := channels.CreateAgentSwarmInput{Label: "Research", LeadProfileID: &lead}
+	for _, ids := range [][]string{nil, {lead, lead}} {
+		in.ParticipantProfileIDs = ids
+		if _, err := s.CreateAgentSwarm(ctx, org, user, in); err == nil {
+			t.Fatal("accepted a single-agent swarm")
+		}
+	}
+	in.ParticipantProfileIDs = []string{worker}
+	sw, err := s.CreateAgentSwarm(ctx, org, user, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.UpdateAgentSwarm(ctx, org, sw.ID, channels.UpdateAgentSwarmInput{LeadProfileID: &worker}); err == nil {
+		t.Fatal("accepted a lead-only roster")
 	}
 }

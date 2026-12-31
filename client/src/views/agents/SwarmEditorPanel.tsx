@@ -46,7 +46,6 @@ import {
 } from "@guild/ui/components/dropdown-menu";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { Spinner } from "@guild/ui/components/spinner";
-import { strategies, type Coordination } from "../../lib/api/coordination";
 import { toast } from "sonner";
 import { HarnessIcon, formatHarnessName } from "../../components/HarnessIcon";
 import { trackDrag } from "../../lib/drag";
@@ -90,7 +89,6 @@ interface SwarmDraft {
   description: string;
   lead_profile_id: string | null;
   participant_profile_ids: string[];
-  coordination: Coordination;
   instructions: string;
   max_turns: number;
   machine_pool: string;
@@ -103,7 +101,6 @@ function emptySwarmDraft(defaultLeadProfileId: string | null = null): SwarmDraft
     description: "",
     lead_profile_id: defaultLeadProfileId,
     participant_profile_ids: [],
-    coordination: "adaptive",
     instructions: "",
     max_turns: DEFAULT_MAX_TURNS,
     machine_pool: "",
@@ -117,7 +114,6 @@ function draftFromSwarm(s: AgentSwarm): SwarmDraft {
     description: s.description ?? "",
     lead_profile_id: s.lead_profile_id ?? null,
     participant_profile_ids: Array.isArray(s.participant_profile_ids) ? [...s.participant_profile_ids] : [],
-    coordination: s.coordination ?? "adaptive",
     instructions: s.instructions ?? "",
     max_turns:
       typeof s.max_turns === "number" && Number.isFinite(s.max_turns) && s.max_turns > 0
@@ -404,8 +400,8 @@ export function SwarmEditorPanel({
 
   const availableParticipants = useMemo(() => {
     const chosen = new Set(draft.participant_profile_ids);
-    return allAgents.filter((a) => !chosen.has(a.id));
-  }, [allAgents, draft.participant_profile_ids]);
+    return allAgents.filter((a) => a.id !== draft.lead_profile_id && !chosen.has(a.id));
+  }, [allAgents, draft.lead_profile_id, draft.participant_profile_ids]);
 
   const selectedExecutor = useMemo(
     () => findSwarmExecutor(executors, draft.machine_pool),
@@ -481,6 +477,10 @@ export function SwarmEditorPanel({
         toast.error("A Swarm Lead is required.");
         return;
       }
+      if (!nextDraft.participant_profile_ids.some((id) => id !== nextDraft.lead_profile_id)) {
+        toast.error("Add at least one agent besides the lead.");
+        return;
+      }
       const normalizedTurns =
         Number.isFinite(nextDraft.max_turns) && nextDraft.max_turns > 0
           ? Math.round(nextDraft.max_turns)
@@ -496,7 +496,6 @@ export function SwarmEditorPanel({
             description: nextDraft.description.trim(),
             lead_profile_id: nextDraft.lead_profile_id,
             participant_profile_ids: nextDraft.participant_profile_ids,
-            coordination: nextDraft.coordination,
             instructions: nextDraft.instructions,
             max_turns: normalizedTurns,
             machine_pool: nextDraft.machine_pool.trim(),
@@ -512,7 +511,6 @@ export function SwarmEditorPanel({
             description: nextDraft.description.trim(),
             lead_profile_id: nextDraft.lead_profile_id,
             participant_profile_ids: nextDraft.participant_profile_ids,
-            coordination: nextDraft.coordination,
             instructions: nextDraft.instructions,
             max_turns: normalizedTurns,
             machine_pool: nextDraft.machine_pool.trim(),
@@ -921,9 +919,7 @@ export function SwarmEditorPanel({
               </div>
 
               {selectedParticipants.length === 0 ? (
-                <p className="py-1.5 text-xs text-muted-foreground/75">
-                  Add agents that the Swarm Lead is authorized to spawn in any order or count.
-                </p>
+                <p className="py-1.5 text-xs text-muted-foreground/75">Add at least one agent besides the lead.</p>
               ) : (
                 <div className="divide-y divide-border/35">
                   {selectedParticipants.map((agent) => {
@@ -981,24 +977,6 @@ export function SwarmEditorPanel({
 
             <div className="h-px bg-border/40" />
 
-            <fieldset disabled={!isAdmin} className="space-y-2">
-              <legend className="text-xs font-medium text-muted-foreground">Strategy for new Tasks</legend>
-              {(Object.keys(strategies) as Coordination[]).map((mode) => (
-                <label key={mode} className="flex gap-2 py-1 text-sm cursor-pointer">
-                  <input
-                    className="mt-1 size-3.5 shrink-0 accent-primary"
-                    type="radio"
-                    name="strategy"
-                    checked={draft.coordination === mode}
-                    onChange={() => setDraft((prev) => ({ ...prev, coordination: mode }))}
-                  />
-                  <span>
-                    {strategies[mode][0]}
-                    <span className="block text-xs text-muted-foreground">{strategies[mode][1]}</span>
-                  </span>
-                </label>
-              ))}
-            </fieldset>
             {/* Coordination Instructions */}
             <section className="space-y-2">
               <div className="flex items-center justify-between">
@@ -1231,9 +1209,7 @@ export function SwarmEditorPanel({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete swarm?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This permanently deletes &ldquo;{swarm?.label}&rdquo; and its coordination configuration.
-            </AlertDialogDescription>
+            <AlertDialogDescription>This permanently deletes &ldquo;{swarm?.label}&rdquo;.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>

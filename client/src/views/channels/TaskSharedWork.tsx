@@ -1,7 +1,4 @@
-import { useMemo } from "react";
-import { FadeText } from "@guild/ui/components/fade-text";
-import type { SwarmArtifactVersion, TaskComment, TaskSwarmState } from "../../lib/api/channel-tasks";
-import { collaborationModes } from "../../lib/api/coordination";
+import type { SwarmArtifactVersion, TaskSwarmState } from "../../lib/api/channel-tasks";
 
 function Version({ v }: { v: SwarmArtifactVersion }) {
   return (
@@ -15,49 +12,13 @@ function Version({ v }: { v: SwarmArtifactVersion }) {
   );
 }
 
-function conversationSummary(comments: TaskComment[]) {
-  const conversations = new Map<string, TaskComment[]>();
-  for (const item of comments) {
-    if (!item.sender_handle && !item.author_profile_id) continue;
-    const sender = item.sender_handle ? `@${item.sender_handle}` : item.author_label;
-    const key = item.recipient_handle ? `${sender} → @${item.recipient_handle}` : sender;
-    const items = conversations.get(key) ?? [];
-    items.push(item);
-    conversations.set(key, items);
-  }
-  return [...conversations]
-    .map(([name, items]) => ({
-      name,
-      items: items.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)),
-    }))
-    .sort((a, b) => Date.parse(b.items[0]!.created_at) - Date.parse(a.items[0]!.created_at));
-}
-
-export function TaskSharedWork({
-  swarm,
-  comments,
-  onJump,
-}: {
-  swarm: TaskSwarmState;
-  comments: TaskComment[];
-  onJump: (item: TaskComment) => void;
-}) {
-  const groups = useMemo(() => conversationSummary(comments), [comments]);
+export function TaskSharedWork({ swarm }: { swarm: TaskSwarmState }) {
   const work = swarm.work_items ?? [];
   const artifacts = swarm.artifacts ?? [];
-  const mode = swarm.collaboration && collaborationModes[swarm.collaboration];
   const disputes = artifacts.flatMap((a) => a.disputes ?? []).filter((d) => !d.resolved_at).length;
-  if (!work.length && !artifacts.length && !groups.length && !mode) return null;
+  if (!work.length && !artifacts.length) return null;
   return (
     <section aria-label="Shared work" className="space-y-3 border-t border-border/50 py-3 text-xs leading-relaxed">
-      {mode && (
-        <div>
-          <h3 className="font-medium">Collaboration · {mode[0]}</h3>
-          <p className="whitespace-pre-wrap break-words text-muted-foreground">
-            {swarm.collaboration_reason || mode[1]}
-          </p>
-        </div>
-      )}
       {work.length > 0 && (
         <div>
           <h3 className="mb-1 font-medium">
@@ -148,41 +109,6 @@ export function TaskSharedWork({
               </details>
             );
           })}
-        </div>
-      )}
-      {groups.length > 0 && (
-        <div>
-          <h3 className="mb-1 font-medium">Agent activity</h3>
-          {groups.map(({ name, items }) => (
-            <details key={name} className="border-b border-border/40 py-1.5">
-              <summary className="cursor-pointer break-words">
-                {name}{" "}
-                <span className="text-muted-foreground">
-                  · {items.length} {items.length === 1 ? "update" : "updates"}
-                </span>
-                <FadeText className="block pl-3.5 text-muted-foreground">
-                  {items[0]!.body.replace(/\s+/g, " ")}
-                </FadeText>
-              </summary>
-              <div className="space-y-1 pl-3.5">
-                {items.map((item) => (
-                  <button
-                    type="button"
-                    key={item.id}
-                    onClick={() => onJump(item)}
-                    className="block w-full whitespace-pre-wrap break-words py-1 text-left hover:underline"
-                  >
-                    <span className="text-muted-foreground">
-                      {new Date(item.created_at).toLocaleString()} · Open {item.kind === "event" ? "event" : "message"}{" "}
-                      ↗
-                    </span>
-                    {"\n"}
-                    {item.body}
-                  </button>
-                ))}
-              </div>
-            </details>
-          ))}
         </div>
       )}
     </section>

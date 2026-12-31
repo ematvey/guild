@@ -445,7 +445,7 @@ func TestSwarmLeadHandleDistinctFromSwarmInstanceSlug(t *testing.T) {
 		Label:                 "Research Swarm",
 		Description:           "Research coordination swarm.",
 		LeadProfileID:         &profileID,
-		ParticipantProfileIDs: []string{profileID},
+		ParticipantProfileIDs: []string{taskParticipantID},
 		MaxTurns:              20,
 	})
 	if err != nil {
@@ -728,7 +728,7 @@ func TestTaskUpdatedAtBumpsAndManualSwarmRunAndBoardIDFilter(t *testing.T) {
 		Label:                 "Ops Swarm",
 		Description:           "Ops execution swarm.",
 		LeadProfileID:         &profileID,
-		ParticipantProfileIDs: []string{profileID},
+		ParticipantProfileIDs: []string{taskParticipantID},
 	})
 	if err != nil {
 		t.Fatalf("CreateAgentSwarm: %v", err)
@@ -1144,5 +1144,71 @@ func TestInitialLeadCancellationAfterRetirement(t *testing.T) {
 				t.Fatalf("runs=%d failure event=%v", runner.count(), failed)
 			}
 		})
+	}
+}
+
+func TestBlockedTaskCommentWakesFinishedLead(t *testing.T) {
+	for _, route := range []string{"direct", "recovery"} {
+		t.Run(route, func(t *testing.T) {
+			testBlockedComment(t, route)
+		})
+	}
+}
+func testBlockedComment(t *testing.T, route string) {
+	ctx := context.Background()
+	s, org, user, _, _, profile, ch, _ := setupTasksFixture(t)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	task, err := s.CreateTask(ctx, org, user, false, ch, channels.CreateTaskInput{Title: "Inspect resources", Status: "in_progress"})
+	check(err)
+	lead, err := s.EnsureSwarmLead(ctx, org, task.ID, profile, "")
+	check(err)
+	_, err = s.UpdateTaskByID(ctx, org, user, false, task.ID, channels.UpdateTaskPatch{Status: strPtr("blocked")})
+	check(err)
+	_, err = s.UpdateSwarmMemberState(ctx, org, task.ID, lead.ID, "done", "", false)
+	check(err)
+	if _, ok, err := s.ClaimSwarmMemberForTurn(ctx, org, task.ID, lead.ID); err != nil || ok {
+		t.Fatalf("automatic claim: %v %v", ok, err)
+	}
+	comment, err := s.PostTaskComment(ctx, org, user, false, task.ID, "Please close it.")
+	check(err)
+	runner := &recordingSwarmRunner{}
+	d := channels.NewAgentDispatcher(s, nil, runner, nil)
+	if route == "direct" {
+		d.HandleTaskCommentMention(ctx, channels.TaskCommentTriggerEvent{OrgID: org, TaskID: task.ID, CallerUserID: user, Comment: comment})
+	} else {
+		monitor := channels.NewSwarmMonitor(s, channels.RunProbeFunc(nil), d, nil).WithGraceWindow(0)
+		_, err = monitor.SweepOnce(ctx)
+		check(err)
+	}
+	waitForCount(t, runner, 1)
+	call := runner.snapshot()[0]
+	if call.Metadata["swarm_handle"] != lead.Handle || !strings.Contains(call.Prompt, comment.Body) {
+		t.Fatal("lead did not receive request")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		items, err := s.ListTaskComments(ctx, org, user, false, task.ID)
+		check(err)
+		if len(items) > 0 && items[len(items)-1].AuthorProfileID != nil && strings.Contains(items[len(items)-1].Body, "ack from") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no reply in task timeline")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	d.DispatchSwarmMember(ctx, channels.SwarmDispatchEvent{OrgID: org, TaskID: task.ID, MemberID: lead.ID, CallerUserID: user, TriggerMessage: &comment})
+	if runner.count() != 1 {
+		t.Fatal("duplicate delivery")
+	}
+	current, err := s.GetTaskByID(ctx, org, user, false, task.ID)
+	check(err)
+	if current.Status != "blocked" {
+		t.Fatal("comment reopened task")
 	}
 }

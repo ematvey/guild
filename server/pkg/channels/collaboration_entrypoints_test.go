@@ -13,9 +13,7 @@ import (
 	"guild.dev/server/pkg/mcptools"
 )
 
-// Both entry points must persist the Task overrides, even when the template
-// has a different default. Read back through the same roster used at dispatch.
-func TestTaskCollaborationEntryPoints(t *testing.T) {
+func TestTaskAssignmentEntryPoints(t *testing.T) {
 	s, org, user, lead, worker, coordinator, _ := setupSwarmsFixture(t)
 	ctx := context.Background()
 	check := func(err error) {
@@ -27,14 +25,14 @@ func TestTaskCollaborationEntryPoints(t *testing.T) {
 	createSwarm := func(slug string) string {
 		t.Helper()
 		swarm, err := s.CreateAgentSwarm(ctx, org, user, channels.CreateAgentSwarmInput{
-			Slug: slug, Label: slug, LeadProfileID: &lead, ParticipantProfileIDs: []string{worker}, Coordination: "solo",
+			Slug: slug, Label: slug, LeadProfileID: &lead, ParticipantProfileIDs: []string{worker},
 		})
 		check(err)
 		return swarm.ID
 	}
-	first, next := createSwarm("analysis"), createSwarm("validation")
+	first := createSwarm("analysis")
 	board, err := s.CreateBoard(ctx, org, user, channels.CreateBoardInput{
-		BoardKey: "REV", Name: "Review", MemberProfileIDs: []string{coordinator}, MemberSwarmIDs: []string{first, next},
+		BoardKey: "REV", Name: "Review", MemberProfileIDs: []string{coordinator, worker}, MemberSwarmIDs: []string{first},
 	})
 	check(err)
 	mux := http.NewServeMux()
@@ -72,16 +70,16 @@ func TestTaskCollaborationEntryPoints(t *testing.T) {
 		}
 		return res["structuredContent"].(map[string]any)
 	}
-	verify := func(id, plan, style string) {
+	verify := func(id, kind, target string) {
 		t.Helper()
-		state, err := s.GetTaskSwarm(ctx, org, user, true, id)
+		task, err := s.GetTaskByID(ctx, org, user, true, id)
 		check(err)
-		if state.CoordinationPolicy != plan || state.CoordinationPlan != plan || state.Collaboration != style {
-			t.Fatalf("want %s and %s, got %+v", plan, style, state)
+		if task.AssigneeType == nil || *task.AssigneeType != kind || task.AssigneeID == nil || *task.AssigneeID != target {
+			t.Fatalf("expected %s %s, got %+v", kind, target, task)
 		}
 	}
 	for _, actor := range []string{"human", "coordinator"} {
-		create := map[string]any{"title": "Check evidence", "assignee_type": "swarm", "assignee_id": first, "coordination": "parallel", "collaboration": "pipeline"}
+		create := map[string]any{"title": "Check evidence", "assignee_type": "swarm", "assignee_id": first}
 		var task map[string]any
 		if actor == "human" {
 			task = request(mux, "POST", "/api/v1/boards/"+board.ID+"/tasks", create)["task"].(map[string]any)
@@ -90,15 +88,15 @@ func TestTaskCollaborationEntryPoints(t *testing.T) {
 			task = rpc("channel_task_create", create)
 		}
 		id := task["id"].(string)
-		verify(id, "parallel", "pipeline")
-		update := map[string]any{"assignee_type": "swarm", "assignee_id": next, "coordination": "verified", "collaboration": "independent_check"}
+		verify(id, "swarm", first)
+		update := map[string]any{"assignee_type": "profile", "assignee_id": worker}
 		if actor == "human" {
 			request(mux, "PATCH", "/api/v1/tasks/"+id, update)
 		} else {
 			update["task_id"] = id
 			rpc("channel_task_update", update)
 		}
-		verify(id, "verified", "independent_check")
+		verify(id, "profile", worker)
 	}
 }
 

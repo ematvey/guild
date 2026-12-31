@@ -190,27 +190,22 @@ The runner keeps the branch and checkout for the Thread across Turns.
 A handoff to a fresh worker carries the selected result and commit reference.
 Local edits and provider sessions remain on the originating Machine.
 
-### Coordination strategy
+### Task assignment and activity
 
-A Swarm supplies the strategy for a new Task. Editing a Swarm leaves existing
-assignments intact. In adaptive mode the working Lead selects a strategy and
-records the reason with the assignment tool. The Task displays the selection
-and reason. The Lead chooses once, before delegating or requesting review.
-
-- **Lead alone** keeps dependent work in one Thread and prevents adding Task workers.
-- **Delegate work** requires completed, acknowledged worker output before review.
-- **Independent check** requires the Lead to hand each current direct output to
-  a fresh worker through its source assignment. The checker returns a verdict
-  and evidence. The latest check must pass and be acknowledged. An independent
-  Thread may use the same Profile as the original worker.
+A Task can go directly to an individual Profile or to a Swarm. A Swarm has
+a Lead and at least one other distinct Profile. Its roster and instructions
+guide how the Lead involves participants. A Task keeps a single chronological
+timeline of comments and events, including agent messages, decisions,
+assignment changes and status changes. A human comment on a blocked Task
+can wake its Lead even after the Lead finished its turn. The Task stays
+blocked until an explicit status change. Paused and retired members stay
+inactive.
 
 A Member can read a decision on the Task without changing the Profile.
 An administrator can review and edit a public reply to a worker before saving
 it as a shared topic note. Only the approved text enters Profile memory.
 
 ### Collaboration inside a Task
-
-A Member or coordinator assigning a Swarm can override its execution strategy and choose how peers interact for that Task. A solo Lead works without peers. Independent workers report separately. Collaborative workers exchange findings directly. Adversarial workers compare competing claims. Pipeline workers claim successive stages as dependencies finish. Shared workspace workers revise common documents. An independent check requires verified execution and a fresh verifier. With adaptive collaboration the Lead can choose and explain an approach before spawning. Interaction guides the agents. The execution strategy enforces delegation and verification rules.
 
 A message or direct reply needs no new assignment. Workers can discover and claim Task-local work, add dependencies on existing items, transfer ownership to a teammate and record results. Failed or retired owners release unfinished items. Ownership of a work item grants no additional permissions.
 
