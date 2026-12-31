@@ -465,6 +465,21 @@ func (s *Store) LookupProfile(ctx context.Context, orgID, profileID, profileSlug
 	return &p, nil
 }
 
+// Only actionable questions belong in the Member's Inbox. The public
+// discussion remains readable under the Task's ordinary read permission.
+func (s *Store) scopeDecisions(ctx context.Context, orgID, userID string, isAdmin bool, t *ChannelTask) error {
+	if len(t.OpenDecisions) == 0 {
+		return nil
+	}
+	err := s.CheckTaskWritePermission(ctx, orgID, userID, isAdmin, t)
+	var denied *APIError
+	if errors.As(err, &denied) && denied.Status >= 400 && denied.Status < 500 {
+		t.OpenDecisions = nil
+		return nil
+	}
+	return err
+}
+
 // ListVisibleTasks returns all non-deleted tasks in orgID matching filter that the caller can read.
 func (s *Store) ListVisibleTasks(ctx context.Context, orgID, userID string, isAdmin bool, filter ListTasksFilter) ([]ChannelTask, error) {
 	boardID := strings.TrimSpace(filter.BoardID)
@@ -601,7 +616,15 @@ func (s *Store) ListVisibleTasks(ctx context.Context, orgID, userID string, isAd
 			out = append(out, t)
 		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if err := s.scopeDecisions(ctx, orgID, userID, isAdmin, &out[i]); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // ListTasks returns all non-deleted tasks for channelID ordered by status, position ASC, created_at ASC.
@@ -630,6 +653,9 @@ func (s *Store) GetTaskByID(ctx context.Context, orgID, userID string, isAdmin b
 	if !ok {
 		return nil, errNotFound("no such task")
 	}
+	if err := s.scopeDecisions(ctx, orgID, userID, isAdmin, &t); err != nil {
+		return nil, err
+	}
 	return &t, nil
 }
 
@@ -652,6 +678,9 @@ func (s *Store) GetTask(ctx context.Context, orgID, userID string, isAdmin bool,
 		return nil, errNotFound("no such task")
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := s.scopeDecisions(ctx, orgID, userID, isAdmin, &t); err != nil {
 		return nil, err
 	}
 	return &t, nil

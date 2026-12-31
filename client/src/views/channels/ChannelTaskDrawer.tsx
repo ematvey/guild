@@ -810,7 +810,7 @@ export function ChannelTaskDrawer({
   // Seed Design A Swarm Roster once on initial mount (or manual reload) if not yet pushed.
   useEffect(() => {
     if (!task?.id) return;
-    if (syncedTaskDetail && swarmReloadTick === 0) return;
+    if (syncedTaskDetail) return;
     let cancelled = false;
     void getTaskSwarm(task.id)
       .then((state) => {
@@ -822,12 +822,12 @@ export function ChannelTaskDrawer({
     return () => {
       cancelled = true;
     };
-  }, [task?.id, swarmReloadTick]);
+  }, [task?.id, swarmReloadTick, syncedTaskDetail]);
 
   // Seed activity events & comments once on initial mount (or manual reload) if not yet pushed.
   useEffect(() => {
     if (!task?.id) return;
-    if (syncedTaskDetail && swarmReloadTick === 0) return;
+    if (syncedTaskDetail) return;
     let cancelled = false;
     void listTaskComments(task.id, showDMs)
       .then((list) => {
@@ -841,7 +841,7 @@ export function ChannelTaskDrawer({
     return () => {
       cancelled = true;
     };
-  }, [task?.id, showDMs, swarmReloadTick]);
+  }, [task?.id, showDMs, swarmReloadTick, syncedTaskDetail]);
 
   const handleSendComment = useCallback(
     async ({ body, attachments: uploaded }: EntityComposerSendPayload) => {

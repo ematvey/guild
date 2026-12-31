@@ -377,7 +377,8 @@ func TestOpenDecisionSnapshots(t *testing.T) {
 		return rows[0].OpenDecisions
 	}
 	w, comment := ask()
-	q := snapshot(reader, "", 1)[0]
+	snapshot(reader, "", 0)
+	q := snapshot(editor, "", 1)[0]
 	if q.AssignmentID != w.DelegationID || q.CommentID != comment || q.WorkerHandle != w.Handle || q.CreatedAt.IsZero() || q.Body != "Include trials?" {
 		t.Fatalf("bad projection: %+v", q)
 	}

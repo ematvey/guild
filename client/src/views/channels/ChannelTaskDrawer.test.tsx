@@ -260,7 +260,12 @@ describe("ChannelTaskDrawer", () => {
     });
     const task = makeTask();
     mockGetTaskSwarm.mockResolvedValue(SWARM_STATE);
-    mockListTaskComments.mockResolvedValue([]);
+    let resolveSeed!: (comments: TaskComment[]) => void;
+    mockListTaskComments.mockReturnValueOnce(
+      new Promise<TaskComment[]>((resolve) => {
+        resolveSeed = resolve;
+      }),
+    );
 
     const { getByText } = render(<ChannelTaskDrawer taskId={task.id} tasks={[task]} loaded onClose={() => {}} />);
 
@@ -296,6 +301,8 @@ describe("ChannelTaskDrawer", () => {
       expect(mockGetTaskSwarm).toHaveBeenCalledTimes(1);
       expect(mockListTaskComments).toHaveBeenCalledTimes(1);
     });
+    await act(async () => resolveSeed([]));
+    expect(getByText("Pushed directly over WebSocket")).toBeTruthy();
   });
 
   it("labels swarm callout as 'Open lead thread' and resolves worker comment thread via swarm.members", async () => {
