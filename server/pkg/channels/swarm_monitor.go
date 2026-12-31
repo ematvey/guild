@@ -463,14 +463,19 @@ func (m *SwarmMonitor) reconcileTerminalTurn(ctx context.Context, c workingSwarm
 	if finishedAt.Before(claimBoundary) || now.Sub(*finishedAt) < 10*time.Second {
 		return false
 	}
-	switch strings.ToLower(strings.TrimSpace(status)) {
+	normalizedStatus := strings.ToLower(strings.TrimSpace(status))
+	switch normalizedStatus {
 	case "completed", "failed", "cancelled":
 	default:
 		return false
 	}
 
+	// Match task_swarm_dispatch.go: any non-completed terminal turn (failed or
+	// cancelled) settles as SwarmStatusFailed (while CompleteSwarmMemberTurn
+	// still preserves paused/done) so the settle_worker_assignment trigger
+	// settles open delegations instead of leaving them stranded on an idle worker.
 	targetStatus := SwarmStatusIdle
-	if strings.EqualFold(strings.TrimSpace(status), "failed") {
+	if normalizedStatus != "completed" {
 		targetStatus = SwarmStatusFailed
 	}
 
