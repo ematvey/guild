@@ -709,14 +709,27 @@ func handleToolDispatch(ctx context.Context, f wsMachineFrame, sup *HarnessSuper
 	var argMap map[string]any
 	if err := json.Unmarshal(payload, &argMap); err == nil && argMap != nil {
 		effectiveDir := f.Workdir
-		if iso, _ := argMap["isolation_mode"].(string); strings.EqualFold(strings.TrimSpace(iso), "worktree") && effectiveDir != "" {
-			wtDir, wtErr := ensureChatWorktree(ctx, effectiveDir, f.ChatID)
-			if wtErr != nil {
-				return wtErr.Error(), true
+		if iso, _ := argMap["isolation_mode"].(string); strings.EqualFold(strings.TrimSpace(iso), "worktree") {
+			rootDir := effectiveDir
+			if rf, _ := argMap["root_folder"].(string); strings.TrimSpace(rf) != "" {
+				rootDir = strings.TrimSpace(rf)
 			}
-			effectiveDir = wtDir
-			argMap["folder"] = effectiveDir
-			argMap["cwd"] = effectiveDir
+			if rootDir != "" {
+				wtDir, wtErr := ensureChatWorktree(ctx, rootDir, f.ChatID)
+				if wtErr != nil {
+					return wtErr.Error(), true
+				}
+				argMap["folder"] = wtDir
+				effectiveCwd := wtDir
+				if relCwd, _ := argMap["rel_cwd"].(string); strings.TrimSpace(relCwd) != "" && strings.TrimSpace(relCwd) != "." {
+					joined, jErr := safeJoinUnder(wtDir, strings.TrimSpace(relCwd))
+					if jErr != nil {
+						return jErr.Error(), true
+					}
+					effectiveCwd = joined
+				}
+				argMap["cwd"] = effectiveCwd
+			}
 		} else if effectiveDir != "" {
 			if _, ok := argMap["folder"]; !ok {
 				argMap["folder"] = effectiveDir
