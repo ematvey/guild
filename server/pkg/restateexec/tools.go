@@ -32,12 +32,14 @@ type invocationFuture interface {
 	Response() (TurnResult, restate.TerminalError)
 }
 
-func (w *TurnWorkflow) publishToolLive(ctx restate.WorkflowContext, name string, chunk agentloop.LiveChunk) {
-	if w.deps.Live == nil {
+func (w *TurnWorkflow) publishToolLiveBatch(ctx restate.WorkflowContext, name string, chunks []agentloop.LiveChunk) {
+	if w.deps.Live == nil || len(chunks) == 0 {
 		return
 	}
 	_ = restate.RunVoid(ctx, func(rc restate.RunContext) error {
-		_ = w.deps.Live.Publish(rc, chunk)
+		for _, chunk := range chunks {
+			_ = w.deps.Live.Publish(rc, chunk)
+		}
 		return nil
 	}, restate.WithName(name), restate.WithMaxRetryAttempts(1))
 }
@@ -83,58 +85,127 @@ func toolExecutorForCall(call agentloop.ToolCall, catalog agentloop.ToolCatalog,
 	}
 }
 
-func (w *TurnWorkflow) emitToolTrace(ctx restate.WorkflowContext, in TurnInput, step int, call agentloop.ToolCall, executor string, output agentloop.ToolResult, startedAt time.Time) {
+type toolTraceItem struct {
+	call       agentloop.ToolCall
+	executor   string
+	output     agentloop.ToolResult
+	startedAt  time.Time
+	finishedAt time.Time
+}
+
+func (w *TurnWorkflow) emitToolTraceBatch(ctx restate.WorkflowContext, in TurnInput, step int, items []toolTraceItem) {
 	obs := w.deps.traceObserver()
-	if obs == nil {
+	if obs == nil || len(items) == 0 {
 		return
 	}
 	_ = restate.RunVoid(ctx, func(rc restate.RunContext) error {
-		finished := time.Now().UTC()
-		start := startedAt
-		if start.IsZero() {
-			start = finished
+		now := time.Now().UTC()
+		for _, item := range items {
+			finished := item.finishedAt
+			if finished.IsZero() {
+				finished = now
+			}
+			start := item.startedAt
+			if start.IsZero() {
+				start = finished
+			}
+			obs.ToolCallEnded(rc, ToolCallTrace{
+				Turn:         in.SubmitRequest,
+				SpanID:       eventID(in.MessageID, step, item.call.ID, "tool"),
+				ParentSpanID: in.MessageID,
+				Call:         item.call,
+				Executor:     item.executor,
+				Output:       item.output,
+				StartedAt:    start,
+				FinishedAt:   finished,
+			})
 		}
-		obs.ToolCallEnded(rc, ToolCallTrace{
-			Turn:         in.SubmitRequest,
-			SpanID:       eventID(in.MessageID, step, call.ID, "tool"),
-			ParentSpanID: in.MessageID,
-			Call:         call,
-			Executor:     executor,
-			Output:       output,
-			StartedAt:    start,
-			FinishedAt:   finished,
-		})
 		return nil
-	}, restate.WithName("trace-tool-"+call.Name), restate.WithMaxRetryAttempts(1))
+	}, restate.WithName(fmt.Sprintf("trace-tools-step-%d", step)), restate.WithMaxRetryAttempts(1))
+}
+
+type startedTool struct {
+	immediate     *agentloop.ToolResult
+	childFuture   invocationFuture
+	machineFuture restate.AwakeableFuture[agentloop.ToolResult]
+	execFuture    restate.RunAsyncFuture[toolExecution]
+	approvalNote  string
+	deferredChat  string
+	deferred      []Event
 }
 
 func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, result *TurnResult, step int, calls []agentloop.ToolCall, stop restate.DurablePromise[bool], children *[]childInvocation) error {
 	outcomes := make([]agentloop.ToolResult, len(calls))
 	approvalNotes := make([]string, len(calls))
 	startedTimes := make([]time.Time, len(calls))
+	finishedTimes := make([]time.Time, len(calls))
 	executors := make([]string, len(calls))
-	pending := make(map[restate.Future]int)
-	var futures []restate.Future
-	type childDeadline struct {
-		future invocationFuture
+
+	type pendingKind int
+	const (
+		pendingChild pendingKind = iota + 1
+		pendingMachine
+		pendingExec
+	)
+	type pendingEntry struct {
+		index int
+		kind  pendingKind
+	}
+	type deadlineEntry struct {
+		future restate.Future
+		index  int
+		kind   pendingKind
 		child  childInvocation
 	}
-	deadlines := make(map[restate.Future]childDeadline)
-	var cancelErr error
+
+	pending := make(map[restate.Future]pendingEntry)
+	deadlines := make(map[restate.Future]deadlineEntry)
+	var futures []restate.Future
+	deferredByChat := make(map[string][]Event)
+	var deferredChatOrder []string
+	addDeferred := func(chat string, evs []Event) {
+		if len(evs) == 0 {
+			return
+		}
+		if _, exists := deferredByChat[chat]; !exists {
+			deferredChatOrder = append(deferredChatOrder, chat)
+		}
+		deferredByChat[chat] = append(deferredByChat[chat], evs...)
+	}
+
+	// If any call in this step uses the cloud sandbox, ensure the sandbox actor
+	// once upfront so all sandbox calls in the step can execute in parallel.
+	if w.deps.Sandbox != nil && slices.ContainsFunc(calls, func(c agentloop.ToolCall) bool { return isSandboxTool(c.Name) }) {
+		current := result.Sandbox
+		ref, err := restate.Run(ctx, func(rc restate.RunContext) (SandboxRef, error) { return w.deps.Sandbox.Ensure(rc, in, current) },
+			restate.WithName("ensure-sandbox-actor"), restate.WithMaxRetryAttempts(1))
+		if err != nil {
+			return err
+		}
+		result.Sandbox = ref
+		saved, err := restate.Object[SandboxRef](ctx, chatService, in.ChatID, "RecordSandboxActivity").Request(ref)
+		if err != nil {
+			return err
+		}
+		result.Sandbox = saved
+		if current.ActorName != "" && current.ActorName != saved.ActorName {
+			_ = restate.RunVoid(ctx, func(rc restate.RunContext) error { return w.deps.Sandbox.Delete(rc, current) },
+				restate.WithName("delete-replaced-sandbox-actor"), restate.WithMaxRetryAttempts(1))
+		}
+	}
+
+	var stepStartedAt time.Time
+	if w.deps.traceObserver() != nil {
+		stepStartedAt, _ = restate.Run(ctx, func(restate.RunContext) (time.Time, error) { return time.Now().UTC(), nil },
+			restate.WithName(fmt.Sprintf("tools-started-at-step-%d", step)), restate.WithMaxRetryAttempts(1))
+	}
+
+	// Publish LiveToolStarted for the batch in a single journaled step.
+	startChunks := make([]agentloop.LiveChunk, 0, len(calls))
 	for i, call := range calls {
-		stopped, stopErr := stop.Peek()
-		if stopErr != nil || stopped {
-			for j := i; j < len(calls); j++ {
-				outcomes[j] = toolError("turn cancelled")
-			}
-			break
-		}
-		if w.deps.traceObserver() != nil {
-			startedTimes[i], _ = restate.Run(ctx, func(restate.RunContext) (time.Time, error) { return time.Now().UTC(), nil },
-				restate.WithName("tool-started-at-"+call.Name), restate.WithMaxRetryAttempts(1))
-		}
 		executors[i] = toolExecutorForCall(call, catalog, w.deps.MCP != nil)
-		w.publishToolLive(ctx, "live-tool-started-"+call.Name, agentloop.LiveChunk{
+		startedTimes[i] = stepStartedAt
+		startChunks = append(startChunks, agentloop.LiveChunk{
 			ChatID:     in.ChatID,
 			TurnID:     in.MessageID,
 			Step:       step,
@@ -144,129 +215,210 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 			ToolArgs:   call.Arguments,
 			Executor:   toolExecutorLabel(call),
 		})
-		output, future, approvalNote, err := w.executeTool(ctx, in, settings, catalog, result, step, call, stop, children)
-		approvalNotes[i] = approvalNote
-		if err != nil {
-			output = toolError(err.Error())
-			w.publishToolLive(ctx, "live-tool-completed-"+call.Name, agentloop.LiveChunk{
-				ChatID:     in.ChatID,
-				TurnID:     in.MessageID,
-				Step:       step,
-				Kind:       agentloop.LiveToolCompleted,
-				ToolCallID: call.ID,
-				ToolName:   call.Name,
-				Content:    output.Content,
-				IsError:    true,
-			})
-			w.emitToolTrace(ctx, in, step, call, executors[i], output, startedTimes[i])
-			if isCancellationError(err) {
-				outcomes[i] = output
-				for j := i + 1; j < len(calls); j++ {
-					outcomes[j] = toolError("turn cancelled")
-				}
-				cancelErr = err
-				break
-			}
-		}
-		outcomes[i] = output
-		if future != nil {
-			pending[future] = i
-			futures = append(futures, future)
-			child := (*children)[len(*children)-1]
-			timeout := child.timeout
-			if timeout <= 0 {
-				timeout = w.cfg.InteractionTimeout
-			}
-			timer := restate.After(ctx, timeout)
-			deadlines[timer] = childDeadline{future, child}
-			futures = append(futures, timer)
-		} else if err == nil {
-			w.publishToolLive(ctx, "live-tool-completed-"+call.Name, agentloop.LiveChunk{
-				ChatID:     in.ChatID,
-				TurnID:     in.MessageID,
-				Step:       step,
-				Kind:       agentloop.LiveToolCompleted,
-				ToolCallID: call.ID,
-				ToolName:   call.Name,
-				Content:    output.Content,
-				IsError:    output.IsError,
-			})
-			w.emitToolTrace(ctx, in, step, call, executors[i], output, startedTimes[i])
-		}
 	}
-	if len(pending) > 0 && cancelErr != nil {
-		for _, f := range futures {
-			if index, ok := pending[f]; ok {
-				outcomes[index] = toolError("subagent wait interrupted")
-				call := calls[index]
-				w.publishToolLive(ctx, "live-tool-completed-"+call.Name, agentloop.LiveChunk{
-					ChatID: in.ChatID, TurnID: in.MessageID, Step: step, Kind: agentloop.LiveToolCompleted,
-					ToolCallID: call.ID, ToolName: call.Name, Content: outcomes[index].Content, IsError: true,
-				})
-				w.emitToolTrace(ctx, in, step, call, executors[index], outcomes[index], startedTimes[index])
+	w.publishToolLiveBatch(ctx, fmt.Sprintf("live-tools-started-step-%d", step), startChunks)
+
+	var cancelErr error
+	var replacedSandbox SandboxRef
+	drainPending := func() {
+		if len(pending) == 0 {
+			return
+		}
+		if cancelErr != nil {
+			for _, f := range futures {
+				if entry, ok := pending[f]; ok {
+					if entry.kind == pendingChild {
+						outcomes[entry.index] = toolError("subagent wait interrupted")
+					} else {
+						outcomes[entry.index] = toolError("turn cancelled")
+					}
+				}
 			}
+			for _, child := range *children {
+				restate.ObjectSend(ctx, chatService, child.chat, "RequestStop").Send(child.turn)
+			}
+			clear(pending)
+			clear(deadlines)
+			futures = nil
+			return
 		}
-		for _, child := range *children {
-			restate.ObjectSend(ctx, chatService, child.chat, "RequestStop").Send(child.turn)
-		}
-	} else if len(pending) > 0 {
 		for future, err := range restate.Wait(ctx, append(futures, stop)...) {
 			if err != nil || future == stop {
+				hasNonChild := false
 				for _, f := range futures {
-					if index, ok := pending[f]; ok {
-						outcomes[index] = toolError("subagent wait interrupted")
-						call := calls[index]
-						w.publishToolLive(ctx, "live-tool-completed-"+call.Name, agentloop.LiveChunk{
-							ChatID: in.ChatID, TurnID: in.MessageID, Step: step, Kind: agentloop.LiveToolCompleted,
-							ToolCallID: call.ID, ToolName: call.Name, Content: outcomes[index].Content, IsError: true,
-						})
-						w.emitToolTrace(ctx, in, step, call, executors[index], outcomes[index], startedTimes[index])
+					if entry, ok := pending[f]; ok {
+						if entry.kind == pendingChild {
+							outcomes[entry.index] = toolError("subagent wait interrupted")
+						} else {
+							outcomes[entry.index] = toolError("turn cancelled")
+							hasNonChild = true
+						}
 					}
 				}
 				for _, child := range *children {
 					restate.ObjectSend(ctx, chatService, child.chat, "RequestStop").Send(child.turn)
 				}
+				if future == stop && hasNonChild {
+					cancelErr = badRequest("turn cancelled", 499)
+				}
 				break
 			}
 			if deadline, ok := deadlines[future]; ok {
-				if index, waiting := pending[deadline.future]; waiting {
-					outcomes[index] = toolError("subagent execution timed out")
-					call := calls[index]
-					w.publishToolLive(ctx, "live-tool-completed-"+call.Name, agentloop.LiveChunk{
-						ChatID: in.ChatID, TurnID: in.MessageID, Step: step, Kind: agentloop.LiveToolCompleted,
-						ToolCallID: call.ID, ToolName: call.Name, Content: outcomes[index].Content, IsError: true,
-					})
-					w.emitToolTrace(ctx, in, step, call, executors[index], outcomes[index], startedTimes[index])
-					restate.ObjectSend(ctx, chatService, deadline.child.chat, "TimeoutTurn").Send(deadline.child.turn)
+				if entry, waiting := pending[deadline.future]; waiting {
+					if entry.kind == pendingChild {
+						outcomes[entry.index] = toolError("subagent execution timed out")
+						restate.ObjectSend(ctx, chatService, deadline.child.chat, "TimeoutTurn").Send(deadline.child.turn)
+					} else {
+						outcomes[entry.index] = toolError("interaction timed out")
+					}
 					delete(pending, deadline.future)
 				}
 			} else {
-				index, waiting := pending[future]
+				entry, waiting := pending[future]
 				if !waiting {
 					continue
 				}
-				child, err := future.(invocationFuture).Response()
-				outcomes[index] = agentloop.ToolResult{Content: child.Text, IsError: child.Status != "completed"}
-				if err != nil {
-					outcomes[index] = toolError(err.Error())
-				} else if child.Error != "" {
-					outcomes[index] = toolError(child.Error)
+				switch entry.kind {
+				case pendingChild:
+					child, rErr := future.(invocationFuture).Response()
+					outcomes[entry.index] = agentloop.ToolResult{Content: child.Text, IsError: child.Status != "completed"}
+					if rErr != nil {
+						outcomes[entry.index] = toolError(rErr.Error())
+					} else if child.Error != "" {
+						outcomes[entry.index] = toolError(child.Error)
+					}
+				case pendingMachine:
+					out, rErr := future.(restate.AwakeableFuture[agentloop.ToolResult]).Result()
+					if rErr != nil {
+						outcomes[entry.index] = toolError(rErr.Error())
+					} else {
+						outcomes[entry.index] = out
+					}
+				case pendingExec:
+					exec, rErr := future.(restate.RunAsyncFuture[toolExecution]).Result()
+					if rErr != nil {
+						outcomes[entry.index] = toolError(rErr.Error())
+					} else {
+						outcomes[entry.index] = exec.Result
+						if !exec.StartedAt.IsZero() {
+							startedTimes[entry.index] = exec.StartedAt
+						}
+						if !exec.FinishedAt.IsZero() {
+							finishedTimes[entry.index] = exec.FinishedAt
+						}
+						if exec.Sandbox.ActorName != "" && exec.Sandbox.ActorName != result.Sandbox.ActorName {
+							replacedSandbox = exec.Sandbox
+						}
+					}
 				}
-				call := calls[index]
-				w.publishToolLive(ctx, "live-tool-completed-"+call.Name, agentloop.LiveChunk{
-					ChatID: in.ChatID, TurnID: in.MessageID, Step: step, Kind: agentloop.LiveToolCompleted,
-					ToolCallID: call.ID, ToolName: call.Name, Content: outcomes[index].Content, IsError: outcomes[index].IsError,
-				})
-				w.emitToolTrace(ctx, in, step, call, executors[index], outcomes[index], startedTimes[index])
 				delete(pending, future)
 			}
 			if len(pending) == 0 {
 				break
 			}
 		}
+		clear(pending)
+		clear(deadlines)
+		futures = nil
 	}
 	for i, call := range calls {
+		stopped, stopErr := stop.Peek()
+		if stopErr != nil || stopped {
+			for j := i; j < len(calls); j++ {
+				outcomes[j] = toolError("turn cancelled")
+			}
+			cancelErr = badRequest("turn cancelled", 499)
+			break
+		}
+		// Drain any already-launched parallel tool calls before blocking on an
+		// interactive ask_user prompt so completed results are preserved if the
+		// interactive wait is later cancelled.
+		if call.Name == "ask_user" && len(pending) > 0 {
+			drainPending()
+			if cancelErr != nil {
+				for j := i; j < len(calls); j++ {
+					outcomes[j] = toolError("turn cancelled")
+				}
+				break
+			}
+		}
+		st, err := w.startTool(ctx, in, settings, catalog, result, step, call, stop, children)
+		approvalNotes[i] = st.approvalNote
+		addDeferred(st.deferredChat, st.deferred)
+		if err != nil {
+			outcomes[i] = toolError(err.Error())
+			if isCancellationError(err) {
+				for j := i + 1; j < len(calls); j++ {
+					outcomes[j] = toolError("turn cancelled")
+				}
+				cancelErr = err
+				break
+			}
+			continue
+		}
+		switch {
+		case st.childFuture != nil:
+			pending[st.childFuture] = pendingEntry{index: i, kind: pendingChild}
+			futures = append(futures, st.childFuture)
+			child := (*children)[len(*children)-1]
+			timeout := child.timeout
+			if timeout <= 0 {
+				timeout = w.cfg.InteractionTimeout
+			}
+			timer := restate.After(ctx, timeout)
+			deadlines[timer] = deadlineEntry{future: st.childFuture, index: i, kind: pendingChild, child: child}
+			futures = append(futures, timer)
+		case st.machineFuture != nil:
+			pending[st.machineFuture] = pendingEntry{index: i, kind: pendingMachine}
+			futures = append(futures, st.machineFuture)
+			timer := restate.After(ctx, w.cfg.InteractionTimeout)
+			deadlines[timer] = deadlineEntry{future: st.machineFuture, index: i, kind: pendingMachine}
+			futures = append(futures, timer)
+		case st.execFuture != nil:
+			pending[st.execFuture] = pendingEntry{index: i, kind: pendingExec}
+			futures = append(futures, st.execFuture)
+		case st.immediate != nil:
+			outcomes[i] = *st.immediate
+		}
+	}
+
+	drainPending()
+
+	if replacedSandbox.ActorName != "" && replacedSandbox.ActorName != result.Sandbox.ActorName {
+		previous := result.Sandbox
+		saved, err := restate.Object[SandboxRef](ctx, chatService, in.ChatID, "RecordSandboxActivity").Request(replacedSandbox)
+		if err != nil {
+			return err
+		}
+		result.Sandbox = saved
+		if previous.ActorName != "" {
+			_ = restate.RunVoid(ctx, func(rc restate.RunContext) error { return w.deps.Sandbox.Delete(rc, previous) },
+				restate.WithName("delete-replaced-sandbox-actor"), restate.WithMaxRetryAttempts(1))
+		}
+	}
+
+	completedChunks := make([]agentloop.LiveChunk, 0, len(calls))
+	traceItems := make([]toolTraceItem, 0, len(calls))
+	stepEvents := make([]Event, 0, len(calls))
+	for i, call := range calls {
 		output := outcomes[i]
+		completedChunks = append(completedChunks, agentloop.LiveChunk{
+			ChatID:     in.ChatID,
+			TurnID:     in.MessageID,
+			Step:       step,
+			Kind:       agentloop.LiveToolCompleted,
+			ToolCallID: call.ID,
+			ToolName:   call.Name,
+			Content:    output.Content,
+			IsError:    output.IsError,
+		})
+		traceItems = append(traceItems, toolTraceItem{
+			call:       call,
+			executor:   executors[i],
+			output:     output,
+			startedAt:  startedTimes[i],
+			finishedAt: finishedTimes[i],
+		})
 		output.Content = agentloop.BoundToolResultForHistory(output.Content)
 		payload := map[string]any{"type": "tool_result", "call_id": call.ID, "name": call.Name, "content": output.Content,
 			"is_error": output.IsError, "turn": in.Number, "step": step}
@@ -293,11 +445,28 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 			}
 			msg.Parts = append(msg.Parts, agentloop.ContentPart{Type: "attachment", Attachment: &ref})
 		}
-		if err := w.deps.events(ctx, in.ChatID, "persist-tool-result", Event{ID: eventID(in.MessageID, step, call.ID, "result"), Type: "tool_result", RunID: in.MessageID, Payload: payload}); err != nil {
-			return err
-		}
-
+		stepEvents = append(stepEvents, Event{ID: eventID(in.MessageID, step, call.ID, "result"), Type: "tool_result", RunID: in.MessageID, Payload: payload})
 		result.Messages = append(result.Messages, msg)
+	}
+
+	w.publishToolLiveBatch(ctx, fmt.Sprintf("live-tools-completed-step-%d", step), completedChunks)
+	w.emitToolTraceBatch(ctx, in, step, traceItems)
+
+	// Coalesce settled approvals and all tool_result events into one async
+	// durable ChatEventSink batch per chat (0ms blocking on TurnWorkflow).
+	for _, chat := range deferredChatOrder {
+		if chat == in.ChatID {
+			continue
+		}
+		w.deps.sinkEvents(ctx, chat, deferredByChat[chat]...)
+	}
+	if ownDeferred := deferredByChat[in.ChatID]; len(ownDeferred) > 0 {
+		combined := make([]Event, 0, len(ownDeferred)+len(stepEvents))
+		combined = append(combined, ownDeferred...)
+		combined = append(combined, stepEvents...)
+		w.deps.sinkEvents(ctx, in.ChatID, combined...)
+	} else {
+		w.deps.sinkEvents(ctx, in.ChatID, stepEvents...)
 	}
 	return cancelErr
 }
@@ -309,8 +478,10 @@ func toolError(reason string) agentloop.ToolResult {
 	return agentloop.ToolResult{Content: reason, IsError: true}
 }
 
-func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, result *TurnResult, step int, call agentloop.ToolCall, stop restate.DurablePromise[bool], children *[]childInvocation) (agentloop.ToolResult, invocationFuture, string, error) {
-	var empty agentloop.ToolResult
+func (w *TurnWorkflow) startTool(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, result *TurnResult, step int, call agentloop.ToolCall, stop restate.DurablePromise[bool], children *[]childInvocation) (startedTool, error) {
+	imm := func(r agentloop.ToolResult, note, dChat string, deferred []Event) startedTool {
+		return startedTool{immediate: &r, approvalNote: note, deferredChat: dChat, deferred: deferred}
+	}
 	toolSpanID := eventID(in.MessageID, step, call.ID, "tool")
 	prepared, prepareErr := catalog.Prepare(call)
 	server, name := localMCPServer(call.Name), call.Name
@@ -318,40 +489,40 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 		server, name = prepared.Route.ServerName, prepared.Route.RawToolName
 	}
 	if prepared.Immediate != nil {
-		return *prepared.Immediate, nil, "", nil
+		return startedTool{immediate: prepared.Immediate}, nil
 	}
 	builtin := isBuiltinTool(call.Name)
 	if (builtin && in.ChildToolPolicy != nil && !in.ChildToolPolicy.Allows("", name)) ||
 		(!builtin && !settings.Policy.Allows(server, name)) {
-		return toolError("tool denied by profile policy. Choose another available tool or ask the user."), nil, "", nil
+		return imm(toolError("tool denied by profile policy. Choose another available tool or ask the user."), "", "", nil), nil
 	}
 	if prepareErr != nil && !builtin && !slices.ContainsFunc(settings.Tools, func(tool agentloop.ToolDef) bool { return tool.Name == call.Name }) {
-		return toolError(prepareErr.Error()), nil, "", nil
+		return imm(toolError(prepareErr.Error()), "", "", nil), nil
 	}
 	if strings.TrimSpace(call.Arguments) == "" {
 		call.Arguments = "{}"
 	}
 	if !json.Valid([]byte(call.Arguments)) {
-		return toolError("invalid tool arguments. Supply a JSON object that matches the tool schema."), nil, "", nil
+		return imm(toolError("invalid tool arguments. Supply a JSON object that matches the tool schema."), "", "", nil), nil
 	}
 	machine := prepareErr != nil && strings.HasPrefix(server, "guild-machine")
 	machineWrite := prepareErr != nil && server == "guild-machine-write"
 	if machine && w.deps.Machine == nil {
-		return toolError("paired Machine is unavailable"), nil, "", nil
+		return imm(toolError("paired Machine is unavailable"), "", "", nil), nil
 	}
 	execPolicyAllowed := false
 	if machine && (call.Name == "project_exec" || call.Name == "machine_exec") {
 		if w.deps.MachineExecPolicy == nil {
-			return toolError("paired Machine shell execution is disabled"), nil, "", nil
+			return imm(toolError("paired Machine shell execution is disabled"), "", "", nil), nil
 		}
 		var args struct{ Command string }
 		if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil || args.Command == "" {
-			return toolError(call.Name + " requires a command"), nil, "", nil
+			return imm(toolError(call.Name+" requires a command"), "", "", nil), nil
 		}
 		decision := w.deps.MachineExecPolicy.EvaluateCommand(args.Command)
 		switch decision.Kind {
 		case machines.DecisionDeny:
-			return toolError(decision.Reason), nil, "", nil
+			return imm(toolError(decision.Reason), "", "", nil), nil
 		case machines.DecisionAllow:
 			execPolicyAllowed = true
 		}
@@ -389,7 +560,7 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 				return classifier.RequiresToolApproval(rc, in.SubmitRequest, call)
 			}, restate.WithName("inspect-guild-tool-approval"), restate.WithMaxRetryAttempts(2))
 			if err != nil {
-				return toolError("Tool approval policy could not be resolved"), nil, "", nil
+				return imm(toolError("Tool approval policy could not be resolved"), "", "", nil), nil
 			}
 			forceHuman = forceHuman || req.AlwaysAsk
 			required = required || req.Required || req.AlwaysAsk
@@ -397,35 +568,40 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 		}
 	}
 	var approvalNote string
+	var preApproved bool
+	var deferredChat string
+	var deferredEvents []Event
 	if required && call.Name != "ask_user" {
 		approvalCall := call
 		if prepareErr == nil && prepared.Route.GatewayName != "" {
 			args, err := json.Marshal(prepared.Arguments)
 			if err != nil {
-				return empty, nil, "", err
+				return startedTool{}, err
 			}
 			approvalCall.Name, approvalCall.Arguments = prepared.Route.GatewayName, string(args)
 		}
-		approved, note, err := w.approve(ctx, in, settings, result, step, approvalCall, call.Name, stop, forceHuman, serverApprovalSummary)
+		approved, pre, note, dChat, dEvents, err := w.approve(ctx, in, settings, result, step, approvalCall, call.Name, stop, forceHuman, serverApprovalSummary)
+		deferredChat, deferredEvents = dChat, dEvents
 		if err != nil {
-			return empty, nil, "", err
+			return startedTool{deferredChat: deferredChat, deferred: deferredEvents}, err
 		}
 		if !approved {
 			msg := "tool approval denied. Do not repeat the same call; change the request or ask the user."
 			if strings.TrimSpace(note) != "" {
 				msg = fmt.Sprintf("tool approval denied (%s). Do not repeat the same call; adjust your approach or ask the user.", strings.TrimSpace(note))
 			}
-			return toolError(msg), nil, "", nil
+			return imm(toolError(msg), "", deferredChat, deferredEvents), nil
 		}
+		preApproved = pre
 		approvalNote = note
 	}
 	if call.Name == "ask_user" {
 		out, err := w.ask(ctx, in, step, call, stop)
-		return out, nil, "", err
+		return imm(out, "", deferredChat, deferredEvents), err
 	}
 	if call.Name == "spawn_subagent" {
 		if w.deps.Subagents == nil || in.Depth >= 3 {
-			return toolError("subagent unavailable at this depth"), nil, "", nil
+			return imm(toolError("subagent unavailable at this depth"), "", deferredChat, deferredEvents), nil
 		}
 		id := restate.UUID(ctx).String()
 		type reservation struct {
@@ -439,7 +615,7 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 			return reservation{child, async}, terminal(err)
 		}, restate.WithName("reserve-subagent"), restate.WithMaxRetryAttempts(3))
 		if err != nil {
-			return empty, nil, "", err
+			return startedTool{deferredChat: deferredChat, deferred: deferredEvents}, err
 		}
 		child := reserved.Child
 		child.RootTraceID = RootTraceID(in.SubmitRequest)
@@ -455,62 +631,62 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 					return failer.FailChild(rc, child.SubagentID, err.Error())
 				})
 			}
-			return empty, nil, "", err
+			return startedTool{deferredChat: deferredChat, deferred: deferredEvents}, err
 		}
 		*children = append(*children, childInvocation{child.ChatID, child.MessageID, time.Duration(child.TimeoutSeconds) * time.Second})
 		if _, err := restate.Object[restate.Void](ctx, chatService, in.ChatID, "TrackChild").Request(child); err != nil {
-			return empty, nil, "", err
+			return startedTool{deferredChat: deferredChat, deferred: deferredEvents}, err
 		}
 		if reserved.Async {
-			return agentloop.ToolResult{Content: "Started subagent " + child.SubagentID}, nil, approvalNote, nil
+			return imm(agentloop.ToolResult{Content: "Started subagent " + child.SubagentID}, approvalNote, deferredChat, deferredEvents), nil
 		}
 		if cmd.InvocationID == nil {
-			return toolError("child invocation ID is unavailable"), nil, "", nil
+			return imm(toolError("child invocation ID is unavailable"), "", deferredChat, deferredEvents), nil
 		}
-		return empty, restate.AttachInvocation[TurnResult](ctx, *cmd.InvocationID), approvalNote, nil
+		return startedTool{
+			childFuture:  restate.AttachInvocation[TurnResult](ctx, *cmd.InvocationID),
+			approvalNote: approvalNote,
+			deferredChat: deferredChat,
+			deferred:     deferredEvents,
+		}, nil
 	}
 	if call.Name == "steer_subagent" || call.Name == "cancel_subagent" {
 		out, err := w.controlChild(ctx, in, step, call)
-		return out, nil, approvalNote, err
+		return imm(out, approvalNote, deferredChat, deferredEvents), err
 	}
 	if machine {
 		awake := restate.Awakeable[agentloop.ToolResult](ctx)
 		id := awake.Id()
 		approvalEventID := ""
-		if required {
+		if required && !preApproved {
 			approvalEventID = eventID(in.MessageID, step, call.ID, "approval")
 		}
 		if err := restate.RunVoid(ctx, func(rc restate.RunContext) error {
-			return terminal(w.deps.Machine.Dispatch(rc, MachineDispatch{Turn: in.SubmitRequest, Call: call, AwakeableID: id, ApprovalEventID: approvalEventID}))
-		},
-			restate.WithName("dispatch-machine-tool"), restate.WithMaxRetryAttempts(1)); err != nil {
-			return empty, nil, "", err
+			return terminal(w.deps.Machine.Dispatch(rc, MachineDispatch{
+				Turn:            in.SubmitRequest,
+				Call:            call,
+				AwakeableID:     id,
+				ApprovalEventID: approvalEventID,
+				PreApproved:     preApproved,
+			}))
+		}, restate.WithName("dispatch-machine-tool-"+call.Name), restate.WithMaxRetryAttempts(1)); err != nil {
+			return startedTool{deferredChat: deferredChat, deferred: deferredEvents}, err
 		}
-		out, err := waitInteraction(ctx, awake, awake.Result, stop, w.cfg.InteractionTimeout)
-		return out, nil, approvalNote, err
-	}
-	if isSandboxTool(call.Name) && w.deps.Sandbox != nil {
-		current := result.Sandbox
-		ref, err := restate.Run(ctx, func(rc restate.RunContext) (SandboxRef, error) { return w.deps.Sandbox.Ensure(rc, in, current) },
-			restate.WithName("ensure-sandbox-actor"), restate.WithMaxRetryAttempts(1))
-		if err != nil {
-			return empty, nil, "", err
-		}
-		result.Sandbox = ref
-		saved, err := restate.Object[SandboxRef](ctx, chatService, in.ChatID, "RecordSandboxActivity").Request(ref)
-		if err != nil {
-			return empty, nil, "", err
-		}
-		result.Sandbox = saved
-		if current.ActorName != "" && current.ActorName != saved.ActorName {
-			_ = restate.RunVoid(ctx, func(rc restate.RunContext) error { return w.deps.Sandbox.Delete(rc, current) },
-				restate.WithName("delete-replaced-sandbox-actor"), restate.WithMaxRetryAttempts(1))
-		}
+		return startedTool{
+			machineFuture: awake,
+			approvalNote:  approvalNote,
+			deferredChat:  deferredChat,
+			deferred:      deferredEvents,
+		}, nil
 	}
 	ref := result.Sandbox
-	exec, err := restate.Run(ctx, func(rc restate.RunContext) (toolExecution, error) {
+	execFuture := restate.RunAsync(ctx, func(rc restate.RunContext) (toolExecution, error) {
+		started := time.Now().UTC()
 		finish := func(r agentloop.ToolResult, err error) (toolExecution, error) {
-			return w.boundOutput(rc, in, step, call, ref, r, terminal(err))
+			exec, bErr := w.boundOutput(rc, in, step, call, ref, r, terminal(err))
+			exec.StartedAt = started
+			exec.FinishedAt = time.Now().UTC()
+			return exec, bErr
 		}
 		switch {
 		case isSandboxTool(call.Name):
@@ -542,22 +718,12 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 			return finish(toolError("tool is unavailable"), nil)
 		}
 	}, restate.WithName("execute-tool-"+call.Name), restate.WithMaxRetryAttempts(1))
-	if err != nil {
-		return empty, nil, "", err
-	}
-	if exec.Sandbox.ActorName != "" && exec.Sandbox.ActorName != result.Sandbox.ActorName {
-		previous := result.Sandbox
-		saved, err := restate.Object[SandboxRef](ctx, chatService, in.ChatID, "RecordSandboxActivity").Request(exec.Sandbox)
-		if err != nil {
-			return empty, nil, "", err
-		}
-		result.Sandbox = saved
-		if previous.ActorName != "" {
-			_ = restate.RunVoid(ctx, func(rc restate.RunContext) error { return w.deps.Sandbox.Delete(rc, previous) },
-				restate.WithName("delete-replaced-sandbox-actor"), restate.WithMaxRetryAttempts(1))
-		}
-	}
-	return exec.Result, nil, approvalNote, nil
+	return startedTool{
+		execFuture:   execFuture,
+		approvalNote: approvalNote,
+		deferredChat: deferredChat,
+		deferred:     deferredEvents,
+	}, nil
 }
 
 func (w *TurnWorkflow) controlChild(ctx restate.WorkflowContext, in TurnInput, step int, call agentloop.ToolCall) (agentloop.ToolResult, error) {
@@ -684,11 +850,11 @@ func fallbackBuiltinApproval(toolName, argsJSON string) string {
 	return ""
 }
 
-func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, result *TurnResult, step int, call agentloop.ToolCall, origName string, stop restate.DurablePromise[bool], forceHuman bool, presetSummary string) (bool, string, error) {
+func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, result *TurnResult, step int, call agentloop.ToolCall, origName string, stop restate.DurablePromise[bool], forceHuman bool, presetSummary string) (bool, bool, string, string, []Event, error) {
 	id := eventID(in.MessageID, step, call.ID, "approval")
 	var arguments any
 	if err := json.Unmarshal([]byte(call.Arguments), &arguments); err != nil {
-		return false, "", err
+		return false, false, "", "", nil, err
 	}
 	lookupName := call.Name
 	if strings.TrimSpace(settings.Approval.UserOverrides[lookupName]) == "" && origName != "" && strings.TrimSpace(settings.Approval.UserOverrides[origName]) != "" {
@@ -840,8 +1006,11 @@ func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settin
 	var waitErr error
 	expired := false
 	if askedMember {
+		if err := w.deps.flushEventSink(ctx, chat); err != nil {
+			return false, false, "", "", nil, err
+		}
 		if err := w.deps.events(ctx, chat, "persist-approval-request", requestEvent); err != nil {
-			return false, "", err
+			return false, false, "", "", nil, err
 		}
 		future := restate.Promise[ApprovalDecision](ctx, "approval:"+callID)
 		decision, waitErr = waitInteraction(ctx, future, future.Result, stop, w.cfg.InteractionTimeout)
@@ -856,12 +1025,16 @@ func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settin
 	}
 	decisionEvent := Event{ID: threads.KagentEventID("approval-decision:" + chat + ":" + callID), Type: "approval_decision", RequestEventID: id,
 		ApprovalSubagentID: subagentID, Payload: decisionPayload}
+	var deferredEvents []Event
 	if askedMember {
 		if err := w.deps.events(ctx, chat, "persist-approval-decision", decisionEvent); err != nil {
-			return false, "", err
+			return false, false, "", "", nil, err
 		}
-	} else if err := w.deps.events(ctx, chat, "persist-settled-approval", requestEvent, decisionEvent); err != nil {
-		return false, "", err
+	} else {
+		// Settled in-workflow (full_access / allow / unattended / deny / judge):
+		// defer persistence to the step's async ChatEventSink batch (0ms blocking)
+		// and mark machine dispatch as pre-approved to skip Postgres receipt claiming.
+		deferredEvents = []Event{requestEvent, decisionEvent}
 	}
 	if result != nil {
 		if decision.Approved {
@@ -871,7 +1044,7 @@ func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settin
 		}
 	}
 	if waitErr != nil {
-		return false, "", waitErr
+		return false, false, "", chat, deferredEvents, waitErr
 	}
 	var note string
 	if decision.Approved {
@@ -884,7 +1057,8 @@ func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settin
 	} else if verdict != nil && strings.TrimSpace(verdict.Reason) != "" {
 		note = strings.TrimSpace(verdict.Reason)
 	}
-	return decision.Approved, note, nil
+	preApproved := !askedMember && decision.Approved
+	return decision.Approved, preApproved, note, chat, deferredEvents, nil
 }
 
 var askUserTool = toolDefinition("ask_user", "Ask the member for input.", `{
@@ -965,6 +1139,9 @@ func (w *TurnWorkflow) ask(ctx restate.WorkflowContext, in TurnInput, step int, 
 	}
 	id := eventID(in.MessageID, step, call.ID, "question")
 	payload := map[string]any{"type": "question_request", "request_id": id, "questions": questions}
+	if err := w.deps.flushEventSink(ctx, in.ChatID); err != nil {
+		return agentloop.ToolResult{}, err
+	}
 	if err := w.deps.events(ctx, in.ChatID, "persist-question-request", Event{ID: id, Type: "question_request", Payload: payload}); err != nil {
 		return agentloop.ToolResult{}, err
 	}
@@ -996,8 +1173,10 @@ func (w *TurnWorkflow) ask(ctx restate.WorkflowContext, in TurnInput, step int, 
 }
 
 type toolExecution struct {
-	Result  agentloop.ToolResult
-	Sandbox SandboxRef
+	Result     agentloop.ToolResult
+	Sandbox    SandboxRef
+	StartedAt  time.Time
+	FinishedAt time.Time
 }
 
 const (

@@ -22,6 +22,7 @@ func NewRestateServer(deps Deps, cfg Config) *restateserver.Restate {
 	objects := []restate.ServiceDefinitionOption{restate.WithIdempotencyRetention(time.Hour), restate.WithJournalRetention(time.Hour)}
 	return restateserver.NewRestate().
 		Bind(restate.Reflect(&ChatSession{deps, cfg}, objects...)).
+		Bind(restate.Reflect(&ChatEventSink{deps}, objects...)).
 		Bind(restate.Reflect(&TurnWorkflow{deps, cfg}, workflows...)).
 		Bind(restate.Reflect(&CompactWorkflow{deps}, workflows...)).
 		Bind(restate.Reflect(&APECCompactionWorkflow{deps}, workflows...)).

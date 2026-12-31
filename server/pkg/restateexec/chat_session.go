@@ -443,6 +443,9 @@ func (s *ChatSession) settle(ctx restate.ObjectContext, state *ChatState, result
 			return CommitResult{}, err
 		}
 	}
+	if _, err := restate.Object[restate.Void](ctx, eventSinkService, chat, "Flush").Request(restate.Void{}); err != nil {
+		return CommitResult{}, err
+	}
 	if err := runDurableWrite(ctx, "finish-turn", func(rc restate.RunContext) error {
 		return pgTerminal(s.deps.Store.Finish(rc, state.Active, result))
 	}); err != nil {

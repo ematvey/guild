@@ -530,7 +530,7 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 		if ingress == nil || req.AwakeableID == "" || len(req.AwakeableID) > 256 ||
 			strings.ContainsAny(req.AwakeableID, "/?#") ||
 			(req.ApprovalEventID != "" && !crypto.IsUUID(req.ApprovalEventID)) ||
-			(!isReadMachineTool && !isAllowlistedExec && req.ApprovalEventID == "") {
+			(!isReadMachineTool && !isAllowlistedExec && !req.PreApproved && req.ApprovalEventID == "") {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -566,9 +566,10 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 				}
 				cancel()
 			}()
-			content, failed := machineTools.ExecuteTool(
+			content, failed := machineTools.ExecuteToolWithPreApproval(
 				ctx, turn.OrgID, turn.UserID, turn.ChatID, turn.MessageID,
 				req.Call.Name, req.Call.Arguments, req.ApprovalEventID,
+				req.PreApproved,
 				actor.ToolAllowlist, actor.ToolDenylist,
 			)
 			result := agentloop.ToolResult{Content: content, IsError: failed}

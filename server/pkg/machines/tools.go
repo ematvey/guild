@@ -42,6 +42,7 @@ type MachineCallScope struct {
 	Folder            string
 	ApprovalEventID   string
 	ExecPolicyAllowed bool
+	PreApproved       bool
 }
 
 // ToolHandlerConfig configures paired-Machine tool discovery and dispatch.
@@ -418,6 +419,20 @@ func (h *ToolHandler) ExecuteTool(
 	orgID, userID, chatID, turnID, name, arguments, receipt string,
 	allow, deny []string,
 ) (string, bool) {
+	return h.ExecuteToolWithPreApproval(ctx, orgID, userID, chatID, turnID, name, arguments, receipt, false, allow, deny)
+}
+
+// ExecuteToolWithPreApproval runs a root-addressed paired-Machine tool call.
+// When preApproved is true (set only by the authenticated internal TurnWorkflow
+// callback after in-workflow approval settlement via full_access/allow/unattended/judge),
+// Postgres dispatch_approvals receipt claiming is skipped while static exec_policy
+// deny rules, path validation, and root ownership remain strictly enforced.
+func (h *ToolHandler) ExecuteToolWithPreApproval(
+	ctx context.Context,
+	orgID, userID, chatID, turnID, name, arguments, receipt string,
+	preApproved bool,
+	allow, deny []string,
+) (string, bool) {
 	args := json.RawMessage(arguments)
 	slug := "guild-machine-write"
 	if IsMachineReadTool(name) {
@@ -427,7 +442,7 @@ func (h *ToolHandler) ExecuteTool(
 		return "Tool is disabled by profile policy.", true
 	}
 	execAllowed := name == "machine_exec" && h.execPolicyAllows(args)
-	if slug != "guild-machine" && receipt == "" && !execAllowed {
+	if slug != "guild-machine" && receipt == "" && !execAllowed && !preApproved {
 		return "Missing tool approval receipt.", true
 	}
 
@@ -454,8 +469,9 @@ func (h *ToolHandler) ExecuteTool(
 		Folder:            folder,
 		ApprovalEventID:   receipt,
 		ExecPolicyAllowed: execAllowed,
+		PreApproved:       preApproved,
 	}
-	if slug == "guild-machine" && receipt != "" {
+	if slug == "guild-machine" && receipt != "" && !preApproved {
 		raw, err := decodeRawArgsMap(args)
 		if err != nil {
 			return "Invalid Machine tool arguments.", true
@@ -696,12 +712,14 @@ func (h *ToolHandler) execMachineWrite(ctx context.Context, scope *MachineCallSc
 		dispatchArgs["content_base64"] = b64
 	}
 
-	claimed, err := h.claimTurnApproval(ctx, scope, "machine_write", origArgs)
-	if err != nil {
-		return "Failed to verify approval for machine_write.", true
-	}
-	if !claimed {
-		return "approval_required: machine_write requires an unused approval for this exact approved folder and arguments.", true
+	if !scope.PreApproved {
+		claimed, err := h.claimTurnApproval(ctx, scope, "machine_write", origArgs)
+		if err != nil {
+			return "Failed to verify approval for machine_write.", true
+		}
+		if !claimed {
+			return "approval_required: machine_write requires an unused approval for this exact approved folder and arguments.", true
+		}
 	}
 
 	out, err := h.dispatcher.Dispatch(ctx, ToolDispatchRequest{
@@ -765,12 +783,14 @@ func (h *ToolHandler) execMachineEdit(ctx context.Context, scope *MachineCallSco
 		}
 	}
 
-	claimed, err := h.claimTurnApproval(ctx, scope, "machine_edit", origArgs)
-	if err != nil {
-		return "Failed to verify approval for machine_edit.", true
-	}
-	if !claimed {
-		return "approval_required: machine_edit requires an unused approval for this exact approved folder and arguments.", true
+	if !scope.PreApproved {
+		claimed, err := h.claimTurnApproval(ctx, scope, "machine_edit", origArgs)
+		if err != nil {
+			return "Failed to verify approval for machine_edit.", true
+		}
+		if !claimed {
+			return "approval_required: machine_edit requires an unused approval for this exact approved folder and arguments.", true
+		}
 	}
 
 	readOut, err := h.dispatcher.Dispatch(ctx, ToolDispatchRequest{
@@ -900,7 +920,7 @@ func (h *ToolHandler) execMachineExec(ctx context.Context, scope *MachineCallSco
 		}
 	}
 
-	if !(scope.ExecPolicyAllowed && policyAllowed && scope.ApprovalEventID == "") {
+	if !scope.PreApproved && !(scope.ExecPolicyAllowed && policyAllowed && scope.ApprovalEventID == "") {
 		claimed, err := h.claimTurnApproval(ctx, scope, "machine_exec", origArgs)
 		if err != nil {
 			return "Failed to verify approval for machine_exec.", true

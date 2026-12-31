@@ -519,11 +519,11 @@ func TestAlwaysReplay(t *testing.T) {
 			return strings.Contains(string(event.Event), "new instructions")
 		}))
 	})
-	t.Run("truncated model output fails while preserving partial text", func(t *testing.T) {
+	t.Run("truncated model output nudges continuation while preserving partial text", func(t *testing.T) {
 		submit(t, "truncated-chat", "truncated", "", false)
 		res := waitTurn(t, "truncated")
 		require.Equal(t, "failed", res.Status)
-		require.Contains(t, res.Error, "output_truncated")
+		require.Contains(t, res.Error, "max_steps_exceeded")
 		require.Equal(t, "partial truncated output", res.Text)
 	})
 	t.Run("failed async child delivery includes diagnostic error", func(t *testing.T) {
@@ -1975,13 +1975,15 @@ func TestUnifiedTracingPropagationAndSubagentTree(t *testing.T) {
 	require.Equal(t, 1, rootRes.ApprovalsOK)
 	require.Equal(t, 0, rootRes.ApprovalsDenied)
 
-	// The judge-approved call records its request and decision in one batch, so
-	// no pending approval card or blocked state is ever visible for it.
+	// The judge-approved call records its request and decision together in one
+	// coalesced batch, so no pending approval card or blocked state is ever visible.
 	store.testStore.mu.Lock()
 	settledTogether := false
 	for _, batch := range store.eventBatches {
-		if len(batch.events) == 2 && batch.events[0].Type == "approval_request" && batch.events[1].Type == "approval_decision" {
-			settledTogether = true
+		for idx := 0; idx+1 < len(batch.events); idx++ {
+			if batch.events[idx].Type == "approval_request" && batch.events[idx+1].Type == "approval_decision" {
+				settledTogether = true
+			}
 		}
 	}
 	store.testStore.mu.Unlock()

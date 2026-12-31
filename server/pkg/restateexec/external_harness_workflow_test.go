@@ -171,7 +171,7 @@ func TestExecuteExternalHarnessStepEmitsLangfuseTrace(t *testing.T) {
 		require.Equal(t, int64(1200), tr.Usage.InputTokens)
 		require.Equal(t, int64(340), tr.Usage.OutputTokens)
 		require.Equal(t, int64(200), tr.Usage.CachedTokens)
-		require.InDelta(t, 0.00188, tr.CostUSD, 1e-9)
+		require.InDelta(t, 0.00170, tr.CostUSD, 1e-9)
 		require.Equal(t, in.ChatID, tr.Turn.ChatID)
 		require.Equal(t, in.MessageID, tr.Turn.MessageID)
 		require.Equal(t, in.OrgID, tr.Turn.OrgID)

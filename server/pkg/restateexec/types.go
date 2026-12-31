@@ -391,6 +391,7 @@ type MachineDispatch struct {
 	Call            agentloop.ToolCall
 	AwakeableID     string
 	ApprovalEventID string
+	PreApproved     bool
 }
 
 type PromptProvider interface {

@@ -100,6 +100,11 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		return
 	}
 
+	// Capture previous activity timestamp before claiming so resumed turns can
+	// send delta-only board updates instead of re-injecting the full task brief
+	// and message history already in the member's ChatSession.
+	prevActivityAt := member.LastActivityAt
+
 	// Atomically claim the member for a turn via CAS so concurrent wakeups can
 	// never double-dispatch. If the member is currently working, coalesce the
 	// wakeup into pending_wakeup = TRUE; if it just finished between Claim and
@@ -138,20 +143,29 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	defer cancel()
 
 	recentMsgs, _ := d.store.ListSwarmMessagesInternal(runCtx, ev.OrgID, ev.TaskID, "", member.ID, true, 30)
+	isResumed := member.ChatID != nil && strings.TrimSpace(*member.ChatID) != "" && member.TurnCount > 1
 
 	var b strings.Builder
-	if tk := strings.TrimSpace(task.TaskKey); tk != "" {
-		fmt.Fprintf(&b, "You are @%s (%s) on Task %s \"%s\".\n", member.Handle, member.Role, tk, task.Title)
-		fmt.Fprintf(&b, "Task Key: %s\n", tk)
+	if isResumed {
+		if tk := strings.TrimSpace(task.TaskKey); tk != "" {
+			fmt.Fprintf(&b, "Update on Task %s \"%s\" (Status: %s).\n", tk, task.Title, taskStatusDisplayLabel(task.Status))
+		} else {
+			fmt.Fprintf(&b, "Update on Task \"%s\" (Status: %s).\n", task.Title, taskStatusDisplayLabel(task.Status))
+		}
 	} else {
-		fmt.Fprintf(&b, "You are @%s (%s) on Task \"%s\".\n", member.Handle, member.Role, task.Title)
-	}
-	fmt.Fprintf(&b, "Task ID: %s\nStatus: %s\n", task.ID, taskStatusDisplayLabel(task.Status))
-	if desc := strings.TrimSpace(task.Description); desc != "" {
-		fmt.Fprintf(&b, "Description:\n%s\n", desc)
-	}
-	if brief := strings.TrimSpace(member.Brief); brief != "" {
-		fmt.Fprintf(&b, "\nYour brief:\n%s\n", brief)
+		if tk := strings.TrimSpace(task.TaskKey); tk != "" {
+			fmt.Fprintf(&b, "You are @%s (%s) on Task %s \"%s\".\n", member.Handle, member.Role, tk, task.Title)
+			fmt.Fprintf(&b, "Task Key: %s\n", tk)
+		} else {
+			fmt.Fprintf(&b, "You are @%s (%s) on Task \"%s\".\n", member.Handle, member.Role, task.Title)
+		}
+		fmt.Fprintf(&b, "Task ID: %s\nStatus: %s\n", task.ID, taskStatusDisplayLabel(task.Status))
+		if desc := strings.TrimSpace(task.Description); desc != "" {
+			fmt.Fprintf(&b, "Description:\n%s\n", desc)
+		}
+		if brief := strings.TrimSpace(member.Brief); brief != "" {
+			fmt.Fprintf(&b, "\nYour brief:\n%s\n", brief)
+		}
 	}
 	if len(swarm.Members) > 0 {
 		b.WriteString("\nSwarm Roster:\n")
@@ -171,9 +185,23 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 			}())
 		}
 	}
-	if len(recentMsgs) > 0 {
-		b.WriteString("\nTask Message Board & your DMs:\n")
+	msgsToShow := recentMsgs
+	if isResumed && !prevActivityAt.IsZero() {
+		delta := make([]TaskComment, 0, len(recentMsgs))
 		for _, c := range recentMsgs {
+			if c.CreatedAt.After(prevActivityAt) {
+				delta = append(delta, c)
+			}
+		}
+		msgsToShow = delta
+	}
+	if len(msgsToShow) > 0 {
+		if isResumed {
+			b.WriteString("\nNew board messages & DMs since your last turn:\n")
+		} else {
+			b.WriteString("\nTask Message Board & your DMs:\n")
+		}
+		for _, c := range msgsToShow {
 			speaker := c.AuthorLabel
 			if c.SenderHandle != "" {
 				speaker = "@" + c.SenderHandle
@@ -206,16 +234,18 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 			fmt.Fprintf(&b, "\nLatest message from %s:\n%s\n", sender, strings.TrimSpace(ev.TriggerMessage.Body))
 		}
 	}
-	b.WriteString("\nCoordination rules:\n")
-	b.WriteString("- Use task_swarm_post(task_id, body) to share findings on the Task Message Board, or pass to_handle to DM a peer directly.\n")
-	b.WriteString("- Use task_swarm_read(task_id) and task_swarm_roster(task_id) to inspect peer updates.\n")
-	if member.Role == SwarmRoleLead {
-		b.WriteString("- As Lead, you may spawn workers with task_swarm_spawn_worker(task_id, profile_slug, handle, brief, title) and call channel_task_update(task_id, status) to move the task to blocked, needs_review, or done when converged.\n")
-	} else {
-		b.WriteString("- Share dead ends or blockers early with peers via DM or board post, and call task_swarm_set_status(task_id, 'done') when your slice is complete.\n")
-		b.WriteString("- If Guild MCP tools (task_swarm_*) are not exposed in your harness, do not search for them — simply run your required local commands/checks and return your complete, verified findings as your final response; Guild will automatically post your report to the Task Message Board and notify the Lead.\n")
+	if !isResumed {
+		b.WriteString("\nCoordination rules:\n")
+		b.WriteString("- Use task_swarm_post(task_id, body) to share findings on the Task Message Board, or pass to_handle to DM a peer directly.\n")
+		b.WriteString("- Use task_swarm_read(task_id) and task_swarm_roster(task_id) to inspect peer updates.\n")
+		if member.Role == SwarmRoleLead {
+			b.WriteString("- As Lead, you may spawn workers with task_swarm_spawn_worker(task_id, profile_slug, handle, brief, title) and call channel_task_update(task_id, status) to move the task to blocked, needs_review, or done when converged.\n")
+		} else {
+			b.WriteString("- Share dead ends or blockers early with peers via DM or board post, and call task_swarm_set_status(task_id, 'done') when your slice is complete.\n")
+			b.WriteString("- If Guild MCP tools (task_swarm_*) are not exposed in your harness, do not search for them — simply run your required local commands/checks and return your complete, verified findings as your final response; Guild will automatically post your report to the Task Message Board and notify the Lead.\n")
+		}
+		b.WriteString("- If no further action is needed, stay concise and do not spam the board.\n")
 	}
-	b.WriteString("- If no further action is needed, stay concise and do not spam the board.\n")
 
 	threadTitle := normalizeSwarmThreadTitle(ev.ThreadTitle)
 	if threadTitle == "" {

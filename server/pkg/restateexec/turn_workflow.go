@@ -14,6 +14,7 @@ import (
 	"github.com/restatedev/sdk-go"
 	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/gateway"
+	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/runtime"
 	"guild.dev/server/pkg/threads"
 )
@@ -183,6 +184,16 @@ func eventID(turn string, parts ...any) string {
 func (d Deps) events(ctx restate.WorkflowContext, chat, name string, events ...Event) error {
 	return runWrite(ctx, name, func(rc restate.RunContext) error { return d.Store.Events(rc, chat, events) })
 }
+func (d Deps) sinkEvents(ctx restate.WorkflowContext, chat string, events ...Event) {
+	if len(events) == 0 {
+		return
+	}
+	restate.ObjectSend(ctx, eventSinkService, chat, "Persist").Send(events)
+}
+func (d Deps) flushEventSink(ctx restate.WorkflowContext, chat string) error {
+	_, err := restate.Object[restate.Void](ctx, eventSinkService, chat, "Flush").Request(restate.Void{})
+	return err
+}
 func (w *TurnWorkflow) phase(ctx restate.WorkflowContext, in TurnInput, phase string) {
 	w.phaseStep(ctx, in, 0, phase)
 }
@@ -212,16 +223,14 @@ func (w *TurnWorkflow) Run(ctx restate.WorkflowContext, in TurnInput) (TurnResul
 	var err error
 	if in.Text != "" || len(in.AttachmentIDs) > 0 {
 		if in.Kind == "subagent_result" {
-			err = w.deps.events(ctx, in.ChatID, "persist-subagent-result", systemEvent(in.MessageID, in.Text))
+			w.deps.sinkEvents(ctx, in.ChatID, systemEvent(in.MessageID, in.Text))
 		} else {
-			err = w.deps.events(ctx, in.ChatID, "persist-user-message", turnUserEvent(in.SubmitRequest))
+			w.deps.sinkEvents(ctx, in.ChatID, turnUserEvent(in.SubmitRequest))
 		}
+		var msg agentloop.ModelMessage
+		msg, err = w.resolveUserMessage(ctx, in.ChatID, in.Text, in.AttachmentIDs)
 		if err == nil {
-			var msg agentloop.ModelMessage
-			msg, err = w.resolveUserMessage(ctx, in.ChatID, in.Text, in.AttachmentIDs)
-			if err == nil {
-				result.Messages = append(result.Messages, msg)
-			}
+			result.Messages = append(result.Messages, msg)
 		}
 	}
 	w.phase(ctx, in, "starting")
@@ -559,9 +568,7 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 					RunID:   in.MessageID,
 					Payload: map[string]any{"type": "context_message", "source": source, "digest": digest, "content": content},
 				}
-				if err := w.deps.events(ctx, in.ChatID, "persist-repeat-tool-reminder", event); err != nil {
-					return false, err
-				}
+				w.deps.sinkEvents(ctx, in.ChatID, event)
 				result.Messages = append(result.Messages, message)
 			}
 		}
@@ -864,16 +871,31 @@ func (w *TurnWorkflow) ensureContextMessages(ctx restate.WorkflowContext, in Tur
 	if len(events) == 0 {
 		return nil
 	}
-	if err := w.deps.events(ctx, in.ChatID, "persist-context-messages", events...); err != nil {
-		return err
-	}
+	w.deps.sinkEvents(ctx, in.ChatID, events...)
 	result.Messages = append(result.Messages, messages...)
 	return nil
 }
 
+// preferMachineOverSandbox reports whether this turn is bound to a Team Machine
+// pool with paired-Machine tools available, so redundant cloud sandbox tools
+// and sandbox prompt guidance can be omitted to keep the tool catalog compact
+// and maximize KV-cache reuse.
+func preferMachineOverSandbox(in TurnInput, settings TurnSettings) bool {
+	pool := strings.TrimSpace(settings.MachinePool)
+	if pool == "" && in.Metadata != nil {
+		pool = strings.TrimSpace(in.Metadata["machine_pool"])
+	}
+	if pool == "" {
+		return false
+	}
+	return slices.ContainsFunc(settings.Tools, func(t agentloop.ToolDef) bool {
+		return machines.IsMachineTool(t.Name)
+	})
+}
+
 func (d Deps) turnTools(in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog) []agentloop.ToolDef {
 	tools := slices.Clone(settings.Tools)
-	if d.Sandbox != nil {
+	if d.Sandbox != nil && !preferMachineOverSandbox(in, settings) {
 		tools = append(tools, sandboxTools...)
 	}
 	tools = slices.DeleteFunc(tools, func(tool agentloop.ToolDef) bool {
@@ -887,7 +909,8 @@ func (d Deps) turnTools(in TurnInput, settings TurnSettings, catalog agentloop.T
 
 func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, messages []agentloop.ModelMessage, startedAt time.Time, step int, suffix string) (modelStep, error) {
 	tools := w.deps.turnTools(in, settings, catalog)
-	prompt := buildTurnSystemPromptForTurn(in, settings, w.deps.Sandbox != nil, tools)
+	hasSandbox := w.deps.Sandbox != nil && !preferMachineOverSandbox(in, settings)
+	prompt := buildTurnSystemPromptForTurn(in, settings, hasSandbox, tools)
 	if prompt != "" {
 		messages = append([]agentloop.ModelMessage{{Role: "system", Text: prompt}}, messages...)
 	}
@@ -991,7 +1014,8 @@ func (w *TurnWorkflow) commitStep(ctx restate.WorkflowContext, in TurnInput, ste
 		AttachStaged: len(llm.ToolCalls) == 0 || llm.Interrupted || llm.Truncated,
 		Payload:      payload,
 	}
-	return w.deps.events(ctx, in.ChatID, fmt.Sprintf("pg-step-%d", step), msg)
+	w.deps.sinkEvents(ctx, in.ChatID, msg)
+	return nil
 }
 
 func fillMissingToolResults(result *TurnResult, calls []agentloop.ToolCall, reason string) {
