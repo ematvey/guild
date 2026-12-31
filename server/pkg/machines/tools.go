@@ -969,6 +969,10 @@ func (h *ToolHandler) execMachineExec(ctx context.Context, scope *MachineCallSco
 	}
 	if scope.IsolationMode == "worktree" {
 		execArgs["isolation_mode"] = "worktree"
+		execArgs["root_folder"] = scope.Folder
+		if rel := strings.TrimSpace(args.Cwd); rel != "" && rel != "." {
+			execArgs["rel_cwd"] = rel
+		}
 	}
 	out, err := h.dispatcher.Dispatch(ctx, ToolDispatchRequest{
 		MachineID: scope.MachineID,

@@ -1057,13 +1057,15 @@ func (s *Store) RedeemTeamEnrollmentToken(
 		if isoMode != "worktree" {
 			isoMode = "shared"
 		}
-		_, _ = s.pool.Exec(ctx,
+		if _, err := s.pool.Exec(ctx,
 			`INSERT INTO machine_roots (id, org_id, user_id, machine_id, label, folder, isolation_mode)
-			 VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7)
-			 ON CONFLICT (org_id, machine_id, folder) DO UPDATE
+			 VALUES ($1::uuid, $2::uuid, NULL, $3, $4, $5, $6)
+			 ON CONFLICT (org_id, machine_id, folder) WHERE user_id IS NULL DO UPDATE
 			   SET label = EXCLUDED.label, isolation_mode = EXCLUDED.isolation_mode`,
-			crypto.UUIDv7(), orgID, creatorUserID, exec.MachineID, rootLabel, folder, isoMode,
-		)
+			crypto.UUIDv7(), orgID, exec.MachineID, rootLabel, folder, isoMode,
+		); err != nil {
+			return nil, fmt.Errorf("register enrolled root %q: %w", folder, err)
+		}
 	}
 	return exec, nil
 }

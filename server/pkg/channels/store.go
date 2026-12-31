@@ -1811,6 +1811,20 @@ func (s *Store) ListUnreadMentions(ctx context.Context, orgID, userID string) ([
 		 WHERE cm.org_id = $1
 		   AND cm.mentioned_user_id = $2
 		   AND cm.read_at IS NULL
+		   AND (
+		     c.owner_user_id = $2::uuid
+		     OR c.visibility = 'org'
+		     OR EXISTS (SELECT 1 FROM users u WHERE u.id = $2::uuid AND u.org_id = $1::uuid AND u.role = 'admin')
+		     OR EXISTS (
+		       SELECT 1 FROM channel_access ca
+		       WHERE ca.channel_id = c.id AND (
+		         ca.user_id = $2::uuid
+		         OR (ca.team_id IS NOT NULL AND EXISTS (
+		           SELECT 1 FROM team_members tm WHERE tm.team_id = ca.team_id AND tm.user_id = $2::uuid
+		         ))
+		       )
+		     )
+		   )
 		 ORDER BY cm.created_at DESC
 		 LIMIT 100`,
 		orgID, userID,
