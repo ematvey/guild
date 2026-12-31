@@ -853,7 +853,7 @@ func registerExternalHarnessCallbacks(
 	execPolicy *machines.ExecPolicy,
 	natsBus *bus.Bus,
 	logger *slog.Logger,
-) func(ctx context.Context, chatID, text string) bool {
+) func(ctx context.Context, chatID, turnID, text string) bool {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -1409,8 +1409,21 @@ func registerExternalHarnessCallbacks(
 		var steerSub *nats.Subscription
 		if natsBus != nil && req.ChatID != "" {
 			if sub, subErr := natsBus.Subscribe(bus.ExternalHarnessSteerSubject(req.ChatID), func(m *nats.Msg) {
+				var payload struct {
+					TurnID string `json:"turn_id"`
+					Text   string `json:"text"`
+				}
 				text := strings.TrimSpace(string(m.Data))
+				targetTurnID := ""
+				if strings.HasPrefix(text, "{") && json.Unmarshal(m.Data, &payload) == nil {
+					text = strings.TrimSpace(payload.Text)
+					targetTurnID = strings.TrimSpace(payload.TurnID)
+				}
 				if text == "" {
+					_ = m.Respond([]byte("err"))
+					return
+				}
+				if targetTurnID != "" && req.TurnID != "" && req.TurnID != targetTurnID {
 					_ = m.Respond([]byte("err"))
 					return
 				}
@@ -1736,13 +1749,17 @@ func registerExternalHarnessCallbacks(
 		w.WriteHeader(http.StatusNoContent)
 	})
 
-	return func(ctx context.Context, chatID, text string) bool {
+	return func(ctx context.Context, chatID, turnID, text string) bool {
 		chatID = strings.TrimSpace(chatID)
+		turnID = strings.TrimSpace(turnID)
 		text = strings.TrimSpace(text)
 		if liveHub == nil || chatID == "" || text == "" {
 			return false
 		}
 		if active := lookupActive(chatID); active != nil {
+			if turnID != "" && active.turnID != "" && active.turnID != turnID {
+				return false
+			}
 			return liveHub.SendHarnessControl(active.machineID, active.orgID, active.requestID, "steer", map[string]any{
 				"chat_id": chatID,
 				"text":    text,
@@ -1751,7 +1768,11 @@ func registerExternalHarnessCallbacks(
 		if natsBus != nil {
 			reqCtx, cancel := context.WithTimeout(ctx, 1*time.Second)
 			defer cancel()
-			reply, err := natsBus.Request(reqCtx, bus.ExternalHarnessSteerSubject(chatID), []byte(text))
+			raw, _ := json.Marshal(map[string]string{
+				"turn_id": turnID,
+				"text":    text,
+			})
+			reply, err := natsBus.Request(reqCtx, bus.ExternalHarnessSteerSubject(chatID), raw)
 			return err == nil && reply != nil && string(reply.Data) == "ok"
 		}
 		return false

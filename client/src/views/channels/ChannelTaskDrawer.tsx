@@ -788,10 +788,17 @@ export function ChannelTaskDrawer({
 
   const syncedTaskDetail = useSyncedTaskDetail(task?.id);
   const taskDetailReconnectEpoch = useTaskDetailReconnectEpoch();
+  const hasLiveTaskDetailRef = useRef(false);
+
+  // Reset live-snapshot guard when switching tasks or reconnecting the member socket.
+  useEffect(() => {
+    hasLiveTaskDetailRef.current = Boolean(syncedTaskDetail);
+  }, [task?.id, taskDetailReconnectEpoch]);
 
   // Apply live task_detail snapshots (swarm roster + comments) pushed over WS directly.
   useEffect(() => {
     if (!task?.id || !syncedTaskDetail) return;
+    hasLiveTaskDetailRef.current = true;
     if (syncedTaskDetail.swarm !== undefined) {
       setSwarm(syncedTaskDetail.swarm);
     }
@@ -811,7 +818,8 @@ export function ChannelTaskDrawer({
     let cancelled = false;
     void getTaskSwarm(task.id)
       .then((state) => {
-        if (!cancelled) setSwarm(state);
+        if (cancelled || (swarmReloadTick === 0 && hasLiveTaskDetailRef.current)) return;
+        setSwarm(state);
       })
       .catch(() => {
         /* ignore swarm fetch error on older servers */
@@ -828,7 +836,7 @@ export function ChannelTaskDrawer({
     let cancelled = false;
     void listTaskComments(task.id, showDMs)
       .then((list) => {
-        if (cancelled) return;
+        if (cancelled || (swarmReloadTick === 0 && hasLiveTaskDetailRef.current)) return;
         setComments(list);
         setCommentsLoaded(true);
       })

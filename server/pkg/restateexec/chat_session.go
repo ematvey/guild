@@ -1137,6 +1137,9 @@ func (s *ChatSession) RecordExternalSteer(ctx restate.ObjectContext, steer Steer
 	if err != nil {
 		return err
 	}
+	if steer.TurnID != "" && state.ActiveTurnID != "" && state.ActiveTurnID != steer.TurnID {
+		return badRequest("turn is unavailable for steering", 409)
+	}
 	if steer.ID == "" {
 		steer.ID = restate.UUID(ctx).String()
 	}

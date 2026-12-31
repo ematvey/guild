@@ -126,10 +126,19 @@ func (s *PGStore) ColdState(ctx context.Context, chat string) (ColdState, error)
 		FROM turn_commands
 		WHERE chat_id = $1
 		  AND payload ? 'restate_apec_checkpoint'
-		  AND created_at >= COALESCE((
-		    SELECT max(created_at) FROM thread_events
-		    WHERE chat_id = $1 AND type = 'compaction' AND length(trim(payload->>'summary')) > 0
-		  ), 'epoch'::timestamptz)
+		  AND (
+		    COALESCE((payload->'restate_apec_checkpoint'->>'checkpoint_seq')::bigint, 0) >= COALESCE((
+		      SELECT max(seq) FROM thread_events
+		      WHERE chat_id = $1 AND type = 'compaction' AND length(trim(payload->>'summary')) > 0
+		    ), 0)
+		    OR (
+		      COALESCE((payload->'restate_apec_checkpoint'->>'checkpoint_seq')::bigint, 0) = 0
+		      AND created_at >= COALESCE((
+		        SELECT max(created_at) FROM thread_events
+		        WHERE chat_id = $1 AND type = 'compaction' AND length(trim(payload->>'summary')) > 0
+		      ), 'epoch'::timestamptz)
+		    )
+		  )
 		ORDER BY position DESC
 		LIMIT 1`, chat).Scan(&cpRaw)
 	if cpErr == nil && len(cpRaw) > 0 {
