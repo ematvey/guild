@@ -15,6 +15,7 @@ import (
 	"github.com/restatedev/sdk-go"
 
 	"guild.dev/server/pkg/agentloop"
+	"guild.dev/server/pkg/auth"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/gateway"
@@ -556,14 +557,38 @@ func teamAllowed(allowedTeams []string, principal gateway.CallerIdentity) bool {
 	return false
 }
 
+func isTrustedInternalDispatch(in SubmitRequest) bool {
+	if in.SubagentID != "" || in.DeliveringSubagentID != "" || in.RoutineID != "" {
+		return true
+	}
+	switch in.Kind {
+	case "subagent_result", "async_subagent", "routine":
+		return true
+	}
+	if in.Metadata != nil && strings.EqualFold(strings.TrimSpace(in.Metadata["internal"]), "true") {
+		return true
+	}
+	return false
+}
+
 func (s *PGStore) prepareAdmit(ctx context.Context, in SubmitRequest) (runtime.RuntimeTurnInput, SubmitRequest, error) {
-	var owns bool
-	if err := s.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM chats c JOIN users u ON u.id=$2 AND u.org_id=c.org_id AND u.active
-  WHERE c.id=$1 AND c.org_id=$3 AND (c.user_id=u.id OR c.internal = TRUE) AND c.deleted_at IS NULL)`, in.ChatID, in.UserID, in.OrgID).Scan(&owns); err != nil {
+	var owns, internal bool
+	var userRole string
+	if err := s.Pool.QueryRow(ctx, `SELECT (c.user_id=u.id OR c.internal = TRUE), COALESCE(c.internal, FALSE), COALESCE(u.role, '')
+  FROM chats c JOIN users u ON u.id=$2 AND u.org_id=c.org_id AND u.active
+  WHERE c.id=$1 AND c.org_id=$3 AND c.deleted_at IS NULL`, in.ChatID, in.UserID, in.OrgID).Scan(&owns, &internal, &userRole); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return runtime.RuntimeTurnInput{}, in, badRequest("thread is unavailable", 404)
+		}
 		return runtime.RuntimeTurnInput{}, in, err
 	}
 	if !owns {
 		return runtime.RuntimeTurnInput{}, in, badRequest("thread is unavailable", 404)
+	}
+	if internal && userRole != "admin" && !isTrustedInternalDispatch(in) && s.Threads != nil {
+		if _, err := s.Threads.GetChat(ctx, in.OrgID, in.ChatID, &auth.User{ID: in.UserID, OrgID: in.OrgID, Role: userRole}); err != nil {
+			return runtime.RuntimeTurnInput{}, in, badRequest("thread is unavailable", 404)
+		}
 	}
 	profile, err := s.profile(ctx, in)
 	if err != nil {

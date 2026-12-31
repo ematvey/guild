@@ -318,6 +318,8 @@ func (s *Store) canReadLinkedInternalChat(ctx context.Context, orgID, chatID, us
 }
 
 // GetOwnChat checks that chatID exists, is not deleted, and belongs to user.
+// For linked internal execution chats (bound to a channel, task, or swarm),
+// non-admin owners must also still satisfy the governing resource ACL.
 func (s *Store) GetOwnChat(ctx context.Context, orgID, chatID string, user *auth.User) (*ChatRow, error) {
 	row, err := s.loadChatRow(ctx, orgID, user.ID, chatID, false, false)
 	if err != nil {
@@ -325,6 +327,11 @@ func (s *Store) GetOwnChat(ctx context.Context, orgID, chatID string, user *auth
 	}
 	if row.UserID != user.ID || row.Deleted {
 		return nil, ErrNotFound("no such thread")
+	}
+	if row.Internal && user.Role != "admin" && s.isLinkedInternalChat(ctx, orgID, chatID) {
+		if !s.canReadLinkedInternalChat(ctx, orgID, chatID, user.ID) {
+			return nil, ErrNotFound("no such thread")
+		}
 	}
 	return row, nil
 }
