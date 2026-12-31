@@ -1040,11 +1040,29 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 			}
 		}
 		if current.Status == "in_progress" {
-			// Swarm tasks are orchestrated by their Swarm Lead across multiple worker/verifier turns;
-			// never force in_progress -> needs_review when the Lead's initial turn completes.
-			// Notify-only rules and independent column listeners never override task status unless
-			// an explicit AutoMoveToStatus is configured on the rule.
-			if ownsTaskRun && (swarm == nil || failed) {
+			// Swarm tasks and profile-assigned tasks with active/unacknowledged delegated
+			// workers are orchestrated across multiple turns; never force in_progress ->
+			// needs_review while delegated work is still in flight.
+			// Notify-only rules and independent column listeners never override task status
+			// unless an explicit AutoMoveToStatus is configured on the rule.
+			hasActiveDelegations := false
+			if !failed && d.store.pool != nil {
+				_ = d.store.pool.QueryRow(postCtx, `
+					SELECT EXISTS(
+						SELECT 1 FROM swarm_delegations
+						WHERE task_id = $1::uuid AND org_id = $2::uuid
+						  AND acknowledged_at IS NULL
+						  AND outcome IS DISTINCT FROM 'cancelled'
+					) OR EXISTS(
+						SELECT 1 FROM task_swarm_members
+						WHERE task_id = $1::uuid AND org_id = $2::uuid
+						  AND role <> 'lead'
+						  AND status IN ('working', 'idle')
+					)`,
+					ev.Task.ID, ev.OrgID,
+				).Scan(&hasActiveDelegations)
+			}
+			if ownsTaskRun && ((swarm == nil && !hasActiveDelegations) || failed) {
 				nextStatus := "needs_review"
 				if failed {
 					nextStatus = "blocked"

@@ -670,15 +670,53 @@ type DreamMemoryUpsert struct {
 	Content string
 }
 
+// ErrDreamMemoryConflict is returned by ApplyDreamMemoryPatch when one or more
+// memory files were modified, added, or deleted concurrently while Dreaming ran.
+var ErrDreamMemoryConflict = errors.New("agent memory files changed concurrently during consolidation")
+
 // ApplyDreamMemoryPatch atomically validates and applies all deletes and upserts
-// from one Dreaming pass inside a single transaction. If any write fails, the
-// transaction rolls back so memory is never left partially rewritten.
-func (s *Store) ApplyDreamMemoryPatch(ctx context.Context, orgID, profileID string, deletes []string, upserts []DreamMemoryUpsert) ([]string, error) {
+// from one Dreaming pass inside a single transaction. If expectedSnapshot is
+// non-nil, the transaction locks the profile's memory rows and verifies that no
+// concurrent edits occurred since the snapshot was read, returning
+// ErrDreamMemoryConflict if anything changed.
+func (s *Store) ApplyDreamMemoryPatch(ctx context.Context, orgID, profileID string, expectedSnapshot map[string]time.Time, deletes []string, upserts []DreamMemoryUpsert) ([]string, error) {
 	if !crypto.IsUUID(orgID) || !crypto.IsUUID(profileID) {
 		return nil, ErrBadRequest("invalid org or profile id")
 	}
 	var changed []string
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if expectedSnapshot != nil {
+			rows, qErr := tx.Query(ctx,
+				`SELECT path, updated_at FROM agent_memory_files WHERE profile_id = $1::uuid FOR UPDATE`,
+				profileID,
+			)
+			if qErr != nil {
+				return qErr
+			}
+			current := make(map[string]time.Time, len(expectedSnapshot))
+			for rows.Next() {
+				var p string
+				var ts time.Time
+				if sErr := rows.Scan(&p, &ts); sErr != nil {
+					rows.Close()
+					return sErr
+				}
+				current[p] = ts.UTC()
+			}
+			rows.Close()
+			if rErr := rows.Err(); rErr != nil {
+				return rErr
+			}
+			if len(current) != len(expectedSnapshot) {
+				return ErrDreamMemoryConflict
+			}
+			for p, expectedTS := range expectedSnapshot {
+				curTS, ok := current[p]
+				if !ok || !curTS.Equal(expectedTS.UTC()) {
+					return ErrDreamMemoryConflict
+				}
+			}
+		}
 		for _, delPath := range deletes {
 			norm, err := NormalizeMemoryPath(delPath)
 			if err != nil {
