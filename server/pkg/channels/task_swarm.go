@@ -328,6 +328,31 @@ func (s *Store) LookupSwarmMemberByID(ctx context.Context, orgID, taskID, member
 	return &m, nil
 }
 
+// LookupSwarmMemberByTaskAndChatID resolves a swarm member within taskID from
+// its inner execution chat_id. Scoping by task_id is required because a
+// singleton profile's chat_id may be bound as lead across multiple tasks.
+func (s *Store) LookupSwarmMemberByTaskAndChatID(ctx context.Context, orgID, taskID, chatID string) (*TaskSwarmMember, error) {
+	if !crypto.IsUUID(taskID) || !crypto.IsUUID(chatID) {
+		return nil, nil
+	}
+	m, err := scanTaskSwarmMember(s.pool.QueryRow(ctx,
+		`SELECT `+taskSwarmMemberWithTitleSelect+`
+		 FROM task_swarm_members m
+		 LEFT JOIN profiles p ON p.id = m.profile_id
+		 WHERE m.org_id = $1 AND m.task_id = $2 AND m.chat_id = $3
+		 ORDER BY m.updated_at DESC
+		 LIMIT 1`,
+		orgID, taskID, chatID,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
 // LookupSwarmMemberByChatID resolves a swarm member from its inner execution chat_id.
 func (s *Store) LookupSwarmMemberByChatID(ctx context.Context, orgID, chatID string) (*TaskSwarmMember, error) {
 	if !crypto.IsUUID(chatID) {

@@ -395,7 +395,7 @@ function buildPayload(draft: AgentDraft, base: ProfileRow | null): UpsertProfile
     default_space_ids: draft.default_space_ids,
     runtime_kind: draft.runtime_kind,
     session_mode: draft.session_mode,
-    can_invoke: [],
+    can_invoke: base?.can_invoke ?? [],
     external_harness: draft.runtime_kind === "external_harness" ? draft.external_harness : "",
     machine_pool: draft.machine_pool.trim(),
     dream_enabled: draft.dream_enabled,

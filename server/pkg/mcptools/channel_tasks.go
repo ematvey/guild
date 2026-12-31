@@ -501,11 +501,11 @@ func (h *Handler) callChannelTaskUpdate(ctx context.Context, actor *ActorIdentit
 		return toolError(err.Error())
 	}
 	if h.deps.TaskSwarm != nil && actor.ChatID != "" {
-		m, err := h.deps.TaskSwarm.LookupSwarmMemberByChatID(ctx, actor.OrgID, actor.ChatID)
+		m, err := h.deps.TaskSwarm.LookupSwarmMemberByTaskAndChatID(ctx, actor.OrgID, taskID, actor.ChatID)
 		if err != nil {
 			return toolError(err.Error())
 		}
-		if m != nil && m.TaskID == taskID && m.Role == channels.SwarmRoleWorker {
+		if m != nil && m.Role == channels.SwarmRoleWorker {
 			return toolError("report task changes to your supervisor")
 		}
 	}
@@ -697,13 +697,13 @@ func (h *Handler) callTaskCommentPost(ctx context.Context, actor *ActorIdentity,
 	if cid := strings.TrimSpace(actor.ChatID); crypto.IsUUID(cid) {
 		var member *channels.TaskSwarmMember
 		if h.deps.TaskSwarm != nil {
-			member, _ = h.deps.TaskSwarm.LookupSwarmMemberByChatID(ctx, actor.OrgID, cid)
+			member, _ = h.deps.TaskSwarm.LookupSwarmMemberByTaskAndChatID(ctx, actor.OrgID, taskID, cid)
 		} else if lookup, ok := h.deps.ChannelTasks.(interface {
-			LookupSwarmMemberByChatID(ctx context.Context, orgID, chatID string) (*channels.TaskSwarmMember, error)
+			LookupSwarmMemberByTaskAndChatID(ctx context.Context, orgID, taskID, chatID string) (*channels.TaskSwarmMember, error)
 		}); ok {
-			member, _ = lookup.LookupSwarmMemberByChatID(ctx, actor.OrgID, cid)
+			member, _ = lookup.LookupSwarmMemberByTaskAndChatID(ctx, actor.OrgID, taskID, cid)
 		}
-		if member != nil && member.TaskID == taskID {
+		if member != nil {
 			senderMemberID = member.ID
 			senderHandle = member.Handle
 			isActiveSwarmMember = true

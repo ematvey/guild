@@ -25,7 +25,7 @@ type TaskSwarmStore interface {
 	AddSwarmMember(ctx context.Context, orgID, taskID string, in channels.AddSwarmMemberInput) (channels.TaskSwarmMember, error)
 	UpdateSwarmMemberState(ctx context.Context, orgID, taskID, memberID, status, chatID string, incrementTurn bool) (channels.TaskSwarmMember, error)
 	LookupSwarmMemberByHandle(ctx context.Context, orgID, taskID, handle string) (*channels.TaskSwarmMember, error)
-	LookupSwarmMemberByChatID(ctx context.Context, orgID, chatID string) (*channels.TaskSwarmMember, error)
+	LookupSwarmMemberByTaskAndChatID(ctx context.Context, orgID, taskID, chatID string) (*channels.TaskSwarmMember, error)
 	PostSwarmMessage(ctx context.Context, orgID, taskID string, in channels.PostSwarmMessageInput) (channels.TaskComment, error)
 	ListSwarmMessagesInternal(ctx context.Context, orgID, taskID, parentCommentID, memberID string, includeDMs bool, limit int) ([]channels.TaskComment, error)
 	LookupProfile(ctx context.Context, orgID, profileID, slug string) (*channels.ProfileCandidate, error)
@@ -178,7 +178,7 @@ func taskSwarmToolDefinitions() []toolDefinition {
 // CheckTaskWritePermission when requireWrite is true).
 func (h *Handler) authorizeTaskSwarmAccess(ctx context.Context, actor *ActorIdentity, taskID string, requireWrite bool) (*channels.TaskSwarmMember, error) {
 	if cid := strings.TrimSpace(actor.ChatID); crypto.IsUUID(cid) {
-		if m, err := h.deps.TaskSwarm.LookupSwarmMemberByChatID(ctx, actor.OrgID, cid); err == nil && m != nil && m.TaskID == taskID {
+		if m, err := h.deps.TaskSwarm.LookupSwarmMemberByTaskAndChatID(ctx, actor.OrgID, taskID, cid); err == nil && m != nil {
 			return m, nil
 		}
 	}
