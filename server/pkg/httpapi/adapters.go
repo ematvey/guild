@@ -761,6 +761,7 @@ type wireRoutine struct {
 	AgentID             string            `json:"agent_id"`
 	OwnerUserID         *string           `json:"owner_user_id,omitempty"`
 	DeliveryChatID      *string           `json:"delivery_chat_id,omitempty"`
+	ProfileID           *string           `json:"profile_id,omitempty"`
 	CreatedByUserID     *string           `json:"created_by_user_id"`
 	Name                string            `json:"name"`
 	Kind                string            `json:"kind"`
@@ -811,6 +812,7 @@ func toWireRoutine(r routines.Routine) wireRoutine {
 		AgentID:             agentID,
 		OwnerUserID:         ownerPtr,
 		DeliveryChatID:      r.DeliveryChatID,
+		ProfileID:           r.ProfileID,
 		CreatedByUserID:     ownerPtr,
 		Name:                r.Name,
 		Kind:                kind,

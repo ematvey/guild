@@ -1334,6 +1334,7 @@
         "agent_id": { "$ref": "#/$defs/Uuid" },
         "owner_user_id": { "type": ["string", "null"], "format": "uuid" },
         "delivery_chat_id": { "type": ["string", "null"], "format": "uuid" },
+        "profile_id": { "type": ["string", "null"], "format": "uuid" },
         "created_by_user_id": { "type": ["string", "null"], "format": "uuid" },
         "name": { "type": "string" },
         "kind": { "type": "string", "enum": ["cron", "once"] },

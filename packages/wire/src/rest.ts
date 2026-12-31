@@ -425,6 +425,7 @@ export interface AgentRoutine {
   agent_id: string;
   owner_user_id?: string | null;
   delivery_chat_id?: string | null;
+  profile_id?: string | null;
   created_by_user_id: string | null;
   name: string;
   kind: "cron" | "once";

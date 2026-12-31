@@ -18,9 +18,7 @@ export function agentFileResponse(path: string): Promise<Response> {
   return requestResponse("GET", path);
 }
 
-export type AgentRoutine = WireAgentRoutine & {
-  profile_id?: string | null;
-};
+export type AgentRoutine = WireAgentRoutine;
 
 /** The wire shapes: the agent, thread, run and routine rows the REST
  *  envelopes and the agent socket frames carry. */
