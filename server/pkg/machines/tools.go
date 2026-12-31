@@ -179,7 +179,19 @@ type machinePromptRow struct {
 	Roots     []MachineRoot
 }
 
-func (h *ToolHandler) loadMemberMachinesWithRoots(ctx context.Context, orgID, userID string) ([]machinePromptRow, error) {
+func (h *ToolHandler) isChannelOriginatedChat(ctx context.Context, orgID, chatID string) bool {
+	if h == nil || h.pool == nil || !crypto.IsUUID(orgID) || !crypto.IsUUID(chatID) {
+		return false
+	}
+	var internal bool
+	err := h.pool.QueryRow(ctx,
+		`SELECT COALESCE(internal, FALSE) FROM chats WHERE id = $1::uuid AND org_id = $2::uuid`,
+		chatID, orgID,
+	).Scan(&internal)
+	return err == nil && internal
+}
+
+func (h *ToolHandler) loadMemberMachinesWithRoots(ctx context.Context, orgID, userID string, channelOnly bool) ([]machinePromptRow, error) {
 	if h == nil || h.pool == nil {
 		return nil, nil
 	}
@@ -189,8 +201,8 @@ func (h *ToolHandler) loadMemberMachinesWithRoots(ctx context.Context, orgID, us
 		 FROM machine_roots r
 		 JOIN machines m ON m.machine_id = r.machine_id AND m.org_id = r.org_id
 		 WHERE r.org_id = $1 AND (
-		   (m.owner_kind = 'member' AND m.user_id = $2 AND r.user_id = $2)
-		   OR (m.owner_kind = 'org' AND (
+		   ($3::boolean = FALSE AND m.owner_kind = 'member' AND m.user_id = $2 AND r.user_id = $2)
+		   OR (m.owner_kind = 'org' AND ($3::boolean = FALSE OR m.allow_channels = TRUE) AND (
 		       cardinality(m.allowed_teams) = 0 OR EXISTS (
 		         SELECT 1 FROM team_members tm
 		         JOIN teams t ON t.id = tm.team_id
@@ -199,7 +211,7 @@ func (h *ToolHandler) loadMemberMachinesWithRoots(ctx context.Context, orgID, us
 		   ))
 		 )
 		 ORDER BY lower(COALESCE(NULLIF(trim(m.label), ''), NULLIF(trim(m.device_name), ''), m.machine_id)) ASC, lower(r.label) ASC, r.created_at ASC`,
-		orgID, userID,
+		orgID, userID, channelOnly,
 	)
 	if err != nil {
 		return nil, err
@@ -235,7 +247,7 @@ func (h *ToolHandler) loadMemberMachinesWithRoots(ctx context.Context, orgID, us
 // calling Member's paired Machines, their live online/offline status, and their
 // approved local root folders. Strictly scoped to the calling Member.
 func (h *ToolHandler) BuildMachinesPromptSection(ctx context.Context, orgID, userID string) string {
-	machines, err := h.loadMemberMachinesWithRoots(ctx, orgID, userID)
+	machines, err := h.loadMemberMachinesWithRoots(ctx, orgID, userID, false)
 	if err != nil || len(machines) == 0 {
 		return ""
 	}
@@ -362,7 +374,7 @@ func (h *ToolHandler) ToolDefinitions(allow, deny []string) []map[string]any {
 	return tools
 }
 
-func (h *ToolHandler) resolveApprovedRoot(ctx context.Context, orgID, userID, rootID string) (machineID, folder string, err error) {
+func (h *ToolHandler) resolveApprovedRoot(ctx context.Context, orgID, userID, rootID string, channelOnly bool) (machineID, folder string, err error) {
 	rootID = strings.TrimSpace(rootID)
 	if !crypto.IsUUID(rootID) {
 		return "", "", errors.New("root_id must be a valid approved folder UUID (call machine_list to see available root_id values)")
@@ -372,8 +384,8 @@ func (h *ToolHandler) resolveApprovedRoot(ctx context.Context, orgID, userID, ro
 		 FROM machine_roots r
 		 JOIN machines m ON m.machine_id = r.machine_id AND m.org_id = r.org_id
 		 WHERE r.id = $1::uuid AND r.org_id = $2 AND (
-		   (m.owner_kind = 'member' AND m.user_id = $3 AND r.user_id = $3)
-		   OR (m.owner_kind = 'org' AND (
+		   ($4::boolean = FALSE AND m.owner_kind = 'member' AND m.user_id = $3 AND r.user_id = $3)
+		   OR (m.owner_kind = 'org' AND ($4::boolean = FALSE OR m.allow_channels = TRUE) AND (
 		       cardinality(m.allowed_teams) = 0 OR EXISTS (
 		         SELECT 1 FROM team_members tm
 		         JOIN teams t ON t.id = tm.team_id
@@ -381,7 +393,7 @@ func (h *ToolHandler) resolveApprovedRoot(ctx context.Context, orgID, userID, ro
 		       )
 		   ))
 		 )`,
-		rootID, orgID, userID,
+		rootID, orgID, userID, channelOnly,
 	).Scan(&machineID, &folder)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", errors.New("approved folder not found for this Member")
@@ -456,7 +468,7 @@ func (h *ToolHandler) ExecuteToolWithPreApproval(
 		return h.execMachineList(ctx, orgID, userID, chatID, rootArg.RootID, rootArg.Path)
 	}
 
-	machineID, folder, err := h.resolveApprovedRoot(ctx, orgID, userID, rootArg.RootID)
+	machineID, folder, err := h.resolveApprovedRoot(ctx, orgID, userID, rootArg.RootID, h.isChannelOriginatedChat(ctx, orgID, chatID))
 	if err != nil {
 		return err.Error(), true
 	}
@@ -501,7 +513,7 @@ func (h *ToolHandler) ExecuteToolWithPreApproval(
 
 func (h *ToolHandler) execMachineList(ctx context.Context, orgID, userID, chatID, rootID, relPath string) (string, bool) {
 	if strings.TrimSpace(rootID) == "" {
-		machines, err := h.loadMemberMachinesWithRoots(ctx, orgID, userID)
+		machines, err := h.loadMemberMachinesWithRoots(ctx, orgID, userID, h.isChannelOriginatedChat(ctx, orgID, chatID))
 		if err != nil {
 			return "Could not list paired Machines.", true
 		}
@@ -532,7 +544,7 @@ func (h *ToolHandler) execMachineList(ctx context.Context, orgID, userID, chatID
 		return marshalToolJSON(map[string]any{"machines": list}), false
 	}
 
-	machineID, folder, err := h.resolveApprovedRoot(ctx, orgID, userID, rootID)
+	machineID, folder, err := h.resolveApprovedRoot(ctx, orgID, userID, rootID, h.isChannelOriginatedChat(ctx, orgID, chatID))
 	if err != nil {
 		return err.Error(), true
 	}

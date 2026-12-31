@@ -142,6 +142,7 @@ type ChatState struct {
 	APECHistoryGen     int64                      `json:"apec_history_gen,omitempty"`
 	APECEvictedMsgs    int                        `json:"apec_evicted_msgs,omitempty"`
 	APECAttempt        int                        `json:"apec_attempt,omitempty"`
+	APECFailedChunks   []APECChunkFailure         `json:"apec_failed_chunks,omitempty"`
 }
 
 // APECChunkFailure reports a terminal background APEC summarization/save failure
