@@ -686,29 +686,61 @@ func (s *Store) DeleteBoard(ctx context.Context, orgID, idOrKey string) error {
 	if err != nil {
 		return err
 	}
-	var activeChatIDs []string
+	type boardCancelTarget struct {
+		chatID string
+		turnID string
+	}
+	var cancelTargets []boardCancelTarget
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		rows, qErr := tx.Query(ctx, `
-			SELECT DISTINCT chat_id::text
-			FROM (
-				SELECT tsm.chat_id
+			WITH board_tasks AS (
+				SELECT id, chat_id
+				FROM channel_tasks
+				WHERE org_id = $1::uuid AND board_id = $2::uuid
+			),
+			board_chats AS (
+				SELECT DISTINCT tsm.chat_id
 				FROM task_swarm_members tsm
-				JOIN channel_tasks ct ON ct.id = tsm.task_id
-				WHERE ct.org_id = $1::uuid AND ct.board_id = $2::uuid AND tsm.chat_id IS NOT NULL
+				JOIN board_tasks bt ON bt.id = tsm.task_id
+				WHERE tsm.org_id = $1::uuid AND tsm.chat_id IS NOT NULL
 				UNION
-				SELECT ct.chat_id
-				FROM channel_tasks ct
-				WHERE ct.org_id = $1::uuid AND ct.board_id = $2::uuid AND ct.chat_id IS NOT NULL
-			) sub`,
+				SELECT DISTINCT bt.chat_id
+				FROM board_tasks bt
+				WHERE bt.chat_id IS NOT NULL
+			)
+			SELECT tc.chat_id::text, tc.id::text
+			FROM turn_commands tc
+			WHERE tc.org_id = $1::uuid
+			  AND tc.status IN ('pending', 'submitted', 'running')
+			  AND tc.finished_at IS NULL
+			  AND tc.chat_id IN (SELECT chat_id FROM board_chats)
+			  AND (
+			    tc.request->'metadata'->>'task_id' IN (SELECT id::text FROM board_tasks)
+			    OR (
+			      COALESCE(tc.request->'metadata'->>'task_id', '') = ''
+			      AND NOT EXISTS (
+			        SELECT 1 FROM task_swarm_members other
+			        WHERE other.org_id = $1::uuid
+			          AND other.chat_id = tc.chat_id
+			          AND other.task_id NOT IN (SELECT id FROM board_tasks)
+			      )
+			      AND NOT EXISTS (
+			        SELECT 1 FROM channel_tasks other_t
+			        WHERE other_t.org_id = $1::uuid
+			          AND other_t.chat_id = tc.chat_id
+			          AND other_t.id NOT IN (SELECT id FROM board_tasks)
+			      )
+			    )
+			  )`,
 			orgID, existing.ID,
 		)
 		if qErr != nil {
 			return qErr
 		}
 		for rows.Next() {
-			var cid string
-			if scanErr := rows.Scan(&cid); scanErr == nil && crypto.IsUUID(cid) {
-				activeChatIDs = append(activeChatIDs, cid)
+			var cid, tid string
+			if scanErr := rows.Scan(&cid, &tid); scanErr == nil && crypto.IsUUID(cid) && crypto.IsUUID(tid) {
+				cancelTargets = append(cancelTargets, boardCancelTarget{chatID: cid, turnID: tid})
 			}
 		}
 		rows.Close()
@@ -731,16 +763,33 @@ func (s *Store) DeleteBoard(ctx context.Context, orgID, idOrKey string) error {
 	if err != nil {
 		return err
 	}
-	if len(activeChatIDs) > 0 && s.runCanceller != nil {
-		canceller := s.runCanceller
-		chatIDs := activeChatIDs
-		go func() {
-			cancelCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			for _, cid := range chatIDs {
-				canceller(cancelCtx, orgID, cid)
-			}
-		}()
+	if len(cancelTargets) > 0 && (s.runTurnCanceller != nil || s.runCanceller != nil) {
+		if s.runTurnCanceller != nil {
+			turnCanceller := s.runTurnCanceller
+			targets := cancelTargets
+			go func() {
+				cancelCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				for _, target := range targets {
+					turnCanceller(cancelCtx, orgID, target.chatID, target.turnID)
+				}
+			}()
+		} else {
+			canceller := s.runCanceller
+			targets := cancelTargets
+			go func() {
+				cancelCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				seen := make(map[string]struct{}, len(targets))
+				for _, target := range targets {
+					if _, dup := seen[target.chatID]; dup {
+						continue
+					}
+					seen[target.chatID] = struct{}{}
+					canceller(cancelCtx, orgID, target.chatID)
+				}
+			}()
+		}
 	}
 	notifyWorkspaceSync(ctx, s.pool, orgID, "boards", existing.ID)
 	return nil
