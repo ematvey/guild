@@ -47,11 +47,9 @@ func buildActorChatOriginMetadata(ctx context.Context, store taskOriginMetadataS
 		return nil
 	}
 	meta := map[string]any{
-		"chat_id":        cid,
 		"origin_chat_id": cid,
 	}
 	if seq := store.LatestChatMessageSeq(ctx, cid); seq > 0 {
-		meta["message_seq"] = seq
 		meta["origin_message_seq"] = seq
 	}
 	return meta
