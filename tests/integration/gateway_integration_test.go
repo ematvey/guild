@@ -1189,8 +1189,8 @@ func TestWorkUserLLMGatewayEndToEndWithAPIKey(t *testing.T) {
 
 	// 3. Personal gk_... key works via guild-server /v1/* AND never works on browser management /api/v1/*.
 	st, _, raw = doJSONWithHeaders(t, http.MethodGet, guildSrv.URL+"/api/v1/api-keys", gkKey, workHeaders, nil)
-	if st != http.StatusUnauthorized {
-		t.Fatalf("gk_ API key must be rejected 401 on /api/v1/api-keys, got %d (%s)", st, raw)
+	if st != http.StatusForbidden {
+		t.Fatalf("gk_ API key must be rejected 403 on /api/v1/api-keys, got %d (%s)", st, raw)
 	}
 
 	st, gwModels, raw := doJSONWithHeaders(t, http.MethodGet, guildSrv.URL+"/v1/models", gkKey, nil, nil)
