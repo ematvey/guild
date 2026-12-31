@@ -2,6 +2,7 @@ package channels
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -37,30 +38,34 @@ var (
 
 // TaskSwarmMember is one agent in a Task's Swarm Roster (Lead or Worker).
 type TaskSwarmMember struct {
-	ID                string    `json:"id"`
-	OrgID             string    `json:"org_id,omitempty"`
-	TaskID            string    `json:"task_id"`
-	ProfileID         string    `json:"profile_id"`
-	ProfileSlug       string    `json:"profile_slug"`
-	ProfileLabel      string    `json:"profile_label"`
-	Handle            string    `json:"handle"`
-	ThreadTitle       string    `json:"thread_title,omitempty"`
-	Role              string    `json:"role"`
-	Status            string    `json:"status"`
-	ChatID            *string   `json:"chat_id"`
-	Brief             string    `json:"brief"`
-	ModelOverride     string    `json:"model_override"`
-	ModelRoute        string    `json:"model_route"`
-	RuntimeKind       string    `json:"runtime_kind"`
-	Harness           string    `json:"harness"`
-	MachineID         string    `json:"machine_id"`
-	TurnCount         int       `json:"turn_count"`
+	DestinationMachine    string     `json:"-"`
+	WorktreeBase          string     `json:"worktree_base,omitempty"`
+	SupervisorID          string     `json:"supervisor_id,omitempty"`
+	DelegationID          string     `json:"delegation_id,omitempty"`
+	ID                    string     `json:"id"`
+	OrgID                 string     `json:"org_id,omitempty"`
+	TaskID                string     `json:"task_id"`
+	ProfileID             string     `json:"profile_id"`
+	ProfileSlug           string     `json:"profile_slug"`
+	ProfileLabel          string     `json:"profile_label"`
+	Handle                string     `json:"handle"`
+	ThreadTitle           string     `json:"thread_title,omitempty"`
+	Role                  string     `json:"role"`
+	Status                string     `json:"status"`
+	ChatID                *string    `json:"chat_id"`
+	Brief                 string     `json:"brief"`
+	ModelOverride         string     `json:"model_override"`
+	ModelRoute            string     `json:"model_route"`
+	RuntimeKind           string     `json:"runtime_kind"`
+	Harness               string     `json:"harness"`
+	MachineID             string     `json:"machine_id"`
+	TurnCount             int        `json:"turn_count"`
 	PendingWakeup         bool       `json:"pending_wakeup,omitempty"`
 	PendingWakeupNote     string     `json:"-"`
 	LastConsumedMessageAt *time.Time `json:"last_consumed_message_at,omitempty"`
 	LastActivityAt        time.Time  `json:"last_activity_at"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
+	CreatedAt             time.Time  `json:"created_at"`
+	UpdatedAt             time.Time  `json:"updated_at"`
 }
 
 // TaskSwarmState is the full Swarm Roster + controls snapshot for a Task.
@@ -75,16 +80,21 @@ type TaskSwarmState struct {
 
 // AddSwarmMemberInput describes a Lead or Worker being added to a Task's Swarm Roster.
 type AddSwarmMemberInput struct {
-	ProfileID     string `json:"profile_id"`
-	ProfileSlug   string `json:"profile_slug"`
-	Handle        string `json:"handle"`
-	Title         string `json:"title"`
-	Role          string `json:"role"`
-	Brief         string `json:"brief"`
-	ModelOverride string `json:"model_override"`
-	MachineID     string `json:"machine_id"`
-	Harness       string `json:"harness"`
-	ChatID        string `json:"chat_id"`
+	SourceAssignment   string          `json:"-"`
+	DestinationMachine string          `json:"-"`
+	WorktreeBase       string          `json:"-"`
+	SupervisorID       string          `json:"-"`
+	OutputSchema       json.RawMessage `json:"-"`
+	ProfileID          string          `json:"profile_id"`
+	ProfileSlug        string          `json:"profile_slug"`
+	Handle             string          `json:"handle"`
+	Title              string          `json:"title"`
+	Role               string          `json:"role"`
+	Brief              string          `json:"brief"`
+	ModelOverride      string          `json:"model_override"`
+	MachineID          string          `json:"machine_id"`
+	Harness            string          `json:"harness"`
+	ChatID             string          `json:"chat_id"`
 }
 
 const taskSwarmMemberSelect = `
@@ -110,7 +120,10 @@ const taskSwarmMemberSelect = `
 	m.last_consumed_message_at,
 	m.last_activity_at,
 	m.created_at,
-	m.updated_at
+	m.updated_at,
+ COALESCE((SELECT destination_machine FROM swarm_delegations WHERE worker_id=m.id AND outcome IS NULL),''),
+ m.worktree_base,COALESCE(m.supervisor_id::text,''),
+ COALESCE((SELECT id::text FROM swarm_delegations WHERE worker_id=m.id AND outcome IS NULL),'')
 `
 
 const taskSwarmMemberWithTitleSelect = taskSwarmMemberSelect + `,
@@ -173,6 +186,7 @@ func scanTaskSwarmMember(row pgx.Row) (TaskSwarmMember, error) {
 		&m.LastActivityAt,
 		&m.CreatedAt,
 		&m.UpdatedAt,
+		&m.DestinationMachine, &m.WorktreeBase, &m.SupervisorID, &m.DelegationID,
 		&chatTitle,
 	)
 	if err == nil {
@@ -358,6 +372,11 @@ func (s *Store) LookupSwarmLead(ctx context.Context, orgID, taskID string) (*Tas
 // AddSwarmMember adds a Lead or Worker to taskID's Swarm Roster, auto-assigning a unique handle
 // (e.g. "<slug>-1", "<slug>-2") when handle is omitted or collides, and notifies live subscribers.
 func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in AddSwarmMemberInput) (TaskSwarmMember, error) {
+	if in.OutputSchema != nil {
+		if _, err := compileOutput(in.OutputSchema); err != nil {
+			return TaskSwarmMember{}, err
+		}
+	}
 	role := strings.ToLower(strings.TrimSpace(in.Role))
 	if role == "" {
 		role = SwarmRoleWorker
@@ -394,7 +413,7 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 		if err := tx.QueryRow(ctx,
 			`SELECT channel_id::text, project_id::text
 			 FROM channel_tasks
-			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
+			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL FOR UPDATE`,
 			taskID, orgID,
 		).Scan(&channelID, &projectID); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -423,22 +442,55 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 			}
 		}
 
+		if in.WorktreeBase != "" || in.DestinationMachine != "" {
+			var external bool
+			if err := tx.QueryRow(ctx, `SELECT runtime_kind='external_harness' FROM profiles WHERE org_id=$1 AND id=$2`, orgID, prof.ID).Scan(&external); err != nil {
+				return err
+			}
+			if !external {
+				return errBadRequest("workspace selection requires an external harness")
+			}
+		}
+		if in.SupervisorID != "" {
+			var allowed bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM task_swarm_members m JOIN channel_tasks t ON t.id=m.task_id
+ WHERE m.org_id=$1 AND m.task_id=$2 AND m.id=$3 AND m.status IN ('working','idle')
+ AND NOT t.swarm_paused AND t.status NOT IN ('done','blocked','cancelled')
+ AND (t.assignee_type IS DISTINCT FROM 'swarm' OR EXISTS(SELECT 1 FROM agent_swarms a WHERE a.id=t.assignee_id AND a.org_id=t.org_id AND $4=ANY(a.participant_profile_ids))))`, orgID, taskID, in.SupervisorID, prof.ID).Scan(&allowed); err != nil {
+				return err
+			}
+			if !allowed {
+				return errBadRequest("inactive supervisor or profile outside swarm participants")
+			}
+		}
+		if in.SourceAssignment != "" {
+			var snapshot bool
+			if err := tx.QueryRow(ctx, `SELECT true FROM swarm_delegations WHERE org_id=$1 AND task_id=$2 AND supervisor_id=$3 AND id=$4 AND outcome='completed'`, orgID, taskID, in.SupervisorID, in.SourceAssignment).Scan(&snapshot); err != nil {
+				return errBadRequest("source must be a completed assignment you supervised on this task")
+			}
+			in.Brief += "\nRead the prior assignment result in source_result via task_swarm_assignment."
+		}
 		memberID := crypto.UUIDv7()
 		_, err := tx.Exec(ctx,
 			`INSERT INTO task_swarm_members (
 				id, org_id, task_id, profile_id, handle, role, status, chat_id,
-				brief, model_override, machine_id, harness
-			) VALUES ($1, $2, $3, $4, $5, $6, 'idle', $7, $8, $9, $10, $11)`,
+				brief, model_override, machine_id, harness, supervisor_id,worktree_base
+			) VALUES ($1, $2, $3, $4, $5, $6, 'idle', $7, $8, $9, $10, $11,NULLIF($12,'')::uuid,$13)`,
 			memberID, orgID, taskID, prof.ID, handle, role, chatIDPtr,
 			strings.TrimSpace(in.Brief),
 			strings.TrimSpace(in.ModelOverride),
 			strings.TrimSpace(in.MachineID),
-			strings.TrimSpace(in.Harness),
+			strings.TrimSpace(in.Harness), in.SupervisorID, in.WorktreeBase,
 		)
 		if err != nil {
 			return err
 		}
 
+		if in.SupervisorID != "" {
+			if _, err := tx.Exec(ctx, `INSERT INTO swarm_delegations(org_id,task_id,supervisor_id,worker_id,brief,output_schema,source_assignment,destination_machine) VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,'')::uuid,$8)`, orgID, taskID, in.SupervisorID, memberID, in.Brief, in.OutputSchema, in.SourceAssignment, in.DestinationMachine); err != nil {
+				return err
+			}
+		}
 		if chatIDPtr != nil && threadTitle != "" {
 			combined := formatSwarmChatTitle(handle, threadTitle)
 			if _, err := tx.Exec(ctx,
@@ -573,7 +625,7 @@ func (s *Store) ClaimSwarmMemberForTurn(ctx context.Context, orgID, taskID, memb
 		if err := tx.QueryRow(ctx,
 			`SELECT channel_id::text, project_id::text, swarm_paused, status
 			 FROM channel_tasks
-			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
+			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL FOR UPDATE`,
 			taskID, orgID,
 		).Scan(&channelID, &projectID, &swarmPaused, &taskStatus); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -602,6 +654,9 @@ func (s *Store) ClaimSwarmMemberForTurn(ctx context.Context, orgID, taskID, memb
 		}
 		if tag.RowsAffected() == 0 {
 			return nil
+		}
+		if _, err := tx.Exec(ctx, `UPDATE swarm_delegations SET started_at=now() WHERE worker_id=$1 AND outcome IS NULL AND started_at IS NULL`, memberID); err != nil {
+			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE channel_tasks SET updated_at = now() WHERE id = $1 AND org_id = $2`, taskID, orgID); err != nil {
 			return err
@@ -674,7 +729,7 @@ func (s *Store) AdvanceSwarmMemberConsumedAt(ctx context.Context, orgID, taskID,
 // CompleteSwarmMemberTurn atomically transitions a member at turn end under a
 // row lock, preserving 'done'/'paused' if changed mid-turn, clearing and returning
 // any coalesced pending_wakeup flag and note.
-func (s *Store) CompleteSwarmMemberTurn(ctx context.Context, orgID, taskID, memberID, targetStatus, chatID string) (TaskSwarmMember, bool, string, error) {
+func (s *Store) CompleteSwarmMemberTurn(ctx context.Context, orgID, taskID, memberID, targetStatus, chatID string, expectedTurn ...int) (TaskSwarmMember, bool, string, error) {
 	if targetStatus != "" && !isValidSwarmStatus(targetStatus) {
 		return TaskSwarmMember{}, false, "", errBadRequest("invalid swarm status")
 	}
@@ -698,21 +753,25 @@ func (s *Store) CompleteSwarmMemberTurn(ctx context.Context, orgID, taskID, memb
 		}
 
 		var curStatus string
+		var turn int
 		var curPending bool
 		var curNote string
 		if err := tx.QueryRow(ctx,
-			`SELECT status, COALESCE(pending_wakeup, false), COALESCE(pending_wakeup_note, '')
+			`SELECT status,turn_count, COALESCE(pending_wakeup, false), COALESCE(pending_wakeup_note, '')
 			 FROM task_swarm_members
 			 WHERE id = $1 AND task_id = $2 AND org_id = $3
 			 FOR UPDATE`,
 			memberID, taskID, orgID,
-		).Scan(&curStatus, &curPending, &curNote); err != nil {
+		).Scan(&curStatus, &turn, &curPending, &curNote); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return errNotFound("no such swarm member")
 			}
 			return err
 		}
 
+		if len(expectedTurn) > 0 && turn != expectedTurn[0] {
+			return errBadRequest("superseded swarm turn")
+		}
 		finalStatus := targetStatus
 		if finalStatus == "" {
 			finalStatus = curStatus
@@ -773,12 +832,13 @@ func (s *Store) UpdateSwarmMemberState(ctx context.Context, orgID, taskID, membe
 		return TaskSwarmMember{}, errBadRequest("invalid swarm status")
 	}
 	var updated TaskSwarmMember
+	var cancelled []string
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var channelID, projectID *string
 		if err := tx.QueryRow(ctx,
 			`SELECT channel_id::text, project_id::text
 			 FROM channel_tasks
-			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
+			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL FOR UPDATE`,
 			taskID, orgID,
 		).Scan(&channelID, &projectID); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -812,6 +872,26 @@ func (s *Store) UpdateSwarmMemberState(ctx context.Context, orgID, taskID, membe
 		if tag.RowsAffected() == 0 {
 			return errNotFound("no such swarm member")
 		}
+		if status == "paused" || status == "done" || status == "idle" {
+			rows, err := tx.Query(ctx, `WITH RECURSIVE subtree(id) AS (
+ SELECT id FROM task_swarm_members WHERE supervisor_id=$1 AND task_id=$2 AND org_id=$3
+ UNION SELECT m.id FROM task_swarm_members m JOIN subtree s ON m.supervisor_id=s.id
+ ) UPDATE task_swarm_members SET status=$4, pending_wakeup=false,pending_wakeup_note='',updated_at=now()
+ WHERE id IN (SELECT id FROM subtree) AND status NOT IN ('done','failed') AND ($4 <> 'idle' OR status='paused') RETURNING coalesce(chat_id::text,'')`, memberID, taskID, orgID, status)
+			if err != nil {
+				return err
+			}
+			cancelled, err = pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				return err
+			}
+			if status == "done" {
+				if _, err := tx.Exec(ctx, `WITH RECURSIVE subtree(id) AS (SELECT $1::uuid UNION SELECT m.id FROM task_swarm_members m JOIN subtree s ON m.supervisor_id=s.id)
+ UPDATE swarm_delegations SET acknowledged_at=now() WHERE supervisor_id IN (SELECT id FROM subtree) AND outcome IS NOT NULL AND acknowledged_at IS NULL`, memberID); err != nil {
+					return err
+				}
+			}
+		}
 		if _, err := tx.Exec(ctx, `UPDATE channel_tasks SET updated_at = now() WHERE id = $1 AND org_id = $2`, taskID, orgID); err != nil {
 			return err
 		}
@@ -834,14 +914,21 @@ func (s *Store) UpdateSwarmMemberState(ctx context.Context, orgID, taskID, membe
 	if err != nil {
 		return TaskSwarmMember{}, err
 	}
-	if (status == "paused" || status == "done") && updated.ChatID != nil && crypto.IsUUID(*updated.ChatID) && s.runCanceller != nil {
+	if (status == "paused" || status == "done") && s.runCanceller != nil {
 		canceller := s.runCanceller
-		cid := *updated.ChatID
-		go func() {
-			cancelCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			canceller(cancelCtx, orgID, cid)
-		}()
+		if updated.ChatID != nil {
+			cancelled = append(cancelled, *updated.ChatID)
+		}
+		for _, cid := range cancelled {
+			if !crypto.IsUUID(cid) {
+				continue
+			}
+			go func() {
+				cancelCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				canceller(cancelCtx, orgID, cid)
+			}()
+		}
 	}
 	return updated, nil
 }

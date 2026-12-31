@@ -2156,6 +2156,7 @@ var builtinOrchestrationGuildTools = []string{
 	"channel_task_claim",
 	"channel_task_update",
 	"task_swarm_roster",
+ "task_swarm_assignment",
 	"task_swarm_spawn_worker",
 	"task_swarm_post",
 	"task_swarm_read",

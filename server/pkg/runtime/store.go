@@ -1241,6 +1241,25 @@ func (s *Store) ReserveSubagentRun(
 			}
 		}
 
+		// Serialize native reservations with assignment and task settlement.
+		var swarmTask string
+		err := tx.QueryRow(ctx, `SELECT t.id::text FROM channel_tasks t JOIN task_swarm_members m ON m.task_id=t.id
+			WHERE m.chat_id=$1 AND m.org_id=$2 ORDER BY m.updated_at DESC LIMIT 1 FOR UPDATE OF t`, in.ParentChatID, in.OrgID).Scan(&swarmTask)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if swarmTask != "" {
+			var active bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM task_swarm_members m JOIN channel_tasks t ON t.id=m.task_id
+				WHERE m.chat_id=$1 AND t.id=$2 AND m.status IN ('idle','working') AND NOT t.swarm_paused
+				AND t.deleted_at IS NULL AND t.status NOT IN ('blocked','done','cancelled'))`, in.ParentChatID, swarmTask).Scan(&active); err != nil {
+				return err
+			}
+			if !active {
+				return ErrBadRequest("swarm supervisor is inactive")
+			}
+		}
+
 		// 2. Enforce active concurrency limit for this thread tree.
 		if maxConcurrent > 0 {
 			var activeCount int
@@ -1306,7 +1325,6 @@ func (s *Store) ReserveSubagentRun(
 		if in.ToolDenylist == nil {
 			in.ToolDenylist = []string{}
 		}
-		var err error
 		out, err = scanSubagentRunRow(tx.QueryRow(ctx, fmt.Sprintf(`
 			INSERT INTO subagent_runs (
 				id, org_id, parent_chat_id, parent_turn_id, child_chat_id,

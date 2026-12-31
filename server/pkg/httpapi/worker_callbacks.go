@@ -900,7 +900,7 @@ func registerExternalHarnessCallbacks(
 		}
 	}
 
-	resolveAndReserveMachine := func(ctx context.Context, orgID, userID, preferredMachineID, poolName, harness string, headless bool) (string, int, func(), error) {
+	resolveAndReserveMachine := func(ctx context.Context, orgID, userID, preferredMachineID, poolName, harness, exactMachine string, headless bool) (string, int, func(), error) {
 		noop := func() {}
 		if liveHub == nil {
 			return "", 0, noop, errors.New("live hub is unavailable")
@@ -988,6 +988,9 @@ func registerExternalHarnessCallbacks(
 			}
 			if len(telRaw) > 0 && string(telRaw) != "null" {
 				_ = json.Unmarshal(telRaw, &c.Telemetry)
+			}
+			if exactMachine != "" && c.MachineID != exactMachine {
+				continue
 			}
 			limitsByID[c.MachineID] = c.MaxConcurrentRuns
 			candidates = append(candidates, c)
@@ -1286,7 +1289,15 @@ func registerExternalHarnessCallbacks(
 		}
 
 		headless := isHeadlessExternalRun(ctx, pool, req)
-		machineID, maxConcurrentRuns, releaseMachineSlot, err := resolveAndReserveMachine(ctx, req.OrgID, req.UserID, req.MachineID, req.Pool, req.Harness, headless)
+		exactMachine := req.Metadata["destination_machine"]
+		if req.Metadata["worktree_base"] != "" && req.MachineID != "" {
+			exactMachine = req.MachineID
+		}
+		if exactMachine != "" && (!headless || pool == nil) {
+			WriteError(w, http.StatusBadRequest, "invalid_executor", "a team executor is required")
+			return
+		}
+		machineID, maxConcurrentRuns, releaseMachineSlot, err := resolveAndReserveMachine(ctx, req.OrgID, req.UserID, req.MachineID, req.Pool, req.Harness, exactMachine, headless)
 		if err != nil {
 			code := "machine_offline"
 			status := http.StatusServiceUnavailable
@@ -1425,7 +1436,12 @@ func registerExternalHarnessCallbacks(
 				}}
 			}
 		}
-		if _, err := liveHub.MachineRequest(turnCtx, machineID, req.OrgID, "harness_acp_start", startPayload, 15*time.Second); err != nil {
+		op := "harness_acp_start"
+		if base := req.Metadata["worktree_base"]; base != "" {
+			op = "harness_acp_start_worktree"
+			startPayload["worktree_base"] = base
+		}
+		if _, err := liveHub.MachineRequest(turnCtx, machineID, req.OrgID, op, startPayload, 15*time.Second); err != nil {
 			WriteError(w, http.StatusBadGateway, "harness_start_failed", err.Error())
 			return
 		}

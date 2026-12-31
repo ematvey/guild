@@ -371,7 +371,7 @@ const chatLastMessageJoinSQL = `LEFT JOIN LATERAL (
 func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID string, includeDeleted, sidebarOnly bool) (*ChatRow, error) {
 	extraClause := ""
 	if sidebarOnly {
-		extraClause = "AND c.user_id = $3 AND c.deleted_at IS NULL AND c.internal = FALSE AND c.type = 'user' AND c.archived_at IS NULL AND c.parent_chat_id IS NULL AND c.subagent_run_id IS NULL"
+		extraClause = "AND c.user_id = $3 AND c.deleted_at IS NULL AND EXISTS (SELECT 1 FROM thread_supervision ts WHERE ts.chat_id=c.id AND ts.owner_kind='user') AND c.archived_at IS NULL"
 	} else if !includeDeleted {
 		extraClause = "AND c.deleted_at IS NULL"
 	}
@@ -512,11 +512,7 @@ func (s *Store) ListSidebarChats(ctx context.Context, orgID, userID string, ungr
 		  FROM chats c
 		  WHERE c.org_id = $1 AND c.user_id = $2
 		    AND c.deleted_at IS NULL
-		    AND c.internal = FALSE
-		    AND c.type = 'user'
-		    AND c.archived_at IS NULL
-		    AND c.parent_chat_id IS NULL
-		    AND c.subagent_run_id IS NULL
+		    AND EXISTS (SELECT 1 FROM thread_supervision ts WHERE ts.chat_id=c.id AND ts.owner_kind='user') AND c.archived_at IS NULL
 		),
 		ranked AS (
 		  SELECT id, project_id, pinned_at, pin_rank, generating, last_activity,
@@ -612,10 +608,7 @@ func (s *Store) ListChatsPage(ctx context.Context, orgID, userID string, opts Li
 		"c.org_id = $1",
 		"c.user_id = $2",
 		"c.deleted_at IS NULL",
-		"c.internal = FALSE",
-		"c.type = 'user'",
-		"c.parent_chat_id IS NULL",
-		"c.subagent_run_id IS NULL",
+		"EXISTS (SELECT 1 FROM thread_supervision ts WHERE ts.chat_id=c.id AND ts.owner_kind='user')",
 	)
 	if opts.Archived {
 		baseConds = append(baseConds, "c.archived_at IS NOT NULL")
@@ -749,11 +742,7 @@ func (s *Store) ListChats(ctx context.Context, orgID, userID string, archived bo
 		%s
 		WHERE c.org_id = $1 AND c.user_id = $2
 		  AND c.deleted_at IS NULL
-		  AND c.internal = FALSE
-		  AND c.type = 'user'
-		  AND %s
-		  AND c.parent_chat_id IS NULL
-		  AND c.subagent_run_id IS NULL
+		  AND EXISTS (SELECT 1 FROM thread_supervision ts WHERE ts.chat_id=c.id AND ts.owner_kind='user') AND %s
 		ORDER BY (c.pinned_at IS NOT NULL) DESC, c.pin_rank ASC NULLS FIRST, c.pinned_at DESC, last_activity DESC
 	`, chatBlockedSQL, chatLastMessageJoinSQL, archiveFilter), orgID, userID)
 	if err != nil {

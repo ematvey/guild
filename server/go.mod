@@ -11,6 +11,7 @@ require (
 	github.com/restatedev/sdk-go v1.2.1
 	github.com/restatedev/sdk-go/testing v1.0.0
 	github.com/robfig/cron/v3 v3.0.1
+	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/stretchr/testify v1.12.1
 	github.com/testcontainers/testcontainers-go v0.44.0
 	go.ate.dev/substrate v1.0.0

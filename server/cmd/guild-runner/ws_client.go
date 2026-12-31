@@ -411,7 +411,7 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 			if op == "" {
 				op = frame.Command
 			}
-			if op == "harness_acp_start" {
+			if op == "harness_acp_start" || op == "harness_acp_start_worktree" {
 				var req RunRequest
 				if err := json.Unmarshal(frame.Payload, &req); err != nil || strings.TrimSpace(req.ChatID) == "" || strings.TrimSpace(req.Harness) == "" {
 					ok := false
@@ -427,6 +427,7 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 					})
 					continue
 				}
+				req.Isolated = op == "harness_acp_start_worktree"
 				streamID := strings.TrimSpace(req.StreamID)
 				if streamID == "" {
 					streamID = frame.RequestID

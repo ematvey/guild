@@ -502,6 +502,15 @@ func (h *Handler) callChannelTaskUpdate(ctx context.Context, actor *ActorIdentit
 	if err != nil {
 		return toolError(err.Error())
 	}
+	if h.deps.TaskSwarm != nil && actor.ChatID != "" {
+		m, err := h.deps.TaskSwarm.LookupSwarmMemberByChatID(ctx, actor.OrgID, actor.ChatID)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		if m != nil && m.TaskID == taskID && m.Role == channels.SwarmRoleWorker {
+			return toolError("report task changes to your supervisor")
+		}
+	}
 	patch := channels.UpdateTaskPatch{
 		ActorProfileID:    actor.ProfileID,
 		ActorProfileLabel: actor.ProfileLabel,

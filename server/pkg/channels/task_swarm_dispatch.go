@@ -231,6 +231,9 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 			}
 		}
 	}
+	if member.DelegationID != "" {
+		fmt.Fprintf(&b, "\nAssignment %s: %s\nUse task_swarm_assignment to read the contract and submit the result. Ending a turn leaves the assignment open.\n", member.DelegationID, member.Brief)
+	}
 	if trigger := strings.TrimSpace(ev.TriggerSummary); trigger != "" {
 		fmt.Fprintf(&b, "\nTrigger:\n%s\n", trigger)
 	}
@@ -252,7 +255,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		if member.Role == SwarmRoleLead {
 			b.WriteString("- As Lead, you may spawn workers with task_swarm_spawn_worker(task_id, profile_slug, handle, brief, title) and call channel_task_update(task_id, status) to move the task to blocked, needs_review, or done when converged.\n")
 		} else {
-			b.WriteString("- Share dead ends or blockers early with peers via DM or board post, and call task_swarm_set_status(task_id, 'done') when your slice is complete.\n")
+			b.WriteString("- Share dead ends or blockers early with peers via DM or board post, and submit your assignment with task_swarm_assignment when complete. For unassigned work use task_swarm_set_status.\n")
 			b.WriteString("- If Guild MCP tools (task_swarm_*) are not exposed in your harness, do not search for them — simply run your required local commands/checks and return your complete, verified findings as your final response; Guild will automatically post your report to the Task Message Board and notify the Lead.\n")
 		}
 		b.WriteString("- If no further action is needed, stay concise and do not spam the board.\n")
@@ -276,6 +279,12 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	}
 	if member.ChatID != nil && strings.TrimSpace(*member.ChatID) != "" {
 		metadata["chat_id"] = strings.TrimSpace(*member.ChatID)
+	}
+	if member.DestinationMachine != "" {
+		metadata["destination_machine"] = member.DestinationMachine
+	}
+	if member.WorktreeBase != "" {
+		metadata["worktree_base"] = member.WorktreeBase
 	}
 	if member.ModelOverride != "" {
 		metadata["model"] = member.ModelOverride
@@ -323,9 +332,10 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	if failed {
 		nextStatus = SwarmStatusFailed
 	}
-	updatedMember, hadPendingWakeup, pendingNote, uerr := d.store.CompleteSwarmMemberTurn(postCtx, ev.OrgID, task.ID, member.ID, nextStatus, strings.TrimSpace(res.ChatID))
+	updatedMember, hadPendingWakeup, pendingNote, uerr := d.store.CompleteSwarmMemberTurn(postCtx, ev.OrgID, task.ID, member.ID, nextStatus, strings.TrimSpace(res.ChatID), member.TurnCount)
 	if uerr != nil {
 		d.logger.Warn("swarm member state update failed", "task_id", task.ID, "handle", member.Handle, "err", uerr)
+		return
 	}
 	if threadTitle != "" && crypto.IsUUID(strings.TrimSpace(res.ChatID)) {
 		if terr := d.store.SetSwarmChatThreadTitle(postCtx, ev.OrgID, strings.TrimSpace(res.ChatID), member.ID, member.Handle, threadTitle); terr != nil {
@@ -343,6 +353,9 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		})
 	}
 
+	if updatedMember.Status == SwarmStatusDone && member.DelegationID != "" {
+		return
+	}
 	if failed {
 		d.store.RecordTaskEvent(postCtx, ev.OrgID, task.ID, nil, &member.ProfileID, member.Handle, replyBody)
 		// Wake the Swarm Lead on worker failure so recoverable worker errors never
@@ -359,7 +372,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 				if latestSwarm, serr := d.store.GetTaskSwarmInternal(postCtx, ev.OrgID, task.ID); serr == nil && !latestSwarm.Paused {
 					if latestSwarm.MaxTurns <= 0 || latestSwarm.TotalTurns < latestSwarm.MaxTurns {
 						for _, m := range latestSwarm.Members {
-							if m.Role != SwarmRoleLead || m.ID == member.ID {
+							if (member.SupervisorID != "" && m.ID != member.SupervisorID) || (member.SupervisorID == "" && m.Role != SwarmRoleLead) || m.ID == member.ID {
 								continue
 							}
 							if m.Status == SwarmStatusPaused || m.Status == SwarmStatusDone {
@@ -433,11 +446,11 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	// Always notify the Swarm Lead when a worker finishes an initial spawn turn
 	// or a follow-up turn delegated by the Lead, unless the worker already woke
 	// the Lead or the task is closed / at max turns.
-	if member.Role != SwarmRoleLead && !latestTaskClosed {
+	if member.Role != SwarmRoleLead && member.DelegationID == "" && !latestTaskClosed {
 		if latestSwarm, serr := d.store.GetTaskSwarmInternal(postCtx, ev.OrgID, task.ID); serr == nil && !latestSwarm.Paused {
 			if latestSwarm.MaxTurns <= 0 || latestSwarm.TotalTurns < latestSwarm.MaxTurns {
 				for _, m := range latestSwarm.Members {
-					if m.Role != SwarmRoleLead || m.ID == member.ID {
+					if (member.SupervisorID != "" && m.ID != member.SupervisorID) || (member.SupervisorID == "" && m.Role != SwarmRoleLead) || m.ID == member.ID {
 						continue
 					}
 					wokeByLead := ev.TriggerMessage == nil ||

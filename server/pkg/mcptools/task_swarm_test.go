@@ -19,7 +19,7 @@ import (
 )
 
 type spySwarmDispatcher struct {
-	mu       sync.Mutex
+	mu         sync.Mutex
 	dispatched []channels.SwarmDispatchEvent
 	wokenMsgs  []channels.TaskComment
 }
@@ -119,7 +119,7 @@ func TestTaskSwarmMCPTools(t *testing.T) {
 	for _, item := range listResp["result"].(map[string]any)["tools"].([]any) {
 		found[item.(map[string]any)["name"].(string)] = true
 	}
-	for _, want := range []string{"task_swarm_roster", "task_swarm_spawn_worker", "task_swarm_post", "task_swarm_read", "task_swarm_set_status"} {
+	for _, want := range []string{"task_swarm_assignment", "task_swarm_roster", "task_swarm_spawn_worker", "task_swarm_post", "task_swarm_read", "task_swarm_set_status"} {
 		if !found[want] {
 			t.Fatalf("missing tool %q in tools/list", want)
 		}
@@ -154,6 +154,28 @@ func TestTaskSwarmMCPTools(t *testing.T) {
 		t.Fatalf("expected 1 async dispatch, got %d", len(spy.dispatched))
 	}
 	spy.mu.Unlock()
+
+	worker, err := chStore.LookupSwarmMemberByHandle(ctx, orgID, task.ID, "pi-alpha")
+	if err != nil || worker == nil || worker.DelegationID == "" {
+		t.Fatalf("missing worker assignment: %v", err)
+	}
+	workerChat := crypto.UUIDv7()
+	mustExec(`INSERT INTO chats(id,org_id,user_id,title) VALUES($1,$2,$3,'Worker')`, workerChat, orgID, aliceID)
+	mustExec(`UPDATE task_swarm_members SET chat_id=$1 WHERE id=$2`, workerChat, worker.ID)
+	var owner, parent string
+	if err := pool.QueryRow(ctx, `SELECT owner_kind,supervisor_chat_id::text FROM thread_supervision WHERE chat_id=$1`, workerChat).Scan(&owner, &parent); err != nil || owner != "task_swarm" || parent != chatID {
+		t.Fatalf("invalid supervision link %s %s %v", owner, parent, err)
+	}
+	native := crypto.UUIDv7()
+	mustExec(`INSERT INTO subagent_runs(id,org_id,parent_chat_id,role,prompt,mode,status) VALUES($1,$2,$3,'review','check','async','running')`, native, orgID, workerChat)
+	if _, err := chStore.SubmitDelegation(ctx, orgID, task.ID, worker.ID, worker.DelegationID, "premature"); err == nil {
+		t.Fatal("settled over a running native child")
+	}
+	mustExec(`UPDATE subagent_runs SET status='completed' WHERE id=$1`, native)
+	list := callRPC("tools/call", map[string]any{"name": "task_swarm_assignment", "arguments": map[string]any{"task_id": task.ID, "action": "list"}})
+	if list["result"].(map[string]any)["isError"] == true {
+		t.Fatal(list)
+	}
 
 	// 3. Post a peer DM to @pi-alpha via task_swarm_post and read back via task_swarm_read.
 	postResp := callRPC("tools/call", map[string]any{

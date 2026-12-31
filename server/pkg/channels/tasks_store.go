@@ -1237,6 +1237,18 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			}
 		}
 
+		if patch.Status != nil && *patch.Status == "done" {
+			if _, err := tx.Exec(ctx, `SELECT id FROM channel_tasks WHERE id=$1 AND org_id=$2 FOR UPDATE`, taskID, orgID); err != nil {
+				return err
+			}
+			var pending bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM swarm_delegations WHERE task_id=$1 AND org_id=$2 AND acknowledged_at IS NULL) OR EXISTS(SELECT 1 FROM active_swarm_children WHERE task_id=$1 AND org_id=$2)`, taskID, orgID).Scan(&pending); err != nil {
+				return err
+			}
+			if pending {
+				return errBadRequest("wait for and acknowledge outstanding assignments before closing the task")
+			}
+		}
 		t, err := scanChannelTask(tx.QueryRow(ctx,
 			`UPDATE channel_tasks
 			 SET channel_id = CASE WHEN $3::boolean THEN $4::uuid ELSE channel_id END,
@@ -1486,7 +1498,7 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			}
 		}()
 	}
-	if existing.Status != updated.Status && isClosedTaskStatus(updated.Status) {
+	if existing.Status != updated.Status && updated.Status != "blocked" && isClosedTaskStatus(updated.Status) {
 		_ = s.RetireTaskSwarm(ctx, orgID, taskID)
 	}
 	if s.taskAutoDispatch != nil {

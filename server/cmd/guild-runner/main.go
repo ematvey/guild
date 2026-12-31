@@ -115,6 +115,8 @@ func (s *HarnessSupervisor) touchRun(runID string, pid int) {
 
 // RunRequest invokes or resumes an external ACP harness session for chat_id.
 type RunRequest struct {
+	Isolated        bool                  `json:"-"`
+	WorktreeBase    string                `json:"worktree_base,omitempty"`
 	ChatID          string                `json:"chat_id"`
 	Harness         string                `json:"harness"`
 	Model           string                `json:"model,omitempty"`
@@ -165,6 +167,14 @@ func (s *HarnessSupervisor) RunStream(
 	}
 	if workdir == "" {
 		workdir, _ = os.Getwd()
+	}
+
+	if req.Isolated {
+		checkout, err := prepareWorkerCheckout(ctx, workdir, req.ChatID, req.WorktreeBase)
+		if err != nil {
+			return acp.RunResult{}, err
+		}
+		workdir = checkout
 	}
 
 	runID := strings.TrimSpace(req.StreamID)
