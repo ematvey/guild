@@ -25,7 +25,16 @@ func main() {
 	if !*printKey && (!regexp.MustCompile(`^[a-z0-9]+-[a-z0-9]+$`).MatchString(*platform) || *out == "" || flag.NArg() != 1) {
 		log.Fatal("usage: guild-runner-release -platform GOOS-GOARCH -version N -out DIR FILE")
 	}
-	raw, err := os.ReadFile(os.Getenv("GUILD_RUNNER_SEED_FILE"))
+	seedPath := os.Getenv("GUILD_RUNNER_SEED_FILE")
+	if seedPath == "" {
+		log.Fatal("GUILD_RUNNER_SEED_FILE is required")
+	}
+	seedRoot, err := os.OpenRoot(filepath.Dir(seedPath))
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer seedRoot.Close()
+	raw, err := seedRoot.ReadFile(filepath.Base(seedPath))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -69,7 +78,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err = os.WriteFile(filepath.Join(dir, m.Version+".json"), data, 0644); err != nil {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer root.Close()
+	if err = root.WriteFile(m.Version+".json", data, 0644); err != nil {
 		log.Fatal(err)
 	}
 	tmp, err := os.CreateTemp(dir, "latest-*")

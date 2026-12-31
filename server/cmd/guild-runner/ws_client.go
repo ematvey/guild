@@ -854,7 +854,19 @@ func (link machineLink) rpc(ctx context.Context, op string, rawPayload json.RawM
 		if !validMachineRoot(p) {
 			return nil, fmt.Errorf("path must be absolute")
 		}
-		dir, err := os.Open(p)
+		// The owner can browse absolute directories to select a root. Reject
+		// traversal before opening a directory-only handle for this listing.
+		for _, part := range strings.Split(filepath.ToSlash(p), "/") {
+			if part == ".." {
+				return nil, fmt.Errorf("invalid directory path")
+			}
+		}
+		root, err := os.OpenRoot(filepath.Clean(p))
+		if err != nil {
+			return nil, err
+		}
+		defer root.Close()
+		dir, err := root.Open(".")
 		if err != nil {
 			return nil, err
 		}
@@ -970,12 +982,16 @@ func runShell(ctx context.Context, rawPayload json.RawMessage) (any, error) {
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	cmd := shellCommand(ctx, workdir, req.Command)
+	cmd, closeScript, err := shellCommand(ctx, workdir, req.Command)
+	if err != nil {
+		return nil, err
+	}
+	defer closeScript()
 	stdout := &limitedBuffer{limit: maxRunnerExecOutputBytes}
 	stderr := &limitedBuffer{limit: maxRunnerExecOutputBytes}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	err := cmd.Run()
+	err = cmd.Run()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}

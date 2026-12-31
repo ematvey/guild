@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func shellCommand(ctx context.Context, dir, command string) *exec.Cmd {
+func shellCommand(ctx context.Context, dir, command string) (*exec.Cmd, func(), error) {
 	var cmd *exec.Cmd
 	if distro, inner, ok := wslPath(dir); ok {
 		args := []string{"--distribution", distro, "--cd", inner, "--exec"}
@@ -30,5 +30,5 @@ func shellCommand(ctx context.Context, dir, command string) *exec.Cmd {
 		}
 		return nil
 	}
-	return cmd
+	return cmd, func() {}, nil
 }

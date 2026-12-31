@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -578,13 +579,31 @@ func enrollRunner(ctx context.Context, client *http.Client, serverURL, enrollTok
 	} else if parts := strings.Split(enrollToken, "|"); len(parts) != 3 || strings.TrimRight(parts[1], "/") != base {
 		return "", "", errors.New("pairing code does not match the selected server")
 	}
-	pairBody, _ := json.Marshal(body)
-	pairReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, bytes.NewReader(pairBody))
+	// The operator selects the Guild origin. Only fixed API paths and a
+	// single escaped registration ID are appended. Never follow redirects.
+	origin, err := url.Parse(base)
 	if err != nil {
 		return "", "", err
 	}
-	pairReq.Header.Set("Content-Type", "application/json")
-	pairResp, err := client.Do(pairReq)
+	post := func(endpoint string, data []byte, sessionTok string) (*http.Response, error) {
+		target := origin.JoinPath(endpoint)
+		if target.Host != origin.Host || target.Scheme != origin.Scheme {
+			return nil, errors.New("unexpected enrollment origin")
+		}
+		// #nosec G704 -- serviceFor validates the operator-selected Guild origin. No enrollment response can specify an endpoint.
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(data))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if sessionTok != "" {
+			req.Header.Set("Authorization", "Bearer "+sessionTok)
+		}
+		// #nosec G704 -- the origin is pinned above and enrollment redirects are disabled.
+		return client.Do(req)
+	}
+	pairBody, _ := json.Marshal(body)
+	pairResp, err := post(path, pairBody, "")
 	if err != nil {
 		return "", "", fmt.Errorf("redeem enrollment token: %w", err)
 	}
@@ -609,13 +628,7 @@ func enrollRunner(ctx context.Context, client *http.Client, serverURL, enrollTok
 
 	regBody, _ := json.Marshal(map[string]string{"machine_id": machineID, "label": label})
 	endpoint := "/api/v1/machines"
-	regReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+endpoint, bytes.NewReader(regBody))
-	if err != nil {
-		return "", "", err
-	}
-	regReq.Header.Set("Content-Type", "application/json")
-	regReq.Header.Set("Authorization", "Bearer "+sessionTok)
-	regResp, err := client.Do(regReq)
+	regResp, err := post(endpoint, regBody, sessionTok)
 	if err != nil {
 		return "", "", fmt.Errorf("register machine: %w", err)
 	}
@@ -623,13 +636,6 @@ func enrollRunner(ctx context.Context, client *http.Client, serverURL, enrollTok
 	if regResp.StatusCode >= 300 {
 		return "", "", fmt.Errorf("register machine returned HTTP %d", regResp.StatusCode)
 	}
-	var regResult struct {
-		MachineID string `json:"machine_id"`
-	}
-	if err := json.NewDecoder(regResp.Body).Decode(&regResult); err == nil && strings.TrimSpace(regResult.MachineID) != "" {
-		machineID = strings.TrimSpace(regResult.MachineID)
-	}
-
 	for _, rawRoot := range roots {
 		folder := parseRootSpec(rawRoot)
 		if folder == "" {
@@ -639,13 +645,7 @@ func enrollRunner(ctx context.Context, client *http.Client, serverURL, enrollTok
 			"folder": folder,
 			"label":  filepath.Base(folder),
 		})
-		rootReq, rErr := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/machines/"+machineID+"/roots", bytes.NewReader(rootBody))
-		if rErr != nil {
-			return "", "", rErr
-		}
-		rootReq.Header.Set("Content-Type", "application/json")
-		rootReq.Header.Set("Authorization", "Bearer "+sessionTok)
-		rootResp, err := client.Do(rootReq)
+		rootResp, err := post("/api/v1/machines/"+url.PathEscape(machineID)+"/roots", rootBody, sessionTok)
 		if err != nil {
 			return "", "", err
 		}
@@ -685,7 +685,7 @@ func runnerMain() error {
 				return errors.New("expected run --config PATH")
 			}
 			var cfg runnerConfig
-			data, err := os.ReadFile(os.Args[3])
+			data, err := os.ReadFile(workerConfig)
 			if err != nil {
 				return err
 			}

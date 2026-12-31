@@ -86,16 +86,14 @@ func (link machineLink) download(ctx context.Context, endpoint string, limit int
 		return nil, fmt.Errorf("missing machine connection")
 	}
 	addr, err := base.Parse(endpoint)
-	if err != nil {
+	if err != nil || addr.User != nil || addr.Scheme != base.Scheme || !strings.EqualFold(addr.Host, base.Host) {
 		return nil, fmt.Errorf("invalid download URL")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, addr.String(), nil)
 	if err != nil {
 		return nil, err
 	}
-	if addr.Scheme == base.Scheme && strings.EqualFold(addr.Host, base.Host) {
-		req.Header.Set("Authorization", "Bearer "+link.cfg.Token)
-	}
+	req.Header.Set("Authorization", "Bearer "+link.cfg.Token)
 	client := *link.client
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {

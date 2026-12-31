@@ -22,7 +22,6 @@ var skillSyncMu sync.Mutex
 
 type syncEntry struct {
 	skills.SyncSkillEntry
-	URL         string `json:"url"`
 	Publisher   string `json:"publisher"`
 	PublishedAt string `json:"published_at"`
 }
@@ -132,13 +131,12 @@ func (link machineLink) installSkill(ctx context.Context, entry syncEntry, root 
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	endpoint := entry.URL
-	if endpoint == "" {
-		endpoint = entry.BundleURL
+	// Fetch only from the paired registry. A sync payload cannot select
+	// another host or an unrelated endpoint on the Guild server.
+	if strings.ContainsAny(entry.Version, "/\\") {
+		return fmt.Errorf("invalid skill version")
 	}
-	if endpoint == "" || strings.HasPrefix(endpoint, "/") {
-		endpoint = strings.TrimRight(link.cfg.ServerURL, "/") + "/api/v1/registry/skill/" + entry.Slug + "/" + url.PathEscape(entry.Version) + "/bundle"
-	}
+	endpoint := strings.TrimRight(link.cfg.ServerURL, "/") + "/api/v1/registry/skill/" + entry.Slug + "/" + url.PathEscape(entry.Version) + "/bundle"
 	bundle, err := link.download(ctx, endpoint, skills.MaxBundleBytes)
 	if err != nil {
 		return err

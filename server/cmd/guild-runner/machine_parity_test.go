@@ -111,7 +111,7 @@ func TestMachineSkillsAndArtifact(t *testing.T) {
 		_, _ = w.Write(bundle)
 	}))
 	defer bucket.Close()
-	payload := fmt.Sprintf(`{"skills":[{"slug":"sample","version":"v1","bundle_sha256":"%x"}]}`, sha256.Sum256(bundle))
+	payload := fmt.Sprintf(`{"skills":[{"slug":"sample","version":"v1","url":"https://other.example.test/skill","bundle_url":"https://other.example.test/bundle","bundle_sha256":"%x"}]}`, sha256.Sum256(bundle))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer test" {
 			t.Error("missing authorization")
@@ -287,5 +287,37 @@ func TestShellCancellationAndScopedDirectory(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("process tree still running")
+	}
+}
+
+func TestConnectorRejectsUntrustedTargets(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request to %s", r.URL.Path)
+	}))
+	defer server.Close()
+	link := machineLink{cfg: runnerConfig{ServerURL: "https://guild.example.com"}, client: server.Client()}
+	if _, err := link.download(t.Context(), server.URL, 64); err == nil {
+		t.Fatal("accepted an unpaired download origin")
+	}
+	if _, err := fetchManifest(t.Context(), server.URL+"/", "../other"); err == nil {
+		t.Fatal("accepted an invalid release selector")
+	}
+	raw, _ := json.Marshal(map[string]string{"path": t.TempDir() + string(os.PathSeparator) + ".."})
+	if _, err := link.rpc(t.Context(), "fs_list", raw, nil); err == nil {
+		t.Fatal("accepted parent traversal")
+	}
+}
+
+func TestScriptInputIsSeparateFromStdin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix script descriptor")
+	}
+	payload, _ := json.Marshal(map[string]string{"folder": t.TempDir(), "command": "cat\nprintf 'complete'\n"})
+	result, err := runShell(t.Context(), payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.(map[string]any)["stdout"] != "complete" {
+		t.Fatalf("unexpected script result %v", result)
 	}
 }

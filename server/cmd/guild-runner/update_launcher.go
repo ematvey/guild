@@ -19,7 +19,7 @@ import (
 	"guild.dev/server/pkg/connectorrelease"
 )
 
-var workerDir string
+var workerDir, workerConfig string
 var trialVersion string
 var firstConnection sync.Once
 var connected = make(chan struct{})
@@ -34,7 +34,24 @@ func handleUpdateCommand() bool {
 	if len(os.Args) != 4 || os.Args[1] != "run" || os.Args[2] != "--config" {
 		return false
 	}
-	workerDir = os.Getenv("GUILD_RUNNER_WORKER_DIR")
+	exe, err := os.Executable()
+	if err != nil {
+		slog.Error("locate connector", "err", err)
+		os.Exit(1)
+	}
+	dir := filepath.Dir(exe)
+	worker := os.Getenv("GUILD_RUNNER_WORKER_DIR") != ""
+	if worker && filepath.Base(dir) == "updates" {
+		dir = filepath.Dir(dir)
+	}
+	workerConfig = filepath.Join(dir, "config.json")
+	if filepath.Clean(os.Args[3]) != workerConfig {
+		slog.Error("configuration must belong to the installed connector")
+		os.Exit(1)
+	}
+	if worker {
+		workerDir = filepath.Join(dir, "updates")
+	}
 	trialVersion = os.Getenv("GUILD_RUNNER_TRIAL")
 	os.Unsetenv("GUILD_RUNNER_WORKER_DIR")
 	os.Unsetenv("GUILD_RUNNER_TRIAL")
@@ -48,12 +65,9 @@ func handleUpdateCommand() bool {
 		}
 		return false
 	}
-	exe, err := os.Executable()
-	if err == nil {
-		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-		defer stop()
-		err = runLauncher(ctx, exe, os.Args[3])
-	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	err = runLauncher(ctx, exe, workerConfig)
 	if err != nil {
 		slog.Error("connector launcher", "err", err)
 		os.Exit(1)

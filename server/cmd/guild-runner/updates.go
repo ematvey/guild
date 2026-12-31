@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -237,6 +238,13 @@ func download(ctx context.Context, url string) (io.ReadCloser, error) {
 
 func fetchManifest(ctx context.Context, base, target string) (connectorrelease.Manifest, error) {
 	var m connectorrelease.Manifest
+	if target != "latest" {
+		n := connectorrelease.Sequence(target)
+		if n == 0 {
+			return m, errors.New("invalid release number")
+		}
+		target = strconv.FormatUint(n, 10)
+	}
 	r, err := download(ctx, base+target+".json")
 	if err != nil {
 		return m, err
@@ -258,7 +266,7 @@ func stageRelease(ctx context.Context, base, dir string, m connectorrelease.Mani
 	if connectorrelease.Sequence(m.Version) <= connectorrelease.Sequence(connectorVersion) {
 		return errors.New("release does not advance version")
 	}
-	r, err := download(ctx, base+m.Version+".bin")
+	r, err := download(ctx, base+strconv.FormatUint(connectorrelease.Sequence(m.Version), 10)+".bin")
 	if err != nil {
 		return err
 	}
