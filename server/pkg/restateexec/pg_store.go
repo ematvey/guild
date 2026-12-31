@@ -214,6 +214,9 @@ func (s *PGStore) ListAPECChunks(ctx context.Context, chatID string) ([]agentloo
 		if err := rows.Scan(&c.ID, &c.Index, &c.StartSeq, &c.EndSeq, &c.Summary, &c.RawTokens, &c.SummaryTokens, &c.Model); err != nil {
 			return nil, 0, err
 		}
+		if c.EndSeq >= c.StartSeq && c.StartSeq > 0 {
+			c.CoveredMsgs = int(c.EndSeq - c.StartSeq + 1)
+		}
 		active = append(active, c)
 	}
 	if err := rows.Err(); err != nil {

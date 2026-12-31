@@ -23,6 +23,12 @@ export type PreparedCommand = {
   spaceRefs?: SpaceRef[];
 };
 
+export type OutgoingWorkingFolder = {
+  machineId: string;
+  machineName: string;
+  folder: string;
+};
+
 /** Owns the exact send, independently of navigation and later composer edits. */
 export type OutgoingCommand = {
   id: string;
@@ -34,6 +40,7 @@ export type OutgoingCommand = {
   projectId?: string | null;
   createProjectId: string | null;
   projectFolder?: string;
+  workingFolder?: OutgoingWorkingFolder;
   prepareLocally: boolean;
   sendMode?: "queue" | "stop_and_send";
   /** True when the send originated outside the `/chats/new` scratch composer
@@ -134,12 +141,16 @@ export async function submitCommand(command: OutgoingCommand, io: SubmissionIO):
           /* optional local context */
         }
       }
+      const workingFolderInstruction = command.workingFolder
+        ? `Selected working folder in composer: machine "${command.workingFolder.machineName}" (machine_id: ${command.workingFolder.machineId}), folder "${command.workingFolder.folder}". Prefer this approved folder for workspace operations unless the user specifies another.`
+        : undefined;
       command.prepared = {
         model: command.model,
         prompt: prep?.prompt ?? command.text,
         attachmentIds: command.attachments.map((a) => command.uploaded.get(a.id)!.id),
         projectId: command.projectId,
         sendMode: command.sendMode,
+        ...(workingFolderInstruction ? { instructions: workingFolderInstruction } : {}),
         ...(command.spaceRefs && command.spaceRefs.length > 0 ? { spaceRefs: command.spaceRefs } : {}),
       };
     }

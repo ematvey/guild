@@ -707,6 +707,7 @@ func resetAPECState(state *ChatState) {
 	state.APECBaseChunkIndex = nextIdx
 	state.APECActiveChunks = nil
 	state.APECReadyChunks = nil
+	state.APECFailedChunks = nil
 	state.APECArchivedCount = 0
 	state.APECPendingEndIdx = 0
 	state.APECEvictedMsgs = 0
@@ -802,6 +803,11 @@ func (s *ChatSession) RegisterAPECChunk(ctx restate.ObjectContext, chunk agentlo
 	slices.SortFunc(state.APECReadyChunks, func(a, b agentloop.APECChunk) int {
 		return a.Index - b.Index
 	})
+	if len(state.APECFailedChunks) > 0 {
+		state.APECFailedChunks = slices.DeleteFunc(state.APECFailedChunks, func(f APECChunkFailure) bool {
+			return f.ChunkIndex == chunk.Index || f.Generation != state.APECHistoryGen
+		})
+	}
 	restate.Set(ctx, chatStateKey, state)
 	return nil
 }
@@ -819,16 +825,33 @@ func (s *ChatSession) FailAPECChunk(ctx restate.ObjectContext, fail APECChunkFai
 	}
 	if state.APECNextChunkIndex == fail.ChunkIndex+1 {
 		state.APECNextChunkIndex = fail.ChunkIndex
-	}
-	readyCovered := 0
-	for _, c := range state.APECReadyChunks {
-		readyCovered += c.CoveredMsgs
-	}
-	if fail.StartIdx < state.APECPendingEndIdx {
-		if fail.StartIdx > readyCovered {
-			state.APECPendingEndIdx = fail.StartIdx
-		} else {
-			state.APECPendingEndIdx = readyCovered
+		readyCovered := 0
+		for _, c := range state.APECReadyChunks {
+			readyCovered += c.CoveredMsgs
+		}
+		if fail.StartIdx < state.APECPendingEndIdx {
+			if fail.StartIdx > readyCovered {
+				state.APECPendingEndIdx = fail.StartIdx
+			} else {
+				state.APECPendingEndIdx = readyCovered
+			}
+		}
+	} else {
+		// Earlier chunk failed after later chunks were already scheduled: track it
+		// so the next ScheduleAPECBackground retries this exact index and span.
+		replaced := false
+		for i := range state.APECFailedChunks {
+			if state.APECFailedChunks[i].ChunkIndex == fail.ChunkIndex {
+				state.APECFailedChunks[i] = fail
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			state.APECFailedChunks = append(state.APECFailedChunks, fail)
+			slices.SortFunc(state.APECFailedChunks, func(a, b APECChunkFailure) int {
+				return a.ChunkIndex - b.ChunkIndex
+			})
 		}
 	}
 	restate.Set(ctx, chatStateKey, state)
@@ -844,6 +867,45 @@ func (s *ChatSession) ScheduleAPECBackground(ctx restate.ObjectContext, req APEC
 		return err
 	}
 	rawTail := agentloop.StripAPECPrefix(req.Messages)
+	// Retry any failed earlier chunk index first so SwapAPECHead never stalls on a gap.
+	for len(state.APECFailedChunks) > 0 {
+		retry := state.APECFailedChunks[0]
+		state.APECFailedChunks = slices.Clone(state.APECFailedChunks[1:])
+		if retry.Generation != state.APECHistoryGen || retry.StartIdx < 0 || retry.EndIdx <= retry.StartIdx || retry.EndIdx > len(rawTail) {
+			continue
+		}
+		alreadyPresent := false
+		for _, c := range state.APECActiveChunks {
+			if c.Index == retry.ChunkIndex {
+				alreadyPresent = true
+				break
+			}
+		}
+		for _, c := range state.APECReadyChunks {
+			if c.Index == retry.ChunkIndex {
+				alreadyPresent = true
+				break
+			}
+		}
+		if alreadyPresent {
+			continue
+		}
+		state.APECAttempt++
+		restate.Set(ctx, chatStateKey, state)
+		segment := slices.Clone(rawTail[retry.StartIdx:retry.EndIdx])
+		workflowID := fmt.Sprintf("apec:%s:g%d:%d:%d", restate.Key(ctx), state.APECHistoryGen, retry.ChunkIndex, state.APECAttempt)
+		restate.WorkflowSend(ctx, apecService, workflowID, "Run").Send(APECBackgroundRequest{
+			Turn:       req.Turn,
+			ChunkIndex: retry.ChunkIndex,
+			Generation: state.APECHistoryGen,
+			StartSeq:   int64(retry.StartIdx + 1),
+			EndSeq:     int64(retry.EndIdx),
+			Segment:    segment,
+			Model:      req.Model,
+			Protocol:   req.Protocol,
+		})
+		return nil
+	}
 	covered := state.APECPendingEndIdx
 	readyCovered := 0
 	for _, c := range state.APECReadyChunks {

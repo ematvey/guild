@@ -446,6 +446,15 @@ export function useOutgoing(deps: OutgoingDeps) {
       text,
       createProjectId: pickedProjectRef.current?.id ?? null,
       projectId: outgoingProjectId(pickedProjectRef.current),
+      ...(activeFolder
+        ? {
+            workingFolder: {
+              machineId: activeFolder.machineId,
+              machineName: activeFolder.machineName,
+              folder: activeFolder.folder,
+            },
+          }
+        : {}),
       prepareLocally: HAS_ENGINE,
       sendMode: busy ? (mode === "stop_and_send" ? "stop_and_send" : "queue") : undefined,
       ...(override?.preserveOriginDraft ? { preserveOriginDraft: true } : {}),
