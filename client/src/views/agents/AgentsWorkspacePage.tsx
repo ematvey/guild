@@ -987,6 +987,9 @@ export function AgentsWorkspacePage({
     return null;
   }, [isExternalRuntime, draft.external_harness, draftHealth]);
 
+  const latestDraftRef = useRef(draft);
+  latestDraftRef.current = draft;
+
   const persistDraft = useCallback(
     async (nextDraft: AgentDraft, opts?: { silent?: boolean }) => {
       if (!isAdmin || savingRef.current) return;
@@ -1007,15 +1010,19 @@ export function AgentsWorkspacePage({
           const created = await createProfile(payload);
           toast.success(`Created ${created.label}.`);
           if (loadedProfileKeyRef.current === targetKey) {
-            setDraft(normalizedDraft);
             setSavedDraft(normalizedDraft);
+            if (latestDraftRef.current === nextDraft) {
+              setDraft(normalizedDraft);
+            }
             onSelectAgent(created.id);
           }
         } else if (targetId) {
           await updateProfile(targetId, payload);
           if (loadedProfileKeyRef.current === targetKey) {
-            setDraft(normalizedDraft);
             setSavedDraft(normalizedDraft);
+            if (latestDraftRef.current === nextDraft) {
+              setDraft(normalizedDraft);
+            }
           }
           if (!opts?.silent) toast.success("Saved.");
         }
