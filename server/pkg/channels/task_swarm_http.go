@@ -106,19 +106,27 @@ func (h *Handler) handleUpdateTaskSwarmMember(w http.ResponseWriter, r *http.Req
 		writeError(w, err)
 		return
 	}
-	updated, err := h.store.SetSwarmMemberStatus(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID, memberID, strings.TrimSpace(body.Status))
+	targetStatus := strings.TrimSpace(body.Status)
+	updated, wakeups, err := h.store.SetSwarmMemberStatusWithWakeups(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID, memberID, targetStatus)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	if h.swarmDispatcher != nil && strings.TrimSpace(body.Status) == "idle" {
-		ids, err := h.store.resumedSubtree(r.Context(), c.OrgID, taskID, memberID)
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		for _, id := range ids {
-			go h.swarmDispatcher.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{OrgID: c.OrgID, TaskID: taskID, MemberID: id, CallerUserID: c.UserID, CallerIsAdmin: c.IsAdmin, TriggerSummary: "Read queued instructions and assignment answers before continuing.", PostFinalText: true})
+	if targetStatus == SwarmStatusIdle && h.swarmDispatcher != nil {
+		for _, w := range wakeups {
+			note := strings.TrimSpace(w.Note)
+			if note == "" {
+				note = "Swarm member resumed after being paused. Continue your work on the task."
+			}
+			go h.swarmDispatcher.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
+				OrgID:          c.OrgID,
+				TaskID:         taskID,
+				MemberID:       w.MemberID,
+				CallerUserID:   c.UserID,
+				CallerIsAdmin:  c.IsAdmin,
+				TriggerSummary: note,
+				PostFinalText:  w.Role == SwarmRoleLead,
+			})
 		}
 	}
 	writeJSON(w, http.StatusOK, updated)

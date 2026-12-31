@@ -235,18 +235,19 @@ func (s *Store) ListSwarmMessagesInternal(ctx context.Context, orgID, taskID, pa
 				orgID, taskID, parentCommentID, memberID, limit,
 			)
 		} else {
-			q := `SELECT ` + taskCommentColumns + `
+			rows, err = s.pool.Query(ctx,
+				`SELECT `+taskCommentColumns+`
 				 FROM (
-					SELECT ` + taskCommentSelectColumns + taskCommentJoinChats + `
+					SELECT `+taskCommentSelectColumns+taskCommentJoinChats+`
 					WHERE ctc.org_id = $1 AND ctc.task_id = $2
-					  AND (ctc.id = $3 OR ctc.parent_comment_id = $3)`
-			if !includeDMs {
-				q += ` AND ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = ''`
-			}
-			q += ` ORDER BY ctc.created_at DESC, ctc.id DESC LIMIT $4
+					  AND (ctc.id = $3 OR ctc.parent_comment_id = $3)
+					  AND ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = ''
+					ORDER BY ctc.created_at DESC, ctc.id DESC
+					LIMIT $4
 				 ) sub
-				 ORDER BY created_at ASC, id ASC`
-			rows, err = s.pool.Query(ctx, q, orgID, taskID, parentCommentID, limit)
+				 ORDER BY created_at ASC, id ASC`,
+				orgID, taskID, parentCommentID, limit,
+			)
 		}
 	case includeDMs && memberID != "" && crypto.IsUUID(memberID):
 		rows, err = s.pool.Query(ctx,
@@ -262,17 +263,18 @@ func (s *Store) ListSwarmMessagesInternal(ctx context.Context, orgID, taskID, pa
 			orgID, taskID, memberID, limit,
 		)
 	default:
-		q := `SELECT ` + taskCommentColumns + `
+		rows, err = s.pool.Query(ctx,
+			`SELECT `+taskCommentColumns+`
 			 FROM (
-				SELECT ` + taskCommentSelectColumns + taskCommentJoinChats + `
-				WHERE ctc.org_id = $1 AND ctc.task_id = $2`
-		if !includeDMs {
-			q += ` AND ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = ''`
-		}
-		q += ` ORDER BY ctc.created_at DESC, ctc.id DESC LIMIT $3
+				SELECT `+taskCommentSelectColumns+taskCommentJoinChats+`
+				WHERE ctc.org_id = $1 AND ctc.task_id = $2
+				  AND ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = ''
+				ORDER BY ctc.created_at DESC, ctc.id DESC
+				LIMIT $3
 			 ) sub
-			 ORDER BY created_at ASC, id ASC`
-		rows, err = s.pool.Query(ctx, q, orgID, taskID, limit)
+			 ORDER BY created_at ASC, id ASC`,
+			orgID, taskID, limit,
+		)
 	}
 	if err != nil {
 		return nil, err
@@ -768,10 +770,15 @@ func (s *Store) HasMemberWokenPeerSince(ctx context.Context, orgID, taskID, send
 }
 
 // LatestMemberCommentSince returns the most recent non-event comment posted by
-// senderMemberID on taskID at or after since, or nil if none exists.
-func (s *Store) LatestMemberCommentSince(ctx context.Context, orgID, taskID, senderMemberID string, since time.Time) *TaskComment {
+// senderMemberID on taskID at or after since that is visible to viewerMemberID
+// (public board comments or DMs addressed to viewerMemberID).
+func (s *Store) LatestMemberCommentSince(ctx context.Context, orgID, taskID, senderMemberID, viewerMemberID string, since time.Time) *TaskComment {
 	if s == nil || s.pool == nil || !crypto.IsUUID(orgID) || !crypto.IsUUID(taskID) || !crypto.IsUUID(senderMemberID) {
 		return nil
+	}
+	var viewerPtr *string
+	if v := strings.TrimSpace(viewerMemberID); crypto.IsUUID(v) {
+		viewerPtr = &v
 	}
 	c, err := scanTaskComment(s.pool.QueryRow(ctx,
 		`SELECT `+taskCommentSelectColumns+taskCommentJoinChats+`
@@ -780,9 +787,13 @@ func (s *Store) LatestMemberCommentSince(ctx context.Context, orgID, taskID, sen
 		   AND ctc.sender_member_id = $3::uuid
 		   AND ctc.kind = 'comment'
 		   AND ctc.created_at >= $4
+		   AND (
+		     (ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = '')
+		     OR ($5::uuid IS NOT NULL AND ctc.recipient_member_id = $5::uuid)
+		   )
 		 ORDER BY ctc.created_at DESC, ctc.id DESC
 		 LIMIT 1`,
-		orgID, taskID, senderMemberID, since,
+		orgID, taskID, senderMemberID, since, viewerPtr,
 	))
 	if err != nil {
 		return nil

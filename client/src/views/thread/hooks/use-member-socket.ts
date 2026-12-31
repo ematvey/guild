@@ -9,7 +9,7 @@ import { applyMemberProfile } from "../../../lib/profile-store";
 import { applyContextUsage } from "../../../lib/context-usage-store";
 import { applyWorkspaceIdentity } from "../../../lib/workspace-store";
 import { hydrateWorkingFolders } from "../../../lib/working-folders";
-import { applyWorkspaceSync } from "../../../lib/workspace-sync-store";
+import { applyWorkspaceSync, invalidateWorkspaceTaskDetails } from "../../../lib/workspace-sync-store";
 import type { ChatSummary } from "../../../lib/api/chats";
 import type { ThreadState } from "../../../lib/thread-events";
 import type { OutgoingCommand } from "../../../lib/outgoing-command";
@@ -310,6 +310,7 @@ export function useMemberSocket(deps: MemberSocketDeps) {
         invalidatePagedChatCaches();
         invalidateChannelLoadFlags();
         invalidateTaskLoadFlags();
+        invalidateWorkspaceTaskDetails();
         hasConnectedOnceRef.current = true;
         resetSubagentTrees();
         resetAgentSlices();

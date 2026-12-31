@@ -164,6 +164,7 @@ afterEach(() => {
     teamExecutors: null,
     profileMemory: {},
     taskDetails: {},
+    taskDetailReconnectEpoch: 0,
     boardStatuses: {},
   });
   window.localStorage?.clear?.();
@@ -256,6 +257,7 @@ describe("ChannelTaskDrawer", () => {
       teamExecutors: null,
       profileMemory: {},
       taskDetails: {},
+      taskDetailReconnectEpoch: 0,
       boardStatuses: {},
     });
     const task = makeTask();
@@ -429,6 +431,7 @@ describe("ChannelTaskDrawer", () => {
       teamExecutors: null,
       profileMemory: {},
       taskDetails: {},
+      taskDetailReconnectEpoch: 0,
       boardStatuses: {},
     });
     const task = makeTask();

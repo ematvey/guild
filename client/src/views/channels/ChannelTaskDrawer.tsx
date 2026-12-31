@@ -80,6 +80,7 @@ import {
   useSyncedBoards,
   useSyncedSwarms,
   useSyncedTaskDetail,
+  useTaskDetailReconnectEpoch,
 } from "../../lib/workspace-sync-store";
 import { chatStatusStore, chatsStore, projectsStore } from "../thread/chat-stores";
 import { isImeEnter } from "../thread/route";
@@ -794,6 +795,7 @@ export function ChannelTaskDrawer({
   }, [task?.id]);
 
   const syncedTaskDetail = useSyncedTaskDetail(task?.id);
+  const taskDetailReconnectEpoch = useTaskDetailReconnectEpoch();
 
   // Apply live task_detail snapshots (swarm roster + comments) pushed over WS directly.
   useEffect(() => {
@@ -810,7 +812,7 @@ export function ChannelTaskDrawer({
     }
   }, [task?.id, syncedTaskDetail, showDMs]);
 
-  // Seed Design A Swarm Roster once on initial mount (or manual reload) if not yet pushed.
+  // Seed Design A Swarm Roster once on initial mount (or manual reload / socket reconnect) if not yet pushed.
   useEffect(() => {
     if (!task?.id) return;
     if (syncedTaskDetail) return;
@@ -825,9 +827,9 @@ export function ChannelTaskDrawer({
     return () => {
       cancelled = true;
     };
-  }, [task?.id, swarmReloadTick, syncedTaskDetail]);
+  }, [task?.id, swarmReloadTick, taskDetailReconnectEpoch, syncedTaskDetail]);
 
-  // Seed activity events & comments once on initial mount (or manual reload) if not yet pushed.
+  // Seed activity events & comments once on initial mount (or manual reload / socket reconnect) if not yet pushed.
   useEffect(() => {
     if (!task?.id) return;
     if (syncedTaskDetail) return;
@@ -844,7 +846,7 @@ export function ChannelTaskDrawer({
     return () => {
       cancelled = true;
     };
-  }, [task?.id, showDMs, swarmReloadTick, syncedTaskDetail]);
+  }, [task?.id, showDMs, swarmReloadTick, taskDetailReconnectEpoch, syncedTaskDetail]);
 
   const handleSendComment = useCallback(
     async ({ body, attachments: uploaded }: EntityComposerSendPayload) => {

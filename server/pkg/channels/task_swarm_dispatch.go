@@ -516,7 +516,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 					trigger := fmt.Sprintf("Worker @%s completed its turn. Review its findings on the Task Message Board, delegate verification if needed, or update task status (blocked / needs_review / done).", member.Handle)
 					msgCopy := postedMsg
 					if msgCopy == nil {
-						msgCopy = d.store.LatestMemberCommentSince(postCtx, ev.OrgID, task.ID, member.ID, runStartedAt)
+						msgCopy = d.store.LatestMemberCommentSince(postCtx, ev.OrgID, task.ID, member.ID, m.ID, runStartedAt)
 					}
 					go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
 						OrgID:          ev.OrgID,
@@ -550,7 +550,9 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 					CallerUserID:   ev.CallerUserID,
 					CallerIsAdmin:  ev.CallerIsAdmin,
 					TriggerSummary: summary,
-					PostFinalText:  member.Role != SwarmRoleLead,
+					// Never auto-echo coalesced wakeup replies to the public board
+					// because the coalesced trigger may include a private peer DM.
+					PostFinalText: false,
 				})
 			}
 		}
@@ -671,17 +673,12 @@ func (d *AgentDispatcher) WakeSwarmPeersForMessage(ctx context.Context, orgID, t
 	}
 
 	// Case 1: Direct peer-to-peer DM wakes only the recipient.
+	// Never auto-echo DM replies onto the public board; the recipient uses
+	// task_swarm_post(recipient=...) for private replies or public posts explicitly.
 	if msg.RecipientMemberID != nil && *msg.RecipientMemberID != "" {
 		targetID := *msg.RecipientMemberID
 		if targetID == senderID {
 			return
-		}
-		targetPostFinal := true
-		for _, m := range swarm.Members {
-			if m.ID == targetID && m.Role == SwarmRoleLead {
-				targetPostFinal = false
-				break
-			}
 		}
 		msgCopy := msg
 		go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
@@ -691,7 +688,7 @@ func (d *AgentDispatcher) WakeSwarmPeersForMessage(ctx context.Context, orgID, t
 			CallerUserID:   callerUserID,
 			CallerIsAdmin:  callerIsAdmin,
 			TriggerMessage: &msgCopy,
-			PostFinalText:  targetPostFinal,
+			PostFinalText:  false,
 		})
 		return
 	}

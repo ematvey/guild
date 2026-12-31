@@ -496,93 +496,92 @@ func (d *AgentDispatcher) HandleTaskAutoDispatch(ctx context.Context, ev TaskAut
 		projectID = strings.TrimSpace(*ev.Task.ProjectID)
 	}
 
-	// Swarm assignment: dispatch a fresh, task-specific (non-persistent) Swarm Lead.
+	// Swarm assignment: dispatch a fresh, task-specific (non-persistent) Swarm Lead
+	// when needed, then continue evaluating column workflow rules so status-transition
+	// actions (e.g. an independent reviewer on needs_review) still run.
+	dispatchedSwarmLeadProfileID := ""
 	if ev.Task.AssigneeType != nil && *ev.Task.AssigneeType == "swarm" && ev.Task.AssigneeID != nil && strings.TrimSpace(*ev.Task.AssigneeID) != "" {
 		swarmID := strings.TrimSpace(*ev.Task.AssigneeID)
 		swarm, err := d.store.GetAgentSwarm(ctx, ev.OrgID, swarmID)
 		if err != nil || swarm == nil {
 			d.logger.Warn("swarm auto-dispatch: failed to load agent swarm", "task_id", ev.Task.ID, "swarm_id", swarmID, "err", err)
-			return
-		}
-		if swarm.LeadProfileID == nil || strings.TrimSpace(*swarm.LeadProfileID) == "" {
+		} else if swarm.LeadProfileID == nil || strings.TrimSpace(*swarm.LeadProfileID) == "" {
 			d.logger.Info("swarm auto-dispatch: skipping swarm without lead_profile_id", "task_id", ev.Task.ID, "swarm_id", swarm.ID, "swarm_slug", swarm.Slug)
-			return
-		}
-		leadProfileID := strings.TrimSpace(*swarm.LeadProfileID)
-		if ev.ActorProfileID != "" && ev.ActorProfileID == leadProfileID {
-			return
-		}
-		leadProf, err := d.store.LookupProfile(ctx, ev.OrgID, leadProfileID, "")
-		if err != nil || leadProf == nil {
-			d.logger.Warn("swarm auto-dispatch: failed to load lead profile", "task_id", ev.Task.ID, "lead_profile_id", leadProfileID, "err", err)
-			return
-		}
+		} else {
+			leadProfileID := strings.TrimSpace(*swarm.LeadProfileID)
+			if ev.ActorProfileID == "" || ev.ActorProfileID != leadProfileID {
+				leadProf, err := d.store.LookupProfile(ctx, ev.OrgID, leadProfileID, "")
+				if err != nil || leadProf == nil {
+					d.logger.Warn("swarm auto-dispatch: failed to load lead profile", "task_id", ev.Task.ID, "lead_profile_id", leadProfileID, "err", err)
+				} else {
+					// Force task-specific (non-persistent) execution — never route into a singleton chat.
+					leadCandidate := *leadProf
+					leadCandidate.SessionMode = "per_task"
+					leadCandidate.SingletonChatID = ""
 
-		// Force task-specific (non-persistent) execution — never route into a singleton chat.
-		leadCandidate := *leadProf
-		leadCandidate.SessionMode = "per_task"
-		leadCandidate.SingletonChatID = ""
-
-		if existingLead, lerr := d.store.LookupSwarmLead(ctx, ev.OrgID, ev.Task.ID); lerr == nil && existingLead != nil {
-			if existingLead.ProfileID == leadCandidate.ID {
-				// Already dispatched for this swarm instance.
-				return
-			}
-		}
-
-		// Allocate the monotonic Lead instance handle ("<slug>-<N>") BEFORE
-		// registering the member and formatting the prompt so prompt, DB handle,
-		// and chats.title agree from the very start.
-		leadHandle := d.store.AllocateProfileInstanceHandle(ctx, ev.OrgID, leadCandidate.ID, leadCandidate.Slug)
-		leadMember, addErr := d.store.AddSwarmMember(ctx, ev.OrgID, ev.Task.ID, AddSwarmMemberInput{
-			ProfileID: leadCandidate.ID,
-			Handle:    leadHandle,
-			Role:      SwarmRoleLead,
-			Brief:     strings.TrimSpace(swarm.Description),
-		})
-		if addErr != nil {
-			d.logger.Warn("swarm auto-dispatch: failed to register swarm lead member", "task_id", ev.Task.ID, "swarm_id", swarm.ID, "err", addErr)
-			return
-		}
-
-		originChatID, originSeq := d.store.LookupTaskOriginChat(ctx, ev.OrgID, ev.Task.ID)
-		if originChatID == "" && ev.Task.ChatID != nil && crypto.IsUUID(strings.TrimSpace(*ev.Task.ChatID)) {
-			originChatID = strings.TrimSpace(*ev.Task.ChatID)
-			originSeq = d.store.LatestChatMessageSeq(ctx, originChatID)
-		}
-
-		taskToRun := ev.Task
-		if taskToRun.Status == "queued" {
-			v := taskToRun.ClaimVersion
-			claimed, claimErr := d.store.ClaimTaskByID(ctx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin, taskToRun.ID, ClaimTaskInput{
-				ClaimedByType:        "profile",
-				ClaimedByID:          leadCandidate.ID,
-				ExpectedClaimVersion: &v,
-			})
-			if claimErr == nil && claimed != nil {
-				taskToRun = *claimed
-				if originChatID != "" {
-					spawnMeta := map[string]any{"origin_chat_id": originChatID}
-					if originSeq > 0 {
-						spawnMeta["origin_message_seq"] = originSeq
+					alreadyDispatched := false
+					if existingLead, lerr := d.store.LookupSwarmLead(ctx, ev.OrgID, ev.Task.ID); lerr == nil && existingLead != nil {
+						if existingLead.ProfileID == leadCandidate.ID {
+							alreadyDispatched = true
+						}
 					}
-					d.store.EnrichRecentTaskEventsMetadata(ctx, ev.OrgID, taskToRun.ID, leadCandidate.ID, spawnMeta)
+					if !alreadyDispatched {
+						// Allocate the monotonic Lead instance handle ("<slug>-<N>") BEFORE
+						// registering the member and formatting the prompt so prompt, DB handle,
+						// and chats.title agree from the very start.
+						leadHandle := d.store.AllocateProfileInstanceHandle(ctx, ev.OrgID, leadCandidate.ID, leadCandidate.Slug)
+						leadMember, addErr := d.store.AddSwarmMember(ctx, ev.OrgID, ev.Task.ID, AddSwarmMemberInput{
+							ProfileID: leadCandidate.ID,
+							Handle:    leadHandle,
+							Role:      SwarmRoleLead,
+							Brief:     strings.TrimSpace(swarm.Description),
+						})
+						if addErr != nil {
+							d.logger.Warn("swarm auto-dispatch: failed to register swarm lead member", "task_id", ev.Task.ID, "swarm_id", swarm.ID, "err", addErr)
+						} else {
+							originChatID, originSeq := d.store.LookupTaskOriginChat(ctx, ev.OrgID, ev.Task.ID)
+							if originChatID == "" && ev.Task.ChatID != nil && crypto.IsUUID(strings.TrimSpace(*ev.Task.ChatID)) {
+								originChatID = strings.TrimSpace(*ev.Task.ChatID)
+								originSeq = d.store.LatestChatMessageSeq(ctx, originChatID)
+							}
+
+							taskToRun := ev.Task
+							if taskToRun.Status == "queued" {
+								v := taskToRun.ClaimVersion
+								claimed, claimErr := d.store.ClaimTaskByID(ctx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin, taskToRun.ID, ClaimTaskInput{
+									ClaimedByType:        "profile",
+									ClaimedByID:          leadCandidate.ID,
+									ExpectedClaimVersion: &v,
+								})
+								if claimErr == nil && claimed != nil {
+									taskToRun = *claimed
+									if originChatID != "" {
+										spawnMeta := map[string]any{"origin_chat_id": originChatID}
+										if originSeq > 0 {
+											spawnMeta["origin_message_seq"] = originSeq
+										}
+										d.store.EnrichRecentTaskEventsMetadata(ctx, ev.OrgID, taskToRun.ID, leadCandidate.ID, spawnMeta)
+									}
+								}
+							}
+
+							runEv := TaskRunEvent{
+								OrgID:         ev.OrgID,
+								ChannelID:     channelID,
+								CallerUserID:  ev.CallerUserID,
+								CallerIsAdmin: ev.CallerIsAdmin,
+								Profile:       leadCandidate,
+								Task:          taskToRun,
+							}
+							swarmCopy := *swarm
+							memberCopy := leadMember
+							dispatchedSwarmLeadProfileID = leadCandidate.ID
+							go d.handleTaskRunWithContext(context.Background(), runEv, nil, &swarmCopy, &memberCopy)
+						}
+					}
 				}
 			}
 		}
-
-		runEv := TaskRunEvent{
-			OrgID:         ev.OrgID,
-			ChannelID:     channelID,
-			CallerUserID:  ev.CallerUserID,
-			CallerIsAdmin: ev.CallerIsAdmin,
-			Profile:       leadCandidate,
-			Task:          taskToRun,
-		}
-		swarmCopy := *swarm
-		memberCopy := leadMember
-		go d.handleTaskRunWithContext(context.Background(), runEv, nil, &swarmCopy, &memberCopy)
-		return
 	}
 
 	type dispatchTarget struct {
@@ -591,6 +590,9 @@ func (d *AgentDispatcher) HandleTaskAutoDispatch(ctx context.Context, ev TaskAut
 	}
 	targets := make([]dispatchTarget, 0, 2)
 	seen := make(map[string]struct{})
+	if dispatchedSwarmLeadProfileID != "" {
+		seen[dispatchedSwarmLeadProfileID] = struct{}{}
+	}
 	addTarget := func(p ProfileCandidate, rule *ColumnWorkflowRule) {
 		if p.ID == "" {
 			return
@@ -859,6 +861,7 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 	}
 
 	// Ensure the assigned profile is registered as the Task's Swarm Lead and atomically claimed for this turn.
+	// Independent column workflow listeners (rule != nil) must NOT claim or overwrite a different existing Swarm Lead.
 	var leadMember *TaskSwarmMember
 	if preRegisteredLead != nil {
 		if claimed, ok, cerr := d.store.ClaimSwarmMemberForTurn(runCtx, ev.OrgID, ev.Task.ID, preRegisteredLead.ID); cerr == nil && ok && claimed != nil {
@@ -870,15 +873,25 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 			d.logger.Warn("swarm lead claim failed", "task_id", ev.Task.ID, "err", cerr)
 			return
 		}
-	} else if m, lerr := d.store.EnsureSwarmLead(runCtx, ev.OrgID, ev.Task.ID, ev.Profile.ID, ""); lerr == nil {
-		if claimed, ok, cerr := d.store.ClaimSwarmMemberForTurn(runCtx, ev.OrgID, ev.Task.ID, m.ID); cerr == nil && ok && claimed != nil {
-			leadMember = claimed
-		} else if cerr == nil && !ok {
-			_, _ = d.store.MarkSwarmMemberPendingWakeup(runCtx, ev.OrgID, ev.Task.ID, m.ID, "New lead task run requested while already working.")
-			return
-		} else {
-			d.logger.Warn("swarm lead claim failed", "task_id", ev.Task.ID, "err", cerr)
-			return
+	} else {
+		independentListener := false
+		if rule != nil {
+			if existingLead, lerr := d.store.LookupSwarmLead(runCtx, ev.OrgID, ev.Task.ID); lerr == nil && existingLead != nil && existingLead.ProfileID != ev.Profile.ID {
+				independentListener = true
+			}
+		}
+		if !independentListener {
+			if m, lerr := d.store.EnsureSwarmLead(runCtx, ev.OrgID, ev.Task.ID, ev.Profile.ID, ""); lerr == nil {
+				if claimed, ok, cerr := d.store.ClaimSwarmMemberForTurn(runCtx, ev.OrgID, ev.Task.ID, m.ID); cerr == nil && ok && claimed != nil {
+					leadMember = claimed
+				} else if cerr == nil && !ok {
+					_, _ = d.store.MarkSwarmMemberPendingWakeup(runCtx, ev.OrgID, ev.Task.ID, m.ID, "New lead task run requested while already working.")
+					return
+				} else {
+					d.logger.Warn("swarm lead claim failed", "task_id", ev.Task.ID, "err", cerr)
+					return
+				}
+			}
 		}
 	}
 
@@ -1035,14 +1048,20 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 			ActorProfileLabel: actorLabel,
 		}
 		shouldUpdate := false
-		if cid := strings.TrimSpace(res.ChatID); cid != "" && crypto.IsUUID(cid) && (current.ChatID == nil || *current.ChatID != cid) {
-			patch.ChatID = &cid
-			shouldUpdate = true
+		isNotifyOnly := rule != nil && rule.ExecutionMode == "notify_only"
+		ownsTaskRun := !isNotifyOnly && (leadMember != nil || rule == nil)
+		if ownsTaskRun {
+			if cid := strings.TrimSpace(res.ChatID); cid != "" && crypto.IsUUID(cid) && (current.ChatID == nil || *current.ChatID != cid) {
+				patch.ChatID = &cid
+				shouldUpdate = true
+			}
 		}
 		if current.Status == "in_progress" {
 			// Swarm tasks are orchestrated by their Swarm Lead across multiple worker/verifier turns;
 			// never force in_progress -> needs_review when the Lead's initial turn completes.
-			if swarm == nil || failed {
+			// Notify-only rules and independent column listeners never override task status unless
+			// an explicit AutoMoveToStatus is configured on the rule.
+			if ownsTaskRun && (swarm == nil || failed) {
 				nextStatus := "needs_review"
 				if failed {
 					nextStatus = "blocked"
@@ -1053,6 +1072,11 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 				}
 				patch.Status = &nextStatus
 				shouldUpdate = true
+			} else if !failed && rule != nil {
+				if target := normalizeBoardStatusSlug(rule.AutoMoveToStatus); target != "" && current.Status != target {
+					patch.Status = &target
+					shouldUpdate = true
+				}
 			}
 		} else if !failed && rule != nil && current.Status == ev.Task.Status {
 			if target := normalizeBoardStatusSlug(rule.AutoMoveToStatus); target != "" && current.Status != target {
@@ -1258,6 +1282,18 @@ func (d *AgentDispatcher) dispatchCommentWorkflowRules(ctx context.Context, ev T
 		}
 		seen[r.ProfileID] = struct{}{}
 		ruleCopy := r
+		if ruleCopy.ExecutionMode == "spawn_swarm_worker" {
+			runEv := TaskRunEvent{
+				OrgID:         ev.OrgID,
+				ChannelID:     derefStr(task.ChannelID),
+				CallerUserID:  ev.CallerUserID,
+				CallerIsAdmin: ev.CallerIsAdmin,
+				Profile:       *prof,
+				Task:          *task,
+			}
+			d.dispatchColumnSwarmWorker(ctx, runEv, &ruleCopy)
+			continue
+		}
 		d.runOneTaskComment(ctx, ev, task, *prof, comments, &ruleCopy)
 	}
 }
@@ -1457,8 +1493,20 @@ func (d *AgentDispatcher) HandleMessage(ctx context.Context, ev AgentTriggerEven
 		return
 	}
 
-	// Tier 3: Cold start / explicit @mention routing.
+	// Tier 3: Explicit @mention routing. Reuse existing thread subscriptions for
+	// already-participating profiles so repeated mentions do not spawn duplicate
+	// execution chats or duplicate subscriptions on the same reply thread.
+	subByProfileID := make(map[string]ThreadSubscription, len(subs))
+	for _, sub := range subs {
+		if _, exists := subByProfileID[sub.ProfileID]; !exists {
+			subByProfileID[sub.ProfileID] = sub
+		}
+	}
 	for _, prof := range matched {
+		if sub, ok := subByProfileID[prof.ID]; ok {
+			d.runSubscribed(ctx, ev, sub, prof, chName, chTopic, rootMessageID, contextMsgs)
+			continue
+		}
 		d.runOne(ctx, ev, prof, chName, chTopic, rootMessageID, contextMsgs)
 	}
 }
@@ -1750,7 +1798,6 @@ func bodyMentionsToken(body, target string) bool {
 	}
 	lowerBody := strings.ToLower(body)
 	needle := "@" + strings.ToLower(target)
-	allowDashAfter := strings.ContainsRune(target, '-')
 
 	offset := 0
 	for offset < len(lowerBody) {
@@ -1772,10 +1819,7 @@ func bodyMentionsToken(body, target string) bool {
 		afterOK := true
 		if endIdx < len(lowerBody) {
 			r, _ := utf8.DecodeRuneInString(lowerBody[endIdx:])
-			if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' {
-				afterOK = false
-			}
-			if !allowDashAfter && r == '-' {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' {
 				afterOK = false
 			}
 		}

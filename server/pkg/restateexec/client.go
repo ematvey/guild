@@ -212,6 +212,20 @@ func (a *TurnRuntimeAdapter) StopAndSend(ctx context.Context, _, _, chat, id str
 func (a *TurnRuntimeAdapter) Steer(ctx context.Context, chat string, in SteerInput) error {
 	if a.TrySteerExternal != nil && strings.TrimSpace(in.Text) != "" {
 		if a.TrySteerExternal(ctx, chat, in.Text) {
+			if a.Ingress != nil {
+				return apiError(objectCommand(ctx, a.Ingress, chatService, chat, "RecordExternalSteer", in))
+			}
+			if a.Store != nil {
+				evID := in.ID
+				if evID == "" {
+					evID = crypto.UUIDv7()
+				}
+				ev := userEvent(evID, in.Text, in.AttachmentIDs)
+				if in.Internal {
+					ev = systemEvent(evID, in.Text)
+				}
+				return a.Store.Events(ctx, chat, []Event{ev})
+			}
 			return nil
 		}
 	}
