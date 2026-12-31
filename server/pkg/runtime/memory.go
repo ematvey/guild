@@ -357,6 +357,95 @@ func (s *Store) FinishDreamRun(ctx context.Context, runID, profileID, status, su
 	return &r, nil
 }
 
+// IsChatEligibleForSharedMemory reports whether chatID (or an ancestor
+// execution chat) belongs to an explicitly shared org-visible execution context
+// permitted to mutate profile-wide shared memory (mirroring GatherDreamEvidence).
+func (s *Store) IsChatEligibleForSharedMemory(ctx context.Context, orgID, profileID, chatID string) bool {
+	if s == nil || s.pool == nil || !crypto.IsUUID(orgID) || !crypto.IsUUID(profileID) || !crypto.IsUUID(chatID) {
+		return false
+	}
+	var eligible bool
+	err := s.pool.QueryRow(ctx, `
+		WITH RECURSIVE ancestry AS (
+			SELECT id, parent_chat_id, internal, 0 AS depth
+			FROM chats
+			WHERE id = $3::uuid AND org_id = $1::uuid
+			UNION ALL
+			SELECT c.id, c.parent_chat_id, c.internal, a.depth + 1
+			FROM chats c
+			JOIN ancestry a ON c.id = a.parent_chat_id
+			WHERE c.org_id = $1::uuid AND a.depth < 16
+		)
+		SELECT EXISTS (
+			SELECT 1
+			FROM ancestry a
+			LEFT JOIN profiles p ON p.id = $2::uuid
+			WHERE a.internal = TRUE
+			  AND (
+			    (
+			      a.id = p.singleton_chat_id
+			      AND NOT EXISTS (
+			        SELECT 1
+			        FROM thread_subscriptions ts
+			        JOIN channels ch
+			          ON ts.source = 'channel_thread'
+			         AND split_part(ts.external_id, ':', 1) ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+			         AND ch.id = split_part(ts.external_id, ':', 1)::uuid
+			         AND ch.org_id = $1::uuid
+			        WHERE ts.org_id = $1::uuid
+			          AND ts.chat_id = a.id
+			          AND (ch.deleted_at IS NOT NULL OR ch.visibility <> 'org')
+			      )
+			    )
+			    OR EXISTS (
+			      SELECT 1
+			      FROM channel_tasks ct
+			      WHERE ct.org_id = $1::uuid
+			        AND ct.deleted_at IS NULL
+			        AND (
+			          ct.chat_id = a.id
+			          OR EXISTS (
+			            SELECT 1 FROM task_swarm_members tsm
+			            WHERE tsm.org_id = $1::uuid AND tsm.task_id = ct.id AND tsm.chat_id = a.id
+			          )
+			        )
+			        AND (
+			          CASE
+			            WHEN ct.channel_id IS NOT NULL THEN EXISTS (
+			              SELECT 1 FROM channels ch
+			              WHERE ch.id = ct.channel_id AND ch.org_id = $1::uuid AND ch.deleted_at IS NULL AND ch.visibility = 'org'
+			            )
+			            WHEN ct.project_id IS NOT NULL THEN EXISTS (
+			              SELECT 1 FROM projects pr
+			              WHERE pr.id = ct.project_id AND pr.org_id = $1::uuid AND pr.archived_at IS NULL AND pr.visibility = 'org'
+			            )
+			            WHEN ct.board_id IS NOT NULL THEN EXISTS (
+			              SELECT 1 FROM boards b WHERE b.id = ct.board_id AND b.org_id = $1::uuid
+			            )
+			            ELSE FALSE
+			          END
+			        )
+			    )
+			    OR EXISTS (
+			      SELECT 1
+			      FROM thread_subscriptions ts
+			      JOIN channels ch
+			        ON ts.source = 'channel_thread'
+			       AND split_part(ts.external_id, ':', 1) ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+			       AND ch.id = split_part(ts.external_id, ':', 1)::uuid
+			       AND ch.org_id = $1::uuid
+			       AND ch.deleted_at IS NULL
+			       AND ch.visibility = 'org'
+			      WHERE ts.org_id = $1::uuid
+			        AND ts.chat_id = a.id
+			    )
+			  )
+		)`,
+		orgID, profileID, chatID,
+	).Scan(&eligible)
+	return err == nil && eligible
+}
+
 // DreamEvidenceItem is one compact historical turn or task outcome fed to the Dreamer.
 type DreamEvidenceItem struct {
 	Kind      string

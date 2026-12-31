@@ -104,9 +104,18 @@ func (h *Handler) callMemoryRead(ctx context.Context, actor *ActorIdentity, args
 	return toolJSON(f)
 }
 
+type sharedMemoryWriteGuard interface {
+	IsChatEligibleForSharedMemory(ctx context.Context, orgID, profileID, chatID string) bool
+}
+
 func (h *Handler) callMemoryWrite(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
 	if h.deps.AgentMemory == nil || strings.TrimSpace(actor.ProfileID) == "" {
 		return toolError("agent memory is not available for this session")
+	}
+	if guard, ok := h.deps.AgentMemory.(sharedMemoryWriteGuard); ok {
+		if !guard.IsChatEligibleForSharedMemory(ctx, actor.OrgID, actor.ProfileID, actor.ChatID) {
+			return toolError("shared profile memory cannot be modified from a personal chat or restricted channel/project context")
+		}
 	}
 	path := strArg(args, "path")
 	content := strArg(args, "content")
@@ -124,6 +133,11 @@ func (h *Handler) callMemoryWrite(ctx context.Context, actor *ActorIdentity, arg
 func (h *Handler) callMemoryDelete(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
 	if h.deps.AgentMemory == nil || strings.TrimSpace(actor.ProfileID) == "" {
 		return toolError("agent memory is not available for this session")
+	}
+	if guard, ok := h.deps.AgentMemory.(sharedMemoryWriteGuard); ok {
+		if !guard.IsChatEligibleForSharedMemory(ctx, actor.OrgID, actor.ProfileID, actor.ChatID) {
+			return toolError("shared profile memory cannot be modified from a personal chat or restricted channel/project context")
+		}
 	}
 	path := strArg(args, "path")
 	if path == "" {
