@@ -460,7 +460,7 @@ func (h *Handler) handleRegisterTeamExecutor(w http.ResponseWriter, r *http.Requ
 		writeError(w, err)
 		return
 	}
-	exec, err := h.store.RegisterTeamExecutor(r.Context(), c.OrgID, RegisterTeamExecutorInput{
+	exec, err := h.store.RegisterTeamExecutor(r.Context(), c.OrgID, c.UserID, RegisterTeamExecutorInput{
 		MachineID:         body.MachineID,
 		Label:             body.Label,
 		Pool:              body.Pool,

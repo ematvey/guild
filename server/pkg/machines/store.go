@@ -1103,7 +1103,7 @@ type RegisterTeamExecutorInput struct {
 
 // RegisterTeamExecutor creates or updates an org-owned Team Executor row so headless
 // guild-runner instances can be managed via /api/v1/org/executors and push telemetry.
-func (s *Store) RegisterTeamExecutor(ctx context.Context, orgID string, in RegisterTeamExecutorInput) (*TeamExecutor, error) {
+func (s *Store) RegisterTeamExecutor(ctx context.Context, orgID, userID string, in RegisterTeamExecutorInput) (*TeamExecutor, error) {
 	machineID := strings.TrimSpace(in.MachineID)
 	if machineID == "" {
 		return nil, errBadRequest("machine_id is required")
@@ -1139,10 +1139,10 @@ func (s *Store) RegisterTeamExecutor(ctx context.Context, orgID string, in Regis
 	row, err := scanTeamExecutor(s.pool.QueryRow(ctx,
 		fmt.Sprintf(`INSERT INTO machines
 		   (machine_id, org_id, user_id, owner_kind, label, device_name, os, pool, allowed_teams, allow_channels, max_concurrent_runs, exec_policy_name)
-		 VALUES ($1, $2, NULL, 'org', $3, $3, 'linux', $4, $5, $6, $7, $8)
+		 VALUES ($1, $2, NULLIF($9, '')::uuid, 'org', $3, $3, 'linux', $4, $5, $6, $7, $8)
 		 ON CONFLICT (machine_id) DO UPDATE SET
 		   owner_kind          = 'org',
-		   user_id             = NULL,
+		   user_id             = COALESCE(machines.user_id, NULLIF($9, '')::uuid),
 		   label               = EXCLUDED.label,
 		   pool                = EXCLUDED.pool,
 		   allowed_teams       = EXCLUDED.allowed_teams,
@@ -1151,7 +1151,7 @@ func (s *Store) RegisterTeamExecutor(ctx context.Context, orgID string, in Regis
 		   exec_policy_name    = EXCLUDED.exec_policy_name
 		 WHERE machines.org_id = $2
 		 RETURNING %s`, teamExecutorSelectColumns),
-		machineID, orgID, label, pool, teams, in.AllowChannels, maxRuns, policy,
+		machineID, orgID, label, pool, teams, in.AllowChannels, maxRuns, policy, strings.TrimSpace(userID),
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errForbidden("machine belongs to another organization")
