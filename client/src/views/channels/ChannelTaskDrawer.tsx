@@ -435,7 +435,8 @@ export function ChannelTaskDrawer({
           window.dispatchEvent(evt);
         }
       }
-      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      const available = bodyScrollerRef.current?.clientHeight || window.innerHeight;
+      el.scrollIntoView({ behavior: "smooth", block: el.offsetHeight > available ? "start" : "center" });
       setHighlightedCommentId(itemId);
       if (highlightTimerRef.current !== null) {
         window.clearTimeout(highlightTimerRef.current);
@@ -495,6 +496,7 @@ export function ChannelTaskDrawer({
   const [members, setMembers] = useState<ChannelMember[]>([]);
   const [swarm, setSwarm] = useState<TaskSwarmState | null>(null);
   const [swarmReloadTick, setSwarmReloadTick] = useState(0);
+  const syncedTaskDetail = useSyncedTaskDetail(task?.id);
   const [showDMs, setShowDMs] = useState(false);
   const [replyingTo, setReplyingTo] = useState<ReplyTarget | null>(null);
 
@@ -610,6 +612,15 @@ export function ChannelTaskDrawer({
       }
       const cacheKey = `${taskId}:${target.kind}:${target.id}`;
       if (!force && lastScrolledHashRef.current === cacheKey) return;
+      if (
+        !showDMs &&
+        syncedTaskDetail?.comments_with_dms?.some(
+          (item) => item.id === target.id && (item.recipient_member_id || item.recipient_handle),
+        )
+      ) {
+        setShowDMs(true);
+        return;
+      }
       if (scrollAndHighlightItem(target.id, target.kind, false)) {
         lastScrolledHashRef.current = cacheKey;
       }
@@ -622,7 +633,7 @@ export function ChannelTaskDrawer({
       window.removeEventListener("hashchange", onNav);
       window.removeEventListener("popstate", onNav);
     };
-  }, [taskId, commentsLoaded, comments, hashTarget, scrollAndHighlightItem]);
+  }, [taskId, commentsLoaded, comments, hashTarget, scrollAndHighlightItem, showDMs, syncedTaskDetail]);
 
   const boardStatusScopeKey = taskBoardId
     ? `board:${taskBoardId}`
@@ -798,7 +809,6 @@ export function ChannelTaskDrawer({
     commentStableKeysRef.current.clear();
   }, [task?.id]);
 
-  const syncedTaskDetail = useSyncedTaskDetail(task?.id);
   const taskDetailReconnectEpoch = useTaskDetailReconnectEpoch();
 
   // Apply live task_detail snapshots (swarm roster + comments) pushed over WS directly.

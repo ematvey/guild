@@ -307,6 +307,43 @@ describe("ChannelTaskDrawer", () => {
     expect(getByText("Pushed directly over WebSocket")).toBeTruthy();
   });
 
+  it("opens a linked peer message from the live snapshot and aligns a long message at the top", async () => {
+    mockGetTaskSwarm.mockResolvedValue(SWARM_STATE);
+    mockListTaskComments.mockResolvedValue([]);
+    const task = makeTask();
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    window.history.replaceState(null, "", "#comment-peer");
+    try {
+      const { container } = render(<ChannelTaskDrawer taskId={task.id} tasks={[task]} loaded onClose={() => {}} />);
+      applyWorkspaceSync("task_detail", task.id, {
+        task_id: task.id,
+        comments: [],
+        comments_with_dms: [
+          {
+            id: "peer",
+            task_id: task.id,
+            kind: "comment",
+            body: "Peer finding",
+            author_label: "Worker",
+            author_user_id: null,
+            author_profile_id: "prof-worker",
+            author_avatar_url: null,
+            recipient_handle: "builder",
+            created_at: "2026-01-01T18:10:00Z",
+          },
+        ],
+        swarm: { ...SWARM_STATE, dm_count: 1 },
+      });
+      await waitFor(() => expect(container.querySelector("#comment-peer")).toBeTruthy());
+      Object.defineProperty(container.querySelector("#comment-peer"), "offsetHeight", { value: 3000 });
+      window.dispatchEvent(new Event("hashchange"));
+      expect(scroll).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
+    } finally {
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+  });
+
   it("labels swarm callout as 'Open lead thread' and resolves worker comment thread via swarm.members", async () => {
     const task = makeTask();
     const onOpenChat = vi.fn();
