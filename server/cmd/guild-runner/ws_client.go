@@ -827,7 +827,7 @@ func (link machineLink) dispatch(ctx context.Context, f wsMachineFrame) (string,
 	var err error
 	switch toolName {
 	case "execute", "project_exec", "machine_exec":
-		res, err = runShell(ctx, payload)
+		res, err = runShellWithLog(ctx, payload, link.cfg.Personal)
 	default:
 		res, err = link.fileOperation(ctx, toolName, payload)
 	}
@@ -850,7 +850,8 @@ func (link machineLink) dispatch(ctx context.Context, f wsMachineFrame) (string,
 			if out != "" && !strings.HasSuffix(out, "\n") {
 				out += "\n"
 			}
-			return out + fmt.Sprintf("exit code: %d", exitCode), exitCode != 0
+			notice, _ := m["log_notice"].(string)
+			return out + fmt.Sprintf("exit code: %d", exitCode) + notice, exitCode != 0
 		}
 	}
 	raw, _ := json.Marshal(res)
@@ -964,6 +965,10 @@ func listMachineDirectory(dir *os.File, path string) (map[string]any, error) {
 }
 
 func runShell(ctx context.Context, rawPayload json.RawMessage) (any, error) {
+	return runShellWithLog(ctx, rawPayload, false)
+}
+
+func runShellWithLog(ctx context.Context, rawPayload json.RawMessage, saveLog bool) (any, error) {
 	var req struct {
 		Folder      string `json:"folder"`
 		Subdir      string `json:"subdir"`
@@ -1030,9 +1035,15 @@ func runShell(ctx context.Context, rawPayload json.RawMessage) (any, error) {
 	stderr := &limitedBuffer{limit: maxRunnerExecOutputBytes}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
+	log := commandLog{folder: req.Folder}
+	if saveLog {
+		cmd.Stdout = io.MultiWriter(stdout, &log)
+		cmd.Stderr = io.MultiWriter(stderr, &log)
+	}
 	err = cmd.Run()
+	notice := log.finish()
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, fmt.Errorf("%w%s", ctx.Err(), notice)
 	}
 	exitCode := 0
 	if err != nil {
@@ -1042,11 +1053,15 @@ func runShell(ctx context.Context, rawPayload json.RawMessage) (any, error) {
 			return nil, err
 		}
 	}
-	return map[string]any{
+	result := map[string]any{
 		"exit_code": exitCode,
 		"stdout":    stdout.String(),
 		"stderr":    stderr.String(),
-	}, nil
+	}
+	if notice != "" {
+		result["log_notice"] = notice
+	}
+	return result, nil
 
 }
 

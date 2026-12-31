@@ -44,9 +44,10 @@ type Manifest struct {
 
 // BundleEntry is one regular file or directory extracted from a tar.gz bundle.
 type BundleEntry struct {
-	Path    string
-	IsFile  bool
-	Content []byte
+	Executable bool
+	Path       string
+	IsFile     bool
+	Content    []byte
 }
 
 // ParsedBundle holds the validated entries and parsed root manifest of a tar.gz archive.
@@ -304,7 +305,7 @@ func ParseBundle(bundle []byte) (*ParsedBundle, error) {
 			if norm == "manifest.json" {
 				manifestBytes = data
 			}
-			entries = append(entries, BundleEntry{Path: norm, IsFile: true, Content: data})
+			entries = append(entries, BundleEntry{Path: norm, IsFile: true, Executable: hdr.Mode&0111 != 0, Content: data})
 		default:
 			return nil, errBadRequest(fmt.Sprintf("invalid bundle: bundle entry is a special file: %s", hdr.Name))
 		}

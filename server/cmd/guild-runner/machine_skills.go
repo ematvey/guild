@@ -167,7 +167,11 @@ func (link machineLink) installSkill(ctx context.Context, entry syncEntry, root 
 		if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			return err
 		}
-		if err = os.WriteFile(path, item.Content, 0600); err != nil {
+		mode := fs.FileMode(0600)
+		if item.Executable && item.Path != "agents/guild.yaml" {
+			mode = 0700
+		}
+		if err = os.WriteFile(path, item.Content, mode); err != nil {
 			return err
 		}
 	}

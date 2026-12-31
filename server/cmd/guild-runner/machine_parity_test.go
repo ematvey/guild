@@ -1,6 +1,9 @@
 package main
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -16,7 +19,6 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"guild.dev/server/pkg/skills"
 )
 
 func handleToolDispatch(ctx context.Context, f wsMachineFrame, _ *HarnessSupervisor) (string, bool) {
@@ -100,10 +102,28 @@ func TestMachineSkillsAndArtifact(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "local"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	bundle, err := skills.PackBundle(map[string][]byte{"manifest.json": []byte(`{"slug":"sample","kind":"skill","version":"v1"}`), "SKILL.md": []byte("content")})
-	if err != nil {
+	var archive bytes.Buffer
+	gz := gzip.NewWriter(&archive)
+	tw := tar.NewWriter(gz)
+	for name, content := range map[string]string{"manifest.json": `{"slug":"sample","kind":"skill","version":"v1"}`, "SKILL.md": "content", "bin/helper": "#!/bin/sh\nexit 0\n"} {
+		mode := int64(0644)
+		if name == "bin/helper" {
+			mode = 07777
+		}
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: mode, Size: int64(len(content))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
 		t.Fatal(err)
 	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	bundle := archive.Bytes()
 	bucket := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" {
 			t.Error("bearer leaked to storage")
@@ -132,6 +152,14 @@ func TestMachineSkillsAndArtifact(t *testing.T) {
 	link := machineLink{cfg: runnerConfig{Personal: true, Token: "test", ServerURL: server.URL, MachineID: "machine"}, client: server.Client()}
 	if result, err := link.syncSkills(t.Context(), nil); err != nil || !link.ownsSkill(dir, "sample") {
 		t.Fatal(result, err)
+	}
+	if runtime.GOOS != "windows" {
+		for name, mode := range map[string]os.FileMode{"bin/helper": 0700, "SKILL.md": 0600} {
+			info, err := os.Stat(filepath.Join(dir, "sample", name))
+			if err != nil || info.Mode() != mode {
+				t.Fatalf("unexpected installed mode for %s: %v %v", name, info, err)
+			}
+		}
 	}
 	if result, err := link.rpc(t.Context(), "skills.sync_v1", []byte(`{"skills":[{"slug":"sample","version":"v1","bundle_sha256":"invalid"}]}`), nil); err != nil || !strings.Contains(fmt.Sprint(result), "mismatch") {
 		t.Fatal(result, err)
@@ -356,6 +384,28 @@ func TestDispatchPreservesShellExitCode(t *testing.T) {
 		got, failed := (machineLink{cfg: runnerConfig{Personal: true}}).dispatch(t.Context(), wsMachineFrame{Name: "project_exec", Workdir: dir, Args: args})
 		if strings.ReplaceAll(got, "\r\n", "\n") != tc.want || failed != tc.failed {
 			t.Errorf("%q returned %q, failed=%t", tc.command, got, failed)
+		}
+	}
+}
+
+func TestPersonalCommandFullOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("bash fixture")
+	}
+	root := t.TempDir()
+	link := machineLink{cfg: runnerConfig{Personal: true}}
+	for _, size := range []int{33000, 600000} {
+		for _, redirect := range []string{"", " >&2"} {
+			args, _ := json.Marshal(map[string]string{"command": fmt.Sprintf("{ printf '%%0*d' %d 0; printf diagnostic; }%s; exit 9", size, redirect)})
+			result, failed := link.dispatch(t.Context(), wsMachineFrame{Name: "project_exec", Workdir: root, Args: args})
+			_, path, ok := strings.Cut(result, "exit code: 9\nFull output: ")
+			if !failed || !ok || !strings.HasPrefix(path, ".guild/full-output/") {
+				t.Fatalf("missing log path, output length %d", len(result))
+			}
+			data, err := os.ReadFile(filepath.Join(root, path))
+			if err != nil || string(data) != strings.Repeat("0", size)+"diagnostic" {
+				t.Fatalf("incomplete stream size %d: %v", len(data), err)
+			}
 		}
 	}
 }

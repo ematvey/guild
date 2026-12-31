@@ -21,7 +21,7 @@ import (
 const (
 	maxMachineReadBytes  = 2 * 1024 * 1024 // 2 MiB exact binary read cap
 	maxMachineWriteBytes = 2 * 1024 * 1024 // 2 MiB exact binary write cap
-	maxExecOutputBytes   = 32 * 1024
+	MaxExecOutputBytes   = 32 * 1024
 
 	// The connector resolves relative paths against the approved root.
 	daemonOpRead  = "project_read"
@@ -974,9 +974,9 @@ func (h *ToolHandler) execMachineExec(ctx context.Context, scope *MachineCallSco
 		if msg == "" {
 			msg = "The paired Machine could not execute this command."
 		}
-		return truncateExecOutputHeadTail(msg, maxExecOutputBytes), true
+		return truncateExecOutputHeadTail(msg, MaxExecOutputBytes), true
 	}
-	return truncateExecOutputHeadTail(out.Content, maxExecOutputBytes), false
+	return truncateExecOutputHeadTail(out.Content, MaxExecOutputBytes), false
 }
 
 // truncateExecOutputHeadTail bounds command output using UTF-8-safe head+tail
