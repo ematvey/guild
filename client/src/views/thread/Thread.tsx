@@ -648,8 +648,25 @@ function ThreadView(props: ThreadProps) {
     <RoutePage title="Agents" onOpenDrawer={openDrawerFromContent} ownHeader>
       <AgentsWorkspacePage
         profileId={route.agentsProfileId ?? null}
+        memoryFile={route.agentsMemoryFile ?? null}
+        memoryMode={route.agentsMemoryMode ?? "preview"}
         role={role}
         onSelectAgent={(nextProfileId) => pushRoute({ agentsPage: true, agentsProfileId: nextProfileId })}
+        onSelectMemoryFile={(nextFile) =>
+          pushRoute({
+            agentsPage: true,
+            agentsProfileId: route.agentsProfileId ?? null,
+            agentsMemoryFile: nextFile,
+          })
+        }
+        onChangeMemoryMode={(nextMode) =>
+          pushRoute({
+            agentsPage: true,
+            agentsProfileId: route.agentsProfileId ?? null,
+            agentsMemoryFile: route.agentsMemoryFile ?? null,
+            agentsMemoryMode: nextMode,
+          })
+        }
         onOpenChat={openChat}
         onOpenExecutors={
           role === "admin"

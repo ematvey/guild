@@ -15,6 +15,8 @@ import { parsePreview, type PreviewRef } from "../thread/route";
 
 export type AgentTab = "overview" | "threads" | "routines" | "activity" | "settings";
 
+export type AgentMemoryViewMode = "preview" | "edit" | "split";
+
 export type ActivityPeriod = WireActivityPeriod;
 
 /** The activity list's filters. They live in the route, never in view
@@ -45,6 +47,8 @@ export type AgentsRoute =
       routineRunId?: string;
       personalRoutines?: true;
       filters?: ActivityFilters;
+      memoryFile?: string;
+      memoryMode?: AgentMemoryViewMode;
     }
   | { view: "activity"; filters: ActivityFilters }
   /** `traceView` absent = the transcript. */
@@ -57,6 +61,24 @@ export const AGENTS_ACTIVITY: Extract<AgentsRoute, { view: "activity" }> = {
   view: "activity",
   filters: DEFAULT_ACTIVITY_FILTERS,
 };
+
+function memoryParamsFrom(search: string): { memoryFile?: string; memoryMode?: AgentMemoryViewMode } {
+  const params = new URLSearchParams(search);
+  const file = params.get("memory")?.trim();
+  const mode = params.get("mode");
+  return {
+    ...(file ? { memoryFile: file } : {}),
+    ...(mode === "edit" || mode === "split" ? { memoryMode: mode } : {}),
+  };
+}
+
+function memorySearch(memoryFile?: string, memoryMode?: AgentMemoryViewMode): string {
+  const params = new URLSearchParams();
+  if (memoryFile) params.set("memory", memoryFile);
+  if (memoryMode === "edit" || memoryMode === "split") params.set("mode", memoryMode);
+  const query = params.toString();
+  return query === "" ? "" : `?${query}`;
+}
 
 /** The non-default trace view a query names, as route fields. */
 function traceViewFrom(search: string): { traceView?: TraceView } {
@@ -174,7 +196,7 @@ export function parseAgentsRoute(url: string): AgentsRoute | null {
   const agentId = parts[1];
   if (!agentId) return AGENTS_DIRECTORY;
   const rest = parts.slice(2);
-  if (rest.length === 0) return { view: "agent", agentId, tab: "overview" };
+  if (rest.length === 0) return { view: "agent", agentId, tab: "overview", ...memoryParamsFrom(search) };
   const head = rest[0];
   // Threads have one address: /thread/<chatId>. The tab has no per-thread
   // sub-route; an old /threads/<tid> link lands on the list.
@@ -230,7 +252,7 @@ export function agentsRoutePath(route: AgentsRoute): string {
         return route.routineRunId ? `${detail}/runs/${segment(route.routineRunId)}` : detail;
       }
       const base = `/agents/${segment(route.agentId)}`;
-      if (route.tab === "overview") return base;
+      if (route.tab === "overview") return `${base}${memorySearch(route.memoryFile, route.memoryMode)}`;
       if (route.tab === "routines" && route.routineId) return `${base}/routines/${segment(route.routineId)}`;
       if (route.tab === "activity")
         return `${base}/activity${filtersSearch(route.filters ?? DEFAULT_ACTIVITY_FILTERS)}`;

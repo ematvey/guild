@@ -53,7 +53,16 @@ export function routePath(resolved: ChatRoute): string {
               : "/tasks"
         : resolved.agentsPage
           ? resolved.agentsProfileId
-            ? `/agents/${encodeURIComponent(resolved.agentsProfileId)}`
+            ? (() => {
+                const base = `/agents/${encodeURIComponent(resolved.agentsProfileId)}`;
+                const qs = new URLSearchParams();
+                if (resolved.agentsMemoryFile) qs.set("memory", resolved.agentsMemoryFile);
+                if (resolved.agentsMemoryMode === "edit" || resolved.agentsMemoryMode === "split") {
+                  qs.set("mode", resolved.agentsMemoryMode);
+                }
+                const s = qs.toString();
+                return s ? `${base}?${s}` : base;
+              })()
             : "/agents"
           : resolved.connectionsPage
             ? resolved.connectionDetail?.kind === "custom"

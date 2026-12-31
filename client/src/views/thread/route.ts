@@ -45,7 +45,13 @@
 //                              — the Spaces surface (top-level like skills
 //                                and apps). See spaces-route.ts.
 // Back/forward, reloads and deep links all resolve through parseChatRoute.
-import { AGENTS_ACTIVITY, agentsRoutePath, parseAgentsRoute, type AgentsRoute } from "../agents/agents-route";
+import {
+  AGENTS_ACTIVITY,
+  agentsRoutePath,
+  parseAgentsRoute,
+  type AgentMemoryViewMode,
+  type AgentsRoute,
+} from "../agents/agents-route";
 import { clampSkillsRoute, parseSkillsRoute, skillsRoutePath, type SkillsRoute } from "../skills/skills-route";
 import { DEFAULT_ORG_SECTION, canonicalSettings, isOrgSection, isSettingsSection } from "../settings/section-nav";
 import { appsRoutePath, parseAppsRoute, type AppsRoute } from "../apps/apps-route";
@@ -124,6 +130,8 @@ export interface ChatRoute {
   tasksFilter?: Exclude<TasksQuickFilter, "all">;
   agentsPage?: boolean;
   agentsProfileId?: string | null;
+  agentsMemoryFile?: string | null;
+  agentsMemoryMode?: AgentMemoryViewMode;
   searchOpen?: boolean;
   historyFilter?: "chats" | "tasks";
   /** The skills page route, or null when the URL is not a skills one. */
@@ -903,6 +911,10 @@ export const parseChatRoute = (pathname: string, search = "", hash = ""): ChatRo
     ...(tasksRoute.matched && tasksRoute.invalid ? { invalid: true as const } : {}),
     ...(agentsPage ? { agentsPage: true } : {}),
     ...(agentsRoute.matched && agentsRoute.profileId ? { agentsProfileId: agentsRoute.profileId } : {}),
+    ...(agentsPage && query.get("memory")?.trim() ? { agentsMemoryFile: query.get("memory")!.trim() } : {}),
+    ...(agentsPage && (query.get("mode") === "edit" || query.get("mode") === "split")
+      ? { agentsMemoryMode: query.get("mode") as AgentMemoryViewMode }
+      : {}),
     ...(agentsRoute.matched && agentsRoute.invalid ? { invalid: true as const } : {}),
     ...(query.get("search") === "1" ? { searchOpen: true } : {}),
     ...(filter === "chats" || filter === "tasks" ? { historyFilter: filter } : {}),
@@ -1002,6 +1014,8 @@ export interface RoutePatch {
   tasksFilter?: TasksQuickFilter | null;
   agentsPage?: boolean;
   agentsProfileId?: string | null;
+  agentsMemoryFile?: string | null;
+  agentsMemoryMode?: AgentMemoryViewMode | null;
   searchOpen?: boolean;
   historyFilter?: ChatRoute["historyFilter"] | null;
   chatId?: string | null;
@@ -1366,6 +1380,23 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
       : next.agentsPage === true && !route.agentsPage
         ? null
         : (route.agentsProfileId ?? null);
+  const switchedAgentProfile = (agentsProfileId ?? null) !== (route.agentsProfileId ?? null);
+  const agentsMemoryFile = !agentsPage || !agentsProfileId
+    ? null
+    : "agentsMemoryFile" in next
+      ? (next.agentsMemoryFile ?? null)
+      : switchedAgentProfile
+        ? null
+        : (route.agentsMemoryFile ?? null);
+  const agentsMemoryMode: AgentMemoryViewMode | undefined = !agentsPage || !agentsProfileId
+    ? undefined
+    : "agentsMemoryMode" in next
+      ? next.agentsMemoryMode === "edit" || next.agentsMemoryMode === "split"
+        ? next.agentsMemoryMode
+        : undefined
+      : switchedAgentProfile
+        ? undefined
+        : route.agentsMemoryMode;
   const onProjectHome =
     projectId !== null &&
     chatId === null &&
@@ -1498,6 +1529,8 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
     ...(tasksFilter ? { tasksFilter } : {}),
     ...(agentsPage ? { agentsPage: true } : {}),
     ...(agentsProfileId ? { agentsProfileId } : {}),
+    ...(agentsMemoryFile ? { agentsMemoryFile } : {}),
+    ...(agentsMemoryMode ? { agentsMemoryMode } : {}),
     ...(searchOpen ? { searchOpen: true } : {}),
     ...(historyFilter ? { historyFilter } : {}),
     ...(messageSeq !== null ? { messageSeq } : {}),

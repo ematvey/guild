@@ -34,7 +34,8 @@ import { relativeTime } from "../../lib/relative-time";
 import { MessageMarkdown } from "../markdown";
 import type { AgentDreamRun, AgentMemoryFile } from "../org/runtime/runtime-api";
 
-type ViewMode = "preview" | "edit" | "split";
+export type MemoryViewMode = "preview" | "edit" | "split";
+type ViewMode = MemoryViewMode;
 
 function formatBytes(text: string): string {
   const bytes = new TextEncoder().encode(text).length;
@@ -54,6 +55,10 @@ export function AgentMemoryWorkspace({
   loading,
   dreaming,
   isAdmin,
+  selectedPath: controlledSelectedPath,
+  viewMode: controlledViewMode,
+  onSelectPath,
+  onChangeViewMode,
   onSaveFile,
   onDeleteFile,
   onDreamNow,
@@ -64,15 +69,46 @@ export function AgentMemoryWorkspace({
   loading: boolean;
   dreaming: boolean;
   isAdmin: boolean;
+  selectedPath?: string | null;
+  viewMode?: MemoryViewMode;
+  onSelectPath?: (path: string | null) => void;
+  onChangeViewMode?: (mode: MemoryViewMode) => void;
   onSaveFile: (path: string, content: string, title?: string) => Promise<void>;
   onDeleteFile: (path: string) => Promise<void>;
   onDreamNow: () => Promise<void>;
 }) {
   const [filter, setFilter] = useState("");
-  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [localSelectedPath, setLocalSelectedPath] = useState<string | null>(null);
   const [draftContent, setDraftContent] = useState("");
-  const [mode, setMode] = useState<ViewMode>(isAdmin ? "preview" : "preview");
+  const [localMode, setLocalMode] = useState<ViewMode>("preview");
   const [savingFile, setSavingFile] = useState(false);
+
+  const selectedPath = controlledSelectedPath !== undefined ? controlledSelectedPath : localSelectedPath;
+  const setSelectedPath = useCallback(
+    (next: string | null) => {
+      if (onSelectPath) {
+        onSelectPath(next);
+      } else {
+        setLocalSelectedPath(next);
+      }
+    },
+    [onSelectPath],
+  );
+  const mode: ViewMode = controlledViewMode ?? localMode;
+  const setMode = useCallback(
+    (next: ViewMode) => {
+      if (onChangeViewMode) {
+        onChangeViewMode(next);
+      } else {
+        setLocalMode(next);
+      }
+    },
+    [onChangeViewMode],
+  );
+
+  // Retain unsaved drafts per file ID when switching between memory notes so
+  // navigating away and back never silently discards edits.
+  const dirtyDraftsByIdRef = useRef<Map<string, string>>(new Map());
 
   const [deleteTarget, setDeleteTarget] = useState<AgentMemoryFile | null>(null);
   const [deletingFile, setDeletingFile] = useState(false);
@@ -104,24 +140,14 @@ export function AgentMemoryWorkspace({
     );
   }, [sortedFiles, filter]);
 
-  const activeFile = useMemo(
-    () => (selectedPath ? (files.find((f) => f.path === selectedPath) ?? null) : null),
-    [files, selectedPath],
-  );
-
-  // Auto-select MEMORY.md (or first note) when files load or active file is removed.
-  useEffect(() => {
-    if (sortedFiles.length === 0) {
-      setSelectedPath(null);
-      setDraftContent("");
-      return;
+  const activeFile = useMemo(() => {
+    if (sortedFiles.length === 0) return null;
+    if (selectedPath) {
+      const found = files.find((f) => f.path === selectedPath);
+      if (found) return found;
     }
-    if (!selectedPath || !sortedFiles.some((f) => f.path === selectedPath)) {
-      const first = sortedFiles[0]!;
-      setSelectedPath(first.path);
-      setDraftContent(first.content);
-    }
-  }, [sortedFiles, selectedPath]);
+    return sortedFiles[0] ?? null;
+  }, [files, sortedFiles, selectedPath]);
 
   // Sync draft when switching files or receiving fresh server content while clean.
   // Never overwrite an unsaved local draft when live workspace_sync updates arrive.
@@ -131,16 +157,22 @@ export function AgentMemoryWorkspace({
   useEffect(() => {
     if (!activeFile) {
       lastLoadedRef.current = null;
+      setDraftContent("");
       return;
     }
     const prev = lastLoadedRef.current;
     if (!prev || prev.id !== activeFile.id || prev.path !== activeFile.path) {
-      setDraftContent(activeFile.content);
+      if (prev && draftContentRef.current !== prev.content) {
+        dirtyDraftsByIdRef.current.set(prev.id, draftContentRef.current);
+      }
+      const restored = dirtyDraftsByIdRef.current.get(activeFile.id);
+      setDraftContent(restored !== undefined ? restored : activeFile.content);
       lastLoadedRef.current = { id: activeFile.id, path: activeFile.path, content: activeFile.content };
       return;
     }
     if (prev.content !== activeFile.content) {
       if (draftContentRef.current === prev.content) {
+        dirtyDraftsByIdRef.current.delete(activeFile.id);
         setDraftContent(activeFile.content);
       }
       lastLoadedRef.current = { id: activeFile.id, path: activeFile.path, content: activeFile.content };
@@ -154,6 +186,7 @@ export function AgentMemoryWorkspace({
     setSavingFile(true);
     try {
       await onSaveFile(activeFile.path, draftContent, activeFile.title);
+      dirtyDraftsByIdRef.current.delete(activeFile.id);
     } finally {
       setSavingFile(false);
     }
@@ -259,9 +292,8 @@ export function AgentMemoryWorkspace({
                       key={file.id}
                       type="button"
                       onClick={() => {
+                        if (file.path === activeFile?.path) return;
                         setSelectedPath(file.path);
-                        setDraftContent(file.content);
-                        lastLoadedRef.current = { id: file.id, path: file.path, content: file.content };
                       }}
                       className={`group flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 text-left transition-colors ${
                         isSelected

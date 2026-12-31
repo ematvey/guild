@@ -89,7 +89,7 @@ import { useSpaces } from "../spaces/spaces-store";
 import { CompactMarkdownEditor } from "../spaces/editor/CompactMarkdownEditor";
 import { MobileShellHeaderLeading } from "../thread/surfaces/mobile-shell-context";
 import { useWorkProfiles } from "../thread/work-profiles-store";
-import { AgentMemoryWorkspace } from "./AgentMemoryWorkspace";
+import { AgentMemoryWorkspace, type MemoryViewMode } from "./AgentMemoryWorkspace";
 import { SwarmEditorPanel } from "./SwarmEditorPanel";
 
 type AgentHealthStatus = {
@@ -461,14 +461,22 @@ function ToolSwitchRow({
 
 export function AgentsWorkspacePage({
   profileId,
+  memoryFile = null,
+  memoryMode = "preview",
   role,
   onSelectAgent,
+  onSelectMemoryFile,
+  onChangeMemoryMode,
   onOpenChat,
   onOpenExecutors,
 }: {
   profileId: string | null;
+  memoryFile?: string | null;
+  memoryMode?: MemoryViewMode;
   role: string;
   onSelectAgent: (nextProfileId: string | null) => void;
+  onSelectMemoryFile?: (path: string | null) => void;
+  onChangeMemoryMode?: (mode: MemoryViewMode) => void;
   onOpenChat: (chatId: string) => void;
   onOpenExecutors?: () => void;
 }) {
@@ -784,9 +792,6 @@ export function AgentsWorkspacePage({
     const targetProfileId = selectedProfile.id;
     try {
       await upsertProfileMemoryFile(targetProfileId, { path, title, content });
-      if (lastMemoryProfileIdRef.current === targetProfileId) {
-        await refreshMemory(targetProfileId);
-      }
       toast.success(`Saved ${path}.`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not save memory note.");
@@ -798,9 +803,6 @@ export function AgentsWorkspacePage({
     const targetProfileId = selectedProfile.id;
     try {
       await deleteProfileMemoryFile(targetProfileId, path);
-      if (lastMemoryProfileIdRef.current === targetProfileId) {
-        await refreshMemory(targetProfileId);
-      }
       toast.success(`Removed ${path}.`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not delete memory note.");
@@ -813,9 +815,6 @@ export function AgentsWorkspacePage({
     setDreamingProfileId(targetProfileId);
     try {
       const run = await triggerProfileDream(targetProfileId);
-      if (lastMemoryProfileIdRef.current === targetProfileId) {
-        await refreshMemory(targetProfileId);
-      }
       if (run.status === "failed") {
         toast.error("Dream failed", {
           description: run.error || "Memory consolidation failed.",
@@ -1649,6 +1648,10 @@ export function AgentsWorkspacePage({
                 loading={loadingMemory}
                 dreaming={dreaming}
                 isAdmin={isAdmin}
+                selectedPath={memoryFile}
+                viewMode={memoryMode}
+                onSelectPath={onSelectMemoryFile}
+                onChangeViewMode={onChangeMemoryMode}
                 onSaveFile={handleSaveMemoryFile}
                 onDeleteFile={handleDeleteMemoryFile}
                 onDreamNow={handleDreamNow}

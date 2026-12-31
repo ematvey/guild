@@ -1273,7 +1273,7 @@ export function ChannelMessageBody({
               <Icon icon={Task01Icon} className={INLINE_ENTITY_ICON_CLASS} aria-hidden="true" />
               {taskKey && (
                 <span
-                  className={`font-mono text-[0.9em] tabular-nums ${
+                  className={`font-mono text-xs tabular-nums ${
                     taskTitle ? "mr-1 text-muted-foreground" : "text-foreground"
                   }`}
                 >
