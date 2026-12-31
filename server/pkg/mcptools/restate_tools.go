@@ -9,7 +9,6 @@ import (
 
 	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/crypto"
-	"guild.dev/server/pkg/mcp"
 )
 
 func (h *Handler) RestateToolDefinitions(actor *ActorIdentity) []agentloop.ToolDef {
@@ -25,7 +24,7 @@ func (h *Handler) ExecuteRestateTool(ctx context.Context, actor *ActorIdentity, 
 	if (actor.DisableHistoryTools && isHistoryTool(call.Name)) ||
 		(actor.DisableAppTools && isAppTool(call.Name)) ||
 		(actor.DisableSpaceTools && isSpaceTool(call.Name)) ||
-		!mcp.ToolPermitted(actor.ToolAllowlist, actor.ToolDenylist, "guild-tools", call.Name) {
+		!actor.AllowsTool(call.Name) {
 		return agentloop.ToolResult{IsError: true, Content: "Tool is disabled by profile policy."}
 	}
 	var args map[string]any
@@ -46,7 +45,7 @@ func (h *Handler) ExecuteRestateTool(ctx context.Context, actor *ActorIdentity, 
 }
 
 func (h *Handler) RestateToolRequiresApproval(ctx context.Context, actor *ActorIdentity, call agentloop.ToolCall) (bool, bool, error) {
-	if !mcp.ToolPermitted(actor.ToolAllowlist, actor.ToolDenylist, "guild-tools", call.Name) {
+	if !actor.AllowsTool(call.Name) {
 		return false, false, errors.New("tool is disabled by profile policy")
 	}
 	switch call.Name {

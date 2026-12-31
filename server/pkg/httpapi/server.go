@@ -818,6 +818,7 @@ func NewApp(
 					claims.ChatID, claims.OrgID,
 				).Scan(&chatTitle)
 			}
+			var profPolicy runtime.MCPPolicy
 			if claims.ProfileID != "" && rtStore != nil {
 				prof, perr := rtStore.GetProfileByID(r.Context(), claims.ProfileID)
 				if perr != nil || prof == nil || prof.OrgID != claims.OrgID {
@@ -825,9 +826,35 @@ func NewApp(
 				}
 				id.ProfileID = prof.ID
 				id.ProfileLabel = firstNonEmptyStr(chatTitle, prof.Label, prof.Slug)
-				applyProfileMCPPolicyToActor(id, prof.MCPPolicy)
+				profPolicy = prof.MCPPolicy
+				applyProfileMCPPolicyToActor(id, profPolicy)
 			} else if strings.TrimSpace(chatTitle) != "" {
 				id.ProfileLabel = strings.TrimSpace(chatTitle)
+			}
+			if pool != nil && crypto.IsUUID(claims.ChatID) {
+				var reqRaw []byte
+				if crypto.IsUUID(claims.TurnID) {
+					_ = pool.QueryRow(r.Context(),
+						`SELECT request FROM turn_commands WHERE id = $1::uuid AND chat_id = $2::uuid`,
+						claims.TurnID, claims.ChatID,
+					).Scan(&reqRaw)
+				}
+				if len(reqRaw) == 0 {
+					_ = pool.QueryRow(r.Context(),
+						`SELECT request FROM turn_commands WHERE chat_id = $1::uuid AND status = 'running' ORDER BY position DESC LIMIT 1`,
+						claims.ChatID,
+					).Scan(&reqRaw)
+				}
+				if len(reqRaw) > 0 {
+					var admitted restateexec.SubmitRequest
+					if json.Unmarshal(reqRaw, &admitted) == nil && (admitted.ParentToolPolicy != nil || admitted.ChildToolPolicy != nil) {
+						effective := composeWorkerToolPolicy(profPolicy, admitted)
+						id.ToolPolicy = &effective
+						id.DisableHistoryTools = effective.HistoryToolsDisabled()
+						id.DisableAppTools = effective.AppToolsDisabled()
+						id.DisableSpaceTools = effective.SpaceToolsDisabled()
+					}
+				}
 			}
 			if pool != nil && crypto.IsUUID(claims.ChatID) && projectsStore != nil {
 				var pid *string

@@ -571,29 +571,31 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 						}
 					}
 
-					workDir := strings.TrimSpace(runReq.WorkingDir)
-					if workDir == "" {
-						workDir = cfg.DefaultWorkdir
-					}
-					for _, wtRoot := range cfg.WorktreeRoots {
-						cleanWD := filepath.Clean(workDir)
-						if workDir != "" && (cleanWD == wtRoot || strings.HasPrefix(cleanWD, wtRoot+string(filepath.Separator))) {
-							wtDir, wtErr := ensureChatWorktree(runCtx, wtRoot, runReq.ChatID)
-							if wtErr != nil {
-								emitHarnessEvent(requestID, map[string]any{"type": "error", "error": wtErr.Error()}, true)
-								return
-							}
-							if rel, relErr := filepath.Rel(wtRoot, cleanWD); relErr == nil && rel != "." && rel != "" {
-								joined, jErr := safeJoinUnder(wtDir, rel)
-								if jErr != nil {
-									emitHarnessEvent(requestID, map[string]any{"type": "error", "error": jErr.Error()}, true)
+					if !runReq.Isolated {
+						workDir := strings.TrimSpace(runReq.WorkingDir)
+						if workDir == "" {
+							workDir = cfg.DefaultWorkdir
+						}
+						for _, wtRoot := range cfg.WorktreeRoots {
+							cleanWD := filepath.Clean(workDir)
+							if workDir != "" && (cleanWD == wtRoot || strings.HasPrefix(cleanWD, wtRoot+string(filepath.Separator))) {
+								wtDir, wtErr := ensureChatWorktree(runCtx, wtRoot, runReq.ChatID)
+								if wtErr != nil {
+									emitHarnessEvent(requestID, map[string]any{"type": "error", "error": wtErr.Error()}, true)
 									return
 								}
-								runReq.WorkingDir = joined
-							} else {
-								runReq.WorkingDir = wtDir
+								if rel, relErr := filepath.Rel(wtRoot, cleanWD); relErr == nil && rel != "." && rel != "" {
+									joined, jErr := safeJoinUnder(wtDir, rel)
+									if jErr != nil {
+										emitHarnessEvent(requestID, map[string]any{"type": "error", "error": jErr.Error()}, true)
+										return
+									}
+									runReq.WorkingDir = joined
+								} else {
+									runReq.WorkingDir = wtDir
+								}
+								break
 							}
-							break
 						}
 					}
 					res, runErr := sup.RunStream(runCtx, runReq, onEvent, onPerm)

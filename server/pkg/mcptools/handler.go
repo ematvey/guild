@@ -12,6 +12,7 @@ import (
 
 	"guild.dev/server/pkg/access"
 	"guild.dev/server/pkg/apps"
+	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/channels"
 	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/projects"
@@ -44,6 +45,19 @@ type ActorIdentity struct {
 	SpaceRefs           []SpaceRefPrompt
 	ToolAllowlist       []string
 	ToolDenylist        []string
+	ToolPolicy          *agentloop.ToolPolicy
+}
+
+// AllowsTool reports whether actor's effective tool policy permits toolName on
+// the built-in guild-tools server (honoring composed inherited policies when present).
+func (a *ActorIdentity) AllowsTool(toolName string) bool {
+	if a == nil {
+		return false
+	}
+	if a.ToolPolicy != nil {
+		return a.ToolPolicy.Allows("guild-tools", toolName)
+	}
+	return mcp.ToolPermitted(a.ToolAllowlist, a.ToolDenylist, "guild-tools", toolName)
 }
 
 // ActorResolver authenticates an inbound guild-tools HTTP request and returns its ActorIdentity.
@@ -389,7 +403,7 @@ func (h *Handler) handleRPC(w http.ResponseWriter, r *http.Request, actor *Actor
 			writeRPCError(w, req.ID, -32602, fmt.Sprintf("tool %q is disabled by profile policy", params.Name))
 			return
 		}
-		if !mcp.ToolPermitted(actor.ToolAllowlist, actor.ToolDenylist, "guild-tools", params.Name) {
+		if !actor.AllowsTool(params.Name) {
 			writeRPCError(w, req.ID, -32602, fmt.Sprintf("tool %q is not permitted by actor tool policy", params.Name))
 			return
 		}
@@ -628,7 +642,7 @@ func (h *Handler) toolDefinitions(includeHistory, includeApps, includeSpaces boo
 		if actor.External && !isExternalTool(d.Name) {
 			continue
 		}
-		if !mcp.ToolPermitted(actor.ToolAllowlist, actor.ToolDenylist, "guild-tools", d.Name) {
+		if !actor.AllowsTool(d.Name) {
 			continue
 		}
 		defs = append(defs, d)

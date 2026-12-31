@@ -1099,7 +1099,11 @@ func (d *AgentDispatcher) HandleTaskCommentMention(ctx context.Context, ev TaskC
 	// Explicit mentions take precedence over general steering.
 	if swarm, err := d.store.GetTaskSwarmInternal(ctx, ev.OrgID, ev.TaskID); err == nil && len(swarm.Members) > 0 && !swarm.Paused {
 		if mentionedWorkers := matchSwarmMembersInBody(ev.Comment.Body, swarm.Members); len(mentionedWorkers) > 0 {
+			dispatched := make(map[string]struct{}, len(mentionedWorkers))
 			for _, m := range mentionedWorkers {
+				if m.ProfileID != "" {
+					dispatched[m.ProfileID] = struct{}{}
+				}
 				msgCopy := ev.Comment
 				targetID := m.ID
 				go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
@@ -1112,6 +1116,7 @@ func (d *AgentDispatcher) HandleTaskCommentMention(ctx context.Context, ev TaskC
 					PostFinalText:  true,
 				})
 			}
+			d.dispatchCommentWorkflowRules(ctx, ev, dispatched)
 			return
 		}
 		// No explicit swarm handle mentioned: if there is no external @Profile mention,
@@ -1125,6 +1130,10 @@ func (d *AgentDispatcher) HandleTaskCommentMention(ctx context.Context, ev TaskC
 		if !externalMatch {
 			for _, m := range swarm.Members {
 				if m.Role == SwarmRoleLead && m.Status != SwarmStatusPaused && m.Status != SwarmStatusDone {
+					dispatched := map[string]struct{}{}
+					if m.ProfileID != "" {
+						dispatched[m.ProfileID] = struct{}{}
+					}
 					msgCopy := ev.Comment
 					targetID := m.ID
 					go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
@@ -1136,6 +1145,7 @@ func (d *AgentDispatcher) HandleTaskCommentMention(ctx context.Context, ev TaskC
 						TriggerMessage: &msgCopy,
 						PostFinalText:  true,
 					})
+					d.dispatchCommentWorkflowRules(ctx, ev, dispatched)
 					return
 				}
 			}
