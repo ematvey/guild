@@ -510,6 +510,7 @@ func (h *Handler) callChannelTaskUpdate(ctx context.Context, actor *ActorIdentit
 		}
 	}
 	patch := channels.UpdateTaskPatch{
+		AgentInitiated:    true,
 		ActorProfileID:    actor.ProfileID,
 		ActorProfileLabel: actor.ProfileLabel,
 	}

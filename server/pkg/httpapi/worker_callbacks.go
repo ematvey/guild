@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -658,6 +659,30 @@ func joinACPCommandSlice(v any) string {
 	}
 }
 
+// The agy adapter also labels MCP invocations as execute. Only a complete
+// Guild orchestration envelope is a non-shell call. Guild's MCP endpoint
+// enforces turn identity and profile policy when the call runs.
+func isGuildOrchestrationCall(harness, title string, raw any) bool {
+	m, ok := raw.(map[string]any)
+	if !ok || len(m) != 3 || harness != "agy" || m["ServerName"] != "guild" {
+		return false
+	}
+	name, ok := m["ToolName"].(string)
+	if !ok || title != "MCP Tool "+name || !slices.Contains(builtinOrchestrationGuildTools, name) {
+		return false
+	}
+	args, ok := m["Arguments"].(map[string]any)
+	if !ok {
+		return false
+	}
+	for _, key := range []string{"CommandLine", "command", "cmd", "argv", "args", "input"} {
+		if _, found := args[key]; found {
+			return false
+		}
+	}
+	return true
+}
+
 func extractACPCommand(kind string, parsedArgs any) string {
 	return extractACPCommandDepth(kind, parsedArgs, 0)
 }
@@ -708,6 +733,17 @@ func extractACPCommandDepth(kind string, parsedArgs any, depth int) string {
 		return ""
 	}
 	if m, ok := parsedArgs.(map[string]any); ok {
+		// agy emits the complete shell expression as CommandLine. Reject
+		// ambiguous envelopes instead of evaluating a different command.
+		if raw, found := m["CommandLine"]; found {
+			for _, key := range []string{"command", "cmd", "args", "argv", "input"} {
+				if _, ambiguous := m[key]; ambiguous {
+					return ""
+				}
+			}
+			line, _ := raw.(string)
+			return strings.TrimSpace(line)
+		}
 		for _, k := range []string{"command", "cmd"} {
 			if v, exists := m[k]; exists && v != nil {
 				if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
@@ -1119,7 +1155,7 @@ func registerExternalHarnessCallbacks(
 		if execPolicy != nil {
 			cmd := extractACPCommand(permReq.ToolCall.Kind, parsedArgs)
 			denyReason := ""
-			if cmd == "" && strings.EqualFold(strings.TrimSpace(permReq.ToolCall.Kind), "execute") {
+			if cmd == "" && strings.EqualFold(strings.TrimSpace(permReq.ToolCall.Kind), "execute") && !isGuildOrchestrationCall(req.Harness, toolName, parsedArgs) {
 				denyReason = "denied by machine exec policy: unable to parse execute command"
 			} else if cmd != "" {
 				verdict := execPolicy.EvaluateCommand(cmd)
@@ -1528,16 +1564,16 @@ func registerExternalHarnessCallbacks(
 		}
 
 		startPayload := map[string]any{
-			"stream_id":         requestID,
-			"chat_id":           req.ChatID,
-			"harness":           req.Harness,
-			"model":             req.Model,
-			"mode":              req.Mode,
-			"thought_level":     req.ThoughtLevel,
-			"resume_session_id": req.ResumeSessionID,
-			"prompt":            req.Prompt,
-			"fallback_prompt":   req.FallbackPrompt,
-			"attachments":       req.Attachments,
+			"stream_id":           requestID,
+			"chat_id":             req.ChatID,
+			"harness":             req.Harness,
+			"model":               req.Model,
+			"mode":                req.Mode,
+			"thought_level":       req.ThoughtLevel,
+			"resume_session_id":   req.ResumeSessionID,
+			"prompt":              req.Prompt,
+			"fallback_prompt":     req.FallbackPrompt,
+			"attachments":         req.Attachments,
 			"working_dir":         req.WorkingDir,
 			"max_concurrent_runs": maxConcurrentRuns,
 		}
@@ -1564,11 +1600,11 @@ func registerExternalHarnessCallbacks(
 		}
 
 		var (
-			toolOrder   []string
-			toolByID    = make(map[string]*restateexec.ExternalHarnessToolRecord)
-			latestOpts  *acp.SessionOptions
-			latestSID   = req.ResumeSessionID
-			permWG      sync.WaitGroup
+			toolOrder  []string
+			toolByID   = make(map[string]*restateexec.ExternalHarnessToolRecord)
+			latestOpts *acp.SessionOptions
+			latestSID  = req.ResumeSessionID
+			permWG     sync.WaitGroup
 		)
 		defer func() {
 			cancelTurn()
@@ -1593,14 +1629,14 @@ func registerExternalHarnessCallbacks(
 			case <-turnCtx.Done():
 				sendCancelOnce()
 				WriteJSON(w, http.StatusOK, restateexec.ExternalHarnessResult{
-					MachineID:   machineID,
-					SessionID:   latestSID,
-					Model:       req.Model,
-					Mode:        req.Mode,
+					MachineID:    machineID,
+					SessionID:    latestSID,
+					Model:        req.Model,
+					Mode:         req.Mode,
 					ThoughtLevel: req.ThoughtLevel,
-					StopReason:  "cancelled",
-					Interrupted: true,
-					ToolCalls:   collectTools(),
+					StopReason:   "cancelled",
+					Interrupted:  true,
+					ToolCalls:    collectTools(),
 				})
 				return
 

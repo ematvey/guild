@@ -19,6 +19,8 @@ export interface CreateChannelTaskRequest {
   status?: ChannelTaskStatus;
   channel_id?: string | null;
   project_id?: string | null;
+  owner_user_id?: string | null;
+  reviewer_user_id?: string | null;
   assignee_type?: ChannelTaskAssigneeType;
   assignee_id?: string | null;
   parent_task_id?: string | null;
@@ -28,11 +30,14 @@ export interface CreateChannelTaskRequest {
 }
 
 export interface UpdateChannelTaskRequest {
+  expected_claim_version?: number;
   title?: string;
   description?: string;
   status?: ChannelTaskStatus;
   channel_id?: string | null;
   project_id?: string | null;
+  owner_user_id?: string | null;
+  reviewer_user_id?: string | null;
   assignee_type?: ChannelTaskAssigneeType;
   assignee_id?: string | null;
   parent_task_id?: string | null;
@@ -203,7 +208,89 @@ export interface TaskSwarmMember {
   updated_at: string;
 }
 
+export interface SwarmReview {
+  revision: number;
+  can_review: boolean;
+  assignments: Array<{
+    id: string;
+    worker: string;
+    supervisor: string;
+    brief: string;
+    source_assignment: string | null;
+    state: string;
+    result: unknown;
+    acknowledged: boolean;
+    stale_since: number | null;
+  }>;
+  revisions: Array<{
+    revision: number;
+    scope: "lead" | "task" | "worker" | "changes";
+    author: string;
+    message: string;
+    created_at: string;
+    assignment_id: string | null;
+    recipients: Array<{ handle: string; turn: number | null; status: TaskSwarmStatus }>;
+  }>;
+}
+
+export function steerTaskSwarm(
+  taskId: string,
+  scope: "lead" | "task" | "worker",
+  memberId: string | undefined,
+  message: string,
+  revision: number,
+) {
+  return request<{ queued: number }>("POST", `/api/v1/tasks/${encodeURIComponent(taskId)}/swarm/steer`, {
+    scope,
+    member_id: memberId,
+    message,
+    revision,
+  });
+}
+
+export interface SwarmWorkItem {
+  id: string;
+  title: string;
+  body: string;
+  creator: string;
+  owner: string | null;
+  state: "open" | "blocked" | "claimed" | "done";
+  depends_on: string[];
+  result: string | null;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+}
+export interface SwarmArtifactVersion {
+  revision: number;
+  title: string;
+  body: string;
+  evidence: string;
+  author: string;
+  updated_at: string;
+}
+export interface SwarmArtifact extends SwarmArtifactVersion {
+  id: string;
+  kind: "artifact" | "fact" | "decision";
+  versions: SwarmArtifactVersion[];
+  disputes: Array<{
+    id: string;
+    revision: number;
+    body: string;
+    evidence: string;
+    author: string;
+    created_at: string;
+    resolution: string;
+    resolved_by: string;
+    resolved_at: string | null;
+    resolved_revision: number | null;
+    resolution_evidence: string;
+  }>;
+}
 export interface TaskSwarmState {
+  work_items?: SwarmWorkItem[];
+  artifacts?: SwarmArtifact[];
+  review?: SwarmReview;
   task_id: string;
   paused: boolean;
   max_turns: number;
@@ -239,8 +326,10 @@ export async function postTaskComment(
   taskId: string,
   body: string,
   parentCommentId?: string | null,
+  decisionAssignmentId?: string,
 ): Promise<TaskComment> {
-  const payload: { body: string; parent_comment_id?: string } = { body };
+  const payload: { body: string; parent_comment_id?: string; decision_assignment_id?: string } = { body };
+  if (decisionAssignmentId) payload.decision_assignment_id = decisionAssignmentId;
   if (parentCommentId) payload.parent_comment_id = parentCommentId;
   return request<TaskComment>("POST", `/api/v1/tasks/${encodeURIComponent(taskId)}/comments`, payload);
 }
@@ -279,10 +368,14 @@ export async function reviewTask(
   taskId: string,
   action: "approve" | "request_changes",
   feedback?: string,
+  revision?: number,
+  assignmentId?: string,
 ): Promise<ChannelTask> {
   return request<ChannelTask>("POST", `/api/v1/tasks/${encodeURIComponent(taskId)}/review`, {
     action,
     feedback: feedback ?? "",
+    revision,
+    assignment_id: assignmentId,
   });
 }
 

@@ -30,11 +30,11 @@ Product surfaces:
 
 ## 2. Actors
 
-- **Org admin** — granted the admin role by the upstream Identity Provider
+- **Org admin** — granted the admin role by Guild or the upstream Identity Provider
   (`guild-admin` by default); configures workspace settings, Profiles
   (including default Thread and Routine Profiles), Space creation policy
   (`space_creation_policy`) and ingestion/RAG settings, upstream identity
-  providers and SCIM tokens, registry review, org API keys, read-only user/team
+  providers and SCIM tokens, registry review, org API keys, native or read-only external user/team
   directories, usage, and activity surfaces. Provider keys, model routes, spend
   limits, and integrations are managed in Guild Gateway through Control Center.
 - **Org member** — chats, creates and binds chats to projects (each with its
@@ -340,8 +340,7 @@ A browser tab is a full chat client.
   machine) runs tools in the server sandbox.
 
 **PRD-26 — Admin surfaces.**
-Only Guild admins (members holding the configured upstream Identity Provider
-admin role, default `guild-admin`) may open the web Control Center at
+Only Guild admins (native or assigned by the external provider) may open the web Control Center at
 `/control`. Non-admin members are denied access (`403 Forbidden` on Control
 Center API and WebSocket routes, and an access-denied screen in the Control
 Center SPA) and stay in the Work client, which hides Control Center navigation

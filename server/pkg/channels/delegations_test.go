@@ -487,3 +487,64 @@ func TestSupersededFinalReplyLeavesNewTurnWorking(t *testing.T) {
 	}
 	t.Fatal("worker missing")
 }
+
+func TestOpenDecisionSnapshots(t *testing.T) {
+	s, org, user, reader, editor, profile, ch, private := setupTasksFixture(t)
+	ctx := context.Background()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	task, err := s.CreateTask(ctx, org, user, false, ch, channels.CreateTaskInput{Title: "Check", Status: "in_progress"})
+	check(err)
+	lead, err := s.EnsureSwarmLead(ctx, org, task.ID, profile, "")
+	check(err)
+	ask := func() (channels.TaskSwarmMember, string) {
+		t.Helper()
+		w, err := s.AddSwarmMember(ctx, org, task.ID, channels.AddSwarmMemberInput{ProfileID: profile, SupervisorID: lead.ID, Brief: "Review"})
+		check(err)
+		comment, err := s.AskDecision(ctx, org, task.ID, w.ID, w.DelegationID, "Include trials?")
+		check(err)
+		return w, comment
+	}
+	snapshot := func(viewer, channel string, want int) []channels.TaskDecision {
+		t.Helper()
+		rows, err := s.ListVisibleTasks(ctx, org, viewer, false, channels.ListTasksFilter{ChannelID: channel})
+		check(err)
+		if len(rows) != 1 || rows[0].ID != task.ID || rows[0].Status != "in_progress" || len(rows[0].OpenDecisions) != want {
+			t.Fatalf("expected %d questions on in-progress task, got %+v", want, rows)
+		}
+		return rows[0].OpenDecisions
+	}
+	w, comment := ask()
+	snapshot(reader, "", 0)
+	q := snapshot(editor, "", 1)[0]
+	if q.AssignmentID != w.DelegationID || q.CommentID != comment || q.WorkerHandle != w.Handle || q.CreatedAt.IsZero() || q.Body != "Include trials?" {
+		t.Fatalf("bad projection: %+v", q)
+	}
+	if _, err := s.PostTaskCommentThreaded(ctx, org, reader, false, task.ID, "Yes", comment); err == nil {
+		t.Fatal("reader resolved decision")
+	}
+	other, second := ask()
+	snapshot(editor, ch, 2)
+	_, err = s.PostTaskCommentThreaded(ctx, org, editor, false, task.ID, "No", comment)
+	check(err)
+	if q := snapshot(user, "", 1)[0]; q.CommentID != second {
+		t.Fatalf("wrong question remaining: %+v", q)
+	}
+	_, err = s.SetSwarmMemberStatus(ctx, org, user, false, task.ID, other.ID, "done")
+	check(err)
+	snapshot(user, ch, 0)
+	task, err = s.CreateTask(ctx, org, user, false, private, channels.CreateTaskInput{Title: "Private", Status: "in_progress"})
+	check(err)
+	lead, err = s.EnsureSwarmLead(ctx, org, task.ID, profile, "")
+	check(err)
+	ask()
+	rows, err := s.ListVisibleTasks(ctx, org, reader, false, channels.ListTasksFilter{})
+	check(err)
+	if len(rows) != 1 || rows[0].ID == task.ID || len(rows[0].OpenDecisions) != 0 {
+		t.Fatalf("private decision visible: %+v", rows)
+	}
+}

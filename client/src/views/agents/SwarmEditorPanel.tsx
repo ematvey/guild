@@ -61,7 +61,7 @@ const SWARM_INSPECTOR_WIDTH_KEY = "guild:swarm-inspector-width";
 const DEFAULT_INSPECTOR_WIDTH = 288;
 const MIN_INSPECTOR_WIDTH = 240;
 const MAX_INSPECTOR_WIDTH = 440;
-const DEFAULT_MAX_TURNS = 30;
+const DEFAULT_MAX_TURNS = 0;
 
 function readInspectorWidth(): number {
   try {
@@ -400,8 +400,8 @@ export function SwarmEditorPanel({
 
   const availableParticipants = useMemo(() => {
     const chosen = new Set(draft.participant_profile_ids);
-    return allAgents.filter((a) => !chosen.has(a.id));
-  }, [allAgents, draft.participant_profile_ids]);
+    return allAgents.filter((a) => a.id !== draft.lead_profile_id && !chosen.has(a.id));
+  }, [allAgents, draft.lead_profile_id, draft.participant_profile_ids]);
 
   const selectedExecutor = useMemo(
     () => findSwarmExecutor(executors, draft.machine_pool),
@@ -475,6 +475,10 @@ export function SwarmEditorPanel({
       }
       if (!nextDraft.lead_profile_id) {
         toast.error("A Swarm Lead is required.");
+        return;
+      }
+      if (!nextDraft.participant_profile_ids.some((id) => id !== nextDraft.lead_profile_id)) {
+        toast.error("Add at least one agent besides the lead.");
         return;
       }
       const normalizedTurns =
@@ -915,9 +919,7 @@ export function SwarmEditorPanel({
               </div>
 
               {selectedParticipants.length === 0 ? (
-                <p className="py-1.5 text-xs text-muted-foreground/75">
-                  Add agents that the Swarm Lead is authorized to spawn in any order or count.
-                </p>
+                <p className="py-1.5 text-xs text-muted-foreground/75">Add at least one agent besides the lead.</p>
               ) : (
                 <div className="divide-y divide-border/35">
                   {selectedParticipants.map((agent) => {
@@ -979,7 +981,7 @@ export function SwarmEditorPanel({
             <section className="space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium text-muted-foreground">Coordination Instructions</span>
-                <span className="text-xs text-muted-foreground/60">Injected into Swarm Lead</span>
+                <span className="text-xs text-muted-foreground/60">Shared with the Lead</span>
               </div>
               <CompactMarkdownEditor
                 docKey={`swarm:${isCreating ? "new" : (swarm?.id ?? "unknown")}`}
@@ -1157,15 +1159,15 @@ export function SwarmEditorPanel({
 
               <PropertyRow
                 label="Turn budget"
-                title="Maximum coordination turns the Swarm Lead may take on a single task"
+                title="Optional total turns for the whole Task. Leave blank for unlimited turns."
               >
                 <div className="flex items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-accent/30">
                   <input
                     type="number"
-                    min={1}
-                    max={500}
+                    min={0}
                     step={1}
-                    value={draft.max_turns}
+                    value={draft.max_turns || ""}
+                    placeholder="Unlimited"
                     disabled={!isAdmin}
                     onChange={(e) => {
                       const raw = e.target.value;
@@ -1177,7 +1179,7 @@ export function SwarmEditorPanel({
                       if (Number.isFinite(parsed)) {
                         setDraft((prev) => ({
                           ...prev,
-                          max_turns: Math.max(1, Math.min(500, parsed)),
+                          max_turns: Math.max(0, parsed),
                         }));
                       }
                     }}
@@ -1207,9 +1209,7 @@ export function SwarmEditorPanel({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete swarm?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This permanently deletes &ldquo;{swarm?.label}&rdquo; and its coordination configuration.
-            </AlertDialogDescription>
+            <AlertDialogDescription>This permanently deletes &ldquo;{swarm?.label}&rdquo;.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>

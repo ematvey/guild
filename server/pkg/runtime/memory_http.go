@@ -3,6 +3,7 @@ package runtime
 import (
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"guild.dev/server/pkg/auth"
 	"guild.dev/server/pkg/crypto"
@@ -82,15 +83,22 @@ func (h *Handler) handleUpsertProfileMemoryFile(w http.ResponseWriter, r *http.R
 		return
 	}
 	var body struct {
-		Path    string `json:"path"`
-		Title   string `json:"title"`
-		Content string `json:"content"`
+		Path     string    `json:"path"`
+		FileID   string    `json:"file_id"`
+		Expected time.Time `json:"expected_updated_at"`
+		Title    string    `json:"title"`
+		Content  string    `json:"content"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, ErrBadRequest("invalid json body"))
 		return
 	}
-	file, err := h.store.UpsertAgentMemoryFile(r.Context(), user.OrgID, profile.ID, body.Path, body.Title, body.Content, "user")
+	var file *AgentMemoryFile
+	if body.FileID != "" || !body.Expected.IsZero() {
+		file, err = h.store.UpdateReviewedMemory(r.Context(), user.OrgID, profile.ID, body.FileID, body.Path, body.Content, body.Expected)
+	} else {
+		file, err = h.store.UpsertAgentMemoryFile(r.Context(), user.OrgID, profile.ID, body.Path, body.Title, body.Content, "user")
+	}
 	if err != nil {
 		writeErr(w, err)
 		return

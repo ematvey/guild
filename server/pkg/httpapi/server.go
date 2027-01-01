@@ -1144,7 +1144,7 @@ func NewApp(
 		if err != nil {
 			return nil, false, err
 		}
-		swarmState, err := channelsStore.GetTaskSwarmInternal(ctx, orgID, taskID)
+		swarmState, err := channelsStore.GetTaskSwarm(ctx, orgID, userID, isAdmin, taskID)
 		if err != nil {
 			return nil, false, err
 		}
@@ -1282,8 +1282,10 @@ func NewApp(
 	authHandler.RegisterRoutes(apiMux)
 	mcpOAuthHandler := newMCPOAuthHandler(pool, authStore, cfg, logger)
 	mcpOAuthHandler.RegisterMemberRoutes(apiMux, authHandler.RequireUser)
-	scimHandler.RegisterRoutes(apiMux)
-	registerSCIMAdminRoutes(apiMux, scimStore, cfg, authHandler.RequireAdmin, onAdminIdentityChange)
+	if !cfg.NativeDirectory {
+		scimHandler.RegisterRoutes(apiMux)
+		registerSCIMAdminRoutes(apiMux, scimStore, cfg, authHandler.RequireAdmin, onAdminIdentityChange)
+	}
 	orgHandler.RegisterRoutes(apiMux)
 	rtHandler.RegisterRoutes(apiMux, authHandler.RequireUser, authHandler.RequireAdmin, requireAutomationOrUser)
 	accessHandler.RegisterRoutes(apiMux)
@@ -2194,7 +2196,7 @@ var builtinOrchestrationGuildTools = []string{
 	"channel_task_claim",
 	"channel_task_update",
 	"task_swarm_roster",
-	"task_swarm_assignment",
+	"task_swarm_assignment", "task_swarm_collaborate",
 	"task_swarm_spawn_worker",
 	"task_swarm_post",
 	"task_swarm_read",

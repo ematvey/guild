@@ -25,8 +25,8 @@ const (
 )
 
 var (
-	reNonceHex  = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
-	reReturnTo  = regexp.MustCompile(`^(?:/org|/settings|/control|/oauth/mcp/start|/oauth/authorize)(?:[/?]|$)`)
+	reNonceHex = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+	reReturnTo = regexp.MustCompile(`^(?:/org|/settings|/control|/oauth/mcp/start|/oauth/authorize)(?:[/?]|$)`)
 )
 
 type oidcStateClaims struct {
@@ -88,21 +88,25 @@ func (h *Handler) Store() *Store { return h.store }
 // Recheck exposes the underlying IDPRecheck service.
 func (h *Handler) Recheck() *IDPRecheck { return h.recheck }
 
-// RegisterRoutes attaches all auth, pairing, API key, identity provider, and read-only admin user/team routes.
+// RegisterRoutes attaches all auth, pairing, API key, identity provider, and directory routes.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	// Multi-provider discovery & OIDC SSO
 	mux.HandleFunc("GET /api/v1/auth/providers", h.handlePublicAuthProviders)
-	mux.HandleFunc("GET /api/v1/auth/oidc/status", h.handleOIDCStatus)
-	mux.HandleFunc("GET /api/v1/auth/oidc/login", h.handleOIDCLogin)
-	mux.HandleFunc("GET /api/v1/auth/oidc/callback", h.handleOIDCCallback)
+	if h.cfg != nil && h.cfg.NativeDirectory {
+		h.registerNativeRoutes(mux)
+	} else {
+		mux.HandleFunc("GET /api/v1/auth/oidc/status", h.handleOIDCStatus)
+		mux.HandleFunc("GET /api/v1/auth/oidc/login", h.handleOIDCLogin)
+		mux.HandleFunc("GET /api/v1/auth/oidc/callback", h.handleOIDCCallback)
 
-	// SAML 2.0 Service Provider
-	mux.HandleFunc("GET /api/v1/auth/saml/metadata", h.handleSAMLMetadata)
-	mux.HandleFunc("GET /api/v1/auth/saml/login", h.handleSAMLLogin)
-	mux.HandleFunc("POST /api/v1/auth/saml/acs", h.handleSAMLACS)
+		// SAML 2.0 Service Provider
+		mux.HandleFunc("GET /api/v1/auth/saml/metadata", h.handleSAMLMetadata)
+		mux.HandleFunc("GET /api/v1/auth/saml/login", h.handleSAMLLogin)
+		mux.HandleFunc("POST /api/v1/auth/saml/acs", h.handleSAMLACS)
 
-	// Admin identity provider CRUD & connectivity test
-	h.RegisterAdminProviderRoutes(mux)
+		// Admin identity provider CRUD & connectivity test
+		h.RegisterAdminProviderRoutes(mux)
+	}
 
 	// Sessions
 	mux.Handle("GET /api/v1/auth/me", h.RequireUser(http.HandlerFunc(h.handleMe)))
@@ -128,11 +132,14 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/admin/api-keys", h.RequireAdminSession(http.HandlerFunc(h.handleCreateOrgAPIKey)))
 	mux.Handle("DELETE /api/v1/admin/api-keys/{id}", h.RequireAdminSession(http.HandlerFunc(h.handleDeleteOrgAPIKey)))
 
-	// Read-only Admin Users & Teams (identity provider owns membership)
+	// Directory queries
 	mux.Handle("GET /api/v1/admin/users", h.RequireAdmin(http.HandlerFunc(h.handleListUsers)))
 	mux.Handle("GET /api/v1/admin/teams", h.RequireAdmin(http.HandlerFunc(h.handleListTeams)))
 	mux.Handle("GET /api/v1/admin/teams/{id}/members", h.RequireAdmin(http.HandlerFunc(h.handleListTeamMembers)))
 
+	if h.cfg != nil && h.cfg.NativeDirectory {
+		return
+	}
 	idpOwnsUsers := h.RequireAdmin(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, errMethodNotAllowed("identity provider owns user accounts and admin roles; manage users in your identity provider"))
 	}))
@@ -275,6 +282,10 @@ func bearerToken(r *http.Request) (string, error) {
 // ---------- Public Providers & OIDC SSO ----------
 
 func (h *Handler) handlePublicAuthProviders(w http.ResponseWriter, r *http.Request) {
+	if h.cfg.NativeDirectory {
+		writeJSON(w, 200, map[string]any{"native": true, "providers": []any{}})
+		return
+	}
 	orgID, err := h.store.EnsureDefaultOrg(r.Context(), h.cfg.OrgName)
 	if err != nil {
 		writeError(w, errInternal("failed to resolve default organization"))
@@ -595,18 +606,18 @@ func (h *Handler) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		EmailUnverified:           emailUnverified,
 		AllowLegacyManagedUpgrade: resolved.Provider.Source == ProviderSourceEnv,
 		DisplayName:               displayName,
-		AvatarURL:             avatarURL,
-		GivenName:             givenName,
-		FamilyName:            familyName,
-		Role:                  role,
-		OIDCRoles:             oidcRoles,
-		Groups:                groups,
-		HasGroups:             hasGroups,
-		TokenEndpoint:         disc.TokenEndpoint,
-		EncryptedRefreshToken: encRefresh,
-		ProviderKey:           oidcCfg.ProviderKey(),
-		EncryptedIDToken:      encIDToken,
-		IDTokenExpiresAt:      idClaims.ExpiresAt,
+		AvatarURL:                 avatarURL,
+		GivenName:                 givenName,
+		FamilyName:                familyName,
+		Role:                      role,
+		OIDCRoles:                 oidcRoles,
+		Groups:                    groups,
+		HasGroups:                 hasGroups,
+		TokenEndpoint:             disc.TokenEndpoint,
+		EncryptedRefreshToken:     encRefresh,
+		ProviderKey:               oidcCfg.ProviderKey(),
+		EncryptedIDToken:          encIDToken,
+		IDTokenExpiresAt:          idClaims.ExpiresAt,
 	})
 	if err != nil {
 		writeError(w, err)
@@ -1115,7 +1126,7 @@ func (h *Handler) handleDeleteOrgAPIKey(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
-// ---------- Read-Only Admin Users & Teams ----------
+// ---------- Admin Users & Teams ----------
 
 func (h *Handler) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	admin := UserFromContext(r.Context())
@@ -1124,7 +1135,7 @@ func (h *Handler) handleListUsers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errInternal("failed to list users"))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"users": users})
+	writeJSON(w, http.StatusOK, map[string]any{"users": users, "native": h.cfg != nil && h.cfg.NativeDirectory})
 }
 
 func (h *Handler) handleListTeams(w http.ResponseWriter, r *http.Request) {
@@ -1134,7 +1145,7 @@ func (h *Handler) handleListTeams(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errInternal("failed to list teams"))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"teams": teams})
+	writeJSON(w, http.StatusOK, map[string]any{"teams": teams, "native": h.cfg != nil && h.cfg.NativeDirectory})
 }
 
 func (h *Handler) handleListTeamMembers(w http.ResponseWriter, r *http.Request) {
@@ -1189,8 +1200,8 @@ func verifyBrowserNonce(r *http.Request, expected string) error {
 const maxAvatarURLLength = 2048
 
 var blockedMetadataPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("169.254.0.0/16"),   // IPv4 link-local & cloud IMDS (169.254.169.254)
-	netip.MustParsePrefix("fe80::/10"),        // IPv6 link-local
+	netip.MustParsePrefix("169.254.0.0/16"),    // IPv4 link-local & cloud IMDS (169.254.169.254)
+	netip.MustParsePrefix("fe80::/10"),         // IPv6 link-local
 	netip.MustParsePrefix("fd00:ec2::254/128"), // AWS EC2 IPv6 IMDS
 }
 

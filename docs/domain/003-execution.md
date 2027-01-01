@@ -159,12 +159,14 @@ ID, brief, optional JSON Schema, result, and acknowledgement. A Turn can
 end while the assignment remains open. A supervisor can start a permitted
 participant, pause or retire its subtree, and continue a worker after
 acknowledgement. Profile invocation rules and Team access apply at spawn
-and continuation. A blocked Task suppresses dispatch and retains the roster.
+and continuation. Task status describes the outcome. It does not control the roster or running Turns.
 
 A worker uses `task_swarm_assignment` to list work, ask a public question,
 or submit a result. A Member with Task write access answers by replying to
 the question on the Task Message Board. The reply wakes the requesting
-worker. A decision does not grant Tool approval. A worker waits for active
+worker. An explicit decision answer names the assignment and question.
+Only the first answer succeeds. A stale explicit answer posts no comment.
+A decision does not grant Tool approval. A worker waits for active
 native children, human answers, and acknowledgement of child results before
 submission. An external worker without the assignment tool can submit the assignment ID
 and result as a JSON object in its final reply. Only the currently working
@@ -172,6 +174,7 @@ Turn can settle the assignment through a final reply. Progress text leaves work 
 A rejected result leaves the assignment open. Only the direct
 supervisor can acknowledge it. Guild retries missed start and result
 notifications, interrupted assignments after resume, and pending human answers.
+Resuming a swarm or a member dispatches queued instructions, answers and unread results immediately. The recovery sweep retries missed dispatches.
 After resume, the interrupted Turn cannot complete the idle worker or its replacement.
 Retirement cannot acknowledge a descendant's unread result. A cancellation
 inside a retired subtree needs no acknowledgement from its retired supervisor.
@@ -186,6 +189,54 @@ repository. An isolated request cannot select another directory.
 The runner keeps the branch and checkout for the Thread across Turns.
 A handoff to a fresh worker carries the selected result and commit reference.
 Local edits and provider sessions remain on the originating Machine.
+
+### Task assignment and activity
+
+A Task can go directly to an individual Profile or to a Swarm. A Swarm has
+a Lead and at least one other distinct Profile. Its roster and instructions
+guide how the Lead involves participants. A Task keeps a single chronological
+timeline of comments and events, including agent messages, decisions,
+assignment changes and status changes. A human comment can wake the Lead in any
+column, including Done, without reopening the Task. Mentions, direct messages,
+and results reach their recipients regardless of Task status. Explicit pause,
+retirement, reassignment and deletion control execution.
+
+A Member can read a decision on the Task without changing the Profile.
+An administrator can review and edit a public reply to a worker before saving
+it as a shared topic note. Only the approved text enters Profile memory.
+
+### Collaboration inside a Task
+
+A message or direct reply needs no new assignment. Workers can discover and claim Task-local work, add dependencies on existing items, transfer ownership to a teammate and record results. Failed or retired owners release unfinished items. Ownership of a work item grants no additional permissions.
+
+The Task holds versioned text artifacts, facts and decisions with evidence references. A writer supplies the current revision to amend one. Disputes identify the contested version and retain counterevidence. Only the Lead resolves a dispute, against the latest revision. The Task cannot enter review or complete while shared work or disputes remain open. The Task detail stream carries this state, including previous versions and agent activity. Task readers can see this shared material. Agents must keep restricted information out of it.
+
+After a server restart, the Swarm monitor reconciles a hosted member only when the latest run for the same chat, profile and user started after the member claimed its Turn and finished successfully. The Turn number guards against a concurrent resume. Pending direct messages wake the member without publishing their contents on the Task board.
+
+### Steering and human review
+
+A Member with Task write access can address the Lead, one active worker, or
+the entire Task. Each instruction records the author, text, scope, revision,
+and intended recipients. A paused recipient keeps its queued instruction.
+The next Turn claim takes queued instructions in revision order. Its Turn
+number records that handoff. It does not assert compliance. A worker cannot
+submit a result while a new instruction waits for its next Turn. A new
+worker inherits Task-wide instructions on its first Turn.
+
+The Task detail snapshot shows writers each assignment, its supervisor,
+source assignment, result, acknowledgement and applicable revisions. The
+peer roster excludes this review data. Task-wide steering marks earlier
+completed results stale. Worker steering affects that worker's earlier
+results. A request for changes can identify one completed assignment for
+the Lead to revisit. A stale result stays available for comparison. The
+reviewer requests fresh work or records why the earlier evidence still
+applies. Independent verification requirements still apply.
+
+Agents can keep working during review. Changes to shared work or artifacts advance the review revision. Review uses the revision of the evidence displayed to the reviewer. A
+concurrent submission, acknowledgement or instruction invalidates that
+version. The review comment and Task state change commit together.
+An acknowledgement records receipt by a supervisor. A human decision
+and an approval to execute a Tool remain separate.
 
 ## Routines
 
@@ -237,3 +288,14 @@ and tells the model to inspect it with `exec` and shell tools such as `grep`,
 the model, and the loop adds an advisory context message when the same tool
 call repeats three, five, or eight times. Each attachment may contain up to 64 MiB.
 Local project folders stay on their owner's paired Machine; the Project keeps only the link to the approved root.
+
+### External harness permissions
+
+The agy adapter labels shell execution and MCP calls as execute requests.
+Guild recognizes a structured Guild orchestration call by its server, registered
+tool, matching title and argument object. These calls follow the MCP permission
+path. Unknown execute requests without a parseable command fail closed.
+An empty final response in a channel or task comment carries no claim of success.
+
+A cancelled lead Turn records a failure only when its claim transitions to failed.
+Pause and retirement retain their committed status and do not emit a task failure.

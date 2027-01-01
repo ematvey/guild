@@ -147,9 +147,31 @@ fn present_task_link<'de, D: serde::Deserializer<'de>>(
     Option::<Uuid>::deserialize(d).map(Some)
 }
 
+/// An unanswered public question on an active swarm assignment.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TaskDecision {
+    pub assignment_id: Uuid,
+    pub comment_id: Uuid,
+    pub worker_handle: String,
+    pub body: String,
+    pub created_at: String,
+}
+
 /// One task on a Channel's or org's shared task board.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ChannelTask {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_unavailable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_unavailable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_user_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_user_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_label: Option<String>,
     pub id: Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_number: Option<u64>,
@@ -185,6 +207,8 @@ pub struct ChannelTask {
     pub swarm_paused: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swarm_failed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_decisions: Option<Vec<TaskDecision>>,
     pub channel_id: Option<String>,
     pub project_id: Option<String>,
     pub title: String,
@@ -616,6 +640,8 @@ pub enum WsServerMsg {
         providers: Vec<serde_json::Value>,
         scim_tokens: Vec<serde_json::Value>,
         scim_base_url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        directory: Option<serde_json::Value>,
     },
     /// One chat's tree facts for its header: sent inside the chat's sync
     /// bracket and whenever its title, run status, parent or flags change.

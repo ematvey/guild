@@ -19,7 +19,7 @@ func TestSwarmTaskAssignmentMonotonicInstanceSlugAndMaxTurns(t *testing.T) {
 		Label:                 "Delivery Swarm",
 		Description:           "Coordinates end-to-end feature delivery.",
 		LeadProfileID:         &profileID,
-		ParticipantProfileIDs: []string{profileID},
+		ParticipantProfileIDs: []string{taskParticipantID},
 		Instructions:          "Split work into design, implementation, and verification.",
 		MaxTurns:              55,
 	})
@@ -188,7 +188,7 @@ func TestSwarmAutoDispatchSpawnsTaskSpecificLead(t *testing.T) {
 		Label:                 "QA Swarm",
 		Description:           "Automated verification squad.",
 		LeadProfileID:         &profileID,
-		ParticipantProfileIDs: []string{profileID},
+		ParticipantProfileIDs: []string{taskParticipantID},
 		Instructions:          "Coordinate test execution across workers.",
 		MaxTurns:              25,
 	})

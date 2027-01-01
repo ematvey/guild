@@ -365,7 +365,7 @@ Guild HTTP API routes live under `/api/v1` (with `/api/v1/work` and
 and the package handlers:
 
 - Health: `GET /api/v1/health`.
-- Auth and identity (upstream OIDC 1.0, SAML 2.0, and SCIM 2.0):
+- Auth and identity (native `POST /api/v1/auth/login` or upstream OIDC 1.0, SAML 2.0, and SCIM 2.0):
   `/api/v1/auth/providers`, `/api/v1/auth/oidc/{status,login,callback}`,
   `/api/v1/auth/saml/{metadata,login,acs}`,
   `/api/v1/auth/{me,refresh,logout,pair,pairing-tokens*}`,
@@ -375,7 +375,7 @@ and the package handlers:
 - Organization and Control Center admin: `/api/v1/org*` (workspace name, logo,
   remote-image policy, settings), `/api/v1/org/harnesses*`,
   `/api/v1/org/profiles*`, `/api/v1/admin/api-keys*`,
-  `/api/v1/admin/approval-policy-prompt`, read-only Identity-Provider-synced
+  `/api/v1/admin/approval-policy-prompt`, native admin session writes and external read-only access to
   `/api/v1/admin/{users,teams,teams/{id}/members}`.
 - Profiles: `GET /api/v1/profiles` (Work Profile picker filtered by role).
 - Threads and Turns: `POST|GET /api/v1/threads`, `GET /api/v1/threads/search`,

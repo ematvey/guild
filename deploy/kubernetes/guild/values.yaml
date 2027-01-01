@@ -1,3 +1,6 @@
+# Directory authority. Native mode reads bootstrap credentials from the server Secret.
+identityMode: external
+
 image: ""
 guild:
   replicas: 1

@@ -38,6 +38,7 @@ var (
 
 // TaskSwarmMember is one agent in a Task's Swarm Roster (Lead or Worker).
 type TaskSwarmMember struct {
+	Steering              string     `json:"-"`
 	OutputContract        string     `json:"-"`
 	DecisionAnswer        string     `json:"-"`
 	DestinationMachine    string     `json:"-"`
@@ -72,6 +73,9 @@ type TaskSwarmMember struct {
 
 // TaskSwarmState is the full Swarm Roster + controls snapshot for a Task.
 type TaskSwarmState struct {
+	WorkItems  json.RawMessage   `json:"work_items"`
+	Artifacts  json.RawMessage   `json:"artifacts"`
+	Review     json.RawMessage   `json:"review,omitempty"`
 	TaskID     string            `json:"task_id"`
 	Paused     bool              `json:"paused"`
 	MaxTurns   int               `json:"max_turns"`
@@ -231,10 +235,20 @@ func isValidSwarmStatus(status string) bool {
 
 // GetTaskSwarm returns the Swarm Roster and state for taskID after verifying read access.
 func (s *Store) GetTaskSwarm(ctx context.Context, orgID, userID string, isAdmin bool, taskID string) (TaskSwarmState, error) {
-	if _, err := s.GetTaskByID(ctx, orgID, userID, isAdmin, taskID); err != nil {
+	task, err := s.GetTaskByID(ctx, orgID, userID, isAdmin, taskID)
+	if err != nil {
 		return TaskSwarmState{}, err
 	}
-	return s.GetTaskSwarmInternal(ctx, orgID, taskID)
+	state, err := s.GetTaskSwarmInternal(ctx, orgID, taskID)
+	if err != nil {
+		return TaskSwarmState{}, err
+	}
+	if s.CheckTaskWritePermission(ctx, orgID, userID, isAdmin, task) == nil {
+		if err := s.loadSwarmReview(ctx, orgID, taskID, userID, &state); err != nil {
+			return TaskSwarmState{}, err
+		}
+	}
+	return state, nil
 }
 
 // GetTaskSwarmInternal returns the Swarm Roster and state for taskID without user ACL checks
@@ -246,11 +260,11 @@ func (s *Store) GetTaskSwarmInternal(ctx context.Context, orgID, taskID string) 
 		Members:  make([]TaskSwarmMember, 0),
 	}
 	if err := s.pool.QueryRow(ctx,
-		`SELECT swarm_paused, swarm_max_turns
+		`SELECT swarm_paused, swarm_max_turns, `+workSnapshotSQL+`, `+artifactSnapshotSQL+`
 		 FROM channel_tasks
 		 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
 		taskID, orgID,
-	).Scan(&state.Paused, &state.MaxTurns); err != nil {
+	).Scan(&state.Paused, &state.MaxTurns, &state.WorkItems, &state.Artifacts); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return TaskSwarmState{}, errNotFound("no such task")
 		}
@@ -523,7 +537,7 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 			var allowed bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM task_swarm_members m JOIN channel_tasks t ON t.id=m.task_id
  WHERE m.org_id=$1 AND m.task_id=$2 AND m.id=$3 AND m.status IN ('working','idle')
- AND NOT t.swarm_paused AND t.status NOT IN ('done','blocked','cancelled')
+ AND NOT t.swarm_paused
  AND (t.assignee_type IS DISTINCT FROM 'swarm' OR EXISTS(SELECT 1 FROM agent_swarms a WHERE a.id=t.assignee_id AND a.org_id=t.org_id AND $4=ANY(a.participant_profile_ids))))`, orgID, taskID, in.SupervisorID, prof.ID).Scan(&allowed); err != nil {
 				return err
 			}
@@ -562,15 +576,7 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 		if chatIDPtr != nil && threadTitle != "" {
 			combined := formatSwarmChatTitle(handle, threadTitle)
 			if _, err := tx.Exec(ctx,
-				`UPDATE chats
-				 SET title = CASE
-				       WHEN COALESCE(title, '') = '' THEN $3
-				       WHEN position($5 in title) > 0 THEN split_part(title, $5, 1) || $5 || $4
-				       WHEN lower(title) = lower($4) THEN $3
-				       ELSE title || $5 || $4
-				     END,
-				     updated_at = now()
-				 WHERE id = $1 AND org_id = $2`,
+				setSwarmChatTitleSQL,
 				*chatIDPtr, orgID, combined, threadTitle, swarmThreadTitleSeparator,
 			); err != nil {
 				return err
@@ -609,6 +615,15 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 	return created, nil
 }
 
+const setSwarmChatTitleSQL = `UPDATE chats
+		 SET title = CASE
+		       WHEN COALESCE(title, '') = '' THEN $3
+		       WHEN position($5 in title) > 0 THEN split_part(title, $5, 1) || $5 || $4
+		       WHEN lower(title) = lower($4) THEN $3
+		       ELSE title || $5 || $4
+		     END
+		 WHERE id = $1 AND org_id = $2`
+
 // SetSwarmChatThreadTitle stores a spawner-provided thread title alongside the
 // worker's monotonic instance handle on chats.title so thread provenance headers
 // can display both the handle and the distinct subtitle.
@@ -619,15 +634,7 @@ func (s *Store) SetSwarmChatThreadTitle(ctx context.Context, orgID, chatID, memb
 	}
 	combined := formatSwarmChatTitle(handle, title)
 	_, err := s.pool.Exec(ctx,
-		`UPDATE chats
-		 SET title = CASE
-		       WHEN COALESCE(title, '') = '' THEN $3
-		       WHEN position($5 in title) > 0 THEN split_part(title, $5, 1) || $5 || $4
-		       WHEN lower(title) = lower($4) THEN $3
-		       ELSE title || $5 || $4
-		     END,
-		     updated_at = now()
-		 WHERE id = $1 AND org_id = $2`,
+		setSwarmChatTitleSQL,
 		chatID, orgID, combined, title, swarmThreadTitleSeparator,
 	)
 	if err == nil && memberID != "" {
@@ -692,6 +699,10 @@ func (s *Store) ClaimSwarmMemberForTurn(ctx context.Context, orgID, taskID, memb
 // 'working' while persisting the invoking caller's identity on the claim so
 // restart recovery retries under the same principal.
 func (s *Store) ClaimSwarmMemberForTurnWithCaller(ctx context.Context, orgID, taskID, memberID, callerUserID string, callerIsAdmin bool) (*TaskSwarmMember, bool, error) {
+	return s.claimMemberTurn(ctx, orgID, taskID, memberID, callerUserID, callerIsAdmin, nil)
+}
+
+func (s *Store) claimMemberTurn(ctx context.Context, orgID, taskID, memberID, callerUserID string, callerIsAdmin bool, requestAt *time.Time) (*TaskSwarmMember, bool, error) {
 	caller := strings.TrimSpace(callerUserID)
 	if !crypto.IsUUID(caller) {
 		caller = ""
@@ -701,19 +712,19 @@ func (s *Store) ClaimSwarmMemberForTurnWithCaller(ctx context.Context, orgID, ta
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var channelID, projectID *string
 		var swarmPaused bool
-		var taskStatus string
+
 		if err := tx.QueryRow(ctx,
-			`SELECT channel_id::text, project_id::text, swarm_paused, status
+			`SELECT channel_id::text, project_id::text, swarm_paused
 			 FROM channel_tasks
 			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL FOR UPDATE`,
 			taskID, orgID,
-		).Scan(&channelID, &projectID, &swarmPaused, &taskStatus); err != nil {
+		).Scan(&channelID, &projectID, &swarmPaused); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return errNotFound("no such task")
 			}
 			return err
 		}
-		if swarmPaused || isClosedTaskStatus(taskStatus) {
+		if swarmPaused {
 			return nil
 		}
 
@@ -731,10 +742,12 @@ func (s *Store) ClaimSwarmMemberForTurnWithCaller(ctx context.Context, orgID, ta
 			     last_activity_at = now(),
 			     updated_at = now()
 			 WHERE id = $1 AND task_id = $2 AND org_id = $3
-			   AND status NOT IN ('working', 'paused', 'done')
+			   AND status NOT IN ('working','paused')
+               AND (status <> 'done' OR ($6::timestamptz IS NOT NULL AND role='lead'))
+               AND ($6 IS NULL OR last_consumed_message_at IS NULL OR last_consumed_message_at < $6)
                AND (NOT EXISTS (SELECT 1 FROM swarm_delegations WHERE worker_id=$1)
                     OR EXISTS (SELECT 1 FROM swarm_delegations WHERE worker_id=$1 AND outcome IS NULL))`,
-			memberID, taskID, orgID, caller, callerIsAdmin,
+			memberID, taskID, orgID, caller, callerIsAdmin, requestAt,
 		)
 		if err != nil {
 			return err
@@ -769,6 +782,9 @@ func (s *Store) ClaimSwarmMemberForTurnWithCaller(ctx context.Context, orgID, ta
 			if err := tx.QueryRow(ctx, `SELECT coalesce(output_schema::text,'') FROM swarm_delegations WHERE id=$1`, m.DelegationID).Scan(&m.OutputContract); err != nil {
 				return err
 			}
+		}
+		if err := claimSteers(ctx, tx, &m); err != nil {
+			return err
 		}
 		m.DecisionAnswer = answer
 		claimed = &m
@@ -1013,8 +1029,8 @@ func (s *Store) UpdateSwarmMemberStateWithWakeups(ctx context.Context, orgID, ta
 		var prevStatus, prevRole, prevNote string
 		var prevPending bool
 		if err := tx.QueryRow(ctx,
-			`SELECT status, role, COALESCE(pending_wakeup, false), COALESCE(pending_wakeup_note, '')
-			 FROM task_swarm_members
+			`SELECT status, role, (pending_wakeup OR `+queuedSwarmWork+`), COALESCE(pending_wakeup_note, '')
+			 FROM task_swarm_members m
 			 WHERE id = $1 AND task_id = $2 AND org_id = $3
 			 FOR UPDATE`,
 			memberID, taskID, orgID,
@@ -1126,8 +1142,8 @@ func (s *Store) UpdateSwarmMemberStateWithWakeups(ctx context.Context, orgID, ta
  SELECT id FROM task_swarm_members WHERE supervisor_id=$1 AND task_id=$2 AND org_id=$3
  UNION SELECT m.id FROM task_swarm_members m JOIN subtree s ON m.supervisor_id=s.id
  ), prev AS (
- SELECT id, role, COALESCE(pending_wakeup, false) AS pending_wakeup, COALESCE(pending_wakeup_note, '') AS note
- FROM task_swarm_members
+ SELECT id, role, (pending_wakeup OR `+queuedSwarmWork+`) AS pending_wakeup, COALESCE(pending_wakeup_note, '') AS note
+ FROM task_swarm_members m
  WHERE id IN (SELECT id FROM subtree) AND status = 'paused'
  FOR UPDATE
  ), upd AS (
@@ -1303,8 +1319,15 @@ func (s *Store) UpdateSwarmMemberStateWithWakeups(ctx context.Context, orgID, ta
 	return updated, wakeups, nil
 }
 
-// SwarmResumeWakeup describes a swarm member whose active turn was interrupted
-// by pausing the swarm and should be dispatched again when the swarm resumes.
+// Work may arrive while an idle member is paused. The claim consumes both
+// the answer and steering revisions in one Turn. Recovery covers missed dispatch.
+const queuedSwarmWork = `EXISTS (SELECT 1 FROM swarm_steer_recipients r
+ WHERE r.member_id=m.id AND r.task_id=m.task_id AND r.claimed_turn IS NULL)
+ OR EXISTS (SELECT 1 FROM swarm_delegations d WHERE d.task_id=m.task_id AND
+ ((d.worker_id=m.id AND d.outcome IS NULL AND (d.answer_pending OR d.resume_pending OR d.started_at IS NULL))
+ OR (d.supervisor_id=m.id AND d.settled_at IS NOT NULL AND d.acknowledged_at IS NULL)))`
+
+// SwarmResumeWakeup describes work interrupted or queued during a pause.
 type SwarmResumeWakeup struct {
 	MemberID string
 	Role     string
@@ -1398,8 +1421,8 @@ func (s *Store) SetTaskSwarmPausedWithWakeups(ctx context.Context, orgID, userID
 		} else {
 			rows, err := tx.Query(ctx,
 				`WITH prev AS (
-				   SELECT id, role, pending_wakeup, COALESCE(pending_wakeup_note, '') AS note
-				   FROM task_swarm_members
+				   SELECT id, role, (pending_wakeup OR `+queuedSwarmWork+`) AS pending_wakeup, COALESCE(pending_wakeup_note, '') AS note
+				   FROM task_swarm_members m
 				   WHERE task_id = $1 AND org_id = $2 AND status = 'paused'
 				   FOR UPDATE
 				 ),
@@ -1530,44 +1553,8 @@ func (s *Store) MarkSwarmMemberFailedIfWorking(ctx context.Context, orgID, taskI
 	return updated, err
 }
 
-// RetireTaskSwarm marks all non-failed active workers on taskID as done and cancels active runs.
-func (s *Store) RetireTaskSwarm(ctx context.Context, orgID, taskID string) error {
-	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		var channelID, projectID *string
-		if err := tx.QueryRow(ctx,
-			`SELECT channel_id::text, project_id::text
-			 FROM channel_tasks
-			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
-			 FOR UPDATE`,
-			taskID, orgID,
-		).Scan(&channelID, &projectID); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
-			return err
-		}
-		if _, err := tx.Exec(ctx,
-			`UPDATE task_swarm_members
-			 SET status = 'done', pending_wakeup = FALSE, pending_wakeup_note = '', updated_at = now()
-			 WHERE task_id = $1 AND org_id = $2 AND status IN ('idle', 'working', 'paused')`,
-			taskID, orgID,
-		); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `UPDATE channel_tasks SET updated_at = now() WHERE id = $1 AND org_id = $2`, taskID, orgID); err != nil {
-			return err
-		}
-		return notifyTasksChanged(ctx, tx, orgID, channelID, projectID, taskID)
-	})
-	if err == nil {
-		s.cancelSwarmMemberRuns(orgID, taskID)
-	}
-	return err
-}
-
-// cancelSwarmMemberRuns best-effort cancels all active Restate turns admitted
-// for taskID so paused/retired/deleted/closed tasks never leak runs or cancel
-// unrelated tasks sharing a singleton profile chat.
+// cancelSwarmMemberRuns best-effort cancels all active Restate turns bound to
+// swarm members of taskID so paused/retired/deleted tasks never leak runs.
 func (s *Store) cancelSwarmMemberRuns(orgID, taskID string) {
 	if s == nil || (s.runTurnCanceller == nil && s.runCanceller == nil) || s.pool == nil || !crypto.IsUUID(taskID) {
 		return

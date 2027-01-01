@@ -289,3 +289,39 @@ version. An explicit query for the other channel returns no release.
 
 The authenticated release listing and download routes expose metadata and
 GitHub download URLs for the same deployment.
+
+## Answer a Task decision
+
+A Task's `open_decisions` lists public questions awaiting an answer. A Member
+with Task write access can answer one using the assignment and comment IDs
+from the same entry.
+
+```sh
+curl -fsS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d "$(jq -n --arg assignment "$ASSIGNMENT" --arg question "$QUESTION" \
+    '{decision_assignment_id:$assignment,parent_comment_id:$question,body:"Exclude trials."}')" \
+  "http://localhost:8080/api/v1/tasks/$TASK/comments"
+```
+
+A successful response returns the public reply with status 201. A stale
+assignment or an already answered question returns 409 (`decision_closed`)
+without posting a second comment. Ordinary threaded replies omit
+`decision_assignment_id`. The first human reply to an open question answers it.
+
+## Native directory
+
+When `GET /api/v1/auth/providers` returns `native: true`, send `email` and
+`password` as JSON to `POST /api/v1/auth/login`. Use the returned `token` as a
+session bearer. A native admin session can use these routes under `/api/v1/admin`.
+
+| Method and path | Input |
+| --- | --- |
+| POST /users | email, password, optional name and role |
+| PUT /users/{id} | name, role, active or replacement password |
+| DELETE /users/{id} | Deactivate the account |
+| POST /teams or PUT /teams/{id} | name |
+| DELETE /teams/{id} | Delete a team |
+| POST /teams/{id}/members | user_id |
+| DELETE /teams/{id}/members/{userId} | Remove a member |
+
+The admin socket sends the user and team lists in `admin_identity.directory`.

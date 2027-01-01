@@ -93,6 +93,8 @@ func (h *Handler) RegisterRoutes(
 	// Member Work UI: Available Profiles picker & Per-Agent Memory / Dreaming
 	mux.Handle("GET /api/v1/profiles", wrapUser(h.handleListWorkProfiles))
 	mux.Handle("GET /api/v1/profiles/{id}/memory", wrapUser(h.handleGetProfileMemory))
+	mux.Handle("GET /api/v1/profiles/{id}/responsibility-history", wrapUser(h.handleResponsibilityHistory))
+	mux.Handle("GET /api/v1/profiles/{id}/memory/files/{file}/history", wrapAdmin(h.handlePreviousMemoryRevision))
 	mux.Handle("PUT /api/v1/profiles/{id}/memory/files", wrapAdmin(h.handleUpsertProfileMemoryFile))
 	mux.Handle("DELETE /api/v1/profiles/{id}/memory/files/{path}", wrapAdmin(h.handleDeleteProfileMemoryFile))
 	mux.Handle("POST /api/v1/profiles/{id}/dream", wrapAdmin(h.handleTriggerProfileDream))

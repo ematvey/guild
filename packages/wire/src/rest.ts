@@ -425,6 +425,7 @@ export interface AgentRoutine {
   agent_id: string;
   owner_user_id?: string | null;
   delivery_chat_id?: string | null;
+  profile_id?: string | null;
   created_by_user_id: string | null;
   name: string;
   kind: "cron" | "once";
@@ -616,6 +617,8 @@ export interface MemberConnectionDetail extends MemberConnection {
 
 /** Redacted member-facing Execution Profile available in Work pickers. */
 export interface WorkProfile {
+  sponsor_id?: string;
+  sponsor_name?: string;
   id: string;
   org_id: string;
   slug: string;
@@ -643,6 +646,8 @@ export interface WorkProfile {
 
 /** Full organization Execution Profile registry entry pushed to Control Center admins. */
 export interface AdminProfileRow {
+  sponsor_id?: string;
+  sponsor_name?: string;
   id: string;
   org_id: string;
   slug: string;
@@ -1329,6 +1334,12 @@ export type ChannelTaskStatus = string;
 
 /** One task on a Channel's or org's shared task board. */
 export interface ChannelTask {
+  owner_unavailable?: boolean;
+  reviewer_unavailable?: boolean;
+  owner_user_id?: string;
+  owner_label?: string;
+  reviewer_user_id?: string;
+  reviewer_label?: string;
   id: string;
   task_number?: number;
   task_key?: string;
@@ -1357,6 +1368,13 @@ export interface ChannelTask {
   swarm_working?: number;
   swarm_paused?: number;
   swarm_failed?: number;
+  open_decisions?: Array<{
+    assignment_id: string;
+    comment_id: string;
+    worker_handle: string;
+    body: string;
+    created_at: string;
+  }>;
   position: number;
   created_by_user_id: string | null;
   created_by_label: string;

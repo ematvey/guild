@@ -288,15 +288,12 @@ func FormatSwarmLeadPromptSection(swarm *AgentSwarm, instanceSlug string, leadHa
 			}
 		}
 	}
+
 	b.WriteString("\nAs the task-specific Swarm Lead, keep your own thread focused on coordination, planning, and synthesis. Delegate any heavy work — implementation, coding, training, benchmarking, or independent verification — into specialist participant threads via `task_swarm_spawn_worker` rather than performing heavy execution directly in your own thread.\n")
 	b.WriteString("Never use native harness subagent tools; all delegation must go through Guild's `task_swarm_spawn_worker` so every participant is tracked in the task's Swarm roster.\n")
 	b.WriteString("\nAsynchronous turn discipline (CRITICAL):\n")
 	b.WriteString("- `task_swarm_spawn_worker` starts workers asynchronously. After spawning worker(s), **end your turn immediately** with a brief status note — NEVER run `sleep` or poll `task_swarm_read`/`task_swarm_roster` in a loop waiting for workers. Guild wakes you on submitted results. Use task_swarm_assignment to list and acknowledge each child result before closing the task.\n")
 	b.WriteString("- To transition the Task itself (`done`, `blocked`, `needs_review`), call `channel_task_update(task_id, status=...)` (`task_swarm_set_status` only updates an individual swarm member's status).\n")
-	b.WriteString("\nSwarm sizing and judgement:\n")
-	b.WriteString("- Match swarm size to the task's complexity and risk; do not spawn workers or verifiers unnecessarily.\n")
-	b.WriteString("- For obvious missing-hardware or missing-resource refusals (for example, when `list_machines` already shows no compatible machine) or simple read-only checks, resolve the task or mark it `blocked` directly without spawning a Verifier.\n")
-	b.WriteString("- Reserve independent Verifiers for code changes, training/benchmark results, or ambiguous/high-stakes claims.\n")
 	return b.String()
 }
 
@@ -897,6 +894,12 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 		leadHandle = strings.TrimSpace(leadMember.Handle)
 	}
 	prompt := FormatTaskRunPrompt(chName, chTopic, channelID, projectID, profileName, ev.Task, rule, swarm, leadHandle)
+	if swarm != nil {
+		prompt += "\n" + sharedWorkInstructions
+	}
+	if leadMember != nil && leadMember.Steering != "" {
+		prompt += "\nHuman steering instructions, in revision order:\n" + leadMember.Steering
+	}
 
 	metadata := map[string]string{
 		"source":   "channel_task",
@@ -989,6 +992,10 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 			leadPendingCallerUserID = callerID
 			leadPendingCallerIsAdmin = callerAdmin
 			leadFinalStatus = updatedLead.Status
+			// Retirement and pause cancel the runner. Only a failed claim owns a failure event or a task transition.
+			if failed && leadFinalStatus != SwarmStatusFailed {
+				return
+			}
 		} else {
 			d.logger.Warn("swarm lead completion rejected", "task_id", ev.Task.ID, "err", cerr)
 			return
@@ -1033,10 +1040,7 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 			d.logger.Warn("task post agent comment failed", "task_id", ev.Task.ID, "profile", ev.Profile.Slug, "err", postErr)
 		}
 	}
-
-	taskClosed := false
 	if current, getErr := d.store.GetTaskByID(postCtx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin, ev.Task.ID); getErr == nil && current != nil {
-		taskClosed = isClosedTaskStatus(current.Status)
 		patch := UpdateTaskPatch{
 			ActorProfileID:    ev.Profile.ID,
 			ActorProfileLabel: actorLabel,
@@ -1098,12 +1102,9 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 			}
 		}
 		if shouldUpdate {
-			if updatedTask, updErr := d.store.UpdateTaskByID(postCtx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin, ev.Task.ID, patch); updErr != nil {
+			if _, updErr := d.store.UpdateTaskByID(postCtx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin, ev.Task.ID, patch); updErr != nil {
 				d.logger.Warn("task status update failed", "channel_id", channelID, "task_id", ev.Task.ID, "err", updErr)
 			} else {
-				if updatedTask != nil {
-					taskClosed = isClosedTaskStatus(updatedTask.Status)
-				}
 				if len(commentMeta) > 0 {
 					d.store.EnrichRecentTaskEventsMetadata(postCtx, ev.OrgID, ev.Task.ID, ev.Profile.ID, commentMeta)
 				}
@@ -1111,7 +1112,7 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 		}
 	}
 
-	if leadMember != nil && leadHadPendingWakeup && !failed && leadFinalStatus == SwarmStatusIdle && !taskClosed {
+	if leadMember != nil && leadHadPendingWakeup && !failed && leadFinalStatus == SwarmStatusIdle {
 		if latestSwarm, serr := d.store.GetTaskSwarmInternal(postCtx, ev.OrgID, ev.Task.ID); serr == nil && !latestSwarm.Paused {
 			if latestSwarm.MaxTurns <= 0 || latestSwarm.TotalTurns < latestSwarm.MaxTurns {
 				summary := strings.TrimSpace(leadPendingNote)
@@ -1189,7 +1190,7 @@ func (d *AgentDispatcher) HandleTaskCommentMention(ctx context.Context, ev TaskC
 		}
 		if !externalMatch {
 			for _, m := range swarm.Members {
-				if m.Role == SwarmRoleLead && m.Status != SwarmStatusPaused && m.Status != SwarmStatusDone {
+				if m.Role == SwarmRoleLead && m.Status != SwarmStatusPaused && (m.Status != SwarmStatusDone || ev.Comment.AuthorUserID != nil) {
 					dispatched := map[string]struct{}{}
 					if m.ProfileID != "" {
 						dispatched[m.ProfileID] = struct{}{}
@@ -1404,7 +1405,7 @@ func (d *AgentDispatcher) runOneTaskComment(
 	} else {
 		replyBody = strings.TrimSpace(res.FinalText)
 		if replyBody == "" {
-			replyBody = "Done."
+			replyBody = "The agent ended its turn without a report."
 		}
 	}
 
@@ -1685,7 +1686,7 @@ func (d *AgentDispatcher) postAgentReply(
 	} else {
 		replyBody = strings.TrimSpace(res.FinalText)
 		if replyBody == "" {
-			replyBody = "Done."
+			replyBody = "The agent ended its turn without a report."
 		}
 	}
 

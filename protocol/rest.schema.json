@@ -1334,6 +1334,7 @@
         "agent_id": { "$ref": "#/$defs/Uuid" },
         "owner_user_id": { "type": ["string", "null"], "format": "uuid" },
         "delivery_chat_id": { "type": ["string", "null"], "format": "uuid" },
+        "profile_id": { "type": ["string", "null"], "format": "uuid" },
         "created_by_user_id": { "type": ["string", "null"], "format": "uuid" },
         "name": { "type": "string" },
         "kind": { "type": "string", "enum": ["cron", "once"] },
@@ -1562,6 +1563,8 @@
       "additionalProperties": false,
       "properties": {
         "id": { "$ref": "#/$defs/Uuid" },
+        "sponsor_id": { "$ref": "#/$defs/Uuid" },
+        "sponsor_name": { "type": "string" },
         "org_id": { "$ref": "#/$defs/Uuid" },
         "slug": { "type": "string" },
         "label": { "type": "string" },
@@ -1612,6 +1615,8 @@
       "additionalProperties": false,
       "properties": {
         "id": { "$ref": "#/$defs/Uuid" },
+        "sponsor_id": { "$ref": "#/$defs/Uuid" },
+        "sponsor_name": { "type": "string" },
         "org_id": { "$ref": "#/$defs/Uuid" },
         "slug": { "type": "string" },
         "label": { "type": "string" },
@@ -2306,6 +2311,27 @@
         "swarm_working": { "type": "integer", "minimum": 0 },
         "swarm_paused": { "type": "integer", "minimum": 0 },
         "swarm_failed": { "type": "integer", "minimum": 0 },
+        "owner_user_id": { "$ref": "#/$defs/Uuid" },
+        "owner_label": { "type": "string" },
+        "reviewer_user_id": { "$ref": "#/$defs/Uuid" },
+        "reviewer_label": { "type": "string" },
+        "owner_unavailable": { "type": "boolean" },
+        "reviewer_unavailable": { "type": "boolean" },
+        "open_decisions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["assignment_id", "comment_id", "worker_handle", "body", "created_at"],
+            "properties": {
+              "assignment_id": { "$ref": "#/$defs/Uuid" },
+              "comment_id": { "$ref": "#/$defs/Uuid" },
+              "worker_handle": { "type": "string" },
+              "body": { "type": "string" },
+              "created_at": { "$ref": "#/$defs/DateTime" }
+            }
+          }
+        },
         "channel_id": { "type": ["string", "null"] },
         "project_id": { "type": ["string", "null"] },
         "title": { "type": "string" },

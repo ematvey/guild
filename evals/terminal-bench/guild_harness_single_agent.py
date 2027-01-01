@@ -68,7 +68,7 @@ class GuildHarnessSingleAgent(BaseAgent):
         context: AgentContext,
     ) -> None:
         token = load_token_from_env_or_file()
-        client = GuildClient(self._api_url, token)
+        client = GuildClient(self._api_url, token, retry_poll_reads=self._timeout_sec <= 0)
 
         started = time.monotonic()
         container_id, workdir = await resolve_container_id(environment)

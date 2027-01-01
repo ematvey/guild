@@ -1,6 +1,7 @@
 package threads
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1644,6 +1645,26 @@ func (s *Store) AppendEvent(ctx context.Context, chatID, eventID, eventType stri
 	return &out, inserted, nil
 }
 
+// PostgreSQL jsonb rejects U+0000, which shell tools can return in text.
+// Render a visible control picture in the transcript. Skip escaped backslashes
+// so literal JSON examples and nested tool arguments keep their exact spelling.
+func eventJSONForPostgres(raw []byte) []byte {
+	if !bytes.Contains(raw, []byte("\\u0000")) {
+		return raw
+	}
+	out := bytes.Clone(raw)
+	for i := 0; i+1 < len(out); i++ {
+		if out[i] != '\\' {
+			continue
+		}
+		if bytes.HasPrefix(out[i:], []byte("\\u0000")) {
+			copy(out[i:], "\\u2400")
+		}
+		i++
+	}
+	return out
+}
+
 // AppendEventTx inserts an event inside an existing transaction and emits guild_thread_committed.
 func AppendEventTx(ctx context.Context, tx pgx.Tx, chatID, eventID, eventType string, payload []byte) (*ThreadEventRow, bool, error) {
 	return AppendEventWithTurnTx(ctx, tx, chatID, eventID, eventType, "", payload)
@@ -1655,9 +1676,7 @@ func AppendEventWithTurnTx(ctx context.Context, tx pgx.Tx, chatID, eventID, even
 	if eventID == "" {
 		eventID = crypto.UUIDv7()
 	}
-	if eventType == "approval_request" {
-		// Approval requests are stored verbatim as emitted by the runtime.
-	}
+	payload = eventJSONForPostgres(payload)
 	var searchText *string
 	if eventType == "user_message" || eventType == "assistant_message" {
 		if txt := strings.TrimSpace(ThreadEventText(eventType, payload)); txt != "" {

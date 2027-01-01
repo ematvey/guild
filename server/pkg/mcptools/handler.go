@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"guild.dev/server/pkg/access"
-	"guild.dev/server/pkg/apps"
 	"guild.dev/server/pkg/agentloop"
+	"guild.dev/server/pkg/apps"
 	"guild.dev/server/pkg/channels"
 	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/projects"
@@ -172,14 +172,14 @@ type AppApprovalVerifier interface {
 
 // Deps bundles the services backing the built-in Guild Actor MCP tools.
 type Deps struct {
-	Resolver     ActorResolver
-	History      HistoryReader
-	Apps         *apps.Service
-	AppApprovals AppApprovalVerifier
-	Skills       *skills.Service
-	Routines     RoutineService
-	Spaces       *spaces.Service
-	Projects     *projects.Store
+	Resolver      ActorResolver
+	History       HistoryReader
+	Apps          *apps.Service
+	AppApprovals  AppApprovalVerifier
+	Skills        *skills.Service
+	Routines      RoutineService
+	Spaces        *spaces.Service
+	Projects      *projects.Store
 	ChannelTasks  ChannelTasksStore
 	TaskSwarm     TaskSwarmStore
 	SwarmDispatch channels.SwarmDispatcher
@@ -743,6 +743,8 @@ func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name s
 		return h.callListSwarms(ctx, actor), nil
 	case "list_boards":
 		return h.callListBoards(ctx, actor, args), nil
+	case "task_swarm_collaborate":
+		return h.callCollaboration(ctx, actor, args), nil
 	case "task_swarm_assignment":
 		return h.callSwarmAssignment(ctx, actor, args), nil
 	case "task_swarm_roster":

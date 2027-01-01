@@ -1,6 +1,5 @@
-//! UsersSection — Identity-provider-owned organization members (read-only directory).
-//! User accounts, credentials, and administrator roles are managed in your identity provider.
-
+import { useAdminIdentity } from "./identity-store";
+import { UserEditor } from "./DirectoryControls";
 import { useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { SectionDetailProps } from "../../settings/section-nav";
@@ -145,8 +144,9 @@ function RoleBadge({ role }: { role: string }) {
 }
 
 export default function UsersSection({ detail = null, onDetailChange }: SectionDetailProps) {
-  const usersRes = useCachedGet<{ users: UserRow[] }>(SETTINGS_PATHS.users);
-  const users = usersRes.data?.users ?? null;
+  const { directory } = useAdminIdentity();
+  const usersRes = useCachedGet<{ users: UserRow[] }>(directory ? null : SETTINGS_PATHS.users);
+  const users = directory?.users ?? usersRes.data?.users ?? null;
   const error = usersRes.error;
   const seriesPath = useMemo(() => {
     const from = quantizeIso(600_000, Date.now() - 30 * 24 * 3_600_000);
@@ -308,15 +308,23 @@ export default function UsersSection({ detail = null, onDetailChange }: SectionD
     <div className="space-y-4">
       <PageHeader
         title="Users"
-        description="Organization members synchronized from your identity provider or SCIM directory."
+        description={
+          directory
+            ? "Manage Guild accounts and administrator access."
+            : "Organization members synchronized from your identity provider or SCIM directory."
+        }
       />
-      <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
-        <Icon icon={InformationCircleIcon} className="mt-0.5 size-4 shrink-0" />
-        <span>
-          Your identity provider / SCIM directory owns user accounts, passwords, and administrator roles. Add,
-          deactivate, or adjust member roles in your identity provider.
-        </span>
-      </div>
+      {directory ? (
+        <UserEditor />
+      ) : (
+        <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
+          <Icon icon={InformationCircleIcon} className="mt-0.5 size-4 shrink-0" />
+          <span>
+            Your identity provider / SCIM directory owns user accounts, passwords, and administrator roles. Add,
+            deactivate, or adjust member roles in your identity provider.
+          </span>
+        </div>
+      )}
       {error && <p className="text-sm text-destructive">{error}</p>}
       <DataTable
         columns={columns}
@@ -330,7 +338,11 @@ export default function UsersSection({ detail = null, onDetailChange }: SectionD
           <EmptyState
             icon={UserMultiple02Icon}
             title="No users yet"
-            hint="Members appear here after signing in with your identity provider or provisioning via SCIM."
+            hint={
+              directory
+                ? "Create an entry above or change the search."
+                : "Members appear here after signing in with your identity provider or provisioning via SCIM."
+            }
           />
         }
       />
@@ -351,6 +363,7 @@ function UserDetail({
   seriesError: string | null;
   onBack: () => void;
 }) {
+  const { directory } = useAdminIdentity();
   const [showAllRoles, setShowAllRoles] = useState(false);
 
   const cleanName = (user.display_name ?? "").trim();
@@ -391,14 +404,18 @@ function UserDetail({
           </span>
         }
       />
-      <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
-        <Icon icon={InformationCircleIcon} className="mt-0.5 size-4 shrink-0" />
-        <span>
-          User accounts, credentials, and admin roles are owned by your identity provider / SCIM directory. Update this
-          member&apos;s role or access in your identity provider; changes apply on their next sign-in, token refresh, or
-          SCIM sync.
-        </span>
-      </div>
+      {directory ? (
+        <UserEditor key={user.id} user={user} />
+      ) : (
+        <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
+          <Icon icon={InformationCircleIcon} className="mt-0.5 size-4 shrink-0" />
+          <span>
+            User accounts, credentials, and admin roles are owned by your identity provider / SCIM directory. Update
+            this member&apos;s role or access in your identity provider; changes apply on their next sign-in, token
+            refresh, or SCIM sync.
+          </span>
+        </div>
+      )}
 
       <section className="min-w-0 max-w-3xl rounded-xl border border-border bg-card">
         <dl className="grid gap-x-6 gap-y-4 px-4 py-4 text-sm sm:grid-cols-2 sm:px-5 [&>div>dd]:mt-1 [&>div>dd]:break-words [&>div>dd]:font-medium [&>div>dt]:text-muted-foreground">
@@ -491,7 +508,7 @@ function UserDetail({
         </div>
         <div className="px-4 py-4 sm:px-5">
           {teams.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No teams synced.</p>
+            <p className="text-sm text-muted-foreground">No team memberships.</p>
           ) : (
             <p className="text-sm text-foreground">{teams.join(" · ")}</p>
           )}

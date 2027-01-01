@@ -588,7 +588,10 @@ func notifyMemberProfile(ctx context.Context, exec db.Querier, orgID, userID str
 	if err != nil {
 		return err
 	}
-	return db.Notify(ctx, exec, "guild_workspace", string(payload))
+	if err := db.Notify(ctx, exec, "guild_workspace", string(payload)); err != nil {
+		return err
+	}
+	return db.Notify(ctx, exec, "guild_channel_tasks", string(payload))
 }
 
 func notifyTeamMembers(ctx context.Context, exec db.Querier, orgID string) error {
@@ -599,7 +602,7 @@ func notifyTeamMembers(ctx context.Context, exec db.Querier, orgID string) error
 	if err != nil {
 		return err
 	}
-	for _, channel := range []string{"guild_agents", "guild_apps", "guild_spaces", "guild_execution_profiles", "guild_member_connections"} {
+	for _, channel := range []string{"guild_agents", "guild_apps", "guild_spaces", "guild_execution_profiles", "guild_member_connections", "guild_channel_tasks"} {
 		if err := db.Notify(ctx, exec, channel, string(payload)); err != nil {
 			return err
 		}

@@ -160,6 +160,15 @@ func clampSwarmMaxTurns(n int) int {
 	return n
 }
 
+func hasOtherParticipant(lead string, ids []string) bool {
+	for _, id := range ids {
+		if !strings.EqualFold(lead, id) {
+			return true
+		}
+	}
+	return false
+}
+
 func normalizeParticipantProfileIDs(ids []string) ([]string, error) {
 	if len(ids) == 0 {
 		return []string{}, nil
@@ -404,6 +413,9 @@ func (s *Store) CreateAgentSwarm(ctx context.Context, orgID, userID string, in C
 	}
 	profileIDsToCheck = append(profileIDsToCheck, participants...)
 
+	if !hasOtherParticipant(*leadID, participants) {
+		return nil, errBadRequest("Choose a lead and at least one other agent, or assign the task directly to an agent.")
+	}
 	if err := s.verifyOrgProfilesExist(ctx, orgID, profileIDsToCheck); err != nil {
 		return nil, err
 	}
@@ -459,6 +471,7 @@ func (s *Store) UpdateAgentSwarm(ctx context.Context, orgID, swarmID string, in 
 	leadID := existing.LeadProfileID
 	participants := existing.ParticipantProfileIDs
 	instructions := existing.Instructions
+
 	maxTurns := existing.MaxTurns
 	machinePool := existing.MachinePool
 
@@ -520,6 +533,9 @@ func (s *Store) UpdateAgentSwarm(ctx context.Context, orgID, swarmID string, in 
 		profileIDsToCheck = append(profileIDsToCheck, participants...)
 	}
 
+	if !hasOtherParticipant(*leadID, participants) {
+		return nil, errBadRequest("Choose a lead and at least one other agent, or assign the task directly to an agent.")
+	}
 	if err := s.verifyOrgProfilesExist(ctx, orgID, profileIDsToCheck); err != nil {
 		return nil, err
 	}
