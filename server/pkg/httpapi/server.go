@@ -30,7 +30,7 @@ import (
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/gateway"
-	"guild.dev/server/pkg/gitmemory"
+
 	"guild.dev/server/pkg/hub"
 	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/mcp"
@@ -934,14 +934,14 @@ func NewApp(
 		return id, nil
 	})
 	mcpToolsHandler := mcptools.NewHandler(mcptools.Deps{
-		SwarmFiles:   &gitmemory.SwarmFiles{Pool: pool, Objects: objects},
-		Resolver:     guildToolsResolver,
-		History:      &threadHistoryAdapter{store: threadsStore},
-		Apps:         appsSvc,
-		Skills:       skillsSvc,
-		Spaces:       spacesSvc,
-		Projects:     projectsStore,
-		AppApprovals: &appApprovalAdapter{pool: pool},
+		SwarmWorkspace: &channels.SwarmWorkspace{Pool: pool, Objects: objects},
+		Resolver:       guildToolsResolver,
+		History:        &threadHistoryAdapter{store: threadsStore},
+		Apps:           appsSvc,
+		Skills:         skillsSvc,
+		Spaces:         spacesSvc,
+		Projects:       projectsStore,
+		AppApprovals:   &appApprovalAdapter{pool: pool},
 	})
 
 	// 17. Routines (Member-owned CRUD and durable execution).
@@ -1520,6 +1520,23 @@ func (a *App) Start(ctx context.Context) error {
 	}
 
 	a.seedRuntimeDefaults(ctx)
+	if a.Pool != nil && a.Objects != nil {
+		a.bgWG.Add(1)
+		go func() {
+			defer a.bgWG.Done()
+			files := channels.SwarmWorkspace{Pool: a.Pool, Objects: a.Objects}
+			for {
+				if err := files.Collect(bgCtx); err != nil && bgCtx.Err() == nil {
+					a.logger.Warn("collect swarm archives", "err", err)
+				}
+				select {
+				case <-bgCtx.Done():
+					return
+				case <-time.After(time.Minute):
+				}
+			}
+		}()
+	}
 
 	if a.TurnRuntime != nil {
 		a.reconcileLegacyTurns(bgCtx)
@@ -2202,6 +2219,7 @@ var builtinOrchestrationGuildTools = []string{
 	"task_swarm_assignment", "task_swarm_collaborate",
 	"task_swarm_spawn_worker",
 	"swarm_files",
+	"swarm_channel",
 	"task_swarm_post",
 	"task_swarm_read",
 	"task_swarm_set_status",

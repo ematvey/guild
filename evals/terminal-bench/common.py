@@ -100,6 +100,7 @@ def build_container_prompt(
     workdir: str,
     *,
     mode: str,
+    verification_id: str = "",
     harness: str = "pi",
     machine_id: str = "",
 ) -> str:
@@ -110,7 +111,7 @@ def build_container_prompt(
         else "You are solving a Terminal-Bench task as a Guild Swarm. Follow your configured swarm role."
     )
     submission = (
-        f"- Once the team has finished all changes and verification, one member must call "
+        f"- Once the team has finished all changes and verification, a member with card posting rights must call "
         f"`task_comment_post` on this task with the exact body `{submission_marker(container_id)}`. "
         "This submits the container to Harbor. Board status does not submit. Stop editing after submission.\n"
         if mode == "swarm" else ""
@@ -134,6 +135,14 @@ def build_container_prompt(
             f"- Default working directory inside the container: `{workdir}`\n"
             "- ALL inspection, file edits, builds, and tests MUST be executed inside the container via:\n"
             f"  `docker exec {container_id} bash -lc '<command>'`\n"
+        )
+    if verification_id:
+        exec_guidance += (
+            f"- Independent verification workspace: Docker container `{verification_id}` on the same VM, "
+            "created from the pristine trial image without runtime state. The verifier may also use this container "
+            "to reconstruct and test the submitted files with declared dependencies. Transfer only deliverables "
+            "directly between these two containers using docker exec pipes, never host files. "
+            f"Only the original container `{container_id}` is graded. Keep the second one disposable.\n"
         )
     return (
         f"{role_note}\n\n"

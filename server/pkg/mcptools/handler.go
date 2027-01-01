@@ -14,7 +14,7 @@ import (
 	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/apps"
 	"guild.dev/server/pkg/channels"
-	"guild.dev/server/pkg/gitmemory"
+
 	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/projects"
 	"guild.dev/server/pkg/skills"
@@ -173,21 +173,21 @@ type AppApprovalVerifier interface {
 
 // Deps bundles the services backing the built-in Guild Actor MCP tools.
 type Deps struct {
-	Resolver      ActorResolver
-	History       HistoryReader
-	Apps          *apps.Service
-	AppApprovals  AppApprovalVerifier
-	Skills        *skills.Service
-	Routines      RoutineService
-	Spaces        *spaces.Service
-	Projects      *projects.Store
-	ChannelTasks  ChannelTasksStore
-	SwarmFiles    *gitmemory.SwarmFiles
-	TaskSwarm     TaskSwarmStore
-	SwarmDispatch channels.SwarmDispatcher
-	AgentMemory   AgentMemoryService
-	Machines      TeamMachinesLister
-	MachineOnline MachineOnlineChecker
+	Resolver       ActorResolver
+	History        HistoryReader
+	Apps           *apps.Service
+	AppApprovals   AppApprovalVerifier
+	Skills         *skills.Service
+	Routines       RoutineService
+	Spaces         *spaces.Service
+	Projects       *projects.Store
+	ChannelTasks   ChannelTasksStore
+	SwarmWorkspace *channels.SwarmWorkspace
+	TaskSwarm      TaskSwarmStore
+	SwarmDispatch  channels.SwarmDispatcher
+	AgentMemory    AgentMemoryService
+	Machines       TeamMachinesLister
+	MachineOnline  MachineOnlineChecker
 }
 
 // Handler serves MCP JSON-RPC 2.0 on POST /api/v1/internal/guild-tools.
@@ -641,8 +641,8 @@ func (h *Handler) toolDefinitions(includeHistory, includeApps, includeSpaces boo
 	if h.deps.ChannelTasks != nil {
 		all = append(all, channelTaskToolDefinitions()...)
 	}
-	if h.deps.SwarmFiles != nil && actor.ChatID != "" && actor.ProfileID != "" {
-		all = append(all, swarmFilesDefinition())
+	if h.deps.SwarmWorkspace != nil && actor.ChatID != "" && actor.ProfileID != "" {
+		all = append(all, swarmFilesDefinition(), swarmChannelDefinition())
 	}
 	if h.deps.TaskSwarm != nil {
 		all = append(all, taskSwarmToolDefinitions()...)
@@ -756,6 +756,8 @@ func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name s
 		return h.callTaskSwarmRoster(ctx, actor, args), nil
 	case "task_swarm_spawn_worker":
 		return h.callTaskSwarmSpawnWorker(ctx, actor, args), nil
+	case "swarm_channel":
+		return h.callSwarmChannel(ctx, actor, args), nil
 	case "swarm_files":
 		return h.callSwarmFiles(ctx, actor, args), nil
 	case "task_swarm_post":

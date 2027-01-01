@@ -2,6 +2,7 @@ package channels
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -22,6 +23,27 @@ func (h *Handler) handleGetTaskSwarm(w http.ResponseWriter, r *http.Request) {
 	state, err := h.store.GetTaskSwarm(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID)
 	if err != nil {
 		writeError(w, err)
+		return
+	}
+	if r.URL.Query().Get("usage") == "1" {
+		var usage json.RawMessage
+		err = h.store.pool.QueryRow(r.Context(), `WITH peers AS (
+ SELECT DISTINCT m.chat_id FROM task_swarm_members m JOIN chats c ON c.id=m.chat_id AND c.org_id=m.org_id
+ WHERE m.org_id=$1 AND m.task_id=$2 AND c.internal
+ ), u AS (
+ SELECT count(*) calls, bool_and(token_known) known,sum(input_tokens) inputs,sum(output_tokens) outputs,sum(cached_tokens) cached,sum(cost_usd) cost
+ FROM usage_events WHERE org_id=$1 AND chat_id IN (SELECT chat_id FROM peers)
+ ) SELECT json_build_object('model_calls',calls,'input_tokens',CASE WHEN known THEN inputs END,
+ 'output_tokens',CASE WHEN known THEN outputs END,'cached_tokens',cached,'cost_usd',nullif(cost,0),
+ 'tool_calls',(SELECT count(*) FROM thread_events WHERE chat_id IN(SELECT chat_id FROM peers) AND type='tool_result')) FROM u`, c.OrgID, taskID).Scan(&usage)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, struct {
+			TaskSwarmState
+			Usage json.RawMessage `json:"usage"`
+		}{state, usage})
 		return
 	}
 	writeJSON(w, http.StatusOK, state)

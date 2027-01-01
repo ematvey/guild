@@ -85,9 +85,9 @@ func (s *Store) VisibleSwarms(ctx context.Context, org, user string) ([]AgentSwa
 	}
 	rows, err := s.pool.Query(ctx, `SELECT i.swarm_id::text,i.id::text,i.slug,coalesce(i.task_id::text,''),
  (SELECT json_agg(json_build_object('handle',p.handle,'working',p.running OR p.pending_by IS NOT NULL) ORDER BY p.handle) FROM swarm_peers p WHERE p.instance_id=i.id),
- (SELECT json_agg(json_build_object('author',m.author,'body',m.body,'created_at',m.created_at,'addressed_handles',m.addressed_handles) ORDER BY m.id) FROM swarm_posts m WHERE m.instance_id=i.id)
+ (SELECT json_agg(json_build_object('author',m.author,'body',m.body,'created_at',m.created_at,'addressed_handles',m.addressed_handles) ORDER BY m.id) FROM swarm_posts m WHERE m.instance_id=i.id AND m.topic='')
  FROM swarm_instances i JOIN teams t ON t.id=i.team_id JOIN team_members tm ON tm.team_id=t.id
- WHERE tm.user_id=$2 AND t.org_id=$1 AND i.ended_at IS NULL ORDER BY i.created_at DESC`, org, user)
+ WHERE NOT i.assigned AND tm.user_id=$2 AND t.org_id=$1 AND i.ended_at IS NULL ORDER BY i.created_at DESC`, org, user)
 	if err != nil {
 		return nil, err
 	}
@@ -216,7 +216,7 @@ func (h *Handler) postDirect(w http.ResponseWriter, r *http.Request, start bool)
 			}
 		}
 		var author string
-		if err := tx.QueryRow(ctx, `SELECT COALESCE(NULLIF(u.display_name,''),u.email) FROM swarm_instances i JOIN team_members tm ON tm.team_id=i.team_id JOIN users u ON u.id=tm.user_id WHERE i.id=$1 AND u.id=$2 AND u.org_id=$3 AND u.active AND i.ended_at IS NULL FOR UPDATE OF i`, id, c.UserID, c.OrgID).Scan(&author); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(NULLIF(u.display_name,''),u.email) FROM swarm_instances i JOIN team_members tm ON tm.team_id=i.team_id JOIN users u ON u.id=tm.user_id WHERE NOT i.assigned AND i.id=$1 AND u.id=$2 AND u.org_id=$3 AND u.active AND i.ended_at IS NULL FOR UPDATE OF i`, id, c.UserID, c.OrgID).Scan(&author); err != nil {
 			return errNotFound("Swarm unavailable.")
 		}
 		if in.TaskID != "" {
@@ -293,7 +293,7 @@ func (h *Handler) endDirect(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	tag, err := h.store.pool.Exec(r.Context(), `UPDATE swarm_instances i SET ended_at=now() FROM teams t JOIN team_members m ON t.id=m.team_id WHERE i.team_id=t.id AND i.id=$1 AND t.org_id=$2 AND m.user_id=$3 AND i.ended_at IS NULL AND NOT EXISTS(SELECT FROM swarm_peers p WHERE p.instance_id=i.id AND (p.running OR p.pending_by IS NOT NULL))`, r.PathValue("instanceID"), c.OrgID, c.UserID)
+	tag, err := h.store.pool.Exec(r.Context(), `UPDATE swarm_instances i SET ended_at=now() FROM teams t JOIN team_members m ON t.id=m.team_id WHERE NOT i.assigned AND i.team_id=t.id AND i.id=$1 AND t.org_id=$2 AND m.user_id=$3 AND i.ended_at IS NULL AND NOT EXISTS(SELECT FROM swarm_peers p WHERE p.instance_id=i.id AND (p.running OR p.pending_by IS NOT NULL))`, r.PathValue("instanceID"), c.OrgID, c.UserID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -333,7 +333,7 @@ func (d *AgentDispatcher) runDirectPeer(org, id, handle string) {
 	err := db.WithTx(ctx, d.store.pool, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `SELECT p.pending_by::text,p.profile_id::text,f.slug,i.instructions,i.machine_pool,COALESCE(p.chat_id::text,''),i.team_id::text,
  (SELECT array_agg(handle ORDER BY handle) FROM swarm_peers WHERE instance_id=i.id),
- (SELECT json_agg(json_build_object('author',author,'body',body,'addressed_handles',addressed_handles) ORDER BY id) FROM swarm_posts WHERE instance_id=i.id AND id>p.consumed AND (COALESCE(cardinality(addressed_handles),0)=0 OR p.handle=ANY(addressed_handles))),
+ (SELECT json_agg(json_build_object('author',author,'body',body,'addressed_handles',addressed_handles) ORDER BY id) FROM swarm_posts WHERE instance_id=i.id AND topic='' AND id>p.consumed AND (COALESCE(cardinality(addressed_handles),0)=0 OR p.handle=ANY(addressed_handles))),
  (SELECT max(id) FROM swarm_posts WHERE instance_id=i.id),p.consumed=0
  FROM swarm_peers p JOIN swarm_instances i ON i.id=p.instance_id JOIN profiles f ON f.id=p.profile_id
  WHERE p.instance_id=$1 AND p.handle=$2 AND NOT p.running AND p.pending_by IS NOT NULL AND i.ended_at IS NULL AND f.org_id=$3 FOR UPDATE OF p`, id, handle, org).Scan(&caller, &profileID, &slug, &instructions, &pool, &chat, &team, &roster, &updates, &seq, &initial)

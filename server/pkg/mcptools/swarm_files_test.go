@@ -60,9 +60,9 @@ func TestSwarmFiles(t *testing.T) {
 	}
 	actorChat := chatID
 	spy := &spySwarmDispatcher{}
-	service := &gitmemory.SwarmFiles{Pool: pool, Objects: s3.NewMemoryStore()}
+	service := &channels.SwarmWorkspace{Pool: pool, Objects: s3.NewMemoryStore()}
 	h := mcptools.NewHandler(mcptools.Deps{
-		SwarmFiles: service,
+		SwarmWorkspace: service,
 		Resolver: mcptools.ActorResolverFunc(func(r *http.Request) (*mcptools.ActorIdentity, error) {
 			return &mcptools.ActorIdentity{
 				OrgID:        orgID,
@@ -116,6 +116,22 @@ func TestSwarmFiles(t *testing.T) {
 	}
 	write := map[string]any{"action": "publish", "path": "plan.md", "content": "test"}
 	read := map[string]any{"action": "read", "path": "plan.md"}
+	topic := func(id, action string) string {
+		t.Helper()
+		data, err := service.Channel(ctx, orgID, aliceID, id, profileID, action, "verification", "independent result", "result")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	topic(peer, "subscribe")
+	topic(chatID, "post")
+	if !strings.Contains(topic(peer, "list"), `"unread":1`) && !strings.Contains(topic(peer, "list"), `"unread" : 1`) {
+		t.Fatal(topic(peer, "list"))
+	}
+	if topic(direct, "read") != "[]" || !strings.Contains(topic(peer, "search"), "independent result") || !strings.Contains(topic(peer, "unread"), "independent result") || topic(peer, "unread") != "[]" {
+		t.Fatal("channel cursor or scope")
+	}
 	first := call(true, write)
 	actorChat = peer
 	if got := call(true, read); got["content"] != "test" || got["revision"] != first["revision"] {
@@ -157,4 +173,14 @@ func TestSwarmFiles(t *testing.T) {
 	actorChat = chatID
 	mustExec("UPDATE channel_tasks SET swarm_instance_slug='pair-3' WHERE id=$1", task.ID)
 	call(false, read)
+	if topic(chatID, "list") != "[]" {
+		t.Fatal("old channels visible after reassignment")
+	}
+	if err := service.Collect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM swarm_archive_gc").Scan(&count); err != nil || count != 0 {
+		t.Fatal(err, count)
+	}
 }

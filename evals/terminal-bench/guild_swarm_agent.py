@@ -14,6 +14,7 @@ from harbor.agents.base import BaseAgent
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 
+from verification import verification_workspace
 from common import (
     DEFAULT_BOARD_KEY,
     DEFAULT_CHANNEL_NAME,
@@ -84,16 +85,21 @@ class GuildSwarmAgent(BaseAgent):
         environment: BaseEnvironment,
         context: AgentContext,
     ) -> None:
+        container_id, workdir = await resolve_container_id(environment)
+        async with verification_workspace(container_id) as clean_id:
+            await self._run_trial(context, instruction, container_id, workdir, clean_id)
+
+    async def _run_trial(self, context, instruction, container_id, workdir, clean_id):
         token = load_token_from_env_or_file()
         client = GuildClient(self._api_url, token, retry_poll_reads=self._timeout_sec <= 0)
 
         started = time.monotonic()
-        container_id, workdir = await resolve_container_id(environment)
         prompt = build_container_prompt(
             instruction,
             container_id,
             workdir,
             mode="swarm",
+            verification_id=clean_id,
             harness=self._harness,
             machine_id=self._machine_id,
         )
@@ -197,6 +203,10 @@ class GuildSwarmAgent(BaseAgent):
                     break
                 await asyncio.sleep(self._poll_interval_sec)
 
+        usage = {}
+        if submission:
+            metrics = await asyncio.to_thread(client.request, "GET", f"/api/v1/tasks/{task_id}/swarm?usage=1")
+            usage = metrics.get("usage") or {}
         messages = final_swarm.get("messages") or []
         elapsed_sec = round(time.monotonic() - started, 2)
         members = final_swarm.get("members") or []
@@ -235,6 +245,7 @@ class GuildSwarmAgent(BaseAgent):
         )
 
         summary = {
+            **usage,
             "mode": "swarm",
             "model": self._model_id,
             "channel_name": self._channel_name,
@@ -249,6 +260,7 @@ class GuildSwarmAgent(BaseAgent):
             "task_url": task_url,
             "task_status": final_task.get("status") or ("coordinator_timeout" if timed_out else "no_task"),
             "container_id": container_id,
+            "verification_container_id": clean_id,
             "elapsed_sec": elapsed_sec,
             "timed_out": timed_out,
             "turns": total_turns,
@@ -275,4 +287,10 @@ class GuildSwarmAgent(BaseAgent):
             json.dumps(channel_replies, indent=2), encoding="utf-8"
         )
 
+        if usage.get("cost_usd") is not None:
+            context.cost_usd = usage["cost_usd"]
+        if usage.get("input_tokens") is not None:
+            context.n_input_tokens = usage["input_tokens"]
+            context.n_output_tokens = usage["output_tokens"]
+            context.n_cache_tokens = usage.get("cached_tokens")
         context.metadata = summary

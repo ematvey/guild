@@ -4,6 +4,8 @@ Harbor-based evaluation harness comparing **Single Agent** baselines (`pi-single
 
 The swarm exports public conversation history in `swarm_comments.json` and card activity in `task_comments.json`. The summary records the submitting member, comment ID, actual turn count and private message count. Private message bodies are excluded. Task status alone never submits a trial.
 
+Every swarm trial gets a disposable verification container from the immutable trial image. It starts without the primary container’s writable layer or host mounts. The verifier can reconstruct deliverables there. Harbor grades only the primary container. The harness records member-thread usage separately from the channel coordinator. Unknown local pricing remains unset.
+
 ## Rules & Invariants
 
 - **Dedicated Team + isolated VM executor (32 GiB RAM cap)**: Provision a separate Guild Team linked to a dedicated, isolated VM executor (capped at **32 GiB RAM**, with `pi` and `guild-runner` installed inside the VM) for running evaluations, and explicitly instruct all eval workers about the 32 GiB VM RAM ceiling. Never run untrusted benchmark tasks directly on a shared workstation host.
