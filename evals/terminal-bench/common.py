@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import http.client
 import json
+import logging
 import os
 import subprocess
 import urllib.error
@@ -143,7 +145,10 @@ class GuildAPIError(RuntimeError):
 class GuildClient:
     """Minimal stdlib HTTP client for a Guild development server."""
 
-    def __init__(self, base_url: str, token: str, timeout: float = 30.0) -> None:
+    def __init__(
+        self, base_url: str, token: str, timeout: float = 30.0, *, retry_poll_reads: bool = False
+    ) -> None:
+        self.retry_poll_reads = retry_poll_reads
         self.base_url = base_url.rstrip("/")
         if not self.base_url:
             raise ValueError("GUILD_API_URL is required")
@@ -179,8 +184,11 @@ class GuildClient:
         data = json.dumps(body).encode("utf-8") if body is not None else None
         is_read = method.upper() == "GET"
         max_attempts = 5 if is_read else 3
+        polling = is_read and self.retry_poll_reads
         backoff = 1.0
-        for attempt in range(max_attempts):
+        attempt = 0
+        while True:
+            attempt += 1
             req = urllib.request.Request(
                 url,
                 data=data,
@@ -194,18 +202,23 @@ class GuildClient:
                         return None
                     return json.loads(raw)
             except urllib.error.HTTPError as exc:
-                err_body = exc.read().decode("utf-8", errors="replace")
-                if exc.code in (502, 503, 504) and attempt < max_attempts - 1:
-                    _time.sleep(backoff)
-                    backoff = min(backoff * 2.0, 10.0)
-                    continue
-                raise GuildAPIError(exc.code, err_body, url) from exc
-            except urllib.error.URLError:
-                if is_read and attempt < max_attempts - 1:
-                    _time.sleep(backoff)
-                    backoff = min(backoff * 2.0, 10.0)
-                    continue
-                raise
+                if exc.code not in (502, 503, 504) or (attempt >= max_attempts and not polling):
+                    raise GuildAPIError(exc.code, exc.read().decode("utf-8", errors="replace"), url) from exc
+                exc.close()
+                reason = f"HTTP {exc.code}"
+            except (TimeoutError, ConnectionError, http.client.IncompleteRead, urllib.error.URLError) as exc:
+                # A response can time out after urlopen succeeds. Never replay
+                # a write when we don't know whether Guild accepted it.
+                cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+                transient = isinstance(cause, (TimeoutError, ConnectionError, http.client.IncompleteRead))
+                if not is_read or (attempt >= max_attempts and not (polling and transient)):
+                    raise
+                reason = type(exc).__name__
+            logging.getLogger(__name__).warning(
+                "Guild %s failed (%s), retrying in %ss (attempt %s)", method, reason, backoff, attempt
+            )
+            _time.sleep(backoff)
+            backoff = min(backoff * 2.0, 10.0)
 
     # --- Harnesses & Profiles ---
     def list_harnesses(self) -> list[dict[str, Any]]:

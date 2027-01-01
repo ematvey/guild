@@ -85,7 +85,7 @@ class GuildSwarmAgent(BaseAgent):
         context: AgentContext,
     ) -> None:
         token = load_token_from_env_or_file()
-        client = GuildClient(self._api_url, token)
+        client = GuildClient(self._api_url, token, retry_poll_reads=self._timeout_sec <= 0)
 
         started = time.monotonic()
         container_id, workdir = await resolve_container_id(environment)
@@ -180,10 +180,7 @@ class GuildSwarmAgent(BaseAgent):
             needs_review_idle_ticks = 0
             while True:
                 final_task = await asyncio.to_thread(client.get_task, task_id)
-                try:
-                    final_swarm = await asyncio.to_thread(client.get_task_swarm, task_id)
-                except Exception:
-                    final_swarm = {}
+                final_swarm = await asyncio.to_thread(client.get_task_swarm, task_id)
 
                 status = (final_task.get("status") or "").lower()
                 members = final_swarm.get("members") or []
