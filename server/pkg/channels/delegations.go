@@ -56,7 +56,7 @@ func (s *Store) AcknowledgeDelegation(ctx context.Context, org, task, member, id
 	return err
 }
 
-func (s *Store) ContinueDelegation(ctx context.Context, org, task, parent, worker, brief string, schema json.RawMessage) (string, error) {
+func (s *Store) ContinueDelegation(ctx context.Context, org, task, parent, worker, brief string, schema json.RawMessage, callerUserID string, callerIsAdmin bool) (string, error) {
 	if strings.TrimSpace(brief) == "" {
 		return "", errors.New("brief required")
 	}
@@ -65,6 +65,7 @@ func (s *Store) ContinueDelegation(ctx context.Context, org, task, parent, worke
 			return "", err
 		}
 	}
+	caller := strings.TrimSpace(callerUserID)
 	var id string
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var channel, project *string
@@ -82,8 +83,12 @@ func (s *Store) ContinueDelegation(ctx context.Context, org, task, parent, worke
 		if tag.RowsAffected() != 1 {
 			return errors.New("worker unavailable or previous assignment unacknowledged")
 		}
-		if err := tx.QueryRow(ctx, `INSERT INTO swarm_delegations(org_id,task_id,supervisor_id,worker_id,brief,output_schema,destination_machine)
- SELECT $1,$2,$3,$4,$5,$6,coalesce((SELECT destination_machine FROM swarm_delegations WHERE worker_id=$4 ORDER BY created_at DESC LIMIT 1),'') RETURNING id::text`, org, task, parent, worker, brief, schema).Scan(&id); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO swarm_delegations(org_id,task_id,supervisor_id,worker_id,brief,output_schema,destination_machine,caller_user_id,caller_is_admin)
+ SELECT $1,$2,$3,$4,$5,$6,
+        coalesce((SELECT destination_machine FROM swarm_delegations WHERE worker_id=$4 ORDER BY created_at DESC LIMIT 1),''),
+        coalesce(NULLIF($7,'')::uuid,(SELECT caller_user_id FROM swarm_delegations WHERE worker_id=$4 ORDER BY created_at DESC LIMIT 1)),
+        CASE WHEN NULLIF($7,'') IS NOT NULL THEN $8 ELSE coalesce((SELECT caller_is_admin FROM swarm_delegations WHERE worker_id=$4 ORDER BY created_at DESC LIMIT 1),false) END
+ RETURNING id::text`, org, task, parent, worker, brief, schema, caller, callerIsAdmin).Scan(&id); err != nil {
 			return err
 		}
 		return notifyTasksChanged(ctx, tx, org, channel, project, task)
@@ -144,14 +149,18 @@ func (s *Store) submitDelegation(ctx context.Context, org, task, worker, id stri
 	return parent, err
 }
 
-// Recover missed notifications under the same human identity that owns the
-// supervisor chat. Multiple servers compete for a single delivery lease.
+// Recover missed notifications under the invoking member recorded on the
+// delegation (falling back to the supervisor chat creator for legacy rows).
+// Multiple servers compete for a single delivery lease.
 func (m *SwarmMonitor) recoverResults(ctx context.Context) error {
 	if m.dispatcher == nil {
 		return nil
 	}
 	rows, err := m.store.pool.Query(ctx, `WITH ready AS (
- SELECT d.id,c.user_id,CASE WHEN d.outcome IS NULL THEN d.worker_id ELSE d.supervisor_id END AS target
+ SELECT d.id,
+        COALESCE(d.caller_user_id, c.user_id) AS user_id,
+        CASE WHEN d.caller_user_id IS NOT NULL THEN d.caller_is_admin ELSE false END AS is_admin,
+        CASE WHEN d.outcome IS NULL THEN d.worker_id ELSE d.supervisor_id END AS target
  FROM swarm_delegations d JOIN task_swarm_members w ON w.id=d.worker_id
  JOIN task_swarm_members p ON p.id=d.supervisor_id
  JOIN chats c ON c.id=p.chat_id AND c.org_id=d.org_id
@@ -164,14 +173,14 @@ func (m *SwarmMonitor) recoverResults(ctx context.Context) error {
  AND t.status NOT IN ('blocked','done','cancelled') FOR UPDATE OF d SKIP LOCKED
  ), leased AS (
  UPDATE swarm_delegations d SET last_notified_at=now() FROM ready r WHERE d.id=r.id
- RETURNING d.org_id,d.task_id,r.target,r.user_id)
- SELECT DISTINCT org_id::text,task_id::text,target::text,user_id::text FROM leased`, m.now().Add(-m.graceWindow))
+ RETURNING d.org_id,d.task_id,r.target,r.user_id,r.is_admin)
+ SELECT DISTINCT org_id::text,task_id::text,target::text,user_id::text,is_admin FROM leased`, m.now().Add(-m.graceWindow))
 	if err != nil {
 		return err
 	}
 	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (SwarmDispatchEvent, error) {
 		ev := SwarmDispatchEvent{TriggerSummary: "Read pending assignments and acknowledge child results with task_swarm_assignment."}
-		err := row.Scan(&ev.OrgID, &ev.TaskID, &ev.MemberID, &ev.CallerUserID)
+		err := row.Scan(&ev.OrgID, &ev.TaskID, &ev.MemberID, &ev.CallerUserID, &ev.CallerIsAdmin)
 		return ev, err
 	})
 	if err != nil {

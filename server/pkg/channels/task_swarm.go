@@ -87,6 +87,8 @@ type AddSwarmMemberInput struct {
 	WorktreeBase       string          `json:"-"`
 	SupervisorID       string          `json:"-"`
 	OutputSchema       json.RawMessage `json:"-"`
+	CallerUserID       string          `json:"-"`
+	CallerIsAdmin      bool            `json:"-"`
 	ProfileID          string          `json:"profile_id"`
 	ProfileSlug        string          `json:"profile_slug"`
 	Handle             string          `json:"handle"`
@@ -553,7 +555,7 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 		}
 
 		if in.SupervisorID != "" {
-			if _, err := tx.Exec(ctx, `INSERT INTO swarm_delegations(org_id,task_id,supervisor_id,worker_id,brief,output_schema,source_assignment,destination_machine) VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,'')::uuid,$8)`, orgID, taskID, in.SupervisorID, memberID, in.Brief, in.OutputSchema, in.SourceAssignment, in.DestinationMachine); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO swarm_delegations(org_id,task_id,supervisor_id,worker_id,brief,output_schema,source_assignment,destination_machine,caller_user_id,caller_is_admin) VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,'')::uuid,$8,NULLIF($9,'')::uuid,$10)`, orgID, taskID, in.SupervisorID, memberID, in.Brief, in.OutputSchema, in.SourceAssignment, in.DestinationMachine, strings.TrimSpace(in.CallerUserID), in.CallerIsAdmin); err != nil {
 				return err
 			}
 		}

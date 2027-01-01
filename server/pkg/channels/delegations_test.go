@@ -88,7 +88,7 @@ func TestRecursiveAssignmentSettlement(t *testing.T) {
 	check(ack(mid.ID, fork.DelegationID))
 	check(ack(mid.ID, leaf.DelegationID))
 	check(ack(mid.ID, leaf.DelegationID))
-	next, err := s.ContinueDelegation(ctx, org, task.ID, mid.ID, leaf.ID, "Recheck", nil)
+	next, err := s.ContinueDelegation(ctx, org, task.ID, mid.ID, leaf.ID, "Recheck", nil, user, false)
 	check(err)
 	if next == leaf.DelegationID {
 		t.Fatal("reused assignment")
@@ -215,10 +215,102 @@ func TestRecoverDelegationAnswerAndInterruptedTurn(t *testing.T) {
 		t.Fatal("failed worker restarted without continuation")
 	}
 	check(s.AcknowledgeDelegation(ctx, org, task.ID, lead.ID, w.DelegationID))
-	_, err = s.ContinueDelegation(ctx, org, task.ID, lead.ID, w.ID, "retry", nil)
+	_, err = s.ContinueDelegation(ctx, org, task.ID, lead.ID, w.ID, "retry", nil, user, false)
 	check(err)
 	if claim().DestinationMachine != "team-a" {
 		t.Fatal("continuation lost executor")
+	}
+}
+
+func TestRecoverDelegationPreservesInvokingMember(t *testing.T) {
+	s, org, alice, leadProfile, workerProfile, _, execSQL := setupSwarmsFixture(t)
+	ctx := context.Background()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	bob := crypto.UUIDv7()
+	execSQL(`INSERT INTO users(id, org_id, email, password_hash, role, display_name) VALUES($1, $2, 'bob-deleg@example.com', 'hash', 'admin', 'Bob')`, bob, org)
+
+	ch, err := s.Create(ctx, org, alice, "shared-deleg", "", nil)
+	check(err)
+	task, err := s.CreateTask(ctx, org, alice, false, ch.ID, channels.CreateTaskInput{Title: "Shared", Status: "in_progress"})
+	check(err)
+	// Alice owns the shared singleton chat for the lead profile.
+	sharedChat := crypto.UUIDv7()
+	execSQL(`INSERT INTO chats(id, org_id, user_id, title) VALUES($1, $2, $3, 'Shared Lead')`, sharedChat, org, alice)
+	lead, err := s.EnsureSwarmLead(ctx, org, task.ID, leadProfile, sharedChat)
+	check(err)
+
+	// Bob invokes a delegation through that shared lead chat.
+	w, err := s.AddSwarmMember(ctx, org, task.ID, channels.AddSwarmMemberInput{
+		ProfileID:     workerProfile,
+		SupervisorID:  lead.ID,
+		Brief:         "Run under Bob",
+		CallerUserID:  bob,
+		CallerIsAdmin: true,
+	})
+	check(err)
+
+	dispatch := &recordingSwarmWakeDispatcher{}
+	now := time.Now().Add(time.Hour)
+	monitor := channels.NewSwarmMonitor(s, channels.RunProbeFunc(func(context.Context, channels.TaskSwarmMember) channels.RunProbeResult {
+		return channels.RunProbeResult{State: channels.RunProbeStateAlive}
+	}), dispatch, nil).WithClock(func() time.Time { return now })
+
+	if _, err := monitor.SweepOnce(ctx); err != nil {
+		t.Fatalf("SweepOnce initial: %v", err)
+	}
+	for deadline := time.Now().Add(2 * time.Second); len(dispatch.snapshot()) < 1 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	events := dispatch.snapshot()
+	if len(events) != 1 || events[0].MemberID != w.ID {
+		t.Fatalf("unexpected initial recovery events: %+v", events)
+	}
+	if events[0].CallerUserID != bob || !events[0].CallerIsAdmin {
+		t.Fatalf("initial recovery lost invoking caller: got user=%s admin=%v, want user=%s admin=true", events[0].CallerUserID, events[0].CallerIsAdmin, bob)
+	}
+
+	// Settle the worker's assignment and verify supervisor-result recovery also preserves Bob.
+	_, err = s.SubmitDelegation(ctx, org, task.ID, w.ID, w.DelegationID, "done")
+	check(err)
+	now = now.Add(time.Hour)
+	if _, err := monitor.SweepOnce(ctx); err != nil {
+		t.Fatalf("SweepOnce settled: %v", err)
+	}
+	for deadline := time.Now().Add(2 * time.Second); len(dispatch.snapshot()) < 2 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	events = dispatch.snapshot()
+	if len(events) != 2 || events[1].MemberID != lead.ID {
+		t.Fatalf("unexpected settled recovery events: %+v", events)
+	}
+	if events[1].CallerUserID != bob || !events[1].CallerIsAdmin {
+		t.Fatalf("settled recovery lost invoking caller: got user=%s admin=%v, want user=%s admin=true", events[1].CallerUserID, events[1].CallerIsAdmin, bob)
+	}
+
+	// Continue the delegation under a third caller (Carol) and verify continuation updates caller identity.
+	carol := crypto.UUIDv7()
+	execSQL(`INSERT INTO users(id, org_id, email, password_hash, role, display_name) VALUES($1, $2, 'carol-deleg@example.com', 'hash', 'member', 'Carol')`, carol, org)
+	check(s.AcknowledgeDelegation(ctx, org, task.ID, lead.ID, w.DelegationID))
+	_, err = s.ContinueDelegation(ctx, org, task.ID, lead.ID, w.ID, "Follow-up under Carol", nil, carol, false)
+	check(err)
+	now = now.Add(time.Hour)
+	if _, err := monitor.SweepOnce(ctx); err != nil {
+		t.Fatalf("SweepOnce continued: %v", err)
+	}
+	for deadline := time.Now().Add(2 * time.Second); len(dispatch.snapshot()) < 3 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	events = dispatch.snapshot()
+	if len(events) != 3 || events[2].MemberID != w.ID {
+		t.Fatalf("unexpected continued recovery events: %+v", events)
+	}
+	if events[2].CallerUserID != carol || events[2].CallerIsAdmin {
+		t.Fatalf("continued recovery lost invoking caller: got user=%s admin=%v, want user=%s admin=false", events[2].CallerUserID, events[2].CallerIsAdmin, carol)
 	}
 }
 

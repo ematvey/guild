@@ -16,7 +16,7 @@ type TaskSwarmStore interface {
 	Delegations(context.Context, string, string, string) (json.RawMessage, error)
 	AcknowledgeDelegation(context.Context, string, string, string, string) error
 	SubmitDelegation(context.Context, string, string, string, string, any) (string, error)
-	ContinueDelegation(context.Context, string, string, string, string, string, json.RawMessage) (string, error)
+	ContinueDelegation(context.Context, string, string, string, string, string, json.RawMessage, string, bool) (string, error)
 	GetTaskByID(ctx context.Context, orgID, userID string, isAdmin bool, taskID string) (*channels.ChannelTask, error)
 	CheckTaskWritePermission(ctx context.Context, orgID, userID string, isAdmin bool, task *channels.ChannelTask) error
 	CanUserAccessProfile(ctx context.Context, orgID, userID string, isAdmin bool, profileID, profileSlug string) error
@@ -268,6 +268,8 @@ func (h *Handler) callTaskSwarmSpawnWorker(ctx context.Context, actor *ActorIden
 		SourceAssignment: strArg(args, "source_assignment"), DestinationMachine: strArg(args, "destination_machine"), WorktreeBase: strArg(args, "worktree_base"),
 		SupervisorID:  supervisor,
 		OutputSchema:  schema,
+		CallerUserID:  actor.UserID,
+		CallerIsAdmin: isAdmin,
 		ProfileID:     profileID,
 		ProfileSlug:   profileSlug,
 		Handle:        strArg(args, "handle"),
@@ -530,7 +532,7 @@ func (h *Handler) callSwarmAssignment(ctx context.Context, a *ActorIdentity, arg
 				return toolError(err.Error())
 			}
 		}
-		id, err = s.ContinueDelegation(ctx, a.OrgID, task, m.ID, child.ID, strArg(args, "brief"), schema)
+		id, err = s.ContinueDelegation(ctx, a.OrgID, task, m.ID, child.ID, strArg(args, "brief"), schema, a.UserID, strings.EqualFold(a.Role, "admin"))
 		if err != nil {
 			return toolError(err.Error())
 		}
