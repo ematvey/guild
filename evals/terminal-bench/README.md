@@ -46,3 +46,20 @@ python3 evals/terminal-bench/run_compare.py \
 ```
 
 Results and reports (`<run-id>-report.md` and `<run-id>-report.json`) are written under `--jobs-dir` (default `jobs/terminal-bench-compare`).
+
+### Restricting Docker access in swarm trials
+
+On a dedicated VM running **one swarm trial at a time**, build the Docker proxy with
+`(cd server && go build -o /tmp/guild-eval-docker ./cmd/guild-eval-docker)`.
+Run it as the executor account with `-socket` pointing at a private Unix socket.
+Start the runner in its own mount namespace with that socket bound over
+`/run/docker.sock` (systemd `BindReadOnlyPaths`) and `NoNewPrivileges=yes`.
+Keep Harbor and the proxy on the original Docker socket.
+
+The proxy permits container inspection, exec and file copy by ID only for the
+running verification container and the primary named by its `guild.verifies`
+label. It denies container operations when zero or multiple pairs are running.
+The Docker CLI can report access errors to the model. Harbor manages the
+containers and runs the official verifier separately. This restricts the runner's
+Docker API access. The isolated VM remains the security boundary for shell
+commands. Restore the normal runner after evaluation.
