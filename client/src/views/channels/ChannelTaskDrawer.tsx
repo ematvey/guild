@@ -2,6 +2,7 @@
 // distraction-free title & description canvas, borderless key-value property
 // rows with inline dropdown pickers, agent run callout, and `Esc` to close.
 
+import { TaskSharedWork } from "./TaskSharedWork";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import {
   Add01Icon,
@@ -55,6 +56,7 @@ import {
   getTaskSwarm,
   listBoardStatuses,
   listTaskComments,
+  markTaskMentionRead,
   postTaskComment,
   updateTask,
   type BoardStatus,
@@ -64,9 +66,12 @@ import {
   type TaskComment,
   type TaskSwarmState,
 } from "../../lib/api/channel-tasks";
+import { TaskResponsibility } from "./TaskResponsibility";
 import type { ChannelMember } from "../../lib/api/channels";
 import { listSwarms, type AgentSwarm } from "../../lib/api/swarms";
 import { ResizeHandle, useResizableWidth } from "../../components/ResizeHandle";
+import { RememberAnswer } from "./RememberAnswer";
+import { ApiError } from "../../lib/api/request";
 import { TaskReviewBar, TaskSwarmRoster } from "./TaskSwarmPanel";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import {
@@ -100,9 +105,6 @@ const PROPERTIES_RAIL_WIDTH_KEY = "guild.channel.taskPropertiesWidth";
 
 function formatSwarmSummary(swarm: AgentSwarm): string {
   const parts: string[] = [];
-  if (swarm.lead_profile?.label) {
-    parts.push(swarm.lead_profile.label);
-  }
   const participantCount = swarm.participants?.length || swarm.participant_profile_ids?.length || 0;
   if (participantCount > 0) {
     parts.push(`${participantCount} ${participantCount === 1 ? "participant" : "participants"}`);
@@ -360,6 +362,8 @@ function TaskAuditEventRow({
   );
 }
 
+type ReplyTarget = TaskComment & { decisionAssignmentId?: string };
+
 export function ChannelTaskDrawer({
   channelId = null,
   board = null,
@@ -374,6 +378,7 @@ export function ChannelTaskDrawer({
   onOpenTask,
   onOpenChat,
   onOpenSourceMessage,
+  onDecisionDraftChange,
 }: {
   channelId?: string | null;
   board?: Board | null;
@@ -388,6 +393,7 @@ export function ChannelTaskDrawer({
   onOpenTask?: (taskId: string) => void;
   onOpenChat?: (chatId: string, messageSeq?: number | null) => void;
   onOpenSourceMessage?: (messageId: string) => void;
+  onDecisionDraftChange?: (active: boolean) => void;
 }) {
   const task = useMemo(() => tasks.find((t) => t.id === taskId) ?? null, [tasks, taskId]);
   const otherTasks = useMemo(() => tasks.filter((t) => t.id !== taskId), [tasks, taskId]);
@@ -425,7 +431,8 @@ export function ChannelTaskDrawer({
           window.dispatchEvent(evt);
         }
       }
-      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      const available = bodyScrollerRef.current?.clientHeight || window.innerHeight;
+      el.scrollIntoView({ behavior: "smooth", block: el.offsetHeight > available ? "start" : "center" });
       setHighlightedCommentId(itemId);
       if (highlightTimerRef.current !== null) {
         window.clearTimeout(highlightTimerRef.current);
@@ -438,6 +445,34 @@ export function ChannelTaskDrawer({
     },
     [],
   );
+  // Rich messages above a deep link can grow as Markdown finishes rendering.
+  // Keep the highlighted target in view until the reader takes over scrolling.
+  useEffect(() => {
+    const scroller = bodyScrollerRef.current;
+    const content = scroller?.firstElementChild;
+    if (!highlightedCommentId || !scroller || !content || typeof ResizeObserver === "undefined") return;
+    const target =
+      document.getElementById(`comment-${highlightedCommentId}`) ??
+      document.getElementById(`event-${highlightedCommentId}`);
+    if (!target || !content.contains(target)) return;
+    const observer = new ResizeObserver(() => {
+      const top = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      if (top < 0 || top + Math.min(target.offsetHeight, scroller.clientHeight) > scroller.clientHeight) {
+        target.scrollIntoView({
+          behavior: "instant",
+          block: target.offsetHeight > scroller.clientHeight ? "start" : "center",
+        });
+      }
+    });
+    observer.observe(content);
+    const stop = () => observer.disconnect();
+    const events = ["wheel", "touchstart", "pointerdown", "keydown"];
+    for (const event of events) scroller.addEventListener(event, stop);
+    return () => {
+      stop();
+      for (const event of events) scroller.removeEventListener(event, stop);
+    };
+  }, [highlightedCommentId]);
   const jumpToComment = useCallback(
     (commentId: string) => {
       scrollAndHighlightItem(commentId, "comment", true);
@@ -477,15 +512,20 @@ export function ChannelTaskDrawer({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  const [comments, setComments] = useState<TaskComment[]>([]);
+  const [allComments, setComments] = useState<TaskComment[]>([]);
   const [commentsLoaded, setCommentsLoaded] = useState(false);
   const [boardStatuses, setBoardStatuses] = useState<BoardStatus[]>([]);
   const [fetchedSwarms, setFetchedSwarms] = useState<AgentSwarm[]>([]);
   const [members, setMembers] = useState<ChannelMember[]>([]);
   const [swarm, setSwarm] = useState<TaskSwarmState | null>(null);
   const [swarmReloadTick, setSwarmReloadTick] = useState(0);
+  const syncedTaskDetail = useSyncedTaskDetail(task?.id);
   const [showDMs, setShowDMs] = useState(false);
-  const [replyingTo, setReplyingTo] = useState<TaskComment | null>(null);
+  const comments = useMemo(
+    () => (showDMs ? allComments : allComments.filter((item) => !item.recipient_member_id && !item.recipient_handle)),
+    [allComments, showDMs],
+  );
+  const [replyingTo, setReplyingTo] = useState<ReplyTarget | null>(null);
 
   const hasWorkingSwarmMember = Boolean(
     swarm?.members?.some(
@@ -507,7 +547,7 @@ export function ChannelTaskDrawer({
   const commentStableKeysRef = useRef<Map<string, string>>(new Map());
   const activeTaskIdRef = useRef<string | undefined>(task?.id);
   activeTaskIdRef.current = task?.id;
-  const failedReplyingToRef = useRef<TaskComment | null>(null);
+  const failedReplyingToRef = useRef<ReplyTarget | null>(null);
 
   const {
     width: propertiesWidth,
@@ -599,8 +639,20 @@ export function ChannelTaskDrawer({
       }
       const cacheKey = `${taskId}:${target.kind}:${target.id}`;
       if (!force && lastScrolledHashRef.current === cacheKey) return;
+      if (
+        !showDMs &&
+        allComments.some((item) => item.id === target.id && (item.recipient_member_id || item.recipient_handle))
+      ) {
+        setShowDMs(true);
+        return;
+      }
       if (scrollAndHighlightItem(target.id, target.kind, false)) {
         lastScrolledHashRef.current = cacheKey;
+        if (target.kind === "comment" && taskId && task?.unread_mentions?.some((m) => m.comment_id === target.id)) {
+          void markTaskMentionRead(taskId, target.id).catch(() => {
+            lastScrolledHashRef.current = null;
+          });
+        }
       }
     };
     applyHash(false);
@@ -611,7 +663,7 @@ export function ChannelTaskDrawer({
       window.removeEventListener("hashchange", onNav);
       window.removeEventListener("popstate", onNav);
     };
-  }, [taskId, commentsLoaded, comments, hashTarget, scrollAndHighlightItem]);
+  }, [taskId, task?.unread_mentions, commentsLoaded, allComments, hashTarget, scrollAndHighlightItem, showDMs]);
 
   const boardStatusScopeKey = taskBoardId
     ? `board:${taskBoardId}`
@@ -787,7 +839,6 @@ export function ChannelTaskDrawer({
     commentStableKeysRef.current.clear();
   }, [task?.id]);
 
-  const syncedTaskDetail = useSyncedTaskDetail(task?.id);
   const taskDetailReconnectEpoch = useTaskDetailReconnectEpoch();
   const hasLiveTaskDetailRef = useRef(false);
 
@@ -803,19 +854,17 @@ export function ChannelTaskDrawer({
     if (syncedTaskDetail.swarm !== undefined) {
       setSwarm(syncedTaskDetail.swarm);
     }
-    const nextComments = showDMs
-      ? (syncedTaskDetail.comments_with_dms ?? syncedTaskDetail.comments)
-      : syncedTaskDetail.comments;
+    const nextComments = syncedTaskDetail.comments_with_dms ?? syncedTaskDetail.comments;
     if (Array.isArray(nextComments)) {
       setComments(nextComments);
       setCommentsLoaded(true);
     }
-  }, [task?.id, syncedTaskDetail, showDMs]);
+  }, [task?.id, syncedTaskDetail]);
 
   // Seed Design A Swarm Roster once on initial mount (or manual reload / socket reconnect) if not yet pushed.
   useEffect(() => {
     if (!task?.id) return;
-    if (syncedTaskDetail && swarmReloadTick === 0) return;
+    if (syncedTaskDetail) return;
     let cancelled = false;
     void getTaskSwarm(task.id)
       .then((state) => {
@@ -828,14 +877,14 @@ export function ChannelTaskDrawer({
     return () => {
       cancelled = true;
     };
-  }, [task?.id, swarmReloadTick, taskDetailReconnectEpoch]);
+  }, [task?.id, swarmReloadTick, taskDetailReconnectEpoch, syncedTaskDetail]);
 
   // Seed activity events & comments once on initial mount (or manual reload / socket reconnect) if not yet pushed.
   useEffect(() => {
     if (!task?.id) return;
-    if (syncedTaskDetail && swarmReloadTick === 0) return;
+    if (syncedTaskDetail) return;
     let cancelled = false;
-    void listTaskComments(task.id, showDMs)
+    void listTaskComments(task.id, true)
       .then((list) => {
         if (cancelled || (swarmReloadTick === 0 && hasLiveTaskDetailRef.current)) return;
         setComments(list);
@@ -847,7 +896,7 @@ export function ChannelTaskDrawer({
     return () => {
       cancelled = true;
     };
-  }, [task?.id, showDMs, swarmReloadTick, taskDetailReconnectEpoch]);
+  }, [task?.id, swarmReloadTick, taskDetailReconnectEpoch, syncedTaskDetail]);
 
   const handleSendComment = useCallback(
     async ({ body, attachments: uploaded }: EntityComposerSendPayload) => {
@@ -883,7 +932,13 @@ export function ChannelTaskDrawer({
         if (scroller) scroller.scrollTop = scroller.scrollHeight;
       });
       try {
-        const confirmed = await postTaskComment(targetTaskId, finalBody, parentId);
+        const confirmed = await postTaskComment(
+          targetTaskId,
+          finalBody,
+          parentId,
+          savedReplyingTo?.decisionAssignmentId,
+        );
+        if (savedReplyingTo?.decisionAssignmentId) onDecisionDraftChange?.(false);
         if (activeTaskIdRef.current !== targetTaskId) return;
         commentStableKeysRef.current.set(confirmed.id, tempId);
         setComments((prev) => {
@@ -898,11 +953,17 @@ export function ChannelTaskDrawer({
           setComments((prev) => prev.filter((c) => c.id !== tempId));
           failedReplyingToRef.current = savedReplyingTo;
         }
-        toast.error(err instanceof Error ? err.message : "Could not post comment.");
+        toast.error(
+          savedReplyingTo?.decisionAssignmentId && err instanceof ApiError && err.status === 409
+            ? "This question is no longer open. Your answer is still in the composer."
+            : err instanceof Error
+              ? err.message
+              : "Could not post comment.",
+        );
         throw err;
       }
     },
-    [task, replyingTo],
+    [task, replyingTo, onDecisionDraftChange],
   );
 
   const handleSendCommentError = useCallback(() => {
@@ -1113,7 +1174,6 @@ export function ChannelTaskDrawer({
     task &&
       ((task.swarm_working ?? 0) > 0 || hasWorkingSwarmMember || (task.assignee_type === "swarm" && isAgentWorking)),
   );
-  const leadSwarmMember = useMemo(() => swarm?.members.find((m) => m.role === "lead") ?? null, [swarm?.members]);
   const swarmMentionCandidates = useMemo<ExtraMentionCandidate[]>(() => {
     if (!swarm?.members?.length) return [];
     return swarm.members
@@ -1122,7 +1182,7 @@ export function ChannelTaskDrawer({
         id: m.id,
         handle: m.handle,
         label: `@${m.handle}`,
-        secondary: [m.profile_label, m.role].filter(Boolean).join(" · "),
+        secondary: [m.profile_label].filter(Boolean).join(" · "),
       }));
   }, [swarm?.members]);
   const parentTask = useMemo(
@@ -1227,20 +1287,17 @@ export function ChannelTaskDrawer({
               : "Assigned agent"}
       </p>
       {(() => {
-        const calloutChatId = isSwarmAssignee ? (leadSwarmMember?.chat_id ?? task.chat_id) : task.chat_id;
+        const calloutChatId = isSwarmAssignee ? null : task.chat_id;
         if (!calloutChatId || !onOpenChat) return null;
         return (
           <div className="pt-0.5">
             <button
               type="button"
               onClick={() => openLinkedThread(calloutChatId)}
-              title={
-                isSwarmAssignee && leadSwarmMember?.handle ? `Open lead thread (@${leadSwarmMember.handle})` : undefined
-              }
               className="inline-flex h-6 items-center gap-1.5 -ml-1.5 rounded-md px-1.5 text-left text-xs font-medium text-blue-600 whitespace-nowrap transition-colors hover:bg-accent/50 dark:text-blue-400"
             >
               <Icon icon={Message01Icon} className="size-3.5 shrink-0" aria-hidden="true" />
-              <span>{isSwarmAssignee ? "Open lead thread" : "Open thread"}</span>
+              <span>Open thread</span>
             </button>
           </div>
         );
@@ -1277,8 +1334,8 @@ export function ChannelTaskDrawer({
         </DropdownMenu>
       </div>
 
-      {/* Assignee */}
-      <span className="text-xs text-muted-foreground">Assignee</span>
+      <TaskResponsibility task={task} members={members} orgChannel={selectedChannel?.visibility === "org"} />
+      <span className="text-xs text-muted-foreground">Executor</span>
       <div className="min-w-0">
         {isSwarmRunning ? (
           <button
@@ -1358,7 +1415,9 @@ export function ChannelTaskDrawer({
                     return (
                       <DropdownMenuItem
                         key={s.id}
-                        onSelect={() => void handleAssigneeChange("swarm", s.id, s.label)}
+                        onSelect={() => {
+                          if (!selected) void handleAssigneeChange("swarm", s.id, s.label);
+                        }}
                         className="items-start py-1.5"
                       >
                         <Icon
@@ -1691,8 +1750,10 @@ export function ChannelTaskDrawer({
 
   const swarmSection = task && (
     <>
-      <TaskReviewBar task={task} onReviewed={() => setSwarmReloadTick((n) => n + 1)} />
+      {swarm && <TaskSharedWork swarm={swarm} />}
+      <TaskReviewBar key={task.id} task={task} swarm={swarm} />
       <TaskSwarmRoster
+        openDecisions={task.open_decisions}
         taskId={task.id}
         swarm={swarm}
         swarmInstanceSlug={task.swarm_instance_slug ?? null}
@@ -1716,9 +1777,7 @@ export function ChannelTaskDrawer({
   const activitySection = task && (
     <section aria-label="Activity" className="border-t border-border/50 pt-4">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="text-xs font-medium text-muted-foreground">
-          {swarm && swarm.members.length > 0 ? "Message Board" : "Activity"}
-        </h3>
+        <h3 className="text-xs font-medium text-muted-foreground">Activity</h3>
         {swarm && swarm.dm_count > 0 && (
           <button
             type="button"
@@ -1896,10 +1955,15 @@ export function ChannelTaskDrawer({
             );
             const commentLinkedThreadId =
               itemThreadId ?? matchedCommentMember?.chat_id ?? (item.author_profile_id ? task.chat_id : null);
+            const decision = task.open_decisions?.find((question) => question.comment_id === item.id);
             const isReply = Boolean(item.parent_comment_id);
             const parentComment = item.parent_comment_id
               ? (comments.find((c) => c.id === item.parent_comment_id) ?? null)
               : null;
+            const answeredWorker =
+              item.author_user_id && parentComment?.sender_member_id && !parentComment.recipient_handle
+                ? swarm?.members.find((m) => m.id === parentComment.sender_member_id)
+                : null;
             const parentSnippet = parentComment ? parentComment.body.replace(/\s+/g, " ").trim().slice(0, 48) : "";
             const isDM = Boolean(item.recipient_handle);
             const isHighlighted = highlightedCommentId === item.id;
@@ -1989,14 +2053,22 @@ export function ChannelTaskDrawer({
                         <button
                           type="button"
                           onClick={() => {
-                            setReplyingTo(item);
+                            setReplyingTo({ ...item, decisionAssignmentId: decision?.assignment_id });
+                            onDecisionDraftChange?.(Boolean(decision));
                             requestAnimationFrame(() => commentComposerRef.current?.focus());
                           }}
-                          className="text-xs text-muted-foreground transition-colors hover:text-foreground"
+                          className={
+                            decision
+                              ? "text-xs font-medium text-foreground underline decoration-foreground/25 underline-offset-[3px] hover:decoration-foreground/70"
+                              : "text-xs text-muted-foreground transition-colors hover:text-foreground"
+                          }
                         >
-                          Reply
+                          {decision ? "Answer question" : "Reply"}
                         </button>
                       </>
+                    )}
+                    {!isDM && answeredWorker && !item.id.startsWith("temp-") && (
+                      <RememberAnswer worker={answeredWorker} answer={item.body} />
                     )}
                     {commentLinkedThreadId && (
                       <>
@@ -2111,11 +2183,15 @@ export function ChannelTaskDrawer({
         replyingTo ? (
           <div className="mb-1.5 flex items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
             <FadeText className="min-w-0 flex-1">
-              Replying to {replyingTo.sender_handle ? `@${replyingTo.sender_handle}` : replyingTo.author_label}
+              {replyingTo.decisionAssignmentId ? "Answering" : "Replying to"}{" "}
+              {replyingTo.sender_handle ? `@${replyingTo.sender_handle}` : replyingTo.author_label}
             </FadeText>
             <button
               type="button"
-              onClick={() => setReplyingTo(null)}
+              onClick={() => {
+                setReplyingTo(null);
+                onDecisionDraftChange?.(false);
+              }}
               aria-label="Cancel reply"
               className="text-muted-foreground hover:text-foreground"
             >

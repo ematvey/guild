@@ -186,31 +186,20 @@ func (h *Handler) handleClaimTaskByID(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, task)
 }
 
-type swarmLeadDispatcher interface {
-	DispatchSwarmLead(ctx context.Context, ev TaskRunEvent, swarm AgentSwarm)
+type rosterDispatcher interface {
+	DispatchRoster(ctx context.Context, ev TaskRunEvent, swarm AgentSwarm)
 }
 
 func (h *Handler) dispatchManualTaskRun(ev TaskRunEvent, swarm *AgentSwarm) {
 	if swarm != nil {
-		if lead, lerr := h.store.LookupSwarmLead(context.Background(), ev.OrgID, ev.Task.ID); lerr == nil && lead != nil && h.swarmDispatcher != nil {
-			go h.swarmDispatcher.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
-				OrgID:          ev.OrgID,
-				TaskID:         ev.Task.ID,
-				MemberID:       lead.ID,
-				CallerUserID:   ev.CallerUserID,
-				CallerIsAdmin:  ev.CallerIsAdmin,
-				TriggerSummary: "Task run triggered manually by a team member.",
-				PostFinalText:  true,
-			})
-			return
-		}
-		if sld, ok := h.swarmDispatcher.(swarmLeadDispatcher); ok {
+		if sld, ok := h.swarmDispatcher.(rosterDispatcher); ok {
 			swarmCopy := *swarm
 			go func() {
-				sld.DispatchSwarmLead(context.Background(), ev, swarmCopy)
+				sld.DispatchRoster(context.Background(), ev, swarmCopy)
 			}()
 			return
 		}
+		return
 	}
 	if h.taskRunner != nil {
 		go func() {
@@ -285,11 +274,27 @@ func (h *Handler) handleRunTaskByID(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
-		if assignedSwarm.LeadProfileID == nil || strings.TrimSpace(*assignedSwarm.LeadProfileID) == "" {
-			writeError(w, errBadRequest("assigned swarm has no lead profile configured"))
+		if !c.IsAdmin && !h.store.inTeam(r.Context(), c.OrgID, c.UserID, assignedSwarm.TeamID) {
+			writeError(w, errForbidden("Swarm team membership required."))
 			return
 		}
-		prof, err = h.store.LookupProfile(r.Context(), c.OrgID, strings.TrimSpace(*assignedSwarm.LeadProfileID), "")
+		if len(assignedSwarm.ParticipantProfileIDs) < 2 {
+			writeError(w, errBadRequest("A swarm needs two participants."))
+			return
+		}
+		for _, pid := range assignedSwarm.ParticipantProfileIDs {
+			if err := h.store.CanUserAccessProfile(r.Context(), c.OrgID, c.UserID, c.IsAdmin, pid, ""); err != nil {
+				writeError(w, err)
+				return
+			}
+		}
+		if body.ExpectedClaimVersion != nil && task.ClaimVersion != *body.ExpectedClaimVersion {
+			writeError(w, errConflict("claim_version_mismatch", "task was modified concurrently"))
+			return
+		}
+		h.dispatchManualTaskRun(TaskRunEvent{OrgID: c.OrgID, ChannelID: derefStr(task.ChannelID), CallerUserID: c.UserID, CallerIsAdmin: c.IsAdmin, Task: *task}, assignedSwarm)
+		writeJSON(w, http.StatusAccepted, task)
+		return
 	} else {
 		writeError(w, errBadRequest("task has no assigned profile or swarm and no profile_slug was provided"))
 		return
@@ -475,14 +480,15 @@ func (h *Handler) handlePostTaskComment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var body struct {
-		Body            string `json:"body"`
-		ParentCommentID string `json:"parent_comment_id,omitempty"`
+		Body                 string `json:"body"`
+		ParentCommentID      string `json:"parent_comment_id,omitempty"`
+		DecisionAssignmentID string `json:"decision_assignment_id,omitempty"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, err)
 		return
 	}
-	comment, err := h.store.PostTaskCommentThreaded(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID, body.Body, body.ParentCommentID)
+	comment, err := h.store.PostTaskReply(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID, body.Body, body.ParentCommentID, body.DecisionAssignmentID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -686,11 +692,27 @@ func (h *Handler) handleRunTask(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
-		if assignedSwarm.LeadProfileID == nil || strings.TrimSpace(*assignedSwarm.LeadProfileID) == "" {
-			writeError(w, errBadRequest("assigned swarm has no lead profile configured"))
+		if !c.IsAdmin && !h.store.inTeam(r.Context(), c.OrgID, c.UserID, assignedSwarm.TeamID) {
+			writeError(w, errForbidden("Swarm team membership required."))
 			return
 		}
-		prof, err = h.store.LookupProfile(r.Context(), c.OrgID, strings.TrimSpace(*assignedSwarm.LeadProfileID), "")
+		if len(assignedSwarm.ParticipantProfileIDs) < 2 {
+			writeError(w, errBadRequest("A swarm needs two participants."))
+			return
+		}
+		for _, pid := range assignedSwarm.ParticipantProfileIDs {
+			if err := h.store.CanUserAccessProfile(r.Context(), c.OrgID, c.UserID, c.IsAdmin, pid, ""); err != nil {
+				writeError(w, err)
+				return
+			}
+		}
+		if body.ExpectedClaimVersion != nil && task.ClaimVersion != *body.ExpectedClaimVersion {
+			writeError(w, errConflict("claim_version_mismatch", "task was modified concurrently"))
+			return
+		}
+		h.dispatchManualTaskRun(TaskRunEvent{OrgID: c.OrgID, ChannelID: derefStr(task.ChannelID), CallerUserID: c.UserID, CallerIsAdmin: c.IsAdmin, Task: *task}, assignedSwarm)
+		writeJSON(w, http.StatusAccepted, task)
+		return
 	} else {
 		writeError(w, errBadRequest("task has no assigned profile or swarm and no profile_slug was provided"))
 		return

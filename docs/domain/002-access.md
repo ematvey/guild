@@ -6,7 +6,13 @@ The server enforces every rule here. Messages, tool results and prompts are inpu
 
 ## Identities and credentials
 
-Sign-in is SSO-only through configured upstream Identity Providers. Guild supports both **OIDC 1.0** (binding the authorization code to the browser login with S256 PKCE, with RP-Initiated Logout via `end_session_endpoint`) and **native SAML 2.0 SP** (with XML-DSig signature verification, anti-XSW structural checks, audience/recipient/time-window validation, and assertion-ID replay protection). Providers are configurable per organization in Control Center (`auth_providers`, with client secrets encrypted at rest using AES-256-GCM) alongside the deployment-configured `GUILD_OIDC_*` environment fallback. For deployment-configured (`env`) OIDC providers, Guild verifies that the IdP returned both a refresh token and a usable signed ID token before persisting an identity link or issuing a Guild session; org-configured database OIDC providers store refresh tokens when issued and also support non-refresh OIDC flows.
+Each installation selects one directory authority with `GUILD_IDENTITY_MODE` (Helm `identityMode`). The default is `external`.
+
+In `native` mode, Guild authenticates managed Members by email and password. The server seeds an administrator from `GUILD_NATIVE_ADMIN_EMAIL` and `GUILD_NATIVE_ADMIN_PASSWORD` in the server Secret if no active native administrator with a bcrypt hash exists. Remove the bootstrap values after setup. A restart preserves existing credentials. Passwords contain at least 15 characters and at most 72 bytes. Guild stores bcrypt hashes.
+
+A native administrator session can create accounts, change names, reset passwords, change roles, disable or reactivate Members and manage Teams and memberships. Administrators cannot disable or demote themselves. Password resets, role changes and deactivation advance the credential generation. Native sign-in excludes upstream accounts. Native mode disables upstream sign-in, refresh synchronization and SCIM provisioning. Existing accounts retain their identifiers. Operators revoke previous user sessions when switching modes.
+
+In `external` mode, sign-in uses configured upstream Identity Providers. Guild supports both **OIDC 1.0** (binding the authorization code to the browser login with S256 PKCE, with RP-Initiated Logout via `end_session_endpoint`) and **native SAML 2.0 SP** (with XML-DSig signature verification, anti-XSW structural checks, audience/recipient/time-window validation, and assertion-ID replay protection). Providers are configurable per organization in Control Center (`auth_providers`, with client secrets encrypted at rest using AES-256-GCM) alongside the deployment-configured `GUILD_OIDC_*` environment fallback. For deployment-configured (`env`) OIDC providers, Guild verifies that the IdP returned both a refresh token and a usable signed ID token before persisting an identity link or issuing a Guild session; org-configured database OIDC providers store refresh tokens when issued and also support non-refresh OIDC flows.
 
 On the first sign-in to a fresh installation, Guild creates the Org using `GUILD_ORG_NAME` (default `Guild`). Guild binds the verified issuer and subject (`oidc_issuer`, `oidc_subject`; SAML issuer and `NameID` for SAML 2.0) to the Member. On every sign-in and background OIDC token refresh, Guild syncs read-only from the upstream Identity Provider:
 
@@ -21,7 +27,7 @@ Organizations may optionally enable RFC 7643/7644 SCIM 2.0 directory provisionin
 - **Authoritative group ownership:** SCIM is authoritative for `scim_managed` team memberships — SSO token and assertion group claims neither remove Members from nor re-add Members to `scim_managed` teams. Non-SCIM teams continue to follow SSO claims read-only.
 - **Immediate offboarding:** Deactivating a user via SCIM (`active = false` via `PUT`/`PATCH`, or soft-deactivation via `DELETE /scim/v2/Users/{id}`) immediately bumps their auth generation and revokes all active login sessions, API keys, unused pairing tokens, and Guild Gateway access (`DELETE` also removes them from `scim_managed` teams while preserving foreign-key history on Threads and audit logs).
 
-The upstream Identity Provider (and optional SCIM 2.0 directory) owns authentication, active/disabled lifecycle, org admin role, and group membership. Guild and Guild Gateway project the org role (`admin`/`member`) and Guild Teams read-only; Guild never edits local org roles or IdP/SCIM group memberships.
+In external mode, the upstream Identity Provider (and optional SCIM 2.0 directory) owns authentication, active/disabled lifecycle, org admin role, and group membership. Guild and Guild Gateway project the org role (`admin`/`member`) and Guild Teams read-only; Guild never edits local org roles or IdP/SCIM group memberships.
 
 Every credential is stamped with the Member's **auth generation** when it is issued, and it is valid only while that generation is current:
 
@@ -44,9 +50,9 @@ OIDC providers that issue refresh tokens remain subject to periodic background I
 | Role | May |
 | --- | --- |
 | member | Use the Guild app: start and own Threads, connect their own accounts for Integrations permitted for their Guild Teams or org-wide or prompted for their Guild Teams, authorize external MCP clients for their own account, own Routines, Machines, Projects, personal API keys, and published Apps, create and own Spaces when permitted by the Org's `space_creation_policy`, read and edit permitted Spaces, install and publish Skills, and read their own usage and activity. Non-admin Members cannot access Organization settings |
-| admin | Also access Organization settings (`/org/*`) inside the Guild app, configure upstream Identity Providers (OIDC 1.0 and SAML 2.0) and SCIM 2.0 provisioning tokens, configure multi-connection Integrations (priority-ordered Shared Connections and optional Member Auth), tool curation, Guild Team authorization and per-team onboarding prompts (backed by Guild Gateway), run the Access Tester across Users and Teams, manage workspace settings (name, logo, remote-image policy), manage Space creation policy (`space_creation_policy`), embedding, and quota settings, manage Execution Profiles (including Thread and Routine default Profiles), manage Org API keys, gate Skills and review registry items, view read-only user and team directories, and read the whole Org's usage, activity, and any Member's Thread (read-only) |
+| admin | Also access Organization settings (`/org/*`) inside the Guild app, configure upstream Identity Providers (OIDC 1.0 and SAML 2.0) and SCIM 2.0 provisioning tokens, configure multi-connection Integrations (priority-ordered Shared Connections and optional Member Auth), tool curation, Guild Team authorization and per-team onboarding prompts (backed by Guild Gateway), run the Access Tester across Users and Teams, manage workspace settings (name, logo, remote-image policy), manage Space creation policy (`space_creation_policy`), embedding, and quota settings, manage Execution Profiles (including Thread and Routine default Profiles), manage Org API keys, gate Skills and review registry items, administer native directories or view external directories, and read the whole Org's usage, activity, and any Member's Thread (read-only) |
 
-Organization settings are strictly admin-only. Only Members holding the configured admin role (`GUILD_OIDC_ADMIN_ROLE`, default `guild-admin`) may open Organization settings (`/org/*`) or call admin API endpoints. Non-admin API requests receive `403 Forbidden`, and the app hides Organization settings entry points from non-admins.
+Organization settings are strictly admin-only. Only native admins or Members holding the configured external admin role (`GUILD_OIDC_ADMIN_ROLE`, default `guild-admin`) may open Organization settings (`/org/*`) or call admin API endpoints. Non-admin API requests receive `403 Forbidden`, and the app hides Organization settings entry points from non-admins.
 
 An admin's read of another Member's Thread is read-only. Every write to a Thread belongs to its owner.
 
@@ -106,7 +112,7 @@ In an interactive Thread, a tool call that requires approval pauses the active T
 
 ## Integration Authorization, Priority Resolution, and Hosted Execution Authority
 
-The upstream Identity Provider / SCIM directory supplies only users (and org `admin` status), Teams, and Team memberships. All Integration access control, connection priorities, tool curation, and onboarding prompts live in Guild Control Center and are evaluated against **Guild Teams**:
+The selected directory supplies only users (and org `admin` status), Teams, and Team memberships. All Integration access control, connection priorities, tool curation, and onboarding prompts live in Guild Control Center and are evaluated against **Guild Teams**:
 
 - **Guild Teams → Access control:** Every Shared Connection and every Integration's Member Auth declares an `audience_mode` (`org` for everyone in the org, `teams` for specific Guild Teams listed in `allowed_teams` matched case-insensitively, or `admins` for org admins only). For Guild Web and hosted Agent Turns, Guild evaluates the Member's synced Guild Teams (`team_members`). For Direct `/mcp` clients, Guild verifies groups live from the caller's OIDC JWT (falling back to synced memberships only when the groups claim is omitted).
 - **Guild Teams → Onboarding prompts:** Within Guild, admins configure per Team (`required_teams`) which Integrations members are expected/prompted to connect personally. These per-team prompts drive the Work onboarding modal and live notification badge independently of connection access lists.
@@ -127,7 +133,7 @@ When evaluating or executing a tool on an Integration for a Member, Guild Gatewa
 
 ### Control Center Access Tester
 
-Identity, org admin status, and Team memberships stay in the upstream Identity Provider / SCIM directory while Integration configuration, connection priorities, tool curation, Guild Team authorization, and per-team onboarding prompts live in Guild Gateway (edited through Control Center). Control Center provides an interactive **Access Tester** per Integration (queryable by User or Team) showing synced Guild Teams, connection qualification, winning priority connection, onboarding requirement, and effective per-tool allow/block reasons.
+Identity, org admin status, and Team memberships stay in the selected directory while Integration configuration, connection priorities, tool curation, Guild Team authorization, and per-team onboarding prompts live in Guild Gateway (edited through Control Center). Control Center provides an interactive **Access Tester** per Integration (queryable by User or Team) showing synced Guild Teams, connection qualification, winning priority connection, onboarding requirement, and effective per-tool allow/block reasons.
 
 ### Hosted Execution Authority
 
@@ -160,3 +166,26 @@ All usage token aggregates, Activity conversation totals, and Skill read stats l
 | Sharing an App lending its author's tool reach | Every App data function runs with the viewer's own reach using safe read-only tools only |
 | Blocking requests on background IdP recheck | An IdP outage must not become a Guild outage |
 | A static allow that skips the gate for compound commands | Shell syntax can hide a second command, so compound commands fall back to `prompt` |
+
+## Task responsibility
+
+The executor is the assigned Member, Profile or Swarm. A Task may also name a
+human owner and reviewer. These roles are independent of the executor. They
+grant no access. Each named Member must belong to the Organization and have
+write access to the Task. The creator, current owner or administrator can
+change these roles with Task write access. Changes appear in Task activity.
+
+The owner's Inbox receives open questions and blocked Tasks. All Members with
+write access may answer public questions. The reviewer's Inbox receives review
+requests. When a reviewer is named, only that Member can approve, request
+changes, move a Task from review back to work, or mark the Task done. An agent
+acting for that Member cannot sign off. Without a named role, the ordinary
+Task permissions apply.
+
+An inactive or inaccessible owner cannot receive questions. Writers then see
+the questions in their Inbox. An unavailable reviewer retains the sign-off
+requirement. The owner or creator sees the review request for reassignment.
+
+## Team swarms
+
+An administrator creates each Swarm in one Team. Administrators can manage definitions. Only current members of the owning Team can start, view, post to or end its direct conversations. A Task link neither adds conversation readers nor grants Task access. Guild checks the viewer’s Task access before including the link. An unassigned definition requires team selection before direct use.

@@ -339,3 +339,10 @@ describe("resolveComposerEntityTags", () => {
     expect(onNavigatePath).toHaveBeenNthCalledWith(2, "/tasks/task-42#event-e3");
   });
 });
+
+it("preserves approximation signs across lines and renders explicit strikethrough", () => {
+  const { container } = render(<ChannelMessageBody body={"Every ~1-2s\nClose (~<1s)\n~~retired~~"} />);
+  expect(container.textContent).toContain("~1-2s");
+  expect(container.textContent).toContain("~<1s");
+  expect([...container.querySelectorAll("del")].map((node) => node.textContent)).toEqual(["retired"]);
+});

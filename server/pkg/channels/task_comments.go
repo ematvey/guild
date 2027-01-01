@@ -120,11 +120,6 @@ const taskCommentSelectColumns = `
 		WHEN ctc.author_profile_id IS NOT NULL
 		     AND NULLIF(BTRIM(COALESCE(ch.title, '')), '') IS NOT NULL
 		THEN BTRIM(ch.title)
-		WHEN ctc.author_profile_id IS NOT NULL
-		     AND ct.assignee_type = 'swarm'
-		     AND sw.lead_profile_id = ctc.author_profile_id
-		     AND NULLIF(BTRIM(COALESCE(ct.swarm_instance_slug, '')), '') IS NOT NULL
-		THEN BTRIM(ct.swarm_instance_slug)
 		ELSE ctc.author_label
 	END AS author_label,
 	ctc.author_avatar_url,
@@ -157,19 +152,13 @@ const taskCommentJoinChats = `
 		END,
 		CASE
 			WHEN ctc.author_profile_id IS NOT NULL
-			     AND ct.assignee_type = 'swarm'
-			     AND sw.lead_profile_id = ctc.author_profile_id
-			THEN ct.chat_id
-		END,
-		CASE
-			WHEN ctc.author_profile_id IS NOT NULL
 			THEN (
 				SELECT m.chat_id
 				FROM task_swarm_members m
 				WHERE m.task_id = ctc.task_id
 				  AND m.profile_id = ctc.author_profile_id
 				  AND m.chat_id IS NOT NULL
-				ORDER BY CASE WHEN m.role = 'lead' THEN 0 ELSE 1 END, m.created_at DESC
+				ORDER BY m.created_at DESC
 				LIMIT 1
 			)
 		END
@@ -389,6 +378,15 @@ func (s *Store) PostTaskComment(ctx context.Context, orgID, userID string, isAdm
 
 // PostTaskCommentThreaded adds a human comment (optionally replying to parentCommentID) on taskID.
 func (s *Store) PostTaskCommentThreaded(ctx context.Context, orgID, userID string, isAdmin bool, taskID, body, parentCommentID string) (TaskComment, error) {
+	return s.PostTaskReply(ctx, orgID, userID, isAdmin, taskID, body, parentCommentID, "")
+}
+
+// PostTaskReply binds an explicit decision to the question the Member saw.
+// A competing answer or replacement question rolls back the entire comment.
+func (s *Store) PostTaskReply(ctx context.Context, orgID, userID string, isAdmin bool, taskID, body, parentCommentID, assignmentID string) (TaskComment, error) {
+	if assignmentID != "" && (!crypto.IsUUID(assignmentID) || strings.TrimSpace(parentCommentID) == "") {
+		return TaskComment{}, errBadRequest("a decision requires an assignment and question")
+	}
 	task, err := s.GetTaskByID(ctx, orgID, userID, isAdmin, taskID)
 	if err != nil {
 		return TaskComment{}, err
@@ -441,6 +439,11 @@ func (s *Store) PostTaskCommentThreaded(ctx context.Context, orgID, userID strin
 			}
 		}
 
+		resolved, resolveErr := resolveTaskPeople(ctx, tx, orgID, taskID, trimmed)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		trimmed = resolved
 		commentID := crypto.UUIDv7()
 		c, err := scanTaskComment(tx.QueryRow(ctx,
 			`INSERT INTO channel_task_comments (
@@ -456,11 +459,19 @@ func (s *Store) PostTaskCommentThreaded(ctx context.Context, orgID, userID strin
 			return err
 		}
 		if parentPtr != nil {
-			if _, err := tx.Exec(ctx, `UPDATE swarm_delegations SET answer_id=$4, answer_pending=true, last_notified_at=now() WHERE org_id=$1 AND task_id=$2 AND question_id=$3 AND outcome IS NULL AND answer_id IS NULL`, orgID, taskID, *parentPtr, commentID); err != nil {
+			tag, err := tx.Exec(ctx, `UPDATE swarm_delegations SET answer_id=$4, answer_pending=true, last_notified_at=now() WHERE org_id=$1 AND task_id=$2 AND question_id=$3 AND outcome IS NULL AND answer_id IS NULL
+				AND ($5::text = '' OR id = NULLIF($5,'')::uuid)`, orgID, taskID, *parentPtr, commentID, assignmentID)
+			if err != nil {
 				return err
+			}
+			if assignmentID != "" && tag.RowsAffected() != 1 {
+				return errConflict("decision_closed", "This question is no longer open. Check the latest replies.")
 			}
 		}
 		if err := notifyTasksChanged(ctx, tx, orgID, task.ChannelID, task.ProjectID, task.ID); err != nil {
+			return err
+		}
+		if err := recordTaskMentions(ctx, tx, orgID, c); err != nil {
 			return err
 		}
 		created = c
@@ -551,6 +562,11 @@ func (s *Store) PostSwarmMessage(ctx context.Context, orgID, taskID string, in P
 			).Scan(&label)
 		}
 
+		resolved, resolveErr := resolveTaskPeople(ctx, tx, orgID, taskID, trimmed)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		trimmed = resolved
 		commentID := crypto.UUIDv7()
 		c, err := scanTaskComment(tx.QueryRow(ctx,
 			`INSERT INTO channel_task_comments (
@@ -571,6 +587,9 @@ func (s *Store) PostSwarmMessage(ctx context.Context, orgID, taskID string, in P
 			return err
 		}
 		if err := notifyTasksChanged(ctx, tx, orgID, channelID, projectID, taskID); err != nil {
+			return err
+		}
+		if err := recordTaskMentions(ctx, tx, orgID, c); err != nil {
 			return err
 		}
 		created = c
@@ -657,6 +676,11 @@ func (s *Store) PostAgentTaskCommentWithSenderAndMetadata(
 			).Scan(&label)
 		}
 
+		resolved, resolveErr := resolveTaskPeople(ctx, tx, orgID, taskID, trimmed)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		trimmed = resolved
 		commentID := crypto.UUIDv7()
 		c, err := scanTaskComment(tx.QueryRow(ctx,
 			`INSERT INTO channel_task_comments (
@@ -674,6 +698,9 @@ func (s *Store) PostAgentTaskCommentWithSenderAndMetadata(
 			return err
 		}
 		if err := notifyTasksChanged(ctx, tx, orgID, channelID, projectID, taskID); err != nil {
+			return err
+		}
+		if err := recordTaskMentions(ctx, tx, orgID, c); err != nil {
 			return err
 		}
 		created = c

@@ -171,17 +171,15 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 	}
 	isInternalRun := unattended || (metadata != nil && (strings.EqualFold(strings.TrimSpace(metadata["internal"]), "true") || isInternalRunSource(src)))
 	createdInternalChat := false
-	generatedTitle := ""
+
 	if chat == "" {
 		if len(attachments) != 0 {
 			return nil, nil, runtime.ErrBadRequest("attachment_ids require an existing thread_id owning those attachments")
 		}
 		if isInternalRun {
 			title := ""
-			if metadata != nil && (src == "task_swarm_lead" || src == "channel_task") {
-				if preHandle := strings.TrimSpace(metadata["swarm_handle"]); preHandle != "" && !strings.EqualFold(preHandle, strings.TrimSpace(profile.Slug)) {
-					title = preHandle
-				}
+			if crypto.IsUUID(metadata["swarm_member_id"]) {
+				title = strings.TrimSpace(metadata["swarm_handle"])
 			}
 			if title == "" {
 				title = nextAgentThreadTitle(ctx, a.Store.Pool, profile.ID, profile.Slug, crypto.UUIDv7())
@@ -192,7 +190,6 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 			}
 			chat = row.ID
 			createdInternalChat = true
-			generatedTitle = title
 		} else {
 			row, err := a.Store.Threads.CreateChat(ctx, org, user, nil, nil)
 			if err != nil {
@@ -212,54 +209,13 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 	if isInternalRun && metadata != nil && crypto.IsUUID(chat) {
 		boundTask := false
 		if memberID := strings.TrimSpace(metadata["swarm_member_id"]); crypto.IsUUID(memberID) {
-			if createdInternalChat && src == "task_swarm_lead" && generatedTitle != "" {
-				// Sync the Lead's handle with its generated monotonic instance title
-				// (e.g. "research-lead-1") when initially registered as the bare profile slug.
-				_, _ = a.Store.Pool.Exec(ctx,
-					`UPDATE task_swarm_members m
-					 SET chat_id = $2::uuid,
-					     handle = CASE
-					       WHEN lower(m.handle) = lower($3)
-					        AND NOT EXISTS (
-					          SELECT 1 FROM task_swarm_members o
-					          WHERE o.org_id = m.org_id AND o.task_id = m.task_id AND o.id <> m.id AND lower(o.handle) = lower($4)
-					        )
-					       THEN $4
-					       ELSE m.handle
-					     END,
-					     updated_at = now()
-					 WHERE m.id = $1::uuid AND m.org_id = $5::uuid`,
-					memberID, chat, strings.TrimSpace(profile.Slug), generatedTitle, org)
-				boundTask = true
-			} else {
-				tag, execErr := a.Store.Pool.Exec(ctx,
-					`UPDATE task_swarm_members
+			tag, execErr := a.Store.Pool.Exec(ctx,
+				`UPDATE task_swarm_members
 					 SET chat_id = $2::uuid, updated_at = now()
 					 WHERE id = $1::uuid AND org_id = $3::uuid AND (chat_id IS NULL OR chat_id <> $2::uuid)`,
-					memberID, chat, org)
-				if execErr == nil && tag.RowsAffected() > 0 {
-					boundTask = true
-				}
-			}
-		}
-		if src == "task_swarm_lead" {
-			if createdInternalChat && generatedTitle != "" && strings.EqualFold(strings.TrimSpace(metadata["swarm_handle"]), strings.TrimSpace(profile.Slug)) {
-				cp := make(map[string]string, len(metadata))
-				for k, v := range metadata {
-					cp[k] = v
-				}
-				cp["swarm_handle"] = generatedTitle
-				metadata = cp
-			}
-			if taskID := strings.TrimSpace(metadata["task_id"]); crypto.IsUUID(taskID) {
-				tag, execErr := a.Store.Pool.Exec(ctx,
-					`UPDATE channel_tasks
-					 SET chat_id = $2::uuid, updated_at = now()
-					 WHERE id = $1::uuid AND org_id = $3::uuid AND (chat_id IS NULL OR $4)`,
-					taskID, chat, org, createdInternalChat)
-				if execErr == nil && tag.RowsAffected() > 0 {
-					boundTask = true
-				}
+				memberID, chat, org)
+			if execErr == nil && tag.RowsAffected() > 0 {
+				boundTask = true
 			}
 		}
 		if taskID := strings.TrimSpace(metadata["task_id"]); crypto.IsUUID(taskID) {

@@ -1,6 +1,7 @@
 // Channel reply thread drawer (`/channels/<id>/t/<msg_id>`): 44px header,
 // pinned root message, live reply stream, and shared EntityComposer.
 
+import { ChannelMessageHeader, isSystemAuthor } from "./ChannelMessageHeader";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { AlertCircleIcon, Cancel01Icon, Robot01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
@@ -25,32 +26,12 @@ import {
 } from "./channels-store";
 import type { ChannelViewViewer } from "./ChannelView";
 import { ChannelAttachments } from "./ChannelAttachments";
-import { ChannelAuthorTrigger, ChannelMessageBody, navigateInternalPath } from "./ChannelMentions";
+import { ChannelMessageBody, navigateInternalPath } from "./ChannelMentions";
 import { EntityComposer, type EntityComposerHandle, type EntityComposerSendPayload } from "./EntityComposer";
 
 export interface DeepLinkHashTarget {
   kind: "msg" | "comment" | "event";
   value: string;
-}
-
-function isSystemAuthor(msg: ChannelMessage): boolean {
-  return msg.author_user_id === null && (msg.author_profile_id ?? null) === null;
-}
-
-function formatMessageTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  const now = new Date();
-  const sameDay =
-    date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
-  if (sameDay) {
-    return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  }
-  return (
-    date.toLocaleDateString([], { month: "short", day: "numeric" }) +
-    " " +
-    date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
-  );
 }
 
 function parseWindowMsgHash(): string | null {
@@ -405,32 +386,7 @@ export function ChannelThreadDrawer({
                 )}
               </div>
               <div className="min-w-0 flex-1">
-                <div className="flex items-baseline gap-2">
-                  {isSystemAuthor(rootMessage) ? (
-                    <span className="inline-flex items-baseline gap-1.5 text-sm font-medium text-muted-foreground">
-                      <span>{rootMessage.author_label}</span>
-                      <span className="text-xs font-normal text-muted-foreground/75">· System</span>
-                    </span>
-                  ) : (
-                    <ChannelAuthorTrigger
-                      authorLabel={rootMessage.author_label}
-                      authorUserId={rootMessage.author_user_id}
-                      authorProfileId={rootMessage.author_profile_id}
-                      authorAvatarUrl={rootMessage.author_avatar_url}
-                      members={members}
-                      onMention={handleMentionHandle}
-                    />
-                  )}
-                  {rootMessage.author_profile_id ? (
-                    <span className="text-xs text-muted-foreground">
-                      Agent · <time dateTime={rootMessage.created_at}>{formatMessageTime(rootMessage.created_at)}</time>
-                    </span>
-                  ) : (
-                    <time dateTime={rootMessage.created_at} className="text-xs text-muted-foreground">
-                      {formatMessageTime(rootMessage.created_at)}
-                    </time>
-                  )}
-                </div>
+                <ChannelMessageHeader message={rootMessage} members={members} onMention={handleMentionHandle} />
                 <ChannelMessageBody
                   body={rootMessage.body}
                   className="mt-0.5"
@@ -519,32 +475,7 @@ export function ChannelThreadDrawer({
                     )}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-baseline gap-2">
-                      {systemAuthor ? (
-                        <span className="inline-flex items-baseline gap-1.5 text-sm font-medium text-muted-foreground">
-                          <span>{reply.author_label}</span>
-                          <span className="text-xs font-normal text-muted-foreground/75">· System</span>
-                        </span>
-                      ) : (
-                        <ChannelAuthorTrigger
-                          authorLabel={reply.author_label}
-                          authorUserId={reply.author_user_id}
-                          authorProfileId={reply.author_profile_id}
-                          authorAvatarUrl={reply.author_avatar_url}
-                          members={members}
-                          onMention={handleMentionHandle}
-                        />
-                      )}
-                      {reply.author_profile_id ? (
-                        <span className="text-xs text-muted-foreground">
-                          Agent · <time dateTime={reply.created_at}>{formatMessageTime(reply.created_at)}</time>
-                        </span>
-                      ) : (
-                        <time dateTime={reply.created_at} className="text-xs text-muted-foreground">
-                          {formatMessageTime(reply.created_at)}
-                        </time>
-                      )}
-                    </div>
+                    <ChannelMessageHeader message={reply} members={members} onMention={handleMentionHandle} />
                     <ChannelMessageBody
                       body={reply.body}
                       className="mt-0.5"

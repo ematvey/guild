@@ -1,7 +1,6 @@
 package channels
 
 import (
-	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,6 +11,9 @@ import (
 
 // RegisterSwarmRoutes attaches top-level /api/v1/swarms CRUD endpoints.
 func (h *Handler) RegisterSwarmRoutes(mux *http.ServeMux) {
+	mux.Handle("POST /api/v1/swarms/{swarmID}/start", h.requireUser(http.HandlerFunc(h.startDirect)))
+	mux.Handle("POST /api/v1/swarm-instances/{instanceID}/messages", h.requireUser(http.HandlerFunc(h.messageDirect)))
+	mux.Handle("POST /api/v1/swarm-instances/{instanceID}/end", h.requireUser(http.HandlerFunc(h.endDirect)))
 	mux.Handle("GET /api/v1/swarms", h.requireUser(http.HandlerFunc(h.handleListSwarms)))
 	mux.Handle("POST /api/v1/swarms", h.requireUser(http.HandlerFunc(h.handleCreateSwarm)))
 	mux.Handle("GET /api/v1/swarms/{swarmID}", h.requireUser(http.HandlerFunc(h.handleGetSwarm)))
@@ -25,7 +27,7 @@ func (h *Handler) handleListSwarms(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errInternal("missing caller"))
 		return
 	}
-	swarms, err := h.store.ListAgentSwarms(r.Context(), c.OrgID)
+	swarms, err := h.store.VisibleSwarms(r.Context(), c.OrgID, c.UserID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -48,13 +50,9 @@ func (h *Handler) handleCreateSwarm(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if body.LeadProfileID != nil {
-		if pid := strings.TrimSpace(*body.LeadProfileID); pid != "" {
-			if err := h.store.CanUserAccessProfile(r.Context(), c.OrgID, c.UserID, c.IsAdmin, pid, ""); err != nil {
-				writeError(w, err)
-				return
-			}
-		}
+	if body.TeamID == "" {
+		writeError(w, errBadRequest("Select a team."))
+		return
 	}
 	for _, raw := range body.ParticipantProfileIDs {
 		if pid := strings.TrimSpace(raw); pid != "" {
@@ -92,6 +90,10 @@ func (h *Handler) handleGetSwarm(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if !c.IsAdmin && !h.store.inTeam(r.Context(), c.OrgID, c.UserID, sw.TeamID) {
+		writeError(w, errNotFound("swarm not found"))
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"swarm": sw})
 }
 
@@ -123,22 +125,6 @@ func (h *Handler) handleUpdateSwarm(w http.ResponseWriter, r *http.Request) {
 	if err := json.Unmarshal(raw, &body); err != nil {
 		writeError(w, errBadRequest("invalid JSON body"))
 		return
-	}
-	// Detect explicit `"lead_profile_id": null` so clearing the lead via JSON null is rejected.
-	var rawMap map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &rawMap); err == nil {
-		if val, present := rawMap["lead_profile_id"]; present && bytes.Equal(bytes.TrimSpace(val), []byte("null")) {
-			body.ClearLeadProfile = true
-		}
-	}
-
-	if !body.ClearLeadProfile && body.LeadProfileID != nil {
-		if pid := strings.TrimSpace(*body.LeadProfileID); pid != "" {
-			if err := h.store.CanUserAccessProfile(r.Context(), c.OrgID, c.UserID, c.IsAdmin, pid, ""); err != nil {
-				writeError(w, err)
-				return
-			}
-		}
 	}
 	if body.ParticipantProfileIDs != nil {
 		for _, raw := range *body.ParticipantProfileIDs {

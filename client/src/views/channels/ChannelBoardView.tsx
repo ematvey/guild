@@ -190,9 +190,6 @@ function isEditableElement(target: EventTarget | null): boolean {
 
 function formatSwarmSummary(swarm: AgentSwarm): string {
   const parts: string[] = [];
-  if (swarm.lead_profile?.label) {
-    parts.push(swarm.lead_profile.label);
-  }
   const participantCount = swarm.participants?.length || swarm.participant_profile_ids?.length || 0;
   if (participantCount > 0) {
     parts.push(`${participantCount} ${participantCount === 1 ? "participant" : "participants"}`);
@@ -327,6 +324,10 @@ export function ChannelBoardView({
   const [collapsed, setCollapsed] = useState<Partial<Record<ChannelTaskStatus, boolean>>>({});
 
   const [addingStatus, setAddingStatus] = useState<ChannelTaskStatus | null>(null);
+  const [quickAssignee, setQuickAssignee] = useState<{
+    assignee_type: "profile" | "swarm";
+    assignee_id: string;
+  } | null>(null);
   const [quickTitle, setQuickTitle] = useState("");
   const [creating, setCreating] = useState(false);
 
@@ -603,12 +604,14 @@ export function ChannelBoardView({
     setCollapsed((prev) => ({ ...prev, [status]: false }));
     setAddingStatus(status);
     setQuickTitle("");
+    setQuickAssignee(null);
     requestAnimationFrame(() => quickInputRef.current?.focus());
   }, []);
 
   const cancelQuickAdd = useCallback(() => {
     setAddingStatus(null);
     setQuickTitle("");
+    setQuickAssignee(null);
   }, []);
 
   // Keyboard shortcut: `c` opens inline quick-add in Queued.
@@ -619,8 +622,8 @@ export function ChannelBoardView({
       if (
         showBoardSettings ||
         workflowDialogColumnSlug !== null ||
-        Boolean(selectedTaskId) ||
-        Boolean(document.querySelector('[role="dialog"], [role="alertdialog"]'))
+        selectedTaskId ||
+        document.querySelector('[role="dialog"], [role="alertdialog"]')
       ) {
         return;
       }
@@ -675,6 +678,56 @@ export function ChannelBoardView({
     return map;
   }, [tasks]);
 
+  const assignees = [
+    ...profiles.map((p) => ({ type: "profile" as const, id: p.id, label: p.label })),
+    ...swarms.map((s) => ({ type: "swarm" as const, id: s.id, label: s.label })),
+  ];
+  const selectedAssignee = assignees.find(
+    (a) => a.type === quickAssignee?.assignee_type && a.id === quickAssignee.assignee_id,
+  );
+  const chooseAssignee = assignees.length > 0 && (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-label="Assign new task"
+          title={selectedAssignee?.label ?? "Unassigned"}
+          disabled={creating}
+          className="h-7 min-w-0 max-w-28 gap-1 px-1.5 text-xs"
+        >
+          {selectedAssignee && (
+            <Icon
+              icon={selectedAssignee.type === "profile" ? Robot01Icon : UserGroupIcon}
+              className="size-3.5 shrink-0"
+              aria-hidden="true"
+            />
+          )}
+          <FadeText className="min-w-0">{selectedAssignee?.label ?? "Unassigned"}</FadeText>
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="max-h-64 w-64 overflow-y-auto">
+        <DropdownMenuItem onSelect={() => setQuickAssignee(null)}>Unassigned</DropdownMenuItem>
+        {assignees.map((a) => (
+          <DropdownMenuItem
+            key={`${a.type}:${a.id}`}
+            onSelect={() => setQuickAssignee({ assignee_type: a.type, assignee_id: a.id })}
+          >
+            <Icon
+              icon={a.type === "profile" ? Robot01Icon : UserGroupIcon}
+              className="size-3.5 shrink-0"
+              aria-hidden="true"
+            />
+            <FadeText className="min-w-0 flex-1" title={a.label}>
+              {a.label}
+            </FadeText>
+            <span className="text-xs text-muted-foreground">{a.type === "profile" ? "Agent" : "Swarm"}</span>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
   const handleQuickAddSubmit = async (status: ChannelTaskStatus, event?: FormEvent) => {
     event?.preventDefault();
     const trimmed = quickTitle.trim();
@@ -682,8 +735,9 @@ export function ChannelBoardView({
     setCreating(true);
     try {
       const created = boardId
-        ? await createBoardTask(boardId, { title: trimmed, status })
+        ? await createBoardTask(boardId, { title: trimmed, status, ...quickAssignee })
         : await createTask({
+            ...quickAssignee,
             title: trimmed,
             status,
             ...(channelId ? { channel_id: channelId } : {}),
@@ -694,6 +748,7 @@ export function ChannelBoardView({
         window.dispatchEvent(new Event("guild:boards-changed"));
       }
       setQuickTitle("");
+      setQuickAssignee(null);
       requestAnimationFrame(() => quickInputRef.current?.focus());
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not create task.");
@@ -969,7 +1024,9 @@ export function ChannelBoardView({
                 return (
                   <DropdownMenuItem
                     key={s.id}
-                    onSelect={() => void handleAssign(task, "swarm", s.id, s.label)}
+                    onSelect={() => {
+                      if (!selected) void handleAssign(task, "swarm", s.id, s.label);
+                    }}
                     className="items-start py-1.5"
                   >
                     <Icon
@@ -1272,6 +1329,7 @@ export function ChannelBoardView({
               aria-label="New task in Queued"
               className="min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground shadow-none outline-none"
             />
+            {chooseAssignee}
             <Button type="submit" size="sm" disabled={!quickTitle.trim() || creating} className="h-7 px-2.5 text-xs">
               {creating ? "Adding…" : "Add"}
             </Button>
@@ -1337,7 +1395,7 @@ export function ChannelBoardView({
                     {isAdding && (
                       <form
                         onSubmit={(e) => void handleQuickAddSubmit(col.status, e)}
-                        className="flex h-10 items-center gap-2.5 border-b border-border/50 bg-accent/20 px-4"
+                        className="flex flex-wrap items-center justify-end gap-2 border-b border-border/50 bg-accent/20 px-4 py-1.5"
                       >
                         <div className="flex size-6 shrink-0 items-center justify-center">
                           <TaskStatusIcon status={col.status} className="size-3.5" />
@@ -1352,26 +1410,29 @@ export function ChannelBoardView({
                           onKeyDown={(e) => handleQuickAddKeyDown(col.status, e)}
                           placeholder={`New task in ${col.label}…`}
                           aria-label={`New task in ${col.label}`}
-                          className="min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground shadow-none outline-none"
+                          className="min-w-0 flex-[1_1_10rem] border-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground shadow-none outline-none"
                         />
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={creating}
-                          onClick={cancelQuickAdd}
-                          className="h-6 px-2 text-xs text-muted-foreground"
-                        >
-                          Esc
-                        </Button>
-                        <Button
-                          type="submit"
-                          size="sm"
-                          disabled={!quickTitle.trim() || creating}
-                          className="h-6 px-2.5 text-xs"
-                        >
-                          {creating ? "Adding…" : "Add"}
-                        </Button>
+                        <div className="flex min-w-0 items-center gap-2">
+                          {chooseAssignee}
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={creating}
+                            onClick={cancelQuickAdd}
+                            className="h-6 px-2 text-xs text-muted-foreground"
+                          >
+                            Esc
+                          </Button>
+                          <Button
+                            type="submit"
+                            size="sm"
+                            disabled={!quickTitle.trim() || creating}
+                            className="h-6 px-2.5 text-xs"
+                          >
+                            {creating ? "Adding…" : "Add"}
+                          </Button>
+                        </div>
                       </form>
                     )}
 
@@ -1569,6 +1630,7 @@ export function ChannelBoardView({
                           className="w-full border-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground shadow-none outline-none"
                         />
                         <div className="mt-2.5 flex items-center justify-end gap-1.5">
+                          {chooseAssignee}
                           <Button
                             type="button"
                             variant="ghost"

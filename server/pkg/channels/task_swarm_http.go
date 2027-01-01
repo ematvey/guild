@@ -59,6 +59,7 @@ func (h *Handler) handleAddTaskSwarmMember(w http.ResponseWriter, r *http.Reques
 	// Strip chat_id from public HTTP input so callers cannot attach arbitrary
 	// chats or mutate chats.title on another user's thread.
 	body.ChatID = ""
+	body.Role = SwarmRoleWorker
 	body.CallerUserID = c.UserID
 	body.CallerIsAdmin = c.IsAdmin
 	if err := h.store.CanUserAccessProfile(r.Context(), c.OrgID, c.UserID, c.IsAdmin, body.ProfileID, body.ProfileSlug); err != nil {
@@ -127,7 +128,7 @@ func (h *Handler) handleUpdateTaskSwarmMember(w http.ResponseWriter, r *http.Req
 				CallerUserID:   c.UserID,
 				CallerIsAdmin:  c.IsAdmin,
 				TriggerSummary: note,
-				PostFinalText:  w.Role == SwarmRoleLead,
+				PostFinalText:  true,
 			})
 		}
 	}
@@ -171,7 +172,7 @@ func (h *Handler) setTaskSwarmPaused(w http.ResponseWriter, r *http.Request, pau
 				CallerUserID:   c.UserID,
 				CallerIsAdmin:  c.IsAdmin,
 				TriggerSummary: note,
-				PostFinalText:  w.Role == SwarmRoleLead,
+				PostFinalText:  true,
 			})
 		}
 	}
@@ -191,27 +192,29 @@ func (h *Handler) handleReviewTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Action   string `json:"action"` // "approve" | "request_changes"
-		Feedback string `json:"feedback"`
+		Action       string `json:"action"` // "approve" | "request_changes"
+		Feedback     string `json:"feedback"`
+		Revision     *int64 `json:"revision"`
+		AssignmentID string `json:"assignment_id"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, err)
 		return
 	}
 	action := strings.ToLower(strings.TrimSpace(body.Action))
+	if body.AssignmentID != "" && (action != "request_changes" || !crypto.IsUUID(body.AssignmentID)) {
+		writeError(w, errBadRequest("invalid assignment"))
+		return
+	}
 	switch action {
 	case "approve":
 		doneStatus := "done"
 		updated, err := h.store.UpdateTaskByID(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID, UpdateTaskPatch{
-			Status: &doneStatus,
+			Status: &doneStatus, ReviewAction: action, ReviewRevision: body.Revision, ReviewFeedback: strings.TrimSpace(body.Feedback),
 		})
 		if err != nil {
 			writeError(w, err)
 			return
-		}
-		_ = h.store.RetireTaskSwarm(r.Context(), c.OrgID, taskID)
-		if fb := strings.TrimSpace(body.Feedback); fb != "" {
-			_, _ = h.store.PostTaskComment(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID, fb)
 		}
 		writeJSON(w, http.StatusOK, updated)
 
@@ -221,45 +224,23 @@ func (h *Handler) handleReviewTask(w http.ResponseWriter, r *http.Request) {
 			writeError(w, errBadRequest("feedback is required when requesting changes"))
 			return
 		}
-		comment, err := h.store.PostTaskComment(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID, "**Changes requested:**\n"+feedback)
-		if err != nil {
-			writeError(w, err)
-			return
-		}
+		comment := TaskComment{TaskID: taskID, AuthorUserID: &c.UserID, Body: "Changes requested: " + feedback}
 		inProgress := "in_progress"
 		updated, err := h.store.UpdateTaskByID(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID, UpdateTaskPatch{
-			Status: &inProgress,
+			Status: &inProgress, ReviewAction: action, ReviewRevision: body.Revision, ReviewFeedback: feedback, ReviewAssignmentID: body.AssignmentID,
 		})
 		if err != nil {
 			writeError(w, err)
 			return
 		}
-		// Wake the Swarm Lead (if present) or fall back to task runner / comment trigger.
-		if h.swarmDispatcher != nil {
-			if lead, lerr := h.store.LookupSwarmLead(r.Context(), c.OrgID, taskID); lerr == nil && lead != nil {
-				if lead.Status == SwarmStatusDone || lead.Status == SwarmStatusPaused {
-					_, _ = h.store.UpdateSwarmMemberState(r.Context(), c.OrgID, taskID, lead.ID, SwarmStatusIdle, "", false)
-				}
-				msgCopy := comment
-				go h.swarmDispatcher.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
-					OrgID:          c.OrgID,
-					TaskID:         taskID,
-					MemberID:       lead.ID,
-					CallerUserID:   c.UserID,
-					CallerIsAdmin:  c.IsAdmin,
-					TriggerSummary: "A human reviewer requested changes and moved the task back to In Progress.",
-					TriggerMessage: &msgCopy,
-					PostFinalText:  true,
-				})
-			} else if h.taskCommentTrigger != nil {
-				go h.taskCommentTrigger(context.Background(), TaskCommentTriggerEvent{
-					OrgID:         c.OrgID,
-					TaskID:        taskID,
-					CallerUserID:  c.UserID,
-					CallerIsAdmin: c.IsAdmin,
-					Comment:       comment,
-				})
-			}
+		if h.taskCommentTrigger != nil {
+			go h.taskCommentTrigger(context.Background(), TaskCommentTriggerEvent{
+				OrgID:         c.OrgID,
+				TaskID:        taskID,
+				CallerUserID:  c.UserID,
+				CallerIsAdmin: c.IsAdmin,
+				Comment:       comment,
+			})
 		}
 		writeJSON(w, http.StatusOK, updated)
 

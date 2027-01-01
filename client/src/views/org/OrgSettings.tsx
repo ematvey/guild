@@ -55,6 +55,7 @@ export function OrgSettings({ route, pushRoute }: { route: ChatRoute; pushRoute:
           detail={detail}
           onDetailChange={onDetailChange}
           onOpenAgentsWorkspace={onOpenAgentsWorkspace}
+          onOpenDirectory={(settingsSection) => pushRoute({ tab: "settings", settingsSection, settingsDetail: null })}
           usage={route.usage}
           onUsageChange={(usage) => pushRoute({ usage })}
         />
@@ -112,6 +113,7 @@ function SettingsBody({
   detail,
   onDetailChange,
   onOpenAgentsWorkspace,
+  onOpenDirectory,
   usage,
   onUsageChange,
 }: {
@@ -119,6 +121,7 @@ function SettingsBody({
   detail: string | null;
   onDetailChange: (detail: string | null) => void;
   onOpenAgentsWorkspace: (profileId?: string | null) => void;
+  onOpenDirectory: (section: "users" | "teams") => void;
   usage: ChatRoute["usage"];
   onUsageChange: (usage: ChatRoute["usage"]) => void;
 }) {
@@ -147,7 +150,7 @@ function SettingsBody({
     case "teams":
       return <TeamsSection detail={detail} onDetailChange={onDetailChange} />;
     case "identity":
-      return <IdentitySection detail={detail} onDetailChange={onDetailChange} />;
+      return <IdentitySection detail={detail} onDetailChange={onDetailChange} onOpenDirectory={onOpenDirectory} />;
     case "integrations":
       return <IntegrationsSection detail={detail} onDetailChange={onDetailChange} />;
     case "llm-gateway":

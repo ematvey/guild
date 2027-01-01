@@ -36,6 +36,8 @@ export interface SubagentPolicy {
 }
 
 export interface ProfileRow {
+  sponsor_id?: string;
+  sponsor_name?: string;
   id: string;
   org_id: string;
   slug: string;
@@ -68,6 +70,7 @@ export interface ProfileRow {
 }
 
 export interface UpsertProfileInput {
+  sponsor_id?: string;
   slug: string;
   label: string;
   description: string;
@@ -145,8 +148,25 @@ export interface AgentMemorySnapshot {
 export const getProfileMemory = (id: string) =>
   request<AgentMemorySnapshot>("GET", `/api/v1/profiles/${encodeURIComponent(id)}/memory`);
 
-export const upsertProfileMemoryFile = (id: string, body: { path: string; title?: string; content: string }) =>
-  request<AgentMemoryFile>("PUT", `/api/v1/profiles/${encodeURIComponent(id)}/memory/files`, body);
+export interface MemoryRevision {
+  revision: number;
+  title: string;
+  content: string;
+  updated_by: string;
+  updated_at: string;
+}
+
+export const previousMemoryRevision = (profileId: string, fileId: string, before?: number) =>
+  request<{ previous: MemoryRevision | null }>(
+    "GET",
+    `/api/v1/profiles/${encodeURIComponent(profileId)}/memory/files/${encodeURIComponent(fileId)}/history` +
+      (before ? `?before=${before}` : ""),
+  );
+
+export const upsertProfileMemoryFile = (
+  id: string,
+  body: { path: string; title?: string; content: string; file_id?: string; expected_updated_at?: string },
+) => request<AgentMemoryFile>("PUT", `/api/v1/profiles/${encodeURIComponent(id)}/memory/files`, body);
 
 export const deleteProfileMemoryFile = (id: string, path: string) =>
   request<{ deleted: boolean }>(
@@ -156,3 +176,15 @@ export const deleteProfileMemoryFile = (id: string, path: string) =>
 
 export const triggerProfileDream = (id: string) =>
   request<AgentDreamRun>("POST", `/api/v1/profiles/${encodeURIComponent(id)}/dream`, {});
+
+export interface ResponsibilityChange {
+  revision: number;
+  changed_at: string;
+  summary: string;
+}
+
+export const responsibilityHistory = (profileId: string, before?: number) =>
+  request<ResponsibilityChange[]>(
+    "GET",
+    `/api/v1/profiles/${encodeURIComponent(profileId)}/responsibility-history` + (before ? `?before=${before}` : ""),
+  );

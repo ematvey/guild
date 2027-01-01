@@ -715,6 +715,11 @@ func NewApp(
 		}
 		dispatcher := channels.NewAgentDispatcher(channelsStore, profileLister, channelRunner, logger).
 			WithMentionNotifier(mentionNotifyFn)
+		if adapter != nil && adapter.Ingress != nil {
+			dispatcher.WithPeerDelivery(func(ctx context.Context, chat, text string) error {
+				return adapter.Steer(ctx, chat, restateexec.SteerInput{ID: crypto.UUIDv7(), Text: text, Internal: true})
+			})
+		}
 		if passive, ok := turnRuntime.(interface {
 			AppendPassiveEvent(context.Context, string, restateexec.PassiveEventInput) error
 		}); ok {
@@ -1106,8 +1111,8 @@ func NewApp(
 		}
 		return json.Marshal(boards)
 	}
-	providers.Swarms = func(ctx context.Context, orgID string) (json.RawMessage, error) {
-		swarms, err := channelsStore.ListAgentSwarms(ctx, orgID)
+	providers.Swarms = func(ctx context.Context, orgID, userID string) (json.RawMessage, error) {
+		swarms, err := channelsStore.VisibleSwarms(ctx, orgID, userID)
 		if err != nil {
 			return nil, err
 		}
@@ -1144,7 +1149,7 @@ func NewApp(
 		if err != nil {
 			return nil, false, err
 		}
-		swarmState, err := channelsStore.GetTaskSwarmInternal(ctx, orgID, taskID)
+		swarmState, err := channelsStore.GetTaskSwarm(ctx, orgID, userID, isAdmin, taskID)
 		if err != nil {
 			return nil, false, err
 		}
@@ -1282,8 +1287,10 @@ func NewApp(
 	authHandler.RegisterRoutes(apiMux)
 	mcpOAuthHandler := newMCPOAuthHandler(pool, authStore, cfg, logger)
 	mcpOAuthHandler.RegisterMemberRoutes(apiMux, authHandler.RequireUser)
-	scimHandler.RegisterRoutes(apiMux)
-	registerSCIMAdminRoutes(apiMux, scimStore, cfg, authHandler.RequireAdmin, onAdminIdentityChange)
+	if !cfg.NativeDirectory {
+		scimHandler.RegisterRoutes(apiMux)
+		registerSCIMAdminRoutes(apiMux, scimStore, cfg, authHandler.RequireAdmin, onAdminIdentityChange)
+	}
 	orgHandler.RegisterRoutes(apiMux)
 	rtHandler.RegisterRoutes(apiMux, authHandler.RequireUser, authHandler.RequireAdmin, requireAutomationOrUser)
 	accessHandler.RegisterRoutes(apiMux)
@@ -2194,7 +2201,7 @@ var builtinOrchestrationGuildTools = []string{
 	"channel_task_claim",
 	"channel_task_update",
 	"task_swarm_roster",
-	"task_swarm_assignment",
+	"task_swarm_assignment", "task_swarm_collaborate",
 	"task_swarm_spawn_worker",
 	"task_swarm_post",
 	"task_swarm_read",

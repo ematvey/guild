@@ -49,6 +49,7 @@ import {
   useInboxItems,
   type InboxFilter,
 } from "../../attention/AttentionPage";
+import { decisionTarget, taskInboxItems } from "../../attention/task-inbox";
 import { useUnreadMentionCount } from "../../attention/inbox-mentions-store";
 import { setSyncedBoards, setSyncedSwarms, useSyncedBoards, useSyncedSwarms } from "../../../lib/workspace-sync-store";
 import { useMemberConnections } from "../../connections/connections-store";
@@ -199,7 +200,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
         }
       }
       if (task.status === "needs_review") needsReview += 1;
-      if (task.status === "needs_review" || task.status === "blocked") attentionTasks += 1;
+      attentionTasks += taskInboxItems(task, memberId).length;
     }
     return {
       allTasksCount: activeTasks,
@@ -207,7 +208,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       needsReviewCount: needsReview,
       attentionTaskCount: attentionTasks,
     };
-  }, [tasks]);
+  }, [tasks, memberId]);
 
   const isUtilityRoute = Boolean(route.connectionsPage);
   const routeMode: SidebarSectionMode = route.attentionPage
@@ -583,6 +584,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
         agents: null,
         attentionPage: true,
         attentionItemKey: itemKey,
+        hashTarget: decisionTarget(itemKey),
       });
     },
     [pushRoute, isMobile, onMobileOpenChange],
@@ -996,7 +998,23 @@ export const ThreadSidebar = memo(function ThreadSidebar({
             let subtitleText: string;
             let subtitleClass = "text-muted-foreground";
 
-            if (item.kind === "task") {
+            if (item.kind === "task" && item.mention) {
+              iconNode = (
+                <Icon icon={AtIcon} className="size-3.5 shrink-0 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+              );
+              titleText = item.mention.excerpt;
+              subtitleText = `${item.mention.author_label} mentioned you · ${item.task.title}`;
+            } else if (item.kind === "task" && item.decision) {
+              iconNode = (
+                <Icon
+                  icon={Message01Icon}
+                  className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+                  aria-hidden="true"
+                />
+              );
+              titleText = item.decision.body;
+              subtitleText = `@${item.decision.worker_handle} needs an answer · ${item.task.title}`;
+            } else if (item.kind === "task") {
               iconNode = <TaskStatusIcon status={item.task.status} className="size-3.5 shrink-0" />;
               titleText = item.task.title;
               subtitleText = getInboxTaskSubtitle(item.task);
@@ -1048,10 +1066,14 @@ export const ThreadSidebar = memo(function ThreadSidebar({
                 <span className="mt-0.5 flex shrink-0 items-center justify-center">{iconNode}</span>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline justify-between gap-1.5">
-                    <FadeText className="min-w-0 flex-1 text-sm">{titleText}</FadeText>
-                    {relTime && <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">{relTime}</span>}
+                    <FadeText className="min-w-0 flex-1 text-sm" title={titleText}>
+                      {titleText}
+                    </FadeText>
+                    {relTime && <span className="shrink-0 text-sm tabular-nums text-muted-foreground">{relTime}</span>}
                   </div>
-                  <FadeText className={`block text-xs font-normal ${subtitleClass}`}>{subtitleText}</FadeText>
+                  <FadeText className={`block text-sm font-normal ${subtitleClass}`} title={subtitleText}>
+                    {subtitleText}
+                  </FadeText>
                 </div>
               </button>
             );

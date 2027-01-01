@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"guild.dev/server/pkg/channels"
 	"guild.dev/server/pkg/crypto"
@@ -59,8 +60,7 @@ func TestAgentSwarmsCRUDHydrationAndSlugUniqueness(t *testing.T) {
 	created, err := store.CreateAgentSwarm(ctx, orgID, aliceID, channels.CreateAgentSwarmInput{
 		Label:                 "Delivery Swarm",
 		Description:           "End-to-end implementation and review",
-		LeadProfileID:         &leadID,
-		ParticipantProfileIDs: []string{workerID, reviewerID, workerID},
+		ParticipantProfileIDs: []string{leadID, workerID, reviewerID, workerID},
 		Instructions:          "Split work, verify tests, then summarize.",
 		MachinePool:           "gpu-box-1",
 	})
@@ -79,49 +79,44 @@ func TestAgentSwarmsCRUDHydrationAndSlugUniqueness(t *testing.T) {
 	if created.NextInstanceSeq != 0 {
 		t.Fatalf("expected next_instance_seq=0, got %d", created.NextInstanceSeq)
 	}
-	if created.LeadProfile == nil || created.LeadProfile.ID != leadID || created.LeadProfile.Harness != "codex" || created.LeadProfile.RoleSummary != "Coordinates task execution" || created.LeadProfile.ModelRoute != "gpt-5.2" {
-		t.Fatalf("unexpected lead hydration: %+v", created.LeadProfile)
+	if len(created.ParticipantProfileIDs) != 4 || created.ParticipantProfileIDs[3] != workerID || created.ParticipantProfileIDs[1] != workerID || created.ParticipantProfileIDs[2] != reviewerID {
+		t.Fatalf("expected ordered participant IDs, got %v", created.ParticipantProfileIDs)
 	}
-	if len(created.ParticipantProfileIDs) != 2 || created.ParticipantProfileIDs[0] != workerID || created.ParticipantProfileIDs[1] != reviewerID {
-		t.Fatalf("expected deduplicated participant IDs, got %v", created.ParticipantProfileIDs)
+	if len(created.Participants) != 4 {
+		t.Fatalf("expected 4 hydrated participants, got %d", len(created.Participants))
 	}
-	if len(created.Participants) != 2 {
-		t.Fatalf("expected 2 hydrated participants, got %d", len(created.Participants))
-	}
-	if created.Participants[0].Slug != "pi-worker" || created.Participants[0].RuntimeKind != "external_harness" || created.Participants[0].Harness != "pi" || created.Participants[0].ModelRoute != "claude-sonnet-4-5" {
-		t.Fatalf("unexpected participant[0]: %+v", created.Participants[0])
-	}
-	if created.Participants[1].Slug != "code-reviewer" || created.Participants[1].Harness != "codex" {
+	if created.Participants[1].Slug != "pi-worker" || created.Participants[1].RuntimeKind != "external_harness" || created.Participants[1].Harness != "pi" || created.Participants[1].ModelRoute != "claude-sonnet-4-5" {
 		t.Fatalf("unexpected participant[1]: %+v", created.Participants[1])
+	}
+	if created.Participants[2].Slug != "code-reviewer" || created.Participants[2].Harness != "codex" {
+		t.Fatalf("unexpected participant[2]: %+v", created.Participants[2])
 	}
 
 	// Duplicate slug fails with 409 conflict.
 	_, err = store.CreateAgentSwarm(ctx, orgID, aliceID, channels.CreateAgentSwarmInput{
-		Slug:          "delivery-swarm",
-		Label:         "Another Delivery Swarm",
-		LeadProfileID: &leadID,
+		Slug:                  "delivery-swarm",
+		Label:                 "Another Delivery Swarm",
+		ParticipantProfileIDs: []string{leadID, workerID},
 	})
 	var apiErr *channels.APIError
 	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusConflict {
 		t.Fatalf("expected 409 conflict on duplicate slug, got %v", err)
 	}
 
-	// Creating a swarm without a lead fails with 400 bad_request.
+	// Creating a swarm without participants fails with 400 bad_request.
 	_, err = store.CreateAgentSwarm(ctx, orgID, aliceID, channels.CreateAgentSwarmInput{
 		Slug:  "leadless-swarm",
 		Label: "Leadless Swarm",
 	})
 	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest || apiErr.Code != "bad_request" {
-		t.Fatalf("expected 400 bad_request for nil lead_profile_id, got %v", err)
+		t.Fatalf("expected 400 bad_request for missing participants, got %v", err)
 	}
-	emptyLead := "   "
 	_, err = store.CreateAgentSwarm(ctx, orgID, aliceID, channels.CreateAgentSwarmInput{
-		Slug:          "leadless-swarm-2",
-		Label:         "Leadless Swarm 2",
-		LeadProfileID: &emptyLead,
+		Slug:  "leadless-swarm-2",
+		Label: "Leadless Swarm 2",
 	})
 	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest || apiErr.Code != "bad_request" {
-		t.Fatalf("expected 400 bad_request for empty lead_profile_id, got %v", err)
+		t.Fatalf("expected 400 bad_request for empty roster, got %v", err)
 	}
 
 	// List and GetBySlug.
@@ -129,7 +124,7 @@ func TestAgentSwarmsCRUDHydrationAndSlugUniqueness(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListAgentSwarms: %v", err)
 	}
-	if len(listed) != 1 || listed[0].ID != created.ID || listed[0].LeadProfile == nil || len(listed[0].Participants) != 2 {
+	if len(listed) != 1 || listed[0].ID != created.ID || len(listed[0].Participants) != 4 {
 		t.Fatalf("unexpected ListAgentSwarms: %+v", listed)
 	}
 
@@ -141,26 +136,13 @@ func TestAgentSwarmsCRUDHydrationAndSlugUniqueness(t *testing.T) {
 		t.Fatalf("expected id %s, got %s", created.ID, bySlug.ID)
 	}
 
-	// Clearing lead on update is rejected with 400 bad_request.
-	if _, err := store.UpdateAgentSwarm(ctx, orgID, created.ID, channels.UpdateAgentSwarmInput{
-		ClearLeadProfile: true,
-	}); !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest || apiErr.Code != "bad_request" {
-		t.Fatalf("expected 400 bad_request when ClearLeadProfile=true, got %v", err)
-	}
-	if _, err := store.UpdateAgentSwarm(ctx, orgID, created.ID, channels.UpdateAgentSwarmInput{
-		LeadProfileID: &emptyLead,
-	}); !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest || apiErr.Code != "bad_request" {
-		t.Fatalf("expected 400 bad_request when LeadProfileID is empty, got %v", err)
-	}
-
 	// Update label, lead, participants, max_turns, and machine_pool.
 	newLabel := "Core Delivery Swarm"
 	newMaxTurns := 45
 	newPool := "ml-pool"
-	newParticipants := []string{reviewerID}
+	newParticipants := []string{reviewerID, workerID}
 	updated, err := store.UpdateAgentSwarm(ctx, orgID, created.ID, channels.UpdateAgentSwarmInput{
 		Label:                 &newLabel,
-		LeadProfileID:         &workerID,
 		ParticipantProfileIDs: &newParticipants,
 		MaxTurns:              &newMaxTurns,
 		MachinePool:           &newPool,
@@ -168,7 +150,7 @@ func TestAgentSwarmsCRUDHydrationAndSlugUniqueness(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpdateAgentSwarm: %v", err)
 	}
-	if updated.Label != newLabel || updated.MaxTurns != 45 || updated.MachinePool != "ml-pool" || updated.LeadProfileID == nil || *updated.LeadProfileID != workerID || updated.LeadProfile == nil || updated.LeadProfile.ID != workerID {
+	if updated.Label != newLabel || updated.MaxTurns != 45 || updated.MachinePool != "ml-pool" {
 		t.Fatalf("unexpected updated swarm: %+v", updated)
 	}
 	emptyPool := ""
@@ -181,7 +163,7 @@ func TestAgentSwarmsCRUDHydrationAndSlugUniqueness(t *testing.T) {
 	if clearedPool.MachinePool != "" {
 		t.Fatalf("expected cleared machine_pool '', got %q", clearedPool.MachinePool)
 	}
-	if len(updated.Participants) != 1 || updated.Participants[0].ID != reviewerID {
+	if len(updated.Participants) != 2 || updated.Participants[0].ID != reviewerID {
 		t.Fatalf("unexpected updated participants: %+v", updated.Participants)
 	}
 
@@ -201,13 +183,13 @@ func TestAgentSwarmsCRUDHydrationAndSlugUniqueness(t *testing.T) {
 }
 
 func TestNextSwarmInstanceSlug(t *testing.T) {
-	store, orgID, aliceID, leadID, _, _, _ := setupSwarmsFixture(t)
+	store, orgID, aliceID, leadID, workerID, _, _ := setupSwarmsFixture(t)
 	ctx := context.Background()
 
 	sw, err := store.CreateAgentSwarm(ctx, orgID, aliceID, channels.CreateAgentSwarmInput{
-		Slug:          "delivery-swarm",
-		Label:         "Delivery Swarm",
-		LeadProfileID: &leadID,
+		Slug:                  "delivery-swarm",
+		Label:                 "Delivery Swarm",
+		ParticipantProfileIDs: []string{leadID, workerID},
 	})
 	if err != nil {
 		t.Fatalf("CreateAgentSwarm: %v", err)
@@ -240,7 +222,9 @@ func TestNextSwarmInstanceSlug(t *testing.T) {
 }
 
 func TestAgentSwarmsHTTPHandler(t *testing.T) {
-	store, orgID, aliceID, leadID, workerID, _, _ := setupSwarmsFixture(t)
+	store, orgID, aliceID, leadID, workerID, _, execSQL := setupSwarmsFixture(t)
+	team := crypto.UUIDv7()
+	execSQL("INSERT INTO teams(id,org_id,name) VALUES($1,$2,'Team')", team, orgID)
 
 	passThrough := func(next http.Handler) http.Handler { return next }
 	callerLookup := func(context.Context) (channels.Caller, bool) {
@@ -250,19 +234,19 @@ func TestAgentSwarmsHTTPHandler(t *testing.T) {
 	mux := http.NewServeMux()
 	handler.RegisterSwarmRoutes(mux)
 
-	// POST /api/v1/swarms without lead_profile_id fails with 400 bad_request.
+	// POST /api/v1/swarms without participants fails with 400 bad_request.
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/swarms", bytes.NewBufferString(`{"label":"No Lead Swarm"}`))
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("POST /api/v1/swarms without lead: expected 400, got %d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("POST /api/v1/swarms without participants: expected 400, got %d body=%s", rec.Code, rec.Body.String())
 	}
 
 	// POST /api/v1/swarms
 	createBody, _ := json.Marshal(map[string]any{
 		"label":                   "QA Swarm",
-		"lead_profile_id":         leadID,
-		"participant_profile_ids": []string{workerID},
+		"team_id":                 team,
+		"participant_profile_ids": []string{leadID, workerID},
 		"machine_pool":            "qa-pool",
 	})
 	rec = httptest.NewRecorder()
@@ -278,7 +262,7 @@ func TestAgentSwarmsHTTPHandler(t *testing.T) {
 		t.Fatalf("decode create response: %v", err)
 	}
 	swarmID := createResp.Swarm.ID
-	if createResp.Swarm.Slug != "qa-swarm" || createResp.Swarm.LeadProfile == nil || createResp.Swarm.MachinePool != "qa-pool" {
+	if createResp.Swarm.Slug != "qa-swarm" || len(createResp.Swarm.Participants) != 2 || createResp.Swarm.MachinePool != "qa-pool" {
 		t.Fatalf("unexpected create response: %+v", createResp.Swarm)
 	}
 
@@ -305,21 +289,7 @@ func TestAgentSwarmsHTTPHandler(t *testing.T) {
 		t.Fatalf("GET /api/v1/swarms/{id}: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// PATCH /api/v1/swarms/{swarmID} clearing lead_profile_id via JSON null or empty string is rejected with 400.
-	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPatch, "/api/v1/swarms/"+swarmID, bytes.NewBufferString(`{"label":"QA Swarm v2","lead_profile_id":null}`))
-	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("PATCH /api/v1/swarms/{id} with null lead: expected 400, got %d body=%s", rec.Code, rec.Body.String())
-	}
-	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPatch, "/api/v1/swarms/"+swarmID, bytes.NewBufferString(`{"lead_profile_id":""}`))
-	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("PATCH /api/v1/swarms/{id} with empty lead: expected 400, got %d body=%s", rec.Code, rec.Body.String())
-	}
-
-	// PATCH /api/v1/swarms/{swarmID} updating label while preserving existing lead succeeds.
+	// PATCH /api/v1/swarms/{swarmID} updating label while preserving the roster succeeds.
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPatch, "/api/v1/swarms/"+swarmID, bytes.NewBufferString(`{"label":"QA Swarm v2"}`))
 	mux.ServeHTTP(rec, req)
@@ -332,7 +302,7 @@ func TestAgentSwarmsHTTPHandler(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &patchResp); err != nil {
 		t.Fatalf("decode patch response: %v", err)
 	}
-	if patchResp.Swarm.Label != "QA Swarm v2" || patchResp.Swarm.LeadProfileID == nil || *patchResp.Swarm.LeadProfileID != leadID {
+	if patchResp.Swarm.Label != "QA Swarm v2" || len(patchResp.Swarm.Participants) != 2 {
 		t.Fatalf("unexpected patch response: %+v", patchResp.Swarm)
 	}
 
@@ -354,8 +324,7 @@ func TestAgentSwarmsHTTPRequiresAdmin(t *testing.T) {
 
 	existing, err := store.CreateAgentSwarm(ctx, orgID, aliceID, channels.CreateAgentSwarmInput{
 		Label:                 "Org Swarm",
-		LeadProfileID:         &leadID,
-		ParticipantProfileIDs: []string{workerID},
+		ParticipantProfileIDs: []string{leadID, workerID},
 	})
 	if err != nil {
 		t.Fatalf("CreateAgentSwarm: %v", err)
@@ -368,7 +337,7 @@ func TestAgentSwarmsHTTPRequiresAdmin(t *testing.T) {
 	mux := http.NewServeMux()
 	bobHandler.RegisterSwarmRoutes(mux)
 
-	// Read endpoints stay readable by org members.
+	// Unassigned definitions are available only to administrators.
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/swarms", nil))
 	if rec.Code != http.StatusOK {
@@ -376,14 +345,14 @@ func TestAgentSwarmsHTTPRequiresAdmin(t *testing.T) {
 	}
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/swarms/"+existing.ID, nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/swarms/{id} as member: expected 200, got %d body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET /api/v1/swarms/{id} as member: expected 404, got %d body=%s", rec.Code, rec.Body.String())
 	}
 
 	// Write endpoints require org admin (403 Forbidden for non-admin member).
 	createBody, _ := json.Marshal(map[string]any{
-		"label":           "Unauthorized Swarm",
-		"lead_profile_id": leadID,
+		"label":                   "Unauthorized Swarm",
+		"participant_profile_ids": []string{leadID, workerID},
 	})
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/swarms", bytes.NewReader(createBody)))
@@ -402,4 +371,88 @@ func TestAgentSwarmsHTTPRequiresAdmin(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("DELETE /api/v1/swarms/{id} as member: expected 403, got %d body=%s", rec.Code, rec.Body.String())
 	}
+}
+
+func TestSwarmRequiresTwoInstances(t *testing.T) {
+	s, org, user, lead, worker, _, _ := setupSwarmsFixture(t)
+	ctx := context.Background()
+	in := channels.CreateAgentSwarmInput{Label: "Research"}
+	for _, ids := range [][]string{nil, {lead}} {
+		in.ParticipantProfileIDs = ids
+		if _, err := s.CreateAgentSwarm(ctx, org, user, in); err == nil {
+			t.Fatal("accepted a single-agent swarm")
+		}
+	}
+	in.ParticipantProfileIDs = []string{worker, worker}
+	sw, err := s.CreateAgentSwarm(ctx, org, user, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.UpdateAgentSwarm(ctx, org, sw.ID, channels.UpdateAgentSwarmInput{ParticipantProfileIDs: &[]string{worker}}); err == nil {
+		t.Fatal("accepted a single-member roster")
+	}
+}
+
+func TestDirectSwarmTeamBoundary(t *testing.T) {
+	store, org, user, profile, _, _, exec := setupSwarmsFixture(t)
+	ctx := context.Background()
+	team := crypto.UUIDv7()
+	exec("INSERT INTO teams(id,org_id,name) VALUES($1,$2,'Example')", team, org)
+	exec("INSERT INTO team_members(team_id,user_id) VALUES($1,$2)", team, user)
+	sw, err := store.CreateAgentSwarm(ctx, org, user, channels.CreateAgentSwarmInput{TeamID: team, Label: "Pair", ParticipantProfileIDs: []string{profile, profile}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &recordingSwarmRunner{replyFn: func(call swarmRunCall) channels.HeadlessRunResult {
+		return channels.HeadlessRunResult{Status: "completed", FinalText: "Ready"}
+	}}
+	mux := http.NewServeMux()
+	channels.NewHandler(store, func(next http.Handler) http.Handler { return next }, func(context.Context) (channels.Caller, bool) {
+		return channels.Caller{OrgID: org, UserID: user, IsAdmin: true}, true
+	}).WithSwarmDispatcher(channels.NewAgentDispatcher(store, nil, runner, nil)).RegisterSwarmRoutes(mux)
+	post := func(path, body string, code int) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/"+path, bytes.NewBufferString(body)))
+		if rec.Code != code {
+			t.Fatalf("%s %d %s", path, rec.Code, rec.Body.String())
+		}
+		var r struct{ ID string }
+		json.Unmarshal(rec.Body.Bytes(), &r)
+		return r.ID
+	}
+	id := post("swarms/"+sw.ID+"/start", `{"body":"Investigate"}`, 202)
+	waitForCount(t, runner, 2)
+	wait := func(n int) {
+		t.Helper()
+		for end := time.Now().Add(4 * time.Second); time.Now().Before(end); {
+			list, e := store.VisibleSwarms(ctx, org, user)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if len(list) != 1 || len(list[0].Instances) != 1 {
+				t.Fatal("missing direct swarm")
+			}
+			var posts []any
+			json.Unmarshal(list[0].Instances[0].Posts, &posts)
+			if len(posts) == n {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("missing posts")
+	}
+	wait(3)
+	post("swarm-instances/"+id+"/messages", `{"body":"@swarm-lead-2 check"}`, 202)
+	wait(5)
+	if runner.count() != 3 || runner.snapshot()[2].Metadata["swarm_handle"] != "swarm-lead-2" {
+		t.Fatal("wrong target")
+	}
+	exec("DELETE FROM team_members WHERE team_id=$1", team)
+	list, e := store.VisibleSwarms(ctx, org, user)
+	if e != nil || len(list) != 1 || len(list[0].Instances) != 0 {
+		t.Fatal("revoked team conversation visible")
+	}
+	post("swarm-instances/"+id+"/messages", `{"body":"test"}`, 404)
+	post("swarms/"+sw.ID+"/start", `{"body":"test"}`, 403)
 }

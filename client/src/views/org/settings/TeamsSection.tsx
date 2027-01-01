@@ -1,14 +1,13 @@
-//! TeamsSection — Identity-provider-owned organization groups (read-only directory)
-//! plus per-team required personal integrations for Member onboarding.
-
+import { useAdminIdentity } from "./identity-store";
+import { TeamEditor, RemoveMember, AddTeamMember, DeleteTeam } from "./DirectoryControls";
 import { useEffect, useMemo, useState } from "react";
-import type { ColumnDef } from "@tanstack/react-table";
-import { InformationCircleIcon, Plug01Icon, UserGroupIcon } from "@hugeicons/core-free-icons";
+import { DirectoryList } from "./DirectoryList";
+import { Plug01Icon, UserGroupIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { toast } from "sonner";
 import { UserIdentity } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
-import { DataTable } from "@guild/ui/components/data-table";
+
 import { EmptyState } from "@guild/ui/components/empty-state";
 import { SkeletonForm, SkeletonRows } from "@guild/ui/components/skeleton";
 import { PageHeader } from "../../../components/page-header";
@@ -42,45 +41,19 @@ interface UserRow {
 }
 
 export default function TeamsSection({ detail = null, onDetailChange }: SectionDetailProps) {
-  const teamsRes = useCachedGet<{ teams: TeamRow[] }>(SETTINGS_PATHS.teams);
-  const teams = teamsRes.data?.teams ?? null;
+  const { directory } = useAdminIdentity();
+  const teamsRes = useCachedGet<{ teams: TeamRow[] }>(directory ? null : SETTINGS_PATHS.teams);
+  const teams = directory?.teams ?? teamsRes.data?.teams ?? null;
   const error = teamsRes.error;
 
-  const columns = useMemo<ColumnDef<TeamRow, unknown>[]>(
-    () => [
-      {
-        accessorKey: "name",
-        header: "Team",
-        cell: ({ row }) => (
-          <div className="flex items-center gap-2.5">
-            <Icon icon={UserGroupIcon} className="size-4 shrink-0 text-muted-foreground" />
-            <span className="font-medium">{row.original.name}</span>
-            {row.original.scim_managed && (
-              <>
-                <span aria-hidden="true" className="text-muted-foreground">
-                  ·
-                </span>
-                <span className="text-sm text-muted-foreground">SCIM</span>
-              </>
-            )}
-          </div>
-        ),
-      },
-      {
-        accessorKey: "member_count",
-        header: "Members",
-        cell: ({ row }) => (
-          <span className="tabular-nums text-muted-foreground">
-            {row.original.member_count === 1 ? "1 member" : `${row.original.member_count} members`}
-          </span>
-        ),
-      },
-    ],
-    [],
-  );
-
   const selectedId = rowDetailCodec.parse(detail);
-
+  if (selectedId === "new" && directory)
+    return (
+      <div className="max-w-2xl">
+        <PageHeader title="New team" back={{ label: "Teams", onClick: () => onDetailChange(null) }} />
+        <TeamEditor onBack={() => onDetailChange(null)} />
+      </div>
+    );
   if (selectedId !== null && selectedId !== "new") {
     if (teams === null) {
       if (error) {
@@ -109,34 +82,26 @@ export default function TeamsSection({ detail = null, onDetailChange }: SectionD
   }
 
   return (
-    <div className="space-y-4">
-      <PageHeader
-        title="Teams"
-        description="Groups synchronized from your identity provider / SCIM directory for shared access."
-      />
-      <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
-        <Icon icon={InformationCircleIcon} className="mt-0.5 size-4 shrink-0" />
-        <span>
-          Identity provider / SCIM groups own teams and team membership. Create, rename, or delete groups and manage
-          members in your identity provider.
-        </span>
-      </div>
-      {error && <p className="text-sm text-destructive">{error}</p>}
-      <DataTable
-        columns={columns}
-        data={teams}
-        search={(t) => t.name}
-        searchPlaceholder="Search teams…"
-        onRowClick={(t) => onDetailChange(rowDetailCodec.format(t.id))}
-        empty={
-          <EmptyState
-            icon={UserGroupIcon}
-            title="No teams yet"
-            hint="Teams appear here automatically when synced from SCIM or when members sign in with identity provider group claims."
-          />
-        }
-      />
-    </div>
+    <DirectoryList<TeamRow>
+      title="Teams"
+      items={teams}
+      error={error}
+      managed={!!directory}
+      onOpen={onDetailChange}
+      search={(t) => t.name}
+      sorts={{ Name: (a, b) => a.name.localeCompare(b.name), Members: (a, b) => b.member_count - a.member_count }}
+    >
+      {(t) => (
+        <>
+          <Icon icon={UserGroupIcon} className="size-4 shrink-0 text-muted-foreground" />
+          <FadeText className="flex-1 font-medium">{t.name}</FadeText>
+          {t.scim_managed && <span className="text-muted-foreground">SCIM</span>}
+          <span className="shrink-0 text-muted-foreground">
+            {t.member_count} {t.member_count === 1 ? "member" : "members"}
+          </span>
+        </>
+      )}
+    </DirectoryList>
   );
 }
 
@@ -214,12 +179,11 @@ function TeamOnboardingCard({ teamName }: { teamName: string }) {
   };
 
   return (
-    <section className="min-w-0 max-w-2xl rounded-xl border border-border bg-card">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+    <section className="min-w-0 border-t border-border/50 pt-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 py-2">
         <div>
           <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
-            <Icon icon={Plug01Icon} className="size-4 text-muted-foreground" /> Required personal integrations
-            (onboarding)
+            <Icon icon={Plug01Icon} className="size-4 text-muted-foreground" /> Required integrations
           </h2>
           <p className="mt-0.5 text-sm text-muted-foreground">
             Members in this team are prompted in Work → Connections until they connect each checked integration.
@@ -258,16 +222,16 @@ function TeamOnboardingCard({ teamName }: { teamName: string }) {
           <SkeletonRows rows={3} />
         </div>
       ) : options.length === 0 ? (
-        <p className="p-5 text-sm text-muted-foreground">
+        <p className="py-2 text-sm text-muted-foreground">
           No integrations with Member Auth enabled yet. Enable Member Auth on an integration in Integrations →
           Connections to require it for team onboarding.
         </p>
       ) : (
-        <ul className="divide-y divide-border">
+        <ul className="divide-y divide-border/40">
           {options.map((opt) => {
             const checked = selected.includes(opt.name);
             return (
-              <li key={opt.name} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
+              <li key={opt.name} className="flex items-center justify-between gap-3 py-3 text-sm">
                 <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
                   <input type="checkbox" checked={checked} onChange={(e) => toggle(opt.name, e.target.checked)} />
                   <div className="min-w-0">
@@ -288,11 +252,12 @@ function TeamOnboardingCard({ teamName }: { teamName: string }) {
 }
 
 function TeamDetail({ team, onBack }: { team: TeamRow; onBack: () => void }) {
-  const membersRes = useCachedGet<{ members: UserRow[] }>(teamMembersPath(team.id));
-  const members = membersRes.data?.members ?? null;
+  const { directory } = useAdminIdentity();
+  const membersRes = useCachedGet<{ members: UserRow[] }>(directory ? null : teamMembersPath(team.id));
+  const members = directory?.users.filter((u) => u.teams.includes(team.name)) ?? membersRes.data?.members ?? null;
 
   return (
-    <div className="space-y-5">
+    <div className="max-w-2xl space-y-5">
       <PageHeader
         title={
           <span className="flex flex-wrap items-center gap-2">
@@ -309,18 +274,16 @@ function TeamDetail({ team, onBack }: { team: TeamRow; onBack: () => void }) {
         }
         back={{ label: "Teams", onClick: onBack }}
       />
-      <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
-        <Icon icon={InformationCircleIcon} className="mt-0.5 size-4 shrink-0" />
-        <span>
-          Membership for this team is owned by your identity provider / SCIM directory. Add or remove members in the
-          matching identity provider group.
-        </span>
-      </div>
-
-      <TeamOnboardingCard teamName={team.name} />
-
-      <section className="min-w-0 max-w-2xl rounded-xl border border-border bg-card">
-        <h2 className="border-b border-border px-4 py-3 text-sm font-semibold sm:px-5">Members</h2>
+      {directory && !team.scim_managed ? (
+        <TeamEditor team={team} key={team.id + team.name} onBack={onBack} />
+      ) : (
+        <p className="text-sm text-muted-foreground">Manage membership in your identity provider.</p>
+      )}
+      <section>
+        <div className="flex items-center justify-between gap-2 py-2">
+          <h2 className="text-sm font-medium">Members · {members?.length ?? team.member_count}</h2>
+          {directory && !team.scim_managed && <AddTeamMember team={team} />}
+        </div>
         {membersRes.error ? (
           <p role="alert" className="p-4 text-sm text-destructive">
             {membersRes.error}
@@ -330,11 +293,11 @@ function TeamDetail({ team, onBack }: { team: TeamRow; onBack: () => void }) {
             <SkeletonRows rows={3} />
           </div>
         ) : members.length === 0 ? (
-          <p className="p-5 text-sm text-muted-foreground">No members synced for this group yet.</p>
+          <p className="py-2 text-sm text-muted-foreground">This team has no members.</p>
         ) : (
-          <ul className="divide-y divide-border">
+          <ul className="divide-y divide-border/40">
             {members.map((member) => (
-              <li key={member.id} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
+              <li key={member.id} className="flex items-center justify-between gap-3 py-3 text-sm">
                 <UserIdentity
                   name={member.display_name}
                   email={member.email}
@@ -349,11 +312,16 @@ function TeamDetail({ team, onBack }: { team: TeamRow; onBack: () => void }) {
                 >
                   {member.role}
                 </span>
+                {directory && !team.scim_managed && (
+                  <RemoveMember teamId={team.id} userId={member.id} label={member.email} />
+                )}
               </li>
             ))}
           </ul>
         )}
       </section>
+      <TeamOnboardingCard teamName={team.name} />
+      {directory && !team.scim_managed && <DeleteTeam team={team} onBack={onBack} />}
     </div>
   );
 }

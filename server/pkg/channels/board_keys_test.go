@@ -172,7 +172,7 @@ func TestBoardKeysAndSerialTaskKeys(t *testing.T) {
 	}
 
 	// 6. Prompt formatting includes task key and inline link formatting rule.
-	prompt := channels.FormatTaskRunPrompt("research", "Benchmarks", chResearch.ID, "", "Research Agent", *t1, nil, nil)
+	prompt := channels.FormatTaskRunPrompt("research", "Benchmarks", chResearch.ID, "", "Research Agent", *t1, nil)
 	if !strings.Contains(prompt, "RES-1") {
 		t.Fatalf("expected prompt to contain task key RES-1, got:\n%s", prompt)
 	}

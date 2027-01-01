@@ -2,6 +2,7 @@ package threads_test
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"guild.dev/server/pkg/crypto"
@@ -138,5 +139,24 @@ func TestGetChatLinkedInternalThreadAccessControl(t *testing.T) {
 	}
 	if _, err := f.store.CaptureThreadState(ctx, f.orgID, revokedOwnerChatID, f.bob, threads.LiveBuffers{}, false); err == nil {
 		t.Errorf("expected revoked owner Bob to be DENIED reading private-channel execution chat via CaptureThreadState, but succeeded")
+	}
+}
+
+func TestToolOutputWithNULDoesNotBlockTranscript(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+	chat := crypto.UUIDv7()
+	if _, err := f.store.Pool().Exec(ctx, "INSERT INTO chats (id, org_id, user_id, title) VALUES ($1,$2,$3,'Worker')", chat, f.orgID, f.alice.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range [][2]string{{"a\x00b\\u0000\\\x00", "a␀b\\u0000\\␀"}, {"next", "next"}} {
+		row, ok, err := f.store.AppendEvent(ctx, chat, "", "tool_result", map[string]string{"content": pair[0]})
+		if err != nil || !ok {
+			t.Fatalf("append failed: %v", err)
+		}
+		var got map[string]string
+		if err := json.Unmarshal(row.Event, &got); err != nil || got["content"] != pair[1] {
+			t.Fatalf("got %q: %v", got["content"], err)
+		}
 	}
 }

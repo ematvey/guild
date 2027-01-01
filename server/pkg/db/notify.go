@@ -328,7 +328,19 @@ func (h *NotifyHub) Barrier(ctx context.Context) error {
 
 	select {
 	case <-ch:
-		return nil
+		// The token passed the wildcard handler. Also drain earlier task snapshots.
+		drained := make(chan struct{})
+		if err := h.bus.Conn().Barrier(func() { close(drained) }); err != nil {
+			return err
+		}
+		select {
+		case <-drained:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-h.done:
+			return errors.New("notify hub closed")
+		}
 	case <-h.done:
 		return errors.New("notify hub closed")
 	case <-ctx.Done():
@@ -348,10 +360,13 @@ func (h *NotifyHub) run(ctx context.Context) {
 		return
 	}
 
-	var sub *nats.Subscription
+	var sub, tasks *nats.Subscription
 	defer func() {
 		if h.unsubReconnect != nil {
 			h.unsubReconnect()
+		}
+		if tasks != nil {
+			_ = tasks.Unsubscribe()
 		}
 		if sub != nil {
 			_ = sub.Unsubscribe()
@@ -364,8 +379,22 @@ func (h *NotifyHub) run(ctx context.Context) {
 			return
 		}
 		var err error
-		sub, err = h.bus.Subscribe(bus.NotifyWildcard, h.handleMsg)
+		// Task snapshots must not wait behind unrelated transcript hydration.
+		// NATS serializes callbacks per subscription, preserving task commit order.
+		taskSubject := bus.NotifySubject("guild_channel_tasks")
+		tasks, err = h.bus.Subscribe(taskSubject, h.handleMsg)
+		if err == nil {
+			sub, err = h.bus.Subscribe(bus.NotifyWildcard, func(msg *nats.Msg) {
+				if msg.Subject != taskSubject {
+					h.handleMsg(msg)
+				}
+			})
+		}
 		if err != nil {
+			if tasks != nil {
+				_ = tasks.Unsubscribe()
+				tasks = nil
+			}
 			h.logger.Warn("notify hub subscribe failed", "err", err)
 			select {
 			case <-ctx.Done():
@@ -376,6 +405,8 @@ func (h *NotifyHub) run(ctx context.Context) {
 			continue
 		}
 		if err := h.bus.Flush(ctx); err != nil {
+			_ = tasks.Unsubscribe()
+			tasks = nil
 			_ = sub.Unsubscribe()
 			sub = nil
 			if ctx.Err() != nil {

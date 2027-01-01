@@ -32,6 +32,29 @@
     "swarm_total": 3,
     "swarm_working": 1,
     "swarm_paused": 1,
-    "swarm_failed": 0
+    "swarm_failed": 0,
+    "owner_user_id": "018f0b7c-0000-7000-8000-000000000002",
+    "owner_label": "Alice",
+    "reviewer_user_id": "018f0b7c-0000-7000-8000-000000000003",
+    "reviewer_label": "Bob",
+    "owner_unavailable": false,
+    "reviewer_unavailable": true,
+    "unread_mentions": [
+      {
+        "comment_id": "018f0b7c-0000-7000-8000-000000000227",
+        "author_label": "Reviewer",
+        "excerpt": "Please review",
+        "created_at": "2026-01-01T12:00:00Z"
+      }
+    ],
+    "open_decisions": [
+      {
+        "assignment_id": "018f0b7c-0000-7000-8000-000000000226",
+        "comment_id": "018f0b7c-0000-7000-8000-000000000227",
+        "worker_handle": "reviewer",
+        "body": "Include rollback steps?",
+        "created_at": "2026-01-02T12:35:00Z"
+      }
+    ]
   }
 ]

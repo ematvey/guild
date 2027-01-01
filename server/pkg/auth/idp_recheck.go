@@ -59,7 +59,7 @@ func NewIDPRecheck(store *Store, cfg *config.Config, masterKey []byte, logger *s
 
 // NoteActivity schedules a background IdP recheck when the per-user interval has elapsed.
 func (r *IDPRecheck) NoteActivity(user *User) {
-	if r == nil || r.cfg.IDPRecheckSeconds <= 0 || user == nil || !user.Active || user.IdentityType != ProtocolOIDC {
+	if r == nil || r.cfg.NativeDirectory || r.cfg.IDPRecheckSeconds <= 0 || user == nil || !user.Active || user.IdentityType != ProtocolOIDC {
 		return
 	}
 	now := time.Now()
@@ -180,7 +180,7 @@ func oidcProviderKeyMatches(link *OIDCIdentity, provider *config.OIDCConfig) boo
 }
 
 func (r *IDPRecheck) refresh(ctx context.Context, user *User, claimIntervalSec int, waitLock bool, forceRefresh bool) (*AdmissionIdentity, error) {
-	if user == nil || user.IdentityType != ProtocolOIDC {
+	if r.cfg.NativeDirectory || user == nil || user.IdentityType != ProtocolOIDC {
 		return nil, errUnauthorized("OIDC authentication is required")
 	}
 	if !user.Active {

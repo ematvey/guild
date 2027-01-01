@@ -68,7 +68,7 @@ class GuildHarnessSingleAgent(BaseAgent):
         context: AgentContext,
     ) -> None:
         token = load_token_from_env_or_file()
-        client = GuildClient(self._api_url, token)
+        client = GuildClient(self._api_url, token, retry_poll_reads=self._timeout_sec <= 0)
 
         started = time.monotonic()
         container_id, workdir = await resolve_container_id(environment)
@@ -90,7 +90,7 @@ class GuildHarnessSingleAgent(BaseAgent):
             raise RuntimeError(f"Channel #{self._channel_name} not found; run setup_eval_swarm.py first")
         channel_id = channel["id"]
 
-        profiles = await asyncio.to_thread(client.list_profiles)
+        profiles = await asyncio.to_thread(client.list_work_profiles)
         profile = next((p for p in profiles if (p.get("slug") or "") == self._profile_slug), None)
         if not profile:
             raise RuntimeError(f"Profile {self._profile_slug!r} not found; run setup_eval_swarm.py first")

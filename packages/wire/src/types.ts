@@ -345,6 +345,7 @@ export type ServerFrame =
       providers: AdminAuthProviderRow[];
       scim_tokens: AdminSCIMTokenRow[];
       scim_base_url: string;
+      directory?: NativeDirectory;
     }
   | { type: "chat_tree"; chat_id: Uuid; tree: ChatTree }
   /** One active-list row changed in place: replace it by id. Sent only to
@@ -391,3 +392,18 @@ export type ClientFrame =
       meta?: Json | null;
       images?: string[];
     };
+
+export interface NativeDirectory {
+  users: {
+    id: string;
+    email: string;
+    role: string;
+    identity_type: string;
+    active: boolean;
+    display_name?: string | null;
+    avatar_url?: string | null;
+    teams: string[];
+    scim_managed?: boolean;
+  }[];
+  teams: { id: string; name: string; member_count: number; scim_managed?: boolean }[];
+}

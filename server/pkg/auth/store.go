@@ -598,7 +598,8 @@ func notifyTeamMembers(ctx context.Context, exec db.Querier, orgID string) error
 			return err
 		}
 	}
-	return nil
+	raw, _ := json.Marshal(map[string]string{"org_id": orgID, "resource": "swarms"})
+	return db.Notify(ctx, exec, "guild_workspace_sync", string(raw))
 }
 
 // GetUser fetches a user by ID.

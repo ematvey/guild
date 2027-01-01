@@ -1381,22 +1381,24 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
         ? null
         : (route.agentsProfileId ?? null);
   const switchedAgentProfile = (agentsProfileId ?? null) !== (route.agentsProfileId ?? null);
-  const agentsMemoryFile = !agentsPage || !agentsProfileId
-    ? null
-    : "agentsMemoryFile" in next
-      ? (next.agentsMemoryFile ?? null)
-      : switchedAgentProfile
-        ? null
-        : (route.agentsMemoryFile ?? null);
-  const agentsMemoryMode: AgentMemoryViewMode | undefined = !agentsPage || !agentsProfileId
-    ? undefined
-    : "agentsMemoryMode" in next
-      ? next.agentsMemoryMode === "edit" || next.agentsMemoryMode === "split"
-        ? next.agentsMemoryMode
-        : undefined
-      : switchedAgentProfile
-        ? undefined
-        : route.agentsMemoryMode;
+  const agentsMemoryFile =
+    !agentsPage || !agentsProfileId
+      ? null
+      : "agentsMemoryFile" in next
+        ? (next.agentsMemoryFile ?? null)
+        : switchedAgentProfile
+          ? null
+          : (route.agentsMemoryFile ?? null);
+  const agentsMemoryMode: AgentMemoryViewMode | undefined =
+    !agentsPage || !agentsProfileId
+      ? undefined
+      : "agentsMemoryMode" in next
+        ? next.agentsMemoryMode === "edit" || next.agentsMemoryMode === "split"
+          ? next.agentsMemoryMode
+          : undefined
+        : switchedAgentProfile
+          ? undefined
+          : route.agentsMemoryMode;
   const onProjectHome =
     projectId !== null &&
     chatId === null &&

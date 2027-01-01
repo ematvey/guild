@@ -744,8 +744,8 @@ export function LLMGatewaySection() {
               <Icon icon={ShieldCheckIcon} className="size-4 text-muted-foreground" /> Organization API keys
             </div>
             <p className="mt-1 text-sm text-muted-foreground">
-              Mint org-wide <code className="font-mono text-xs text-foreground">gk_…</code> keys for shared
-              workloads, CI, and external clients, or revoke existing workspace keys.
+              Mint org-wide <code className="font-mono text-xs text-foreground">gk_…</code> keys for shared workloads,
+              CI, and external clients, or revoke existing workspace keys.
             </p>
           </div>
           <Button type="button" variant="outline" size="sm" onClick={() => setCreatingKey(true)}>

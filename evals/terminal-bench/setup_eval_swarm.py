@@ -24,17 +24,9 @@ from common import (
 
 
 def _profile_specs(general_harness_id: str, machine_pool: str) -> list[dict[str, Any]]:
-    pi_lead_prompt = (
-        "You are the Eval Swarm Lead for Terminal-Bench tasks. "
-        "Read the task instruction and container ID carefully. "
-        "Delegate implementation and debugging inside `docker exec <container_id>` to `eval-operator` "
-        "via `task_swarm_spawn_worker`, and IMMEDIATELY end your turn (do NOT sleep or poll — Guild will "
-        "wake you automatically when the Operator reports back). "
-        "Once the Operator reports completion, spawn `eval-verifier` via `task_swarm_spawn_worker` to "
-        "independently test every requirement inside the container, and end your turn until the Verifier reports back. "
-        "If the Verifier finds issues, delegate fixes back to the Operator and re-verify. "
-        "Once verified passing (or definitively blocked), transition the task status using "
-        "`channel_task_update(task_id=..., status='done')` (or `'blocked'`) and post a concise final summary."
+    lead_prompt = (
+        "Coordinate the team on the shared task. Report the outcome and supporting evidence "
+        "with channel_task_update and a concise summary."
     )
     guild_exec_note = (
         "Call `machine_list` first to get the `root_id` of the connected Team Machine, then run ALL "
@@ -104,7 +96,7 @@ def _profile_specs(general_harness_id: str, machine_pool: str) -> list[dict[str,
             "model_route": REQUIRED_MODEL,
             "available_in_work": True,
             "session_mode": "per_task",
-            "system_prompt": pi_lead_prompt,
+            "system_prompt": lead_prompt,
         },
         {
             "slug": "eval-operator",
@@ -175,16 +167,7 @@ def _profile_specs(general_harness_id: str, machine_pool: str) -> list[dict[str,
             "model_route": REQUIRED_MODEL,
             "available_in_work": True,
             "session_mode": "per_task",
-            "system_prompt": (
-                "You are the Eval Swarm Lead on Guild's own harness for Terminal-Bench tasks. "
-                "Delegate implementation and debugging inside the Docker container to `eval-guild-operator` "
-                "via `task_swarm_spawn_worker`, and IMMEDIATELY end your turn (do NOT sleep or poll — Guild will "
-                "wake you automatically when the Operator reports back). "
-                "Once the Operator reports completion, spawn `eval-guild-verifier` via `task_swarm_spawn_worker` to "
-                "independently verify every requirement inside the container, and end your turn until it reports back. "
-                "Once verified passing (or definitively blocked), call `channel_task_update(task_id=..., status='done')` "
-                "(or `'blocked'`) and post a concise final summary."
-            ),
+            "system_prompt": lead_prompt + " " + guild_exec_note,
         },
         {
             "slug": "eval-guild-operator",
@@ -244,7 +227,11 @@ def provision(
     pi_swarm_slug: str,
     guild_swarm_slug: str,
     machine_root_folder: str = "",
+    team_id: str = "",
 ) -> dict[str, Any]:
+    team_id = team_id or os.environ.get("GUILD_EVAL_TEAM_ID", "")
+    if not team_id:
+        raise ValueError("Set GUILD_EVAL_TEAM_ID to the dedicated evaluation team ID")
     harnesses = client.list_harnesses()
     if not harnesses:
         raise RuntimeError("No harnesses found on target Guild server")
@@ -270,15 +257,13 @@ def provision(
         existing_swarms,
         {
             "slug": pi_swarm_slug,
+            "team_id": team_id,
             "label": "Eval Swarm (Pi)",
             "description": "Local DeepSeek-only (deepseek-v4.1-flash) Pi Lead + Operator + Verifier swarm.",
-            "lead_profile_id": profile_ids["eval-lead"],
-            "participant_profile_ids": [profile_ids["eval-operator"], profile_ids["eval-verifier"]],
+            "participant_profile_ids": [profile_ids["eval-lead"], profile_ids["eval-operator"], profile_ids["eval-verifier"]],
             "instructions": (
                 "Solve Terminal-Bench tasks inside the provided Docker container using `docker exec`. "
-                "Lead plans, delegates implementation to `eval-operator` via `task_swarm_spawn_worker`, and "
-                "IMMEDIATELY ends its turn (no sleep/polling). When Operator finishes, Lead spawns `eval-verifier` "
-                "to independently test all requirements before calling `channel_task_update(task_id, status='done')`."
+                "Work together on the shared task and communicate directly with teammates."
             ),
             "max_turns": 0,
             "machine_pool": machine_pool,
@@ -290,15 +275,13 @@ def provision(
         existing_swarms,
         {
             "slug": guild_swarm_slug,
+            "team_id": team_id,
             "label": "Eval Swarm (Guild Harness)",
             "description": "Local DeepSeek-only (deepseek-v4.1-flash) Guild General Lead + Operator + Verifier swarm.",
-            "lead_profile_id": profile_ids["eval-guild-lead"],
-            "participant_profile_ids": [profile_ids["eval-guild-operator"], profile_ids["eval-guild-verifier"]],
+            "participant_profile_ids": [profile_ids["eval-guild-lead"], profile_ids["eval-guild-operator"], profile_ids["eval-guild-verifier"]],
             "instructions": (
                 "Solve Terminal-Bench tasks inside the provided Docker container using `machine_list` + `machine_exec`. "
-                "Lead plans, delegates implementation to `eval-guild-operator` via `task_swarm_spawn_worker`, and "
-                "IMMEDIATELY ends its turn (no sleep/polling). When Operator finishes, Lead spawns `eval-guild-verifier` "
-                "to independently verify all requirements before calling `channel_task_update(task_id, status='done')`."
+                "Work together on the shared task and communicate directly with teammates."
             ),
             "max_turns": 0,
             "machine_pool": machine_pool,

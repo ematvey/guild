@@ -761,6 +761,7 @@ type wireRoutine struct {
 	AgentID             string            `json:"agent_id"`
 	OwnerUserID         *string           `json:"owner_user_id,omitempty"`
 	DeliveryChatID      *string           `json:"delivery_chat_id,omitempty"`
+	ProfileID           *string           `json:"profile_id,omitempty"`
 	CreatedByUserID     *string           `json:"created_by_user_id"`
 	Name                string            `json:"name"`
 	Kind                string            `json:"kind"`
@@ -811,6 +812,7 @@ func toWireRoutine(r routines.Routine) wireRoutine {
 		AgentID:             agentID,
 		OwnerUserID:         ownerPtr,
 		DeliveryChatID:      r.DeliveryChatID,
+		ProfileID:           r.ProfileID,
 		CreatedByUserID:     ownerPtr,
 		Name:                r.Name,
 		Kind:                kind,
@@ -1223,7 +1225,29 @@ func buildSnapshotProviders(
 			}
 			return providers, routes, nil
 		},
+		NativeDirectory: func(ctx context.Context, orgID, userID string) json.RawMessage {
+			if cfg == nil || !cfg.NativeDirectory || authStore == nil {
+				return nil
+			}
+			u, err := authStore.GetUser(ctx, userID)
+			if err != nil || u == nil || u.OrgID != orgID || !u.Active || u.Role != "admin" || u.IdentityType != "managed" {
+				return nil
+			}
+			users, err := authStore.ListUsers(ctx, orgID)
+			if err != nil {
+				return nil
+			}
+			teams, err := authStore.ListTeams(ctx, orgID)
+			if err != nil {
+				return nil
+			}
+			data, _ := json.Marshal(map[string]any{"users": users, "teams": teams})
+			return data
+		},
 		AdminIdentity: func(ctx context.Context, orgID, userID string) (json.RawMessage, json.RawMessage, string, error) {
+			if cfg != nil && cfg.NativeDirectory {
+				return json.RawMessage("[]"), json.RawMessage("[]"), "", nil
+			}
 			if authStore == nil {
 				return json.RawMessage("[]"), json.RawMessage("[]"), "", nil
 			}

@@ -2,12 +2,12 @@ package channels_test
 
 import (
 	"context"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"guild.dev/server/pkg/channels"
+	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/machines"
 )
 
@@ -57,9 +57,9 @@ func TestSwarmMonitorProbeOutcomes(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 
-	lead, err := store.EnsureSwarmLead(ctx, orgID, task.ID, profileID, "")
+	lead, err := store.EnsureIndividual(ctx, orgID, task.ID, profileID, "")
 	if err != nil {
-		t.Fatalf("EnsureSwarmLead: %v", err)
+		t.Fatalf("EnsureIndividual: %v", err)
 	}
 
 	aliveWorker, err := store.AddSwarmMember(ctx, orgID, task.ID, channels.AddSwarmMemberInput{
@@ -202,20 +202,8 @@ func TestSwarmMonitorProbeOutcomes(t *testing.T) {
 		t.Fatalf("expected swarm_member_probe_failed audit event in channel_task_comments, got %+v", comments)
 	}
 
-	// Wait briefly for the async Swarm Lead wakeup goroutine.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if len(wakeDisp.snapshot()) > 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	wakes := wakeDisp.snapshot()
-	if len(wakes) != 1 {
-		t.Fatalf("expected 1 Swarm Lead wakeup, got %d", len(wakes))
-	}
-	if wakes[0].MemberID != lead.ID || !strings.Contains(wakes[0].TriggerSummary, "@crashed-worker") {
-		t.Fatalf("unexpected Lead wakeup event: %+v", wakes[0])
+	if wakes := wakeDisp.snapshot(); len(wakes) != 0 {
+		t.Fatalf("unrelated participant %s received wakeup: %v", lead.ID, wakes)
 	}
 }
 
@@ -349,4 +337,56 @@ func TestMachineTelemetryRunProber(t *testing.T) {
 			t.Fatalf("expected unknown, got %+v", res)
 		}
 	})
+}
+
+func TestRecoverCompletedHostedTurnWithPendingDM(t *testing.T) {
+	s, org, user, profile, _, _, exec := setupSwarmsFixture(t)
+	ctx := context.Background()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	board, err := s.CreateBoard(ctx, org, user, channels.CreateBoardInput{BoardKey: "DM", Name: "Discussion", MemberProfileIDs: []string{profile}})
+	check(err)
+	task, err := s.CreateTask(ctx, org, user, true, "", channels.CreateTaskInput{BoardID: &board.ID, Title: "Review", Status: "in_progress"})
+	check(err)
+	chat := crypto.UUIDv7()
+	exec("INSERT INTO chats(id,org_id,user_id,title,internal) VALUES ($1,$2,$3,'Discussion',true)", chat, org, user)
+	lead, err := s.EnsureIndividual(ctx, org, task.ID, profile, chat)
+	check(err)
+	claimed, ok, err := s.ClaimSwarmMemberForTurnWithCaller(ctx, org, task.ID, lead.ID, user, false)
+	check(err)
+	if !ok {
+		t.Fatal("lead claim failed")
+	}
+	_, err = s.MarkSwarmMemberPendingWakeup(ctx, org, task.ID, lead.ID, "peer update")
+	check(err)
+	disp := &recordingSwarmWakeDispatcher{}
+	mon := channels.NewSwarmMonitor(s, channels.RunProbeFunc(nil), disp, nil).WithGraceWindow(0)
+	run := crypto.UUIDv7()
+	exec("INSERT INTO agent_runs(id,org_id,chat_id,user_id,profile_id,trigger,status) VALUES ($1,$2,$3,$4,$5,'manual','running')", run, org, chat, user, profile)
+	exec(`INSERT INTO turn_commands(id,org_id,user_id,chat_id,request,payload,status)
+ VALUES ($1,$2,$3,$4,jsonb_build_object('metadata',jsonb_build_object('task_id',$5::text,'swarm_member_id',$6::text,'swarm_turn_count',$7::int)), '{}','running')`, run, org, user, chat, task.ID, lead.ID, claimed.TurnCount)
+	_, err = mon.SweepOnce(ctx)
+	check(err)
+	state, err := s.GetTaskSwarmInternal(ctx, org, task.ID)
+	check(err)
+	if len(state.Members) != 1 || state.Members[0].Status != "working" || !state.Members[0].PendingWakeup {
+		t.Fatal("active turn or pending message lost")
+	}
+	exec("UPDATE agent_runs SET status='succeeded',finished_at=now() WHERE id=$1", run)
+	exec("UPDATE turn_commands SET status='completed',finished_at=now() WHERE id=$1", run)
+	mon.WithClock(func() time.Time { return time.Now().Add(time.Minute) })
+	_, err = mon.SweepOnce(ctx)
+	check(err)
+	_, err = mon.SweepOnce(ctx)
+	check(err)
+	for i := 0; i < 100 && len(disp.snapshot()) == 0; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := disp.snapshot(); len(got) != 1 || got[0].CallerUserID != user || got[0].MemberID != lead.ID || got[0].TriggerSummary != "peer update" || got[0].PostFinalText {
+		t.Fatalf("wakeups: %+v", got)
+	}
 }

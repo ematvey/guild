@@ -13,12 +13,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"guild.dev/server/pkg/access"
 	"guild.dev/server/pkg/acp"
 	"guild.dev/server/pkg/channels"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/testutil"
-	"guild.dev/server/pkg/access"
 )
 
 // piACPHeadlessRunner executes real turns through Guild's acp.Manager -> pi-acp -> pi,
@@ -36,12 +36,12 @@ type piACPHeadlessRunner struct {
 }
 
 type piRunRecord struct {
-	Handle          string
-	ChatID          string
-	ResumedFromSID  string
-	ReturnedSID     string
-	Text            string
-	Duration        time.Duration
+	Handle         string
+	ChatID         string
+	ResumedFromSID string
+	ReturnedSID    string
+	Text           string
+	Duration       time.Duration
 }
 
 func (r *piACPHeadlessRunner) RunProfile(ctx context.Context, _, _, _, prompt string, metadata map[string]string) (channels.HeadlessRunResult, error) {
@@ -172,9 +172,9 @@ func TestRealPiExternalHarnessSwarm(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 
-	lead, err := store.EnsureSwarmLead(ctx, orgID, task.ID, profileID, "")
+	lead, err := store.EnsureIndividual(ctx, orgID, task.ID, profileID, "")
 	if err != nil {
-		t.Fatalf("EnsureSwarmLead: %v", err)
+		t.Fatalf("EnsureIndividual: %v", err)
 	}
 	w1, err := store.AddSwarmMember(ctx, orgID, task.ID, channels.AddSwarmMemberInput{
 		ProfileID: profileID,
@@ -260,10 +260,9 @@ func TestRealPiExternalHarnessSwarm(t *testing.T) {
 	}
 	t.Logf("[verified] peer DM woke @pi-worker-2 resuming ACP session %s", dmRec.ResumedFromSID)
 
-	// Step 3: Human posts a plain steering message (no @) on the Task Message Board ->
-	// wakes ONLY the Lead (not the workers!) to synthesize.
+	// Step 3: A human explicitly addresses one peer for synthesis.
 	humanSteer, err := store.PostTaskComment(ctx, orgID, aliceID, false, task.ID,
-		"Synthesize the caching and rate-limiting findings from both workers into a 2-sentence final recommendation. Do not run shell tools.")
+		"@"+lead.Handle+" Synthesize the caching and rate-limiting findings from both workers into a 2-sentence final recommendation. Do not run shell tools.")
 	if err != nil {
 		t.Fatalf("PostTaskComment steer: %v", err)
 	}
@@ -283,7 +282,7 @@ func TestRealPiExternalHarnessSwarm(t *testing.T) {
 	}
 	leadRec := runner.records()[3]
 	if leadRec.Handle != lead.Handle {
-		t.Fatalf("expected plain human message to wake Lead %q, got %q", lead.Handle, leadRec.Handle)
+		t.Fatalf("expected explicit mention to wake %q, got %q", lead.Handle, leadRec.Handle)
 	}
 	if leadRec.Text == "" {
 		t.Fatalf("expected non-empty Lead synthesis text")

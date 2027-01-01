@@ -39,6 +39,7 @@ type SpaceEventSnapshotPayload struct {
 // SnapshotProviders supplies optional domain snapshots pushed by FeedForwarder.
 // Each field is nil-safe so packages can be wired incrementally in cmd/guild-server.
 type SnapshotProviders struct {
+	NativeDirectory      func(context.Context, string, string) json.RawMessage
 	OrgIdentity          func(ctx context.Context, orgID string) (*org.Identity, error)
 	OrgEventByID         func(ctx context.Context, orgID, eventID string) (json.RawMessage, error)
 	MemberProfile        func(ctx context.Context, userID string) (json.RawMessage, error)
@@ -56,7 +57,7 @@ type SnapshotProviders struct {
 	ChannelTasks         func(ctx context.Context, orgID, userID, channelID string) (json.RawMessage, error)
 	ChannelMentions      func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Boards               func(ctx context.Context, orgID string) (json.RawMessage, error)
-	Swarms               func(ctx context.Context, orgID string) (json.RawMessage, error)
+	Swarms               func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	TeamExecutors        func(ctx context.Context, orgID string) (json.RawMessage, error)
 	ProfileMemory        func(ctx context.Context, orgID, userID, userRole, profileID string) (json.RawMessage, bool, error)
 	TaskDetail           func(ctx context.Context, orgID, userID string, isAdmin bool, taskID string) (json.RawMessage, bool, error)
@@ -832,7 +833,7 @@ func (f *FeedForwarder) HandleRoleChange(ctx context.Context, member *LiveMember
 				if len(scimTokens) == 0 {
 					scimTokens = json.RawMessage("[]")
 				}
-				member.Sink.Send(ServerFrame{Type: "admin_identity", Providers: providers, SCIMTokens: scimTokens, SCIMBaseURL: scimBaseURL})
+				member.Sink.Send(ServerFrame{Type: "admin_identity", Directory: f.directory(ctx, member.OrgID, member.UserID), Providers: providers, SCIMTokens: scimTokens, SCIMBaseURL: scimBaseURL})
 			}
 		} else {
 			member.Sink.Send(ServerFrame{Type: "admin_identity", Providers: json.RawMessage("[]"), SCIMTokens: json.RawMessage("[]"), SCIMBaseURL: ""})
@@ -1413,6 +1414,9 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 							isAdmin = true
 						}
 						snap, allowed, err := f.providers.TaskDetail(ctx, m.OrgID, m.UserID, isAdmin, msg.TaskID)
+						if err != nil {
+							f.logger.Warn("task detail snapshot failed", "task_id", msg.TaskID, "err", err)
+						}
 						if err != nil || !allowed || len(snap) == 0 {
 							detailByUser[m.UserID] = nil
 							continue
@@ -2031,22 +2035,20 @@ func (f *FeedForwarder) broadcastWorkspaceSync(ctx context.Context, orgID, resou
 		if f.providers.Swarms == nil {
 			return
 		}
-		raw, err := f.providers.Swarms(pctx, orgID)
-		if err != nil {
-			f.logger.Warn("workspace_sync swarms snapshot failed", "org_id", orgID, "err", err)
-			return
-		}
-		if len(raw) == 0 {
-			raw = json.RawMessage("[]")
-		}
-		frame := ServerFrame{Type: "workspace_sync", Resource: "swarms", EntityID: entityID, Data: raw}
 		for _, m := range members {
 			if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "workspace_sync") {
 				continue
 			}
-			m.Sink.Send(frame)
+			raw, err := f.providers.Swarms(pctx, orgID, m.UserID)
+			if err != nil {
+				f.logger.Warn("swarm snapshot failed", "err", err)
+				continue
+			}
+			if len(raw) == 0 {
+				raw = json.RawMessage("[]")
+			}
+			m.Sink.Send(ServerFrame{Type: "workspace_sync", Resource: "swarms", Data: raw})
 		}
-
 	case "team_executors":
 		if f.providers.TeamExecutors == nil {
 			return
@@ -2504,7 +2506,7 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 		}
 		if f.providers.Swarms != nil {
 			run("workspace_sync_swarms", func(pctx context.Context) error {
-				raw, err := f.providers.Swarms(pctx, orgID)
+				raw, err := f.providers.Swarms(pctx, orgID, userID)
 				if err != nil {
 					return err
 				}
@@ -2611,7 +2613,7 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 			if len(scimTokens) == 0 {
 				scimTokens = json.RawMessage("[]")
 			}
-			sink.Send(ServerFrame{Type: "admin_identity", Providers: providers, SCIMTokens: scimTokens, SCIMBaseURL: scimBaseURL})
+			sink.Send(ServerFrame{Type: "admin_identity", Directory: f.directory(pctx, orgID, userID), Providers: providers, SCIMTokens: scimTokens, SCIMBaseURL: scimBaseURL})
 			return nil
 		})
 	}
@@ -2936,6 +2938,13 @@ func (f *FeedForwarder) handleReconnect() {
 	}
 }
 
+func (f *FeedForwarder) directory(ctx context.Context, org, user string) json.RawMessage {
+	if f.providers.NativeDirectory == nil {
+		return nil
+	}
+	return f.providers.NativeDirectory(ctx, org, user)
+}
+
 // PushAdminIdentity broadcasts the authoritative admin_identity snapshot to all
 // eligible Control Center sockets in orgID.
 func (f *FeedForwarder) PushAdminIdentity(ctx context.Context, orgID string) {
@@ -2954,7 +2963,7 @@ func (f *FeedForwarder) PushAdminIdentity(ctx context.Context, orgID string) {
 				scimTokens = json.RawMessage("[]")
 			}
 			m.Sink.Send(ServerFrame{
-				Type:        "admin_identity",
+				Type: "admin_identity", Directory: f.directory(ctx, m.OrgID, m.UserID),
 				Providers:   providers,
 				SCIMTokens:  scimTokens,
 				SCIMBaseURL: scimBaseURL,

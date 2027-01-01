@@ -61,8 +61,7 @@ func setupBoardsFixture(t *testing.T) (
 		Slug:                  "delivery-swarm",
 		Label:                 "Delivery Swarm",
 		Description:           "Ships features end-to-end",
-		LeadProfileID:         &leadProfileID,
-		ParticipantProfileIDs: []string{workerProfileID, reviewerProfileID},
+		ParticipantProfileIDs: []string{leadProfileID, workerProfileID, reviewerProfileID},
 	})
 	if err != nil {
 		t.Fatalf("CreateAgentSwarm: %v", err)
@@ -100,7 +99,7 @@ func TestBoardsCRUDHydrationAndFiltering(t *testing.T) {
 	if len(created.MemberSwarmIDs) != 1 || created.MemberSwarmIDs[0] != swarmID {
 		t.Fatalf("expected deduplicated member_swarm_ids, got %v", created.MemberSwarmIDs)
 	}
-	if len(created.MemberSwarms) != 1 || created.MemberSwarms[0].Slug != "delivery-swarm" || created.MemberSwarms[0].ParticipantCount != 2 {
+	if len(created.MemberSwarms) != 1 || created.MemberSwarms[0].Slug != "delivery-swarm" || created.MemberSwarms[0].ParticipantCount != 3 {
 		t.Fatalf("unexpected hydrated member_swarms: %+v", created.MemberSwarms)
 	}
 	if created.TaskCount != 0 {

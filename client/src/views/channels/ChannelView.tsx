@@ -3,6 +3,7 @@
 // reply thread & task detail drawers, grouped Markdown message stream, inline
 // reply summaries, and minimal neutral composer with `@` mention autocomplete.
 
+import { ChannelMessageHeader, formatMessageTime, isSystemAuthor } from "./ChannelMessageHeader";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Add01Icon,
@@ -80,12 +81,7 @@ import { ChannelTaskDrawer } from "./ChannelTaskDrawer";
 import { ChannelThreadDrawer, type DeepLinkHashTarget } from "./ChannelThreadDrawer";
 import { ChannelAttachments } from "./ChannelAttachments";
 import { ChannelMembersPopover } from "./ChannelMembersPopover";
-import {
-  ChannelAuthorTrigger,
-  ChannelMessageBody,
-  navigateInternalPath,
-  useChannelMentionPeople,
-} from "./ChannelMentions";
+import { ChannelMessageBody, navigateInternalPath, useChannelMentionPeople } from "./ChannelMentions";
 import { EntityComposer, type EntityComposerHandle, type EntityComposerSendPayload } from "./EntityComposer";
 
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
@@ -95,22 +91,6 @@ function visibilityLabel(visibility: ChannelSummary["visibility"]): string {
   if (visibility === "org") return "Org-wide";
   if (visibility === "shared") return "Shared";
   return "Private";
-}
-
-function formatMessageTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  const now = new Date();
-  const sameDay =
-    date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
-  if (sameDay) {
-    return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  }
-  return (
-    date.toLocaleDateString([], { month: "short", day: "numeric" }) +
-    " " +
-    date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
-  );
 }
 
 function formatShortTime(iso: string): string {
@@ -135,10 +115,6 @@ function formatDateDivider(iso: string): string {
   yesterday.setDate(now.getDate() - 1);
   if (isSameCalendarDay(iso, yesterday.toISOString())) return "Yesterday";
   return date.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
-}
-
-function isSystemAuthor(msg: ChannelMessage): boolean {
-  return msg.author_user_id === null && (msg.author_profile_id ?? null) === null;
 }
 
 function isSameAuthorBurst(prev: ChannelMessage, curr: ChannelMessage): boolean {
@@ -995,33 +971,11 @@ export function ChannelView({
                                 )}
                                 <div className="min-w-0 flex-1">
                                   {!grouped && (
-                                    <div className="flex items-baseline gap-2">
-                                      {systemAuthor ? (
-                                        <span className="inline-flex items-baseline gap-1.5 text-sm font-medium text-muted-foreground">
-                                          <span>{msg.author_label}</span>
-                                          <span className="text-xs font-normal text-muted-foreground/75">· System</span>
-                                        </span>
-                                      ) : (
-                                        <ChannelAuthorTrigger
-                                          authorLabel={msg.author_label}
-                                          authorUserId={msg.author_user_id}
-                                          authorProfileId={msg.author_profile_id}
-                                          authorAvatarUrl={msg.author_avatar_url}
-                                          members={members}
-                                          onMention={handleMentionHandle}
-                                        />
-                                      )}
-                                      {msg.author_profile_id ? (
-                                        <span className="text-xs text-muted-foreground">
-                                          Agent ·{" "}
-                                          <time dateTime={msg.created_at}>{formatMessageTime(msg.created_at)}</time>
-                                        </span>
-                                      ) : (
-                                        <time dateTime={msg.created_at} className="text-xs text-muted-foreground">
-                                          {formatMessageTime(msg.created_at)}
-                                        </time>
-                                      )}
-                                    </div>
+                                    <ChannelMessageHeader
+                                      message={msg}
+                                      members={members}
+                                      onMention={handleMentionHandle}
+                                    />
                                   )}
                                   <ChannelMessageBody
                                     body={msg.body}

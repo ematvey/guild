@@ -86,12 +86,12 @@ func TestDesignATaskSwarmRosterSteeringDMsAndReview(t *testing.T) {
 	}
 
 	// 1. Register Lead + 2 Workers (verifying auto-numbered handle uniqueness).
-	lead, err := store.EnsureSwarmLead(ctx, orgID, task.ID, profileID, "")
+	lead, err := store.EnsureIndividual(ctx, orgID, task.ID, profileID, "")
 	if err != nil {
-		t.Fatalf("EnsureSwarmLead: %v", err)
+		t.Fatalf("EnsureIndividual: %v", err)
 	}
-	if lead.Role != channels.SwarmRoleLead {
-		t.Fatalf("expected lead role, got %q", lead.Role)
+	if lead.Role != channels.SwarmRoleWorker {
+		t.Fatalf("expected participant role, got %q", lead.Role)
 	}
 
 	w1, err := store.AddSwarmMember(ctx, orgID, task.ID, channels.AddSwarmMemberInput{
@@ -175,7 +175,7 @@ func TestDesignATaskSwarmRosterSteeringDMsAndReview(t *testing.T) {
 		t.Fatalf("expected DM in includeDMs=true listing")
 	}
 
-	// 3. Human steering: plain message wakes ONLY Lead; @worker-2 wakes ONLY worker-2.
+	// 3. Human steering: plain message wakes the team; @worker-2 wakes ONLY worker-2.
 	runner := &recordingSwarmRunner{}
 	dispatcher := channels.NewAgentDispatcher(store, nil, runner, nil)
 
@@ -189,11 +189,14 @@ func TestDesignATaskSwarmRosterSteeringDMsAndReview(t *testing.T) {
 		CallerUserID: aliceID,
 		Comment:      plainHuman,
 	})
-	waitForCount(t, runner, 1)
-	if got := runner.snapshot()[0].Metadata["swarm_handle"]; got != lead.Handle {
-		t.Fatalf("expected plain steering to wake lead %q, got %q", lead.Handle, got)
+	waitForCount(t, runner, 3)
+	seen := map[string]bool{}
+	for _, c := range runner.snapshot() {
+		seen[c.Metadata["swarm_handle"]] = true
 	}
-
+	if !seen[lead.Handle] || !seen[w1.Handle] || !seen[w2.Handle] {
+		t.Fatalf("missing participants %v", seen)
+	}
 	targetedHuman, err := store.PostTaskComment(ctx, orgID, aliceID, false, task.ID, "@worker-2 try FP8 on attention projection.")
 	if err != nil {
 		t.Fatalf("PostTaskComment targeted: %v", err)
@@ -204,15 +207,15 @@ func TestDesignATaskSwarmRosterSteeringDMsAndReview(t *testing.T) {
 		CallerUserID: aliceID,
 		Comment:      targetedHuman,
 	})
-	waitForCount(t, runner, 2)
-	if got := runner.snapshot()[1].Metadata["swarm_handle"]; got != "worker-2" {
+	waitForCount(t, runner, 4)
+	if got := runner.snapshot()[3].Metadata["swarm_handle"]; got != "worker-2" {
 		t.Fatalf("expected @worker-2 steering to wake worker-2, got %q", got)
 	}
 
 	// 4. Peer DM wake: DM from w1 -> w2 wakes ONLY w2.
 	dispatcher.WakeSwarmPeersForMessage(ctx, orgID, task.ID, aliceID, false, dm)
-	waitForCount(t, runner, 3)
-	if got := runner.snapshot()[2].Metadata["swarm_handle"]; got != "worker-2" {
+	waitForCount(t, runner, 5)
+	if got := runner.snapshot()[4].Metadata["swarm_handle"]; got != "worker-2" {
 		t.Fatalf("expected peer DM to wake worker-2, got %q", got)
 	}
 
@@ -222,7 +225,7 @@ func TestDesignATaskSwarmRosterSteeringDMsAndReview(t *testing.T) {
 	}
 	dispatcher.WakeSwarmPeersForMessage(ctx, orgID, task.ID, aliceID, false, dm)
 	time.Sleep(80 * time.Millisecond)
-	if runner.count() != 3 {
+	if runner.count() != 5 {
 		t.Fatalf("expected paused swarm to skip dispatch, got %d runs", runner.count())
 	}
 	if _, err := store.SetTaskSwarmPaused(ctx, orgID, aliceID, false, task.ID, false); err != nil {
@@ -239,7 +242,7 @@ func TestDesignATaskSwarmRosterSteeringDMsAndReview(t *testing.T) {
 	).WithSwarmDispatcher(dispatcher).WithTaskCommentTrigger(dispatcher.TaskCommentTrigger())
 	h.RegisterRoutes(mux)
 
-	// Move task to needs_review then request_changes -> moves to in_progress & wakes lead.
+	// Move task to needs_review then request_changes -> moves to in_progress & wakes the team.
 	needsReview := "needs_review"
 	if _, err := store.UpdateTaskByID(ctx, orgID, aliceID, false, task.ID, channels.UpdateTaskPatch{Status: &needsReview}); err != nil {
 		t.Fatalf("set needs_review: %v", err)
@@ -250,12 +253,16 @@ func TestDesignATaskSwarmRosterSteeringDMsAndReview(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("review request_changes status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	waitForCount(t, runner, 4)
-	if got := runner.snapshot()[3].Metadata["swarm_handle"]; got != lead.Handle {
-		t.Fatalf("expected request_changes to wake lead %q, got %q", lead.Handle, got)
+	waitForCount(t, runner, 8)
+	got := map[string]bool{}
+	for _, call := range runner.snapshot()[5:] {
+		got[call.Metadata["swarm_handle"]] = true
+	}
+	if !got[lead.Handle] || !got[w1.Handle] || !got[w2.Handle] {
+		t.Fatalf("review did not reach peers: %v", got)
 	}
 
-	// Approve -> moves task to done and retires active swarm members.
+	// Approve -> moves task to done without retiring the team.
 	approveBody, _ := json.Marshal(map[string]any{"action": "approve"})
 	rec2 := httptest.NewRecorder()
 	mux.ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/api/v1/tasks/"+task.ID+"/review", bytes.NewReader(approveBody)))
@@ -267,28 +274,28 @@ func TestDesignATaskSwarmRosterSteeringDMsAndReview(t *testing.T) {
 		t.Fatalf("GetTaskSwarm: %v", err)
 	}
 	for _, m := range swarmState.Members {
-		if m.Status != channels.SwarmStatusDone {
-			t.Fatalf("expected retired member %s status=done, got %q", m.Handle, m.Status)
+		if m.Status == channels.SwarmStatusDone {
+			t.Fatalf("approval retired member %s, got %q", m.Handle, m.Status)
 		}
 	}
 }
 
-func TestWakeSwarmPeersIgnoresCodeMentionsAndClosedTasks(t *testing.T) {
+func TestWakeSwarmPeersIgnoresCodeMentionsAndRespectsMessagesInAnyColumn(t *testing.T) {
 	store, orgID, aliceID, _, _, profileID, channelID, _ := setupTasksFixture(t)
 	ctx := context.Background()
 
 	task, err := store.CreateTask(ctx, orgID, aliceID, false, channelID, channels.CreateTaskInput{
 		Title:       "Verify swarm peer wakeup guards",
-		Description: "Ensure backtick-quoted handles and closed tasks do not re-wake peers.",
+		Description: "Only real mentions and DMs wake peers.",
 		Status:      "in_progress",
 	})
 	if err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
 
-	lead, err := store.EnsureSwarmLead(ctx, orgID, task.ID, profileID, "")
+	lead, err := store.EnsureIndividual(ctx, orgID, task.ID, profileID, "")
 	if err != nil {
-		t.Fatalf("EnsureSwarmLead: %v", err)
+		t.Fatalf("EnsureIndividual: %v", err)
 	}
 	w1, err := store.AddSwarmMember(ctx, orgID, task.ID, channels.AddSwarmMemberInput{
 		ProfileID: profileID,
@@ -360,8 +367,6 @@ func TestWakeSwarmPeersIgnoresCodeMentionsAndClosedTasks(t *testing.T) {
 		t.Fatalf("expected unquoted @worker-2 to wake worker-2, got %q", got)
 	}
 
-	// Wait briefly for worker-2's state to return to idle and Lead's follow-up wakeup to settle.
-	waitForCount(t, runner, 2)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		m, lerr := store.LookupSwarmMemberByID(ctx, orgID, task.ID, w2.ID)
@@ -372,25 +377,33 @@ func TestWakeSwarmPeersIgnoresCodeMentionsAndClosedTasks(t *testing.T) {
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	beforeClosed := runner.count()
+	expectWorker := func(msg channels.TaskComment) {
+		t.Helper()
+		before := runner.count()
+		dispatcher.WakeSwarmPeersForMessage(ctx, orgID, task.ID, aliceID, false, msg)
+		waitForCount(t, runner, before+1)
+		if got := runner.snapshot()[before].Metadata["swarm_handle"]; got != w2.Handle {
+			t.Fatalf("expected worker, got %s", got)
+		}
+	}
 
-	// 3. Messages posted on a blocked or done task must NOT wake swarm members.
-	for _, closedStatus := range []string{"blocked", "done"} {
-		st := closedStatus
+	// Public mentions and DMs still reach the worker without waking unrelated peers.
+	for _, column := range []string{"blocked", "done"} {
+		st := column
 		if _, err := store.UpdateTaskByID(ctx, orgID, aliceID, false, task.ID, channels.UpdateTaskPatch{Status: &st}); err != nil {
-			t.Fatalf("set status=%s: %v", closedStatus, err)
+			t.Fatalf("set status=%s: %v", column, err)
 		}
 
 		pubMsg, err := store.PostSwarmMessage(ctx, orgID, task.ID, channels.PostSwarmMessageInput{
 			ProfileID:      profileID,
 			SenderMemberID: lead.ID,
 			SenderHandle:   lead.Handle,
-			Body:           "@worker-2 please double check after " + closedStatus,
+			Body:           "@worker-2 please double check after " + column,
 		})
 		if err != nil {
-			t.Fatalf("PostSwarmMessage (%s): %v", closedStatus, err)
+			t.Fatalf("PostSwarmMessage (%s): %v", column, err)
 		}
-		dispatcher.WakeSwarmPeersForMessage(ctx, orgID, task.ID, aliceID, false, pubMsg)
+		expectWorker(pubMsg)
 
 		dmMsg, err := store.PostSwarmMessage(ctx, orgID, task.ID, channels.PostSwarmMessageInput{
 			ProfileID:         profileID,
@@ -398,41 +411,16 @@ func TestWakeSwarmPeersIgnoresCodeMentionsAndClosedTasks(t *testing.T) {
 			SenderHandle:      lead.Handle,
 			RecipientMemberID: w2.ID,
 			RecipientHandle:   w2.Handle,
-			Body:              "DM on " + closedStatus + " task",
+			Body:              "DM on " + column + " task",
 		})
 		if err != nil {
-			t.Fatalf("PostSwarmMessage DM (%s): %v", closedStatus, err)
+			t.Fatalf("PostSwarmMessage DM (%s): %v", column, err)
 		}
-		dispatcher.WakeSwarmPeersForMessage(ctx, orgID, task.ID, aliceID, false, dmMsg)
-
-		time.Sleep(100 * time.Millisecond)
-		if got := runner.count(); got != beforeClosed {
-			t.Fatalf("expected no wakeups when task status=%s, got %d total runs (beforeClosed=%d)", closedStatus, got, beforeClosed)
-		}
+		expectWorker(dmMsg)
 	}
 }
 
-func TestFormatSwarmLeadPromptSectionIncludesSizingJudgement(t *testing.T) {
-	got := channels.FormatSwarmLeadPromptSection(&channels.AgentSwarm{
-		Label: "Research Swarm",
-	}, "research-swarm-1", "research-lead-1")
-	for _, want := range []string{
-		"Swarm: Research Swarm",
-		"Swarm Instance: research-swarm-1",
-		"Your Lead Handle: @research-lead-1",
-		"Swarm sizing and judgement",
-		"Match swarm size to the task's complexity and risk",
-		"list_machines",
-		"without spawning a Verifier",
-		"Reserve independent Verifiers",
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("FormatSwarmLeadPromptSection missing %q in:\n%s", want, got)
-		}
-	}
-}
-
-func TestSwarmLeadHandleDistinctFromSwarmInstanceSlug(t *testing.T) {
+func TestMemberHandleDistinctFromSwarmInstanceSlug(t *testing.T) {
 	store, orgID, aliceID, _, _, profileID, channelID, _ := setupTasksFixture(t)
 	ctx := context.Background()
 
@@ -444,8 +432,7 @@ func TestSwarmLeadHandleDistinctFromSwarmInstanceSlug(t *testing.T) {
 		Slug:                  "research-swarm",
 		Label:                 "Research Swarm",
 		Description:           "Research coordination swarm.",
-		LeadProfileID:         &profileID,
-		ParticipantProfileIDs: []string{profileID},
+		ParticipantProfileIDs: []string{profileID, taskParticipantID},
 		MaxTurns:              20,
 	})
 	if err != nil {
@@ -464,8 +451,13 @@ func TestSwarmLeadHandleDistinctFromSwarmInstanceSlug(t *testing.T) {
 		t.Fatalf("expected task swarm_instance_slug=research-swarm-1, got %q", task.SwarmInstanceSlug)
 	}
 
-	waitForCount(t, runner, 1)
-	call := runner.snapshot()[0]
+	waitForCount(t, runner, 2)
+	var call swarmRunCall
+	for _, c := range runner.snapshot() {
+		if c.Metadata["swarm_handle"] == "research-agent-1" {
+			call = c
+		}
+	}
 	if call.Metadata["swarm_instance_slug"] != "research-swarm-1" {
 		t.Fatalf("expected metadata swarm_instance_slug=research-swarm-1, got %q", call.Metadata["swarm_instance_slug"])
 	}
@@ -475,7 +467,7 @@ func TestSwarmLeadHandleDistinctFromSwarmInstanceSlug(t *testing.T) {
 	if !strings.Contains(call.Prompt, "Swarm Instance: research-swarm-1") {
 		t.Errorf("prompt missing Swarm Instance line:\n%s", call.Prompt)
 	}
-	if !strings.Contains(call.Prompt, "Your Lead Handle: @"+call.Metadata["swarm_handle"]) {
+	if !strings.Contains(call.Prompt, "You are @"+call.Metadata["swarm_handle"]) {
 		t.Errorf("prompt missing Your Lead Handle line:\n%s", call.Prompt)
 	}
 
@@ -483,15 +475,15 @@ func TestSwarmLeadHandleDistinctFromSwarmInstanceSlug(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTaskSwarmInternal: %v", err)
 	}
-	if len(state.Members) != 1 || state.Members[0].Role != channels.SwarmRoleLead {
-		t.Fatalf("expected 1 lead member, got %+v", state.Members)
+	if len(state.Members) != 2 || state.Members[0].Role != channels.SwarmRoleWorker {
+		t.Fatalf("expected two participants, got %+v", state.Members)
 	}
 	if state.Members[0].Handle == "research-swarm-1" {
 		t.Fatalf("task_swarm_members.handle must not equal swarm_instance_slug (%q)", state.Members[0].Handle)
 	}
 	wantHandle := state.Members[0].ProfileSlug + "-1"
 	if state.Members[0].Handle != wantHandle {
-		t.Fatalf("expected pre-allocated monotonic lead handle=%q, got %q", wantHandle, state.Members[0].Handle)
+		t.Fatalf("expected task-local lead handle=%q, got %q", wantHandle, state.Members[0].Handle)
 	}
 	if call.Metadata["swarm_handle"] != wantHandle {
 		t.Fatalf("expected metadata swarm_handle=%q, got %q", wantHandle, call.Metadata["swarm_handle"])
@@ -509,9 +501,9 @@ func TestSwarmConcurrencyCASAndPendingWakeup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
-	lead, err := store.EnsureSwarmLead(ctx, orgID, task.ID, profileID, "")
+	lead, err := store.EnsureIndividual(ctx, orgID, task.ID, profileID, "")
 	if err != nil {
-		t.Fatalf("EnsureSwarmLead: %v", err)
+		t.Fatalf("EnsureIndividual: %v", err)
 	}
 
 	firstStarted := make(chan struct{})
@@ -606,7 +598,7 @@ func TestSwarmConcurrencyCASAndPendingWakeup(t *testing.T) {
 	}
 }
 
-func TestSwarmParallelWorkersSameProfileAndLeadWakeup(t *testing.T) {
+func TestParallelPeersShareProfileWithoutImplicitWakeup(t *testing.T) {
 	store, orgID, aliceID, _, _, profileID, channelID, _ := setupTasksFixture(t)
 	ctx := context.Background()
 
@@ -617,9 +609,9 @@ func TestSwarmParallelWorkersSameProfileAndLeadWakeup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
-	lead, err := store.EnsureSwarmLead(ctx, orgID, task.ID, profileID, "")
+	lead, err := store.EnsureIndividual(ctx, orgID, task.ID, profileID, "")
 	if err != nil {
-		t.Fatalf("EnsureSwarmLead: %v", err)
+		t.Fatalf("EnsureIndividual: %v", err)
 	}
 	w1, err := store.AddSwarmMember(ctx, orgID, task.ID, channels.AddSwarmMemberInput{
 		ProfileID: profileID,
@@ -662,7 +654,7 @@ func TestSwarmParallelWorkersSameProfileAndLeadWakeup(t *testing.T) {
 	}
 	dispatcher := channels.NewAgentDispatcher(store, nil, runner, nil)
 
-	// Run Worker A first (posts via task_swarm_post without @lead) -> MUST still wake Lead!
+	// Run Worker A first (posts via task_swarm_post without @lead)
 	dispatcher.DispatchSwarmMember(ctx, channels.SwarmDispatchEvent{
 		OrgID:          orgID,
 		TaskID:         task.ID,
@@ -671,19 +663,8 @@ func TestSwarmParallelWorkersSameProfileAndLeadWakeup(t *testing.T) {
 		TriggerSummary: "Run branch A",
 		PostFinalText:  true,
 	})
-	waitForCount(t, runner, 2) // worker-a + Lead wakeup
-	if got := runner.snapshot()[1].Metadata["swarm_handle"]; got != lead.Handle {
-		t.Fatalf("expected worker-a (via task_swarm_post) to wake Lead %q, got %q", lead.Handle, got)
-	}
-
-	// Wait for Lead to return to idle before running Worker B.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		m, _ := store.LookupSwarmMemberByID(ctx, orgID, task.ID, lead.ID)
-		if m != nil && m.Status == channels.SwarmStatusIdle {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	if len(runner.snapshot()) != 1 || runner.snapshot()[0].Metadata["swarm_member_id"] == lead.ID {
+		t.Fatal("unexpected supervisor wakeup")
 	}
 
 	// Run Worker B (same profileID as Worker A) -> Worker A's comment MUST NOT silence Worker B's PostFinalText!
@@ -695,7 +676,7 @@ func TestSwarmParallelWorkersSameProfileAndLeadWakeup(t *testing.T) {
 		TriggerSummary: "Run branch B",
 		PostFinalText:  true,
 	})
-	waitForCount(t, runner, 4) // worker-b + Lead wakeup
+	waitForCount(t, runner, 2)
 
 	comments, err := store.ListTaskComments(ctx, orgID, aliceID, false, task.ID)
 	if err != nil {
@@ -727,8 +708,7 @@ func TestTaskUpdatedAtBumpsAndManualSwarmRunAndBoardIDFilter(t *testing.T) {
 		Slug:                  "ops-swarm",
 		Label:                 "Ops Swarm",
 		Description:           "Ops execution swarm.",
-		LeadProfileID:         &profileID,
-		ParticipantProfileIDs: []string{profileID},
+		ParticipantProfileIDs: []string{profileID, taskParticipantID},
 	})
 	if err != nil {
 		t.Fatalf("CreateAgentSwarm: %v", err)
@@ -847,8 +827,8 @@ func TestTaskUpdatedAtBumpsAndManualSwarmRunAndBoardIDFilter(t *testing.T) {
 		t.Fatalf("POST /api/v1/tasks/%s/run status=%d body=%s", task.ID, recRun.Code, recRun.Body.String())
 	}
 	waitForCount(t, runner, 1)
-	if got := runner.snapshot()[0].Metadata["source"]; got != "task_swarm_lead" {
-		t.Fatalf("expected manual swarm run to use task_swarm_lead flow, got source=%q", got)
+	if got := runner.snapshot()[0].Metadata["source"]; got != "task_swarm" {
+		t.Fatalf("expected manual swarm run to use task_swarm flow, got source=%q", got)
 	}
 }
 
@@ -864,9 +844,9 @@ func TestSwarmLeadTurnEndCommentStampsSenderMemberIDAndDoesNotSuppressSameProfil
 		t.Fatalf("CreateTask: %v", err)
 	}
 
-	lead, err := store.EnsureSwarmLead(ctx, orgID, task.ID, profileID, "")
+	lead, err := store.EnsureIndividual(ctx, orgID, task.ID, profileID, "")
 	if err != nil {
-		t.Fatalf("EnsureSwarmLead: %v", err)
+		t.Fatalf("EnsureIndividual: %v", err)
 	}
 	worker, err := store.AddSwarmMember(ctx, orgID, task.ID, channels.AddSwarmMemberInput{
 		ProfileID: profileID,
@@ -1070,5 +1050,252 @@ func TestAddTaskSwarmMemberEnforcesProfileAllowedTeams(t *testing.T) {
 	// Org Admin succeeds.
 	if rec := postMember(adminCaller, map[string]any{"profile_slug": "eng-only", "handle": "admin-eng", "start": false}); rec.Code != http.StatusCreated {
 		t.Fatalf("Admin add restricted profile: expected 201, got %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSwarmCancellationAfterRetirement(t *testing.T) {
+	for _, status := range []string{"paused", "done", "working"} {
+		t.Run(status, func(t *testing.T) {
+			s, org, user, _, _, profile, ch, _ := setupTasksFixture(t)
+			ctx := context.Background()
+			task, err := s.CreateTask(ctx, org, user, false, ch, channels.CreateTaskInput{Title: "Report", Status: "in_progress"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			lead, err := s.EnsureIndividual(ctx, org, task.ID, profile, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner := &recordingSwarmRunner{replyFn: func(swarmRunCall) channels.HeadlessRunResult {
+				if status != "working" {
+					if _, err := s.UpdateSwarmMemberState(ctx, org, task.ID, lead.ID, status, "", false); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return channels.HeadlessRunResult{Status: "cancelled", ErrorMessage: "run interrupted"}
+			}}
+			channels.NewAgentDispatcher(s, nil, runner, nil).DispatchSwarmMember(ctx, channels.SwarmDispatchEvent{OrgID: org, TaskID: task.ID, MemberID: lead.ID, CallerUserID: user})
+			timeline, err := s.ListTaskComments(ctx, org, user, false, task.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			failed := false
+			for _, item := range timeline {
+				if strings.Contains(item.Body, "failed:") {
+					failed = true
+				}
+			}
+			if runner.count() != 1 || failed != (status == "working") {
+				t.Fatalf("runs=%d failure event=%v", runner.count(), failed)
+			}
+		})
+	}
+}
+
+func TestInitialPeerCancellationAfterRetirement(t *testing.T) {
+	for _, status := range []string{"paused", "done", "working"} {
+		t.Run(status, func(t *testing.T) {
+			s, org, user, _, _, profile, ch, _ := setupTasksFixture(t)
+			ctx := context.Background()
+			swarm, err := s.CreateAgentSwarm(ctx, org, user, channels.CreateAgentSwarmInput{Slug: "review-team", Label: "Review team", ParticipantProfileIDs: []string{profile, taskParticipantID}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			task, err := s.CreateTask(ctx, org, user, false, ch, channels.CreateTaskInput{Title: "Report", Status: "in_progress", AssigneeType: strPtr("swarm"), AssigneeID: &swarm.ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner := &recordingSwarmRunner{replyFn: func(call swarmRunCall) channels.HeadlessRunResult {
+				if call.Metadata["swarm_handle"] == "participant-1" {
+					if _, err := s.UpdateSwarmMemberState(ctx, org, task.ID, call.Metadata["swarm_member_id"], "paused", "", false); err != nil {
+						t.Error(err)
+					}
+					return channels.HeadlessRunResult{Status: "cancelled"}
+				}
+				if status != "working" {
+					if _, err := s.UpdateSwarmMemberState(ctx, org, task.ID, call.Metadata["swarm_member_id"], status, "", false); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return channels.HeadlessRunResult{Status: "cancelled", ErrorMessage: "run interrupted"}
+			}}
+			channels.NewAgentDispatcher(s, nil, runner, nil).DispatchRoster(ctx, channels.TaskRunEvent{OrgID: org, CallerUserID: user, ChannelID: ch, Task: *task, Profile: channels.ProfileCandidate{ID: profile, Slug: "lead"}}, *swarm)
+			waitForCount(t, runner, 2)
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) {
+				st, _ := s.GetTaskSwarmInternal(ctx, org, task.ID)
+				if len(st.Members) == 2 && st.Members[0].Status != "working" && st.Members[1].Status != "working" {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			comments, err := s.ListTaskComments(ctx, org, user, false, task.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			failed := false
+			for _, comment := range comments {
+				if strings.Contains(comment.Body, "run interrupted") {
+					failed = true
+				}
+			}
+			if runner.count() != 2 || failed != (status == "working") {
+				t.Fatalf("runs=%d failure event=%v", runner.count(), failed)
+			}
+		})
+	}
+}
+
+func TestTaskCommentWakesFinishedParticipantInAnyColumn(t *testing.T) {
+	for _, column := range []string{"blocked", "done", "cancelled", "in_progress"} {
+		for _, route := range []string{"direct", "recovery"} {
+			t.Run(column+"/"+route, func(t *testing.T) { testTaskComment(t, route, column) })
+		}
+	}
+}
+func testTaskComment(t *testing.T, route, column string) {
+	ctx := context.Background()
+	s, org, user, _, _, profile, ch, _ := setupTasksFixture(t)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	task, err := s.CreateTask(ctx, org, user, false, ch, channels.CreateTaskInput{Title: "Inspect resources", Status: "in_progress"})
+	check(err)
+	lead, err := s.EnsureIndividual(ctx, org, task.ID, profile, "")
+	check(err)
+	_, err = s.UpdateTaskByID(ctx, org, user, false, task.ID, channels.UpdateTaskPatch{Status: strPtr(column)})
+	check(err)
+	_, err = s.UpdateSwarmMemberState(ctx, org, task.ID, lead.ID, "done", "", false)
+	check(err)
+	if _, ok, err := s.ClaimSwarmMemberForTurn(ctx, org, task.ID, lead.ID); err != nil || ok {
+		t.Fatalf("automatic claim: %v %v", ok, err)
+	}
+	comment, err := s.PostTaskComment(ctx, org, user, false, task.ID, "What did you find?")
+	check(err)
+	runner := &recordingSwarmRunner{}
+	d := channels.NewAgentDispatcher(s, nil, runner, nil)
+	if route == "direct" {
+		d.HandleTaskCommentMention(ctx, channels.TaskCommentTriggerEvent{OrgID: org, TaskID: task.ID, CallerUserID: user, Comment: comment})
+	} else {
+		monitor := channels.NewSwarmMonitor(s, channels.RunProbeFunc(nil), d, nil).WithGraceWindow(0)
+		_, err = monitor.SweepOnce(ctx)
+		check(err)
+	}
+	waitForCount(t, runner, 1)
+	call := runner.snapshot()[0]
+	if call.Metadata["swarm_handle"] != lead.Handle || !strings.Contains(call.Prompt, comment.Body) {
+		t.Fatal("lead did not receive request")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		items, err := s.ListTaskComments(ctx, org, user, false, task.ID)
+		check(err)
+		if len(items) > 0 && items[len(items)-1].AuthorProfileID != nil && strings.Contains(items[len(items)-1].Body, "ack from") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no reply in task timeline")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	d.DispatchSwarmMember(ctx, channels.SwarmDispatchEvent{OrgID: org, TaskID: task.ID, MemberID: lead.ID, CallerUserID: user, TriggerMessage: &comment})
+	if runner.count() != 1 {
+		t.Fatal("duplicate delivery")
+	}
+	current, err := s.GetTaskByID(ctx, org, user, false, task.ID)
+	check(err)
+	if current.Status != column {
+		t.Fatal("comment reopened task")
+	}
+}
+
+func TestLivePeerMessagesReachActiveSession(t *testing.T) {
+	store, org, user, profile, _, _, execSQL := setupSwarmsFixture(t)
+	ctx := context.Background()
+	ch, err := store.Create(ctx, org, user, "peer-test", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := store.CreateTask(ctx, org, user, true, ch.ID, channels.CreateTaskInput{Title: "Peer delivery", Status: "in_progress"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat := crypto.UUIDv7()
+	execSQL(`INSERT INTO chats(id,org_id,user_id,title,internal) VALUES($1,$2,$3,'Tester',TRUE)`, chat, org, user)
+	peer, err := store.AddSwarmMember(ctx, org, task.ID, channels.AddSwarmMemberInput{ProfileID: profile, Handle: "tester", ChatID: chat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ok, err := store.ClaimSwarmMemberForTurn(ctx, org, task.ID, peer.ID)
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	runner := &recordingSwarmRunner{}
+	messages := make(chan string, 4)
+	dispatcher := channels.NewAgentDispatcher(store, nil, runner, nil).WithPeerDelivery(func(_ context.Context, id, body string) error {
+		if id != chat {
+			t.Errorf("unexpected recipient %s", id)
+		}
+		messages <- body
+		return nil
+	})
+	send := func(body string, to *string) {
+		dispatcher.WakeSwarmPeersForMessage(ctx, org, task.ID, user, true, channels.TaskComment{ID: crypto.UUIDv7(), TaskID: task.ID, Kind: "comment", SenderHandle: "builder", Body: body, RecipientMemberID: to})
+	}
+	other := crypto.UUIDv7()
+	send("private to someone else", &other)
+	for _, direct := range []bool{false, true} {
+		var target *string
+		if direct {
+			target = &peer.ID
+		}
+		send("check the build", target)
+		select {
+		case body := <-messages:
+			if !strings.Contains(body, "check the build") || strings.Contains(body, "Direct message") != direct {
+				t.Fatal(body)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("no live delivery")
+		}
+	}
+	m, err := store.LookupSwarmMemberByID(ctx, org, task.ID, peer.ID)
+	if err != nil || m.PendingWakeup || runner.count() != 0 {
+		t.Fatalf("unexpected second turn: %+v %v", m, err)
+	}
+}
+
+func TestTaskPersonMentions(t *testing.T) {
+	store, org, user, profile, _, _, execSQL := setupSwarmsFixture(t)
+	ctx := context.Background()
+	execSQL("UPDATE users SET display_name='Review Owner' WHERE id=$1", user)
+	ch, err := store.Create(ctx, org, user, "task-mentions", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := store.CreateTask(ctx, org, user, true, ch.ID, channels.CreateTaskInput{Title: "Review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(body string, to string) channels.TaskComment {
+		c, err := store.PostSwarmMessage(ctx, org, task.ID, channels.PostSwarmMessageInput{ProfileID: profile, Body: body, RecipientHandle: to})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	post("example `@Review Owner`", "")
+	post("@Review Owner", "tester")
+	post("@Review Owner-2", "")
+	comment := post("STATUS @Review Owner — ready", "")
+	if !strings.Contains(comment.Body, "[@Review Owner](/mention/person/"+user+")") {
+		t.Fatal(comment.Body)
+	}
+	tasks, err := store.ListVisibleTasks(ctx, org, user, true, channels.ListTasksFilter{})
+	if err != nil || len(tasks) != 1 || len(tasks[0].UnreadMentions) != 1 || tasks[0].UnreadMentions[0].CommentID != comment.ID {
+		t.Fatalf("%+v %v", tasks, err)
 	}
 }

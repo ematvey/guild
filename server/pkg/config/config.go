@@ -112,6 +112,7 @@ type SubstrateConfig struct {
 
 // Config is the complete validated runtime configuration for guild-server.
 type Config struct {
+	NativeDirectory     bool
 	BindAddr            string
 	BindHost            string
 	BindPort            int
@@ -272,7 +273,14 @@ func LoadFrom(lookup func(string) (string, bool)) (*Config, error) {
 	groupsClaim := strings.TrimSpace(getOr("GUILD_OIDC_GROUPS_CLAIM", DefaultOIDCGroupsClaim))
 	orgName := strings.TrimSpace(getOr("GUILD_ORG_NAME", DefaultOrgName))
 
-	oidcCfg, err := parseOIDCConfig(lookup, rolesClaim, adminRole, groupsClaim)
+	mode := strings.TrimSpace(getOr("GUILD_IDENTITY_MODE", "external"))
+	if mode != "native" && mode != "external" {
+		return nil, fmt.Errorf("GUILD_IDENTITY_MODE must be native or external")
+	}
+	var oidcCfg *OIDCConfig
+	if mode == "external" {
+		oidcCfg, err = parseOIDCConfig(lookup, rolesClaim, adminRole, groupsClaim)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -345,6 +353,7 @@ func LoadFrom(lookup func(string) (string, bool)) (*Config, error) {
 		TracePayloads:       get("GUILD_TRACE_PAYLOADS") != "0",
 		OTLPTraceUserEmail:  get("GUILD_OTLP_TRACE_USER_EMAIL") != "0",
 		OTLPTraceEndpoint:   otlpEndpoint,
+		NativeDirectory:     mode == "native",
 		OIDC:                oidcCfg,
 		OIDCRolesClaim:      rolesClaim,
 		OIDCAdminRole:       adminRole,

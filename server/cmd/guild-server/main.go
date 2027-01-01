@@ -95,6 +95,12 @@ func main() {
 		logger.Error("failed to ensure default organization", "err", err)
 		os.Exit(1)
 	}
+	if cfg.NativeDirectory {
+		if err := app.Auth.Store().BootstrapNative(rootCtx, orgID, os.Getenv("GUILD_NATIVE_ADMIN_EMAIL"), os.Getenv("GUILD_NATIVE_ADMIN_PASSWORD")); err != nil {
+			logger.Error("native administrator setup failed", "err", err)
+			os.Exit(1)
+		}
+	}
 	if err := app.Start(rootCtx); err != nil {
 		logger.Error("failed to start background services", "err", err)
 		os.Exit(1)

@@ -987,7 +987,14 @@
           "type": "array",
           "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/AdminSCIMTokenRow" }
         },
-        "scim_base_url": { "type": "string" }
+        "scim_base_url": { "type": "string" },
+        "directory": {
+          "type": "object", "required": ["users", "teams"], "additionalProperties": false,
+          "properties": {
+            "users": { "type": "array", "items": { "type": "object" } },
+            "teams": { "type": "array", "items": { "type": "object" } }
+          }
+        }
       }
     },
     "ChatTreeFrame": {

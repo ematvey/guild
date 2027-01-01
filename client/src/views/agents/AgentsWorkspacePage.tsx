@@ -57,6 +57,8 @@ import { toast } from "sonner";
 import { HarnessIcon, formatHarnessName } from "../../components/HarnessIcon";
 import { trackDrag } from "../../lib/drag";
 import { listTeamExecutors, type HarnessHealthInfo, type TeamExecutor } from "../../lib/api/executors";
+import { SwarmConversation } from "./SwarmConversation";
+import { useAllTasks } from "../channels/channel-tasks-store";
 import { listSwarms, type AgentSwarm } from "../../lib/api/swarms";
 import {
   setSyncedProfileMemory,
@@ -90,6 +92,7 @@ import { CompactMarkdownEditor } from "../spaces/editor/CompactMarkdownEditor";
 import { MobileShellHeaderLeading } from "../thread/surfaces/mobile-shell-context";
 import { useWorkProfiles } from "../thread/work-profiles-store";
 import { AgentMemoryWorkspace, type MemoryViewMode } from "./AgentMemoryWorkspace";
+import { AgentResponsibility } from "./AgentResponsibility";
 import { SwarmEditorPanel } from "./SwarmEditorPanel";
 
 type AgentHealthStatus = {
@@ -232,6 +235,7 @@ function readInspectorWidth(): number {
 }
 
 interface AgentDraft {
+  sponsor_id: string;
   label: string;
   slug: string;
   description: string;
@@ -255,9 +259,6 @@ interface AgentDraft {
   available_in_work: boolean;
   is_default_thread: boolean;
   is_default_routine: boolean;
-  subagents_max_depth: number;
-  subagents_max_concurrent: number;
-  subagents_timeout_seconds: number;
   allowed_teams: string[];
 }
 
@@ -297,6 +298,7 @@ function emptyDraft(): AgentDraft {
   return {
     label: "",
     slug: "",
+    sponsor_id: "",
     description: "",
     model_route: "",
     system_prompt: "",
@@ -318,9 +320,6 @@ function emptyDraft(): AgentDraft {
     available_in_work: true,
     is_default_thread: false,
     is_default_routine: false,
-    subagents_max_depth: 2,
-    subagents_max_concurrent: 4,
-    subagents_timeout_seconds: 300,
     allowed_teams: [],
   };
 }
@@ -332,6 +331,7 @@ function draftFromProfile(p: ProfileRow): AgentDraft {
   return {
     label: p.label ?? "",
     slug: p.slug ?? "",
+    sponsor_id: p.sponsor_id ?? "",
     description: p.description ?? "",
     model_route: p.model_route ?? "",
     system_prompt: p.system_prompt ?? "",
@@ -353,9 +353,6 @@ function draftFromProfile(p: ProfileRow): AgentDraft {
     available_in_work: Boolean(p.available_in_work),
     is_default_thread: Boolean(p.is_default_thread),
     is_default_routine: Boolean(p.is_default_routine),
-    subagents_max_depth: p.subagent_policy?.max_depth ?? 2,
-    subagents_max_concurrent: p.subagent_policy?.max_concurrent ?? 4,
-    subagents_timeout_seconds: p.subagent_policy?.default_timeout_seconds ?? 300,
     allowed_teams: Array.isArray(p.allowed_teams) ? p.allowed_teams : [],
   };
 }
@@ -363,34 +360,30 @@ function draftFromProfile(p: ProfileRow): AgentDraft {
 function buildPayload(draft: AgentDraft, base: ProfileRow | null): UpsertProfileInput {
   const label = draft.label.trim();
   const slug = normalizeHandle(draft.slug, label);
-  const toolAllowlist = parseList(draft.tool_allowlist_csv);
-  const toolDenylist = parseList(draft.tool_denylist_csv);
+  // Keep inherited permissions unset unless that control was edited.
+  const original = base ? draftFromProfile(base) : null;
+  const policy = { ...base?.mcp_policy };
+  if (draft.mcp_mode !== original?.mcp_mode) policy.mode = draft.mcp_mode || "all_allowed";
+  if (JSON.stringify(draft.mcp_integrations) !== JSON.stringify(original?.mcp_integrations))
+    policy.integrations = draft.mcp_integrations;
+  if (draft.tool_allowlist_csv !== original?.tool_allowlist_csv)
+    policy.tool_allowlist = parseList(draft.tool_allowlist_csv);
+  if (draft.tool_denylist_csv !== original?.tool_denylist_csv)
+    policy.tool_denylist = parseList(draft.tool_denylist_csv);
+  for (const key of ["include_machine_tools", "include_space_tools", "include_guild_history_tools"] as const) {
+    if (draft[key] !== original?.[key]) policy[key] = draft[key];
+  }
   return {
     slug,
     label,
+    sponsor_id: draft.sponsor_id,
     description: draft.description.trim(),
     harness_id: base?.harness_id || undefined,
     model_route: draft.model_route.trim(),
     system_prompt: draft.system_prompt,
-    mcp_policy: {
-      ...(base?.mcp_policy ?? {}),
-      mode: draft.mcp_mode || "all_allowed",
-      integrations: draft.mcp_integrations,
-      tool_allowlist: toolAllowlist,
-      tool_denylist: toolDenylist,
-      include_machine_tools: draft.include_machine_tools,
-      include_space_tools: draft.include_space_tools,
-      include_guild_history_tools: draft.include_guild_history_tools,
-    },
+    mcp_policy: policy,
     egress_profile: base?.egress_profile,
-    subagent_policy: {
-      ...(base?.subagent_policy ?? {}),
-      enabled: false,
-      max_depth: draft.subagents_max_depth,
-      max_concurrent: draft.subagents_max_concurrent,
-      default_timeout_seconds: draft.subagents_timeout_seconds,
-      allowed_profiles: [],
-    },
+    subagent_policy: base?.subagent_policy ?? { enabled: false },
     allowed_teams: draft.allowed_teams,
     default_space_ids: draft.default_space_ids,
     runtime_kind: draft.runtime_kind,
@@ -465,6 +458,7 @@ export function AgentsWorkspacePage({
   memoryMode = "preview",
   role,
   onSelectAgent,
+  onOpenTask,
   onSelectMemoryFile,
   onChangeMemoryMode,
   onOpenChat,
@@ -474,12 +468,17 @@ export function AgentsWorkspacePage({
   memoryFile?: string | null;
   memoryMode?: MemoryViewMode;
   role: string;
+  onOpenTask: (id: string) => void;
   onSelectAgent: (nextProfileId: string | null) => void;
   onSelectMemoryFile?: (path: string | null) => void;
   onChangeMemoryMode?: (mode: MemoryViewMode) => void;
   onOpenChat: (chatId: string) => void;
   onOpenExecutors?: () => void;
 }) {
+  const { tasks } = useAllTasks();
+  const activeSwarms = tasks.filter(
+    (t) => t.assignee_type === "swarm" && t.swarm_instance_slug && (t.swarm_total ?? 0) >= 2,
+  );
   const isAdmin = role === "admin";
   const adminStore = useAdminProfiles();
   const workStore = useWorkProfiles();
@@ -654,7 +653,7 @@ export function AgentsWorkspacePage({
   );
 
   const profiles: ProfileRow[] = useMemo(() => {
-    if (isAdmin && adminStore.profiles.length > 0) {
+    if (isAdmin) {
       return adminStore.profiles;
     }
     return workStore.profiles.map((p) => ({
@@ -662,6 +661,8 @@ export function AgentsWorkspacePage({
       org_id: "",
       slug: p.slug,
       label: p.label,
+      sponsor_id: p.sponsor_id,
+      sponsor_name: p.sponsor_name,
       description: p.description,
       harness_id: p.harness_id ?? "",
       model_route: p.model_route ?? "",
@@ -689,7 +690,7 @@ export function AgentsWorkspacePage({
     }));
   }, [isAdmin, adminStore.profiles, workStore.profiles]);
 
-  const loaded = isAdmin ? adminStore.loaded || workStore.loaded : workStore.loaded;
+  const loaded = isAdmin ? adminStore.loaded : workStore.loaded;
 
   const isCreating = effectiveProfileId === "new";
   const selectedProfile = useMemo(
@@ -787,11 +788,17 @@ export function AgentsWorkspacePage({
     }
   }, [selectedProfile?.id, isCreating, refreshMemory, workspaceReconnectEpoch]);
 
-  const handleSaveMemoryFile = async (path: string, content: string, title?: string) => {
+  const handleSaveMemoryFile = async (path: string, content: string, title?: string, original?: AgentMemoryFile) => {
     if (!isAdmin || !selectedProfile) return;
     const targetProfileId = selectedProfile.id;
     try {
-      await upsertProfileMemoryFile(targetProfileId, { path, title, content });
+      await upsertProfileMemoryFile(targetProfileId, {
+        path,
+        title,
+        content,
+        file_id: original?.id,
+        expected_updated_at: original?.updated_at,
+      });
       toast.success(`Saved ${path}.`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not save memory note.");
@@ -1075,6 +1082,29 @@ export function AgentsWorkspacePage({
   // =========================================================================
   // Swarm Detail / Create View
   // =========================================================================
+  const direct = swarms.flatMap((swarm) => (swarm.instances ?? []).map((instance) => ({ swarm, instance })));
+  if (swarmIdFromRoute?.startsWith("start:") || swarmIdFromRoute?.startsWith("run:")) {
+    const active = direct.find(({ instance }) => instance.id === swarmIdFromRoute.slice(4));
+    const team = swarmIdFromRoute.startsWith("start:")
+      ? swarms.find((s) => s.id === swarmIdFromRoute.slice(6))
+      : active?.swarm;
+    if (!team?.can_start)
+      return (
+        <div className="p-6 text-sm text-muted-foreground">
+          <button onClick={() => handleSelectSwarm(null)}>Agents</button> · Conversation unavailable
+        </div>
+      );
+    return (
+      <SwarmConversation
+        key={swarmIdFromRoute}
+        swarm={team}
+        instance={active?.instance}
+        onBack={() => handleSelectSwarm(null)}
+        onStarted={(id) => handleSelectSwarm("run:" + id)}
+        onTask={onOpenTask}
+      />
+    );
+  }
   if (selectedSwarmId !== null) {
     const isCreatingSwarm = selectedSwarmId === "new";
     const activeSwarm = isCreatingSwarm
@@ -1083,6 +1113,7 @@ export function AgentsWorkspacePage({
     return (
       <SwarmEditorPanel
         swarm={activeSwarm}
+        onStart={() => handleSelectSwarm("start:" + selectedSwarmId)}
         isCreating={isCreatingSwarm}
         profiles={profiles}
         isAdmin={isAdmin}
@@ -1098,7 +1129,6 @@ export function AgentsWorkspacePage({
   // Directory View (`/agents`)
   // =========================================================================
   if (!profileId) {
-    const profileLabelById = new Map(profiles.map((p) => [p.id, p.label]));
     return (
       <div className="flex min-h-0 flex-1 flex-col bg-background">
         <header
@@ -1268,6 +1298,55 @@ export function AgentsWorkspacePage({
             </div>
           )}
 
+          {(direct.length > 0 || activeSwarms.length > 0) && (
+            <section aria-label="Active swarms" className="border-t border-border/50 py-2">
+              <h2 className="px-4 py-1 text-xs font-semibold text-muted-foreground">Active swarms</h2>
+              {direct.map(({ swarm, instance }) => (
+                <button
+                  key={instance.id}
+                  type="button"
+                  className="flex w-full items-center gap-3 px-4 py-2 text-left hover:bg-accent/50"
+                  onClick={() => handleSelectSwarm("run:" + instance.id)}
+                >
+                  <div className="min-w-0 flex-1">
+                    <FadeText className="text-sm font-medium">{instance.slug}</FadeText>
+                    <FadeText className="text-xs text-muted-foreground">
+                      {swarm.team_name} · {instance.posts[0]?.body}
+                    </FadeText>
+                  </div>
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    {instance.peers.length} members · {instance.peers.some((p) => p.working) ? "Working" : "Idle"}
+                  </span>
+                  <Icon icon={ArrowRight01Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                </button>
+              ))}
+              {activeSwarms.map((task) => (
+                <button
+                  type="button"
+                  key={task.id}
+                  onClick={() => onOpenTask(task.id)}
+                  className="flex w-full items-center gap-3 px-4 py-2 text-left hover:bg-accent/50"
+                >
+                  <div className="min-w-0 flex-1">
+                    <FadeText className="text-sm font-medium">{task.swarm_instance_slug}</FadeText>
+                    <FadeText className="text-xs text-muted-foreground">{task.title}</FadeText>
+                  </div>
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    {task.swarm_total} members ·{" "}
+                    {task.swarm_working
+                      ? `${task.swarm_working} working`
+                      : task.swarm_paused
+                        ? "Paused"
+                        : task.swarm_failed
+                          ? "Failed"
+                          : "Idle"}
+                  </span>
+                  <Icon icon={ArrowRight01Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                </button>
+              ))}
+            </section>
+          )}
+
           {/* Swarms section */}
           <div className="border-t border-border/50">
             <div className="flex items-center justify-between gap-2 px-4 py-2.5">
@@ -1295,9 +1374,7 @@ export function AgentsWorkspacePage({
             {swarms.length === 0 ? (
               swarmsLoaded && (
                 <div className="flex flex-col items-start gap-1.5 px-4 pb-6 pt-1">
-                  <p className="text-xs text-muted-foreground">
-                    Group a Swarm Lead with participant agents to coordinate multi-step tasks.
-                  </p>
+                  <p className="text-xs text-muted-foreground">Choose agents to work together on a shared task.</p>
                   {isAdmin && (
                     <Button
                       type="button"
@@ -1315,10 +1392,6 @@ export function AgentsWorkspacePage({
             ) : (
               <div className="divide-y divide-border/40">
                 {swarms.map((s) => {
-                  const leadName =
-                    s.lead_profile?.label ||
-                    (s.lead_profile_id ? profileLabelById.get(s.lead_profile_id) : null) ||
-                    "No lead";
                   const participantCount = s.participant_profile_ids?.length ?? s.participants?.length ?? 0;
                   return (
                     <div
@@ -1350,10 +1423,9 @@ export function AgentsWorkspacePage({
                           )}
                         </div>
                         <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground/80">
-                          <span>{leadName}</span>
-                          <span aria-hidden="true">·</span>
                           <span className="tabular-nums">
-                            {participantCount} {participantCount === 1 ? "participant" : "participants"}
+                            {s.team_name || "Select team"} · {participantCount}{" "}
+                            {participantCount === 1 ? "participant" : "participants"}
                           </span>
                         </div>
                       </div>
@@ -1608,32 +1680,43 @@ export function AgentsWorkspacePage({
 
             <div className="h-px bg-border/40" />
 
+            <AgentResponsibility
+              profile={selectedProfile}
+              sponsor={draft.sponsor_id}
+              isAdmin={isAdmin}
+              defaultProfileId={
+                (profiles.find((p) => p.is_default_routine) ?? profiles.find((p) => p.is_default_thread))?.id
+              }
+              onSponsor={(id) => setDraft((prev) => ({ ...prev, sponsor_id: id }))}
+            />
             {/* Borderless Instructions editor */}
-            <section className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-muted-foreground">Instructions</span>
-                <span className="text-xs text-muted-foreground/60">System prompt</span>
-              </div>
-              <CompactMarkdownEditor
-                docKey={`agent:${isCreating ? "new" : (selectedProfile?.id ?? "unknown")}`}
-                value={draft.system_prompt}
-                editable={isAdmin}
-                onChange={(md) => {
-                  setDraft((prev) => ({ ...prev, system_prompt: md }));
-                }}
-                onSaveImmediate={(md) => {
-                  if (!isAdmin) return;
-                  const nextDraft = { ...draft, system_prompt: md };
-                  setDraft(nextDraft);
-                  if (isCreating || JSON.stringify(nextDraft) !== JSON.stringify(savedDraft)) {
-                    void persistDraft(nextDraft);
-                  }
-                }}
-                placeholder="Write this agent's responsibilities, delegation boundaries, and workflow instructions… (type '/' for formatting)"
-                ariaLabel="Agent instructions"
-                minHeightClassName="min-h-[10rem]"
-              />
-            </section>
+            {isAdmin && (
+              <section className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                  <span className="text-sm font-medium">Standing instructions</span>
+                  <span className="text-sm text-muted-foreground">Applies to future runs</span>
+                </div>
+                <CompactMarkdownEditor
+                  docKey={`agent:${isCreating ? "new" : (selectedProfile?.id ?? "unknown")}`}
+                  value={draft.system_prompt}
+                  editable={isAdmin}
+                  onChange={(md) => {
+                    setDraft((prev) => ({ ...prev, system_prompt: md }));
+                  }}
+                  onSaveImmediate={(md) => {
+                    if (!isAdmin) return;
+                    const nextDraft = { ...draft, system_prompt: md };
+                    setDraft(nextDraft);
+                    if (isCreating || JSON.stringify(nextDraft) !== JSON.stringify(savedDraft)) {
+                      void persistDraft(nextDraft);
+                    }
+                  }}
+                  placeholder="Write this agent's responsibilities, delegation boundaries, and workflow instructions… (type '/' for formatting)"
+                  ariaLabel="Agent instructions"
+                  minHeightClassName="min-h-[10rem]"
+                />
+              </section>
+            )}
           </div>
 
           {/* Built-in per-agent Memory & Dreaming workspace — full canvas width for split file tree + editor */}

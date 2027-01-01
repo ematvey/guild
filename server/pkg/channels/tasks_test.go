@@ -20,6 +20,8 @@ import (
 	"guild.dev/server/pkg/testutil"
 )
 
+const taskParticipantID = "10000000-0000-4000-8000-000000000001"
+
 func setupTasksFixture(t *testing.T) (store *channels.Store, orgID, aliceID, bobID, carolID, profileID, channelID, otherChannelID string) {
 	t.Helper()
 	pool, _ := testutil.NewTestDB(t)
@@ -51,7 +53,7 @@ func setupTasksFixture(t *testing.T) (store *channels.Store, orgID, aliceID, bob
 	mustExec(`INSERT INTO harnesses (id, org_id, slug, label, image_ref)
 		VALUES ($1, $2, 'codex', 'Codex', 'guild.example.com/codex:latest')`, harnessID, orgID)
 	mustExec(`INSERT INTO profiles (id, org_id, slug, label, harness_id)
-		VALUES ($1, $2, 'research-agent', 'Research Agent', $3)`, profileID, orgID, harnessID)
+		VALUES ($1, $2, 'research-agent', 'Research Agent', $3), ($4, $2, 'participant', 'Participant', $3)`, profileID, orgID, harnessID, taskParticipantID)
 
 	store = channels.NewStore(pool)
 	ch, err := store.Create(ctx, orgID, aliceID, "tasks-room", "Task board room", []access.Input{
@@ -1222,8 +1224,7 @@ func TestTaskProfileACLAndSourceChannelACL(t *testing.T) {
 	restrictedSwarm, err := store.CreateAgentSwarm(ctx, orgID, adminID, channels.CreateAgentSwarmInput{
 		Slug:                  "eng-swarm",
 		Label:                 "Engineering Swarm",
-		LeadProfileID:         &restrictedProfileID,
-		ParticipantProfileIDs: []string{restrictedProfileID},
+		ParticipantProfileIDs: []string{restrictedProfileID, generalProfileID},
 	})
 	if err != nil {
 		t.Fatalf("CreateAgentSwarm: %v", err)
