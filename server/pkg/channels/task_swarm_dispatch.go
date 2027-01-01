@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"guild.dev/server/pkg/crypto"
-	"guild.dev/server/pkg/runtime"
 )
 
 // SwarmDispatchEvent wakes one specific member of a Task's Swarm Roster.
@@ -318,12 +317,8 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	}
 
 	metadata := map[string]string{
-		"source":           "task_swarm",
-		"internal":         "true",
-		"session_mode":     "per_task",
 		"task_id":          task.ID,
 		"swarm_member_id":  member.ID,
-		"swarm_handle":     member.Handle,
 		"swarm_turn_count": fmt.Sprintf("%d", member.TurnCount),
 	}
 	if shouldAdvanceConsumedAt {
@@ -334,11 +329,6 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	}
 	if threadTitle != "" {
 		metadata["thread_title"] = threadTitle
-	}
-	if rebindSingleton || existingChatID == "" {
-		metadata["force_new_session"] = "true"
-	} else if existingChatID != "" {
-		metadata["chat_id"] = existingChatID
 	}
 	if member.DestinationMachine != "" {
 		metadata["destination_machine"] = member.DestinationMachine
@@ -369,7 +359,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	}
 
 	runStartedAt := time.Now().UTC()
-	res, err := d.runner.RunProfile(runtime.WithSwarmProfile(runCtx, member.ProfileID), ev.OrgID, ev.CallerUserID, member.ProfileSlug, b.String(), metadata)
+	res, err := d.runSwarmTurn(runCtx, ev.OrgID, ev.CallerUserID, member.ProfileID, member.ProfileSlug, member.Handle, existingChatID, b.String(), metadata)
 
 	postCtx, postCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer postCancel()

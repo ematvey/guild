@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
-	"guild.dev/server/pkg/runtime"
 )
 
 // SwarmInstance is a team conversation. A task link conveys no additional access.
@@ -86,7 +85,7 @@ func (s *Store) VisibleSwarms(ctx context.Context, org, user string) ([]AgentSwa
 	}
 	rows, err := s.pool.Query(ctx, `SELECT i.swarm_id::text,i.id::text,i.slug,coalesce(i.task_id::text,''),
  (SELECT json_agg(json_build_object('handle',p.handle,'working',p.running OR p.pending_by IS NOT NULL) ORDER BY p.handle) FROM swarm_peers p WHERE p.instance_id=i.id),
- (SELECT json_agg(json_build_object('author',m.author,'body',m.body,'created_at',m.created_at) ORDER BY m.id) FROM swarm_posts m WHERE m.instance_id=i.id)
+ (SELECT json_agg(json_build_object('author',m.author,'body',m.body,'created_at',m.created_at,'addressed_handles',m.addressed_handles) ORDER BY m.id) FROM swarm_posts m WHERE m.instance_id=i.id)
  FROM swarm_instances i JOIN teams t ON t.id=i.team_id JOIN team_members tm ON tm.team_id=t.id
  WHERE tm.user_id=$2 AND t.org_id=$1 AND i.ended_at IS NULL ORDER BY i.created_at DESC`, org, user)
 	if err != nil {
@@ -106,7 +105,7 @@ func (s *Store) VisibleSwarms(ctx context.Context, org, user string) ([]AgentSwa
 			}
 			for k := range instance.Posts {
 				post := &instance.Posts[k]
-				if k > 0 { // The opening brief always goes to the whole team.
+				if k > 0 && post.AddressedHandles == nil { // The opening brief always goes to the whole team.
 					post.AddressedHandles = addressedHandles(post.Body, strings.TrimPrefix(post.Author, "@"), members)
 				}
 			}
@@ -244,7 +243,7 @@ func (h *Handler) postDirect(w http.ResponseWriter, r *http.Request, start bool)
 				if tag.RowsAffected() == 0 {
 					continue
 				}
-				_, err = tx.Exec(ctx, "INSERT INTO swarm_posts(instance_id,author,body) VALUES($1,$2,$3)", id, author, "@"+handle+" "+strings.TrimSpace(in.Body))
+				_, err = tx.Exec(ctx, "INSERT INTO swarm_posts(instance_id,author,body,addressed_handles) VALUES($1,$2,$3,ARRAY[$4::text])", id, author, "@"+handle+" "+strings.TrimSpace(in.Body), handle)
 				return err
 			}
 		}
@@ -260,9 +259,6 @@ func (h *Handler) postDirect(w http.ResponseWriter, r *http.Request, start bool)
 }
 
 func postToPeers(ctx context.Context, tx pgx.Tx, id, author, body, user, sender string, start bool) error {
-	if _, err := tx.Exec(ctx, "INSERT INTO swarm_posts(instance_id,author,body) VALUES($1,$2,$3)", id, author, body); err != nil {
-		return err
-	}
 	rows, err := tx.Query(ctx, "SELECT handle FROM swarm_peers WHERE instance_id=$1 AND handle<>$2", id, sender)
 	if err != nil {
 		return err
@@ -271,14 +267,18 @@ func postToPeers(ctx context.Context, tx pgx.Tx, id, author, body, user, sender 
 	if err != nil {
 		return err
 	}
-	var targets []string
-	plain := stripMarkdownCode(body)
-	for _, handle := range peers {
-		if bodyMentionsToken(plain, handle) {
-			targets = append(targets, handle)
-		}
+	members := make([]TaskSwarmMember, len(peers))
+	for i, h := range peers {
+		members[i] = TaskSwarmMember{ID: h, Handle: h}
 	}
-	if start || sender == "" && len(targets) == 0 {
+	targets := addressedHandles(body, sender, members)
+	if start || targets == nil {
+		targets = []string{}
+	}
+	if _, err := tx.Exec(ctx, "INSERT INTO swarm_posts(instance_id,author,body,addressed_handles) VALUES($1,$2,$3,$4)", id, author, body, targets); err != nil {
+		return err
+	}
+	if sender == "" && len(targets) == 0 {
 		targets = peers
 	}
 	if len(targets) == 0 {
@@ -333,7 +333,7 @@ func (d *AgentDispatcher) runDirectPeer(org, id, handle string) {
 	err := db.WithTx(ctx, d.store.pool, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `SELECT p.pending_by::text,p.profile_id::text,f.slug,i.instructions,i.machine_pool,COALESCE(p.chat_id::text,''),i.team_id::text,
  (SELECT array_agg(handle ORDER BY handle) FROM swarm_peers WHERE instance_id=i.id),
- (SELECT json_agg(json_build_object('author',author,'body',body) ORDER BY id) FROM swarm_posts WHERE instance_id=i.id AND id>p.consumed),
+ (SELECT json_agg(json_build_object('author',author,'body',body,'addressed_handles',addressed_handles) ORDER BY id) FROM swarm_posts WHERE instance_id=i.id AND id>p.consumed AND (COALESCE(cardinality(addressed_handles),0)=0 OR p.handle=ANY(addressed_handles))),
  (SELECT max(id) FROM swarm_posts WHERE instance_id=i.id),p.consumed=0
  FROM swarm_peers p JOIN swarm_instances i ON i.id=p.instance_id JOIN profiles f ON f.id=p.profile_id
  WHERE p.instance_id=$1 AND p.handle=$2 AND NOT p.running AND p.pending_by IS NOT NULL AND i.ended_at IS NULL AND f.org_id=$3 FOR UPDATE OF p`, id, handle, org).Scan(&caller, &profileID, &slug, &instructions, &pool, &chat, &team, &roster, &updates, &seq, &initial)
@@ -350,16 +350,11 @@ func (d *AgentDispatcher) runDirectPeer(org, id, handle string) {
 		return
 	}
 	notifyWorkspaceSync(ctx, d.store.pool, org, "swarms", "")
-	meta := map[string]string{"source": "task_swarm", "internal": "true", "session_mode": "per_task", "swarm_instance_id": id, "swarm_handle": handle, "machine_pool": pool}
-	if chat != "" {
-		meta["chat_id"] = chat
-	} else {
-		meta["force_new_session"] = "true"
-	}
+	meta := map[string]string{"swarm_instance_id": id, "machine_pool": pool}
 	prompt := directSwarmPrompt(handle, roster, instructions, updates, initial)
 	body := "The sender no longer has access to this participant."
 	if d.store.inTeam(ctx, org, caller, team) && d.store.CanUserAccessProfile(ctx, org, caller, false, profileID, "") == nil {
-		res, runErr := d.runner.RunProfile(runtime.WithSwarmProfile(ctx, profileID), org, caller, slug, prompt, meta)
+		res, runErr := d.runSwarmTurn(ctx, org, caller, profileID, slug, handle, chat, prompt, meta)
 		if crypto.IsUUID(res.ChatID) {
 			chat = res.ChatID
 		}
@@ -394,13 +389,13 @@ func directSwarmPrompt(handle string, roster []string, instructions string, upda
 	fmt.Fprintf(&b, "You are @%s in a team conversation. Participants: %s. Your final reply is shared with the team. Address a peer by @handle to wake them.\n%s\n%s\n%s\nNew messages:\n", handle, participants, swarmMessageGuidance, sharedConversationGuidance, instructions)
 	for index, post := range updates {
 		agent := false
-		var targets []string
+		targets := post.AddressedHandles
 		plain := stripMarkdownCode(post.Body)
 		for _, peer := range roster {
 			if post.Author == "@"+peer {
 				agent = true
 			}
-			if !(initial && index == 0) && bodyMentionsToken(plain, peer) {
+			if post.AddressedHandles == nil && !(initial && index == 0) && bodyMentionsToken(plain, peer) {
 				targets = append(targets, peer)
 			}
 		}

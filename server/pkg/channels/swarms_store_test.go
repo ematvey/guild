@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -459,6 +460,9 @@ func TestDirectSwarmTeamBoundary(t *testing.T) {
 	wait(7)
 	if runner.count() != 4 || runner.snapshot()[3].Metadata["swarm_handle"] != "swarm-lead-3" {
 		t.Fatal("new participant did not start independently")
+	}
+	if prompt := runner.snapshot()[3].Prompt; strings.Contains(prompt, "@swarm-lead-2 check") || !strings.Contains(prompt, "Review the conversation") {
+		t.Fatalf("new member received wrong audience: %s", prompt)
 	}
 	original, err := store.GetAgentSwarm(ctx, org, sw.ID)
 	if err != nil || len(original.Participants) != 2 {
