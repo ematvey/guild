@@ -130,8 +130,21 @@ export function SwarmConversation({
   const { composerH, setComposerEl } = useComposerHeight();
   const follow = useRef(true);
   const mention = (handle: string) => composer.current?.insertMentionHandle(handle);
-  const end = useRef<HTMLDivElement>(null);
+  const transcript = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
   const lastTarget = useRef("");
+  useEffect(() => {
+    const pane = transcript.current;
+    const messages = content.current;
+    if (!pane || !messages) return;
+    const pin = () => {
+      if (follow.current && !lastTarget.current) pane.scrollTop = pane.scrollHeight;
+    };
+    const observer = new ResizeObserver(pin);
+    observer.observe(pane);
+    observer.observe(messages);
+    return () => observer.disconnect();
+  }, []);
   useEffect(() => {
     const focus = () => {
       const id = window.location.hash.slice(1);
@@ -146,12 +159,12 @@ export function SwarmConversation({
               lastTarget.current = "";
             });
         }
-      } else if (!lastTarget.current && follow.current) end.current?.scrollIntoView({ block: "nearest" });
+      }
     };
     focus();
     window.addEventListener("hashchange", focus);
     return () => window.removeEventListener("hashchange", focus);
-  }, [posts.length, task, composerH]);
+  }, [posts.length, task]);
   const busy = instance?.peers.some((p) => p.working);
   const linked = task ?? tasks.find((task) => task.id === instance?.task_id);
   async function send({ body: text, attachments }: EntityComposerSendPayload) {
@@ -334,6 +347,7 @@ export function SwarmConversation({
         </DropdownMenu>
       </header>
       <div
+        ref={transcript}
         data-scrollable
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
         onScroll={(e) => {
@@ -341,7 +355,11 @@ export function SwarmConversation({
           follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
         }}
       >
-        <div className="mx-auto max-w-3xl space-y-5 px-4 py-4 sm:px-6">
+        <div
+          ref={content}
+          className="mx-auto max-w-3xl space-y-5 px-4 pt-4 sm:px-6"
+          style={{ paddingBottom: composerH }}
+        >
           {!active && (
             <div className="space-y-2">
               <h2 className="text-base font-semibold">Start swarm</h2>
@@ -366,7 +384,6 @@ export function SwarmConversation({
               />
             </article>
           ))}
-          <div ref={end} style={{ height: composerH }} />
         </div>
       </div>
       <div className="absolute inset-x-0 bottom-0 mx-auto w-full max-w-3xl">
