@@ -113,7 +113,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	// never double-dispatch. If the member is currently working, coalesce the
 	// wakeup into pending_wakeup = TRUE; if it just finished between Claim and
 	// MarkPending, retry Claim once.
-	claimed, ok, claimErr := d.store.ClaimSwarmMemberForTurn(ctx, ev.OrgID, ev.TaskID, member.ID)
+	claimed, ok, claimErr := d.store.ClaimSwarmMemberForTurnWithCaller(ctx, ev.OrgID, ev.TaskID, member.ID, ev.CallerUserID, ev.CallerIsAdmin)
 	if claimErr != nil {
 		d.logger.Warn("swarm dispatch: claim member failed", "task_id", ev.TaskID, "member_id", member.ID, "err", claimErr)
 		return
@@ -129,7 +129,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 			return
 		}
 		// Member may have transitioned out of 'working' right before MarkPending; retry Claim once.
-		claimed, ok, claimErr = d.store.ClaimSwarmMemberForTurn(ctx, ev.OrgID, ev.TaskID, member.ID)
+		claimed, ok, claimErr = d.store.ClaimSwarmMemberForTurnWithCaller(ctx, ev.OrgID, ev.TaskID, member.ID, ev.CallerUserID, ev.CallerIsAdmin)
 		if claimErr != nil || !ok {
 			if claimErr == nil && !ok {
 				_, _ = d.store.MarkSwarmMemberPendingWakeupWithCaller(ctx, ev.OrgID, ev.TaskID, member.ID, triggerNote, ev.CallerUserID, ev.CallerIsAdmin)

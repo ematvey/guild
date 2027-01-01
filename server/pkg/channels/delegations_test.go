@@ -314,6 +314,56 @@ func TestRecoverDelegationPreservesInvokingMember(t *testing.T) {
 	}
 }
 
+func TestRecoverUnadmittedClaimPreservesInvokingMember(t *testing.T) {
+	s, org, alice, leadProfile, _, _, execSQL := setupSwarmsFixture(t)
+	ctx := context.Background()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	bob := crypto.UUIDv7()
+	execSQL(`INSERT INTO users(id, org_id, email, password_hash, role, display_name) VALUES($1, $2, 'bob-claim@example.com', 'hash', 'member', 'Bob')`, bob, org)
+
+	ch, err := s.Create(ctx, org, alice, "claim-recovery", "", nil)
+	check(err)
+	// Alice creates the task.
+	task, err := s.CreateTask(ctx, org, alice, false, ch.ID, channels.CreateTaskInput{Title: "Claim Recovery", Status: "in_progress"})
+	check(err)
+	lead, err := s.EnsureSwarmLead(ctx, org, task.ID, leadProfile, "")
+	check(err)
+
+	// Bob claims a turn, and the server restarts before RunProfile admits a turn_commands row.
+	claimed, ok, err := s.ClaimSwarmMemberForTurnWithCaller(ctx, org, task.ID, lead.ID, bob, false)
+	check(err)
+	if !ok || claimed == nil {
+		t.Fatal("expected Bob's claim to succeed")
+	}
+
+	dispatch := &recordingSwarmWakeDispatcher{}
+	now := time.Now().Add(time.Hour)
+	monitor := channels.NewSwarmMonitor(s, channels.RunProbeFunc(func(context.Context, channels.TaskSwarmMember) channels.RunProbeResult {
+		return channels.RunProbeResult{State: channels.RunProbeStateAlive}
+	}), dispatch, nil).WithClock(func() time.Time { return now })
+
+	reaped, err := monitor.SweepOnce(ctx)
+	check(err)
+	if reaped != 1 {
+		t.Fatalf("expected 1 recovered unadmitted claim, got %d", reaped)
+	}
+	for deadline := time.Now().Add(2 * time.Second); len(dispatch.snapshot()) < 1 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	events := dispatch.snapshot()
+	if len(events) != 1 || events[0].MemberID != lead.ID {
+		t.Fatalf("unexpected recovery events: %+v", events)
+	}
+	if events[0].CallerUserID != bob || events[0].CallerIsAdmin {
+		t.Fatalf("unadmitted claim recovery lost invoking caller: got user=%s admin=%v, want user=%s admin=false", events[0].CallerUserID, events[0].CallerIsAdmin, bob)
+	}
+}
+
 func TestExplicitFinalReplySettlesAssignment(t *testing.T) {
 	s, org, user, _, _, profile, ch, _ := setupTasksFixture(t)
 	ctx := context.Background()

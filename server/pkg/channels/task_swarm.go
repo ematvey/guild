@@ -685,6 +685,18 @@ func (s *Store) EnsureSwarmLead(ctx context.Context, orgID, taskID, profileID, c
 // swarm member to 'working', increments turn_count, and clears pending_wakeup.
 // Returns (member, true, nil) if claimed, or (nil, false, nil) if already working/paused/done.
 func (s *Store) ClaimSwarmMemberForTurn(ctx context.Context, orgID, taskID, memberID string) (*TaskSwarmMember, bool, error) {
+	return s.ClaimSwarmMemberForTurnWithCaller(ctx, orgID, taskID, memberID, "", false)
+}
+
+// ClaimSwarmMemberForTurnWithCaller atomically transitions a swarm member to
+// 'working' while persisting the invoking caller's identity on the claim so
+// restart recovery retries under the same principal.
+func (s *Store) ClaimSwarmMemberForTurnWithCaller(ctx context.Context, orgID, taskID, memberID, callerUserID string, callerIsAdmin bool) (*TaskSwarmMember, bool, error) {
+	caller := strings.TrimSpace(callerUserID)
+	if !crypto.IsUUID(caller) {
+		caller = ""
+		callerIsAdmin = false
+	}
 	var claimed *TaskSwarmMember
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var channelID, projectID *string
@@ -710,6 +722,8 @@ func (s *Store) ClaimSwarmMemberForTurn(ctx context.Context, orgID, taskID, memb
 			 SET status = 'working',
 			     turn_count = turn_count + 1,
 			     admission_pending = TRUE,
+			     active_caller_user_id = NULLIF($4, '')::uuid,
+			     active_caller_is_admin = CASE WHEN NULLIF($4, '') IS NOT NULL THEN $5 ELSE FALSE END,
 			     pending_wakeup = FALSE,
 			     pending_wakeup_note = '',
 			     pending_wakeup_caller_user_id = NULL,
@@ -720,7 +734,7 @@ func (s *Store) ClaimSwarmMemberForTurn(ctx context.Context, orgID, taskID, memb
 			   AND status NOT IN ('working', 'paused', 'done')
                AND (NOT EXISTS (SELECT 1 FROM swarm_delegations WHERE worker_id=$1)
                     OR EXISTS (SELECT 1 FROM swarm_delegations WHERE worker_id=$1 AND outcome IS NULL))`,
-			memberID, taskID, orgID,
+			memberID, taskID, orgID, caller, callerIsAdmin,
 		)
 		if err != nil {
 			return err

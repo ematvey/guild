@@ -183,10 +183,14 @@ export function AgentMemoryWorkspace({
 
   const handleSave = useCallback(async () => {
     if (!isAdmin || !activeFile || !isDirty || savingFile) return;
+    const savedId = activeFile.id;
+    const submittedContent = draftContent;
     setSavingFile(true);
     try {
-      await onSaveFile(activeFile.path, draftContent, activeFile.title);
-      dirtyDraftsByIdRef.current.delete(activeFile.id);
+      await onSaveFile(activeFile.path, submittedContent, activeFile.title);
+      if (dirtyDraftsByIdRef.current.get(savedId) === submittedContent) {
+        dirtyDraftsByIdRef.current.delete(savedId);
+      }
     } finally {
       setSavingFile(false);
     }
@@ -210,7 +214,9 @@ export function AgentMemoryWorkspace({
     setDeletingFile(true);
     try {
       const path = deleteTarget.path;
+      const deletedId = deleteTarget.id;
       await onDeleteFile(path);
+      dirtyDraftsByIdRef.current.delete(deletedId);
       if (selectedPath === path) {
         setSelectedPath(null);
       }

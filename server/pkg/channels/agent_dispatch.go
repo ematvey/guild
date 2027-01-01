@@ -861,7 +861,7 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 	// Independent column workflow listeners (rule != nil) must NOT claim or overwrite a different existing Swarm Lead.
 	var leadMember *TaskSwarmMember
 	if preRegisteredLead != nil {
-		if claimed, ok, cerr := d.store.ClaimSwarmMemberForTurn(runCtx, ev.OrgID, ev.Task.ID, preRegisteredLead.ID); cerr == nil && ok && claimed != nil {
+		if claimed, ok, cerr := d.store.ClaimSwarmMemberForTurnWithCaller(runCtx, ev.OrgID, ev.Task.ID, preRegisteredLead.ID, ev.CallerUserID, ev.CallerIsAdmin); cerr == nil && ok && claimed != nil {
 			leadMember = claimed
 		} else if cerr == nil && !ok {
 			_, _ = d.store.MarkSwarmMemberPendingWakeupWithCaller(runCtx, ev.OrgID, ev.Task.ID, preRegisteredLead.ID, "New lead task run requested while already working.", ev.CallerUserID, ev.CallerIsAdmin)
@@ -879,7 +879,7 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 		}
 		if !independentListener {
 			if m, lerr := d.store.EnsureSwarmLead(runCtx, ev.OrgID, ev.Task.ID, ev.Profile.ID, ""); lerr == nil {
-				if claimed, ok, cerr := d.store.ClaimSwarmMemberForTurn(runCtx, ev.OrgID, ev.Task.ID, m.ID); cerr == nil && ok && claimed != nil {
+				if claimed, ok, cerr := d.store.ClaimSwarmMemberForTurnWithCaller(runCtx, ev.OrgID, ev.Task.ID, m.ID, ev.CallerUserID, ev.CallerIsAdmin); cerr == nil && ok && claimed != nil {
 					leadMember = claimed
 				} else if cerr == nil && !ok {
 					_, _ = d.store.MarkSwarmMemberPendingWakeupWithCaller(runCtx, ev.OrgID, ev.Task.ID, m.ID, "New lead task run requested while already working.", ev.CallerUserID, ev.CallerIsAdmin)

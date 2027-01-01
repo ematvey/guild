@@ -271,6 +271,7 @@ func (m *SwarmMonitor) WithClock(fn func() time.Time) *SwarmMonitor {
 type workingSwarmCandidate struct {
 	member           TaskSwarmMember
 	callerUserID     string
+	callerIsAdmin    bool
 	admissionPending bool
 }
 
@@ -286,7 +287,10 @@ func (m *SwarmMonitor) SweepOnce(ctx context.Context) (reaped int, err error) {
 	}
 	cutoff := m.now().UTC().Add(-m.graceWindow)
 	rows, err := m.store.pool.Query(ctx,
-		`SELECT `+taskSwarmMemberSelect+`, COALESCE(ct.created_by_user_id::text, ''), COALESCE(m.admission_pending, FALSE)
+		`SELECT `+taskSwarmMemberSelect+`,
+		        COALESCE(m.active_caller_user_id::text, ct.created_by_user_id::text, ''),
+		        CASE WHEN m.active_caller_user_id IS NOT NULL THEN m.active_caller_is_admin ELSE FALSE END,
+		        COALESCE(m.admission_pending, FALSE)
 		 FROM task_swarm_members m
 		 JOIN channel_tasks ct ON ct.id = m.task_id
 		 LEFT JOIN profiles p ON p.id = m.profile_id
@@ -331,6 +335,7 @@ func (m *SwarmMonitor) SweepOnce(ctx context.Context) (reaped int, err error) {
 			&c.member.UpdatedAt,
 			&c.member.DestinationMachine, &c.member.WorktreeBase, &c.member.SupervisorID, &c.member.DelegationID,
 			&c.callerUserID,
+			&c.callerIsAdmin,
 			&c.admissionPending,
 		); err != nil {
 			return 0, err
@@ -412,7 +417,7 @@ func (m *SwarmMonitor) SweepOnce(ctx context.Context) (reaped int, err error) {
 						TaskID:         c.member.TaskID,
 						MemberID:       lead.ID,
 						CallerUserID:   c.callerUserID,
-						CallerIsAdmin:  true,
+						CallerIsAdmin:  c.callerIsAdmin,
 						TriggerSummary: trigger,
 						PostFinalText:  false,
 					}
@@ -486,7 +491,7 @@ func (m *SwarmMonitor) reconcileUnadmittedClaim(ctx context.Context, c workingSw
 			}
 		}
 		wakeupCallerUserID := c.callerUserID
-		wakeupCallerIsAdmin := true
+		wakeupCallerIsAdmin := c.callerIsAdmin
 		if crypto.IsUUID(pendingCallerUserID) {
 			wakeupCallerUserID = pendingCallerUserID
 			wakeupCallerIsAdmin = pendingCallerIsAdmin
@@ -621,7 +626,7 @@ func (m *SwarmMonitor) reconcileTerminalTurn(ctx context.Context, c workingSwarm
 			note = "New swarm updates arrived while your previous turn was running. Review the latest Task Message Board messages and continue."
 		}
 		wakeupCallerUserID := c.callerUserID
-		wakeupCallerIsAdmin := true
+		wakeupCallerIsAdmin := c.callerIsAdmin
 		if crypto.IsUUID(pendingCallerUserID) {
 			wakeupCallerUserID = pendingCallerUserID
 			wakeupCallerIsAdmin = pendingCallerIsAdmin
@@ -651,7 +656,7 @@ func (m *SwarmMonitor) reconcileTerminalTurn(ctx context.Context, c workingSwarm
 				TaskID:         c.member.TaskID,
 				MemberID:       lead.ID,
 				CallerUserID:   c.callerUserID,
-				CallerIsAdmin:  true,
+				CallerIsAdmin:  c.callerIsAdmin,
 				TriggerSummary: trigger,
 				PostFinalText:  false,
 			})
