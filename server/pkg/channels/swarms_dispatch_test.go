@@ -246,17 +246,25 @@ func TestSwarmAutoDispatchSpawnsTaskSpecificLead(t *testing.T) {
 	if len(state.Members) != 3 {
 		t.Fatalf("expected lead and two participants, got %d", len(state.Members))
 	}
+	for _, m := range state.Members {
+		if m.SupervisorID != "" || !handles[m.Handle] {
+			t.Fatalf("unexpected peer %+v", m)
+		}
+	}
+	if !handles["participant-1"] || !handles["participant-2"] {
+		t.Fatalf("instance handles %v", handles)
+	}
 	if state.Members[0].Role != channels.SwarmRoleLead {
 		t.Fatalf("expected lead role, got %q", state.Members[0].Role)
 	}
 	if state.Members[0].Handle != "research-agent-1" {
-		t.Fatalf("expected monotonic lead handle research-agent-1 (distinct from swarm instance slug qa-swarm-1), got %q", state.Members[0].Handle)
+		t.Fatalf("expected task-local lead handle research-agent-1 (distinct from swarm instance slug qa-swarm-1), got %q", state.Members[0].Handle)
 	}
 	if call.Metadata["swarm_handle"] != "research-agent-1" {
 		t.Fatalf("expected metadata swarm_handle=research-agent-1, got %q", call.Metadata["swarm_handle"])
 	}
 	if !strings.Contains(call.Prompt, "Your Lead Handle: @research-agent-1") {
-		t.Fatalf("expected Lead prompt to include monotonic handle @research-agent-1:\n%s", call.Prompt)
+		t.Fatalf("expected Lead prompt to include task-local handle @research-agent-1:\n%s", call.Prompt)
 	}
 }
 
@@ -315,5 +323,26 @@ func TestSwarmLeadSelfDirectedTransitionNotOverwritten(t *testing.T) {
 	}
 	if after.Status != "blocked" {
 		t.Fatalf("expected self-directed status 'blocked' to be preserved, got %q", after.Status)
+	}
+}
+
+func TestPersistentPeersNumberedPerTask(t *testing.T) {
+	s, org, user, _, _, profile, ch, _ := setupTasksFixture(t)
+	ctx := context.Background()
+	for i := 0; i < 2; i++ {
+		task, err := s.CreateTask(ctx, org, user, false, ch, channels.CreateTaskInput{Title: "Review"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lead, err := s.EnsureSwarmLead(ctx, org, task.ID, profile, "")
+		if err != nil || lead.Handle != "research-agent-1" {
+			t.Fatalf("lead %+v: %v", lead, err)
+		}
+		for _, want := range []string{"participant-1", "participant-2"} {
+			m, err := s.AddSwarmMember(ctx, org, task.ID, channels.AddSwarmMemberInput{ProfileID: taskParticipantID, SupervisorID: lead.ID, Persistent: true})
+			if err != nil || m.Handle != want || m.SupervisorID != "" || m.DelegationID != "" {
+				t.Fatalf("peer %+v: %v", m, err)
+			}
+		}
 	}
 }

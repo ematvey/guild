@@ -487,8 +487,11 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 		}
 
 		if in.initialTeam != nil {
+			if len(in.initialTeam.Participants) != len(in.initialTeam.ParticipantProfileIDs) {
+				return errBadRequest("missing swarm participant profile")
+			}
 			var current bool
-			if err := tx.QueryRow(ctx, `SELECT assignee_type='swarm' AND assignee_id::text=$2 AND NOT EXISTS (SELECT 1 FROM task_swarm_members WHERE task_id=$1 AND role='lead') FROM channel_tasks WHERE id=$1`, taskID, in.initialTeam.ID).Scan(&current); err != nil {
+			if err := tx.QueryRow(ctx, `SELECT coalesce(assignee_type='swarm' AND assignee_id::text=$2,false) AND NOT EXISTS (SELECT 1 FROM task_swarm_members WHERE task_id=$1 AND role='lead') FROM channel_tasks WHERE id=$1`, taskID, in.initialTeam.ID).Scan(&current); err != nil {
 				return err
 			}
 			if !current {
@@ -516,31 +519,29 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 		if rowsErr := rows.Err(); rowsErr != nil {
 			return rowsErr
 		}
-		allocate := func(baseHandle string) string {
-			handle := baseHandle
-			if _, taken := used[handle]; taken {
-				const maxHandleLen = 48
-				for n := 2; ; n++ {
-					suffix := fmt.Sprintf("-%d", n)
-					prefix := baseHandle
-					if len(prefix)+len(suffix) > maxHandleLen {
-						prefix = strings.TrimRight(prefix[:maxHandleLen-len(suffix)], "-")
-						if prefix == "" {
-							prefix = "w"
-						}
-					}
-					candidate := prefix + suffix
-					if _, exists := used[candidate]; !exists {
-						handle = candidate
-						break
-					}
+		allocate := func(base string, explicit bool) string {
+			start := 1
+			if explicit {
+				start = 2
+				if _, taken := used[base]; !taken {
+					used[base] = struct{}{}
+					return base
 				}
 			}
-
-			used[handle] = struct{}{}
-			return handle
+			for n := start; ; n++ {
+				suffix := fmt.Sprintf("-%d", n)
+				prefix := base
+				if len(prefix)+len(suffix) > 48 {
+					prefix = strings.TrimRight(prefix[:48-len(suffix)], "-")
+				}
+				candidate := prefix + suffix
+				if _, exists := used[candidate]; !exists {
+					used[candidate] = struct{}{}
+					return candidate
+				}
+			}
 		}
-		handle := allocate(baseHandle)
+		handle := allocate(baseHandle, normalizeSwarmHandle(in.Handle) != "")
 		if in.WorktreeBase != "" || in.DestinationMachine != "" {
 			var external bool
 			if err := tx.QueryRow(ctx, `SELECT runtime_kind='external_harness' FROM profiles WHERE org_id=$1 AND id=$2`, orgID, prof.ID).Scan(&external); err != nil {
@@ -569,6 +570,11 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 			}
 			in.Brief += "\nRead the prior assignment result in source_result via task_swarm_assignment."
 		}
+		// A lead can admit a peer without becoming its supervisor.
+		supervisorID := in.SupervisorID
+		if in.Persistent {
+			supervisorID = ""
+		}
 		memberID := crypto.UUIDv7()
 		_, err := tx.Exec(ctx,
 			`INSERT INTO task_swarm_members (
@@ -579,7 +585,7 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 			strings.TrimSpace(in.Brief),
 			strings.TrimSpace(in.ModelOverride),
 			strings.TrimSpace(in.MachineID),
-			strings.TrimSpace(in.Harness), in.SupervisorID, in.WorktreeBase,
+			strings.TrimSpace(in.Harness), supervisorID, in.WorktreeBase,
 		)
 		if err != nil {
 			return err
@@ -591,14 +597,14 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 					continue
 				}
 				id := crypto.UUIDv7()
-				peerHandle := allocate(normalizeSwarmHandle(participant.Slug))
-				if _, err := tx.Exec(ctx, `INSERT INTO task_swarm_members(id,org_id,task_id,profile_id,handle,role,status,brief,supervisor_id) VALUES($1,$2,$3,$4,$5,'worker','idle',$6,$7)`, id, orgID, taskID, participant.ID, peerHandle, in.initialTeam.Instructions, memberID); err != nil {
+				peerHandle := allocate(normalizeSwarmHandle(participant.Slug), false)
+				if _, err := tx.Exec(ctx, `INSERT INTO task_swarm_members(id,org_id,task_id,profile_id,handle,role,status,brief) VALUES($1,$2,$3,$4,$5,'worker','idle',$6)`, id, orgID, taskID, participant.ID, peerHandle, in.initialTeam.Instructions); err != nil {
 					return err
 				}
 				*in.initialIDs = append(*in.initialIDs, id)
 			}
 		}
-		if in.SupervisorID != "" && !in.Persistent {
+		if supervisorID != "" {
 			if _, err := tx.Exec(ctx, `INSERT INTO swarm_delegations(org_id,task_id,supervisor_id,worker_id,brief,output_schema,source_assignment,destination_machine,caller_user_id,caller_is_admin) VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,'')::uuid,$8,NULLIF($9,'')::uuid,$10)`, orgID, taskID, in.SupervisorID, memberID, in.Brief, in.OutputSchema, in.SourceAssignment, in.DestinationMachine, strings.TrimSpace(in.CallerUserID), in.CallerIsAdmin); err != nil {
 				return err
 			}
@@ -655,7 +661,7 @@ const setSwarmChatTitleSQL = `UPDATE chats
 		 WHERE id = $1 AND org_id = $2`
 
 // SetSwarmChatThreadTitle stores a spawner-provided thread title alongside the
-// worker's monotonic instance handle on chats.title so thread provenance headers
+// worker's task-local handle on chats.title so thread provenance headers
 // can display both the handle and the distinct subtitle.
 func (s *Store) SetSwarmChatThreadTitle(ctx context.Context, orgID, chatID, memberID, handle, threadTitle string) error {
 	title := normalizeSwarmThreadTitle(threadTitle)
@@ -673,30 +679,7 @@ func (s *Store) SetSwarmChatThreadTitle(ctx context.Context, orgID, chatID, memb
 	return err
 }
 
-// AllocateProfileInstanceHandle atomically allocates the next monotonic
-// instance handle ("<slug>-<N>") for profileID using profiles.next_thread_seq.
-func (s *Store) AllocateProfileInstanceHandle(ctx context.Context, orgID, profileID, slug string) string {
-	base := normalizeSwarmHandle(slug)
-	if base == "" {
-		base = "agent"
-	}
-	if s != nil && s.pool != nil && crypto.IsUUID(profileID) && crypto.IsUUID(orgID) {
-		var seq int64
-		if err := s.pool.QueryRow(ctx,
-			`UPDATE profiles
-			 SET next_thread_seq = next_thread_seq + 1
-			 WHERE id = $1::uuid AND org_id = $2::uuid
-			 RETURNING next_thread_seq - 1`,
-			profileID, orgID,
-		).Scan(&seq); err == nil && seq > 0 {
-			return fmt.Sprintf("%s-%d", base, seq)
-		}
-	}
-	return base
-}
-
-// EnsureSwarmLead returns the existing Lead on taskID or registers profileID as the Lead
-// with a pre-allocated monotonic instance handle ("<slug>-<N>").
+// EnsureSwarmLead returns or registers the task-local lead.
 func (s *Store) EnsureSwarmLead(ctx context.Context, orgID, taskID, profileID, chatID string) (TaskSwarmMember, error) {
 	if existing, err := s.LookupSwarmLead(ctx, orgID, taskID); err == nil && existing != nil {
 		if chatID != "" && crypto.IsUUID(chatID) && (existing.ChatID == nil || *existing.ChatID != chatID) {
@@ -706,13 +689,8 @@ func (s *Store) EnsureSwarmLead(ctx context.Context, orgID, taskID, profileID, c
 		}
 		return *existing, nil
 	}
-	leadHandle := ""
-	if prof, err := s.LookupProfile(ctx, orgID, profileID, ""); err == nil && prof != nil {
-		leadHandle = s.AllocateProfileInstanceHandle(ctx, orgID, prof.ID, prof.Slug)
-	}
 	return s.AddSwarmMember(ctx, orgID, taskID, AddSwarmMemberInput{
 		ProfileID: profileID,
-		Handle:    leadHandle,
 		Role:      SwarmRoleLead,
 		ChatID:    chatID,
 	})

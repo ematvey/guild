@@ -517,15 +517,10 @@ func (d *AgentDispatcher) HandleTaskAutoDispatch(ctx context.Context, ev TaskAut
 						}
 					}
 					if !alreadyDispatched {
-						// Allocate the monotonic Lead instance handle ("<slug>-<N>") BEFORE
-						// registering the member and formatting the prompt so prompt, DB handle,
-						// and chats.title agree from the very start.
-						leadHandle := d.store.AllocateProfileInstanceHandle(ctx, ev.OrgID, leadCandidate.ID, leadCandidate.Slug)
 						var peers []string
 						leadMember, addErr := d.store.AddSwarmMember(ctx, ev.OrgID, ev.Task.ID, AddSwarmMemberInput{
 							initialTeam: swarm, initialIDs: &peers,
 							ProfileID: leadCandidate.ID,
-							Handle:    leadHandle,
 							Role:      SwarmRoleLead,
 							Brief:     strings.TrimSpace(swarm.Description),
 						})
@@ -692,7 +687,7 @@ func (d *AgentDispatcher) HandleTaskRun(ctx context.Context, ev TaskRunEvent) {
 }
 
 // DispatchSwarmLead starts or resumes a Swarm-assigned task through the
-// dedicated Swarm Lead flow (allocating a monotonic Lead handle when needed).
+// task roster, with a separate Thread for each teammate.
 func (d *AgentDispatcher) DispatchSwarmLead(ctx context.Context, ev TaskRunEvent, swarm AgentSwarm) {
 	if d == nil || d.store == nil || d.runner == nil {
 		return
@@ -713,16 +708,19 @@ func (d *AgentDispatcher) DispatchSwarmLead(ctx context.Context, ev TaskRunEvent
 		return
 	}
 
-	leadHandle := d.store.AllocateProfileInstanceHandle(ctx, ev.OrgID, ev.Profile.ID, ev.Profile.Slug)
+	var peers []string
 	leadMember, err := d.store.AddSwarmMember(ctx, ev.OrgID, ev.Task.ID, AddSwarmMemberInput{
+		initialTeam: &swarm, initialIDs: &peers,
 		ProfileID: ev.Profile.ID,
-		Handle:    leadHandle,
 		Role:      SwarmRoleLead,
 		Brief:     strings.TrimSpace(swarm.Description),
 	})
 	if err != nil {
 		d.logger.Warn("swarm lead manual dispatch: failed to register lead", "task_id", ev.Task.ID, "swarm_id", swarm.ID, "err", err)
 		return
+	}
+	for _, id := range peers {
+		go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{OrgID: ev.OrgID, TaskID: ev.Task.ID, MemberID: id, CallerUserID: ev.CallerUserID, CallerIsAdmin: ev.CallerIsAdmin, PostFinalText: true})
 	}
 	swarmCopy := swarm
 	memberCopy := leadMember

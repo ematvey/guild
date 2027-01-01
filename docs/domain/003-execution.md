@@ -149,14 +149,17 @@ and their status appear in the subagent tree.
 
 A Thread has one ownership kind. Personal Chats contains user roots. A Profile,
 Routine, native Subagent, or Task Swarm owns its execution Threads. The
-supervisor of a native child is its parent Thread. A Swarm worker reports to
-the member that delegated its assignment. The Lead is the root of the Task
-Swarm. Peer messages carry information and grant no control rights.
+supervisor of a native child is its parent Thread. Persistent participants and the Lead
+are peers. Only an explicit delegation establishes supervision.
+Peer messages carry information and grant no control rights.
 
 A Task is the shared outcome. Each configured participant instance has its
 own handle and internal Thread. Guild registers the entire roster atomically
 and starts the Lead and participants concurrently with the original Task.
-Repeated participant profile IDs designate separate instances. The Lead
+Repeated participant profile IDs designate separate instances. Default
+handles start at `<profile-slug>-1` in each Task. The roster, execution
+Thread and mentions use the same handle. Explicit handles remain unique
+within the Task. The Lead
 can add persistent teammates from the configured Profiles. Authorized
 Members can also add participants. A participant can use native Subagents
 for temporary work within its authority. A child does not join the roster.
