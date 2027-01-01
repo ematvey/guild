@@ -46,7 +46,7 @@ describe("Scoped steering and evidence", () => {
     const view = render(<TaskReviewBar task={task} swarm={swarm} />);
     fireEvent.click(view.getByText("Steer work"));
     fireEvent.pointerDown(view.getByLabelText("Instruction scope"), { button: 0, ctrlKey: false });
-    fireEvent.click(await view.findByText("Worker · @analyst"));
+    fireEvent.click(await view.findByText("Participant · @analyst"));
     fireEvent.change(view.getByLabelText("Steering instruction"), { target: { value: "Use paid accounts" } });
     view.rerender(<TaskReviewBar task={task} swarm={{ ...swarm, review: { ...swarm.review!, revision: 4 } }} />);
     const send = view.getByRole("button", { name: "Send instruction" });

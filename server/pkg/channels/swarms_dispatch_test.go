@@ -156,9 +156,8 @@ func TestFormatSwarmLeadPromptSection(t *testing.T) {
 		"task_swarm_post",
 		"task_swarm_read",
 		"task_swarm_set_status",
-		"As the task-specific Swarm Lead, keep your own thread focused on coordination, planning, and synthesis.",
-		"Delegate any heavy work",
-		"Never use native harness subagent tools",
+		"Your team starts together",
+		"spawn_subagent",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("FormatSwarmLeadPromptSection missing %q in:\n%s", want, got)
@@ -188,7 +187,7 @@ func TestSwarmAutoDispatchSpawnsTaskSpecificLead(t *testing.T) {
 		Label:                 "QA Swarm",
 		Description:           "Automated verification squad.",
 		LeadProfileID:         &profileID,
-		ParticipantProfileIDs: []string{taskParticipantID},
+		ParticipantProfileIDs: []string{taskParticipantID, taskParticipantID},
 		Instructions:          "Coordinate test execution across workers.",
 		MaxTurns:              25,
 	})
@@ -206,13 +205,21 @@ func TestSwarmAutoDispatchSpawnsTaskSpecificLead(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 
-	waitForCount(t, runner, 1)
-
-	calls := runner.snapshot()
-	if len(calls) != 1 {
-		t.Fatalf("expected 1 runner call, got %d", len(calls))
+	waitForCount(t, runner, 3)
+	var call swarmRunCall
+	handles := map[string]bool{}
+	for _, c := range runner.snapshot() {
+		if c.Metadata["source"] == "task_swarm_lead" {
+			call = c
+		}
+		handles[c.Metadata["swarm_handle"]] = true
+		if !strings.Contains(c.Prompt, "Run full regression matrix.") {
+			t.Fatalf("missing original task: %s", c.Prompt)
+		}
 	}
-	call := calls[0]
+	if len(handles) != 3 {
+		t.Fatalf("expected three distinct sessions: %v", handles)
+	}
 	if call.Metadata["source"] != "task_swarm_lead" {
 		t.Fatalf("expected metadata source=task_swarm_lead, got %q", call.Metadata["source"])
 	}
@@ -236,8 +243,8 @@ func TestSwarmAutoDispatchSpawnsTaskSpecificLead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTaskSwarmInternal: %v", err)
 	}
-	if len(state.Members) != 1 {
-		t.Fatalf("expected 1 swarm member (lead), got %d", len(state.Members))
+	if len(state.Members) != 3 {
+		t.Fatalf("expected lead and two participants, got %d", len(state.Members))
 	}
 	if state.Members[0].Role != channels.SwarmRoleLead {
 		t.Fatalf("expected lead role, got %q", state.Members[0].Role)

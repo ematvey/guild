@@ -130,14 +130,3 @@ func (s *Store) CollaborateArtifacts(ctx context.Context, org, task, member stri
 	}
 	return result, nil
 }
-
-func checkArtifacts(ctx context.Context, tx pgx.Tx, task string) error {
-	var pending bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM swarm_artifact_disputes WHERE task_id=$1 AND resolved_at IS NULL)`, task).Scan(&pending); err != nil {
-		return err
-	}
-	if pending {
-		return errConflict("artifact_disputed", "Ask the Lead to resolve open disputes before approving this Task.")
-	}
-	return nil
-}

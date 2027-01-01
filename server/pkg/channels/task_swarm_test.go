@@ -175,7 +175,7 @@ func TestDesignATaskSwarmRosterSteeringDMsAndReview(t *testing.T) {
 		t.Fatalf("expected DM in includeDMs=true listing")
 	}
 
-	// 3. Human steering: plain message wakes ONLY Lead; @worker-2 wakes ONLY worker-2.
+	// 3. Human steering: plain message wakes the team; @worker-2 wakes ONLY worker-2.
 	runner := &recordingSwarmRunner{}
 	dispatcher := channels.NewAgentDispatcher(store, nil, runner, nil)
 
@@ -189,11 +189,14 @@ func TestDesignATaskSwarmRosterSteeringDMsAndReview(t *testing.T) {
 		CallerUserID: aliceID,
 		Comment:      plainHuman,
 	})
-	waitForCount(t, runner, 1)
-	if got := runner.snapshot()[0].Metadata["swarm_handle"]; got != lead.Handle {
-		t.Fatalf("expected plain steering to wake lead %q, got %q", lead.Handle, got)
+	waitForCount(t, runner, 3)
+	seen := map[string]bool{}
+	for _, c := range runner.snapshot() {
+		seen[c.Metadata["swarm_handle"]] = true
 	}
-
+	if !seen[lead.Handle] || !seen[w1.Handle] || !seen[w2.Handle] {
+		t.Fatalf("missing participants %v", seen)
+	}
 	targetedHuman, err := store.PostTaskComment(ctx, orgID, aliceID, false, task.ID, "@worker-2 try FP8 on attention projection.")
 	if err != nil {
 		t.Fatalf("PostTaskComment targeted: %v", err)
@@ -204,15 +207,15 @@ func TestDesignATaskSwarmRosterSteeringDMsAndReview(t *testing.T) {
 		CallerUserID: aliceID,
 		Comment:      targetedHuman,
 	})
-	waitForCount(t, runner, 2)
-	if got := runner.snapshot()[1].Metadata["swarm_handle"]; got != "worker-2" {
+	waitForCount(t, runner, 4)
+	if got := runner.snapshot()[3].Metadata["swarm_handle"]; got != "worker-2" {
 		t.Fatalf("expected @worker-2 steering to wake worker-2, got %q", got)
 	}
 
 	// 4. Peer DM wake: DM from w1 -> w2 wakes ONLY w2.
 	dispatcher.WakeSwarmPeersForMessage(ctx, orgID, task.ID, aliceID, false, dm)
-	waitForCount(t, runner, 3)
-	if got := runner.snapshot()[2].Metadata["swarm_handle"]; got != "worker-2" {
+	waitForCount(t, runner, 5)
+	if got := runner.snapshot()[4].Metadata["swarm_handle"]; got != "worker-2" {
 		t.Fatalf("expected peer DM to wake worker-2, got %q", got)
 	}
 
@@ -222,7 +225,7 @@ func TestDesignATaskSwarmRosterSteeringDMsAndReview(t *testing.T) {
 	}
 	dispatcher.WakeSwarmPeersForMessage(ctx, orgID, task.ID, aliceID, false, dm)
 	time.Sleep(80 * time.Millisecond)
-	if runner.count() != 3 {
+	if runner.count() != 5 {
 		t.Fatalf("expected paused swarm to skip dispatch, got %d runs", runner.count())
 	}
 	if _, err := store.SetTaskSwarmPaused(ctx, orgID, aliceID, false, task.ID, false); err != nil {
@@ -250,8 +253,8 @@ func TestDesignATaskSwarmRosterSteeringDMsAndReview(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("review request_changes status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	waitForCount(t, runner, 4)
-	if got := runner.snapshot()[3].Metadata["swarm_handle"]; got != lead.Handle {
+	waitForCount(t, runner, 6)
+	if got := runner.snapshot()[5].Metadata["swarm_handle"]; got != lead.Handle {
 		t.Fatalf("expected request_changes to wake lead %q, got %q", lead.Handle, got)
 	}
 
@@ -463,8 +466,13 @@ func TestSwarmLeadHandleDistinctFromSwarmInstanceSlug(t *testing.T) {
 		t.Fatalf("expected task swarm_instance_slug=research-swarm-1, got %q", task.SwarmInstanceSlug)
 	}
 
-	waitForCount(t, runner, 1)
-	call := runner.snapshot()[0]
+	waitForCount(t, runner, 2)
+	var call swarmRunCall
+	for _, c := range runner.snapshot() {
+		if c.Metadata["source"] == "task_swarm_lead" {
+			call = c
+		}
+	}
 	if call.Metadata["swarm_instance_slug"] != "research-swarm-1" {
 		t.Fatalf("expected metadata swarm_instance_slug=research-swarm-1, got %q", call.Metadata["swarm_instance_slug"])
 	}
@@ -482,7 +490,7 @@ func TestSwarmLeadHandleDistinctFromSwarmInstanceSlug(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTaskSwarmInternal: %v", err)
 	}
-	if len(state.Members) != 1 || state.Members[0].Role != channels.SwarmRoleLead {
+	if len(state.Members) != 2 || state.Members[0].Role != channels.SwarmRoleLead {
 		t.Fatalf("expected 1 lead member, got %+v", state.Members)
 	}
 	if state.Members[0].Handle == "research-swarm-1" {
@@ -1209,5 +1217,61 @@ func testTaskComment(t *testing.T, route, column string) {
 	check(err)
 	if current.Status != column {
 		t.Fatal("comment reopened task")
+	}
+}
+
+func TestLivePeerMessagesReachActiveSession(t *testing.T) {
+	store, org, user, profile, _, _, execSQL := setupSwarmsFixture(t)
+	ctx := context.Background()
+	ch, err := store.Create(ctx, org, user, "peer-test", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := store.CreateTask(ctx, org, user, true, ch.ID, channels.CreateTaskInput{Title: "Peer delivery", Status: "in_progress"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat := crypto.UUIDv7()
+	execSQL(`INSERT INTO chats(id,org_id,user_id,title,internal) VALUES($1,$2,$3,'Tester',TRUE)`, chat, org, user)
+	peer, err := store.AddSwarmMember(ctx, org, task.ID, channels.AddSwarmMemberInput{ProfileID: profile, Handle: "tester", ChatID: chat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ok, err := store.ClaimSwarmMemberForTurn(ctx, org, task.ID, peer.ID)
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	runner := &recordingSwarmRunner{}
+	messages := make(chan string, 4)
+	dispatcher := channels.NewAgentDispatcher(store, nil, runner, nil).WithPeerDelivery(func(_ context.Context, id, body string) error {
+		if id != chat {
+			t.Errorf("unexpected recipient %s", id)
+		}
+		messages <- body
+		return nil
+	})
+	send := func(body string, to *string) {
+		dispatcher.WakeSwarmPeersForMessage(ctx, org, task.ID, user, true, channels.TaskComment{ID: crypto.UUIDv7(), TaskID: task.ID, Kind: "comment", SenderHandle: "builder", Body: body, RecipientMemberID: to})
+	}
+	other := crypto.UUIDv7()
+	send("private to someone else", &other)
+	for _, direct := range []bool{false, true} {
+		var target *string
+		if direct {
+			target = &peer.ID
+		}
+		send("check the build", target)
+		select {
+		case body := <-messages:
+			if !strings.Contains(body, "check the build") || strings.Contains(body, "Direct message") != direct {
+				t.Fatal(body)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("no live delivery")
+		}
+	}
+	m, err := store.LookupSwarmMemberByID(ctx, org, task.ID, peer.ID)
+	if err != nil || m.PendingWakeup || runner.count() != 0 {
+		t.Fatalf("unexpected second turn: %+v %v", m, err)
 	}
 }

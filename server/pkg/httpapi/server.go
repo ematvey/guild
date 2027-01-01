@@ -715,6 +715,11 @@ func NewApp(
 		}
 		dispatcher := channels.NewAgentDispatcher(channelsStore, profileLister, channelRunner, logger).
 			WithMentionNotifier(mentionNotifyFn)
+		if adapter != nil && adapter.Ingress != nil {
+			dispatcher.WithPeerDelivery(func(ctx context.Context, chat, text string) error {
+				return adapter.Steer(ctx, chat, restateexec.SteerInput{ID: crypto.UUIDv7(), Text: text, Internal: true})
+			})
+		}
 		if passive, ok := turnRuntime.(interface {
 			AppendPassiveEvent(context.Context, string, restateexec.PassiveEventInput) error
 		}); ok {

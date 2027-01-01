@@ -394,7 +394,7 @@ export function SwarmEditorPanel({
   );
 
   const selectedParticipants = useMemo(
-    () => draft.participant_profile_ids.map((id) => agentLookup.get(id)).filter((a): a is DisplayAgent => Boolean(a)),
+    () => [...new Set(draft.participant_profile_ids)].map((id) => agentLookup.get(id)).filter((a): a is DisplayAgent => Boolean(a)),
     [draft.participant_profile_ids, agentLookup],
   );
 
@@ -742,7 +742,7 @@ export function SwarmEditorPanel({
               <div className="space-y-0.5">
                 <div className="text-xs font-medium text-muted-foreground">Swarm Lead</div>
                 <p className="text-xs text-muted-foreground/75">
-                  Task-specific sub-lead spawned per task to coordinate this swarm&apos;s workflow.
+                  The lead starts alongside the team and can add participants.
                 </p>
               </div>
 
@@ -817,7 +817,7 @@ export function SwarmEditorPanel({
                               ...prev,
                               lead_profile_id: agent.id,
                               participant_profile_ids: prev.participant_profile_ids
-                                .map((id) => (id === agent.id && prev.lead_profile_id ? prev.lead_profile_id : id))
+                                .map((id, i, ids) => (id === agent.id && prev.lead_profile_id && i === ids.indexOf(id) ? prev.lead_profile_id : id))
                                 .filter((id) => id !== agent.id),
                             }))
                           }
@@ -862,7 +862,7 @@ export function SwarmEditorPanel({
                   <span className="text-xs text-muted-foreground/60 tabular-nums">
                     {selectedParticipants.length === 0
                       ? "None"
-                      : `${selectedParticipants.length} ${selectedParticipants.length === 1 ? "agent" : "agents"}`}
+                      : `${draft.participant_profile_ids.length} ${draft.participant_profile_ids.length === 1 ? "agent" : "agents"}`}
                   </span>
                 </div>
 
@@ -885,7 +885,7 @@ export function SwarmEditorPanel({
                       className="max-h-72 w-80 max-w-[90vw] overflow-y-auto overscroll-none"
                     >
                       <DropdownMenuLabel className="text-2xs font-normal text-muted-foreground">
-                        Agents the Swarm Lead can spawn
+                        Start on every task
                       </DropdownMenuLabel>
                       <DropdownMenuSeparator />
                       {availableParticipants.length === 0 ? (
@@ -940,6 +940,7 @@ export function SwarmEditorPanel({
               ) : (
                 <div className="divide-y divide-border/35">
                   {selectedParticipants.map((agent) => {
+                    const count = draft.participant_profile_ids.filter((id) => id === agent.id).length;
                     const runtimeMeta = formatAgentRuntimeMeta(agent);
                     const subline = [runtimeMeta, agent.roleSummary].filter(Boolean).join(" · ");
                     return (
@@ -968,25 +969,28 @@ export function SwarmEditorPanel({
                           </div>
                           {subline && <FadeText className="text-xs text-muted-foreground">{subline}</FadeText>}
                         </div>
-                        {isAdmin && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            aria-label={`Remove ${agent.label}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setDraft((prev) => ({
+                        <div className="flex shrink-0 items-center gap-1" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
+                          {isAdmin && (
+                            <Button type="button" variant="ghost" size="sm" className="size-7 p-0"
+                              aria-label={count === 1 ? `Remove ${agent.label}` : `Fewer ${agent.label} instances`}
+                              onClick={() => setDraft((prev) => ({
                                 ...prev,
-                                participant_profile_ids: prev.participant_profile_ids.filter((id) => id !== agent.id),
-                              }));
-                            }}
-                            className="h-7 gap-1 px-2 text-xs text-muted-foreground opacity-70 transition-opacity hover:text-foreground group-hover:opacity-100"
-                          >
-                            <Icon icon={Cancel01Icon} className="size-3" aria-hidden="true" />
-                            Remove
-                          </Button>
-                        )}
+                                participant_profile_ids: prev.participant_profile_ids.filter((_, i, ids) => i !== ids.lastIndexOf(agent.id)),
+                              }))}>
+                              {count === 1 ? <Icon icon={Cancel01Icon} className="size-3.5" /> : "−"}
+                            </Button>
+                          )}
+                          <span className="min-w-4 text-center text-sm tabular-nums" aria-label={`${count} instances`}>{count}</span>
+                          {isAdmin && (
+                            <Button type="button" variant="ghost" size="sm" className="size-7 p-0"
+                              aria-label={`More ${agent.label} instances`}
+                              onClick={() => setDraft((prev) => ({
+                                ...prev, participant_profile_ids: [...prev.participant_profile_ids, agent.id],
+                              }))}>
+                              <Icon icon={Add01Icon} className="size-3.5" />
+                            </Button>
+                          )}
+                        </div>
                       </div>
                     );
                   })}
@@ -1000,7 +1004,7 @@ export function SwarmEditorPanel({
             <section className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                 <span className="text-sm font-medium">Coordination instructions</span>
-                <span className="text-sm text-muted-foreground">Shared with the lead</span>
+                <span className="text-sm text-muted-foreground">Shared with everyone</span>
               </div>
               <CompactMarkdownEditor
                 docKey={`swarm:${isCreating ? "new" : (swarm?.id ?? "unknown")}`}
@@ -1017,7 +1021,7 @@ export function SwarmEditorPanel({
                     void persistDraft(nextDraft);
                   }
                 }}
-                placeholder="Describe how the Swarm Lead should break down tasks, delegate to participants, review work, and report back… (type '/' for formatting)"
+                placeholder="Shared instructions for everyone on this team…"
                 ariaLabel="Coordination instructions"
                 minHeightClassName="min-h-[10rem]"
               />
@@ -1084,7 +1088,7 @@ export function SwarmEditorPanel({
               </PropertyRow>
 
               <PropertyRow label="Participants">
-                <div className="px-1.5 py-1 text-xs text-foreground tabular-nums">{selectedParticipants.length}</div>
+                <div className="px-1.5 py-1 text-xs text-foreground tabular-nums">{draft.participant_profile_ids.length}</div>
               </PropertyRow>
 
               <PropertyRow label="Machine" title="Pin this swarm to a specific Team Machine or let Guild auto-route">

@@ -86,6 +86,9 @@ type TaskSwarmState struct {
 
 // AddSwarmMemberInput describes a Lead or Worker being added to a Task's Swarm Roster.
 type AddSwarmMemberInput struct {
+	Persistent         bool `json:"-"`
+	initialTeam        *AgentSwarm
+	initialIDs         *[]string
 	SourceAssignment   string          `json:"-"`
 	DestinationMachine string          `json:"-"`
 	WorktreeBase       string          `json:"-"`
@@ -483,6 +486,15 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 			return err
 		}
 
+		if in.initialTeam != nil {
+			var current bool
+			if err := tx.QueryRow(ctx, `SELECT assignee_type='swarm' AND assignee_id::text=$2 AND NOT EXISTS (SELECT 1 FROM task_swarm_members WHERE task_id=$1 AND role='lead') FROM channel_tasks WHERE id=$1`, taskID, in.initialTeam.ID).Scan(&current); err != nil {
+				return err
+			}
+			if !current {
+				return errBadRequest("task roster already started or reassigned")
+			}
+		}
 		// Pick a unique handle within the task without an arbitrary ceiling.
 		rows, qErr := tx.Query(ctx,
 			`SELECT lower(handle) FROM task_swarm_members WHERE task_id = $1`,
@@ -504,26 +516,31 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 		if rowsErr := rows.Err(); rowsErr != nil {
 			return rowsErr
 		}
-		handle := baseHandle
-		if _, taken := used[handle]; taken {
-			const maxHandleLen = 48
-			for n := 2; ; n++ {
-				suffix := fmt.Sprintf("-%d", n)
-				prefix := baseHandle
-				if len(prefix)+len(suffix) > maxHandleLen {
-					prefix = strings.TrimRight(prefix[:maxHandleLen-len(suffix)], "-")
-					if prefix == "" {
-						prefix = "w"
+		allocate := func(baseHandle string) string {
+			handle := baseHandle
+			if _, taken := used[handle]; taken {
+				const maxHandleLen = 48
+				for n := 2; ; n++ {
+					suffix := fmt.Sprintf("-%d", n)
+					prefix := baseHandle
+					if len(prefix)+len(suffix) > maxHandleLen {
+						prefix = strings.TrimRight(prefix[:maxHandleLen-len(suffix)], "-")
+						if prefix == "" {
+							prefix = "w"
+						}
+					}
+					candidate := prefix + suffix
+					if _, exists := used[candidate]; !exists {
+						handle = candidate
+						break
 					}
 				}
-				candidate := prefix + suffix
-				if _, exists := used[candidate]; !exists {
-					handle = candidate
-					break
-				}
 			}
-		}
 
+			used[handle] = struct{}{}
+			return handle
+		}
+		handle := allocate(baseHandle)
 		if in.WorktreeBase != "" || in.DestinationMachine != "" {
 			var external bool
 			if err := tx.QueryRow(ctx, `SELECT runtime_kind='external_harness' FROM profiles WHERE org_id=$1 AND id=$2`, orgID, prof.ID).Scan(&external); err != nil {
@@ -537,8 +554,8 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 			var allowed bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM task_swarm_members m JOIN channel_tasks t ON t.id=m.task_id
  WHERE m.org_id=$1 AND m.task_id=$2 AND m.id=$3 AND m.status IN ('working','idle')
- AND NOT t.swarm_paused
- AND (t.assignee_type IS DISTINCT FROM 'swarm' OR EXISTS(SELECT 1 FROM agent_swarms a WHERE a.id=t.assignee_id AND a.org_id=t.org_id AND $4=ANY(a.participant_profile_ids))))`, orgID, taskID, in.SupervisorID, prof.ID).Scan(&allowed); err != nil {
+ AND NOT t.swarm_paused AND (NOT $5 OR m.role='lead')
+ AND (t.assignee_type IS DISTINCT FROM 'swarm' OR EXISTS(SELECT 1 FROM agent_swarms a WHERE a.id=t.assignee_id AND a.org_id=t.org_id AND $4=ANY(a.participant_profile_ids))))`, orgID, taskID, in.SupervisorID, prof.ID, in.Persistent).Scan(&allowed); err != nil {
 				return err
 			}
 			if !allowed {
@@ -568,7 +585,20 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 			return err
 		}
 
-		if in.SupervisorID != "" {
+		if in.initialTeam != nil {
+			for _, participant := range in.initialTeam.Participants {
+				if participant.ID == prof.ID {
+					continue
+				}
+				id := crypto.UUIDv7()
+				peerHandle := allocate(normalizeSwarmHandle(participant.Slug))
+				if _, err := tx.Exec(ctx, `INSERT INTO task_swarm_members(id,org_id,task_id,profile_id,handle,role,status,brief,supervisor_id) VALUES($1,$2,$3,$4,$5,'worker','idle',$6,$7)`, id, orgID, taskID, participant.ID, peerHandle, in.initialTeam.Instructions, memberID); err != nil {
+					return err
+				}
+				*in.initialIDs = append(*in.initialIDs, id)
+			}
+		}
+		if in.SupervisorID != "" && !in.Persistent {
 			if _, err := tx.Exec(ctx, `INSERT INTO swarm_delegations(org_id,task_id,supervisor_id,worker_id,brief,output_schema,source_assignment,destination_machine,caller_user_id,caller_is_admin) VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,'')::uuid,$8,NULLIF($9,'')::uuid,$10)`, orgID, taskID, in.SupervisorID, memberID, in.Brief, in.OutputSchema, in.SourceAssignment, in.DestinationMachine, strings.TrimSpace(in.CallerUserID), in.CallerIsAdmin); err != nil {
 				return err
 			}

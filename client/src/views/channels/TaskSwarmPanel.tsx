@@ -101,7 +101,7 @@ export function TaskReviewBar({ task, swarm }: { task: ChannelTask; swarm: TaskS
   const scopes = [
     { id: "lead", label: "Lead only" },
     { id: "task", label: "Entire task" },
-    ...eligible.filter((m) => m.role === "worker").map((m) => ({ id: m.id, label: `Worker · @${m.handle}` })),
+    ...eligible.filter((m) => m.role === "worker").map((m) => ({ id: m.id, label: `Participant · @${m.handle}` })),
   ];
   const reviewable = task.status === "needs_review";
   if (!steering && !reviewable && !assignments.length && !revisions.length) return null;
@@ -454,14 +454,14 @@ export function TaskSwarmRoster({
         handle: workerHandle.trim() || undefined,
         role: "worker",
         brief: workerBrief.trim(),
-        start: Boolean(workerBrief.trim()),
+        start: true,
       });
       setAddingProfile(null);
       setWorkerHandle("");
       setWorkerBrief("");
       onReload();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not add worker");
+      toast.error(err instanceof Error ? err.message : "Could not add participant");
     } finally {
       setBusy(false);
     }
@@ -521,7 +521,7 @@ export function TaskSwarmRoster({
                   className="h-6 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
                 >
                   <Icon icon={Add01Icon} className="size-3" aria-hidden="true" />
-                  <span>Add worker</span>
+                  <span>Add participant</span>
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="max-h-64 w-56 overflow-y-auto">
@@ -558,7 +558,7 @@ export function TaskSwarmRoster({
             <button
               type="button"
               onClick={() => setAddingProfile(null)}
-              aria-label="Cancel add worker"
+              aria-label="Cancel add participant"
               className="text-muted-foreground hover:text-foreground"
             >
               <Icon icon={Cancel01Icon} className="size-3.5" aria-hidden="true" />
@@ -569,15 +569,15 @@ export function TaskSwarmRoster({
             value={workerHandle}
             onChange={(e) => setWorkerHandle(e.target.value)}
             placeholder="Handle (optional, e.g. worker-1)"
-            aria-label="Worker handle"
+            aria-label="Participant handle"
             className="w-full border-0 bg-transparent text-xs text-foreground placeholder:text-muted-foreground shadow-none outline-none"
           />
           <textarea
             rows={2}
             value={workerBrief}
             onChange={(e) => setWorkerBrief(e.target.value)}
-            placeholder="Brief / slice for this worker (leave blank to add idle)…"
-            aria-label="Worker brief"
+            placeholder="Optional instructions for this participant…"
+            aria-label="Participant brief"
             className="w-full resize-none border-0 bg-transparent text-xs leading-relaxed text-foreground placeholder:text-muted-foreground shadow-none outline-none"
           />
           <div className="flex justify-end">
@@ -588,7 +588,7 @@ export function TaskSwarmRoster({
               onClick={() => void handleSpawnWorker()}
               className="h-6 px-2.5 text-xs"
             >
-              {workerBrief.trim() ? "Spawn & start" : "Add to roster"}
+              Add to task
             </Button>
           </div>
         </div>
@@ -626,7 +626,7 @@ export function TaskSwarmRoster({
 
       {members.length === 0 && !assignedAgentLabel && !addingProfile && (
         <p className="mt-2 text-xs text-muted-foreground/75">
-          No swarm workers yet. Click Add worker to spawn agents onto this task.
+          No participants yet.
         </p>
       )}
 

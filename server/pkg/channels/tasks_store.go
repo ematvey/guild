@@ -959,15 +959,16 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 		if resolvedSwarm.LeadProfileID == nil || !hasOtherParticipant(*resolvedSwarm.LeadProfileID, resolvedSwarm.ParticipantProfileIDs) {
 			return nil, errBadRequest("Assign an individual agent or choose a swarm with at least two agents.")
 		}
-		leadID := strings.TrimSpace(*resolvedSwarm.LeadProfileID)
-		if !isAdmin && strings.TrimSpace(userID) != "" {
-			if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, leadID, ""); err != nil {
-				return nil, err
+		for _, pid := range append([]string{*resolvedSwarm.LeadProfileID}, resolvedSwarm.ParticipantProfileIDs...) {
+			if !isAdmin && userID != "" {
+				if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, pid, ""); err != nil {
+					return nil, err
+				}
 			}
-		}
-		if actorProfID := strings.TrimSpace(in.ActorProfileID); actorProfID != "" {
-			if err := s.CanProfileInvoke(ctx, orgID, actorProfID, leadID, ""); err != nil {
-				return nil, err
+			if actor := strings.TrimSpace(in.ActorProfileID); actor != "" {
+				if err := s.CanProfileInvoke(ctx, orgID, actor, pid, ""); err != nil {
+					return nil, err
+				}
 			}
 		}
 		resolvedID := resolvedSwarm.ID
@@ -1363,15 +1364,16 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			if resolvedSwarm.LeadProfileID == nil || !hasOtherParticipant(*resolvedSwarm.LeadProfileID, resolvedSwarm.ParticipantProfileIDs) {
 				return nil, errBadRequest("Assign an individual agent or choose a swarm with at least two agents.")
 			}
-			leadID := strings.TrimSpace(*resolvedSwarm.LeadProfileID)
-			if !isAdmin && strings.TrimSpace(userID) != "" {
-				if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, leadID, ""); err != nil {
-					return nil, err
+			for _, pid := range append([]string{*resolvedSwarm.LeadProfileID}, resolvedSwarm.ParticipantProfileIDs...) {
+				if !isAdmin && userID != "" {
+					if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, pid, ""); err != nil {
+						return nil, err
+					}
 				}
-			}
-			if actorProfID := strings.TrimSpace(patch.ActorProfileID); actorProfID != "" {
-				if err := s.CanProfileInvoke(ctx, orgID, actorProfID, leadID, ""); err != nil {
-					return nil, err
+				if actor := strings.TrimSpace(patch.ActorProfileID); actor != "" {
+					if err := s.CanProfileInvoke(ctx, orgID, actor, pid, ""); err != nil {
+						return nil, err
+					}
 				}
 			}
 			resolvedID := resolvedSwarm.ID
@@ -1525,25 +1527,6 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 					return err
 				}
 			}
-		}
-		if patch.Status != nil && *patch.Status == "done" {
-			var pending bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM swarm_delegations d WHERE task_id=$1 AND org_id=$2 AND acknowledged_at IS NULL
- AND (outcome IS DISTINCT FROM 'cancelled' OR EXISTS (SELECT 1 FROM task_swarm_members m WHERE m.id=d.supervisor_id AND m.status <> 'done'))) OR EXISTS(SELECT 1 FROM active_swarm_children WHERE task_id=$1 AND org_id=$2)`, taskID, orgID).Scan(&pending); err != nil {
-				return err
-			}
-			if pending {
-				return errBadRequest("wait for and acknowledge outstanding assignments before closing the task")
-			}
-		}
-		if patch.Status != nil && (*patch.Status == "needs_review" || *patch.Status == "done") {
-			if err := checkWork(ctx, tx, taskID); err != nil {
-				return err
-			}
-			if err := checkArtifacts(ctx, tx, taskID); err != nil {
-				return err
-			}
-
 		}
 		t, err := scanChannelTask(tx.QueryRow(ctx,
 			`UPDATE channel_tasks

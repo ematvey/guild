@@ -89,8 +89,12 @@ func TestSharedArtifacts(t *testing.T) {
 		_, err := s.UpdateTaskByID(ctx, org, user, false, task.ID, channels.UpdateTaskPatch{Status: &status})
 		return err
 	}
-	if err := review(); err == nil {
-		t.Fatal("replacement hid an unresolved dispute from review")
+	if err := review(); err != nil {
+		t.Fatal(err)
+	}
+	active := "in_progress"
+	if _, err := s.UpdateTaskByID(ctx, org, user, false, task.ID, channels.UpdateTaskPatch{Status: &active}); err != nil {
+		t.Fatal(err)
 	}
 	resolve := input{Action: "resolve_dispute", ID: pending.Disputes[0].ID, Revision: 1, Body: "Excluded trials", Evidence: "Paid ledger"}
 	act(lead.ID, resolve, nil)

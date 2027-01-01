@@ -6,4 +6,4 @@ type CollaborationInput struct {
 	DependsOn                                                   []string
 }
 
-const sharedWorkInstructions = "Use task_swarm_post for updates and task_swarm_collaborate for shared work, artifacts and decisions. Explain important decisions in the task timeline. Complete claimed work and resolve disputes before review."
+const sharedWorkInstructions = "Share plans, findings and blockers with task_swarm_post. Coordinate directly with peers by @handle. End your turn when waiting. You remain available for messages."

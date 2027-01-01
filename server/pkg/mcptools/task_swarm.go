@@ -32,8 +32,8 @@ type TaskSwarmStore interface {
 }
 
 func taskSwarmToolDefinitions() []toolDefinition {
-	return []toolDefinition{collaborationTool(),
-		{Name: "task_swarm_assignment", Description: "Ask a human by posting a public task question with action ask, assignment_id and brief. List your open assignments and child results. Submit result by assignment_id, acknowledge a child result by assignment_id after reading, or continue an acknowledged worker by handle with a new brief. Submit before ending your final turn. Wait for and acknowledge children before submitting.",
+	return []toolDefinition{
+		{Name: "task_swarm_assignment", Description: "Ask a human by posting a public task question with action ask, assignment_id and brief. List your open assignments and child results. Submit result by assignment_id, acknowledge a child result by assignment_id after reading, or continue an acknowledged worker by handle with a new brief. Only use this for an explicit assignment ID.",
 			InputSchema: map[string]any{"type": "object", "required": []string{"task_id", "action"}, "properties": map[string]any{
 				"task_id": map[string]any{"type": "string"}, "action": map[string]any{"type": "string", "enum": []string{"list", "submit", "acknowledge", "continue", "ask"}},
 				"assignment_id": map[string]any{"type": "string"}, "result": map[string]any{}, "handle": map[string]any{"type": "string"}, "brief": map[string]any{"type": "string"}, "output_schema": map[string]any{"type": "object"},
@@ -54,7 +54,7 @@ func taskSwarmToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "task_swarm_spawn_worker",
-			Description: "Spawn a new worker agent into a Task's Swarm Roster and start it asynchronously with a brief. IMPORTANT: After spawning worker(s), end your turn immediately without sleeping or polling — Guild will automatically wake you when the worker finishes or posts.",
+			Description: "Lead only. Add another persistent teammate to the task. Existing teammates are already working independently.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"task_id", "brief"},
@@ -248,6 +248,9 @@ func (h *Handler) callTaskSwarmSpawnWorker(ctx context.Context, actor *ActorIden
 
 	var supervisor string
 	if callerMember != nil {
+		if callerMember.Role != channels.SwarmRoleLead {
+			return toolError("Only the lead can add teammates. Use spawn_subagent for temporary help.")
+		}
 		supervisor = callerMember.ID
 	} else if actor.ProfileID != "" {
 		return toolError("agent must be bound to this task")
@@ -265,7 +268,7 @@ func (h *Handler) callTaskSwarmSpawnWorker(ctx context.Context, actor *ActorIden
 	}
 	title := strings.TrimSpace(strArg(args, "title"))
 	member, err := h.deps.TaskSwarm.AddSwarmMember(ctx, actor.OrgID, taskID, channels.AddSwarmMemberInput{
-		SourceAssignment: strArg(args, "source_assignment"), DestinationMachine: strArg(args, "destination_machine"), WorktreeBase: strArg(args, "worktree_base"),
+		Persistent: schema == nil && strArg(args, "source_assignment") == "", SourceAssignment: strArg(args, "source_assignment"), DestinationMachine: strArg(args, "destination_machine"), WorktreeBase: strArg(args, "worktree_base"),
 		SupervisorID:  supervisor,
 		OutputSchema:  schema,
 		CallerUserID:  actor.UserID,
@@ -297,7 +300,7 @@ func (h *Handler) callTaskSwarmSpawnWorker(ctx context.Context, actor *ActorIden
 	return toolJSON(map[string]any{
 		"member":     member,
 		"started":    h.deps.SwarmDispatch != nil,
-		"async_hint": "Worker started asynchronously. End your turn now without polling or sleeping; Guild will automatically wake you when the worker reports back.",
+		"async_hint": "Teammate started. Coordinate directly using task_swarm_post.",
 	})
 }
 

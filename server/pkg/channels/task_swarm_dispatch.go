@@ -123,6 +123,9 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		return
 	}
 	if !ok {
+		if msg != nil && d.deliverLive(ctx, ev.OrgID, task.ID, *member, *msg) {
+			return
+		}
 		marked, markErr := d.store.MarkSwarmMemberPendingWakeupWithCaller(ctx, ev.OrgID, ev.TaskID, member.ID, triggerNote, ev.CallerUserID, ev.CallerIsAdmin)
 		if markErr != nil {
 			d.logger.Warn("swarm dispatch: mark pending wakeup failed", "task_id", ev.TaskID, "member_id", member.ID, "err", markErr)
@@ -285,7 +288,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		if member.Role == SwarmRoleLead {
 			b.WriteString("- As Lead, you may spawn workers with task_swarm_spawn_worker(task_id, profile_slug, handle, brief, title) and call channel_task_update(task_id, status) to move the task to blocked, needs_review, or done when converged.\n")
 		} else {
-			b.WriteString("- Share dead ends or blockers early with peers via DM or board post, and submit your assignment with task_swarm_assignment when complete. For unassigned work use task_swarm_set_status.\n")
+			b.WriteString("- Work alongside your teammates. Use spawn_subagent for temporary help when available.\n")
 		}
 		b.WriteString("- If no further action is needed, stay concise and do not spam the board.\n")
 	}
@@ -478,9 +481,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	var postedMsg *TaskComment
 	if ev.PostFinalText && !d.store.HasAgentCommentSince(postCtx, ev.OrgID, task.ID, member.ProfileID, member.ID, runStartedAt) {
 		bodyToPost := replyBody
-		if bodyToPost == "" && member.Role != SwarmRoleLead {
-			bodyToPost = fmt.Sprintf("@%s finished its turn without posting a text summary.", member.Handle)
-		}
+
 		if bodyToPost != "" {
 			if runes := []rune(bodyToPost); len(runes) > maxTaskCommentRunes-128 {
 				head := string(runes[:(maxTaskCommentRunes-128)/3])
@@ -531,7 +532,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 						break // Already woken via @mention or DM in this turn.
 					}
 					leadID := m.ID
-					trigger := fmt.Sprintf("Worker @%s completed its turn. Review its findings on the Task Message Board, delegate verification if needed, or update task status (blocked / needs_review / done).", member.Handle)
+					trigger := fmt.Sprintf("@%s finished a turn. Review any new findings in the task conversation.", member.Handle)
 					msgCopy := postedMsg
 					if msgCopy == nil {
 						msgCopy = d.store.LatestMemberCommentSince(postCtx, ev.OrgID, task.ID, member.ID, m.ID, runStartedAt)
@@ -677,56 +678,28 @@ func (d *AgentDispatcher) WakeSwarmPeersForMessage(ctx context.Context, orgID, t
 		senderID = *msg.SenderMemberID
 	}
 
-	// Case 1: Direct peer-to-peer DM wakes only the recipient.
-	// Never auto-echo DM replies onto the public board; the recipient uses
-	// task_swarm_post(recipient=...) for private replies or public posts explicitly.
-	if msg.RecipientMemberID != nil && *msg.RecipientMemberID != "" {
-		targetID := *msg.RecipientMemberID
-		if targetID == senderID {
-			return
-		}
-		msgCopy := msg
-		go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
-			OrgID:          orgID,
-			TaskID:         taskID,
-			MemberID:       targetID,
-			CallerUserID:   callerUserID,
-			CallerIsAdmin:  callerIsAdmin,
-			TriggerMessage: &msgCopy,
-			PostFinalText:  false,
-		})
-		return
-	}
-
-	// Case 2: Public board post wakes any explicitly @handle-mentioned peer swarm members,
-	// ignoring @handles that only appear inside inline code backticks or fenced code blocks.
-	strippedBody := stripMarkdownCode(msg.Body)
-	if !strings.Contains(strippedBody, "@") {
-		return
-	}
-	seen := make(map[string]struct{})
+	body := stripMarkdownCode(msg.Body)
 	for _, m := range swarm.Members {
 		if m.ID == senderID || m.Status == SwarmStatusPaused || m.Status == SwarmStatusDone {
 			continue
 		}
-		if _, dup := seen[m.ID]; dup {
+		direct := msg.RecipientMemberID != nil || msg.RecipientHandle != ""
+		if direct && (msg.RecipientMemberID == nil || *msg.RecipientMemberID != m.ID) {
 			continue
 		}
-		if bodyMentionsToken(strippedBody, m.Handle) {
-			seen[m.ID] = struct{}{}
-			msgCopy := msg
-			targetID := m.ID
-			go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
-				OrgID:          orgID,
-				TaskID:         taskID,
-				MemberID:       targetID,
-				CallerUserID:   callerUserID,
-				CallerIsAdmin:  callerIsAdmin,
-				TriggerMessage: &msgCopy,
-				PostFinalText:  m.Role != SwarmRoleLead,
-			})
+		addressed := direct || bodyMentionsToken(body, m.Handle)
+		if !addressed && m.Status != SwarmStatusWorking {
+			continue
 		}
+		go func(m TaskSwarmMember) {
+			if !addressed {
+				d.deliverLive(context.Background(), orgID, taskID, m, msg)
+				return
+			}
+			d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{OrgID: orgID, TaskID: taskID, MemberID: m.ID, CallerUserID: callerUserID, CallerIsAdmin: callerIsAdmin, TriggerMessage: &msg, PostFinalText: !direct && m.Role != SwarmRoleLead})
+		}(m)
 	}
+
 }
 
 // matchSwarmMembersInBody returns swarm members whose @handle is explicitly mentioned in body.
@@ -747,4 +720,36 @@ func matchSwarmMembersInBody(body string, members []TaskSwarmMember) []TaskSwarm
 		}
 	}
 	return out
+}
+
+// WithPeerDelivery connects active members to the same durable step boundary
+// used for steering. Idle members read the timeline on their next turn.
+func (d *AgentDispatcher) WithPeerDelivery(send func(context.Context, string, string) error) *AgentDispatcher {
+	d.steerPeer = send
+	return d
+}
+
+func (d *AgentDispatcher) deliverLive(ctx context.Context, org, task string, m TaskSwarmMember, msg TaskComment) bool {
+	if d.steerPeer == nil || m.Status != SwarmStatusWorking || m.ChatID == nil || msg.TaskID != task || msg.Kind != "comment" {
+		return false
+	}
+	if msg.RecipientMemberID != nil && *msg.RecipientMemberID != m.ID || msg.RecipientHandle != "" && msg.RecipientMemberID == nil {
+		return false
+	}
+	if msg.SenderMemberID != nil && *msg.SenderMemberID == m.ID {
+		return false
+	}
+	if d.store.IsProfileSingletonChat(ctx, org, m.ProfileID, *m.ChatID) {
+		return false
+	}
+	sender := msg.AuthorLabel
+	if msg.SenderHandle != "" {
+		sender = "@" + msg.SenderHandle
+	}
+	scope := "Task message"
+	if msg.RecipientMemberID != nil {
+		scope = "Direct message"
+	}
+	text := fmt.Sprintf("%s from %s [%s]: %s", scope, sender, msg.ID, msg.Body)
+	return d.steerPeer(ctx, *m.ChatID, text) == nil
 }

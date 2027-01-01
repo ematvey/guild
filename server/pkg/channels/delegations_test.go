@@ -37,9 +37,7 @@ func TestRecursiveAssignmentSettlement(t *testing.T) {
 		_, err := s.UpdateTaskByID(ctx, org, user, false, task.ID, channels.UpdateTaskPatch{Status: &v})
 		return err
 	}
-	if status("done") == nil {
-		t.Fatal("closed with descendants")
-	}
+	check(status("done"))
 	check(status("blocked"))
 	check(status("in_progress"))
 	list := func(id, want string) {

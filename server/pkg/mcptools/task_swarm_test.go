@@ -131,10 +131,11 @@ func TestTaskSwarmMCPTools(t *testing.T) {
 	spawnResp := callRPC("tools/call", map[string]any{
 		"name": "task_swarm_spawn_worker",
 		"arguments": map[string]any{
-			"task_id":      task.ID,
-			"profile_slug": "pi-worker",
-			"handle":       "pi-alpha",
-			"brief":        "Analyze kernel latency",
+			"task_id":       task.ID,
+			"profile_slug":  "pi-worker",
+			"handle":        "pi-alpha",
+			"brief":         "Analyze kernel latency",
+			"output_schema": map[string]any{"type": "object"},
 		},
 	})
 	if spawnResp["result"].(map[string]any)["isError"] == true {

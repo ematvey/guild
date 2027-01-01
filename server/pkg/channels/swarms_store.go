@@ -33,7 +33,7 @@ type SwarmProfileSummary struct {
 }
 
 // AgentSwarm is a reusable org-level composition of agents with a designated
-// Swarm Lead and a list of Participant agents the lead can spawn on demand.
+// Swarm Lead and a list of participant instances that start together.
 type AgentSwarm struct {
 	ID                    string                `json:"id"`
 	OrgID                 string                `json:"org_id"`
@@ -173,7 +173,7 @@ func normalizeParticipantProfileIDs(ids []string) ([]string, error) {
 	if len(ids) == 0 {
 		return []string{}, nil
 	}
-	seen := make(map[string]struct{}, len(ids))
+	// Each occurrence requests a separate participant session.
 	out := make([]string, 0, len(ids))
 	for _, raw := range ids {
 		id := strings.TrimSpace(raw)
@@ -183,10 +183,6 @@ func normalizeParticipantProfileIDs(ids []string) ([]string, error) {
 		if !crypto.IsUUID(id) {
 			return nil, errBadRequest("invalid participant_profile_id: " + id)
 		}
-		if _, dup := seen[id]; dup {
-			continue
-		}
-		seen[id] = struct{}{}
 		out = append(out, id)
 	}
 	return out, nil

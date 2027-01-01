@@ -61,6 +61,7 @@ type HeadlessRunner interface {
 // AgentDispatcher resolves @Profile mentions in channel messages, builds speaker-attributed
 // channel/thread context, executes hosted Profile runs, and posts replies back in-thread.
 type AgentDispatcher struct {
+	steerPeer       func(context.Context, string, string) error
 	store           *Store
 	listProfiles    ProfileLister
 	runner          HeadlessRunner
@@ -275,7 +276,7 @@ func FormatSwarmLeadPromptSection(swarm *AgentSwarm, instanceSlug string, leadHa
 		fmt.Fprintf(&b, "\nSwarm instructions:\n%s\n", instr)
 	}
 	if len(swarm.Participants) > 0 {
-		b.WriteString("\nAuthorized Participant agent profiles (spawn via `task_swarm_spawn_worker`, coordinate via `task_swarm_post`, inspect via `task_swarm_read` and `task_swarm_roster`, and update status via `task_swarm_set_status`):\n")
+		b.WriteString("\nParticipant profiles (use task_swarm_roster for live handles, task_swarm_read for history and task_swarm_set_status to pause):\n")
 		for _, p := range swarm.Participants {
 			label := strings.TrimSpace(p.Label)
 			if label == "" {
@@ -289,11 +290,7 @@ func FormatSwarmLeadPromptSection(swarm *AgentSwarm, instanceSlug string, leadHa
 		}
 	}
 
-	b.WriteString("\nAs the task-specific Swarm Lead, keep your own thread focused on coordination, planning, and synthesis. Delegate any heavy work — implementation, coding, training, benchmarking, or independent verification — into specialist participant threads via `task_swarm_spawn_worker` rather than performing heavy execution directly in your own thread.\n")
-	b.WriteString("Never use native harness subagent tools; all delegation must go through Guild's `task_swarm_spawn_worker` so every participant is tracked in the task's Swarm roster.\n")
-	b.WriteString("\nAsynchronous turn discipline (CRITICAL):\n")
-	b.WriteString("- `task_swarm_spawn_worker` starts workers asynchronously. After spawning worker(s), **end your turn immediately** with a brief status note — NEVER run `sleep` or poll `task_swarm_read`/`task_swarm_roster` in a loop waiting for workers. Guild wakes you on submitted results. Use task_swarm_assignment to list and acknowledge each child result before closing the task.\n")
-	b.WriteString("- To transition the Task itself (`done`, `blocked`, `needs_review`), call `channel_task_update(task_id, status=...)` (`task_swarm_set_status` only updates an individual swarm member's status).\n")
+	b.WriteString("\nYour team starts together. Coordinate through task_swarm_post, work directly and use spawn_subagent for temporary help when available. Only the lead can add persistent teammates with task_swarm_spawn_worker. Use channel_task_update to report the outcome.\n")
 	return b.String()
 }
 
@@ -455,7 +452,7 @@ func (d *AgentDispatcher) dispatchCoordinatorFeedback(ctx context.Context, ev Ta
 // HandleTaskAutoDispatch routes task creation/status transitions to any Agent
 // Profile listening on the board column (evaluating WorkflowRules when present
 // and falling back to legacy listener_profile_ids), routes Swarm assignments
-// to a fresh task-specific Swarm Lead, notifies the originating Coordinator
+// to a fresh task-specific roster, notifies the originating Coordinator
 // when a task reaches blocked/needs_review/done, and routes direct profile
 // assignments straight into that agent's inbox — with self-trigger loop prevention.
 func (d *AgentDispatcher) HandleTaskAutoDispatch(ctx context.Context, ev TaskAutoDispatchEvent) {
@@ -490,7 +487,7 @@ func (d *AgentDispatcher) HandleTaskAutoDispatch(ctx context.Context, ev TaskAut
 		projectID = strings.TrimSpace(*ev.Task.ProjectID)
 	}
 
-	// Swarm assignment: dispatch a fresh, task-specific (non-persistent) Swarm Lead
+	// Swarm assignment: start the task-specific roster
 	// when needed, then continue evaluating column workflow rules so status-transition
 	// actions (e.g. an independent reviewer on needs_review) still run.
 	dispatchedSwarmLeadProfileID := ""
@@ -524,7 +521,9 @@ func (d *AgentDispatcher) HandleTaskAutoDispatch(ctx context.Context, ev TaskAut
 						// registering the member and formatting the prompt so prompt, DB handle,
 						// and chats.title agree from the very start.
 						leadHandle := d.store.AllocateProfileInstanceHandle(ctx, ev.OrgID, leadCandidate.ID, leadCandidate.Slug)
+						var peers []string
 						leadMember, addErr := d.store.AddSwarmMember(ctx, ev.OrgID, ev.Task.ID, AddSwarmMemberInput{
+							initialTeam: swarm, initialIDs: &peers,
 							ProfileID: leadCandidate.ID,
 							Handle:    leadHandle,
 							Role:      SwarmRoleLead,
@@ -571,6 +570,9 @@ func (d *AgentDispatcher) HandleTaskAutoDispatch(ctx context.Context, ev TaskAut
 							memberCopy := leadMember
 							dispatchedSwarmLeadProfileID = leadCandidate.ID
 							go d.handleTaskRunWithContext(context.Background(), runEv, nil, &swarmCopy, &memberCopy)
+							for _, id := range peers {
+								go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{OrgID: ev.OrgID, TaskID: taskToRun.ID, MemberID: id, CallerUserID: ev.CallerUserID, CallerIsAdmin: ev.CallerIsAdmin, PostFinalText: true})
+							}
 						}
 					}
 				}
@@ -896,6 +898,11 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 	prompt := FormatTaskRunPrompt(chName, chTopic, channelID, projectID, profileName, ev.Task, rule, swarm, leadHandle)
 	if swarm != nil {
 		prompt += "\n" + sharedWorkInstructions
+		if roster, err := d.store.GetTaskSwarmInternal(runCtx, ev.OrgID, ev.Task.ID); err == nil {
+			for _, peer := range roster.Members {
+				prompt += fmt.Sprintf("\n@%s (%s)", peer.Handle, peer.Role)
+			}
+		}
 	}
 	if leadMember != nil && leadMember.Steering != "" {
 		prompt += "\nHuman steering instructions, in revision order:\n" + leadMember.Steering
@@ -973,12 +980,12 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 	}
 
 	var (
-		leadHadPendingWakeup       bool
-		leadPendingNote            string
-		leadPendingCallerUserID    string
-		leadPendingCallerIsAdmin   bool
-		leadFinalStatus            string
-		leadMemberID               string
+		leadHadPendingWakeup     bool
+		leadPendingNote          string
+		leadPendingCallerUserID  string
+		leadPendingCallerIsAdmin bool
+		leadFinalStatus          string
+		leadMemberID             string
 	)
 	if leadMember != nil {
 		leadMemberID = leadMember.ID
@@ -1139,12 +1146,8 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 	}
 }
 
-// HandleTaskCommentMention routes human messages on a Task Message Board:
-//   - If the task has a Swarm Roster and the comment @mentions specific worker handle(s),
-//     wake ONLY those workers (Design A targeted steering).
-//   - Else if the task has a Swarm Lead and no other org profile is @mentioned,
-//     wake ONLY the Lead (plain human message steers the swarm without waking all workers).
-//   - Otherwise fall back to @Profile mention matching.
+// HandleTaskCommentMention targets explicit handles first. Unaddressed human
+// comments wake the team unless they mention another organization Profile.
 func (d *AgentDispatcher) HandleTaskCommentMention(ctx context.Context, ev TaskCommentTriggerEvent) {
 	if d == nil || d.store == nil || d.runner == nil {
 		return
@@ -1181,12 +1184,24 @@ func (d *AgentDispatcher) HandleTaskCommentMention(ctx context.Context, ev TaskC
 			return
 		}
 		// No explicit swarm handle mentioned: if there is no external @Profile mention,
-		// route plain human steering to the Swarm Lead.
+		// deliver human instructions to the team.
 		externalMatch := false
 		if strings.Contains(ev.Comment.Body, "@") && d.listProfiles != nil {
 			if profiles, perr := d.listProfiles(ctx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin); perr == nil {
 				externalMatch = len(MatchMentionedProfiles(ev.Comment.Body, profiles)) > 0
 			}
+		}
+		if !externalMatch && ev.Comment.AuthorUserID != nil && ev.Comment.AuthorProfileID == nil && len(swarm.Members) > 1 {
+			dispatched := map[string]struct{}{}
+			for _, m := range swarm.Members {
+				if m.Status == SwarmStatusPaused || (m.Status == SwarmStatusDone && m.Role != SwarmRoleLead) {
+					continue
+				}
+				dispatched[m.ProfileID] = struct{}{}
+				go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{OrgID: ev.OrgID, TaskID: ev.TaskID, MemberID: m.ID, CallerUserID: ev.CallerUserID, CallerIsAdmin: ev.CallerIsAdmin, TriggerMessage: &ev.Comment, PostFinalText: true})
+			}
+			d.dispatchCommentWorkflowRules(ctx, ev, dispatched)
+			return
 		}
 		if !externalMatch {
 			for _, m := range swarm.Members {

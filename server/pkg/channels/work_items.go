@@ -14,18 +14,6 @@ import (
 const workSnapshotSQL = `COALESCE((SELECT jsonb_agg(to_jsonb(w) - 'task_id' ORDER BY w.created_at,w.id)
  FROM swarm_work_snapshot w WHERE w.task_id=$1),'[]'::jsonb)`
 
-// The caller holds the Task lock through the status change.
-func checkWork(ctx context.Context, tx pgx.Tx, task string) error {
-	var pending bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM swarm_work WHERE task_id=$1 AND result IS NULL)`, task).Scan(&pending); err != nil {
-		return err
-	}
-	if pending {
-		return errConflict("work_pending", "Complete shared work before requesting review or closing the Task")
-	}
-	return nil
-}
-
 // CollaborateWork serializes discovery, claims and handoffs against Task review.
 // A work owner does not receive supervisory rights over another worker.
 func (s *Store) CollaborateWork(ctx context.Context, org, task, member string, in CollaborationInput) (any, error) {

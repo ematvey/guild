@@ -82,11 +82,11 @@ func TestAgentSwarmsCRUDHydrationAndSlugUniqueness(t *testing.T) {
 	if created.LeadProfile == nil || created.LeadProfile.ID != leadID || created.LeadProfile.Harness != "codex" || created.LeadProfile.RoleSummary != "Coordinates task execution" || created.LeadProfile.ModelRoute != "gpt-5.2" {
 		t.Fatalf("unexpected lead hydration: %+v", created.LeadProfile)
 	}
-	if len(created.ParticipantProfileIDs) != 2 || created.ParticipantProfileIDs[0] != workerID || created.ParticipantProfileIDs[1] != reviewerID {
-		t.Fatalf("expected deduplicated participant IDs, got %v", created.ParticipantProfileIDs)
+	if len(created.ParticipantProfileIDs) != 3 || created.ParticipantProfileIDs[2] != workerID || created.ParticipantProfileIDs[0] != workerID || created.ParticipantProfileIDs[1] != reviewerID {
+		t.Fatalf("expected ordered participant IDs, got %v", created.ParticipantProfileIDs)
 	}
-	if len(created.Participants) != 2 {
-		t.Fatalf("expected 2 hydrated participants, got %d", len(created.Participants))
+	if len(created.Participants) != 3 {
+		t.Fatalf("expected 3 hydrated participants, got %d", len(created.Participants))
 	}
 	if created.Participants[0].Slug != "pi-worker" || created.Participants[0].RuntimeKind != "external_harness" || created.Participants[0].Harness != "pi" || created.Participants[0].ModelRoute != "claude-sonnet-4-5" {
 		t.Fatalf("unexpected participant[0]: %+v", created.Participants[0])
@@ -130,7 +130,7 @@ func TestAgentSwarmsCRUDHydrationAndSlugUniqueness(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListAgentSwarms: %v", err)
 	}
-	if len(listed) != 1 || listed[0].ID != created.ID || listed[0].LeadProfile == nil || len(listed[0].Participants) != 2 {
+	if len(listed) != 1 || listed[0].ID != created.ID || listed[0].LeadProfile == nil || len(listed[0].Participants) != 3 {
 		t.Fatalf("unexpected ListAgentSwarms: %+v", listed)
 	}
 

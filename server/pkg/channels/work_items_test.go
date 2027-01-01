@@ -3,7 +3,7 @@ package channels_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
+
 	"testing"
 
 	"guild.dev/server/pkg/channels"
@@ -78,11 +78,10 @@ func TestSharedWorkDiscoveryAndHandoff(t *testing.T) {
 	if child.State != "blocked" || len(child.DependsOn) != 1 || child.DependsOn[0] != root.ID {
 		t.Fatal(child)
 	}
-	for _, status := range []string{"needs_review", "done"} {
+	for _, status := range []string{"needs_review", "done", "in_progress"} {
 		_, err = s.UpdateTaskByID(ctx, org, user, false, task.ID, channels.UpdateTaskPatch{Status: &status})
-		var api *channels.APIError
-		if !errors.As(err, &api) || api.Code != "work_pending" {
-			t.Fatalf("expected uncompleted work to block %s, got %v", status, err)
+		if err != nil {
+			t.Fatalf("unexpected error moving to %s, got %v", status, err)
 		}
 	}
 	reject(second, input{Action: "work_claim", ID: child.ID})

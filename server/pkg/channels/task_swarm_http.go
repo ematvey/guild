@@ -59,6 +59,7 @@ func (h *Handler) handleAddTaskSwarmMember(w http.ResponseWriter, r *http.Reques
 	// Strip chat_id from public HTTP input so callers cannot attach arbitrary
 	// chats or mutate chats.title on another user's thread.
 	body.ChatID = ""
+	body.Role = SwarmRoleWorker
 	body.CallerUserID = c.UserID
 	body.CallerIsAdmin = c.IsAdmin
 	if err := h.store.CanUserAccessProfile(r.Context(), c.OrgID, c.UserID, c.IsAdmin, body.ProfileID, body.ProfileSlug); err != nil {
