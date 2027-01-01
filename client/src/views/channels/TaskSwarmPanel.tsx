@@ -1,10 +1,7 @@
-// Design A Task Swarm Roster + Review Sign-Off Bar rendered inside ChannelTaskDrawer.
-// Follows DESIGN.md & docs/work-ui.md strictly: zero pill badges, 6px semantic status
-// dots, Hugeicons at 1.85 stroke, FadeText overflow, borderless inputs.
-
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Add01Icon,
+  ArrowDown01Icon,
   ArrowRight02Icon,
   AtIcon,
   Cancel01Icon,
@@ -80,6 +77,11 @@ export function TaskReviewBar({ task, swarm }: { task: ChannelTask; swarm: TaskS
   const [target, setTarget] = useState("");
   const [feedback, setFeedback] = useState("");
   const [base, setBase] = useState<number | null>(null);
+  const feedbackRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (requesting) feedbackRef.current?.focus();
+  }, [requesting, target]);
+
   const review = swarm?.review;
   if (!review) return null;
   const { assignments, revisions, revision } = review;
@@ -96,6 +98,11 @@ export function TaskReviewBar({ task, swarm }: { task: ChannelTask; swarm: TaskS
   );
   const changed = base !== null && revision !== base;
   const steering = eligible.length > 0;
+  const scopes = [
+    { id: "lead", label: "Lead only" },
+    { id: "task", label: "Entire task" },
+    ...eligible.filter((m) => m.role === "worker").map((m) => ({ id: m.id, label: `Worker · @${m.handle}` })),
+  ];
   const reviewable = task.status === "needs_review";
   if (!steering && !reviewable && !assignments.length && !revisions.length) return null;
   async function submit(action: "steer" | "approve" | "request_changes") {
@@ -135,36 +142,61 @@ export function TaskReviewBar({ task, swarm }: { task: ChannelTask; swarm: TaskS
   }
   const input = "w-full rounded-md border-0 bg-muted/50 px-2.5 py-2 text-xs text-foreground outline-none";
   return (
-    <section aria-label="Task direction and evidence" className="space-y-3 text-xs">
+    <section
+      aria-label="Task direction and evidence"
+      className="min-w-0 space-y-3 border-t border-border/50 pt-3 text-xs [overflow-wrap:anywhere]"
+    >
       {assignments.length > 0 && (
-        <div className="space-y-1.5">
-          <h3 className="font-medium">Assignments and evidence</h3>
+        <details open={reviewable} className="space-y-1.5">
+          <summary className="cursor-pointer font-medium">
+            Assignments and evidence{" "}
+            <span className="font-normal tabular-nums text-muted-foreground">
+              · {results.length} of {assignments.length} complete
+            </span>
+          </summary>
           {assignments.map((a) => {
             const source = assignments.find((x) => x.id === a.source_assignment);
             return (
-              <details key={a.id} className="border-b border-border/40 py-1.5">
-                <summary className="cursor-pointer break-words">
-                  <span className="font-medium">@{a.worker}</span> · {a.brief}
-                  <span className="block pl-3.5 text-muted-foreground">
-                    {a.state} · reports to @{a.supervisor}
-                    {source && ` · checks @${source.worker}’s result`}
-                    {a.acknowledged && " · acknowledged"}
+              <details key={a.id} className="group/assignment border-b border-border/40 py-1.5">
+                <summary className="flex cursor-pointer list-none items-start gap-1.5 [&::-webkit-details-marker]:hidden">
+                  <Icon
+                    icon={ArrowRight02Icon}
+                    className="mt-0.5 size-3 shrink-0 text-muted-foreground transition-transform group-open/assignment:rotate-90"
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-baseline gap-2">
+                      <FadeText className="font-medium" title={`@${a.worker}`}>
+                        @{a.worker}
+                      </FadeText>
+                      <span className="shrink-0 text-muted-foreground">{a.state.replaceAll("_", " ")}</span>
+                    </span>
+                    <FadeText className="text-muted-foreground group-open/assignment:whitespace-pre-wrap group-open/assignment:text-foreground">
+                      {a.brief}
+                    </FadeText>
                     {a.stale_since !== null && (
-                      <span className="text-amber-700 dark:text-amber-400"> · Predates revision {a.stale_since}</span>
+                      <span className="text-amber-700 dark:text-amber-400">Predates revision {a.stale_since}</span>
                     )}
                   </span>
                 </summary>
-                <div className="mt-2 space-y-1.5 pl-3.5">
-                  {a.state === "completed" && (
-                    <pre className="whitespace-pre-wrap break-words rounded-md bg-muted/40 p-2 font-sans text-xs leading-relaxed">
-                      {typeof a.result === "string" ? a.result : JSON.stringify(a.result, null, 2)}
-                    </pre>
-                  )}
-                  <p className="break-all text-2xs text-muted-foreground">Assignment {a.id}</p>
+                <div className="mt-2 space-y-1.5 pl-4 leading-relaxed">
+                  <p className="text-muted-foreground" title={`Assignment ${a.id}`}>
+                    Reports to @{a.supervisor}
+                    {source && ` · checks @${source.worker}’s result`}
+                    {a.acknowledged && " · acknowledged"}
+                  </p>
+                  {a.state === "completed" &&
+                    a.result != null &&
+                    (typeof a.result === "string" ? (
+                      <p className="whitespace-pre-wrap">{a.result}</p>
+                    ) : (
+                      <pre className="whitespace-pre-wrap font-mono text-xs">{JSON.stringify(a.result, null, 2)}</pre>
+                    ))}
                   {a.state === "completed" && reviewable && review.can_review && (
                     <Button
                       size="sm"
                       variant="ghost"
+                      className="-ml-2 h-auto max-w-full whitespace-normal px-2 text-left text-xs"
                       disabled={busy}
                       onClick={() => {
                         setTarget(a.id);
@@ -179,13 +211,19 @@ export function TaskReviewBar({ task, swarm }: { task: ChannelTask; swarm: TaskS
               </details>
             );
           })}
-        </div>
+        </details>
       )}
       {revisions.length > 0 && (
-        <div className="space-y-2">
-          <h3 className="font-medium">Direction history</h3>
-          {revisions.map((r, i) => (
-            <details key={r.revision} open={i === 0} className="space-y-1">
+        <details className="space-y-2">
+          <summary className="cursor-pointer font-medium">
+            Direction history{" "}
+            <span className="font-normal tabular-nums text-muted-foreground">
+              · {revisions.length}
+              {queued && " · Delivery pending"}
+            </span>
+          </summary>
+          {revisions.map((r) => (
+            <details key={r.revision} className="space-y-1">
               <summary className="cursor-pointer text-muted-foreground">
                 {r.author} ·{" "}
                 {{ worker: "Worker", lead: "Lead", task: "Entire task", changes: "Changes requested" }[r.scope]} ·
@@ -202,28 +240,39 @@ export function TaskReviewBar({ task, swarm }: { task: ChannelTask; swarm: TaskS
               </p>
             </details>
           ))}
-        </div>
+        </details>
       )}
       {steering && (
         <details className="space-y-2">
           <summary className="cursor-pointer font-medium">Steer work</summary>
-          <select
-            className={input}
-            aria-label="Instruction scope"
-            disabled={busy}
-            value={recipient}
-            onChange={(e) => setRecipient(e.target.value)}
-          >
-            <option value="lead">Lead only</option>
-            <option value="task">Entire task</option>
-            {eligible
-              .filter((m) => m.role === "worker")
-              .map((m) => (
-                <option value={m.id} key={m.id}>
-                  Worker · @{m.handle}
-                </option>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="-ml-1.5 h-7 max-w-full gap-1 px-1.5 text-xs"
+                aria-label="Instruction scope"
+                disabled={busy}
+              >
+                <FadeText>{scopes.find((scope) => scope.id === recipient)?.label ?? "Choose recipient"}</FadeText>
+                <Icon icon={ArrowDown01Icon} className="size-3 text-muted-foreground" aria-hidden="true" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="max-h-64 w-56 overflow-y-auto">
+              {scopes.map((scope) => (
+                <DropdownMenuItem key={scope.id} onSelect={() => setRecipient(scope.id)}>
+                  <FadeText title={scope.label}>{scope.label}</FadeText>
+                  {recipient === scope.id && (
+                    <Icon
+                      icon={CheckmarkCircle02Icon}
+                      className="ml-auto size-3.5 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                  )}
+                </DropdownMenuItem>
               ))}
-          </select>
+            </DropdownMenuContent>
+          </DropdownMenu>
           <p className="text-muted-foreground">
             {active.length
               ? active.map((m) => `@${m.handle}${m.status === "paused" ? " (paused)" : ""}`).join(", ")
@@ -278,6 +327,7 @@ export function TaskReviewBar({ task, swarm }: { task: ChannelTask; swarm: TaskS
               )}
               {(requesting || outdated.length > 0) && (
                 <textarea
+                  ref={feedbackRef}
                   aria-label="Review feedback"
                   rows={2}
                   className={input}
@@ -585,8 +635,8 @@ export function TaskSwarmRoster({
           {members.map((m) => {
             const question = openDecisions?.find((decision) => decision.worker_handle === m.handle);
             const metaParts = [
-              m.role,
               question ? "Awaiting decision" : swarmStatusLabel(m.status),
+              m.role,
               question && m.status === "paused" ? "paused" : null,
               m.model_override || m.model_route,
               m.harness,
@@ -598,8 +648,14 @@ export function TaskSwarmRoster({
                     aria-hidden="true"
                     className={`size-1.5 shrink-0 rounded-full ${question ? "bg-amber-500" : swarmStatusDotClass(m.status)}`}
                   />
-                  <span className="shrink-0 font-medium text-foreground">@{m.handle}</span>
-                  <FadeText className="min-w-0 flex-1 text-muted-foreground">{metaParts.join(" · ")}</FadeText>
+                  <div className="min-w-0 flex-1">
+                    <FadeText className="font-medium text-foreground" title={`@${m.handle}`}>
+                      @{m.handle}
+                    </FadeText>
+                    <FadeText className="text-muted-foreground" title={metaParts.join(" · ")}>
+                      {metaParts.join(" · ")}
+                    </FadeText>
+                  </div>
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1">

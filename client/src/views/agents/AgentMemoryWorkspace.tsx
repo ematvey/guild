@@ -80,7 +80,6 @@ export function AgentMemoryWorkspace({
 }) {
   const [filter, setFilter] = useState("");
   const [localSelectedPath, setLocalSelectedPath] = useState<string | null>(null);
-  const [draftContent, setDraftContent] = useState("");
   const [localMode, setLocalMode] = useState<ViewMode>("preview");
   const [savingFile, setSavingFile] = useState(false);
 
@@ -107,9 +106,8 @@ export function AgentMemoryWorkspace({
     [onChangeViewMode],
   );
 
-  // Retain unsaved drafts per file ID when switching between memory notes so
-  // navigating away and back never silently discards edits.
-  const dirtyDraftsByIdRef = useRef<Map<string, string>>(new Map());
+  // A draft keeps the revision it was based on, even while a different note is open.
+  const [drafts, setDrafts] = useState<Map<string, { original: AgentMemoryFile; content: string }>>(() => new Map());
 
   const [deleteTarget, setDeleteTarget] = useState<AgentMemoryFile | null>(null);
   const [deletingFile, setDeletingFile] = useState(false);
@@ -150,55 +148,43 @@ export function AgentMemoryWorkspace({
     return sortedFiles[0] ?? null;
   }, [files, sortedFiles, selectedPath]);
 
-  // Sync draft when switching files or receiving fresh server content while clean.
-  // Never overwrite an unsaved local draft when live workspace_sync updates arrive.
-  const draftContentRef = useRef(draftContent);
-  draftContentRef.current = draftContent;
-  const lastLoadedRef = useRef<{ id: string; path: string; content: string } | null>(null);
-  useEffect(() => {
-    if (!activeFile) {
-      lastLoadedRef.current = null;
-      setDraftContent("");
-      return;
-    }
-    const prev = lastLoadedRef.current;
-    if (!prev || prev.id !== activeFile.id || prev.path !== activeFile.path) {
-      if (prev && draftContentRef.current !== prev.content) {
-        dirtyDraftsByIdRef.current.set(prev.id, draftContentRef.current);
-      }
-      const restored = dirtyDraftsByIdRef.current.get(activeFile.id);
-      setDraftContent(restored !== undefined ? restored : activeFile.content);
-      lastLoadedRef.current = { id: activeFile.id, path: activeFile.path, content: activeFile.content };
-      return;
-    }
-    if (prev.content !== activeFile.content) {
-      if (draftContentRef.current === prev.content) {
-        dirtyDraftsByIdRef.current.delete(activeFile.id);
-        setDraftContent(activeFile.content);
-      }
-      lastLoadedRef.current = { id: activeFile.id, path: activeFile.path, content: activeFile.content };
-    }
-  }, [activeFile?.id, activeFile?.path, activeFile?.content]);
-
+  const draft = activeFile ? drafts.get(activeFile.id) : undefined;
+  const draftContent = draft?.content ?? activeFile?.content ?? "";
   const isDirty = Boolean(activeFile && draftContent !== activeFile.content);
+  const stale = isDirty && draft?.original.updated_at !== activeFile?.updated_at;
 
-  const editingVersion = useRef<AgentMemoryFile | null>(null);
-  if (!isDirty || editingVersion.current?.id !== activeFile?.id) editingVersion.current = activeFile;
-  const stale = isDirty && editingVersion.current?.updated_at !== activeFile?.updated_at;
+  function setDraftContent(content: string) {
+    if (!activeFile) return;
+    setDrafts((current) => {
+      const next = new Map(current);
+      if (content === activeFile.content) next.delete(activeFile.id);
+      else next.set(activeFile.id, { original: current.get(activeFile.id)?.original ?? activeFile, content });
+      return next;
+    });
+  }
+
+  // Only the synced version can confirm a save. Keep any edits made while the request ran.
+  useEffect(() => {
+    setDrafts((current) => {
+      let next = current;
+      for (const file of files) {
+        if (current.get(file.id)?.content !== file.content) continue;
+        if (next === current) next = new Map(current);
+        next.delete(file.id);
+      }
+      return next;
+    });
+  }, [files]);
+
   const handleSave = useCallback(async () => {
     if (!isAdmin || !activeFile || !isDirty || savingFile || stale) return;
-    const savedId = activeFile.id;
-    const submittedContent = draftContent;
     setSavingFile(true);
     try {
-      await onSaveFile(activeFile.path, submittedContent, activeFile.title, editingVersion.current ?? activeFile);
-      if (dirtyDraftsByIdRef.current.get(savedId) === submittedContent) {
-        dirtyDraftsByIdRef.current.delete(savedId);
-      }
+      await onSaveFile(activeFile.path, draftContent, activeFile.title, draft?.original);
     } finally {
       setSavingFile(false);
     }
-  }, [isAdmin, activeFile, isDirty, savingFile, onSaveFile, draftContent, stale]);
+  }, [isAdmin, activeFile, isDirty, savingFile, onSaveFile, draftContent, draft, stale]);
 
   // Cmd+S / Ctrl+S inside the memory workspace saves the active memory file.
   const handleWorkspaceKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -220,7 +206,11 @@ export function AgentMemoryWorkspace({
       const path = deleteTarget.path;
       const deletedId = deleteTarget.id;
       await onDeleteFile(path);
-      dirtyDraftsByIdRef.current.delete(deletedId);
+      setDrafts((current) => {
+        const next = new Map(current);
+        next.delete(deletedId);
+        return next;
+      });
       if (selectedPath === path) {
         setSelectedPath(null);
       }
@@ -251,11 +241,7 @@ export function AgentMemoryWorkspace({
       </div>
 
       {isAdmin && (
-        <p className="text-xs text-muted-foreground">
-          {stale
-            ? "This note changed while you were editing. Copy your draft, then revert to review the new version."
-            : "Saved notes apply to this agent across tasks. Anyone with access to the agent can read them."}
-        </p>
+        <p className="text-sm text-muted-foreground">Anyone with access to this agent can read its saved notes.</p>
       )}
       <div className="flex min-h-[480px] flex-col overflow-hidden rounded-lg border border-border/50 bg-background md:h-[580px] md:flex-row">
         {/* Left pane: File tree, filter, Dreaming status */}
@@ -391,8 +377,16 @@ export function AgentMemoryWorkspace({
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {activeFile ? (
             <>
+              {stale && (
+                <p
+                  role="status"
+                  className="border-b border-border/40 px-3.5 py-2 text-sm text-amber-700 dark:text-amber-300"
+                >
+                  This note changed elsewhere. Copy your draft before reverting to the latest version.
+                </p>
+              )}
               {/* Document header */}
-              <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border/40 px-3.5">
+              <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/40 px-3.5 py-1.5">
                 <div className="flex min-w-0 items-center gap-2">
                   <FadeText className="font-mono text-xs font-medium text-foreground">{activeFile.path}</FadeText>
                   {isDirty && (
@@ -408,7 +402,7 @@ export function AgentMemoryWorkspace({
                   )}
                 </div>
 
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="flex min-w-0 flex-wrap items-center gap-1">
                   {isAdmin && (
                     <div
                       role="tablist"

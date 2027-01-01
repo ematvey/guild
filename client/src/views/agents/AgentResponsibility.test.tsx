@@ -34,8 +34,8 @@ it("shows only this profile's schedules, leaves other triggers active and uses a
       onSponsor={onSponsor}
     />,
   );
-  await screen.findByRole("option", { name: "Alice" });
-  fireEvent.change(screen.getByLabelText("Sponsor"), { target: { value: "alice" } });
+  fireEvent.keyDown(screen.getByLabelText("Sponsor"), { key: "Enter" });
+  fireEvent.click(await screen.findByRole("option", { name: "Alice" }));
   expect(onSponsor).toHaveBeenCalledWith("alice");
   expect(screen.queryByText("Other")).toBeNull();
   expect(screen.queryByText("Default")).toBeNull();

@@ -18,7 +18,10 @@ export function TaskSharedWork({ swarm }: { swarm: TaskSwarmState }) {
   const disputes = artifacts.flatMap((a) => a.disputes ?? []).filter((d) => !d.resolved_at).length;
   if (!work.length && !artifacts.length) return null;
   return (
-    <section aria-label="Shared work" className="space-y-3 border-t border-border/50 py-3 text-xs leading-relaxed">
+    <section
+      aria-label="Shared work"
+      className="min-w-0 space-y-3 border-t border-border/50 pt-3 text-xs leading-relaxed [overflow-wrap:anywhere]"
+    >
       {work.length > 0 && (
         <div>
           <h3 className="mb-1 font-medium">

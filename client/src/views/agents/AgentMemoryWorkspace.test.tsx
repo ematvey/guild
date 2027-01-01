@@ -81,3 +81,36 @@ describe("AgentMemoryWorkspace", () => {
     expect((screen.getByLabelText("Edit MEMORY.md") as HTMLTextAreaElement).value).toBe("Agent B baseline");
   });
 });
+
+it("keeps the original revision when a draft is reopened after a remote edit", () => {
+  const original = makeFile({});
+  const other = makeFile({ id: "file-b", path: "other.md", content: "Second note" });
+  const props = {
+    files: [original, other],
+    dreamRuns: [],
+    lastDreamAt: null,
+    loading: false,
+    dreaming: false,
+    isAdmin: true,
+    viewMode: "edit" as const,
+    onSaveFile: vi.fn(),
+    onDeleteFile: vi.fn(),
+    onDreamNow: vi.fn(),
+  };
+  const { rerender } = render(<AgentMemoryWorkspace {...props} selectedPath={original.path} />);
+  fireEvent.change(screen.getByLabelText("Edit MEMORY.md"), { target: { value: "Unsaved draft" } });
+  rerender(<AgentMemoryWorkspace {...props} selectedPath={other.path} />);
+  expect((screen.getByLabelText("Edit other.md") as HTMLTextAreaElement).value).toBe(other.content);
+  const revised = { ...original, updated_at: "2026-12-31T09:00:00Z", content: "Remote edit" };
+  rerender(<AgentMemoryWorkspace {...props} files={[revised, other]} selectedPath={original.path} />);
+  const editor = screen.getByLabelText("Edit MEMORY.md") as HTMLTextAreaElement;
+  expect(editor.value).toBe("Unsaved draft");
+  expect(screen.getByText(/changed elsewhere/)).toBeTruthy();
+  fireEvent.keyDown(editor, { code: "KeyS", ctrlKey: true });
+  expect(props.onSaveFile).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Revert" }));
+  expect(editor.value).toBe("Remote edit");
+  fireEvent.change(editor, { target: { value: "Revised draft" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(props.onSaveFile).toHaveBeenCalledWith(original.path, "Revised draft", original.title, revised);
+});

@@ -56,7 +56,7 @@ describe("WebLogin", () => {
       ),
     );
     render(<WebLogin navigate={navigate} />);
-    expect(screen.getByText("Redirecting to sign in…")).toBeTruthy();
+    expect(screen.getByText("Checking sign-in…")).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
 
     await waitFor(() => expect(navigate).toHaveBeenCalledTimes(1));
@@ -141,6 +141,23 @@ describe("WebLogin", () => {
     expect(buttons[0].textContent).toContain("OIDC");
     expect(buttons[1].textContent).toContain("Continue with Microsoft Entra ID");
     expect(buttons[1].textContent).toContain("SAML");
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("lets a signed-out member retry discovery and open the native form", async () => {
+    markSignedOut();
+    const navigate = vi.fn();
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(Response.json({ configured: false }))
+        .mockResolvedValueOnce(Response.json({ native: true, providers: [] })),
+    );
+    render(<WebLogin navigate={navigate} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByLabelText("Email")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
     expect(navigate).not.toHaveBeenCalled();
   });
 

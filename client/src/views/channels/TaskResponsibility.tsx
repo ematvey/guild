@@ -59,7 +59,7 @@ export function TaskResponsibility({
                   <button
                     type="button"
                     aria-label={`${title}: ${name}`}
-                    title={role === "owner" ? "Receives questions and blocked tasks" : "Reviews results and signs off"}
+                    title={`${name} · ${role === "owner" ? "Receives questions and blocked tasks" : "Reviews results and signs off"}`}
                     disabled={!canManage || saving}
                     className="-ml-2 inline-flex h-7 max-w-full items-center rounded-md px-2 text-sm enabled:hover:bg-accent/50"
                   >
@@ -67,11 +67,18 @@ export function TaskResponsibility({
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start" className="max-h-64 w-56 overflow-y-auto">
-                  <DropdownMenuItem onSelect={() => void assign(field, null)}>Unassigned</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => void assign(field, null)}>
+                    <span className="flex-1">Unassigned</span>
+                    {!task[field] && (
+                      <Icon icon={Tick02Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                    )}
+                  </DropdownMenuItem>
                   {choices.length > 0 && <DropdownMenuSeparator />}
                   {choices.map((member) => (
                     <DropdownMenuItem key={member.id} onSelect={() => void assign(field, member.id)}>
-                      <FadeText className="min-w-0 flex-1">{member.label || member.email}</FadeText>
+                      <FadeText className="min-w-0 flex-1" title={member.label || member.email}>
+                        {member.label || member.email}
+                      </FadeText>
                       {member.id === task[field] && (
                         <Icon icon={Tick02Icon} className="size-3.5 text-muted-foreground" />
                       )}

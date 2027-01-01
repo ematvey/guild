@@ -19,8 +19,9 @@ export function RememberAnswer({ worker, answer }: { worker: TaskSwarmMember; an
   const [text, setText] = useState("");
   const [saving, setSaving] = useState(false);
   if (me?.role !== "admin") return null;
+  const tooLong = new TextEncoder().encode(text.trim()).length > 16384;
   async function save() {
-    if (!text.trim() || saving) return;
+    if (!text.trim() || saving || tooLong) return;
     setSaving(true);
     try {
       await upsertProfileMemoryFile(worker.profile_id, {
@@ -47,7 +48,7 @@ export function RememberAnswer({ worker, answer }: { worker: TaskSwarmMember; an
           setOpen(true);
         }}
       >
-        Remember for future Tasks
+        Save to agent memory
       </button>
       <AlertDialog
         open={open}
@@ -63,17 +64,19 @@ export function RememberAnswer({ worker, answer }: { worker: TaskSwarmMember; an
           </AlertDialogDescription>
           <textarea
             aria-label="Shared guidance"
-            className="min-h-36 resize-y bg-muted p-3 text-sm"
+            className="min-h-36 w-full resize-y rounded-md border-0 bg-muted/50 p-3 text-sm outline-none"
             value={text}
             onChange={(e) => setText(e.target.value)}
             disabled={saving}
           />
+          {tooLong && (
+            <p role="alert" className="text-sm text-destructive">
+              Shorten the note to 16 KB or less.
+            </p>
+          )}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={saving}>Cancel</AlertDialogCancel>
-            <Button
-              disabled={saving || !text.trim() || new TextEncoder().encode(text.trim()).length > 16384}
-              onClick={() => void save()}
-            >
+            <Button disabled={saving || !text.trim() || tooLong} onClick={() => void save()}>
               Save to memory
             </Button>
           </AlertDialogFooter>

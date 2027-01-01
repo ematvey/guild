@@ -696,6 +696,7 @@ export function ChannelBoardView({
           variant="ghost"
           size="sm"
           aria-label="Assign new task"
+          title={selectedAssignee?.label ?? "Unassigned"}
           disabled={creating}
           className="h-7 min-w-0 max-w-28 gap-1 px-1.5 text-xs"
         >
@@ -709,11 +710,11 @@ export function ChannelBoardView({
           <FadeText className="min-w-0">{selectedAssignee?.label ?? "Unassigned"}</FadeText>
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-64">
+      <DropdownMenuContent align="end" className="max-h-64 w-64 overflow-y-auto">
         <DropdownMenuItem onSelect={() => setQuickAssignee(null)}>Unassigned</DropdownMenuItem>
         {assignees.map((a) => (
           <DropdownMenuItem
-            key={a.type + ":" + a.id}
+            key={`${a.type}:${a.id}`}
             onSelect={() => setQuickAssignee({ assignee_type: a.type, assignee_id: a.id })}
           >
             <Icon
@@ -721,7 +722,9 @@ export function ChannelBoardView({
               className="size-3.5 shrink-0"
               aria-hidden="true"
             />
-            <FadeText className="min-w-0 flex-1">{a.label}</FadeText>
+            <FadeText className="min-w-0 flex-1" title={a.label}>
+              {a.label}
+            </FadeText>
             <span className="text-xs text-muted-foreground">{a.type === "profile" ? "Agent" : "Swarm"}</span>
           </DropdownMenuItem>
         ))}
@@ -1395,7 +1398,7 @@ export function ChannelBoardView({
                     {isAdding && (
                       <form
                         onSubmit={(e) => void handleQuickAddSubmit(col.status, e)}
-                        className="flex h-10 items-center gap-2.5 border-b border-border/50 bg-accent/20 px-4"
+                        className="flex flex-wrap items-center justify-end gap-2 border-b border-border/50 bg-accent/20 px-4 py-1.5"
                       >
                         <div className="flex size-6 shrink-0 items-center justify-center">
                           <TaskStatusIcon status={col.status} className="size-3.5" />
@@ -1410,27 +1413,29 @@ export function ChannelBoardView({
                           onKeyDown={(e) => handleQuickAddKeyDown(col.status, e)}
                           placeholder={`New task in ${col.label}…`}
                           aria-label={`New task in ${col.label}`}
-                          className="min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground shadow-none outline-none"
+                          className="min-w-0 flex-[1_1_10rem] border-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground shadow-none outline-none"
                         />
-                        {chooseAssignee}
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={creating}
-                          onClick={cancelQuickAdd}
-                          className="h-6 px-2 text-xs text-muted-foreground"
-                        >
-                          Esc
-                        </Button>
-                        <Button
-                          type="submit"
-                          size="sm"
-                          disabled={!quickTitle.trim() || creating}
-                          className="h-6 px-2.5 text-xs"
-                        >
-                          {creating ? "Adding…" : "Add"}
-                        </Button>
+                        <div className="flex min-w-0 items-center gap-2">
+                          {chooseAssignee}
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={creating}
+                            onClick={cancelQuickAdd}
+                            className="h-6 px-2 text-xs text-muted-foreground"
+                          >
+                            Esc
+                          </Button>
+                          <Button
+                            type="submit"
+                            size="sm"
+                            disabled={!quickTitle.trim() || creating}
+                            className="h-6 px-2.5 text-xs"
+                          >
+                            {creating ? "Adding…" : "Add"}
+                          </Button>
+                        </div>
                       </form>
                     )}
 

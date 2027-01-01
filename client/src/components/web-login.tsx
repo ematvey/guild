@@ -14,7 +14,6 @@ import {
 import { request } from "../lib/api/request";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { Spinner } from "@guild/ui/components/spinner";
-
 import { setToken } from "../lib/session";
 import { Input } from "@guild/ui/components/input";
 
@@ -168,6 +167,7 @@ export function WebLogin({
   const [discovery, setDiscovery] = useState<LoginDiscovery | null>(null);
   const [sending, setSending] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [discoveryAttempt, setDiscoveryAttempt] = useState(0);
   const [redirecting, setRedirecting] = useState(false);
   const [pendingRedirect, setPendingRedirect] = useState<AutoRedirectTarget | null>(null);
 
@@ -211,17 +211,16 @@ export function WebLogin({
           }
         } else {
           setDiscovery(null);
-          setError((prev) => prev ?? "SSO is not configured for this workspace. Contact your workspace administrator.");
+          setError(
+            (prev) => prev ?? "Sign-in is not configured for this workspace. Contact your workspace administrator.",
+          );
         }
       })
       .catch((cause: unknown) => {
         if (!live) return;
         setError(
           (prev) =>
-            prev ??
-            (cause instanceof Error && cause.message
-              ? cause.message
-              : "Could not check SSO configuration. Try refreshing the page."),
+            prev ?? (cause instanceof Error && cause.message ? cause.message : "Could not check sign-in options."),
         );
       })
       .finally(() => {
@@ -230,7 +229,7 @@ export function WebLogin({
     return () => {
       live = false;
     };
-  }, []);
+  }, [discoveryAttempt]);
 
   useEffect(() => {
     if (pendingRedirect === null || redirectedRef.current) return;
@@ -244,10 +243,10 @@ export function WebLogin({
 
   if (redirecting || (loading && !signedOut && error === null)) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-background p-4 text-foreground">
+      <div className="flex min-h-dvh items-center justify-center bg-background p-4 text-foreground">
         <div role="status" className="flex items-center gap-2.5 text-sm text-muted-foreground">
           <Spinner className="size-4" aria-hidden="true" />
-          <span>Redirecting to sign in…</span>
+          <span>{redirecting ? "Redirecting to sign in…" : "Checking sign-in…"}</span>
         </div>
       </div>
     );
@@ -257,7 +256,7 @@ export function WebLogin({
   const multipleProviders = providers.length > 1;
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background p-4 text-foreground">
+    <div className="flex min-h-dvh items-center justify-center bg-background p-4 text-foreground">
       <Card className="w-full max-w-sm">
         <CardHeader>
           {title === "Guild" && (
@@ -270,12 +269,9 @@ export function WebLogin({
         </CardHeader>
         <CardContent className="flex flex-col gap-2.5">
           {error && (
-            <div
-              role="alert"
-              className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2.5 text-sm text-destructive"
-            >
+            <div role="alert" className="flex items-start gap-2 text-sm text-destructive">
               <Icon icon={AlertCircleIcon} className="mt-0.5 size-4 shrink-0" />
-              <span>{error}</span>
+              <span className="min-w-0 [overflow-wrap:anywhere]">{error}</span>
             </div>
           )}
 
@@ -283,7 +279,8 @@ export function WebLogin({
             <Button disabled>Checking sign-in…</Button>
           ) : discovery?.native ? (
             <form
-              className="grid gap-3"
+              className="grid min-w-0 gap-3"
+              aria-busy={sending}
               onSubmit={async (e) => {
                 e.preventDefault();
                 if (sending) return;
@@ -305,11 +302,11 @@ export function WebLogin({
             >
               <label className="grid gap-1 text-sm">
                 Email
-                <Input type="email" name="email" autoComplete="username" required />
+                <Input type="email" name="email" autoComplete="username" readOnly={sending} required />
               </label>
               <label className="grid gap-1 text-sm">
                 Password
-                <Input type="password" name="password" autoComplete="current-password" required />
+                <Input type="password" name="password" autoComplete="current-password" readOnly={sending} required />
               </label>
               <Button type="submit" disabled={sending}>
                 {sending ? "Signing in…" : "Sign in"}
@@ -341,11 +338,7 @@ export function WebLogin({
                   </FadeText>
                   {multipleProviders && (
                     <span
-                      className={`ml-2 shrink-0 rounded px-1.5 py-0.5 text-sm font-medium uppercase tracking-wide ${
-                        isPrimary
-                          ? "bg-primary-foreground/15 text-primary-foreground"
-                          : "bg-muted text-muted-foreground"
-                      }`}
+                      className={`shrink-0 text-sm font-normal ${isPrimary ? "text-primary-foreground/80" : "text-muted-foreground"}`}
                     >
                       {protocolTag(provider.protocol)}
                     </span>
@@ -353,9 +346,18 @@ export function WebLogin({
                 </Button>
               );
             })
+          ) : !discovery?.legacyOrgId ? (
+            <Button
+              onClick={() => {
+                setError(null);
+                setLoading(true);
+                setDiscoveryAttempt((attempt) => attempt + 1);
+              }}
+            >
+              Try again
+            </Button>
           ) : (
             <Button
-              disabled={!discovery?.legacyOrgId}
               onClick={() => {
                 if (!discovery?.legacyOrgId) return;
                 setError(null);

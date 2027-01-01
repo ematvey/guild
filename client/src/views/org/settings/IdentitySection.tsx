@@ -1,10 +1,13 @@
-//! IdentitySection — Upstream OIDC 1.0 & SAML 2.0 Identity Providers and SCIM 2.0 Provisioning.
+//! Workspace sign-in and directory management.
 
 import { useCallback, useEffect, useState } from "react";
 import {
   Add01Icon,
   AlertCircleIcon,
   ArrowDown01Icon,
+  ArrowRight01Icon,
+  UserGroupIcon,
+  UserMultiple02Icon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
   Copy01Icon,
@@ -73,6 +76,7 @@ type IdentityTab = "providers" | "scim";
 export interface IdentitySectionProps {
   detail?: string | null;
   onDetailChange?: (detail: string | null) => void;
+  onOpenDirectory?: (section: "users" | "teams") => void;
 }
 
 interface ProviderFormState {
@@ -546,15 +550,65 @@ function TestResultBanner({ result }: { result: AuthProviderTestResult }) {
 
 export default function IdentitySection(props: IdentitySectionProps = {}) {
   const { directory } = useAdminIdentity();
-  if (directory)
-    return (
+  if (!directory) return <ExternalIdentitySection {...props} />;
+
+  const destinations = [
+    {
+      id: "users",
+      label: "Users",
+      icon: UserMultiple02Icon,
+      count: directory.users.length,
+      description: "Accounts, passwords and administrator access",
+    },
+    {
+      id: "teams",
+      label: "Teams",
+      icon: UserGroupIcon,
+      count: directory.teams.length,
+      description: "Memberships and shared access",
+    },
+  ] as const;
+  return (
+    <section>
       <PageHeader
-        title="Guild directory"
-        description="Manage accounts and access in Users and Teams. This installation uses Guild sign-in."
+        title="Identity & Provisioning"
+        description="Members sign in with an email address and password managed by Guild."
       />
-    );
-  return <ExternalIdentitySection {...props} />;
+      <nav aria-label="Guild directory" className="divide-y divide-border/50">
+        {destinations.map(({ id, label, icon, count, description }) => (
+          <div key={id} className="py-1">
+            <a
+              href={`/org/${id}`}
+              onClick={(event) => {
+                if (
+                  !props.onOpenDirectory ||
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.altKey ||
+                  event.button !== 0
+                )
+                  return;
+                event.preventDefault();
+                props.onOpenDirectory(id);
+              }}
+              className="flex w-full items-center gap-3 rounded-md px-2 py-3 text-left text-sm hover:bg-muted/50"
+            >
+              <Icon icon={icon} className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span className="min-w-0 flex-1">
+                <span className="block font-medium">{label}</span>
+                <span className="block text-muted-foreground">{description}</span>
+              </span>
+              <span className="shrink-0 tabular-nums text-muted-foreground">{count}</span>
+              <Icon icon={ArrowRight01Icon} className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            </a>
+          </div>
+        ))}
+      </nav>
+    </section>
+  );
 }
+
 function ExternalIdentitySection({ detail = null, onDetailChange }: IdentitySectionProps) {
   const [localTab, setLocalTab] = useState<IdentityTab>(() => (detail === "scim" ? "scim" : "providers"));
   const activeTab: IdentityTab = onDetailChange ? (detail === "scim" ? "scim" : "providers") : localTab;

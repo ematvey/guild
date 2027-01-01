@@ -45,7 +45,8 @@ describe("Scoped steering and evidence", () => {
   it("previews a single recipient and requires renewed confirmation after evidence changes", async () => {
     const view = render(<TaskReviewBar task={task} swarm={swarm} />);
     fireEvent.click(view.getByText("Steer work"));
-    fireEvent.change(view.getByLabelText("Instruction scope"), { target: { value: "worker" } });
+    fireEvent.pointerDown(view.getByLabelText("Instruction scope"), { button: 0, ctrlKey: false });
+    fireEvent.click(await view.findByText("Worker · @analyst"));
     fireEvent.change(view.getByLabelText("Steering instruction"), { target: { value: "Use paid accounts" } });
     view.rerender(<TaskReviewBar task={task} swarm={{ ...swarm, review: { ...swarm.review!, revision: 4 } }} />);
     const send = view.getByRole("button", { name: "Send instruction" });
@@ -61,6 +62,7 @@ describe("Scoped steering and evidence", () => {
     expect(view.getByRole("button", { name: "Approve & complete" }).hasAttribute("disabled")).toBe(true);
     fireEvent.click(view.getByText(/Check renewals/));
     fireEvent.click(view.getByText("Request changes to this result"));
+    await waitFor(() => expect(document.activeElement).toBe(view.getByLabelText("Review feedback")));
     fireEvent.change(view.getByLabelText("Review feedback"), { target: { value: "Check enrollment" } });
     fireEvent.click(view.getByText("Send feedback"));
     await waitFor(() =>

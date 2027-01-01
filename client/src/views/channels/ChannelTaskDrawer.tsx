@@ -2060,7 +2060,7 @@ export function ChannelTaskDrawer({
                           }}
                           className={
                             decision
-                              ? "text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
+                              ? "text-xs font-medium text-foreground underline decoration-foreground/25 underline-offset-[3px] hover:decoration-foreground/70"
                               : "text-xs text-muted-foreground transition-colors hover:text-foreground"
                           }
                         >

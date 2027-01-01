@@ -1060,10 +1060,14 @@ export const ThreadSidebar = memo(function ThreadSidebar({
                 <span className="mt-0.5 flex shrink-0 items-center justify-center">{iconNode}</span>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline justify-between gap-1.5">
-                    <FadeText className="min-w-0 flex-1 text-sm">{titleText}</FadeText>
-                    {relTime && <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">{relTime}</span>}
+                    <FadeText className="min-w-0 flex-1 text-sm" title={titleText}>
+                      {titleText}
+                    </FadeText>
+                    {relTime && <span className="shrink-0 text-sm tabular-nums text-muted-foreground">{relTime}</span>}
                   </div>
-                  <FadeText className={`block text-xs font-normal ${subtitleClass}`}>{subtitleText}</FadeText>
+                  <FadeText className={`block text-sm font-normal ${subtitleClass}`} title={subtitleText}>
+                    {subtitleText}
+                  </FadeText>
                 </div>
               </button>
             );

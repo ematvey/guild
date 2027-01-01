@@ -1619,9 +1619,9 @@ export function AgentsWorkspacePage({
             {/* Borderless Instructions editor */}
             {isAdmin && (
               <section className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-muted-foreground">Standing instructions</span>
-                  <span className="text-xs text-muted-foreground/60">Applies to future runs</span>
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                  <span className="text-sm font-medium">Standing instructions</span>
+                  <span className="text-sm text-muted-foreground">Applies to future runs</span>
                 </div>
                 <CompactMarkdownEditor
                   docKey={`agent:${isCreating ? "new" : (selectedProfile?.id ?? "unknown")}`}

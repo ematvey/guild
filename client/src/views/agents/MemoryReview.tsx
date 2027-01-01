@@ -39,7 +39,7 @@ export function MemoryReview({ file, onRestore }: { file: AgentMemoryFile; onRes
         size="sm"
         disabled={busy}
         onClick={() => void load()}
-        className="h-6 px-2 text-xs"
+        className="h-6 px-2 text-sm"
       >
         History
       </Button>
@@ -49,12 +49,11 @@ export function MemoryReview({ file, onRestore }: { file: AgentMemoryFile; onRes
           if (!open) setPrevious(null);
         }}
       >
-        <AlertDialogContent className="max-w-2xl">
+        <AlertDialogContent className="max-h-[90dvh] max-w-2xl overflow-y-auto">
           <AlertDialogHeader>
-            <AlertDialogTitle>Review {file.path}</AlertDialogTitle>
+            <AlertDialogTitle className="break-words">Review {file.path}</AlertDialogTitle>
             <AlertDialogDescription>
-              Restoring puts the earlier text in the editor. Save it to change this agent’s memory for everyone who uses
-              it.
+              Restore a version to your draft. Other people will see it only after you save.
             </AlertDialogDescription>
           </AlertDialogHeader>
           {previous && (
@@ -64,11 +63,11 @@ export function MemoryReview({ file, onRestore }: { file: AgentMemoryFile; onRes
                 { label: "Current", version: file },
               ].map(({ label, version }) => (
                 <section className="min-w-0" key={label}>
-                  <h3 className="text-xs font-medium">{label}</h3>
-                  <p className="mb-2 text-xs text-muted-foreground">
+                  <h3 className="text-sm font-medium">{label}</h3>
+                  <p className="mb-2 break-words text-sm text-muted-foreground">
                     {version.updated_by} · {new Date(version.updated_at).toLocaleString()}
                   </p>
-                  <pre className="whitespace-pre-wrap break-words text-xs">{version.content}</pre>
+                  <pre className="whitespace-pre-wrap [overflow-wrap:anywhere] text-sm">{version.content}</pre>
                 </section>
               ))}
             </div>
