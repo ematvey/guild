@@ -105,6 +105,7 @@ export function SwarmConversation({
   const [members, setMembers] = useState<ChannelMember[]>([]);
   const [open, setOpen] = useState(false);
   const [profile, setProfile] = useState("");
+  const pendingMention = useRef<string | null>(null);
   const composer = useRef<EntityComposerHandle>(null);
   const mobile = useIsMobile();
   const { tasks } = useAllTasks();
@@ -204,6 +205,12 @@ export function SwarmConversation({
               </Button>
             </SheetTrigger>
             <SheetContent
+              onCloseAutoFocus={(event) => {
+                if (!pendingMention.current) return;
+                event.preventDefault();
+                mention(pendingMention.current);
+                pendingMention.current = null;
+              }}
               side={mobile ? "bottom" : "right"}
               className={
                 mobile
@@ -224,8 +231,8 @@ export function SwarmConversation({
                     onReload={() => {}}
                     onOpenChat={onChat}
                     onSteerHandle={(handle) => {
+                      pendingMention.current = handle;
                       setOpen(false);
-                      requestAnimationFrame(() => mention(handle));
                     }}
                   />
                 ) : (
@@ -235,8 +242,8 @@ export function SwarmConversation({
                         key={peer.handle}
                         className="flex w-full items-center gap-2 py-3 text-left text-sm"
                         onClick={() => {
+                          pendingMention.current = peer.handle;
                           setOpen(false);
-                          requestAnimationFrame(() => mention(peer.handle));
                         }}
                       >
                         <FadeText className="min-w-0 flex-1">@{peer.handle}</FadeText>
