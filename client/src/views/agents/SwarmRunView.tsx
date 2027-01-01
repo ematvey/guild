@@ -63,18 +63,21 @@ export function exchanges(posts: Post[]) {
 }
 export function excerpt(body: string) {
   return body
-    .replace(/```[^]*?```/g, " [code] ")
-    .replace(/[*_`#]+/g, " ")
+    .replace(/```[\s\S]*?```/g, " [code] ")
+    .replace(/[*`]+|^#+\s+/gm, "")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 240);
+}
+function countLabel(n: number, noun: string) {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }
 function FileBody({ id, file }: { id: string; file: SwarmWorkspace["files"][number] }) {
   const [text, setText] = useState("Opening file…");
   useEffect(() => {
     let live = true;
     const query = new URLSearchParams({ path: file.path, revision: file.revision });
-    void request<{ content: string }>("GET", "/api/v1/swarm-instances/" + id + "/file?" + query)
+    void request<{ content: string }>("GET", `/api/v1/swarm-instances/${id}/file?${query}`)
       .then((r) => {
         if (live) setText(r.content);
       })
@@ -117,7 +120,9 @@ function Workspace({ workspace: w, roster }: Props) {
     <section className="min-w-0 space-y-3">
       <h2 className="font-medium">Workspace</h2>
       {roster && <TaskSharedWork swarm={roster} />}
-      {w && w.files.map((f) => <FileRow key={f.path + f.revision} id={w.id} file={f} />)}
+      {w?.files.map((f) => (
+        <FileRow key={f.path + f.revision} id={w.id} file={f} />
+      ))}
       {Array.from(topics, ([name, entries]) => (
         <details key={name} className="border-t border-border/50 py-2">
           <summary className="cursor-pointer">
@@ -145,11 +150,11 @@ export function SwarmRunView(props: Props) {
   const handles = Array.from(
     new Set([...posts.flatMap((p) => (p.sender_handle ? [p.sender_handle] : [])), ...peers.map((p) => p.handle)]),
   );
-  const color = (h: string) => "var(--chart-" + (1 + (handles.indexOf(h) % 6)) + ")";
+  const color = (h: string) => `var(--chart-${1 + (handles.indexOf(h) % 6)})`;
   const working = peers.filter((p) => p.working).length;
   const first = posts[0],
     last = posts.at(-1);
-  const byAuthor = groupBy(posts, (p) => p.sender_handle);
+  const byAuthor = groupBy(posts, (p) => p.sender_handle ?? `@${p.author_label}`);
   const start = first ? Date.parse(first.created_at) : 0;
   const span = last ? Math.max(1, Date.parse(last.created_at) - start) : 1;
   function strip(h: string) {
@@ -162,7 +167,7 @@ export function SwarmRunView(props: Props) {
       <svg
         viewBox="0 0 280 28"
         role="img"
-        aria-label={display(h) + " messages over time"}
+        aria-label={`${display(h)} messages over time`}
         preserveAspectRatio="none"
         className="h-7 w-full"
         style={{ color: color(h) }}
@@ -180,7 +185,7 @@ export function SwarmRunView(props: Props) {
               fill="currentColor"
               opacity={n ? 1 : 0.22}
             >
-              <title>{n} messages</title>
+              <title>{countLabel(n, "message")}</title>
             </rect>
           );
         })}
@@ -197,7 +202,7 @@ export function SwarmRunView(props: Props) {
               {h ? display(h) : p.author_label}
             </span>
             <FadeText className="min-w-0 flex-1 text-muted-foreground">
-              {p.addressed_handles?.length ? "→ " + p.addressed_handles.map(display).join(", ") : "Everyone"}
+              {p.addressed_handles?.length ? `→ ${p.addressed_handles.map(display).join(", ")}` : "Everyone"}
             </FadeText>
             <time className="shrink-0 tabular-nums text-muted-foreground">{clock(p.created_at)}</time>
             <span aria-hidden className="text-muted-foreground group-open:rotate-90">
@@ -221,9 +226,9 @@ export function SwarmRunView(props: Props) {
       <div className="mx-auto max-w-5xl space-y-6 px-4 pt-5 text-sm [overflow-wrap:anywhere] @xl:px-8 @xl:pt-8">
         <section>
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <span className={"size-2 rounded-full " + (working ? "bg-emerald-500" : "bg-muted-foreground")} />
-            {roster?.paused ? "Paused" : working ? working + " of " + peers.length + " working" : "Idle"} ·{" "}
-            {posts.length} messages {last && " · Last at " + clock(last.created_at)}
+            <span className={`size-2 rounded-full ${working ? "bg-emerald-500" : "bg-muted-foreground"}`} />
+            {roster?.paused ? "Paused" : working ? `${working} of ${peers.length} working` : "Idle"} ·{" "}
+            {countLabel(posts.length, "message")} {last && ` · Last at ${clock(last.created_at)}`}
           </div>
           {task && (
             <button
@@ -240,7 +245,7 @@ export function SwarmRunView(props: Props) {
           <section className="space-y-1 border-y border-border/60 bg-gradient-to-r from-transparent via-muted/30 to-transparent py-4">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="font-medium">Message activity</h2>
-              <button className={label + " hover:text-foreground"} onClick={() => change("team")}>
+              <button className={`${label} hover:text-foreground`} onClick={() => change("team")}>
                 Team →
               </button>
             </div>
@@ -252,7 +257,7 @@ export function SwarmRunView(props: Props) {
               >
                 <span className="flex min-w-0 items-center gap-2" style={{ color: color(h) }}>
                   <span
-                    className={"size-1.5 shrink-0 rounded-full " + (working ? "bg-current" : "border border-current")}
+                    className={`size-1.5 shrink-0 rounded-full ${working ? "bg-current" : "border border-current"}`}
                   />
                   <FadeText>{display(h)}</FadeText>
                 </span>
@@ -286,7 +291,7 @@ export function SwarmRunView(props: Props) {
                   </div>
                   {strip(h)}
                   <p className={label}>
-                    {entries.length} messages {m && " · " + m.turn_count + " turns"}
+                    {countLabel(entries.length, "message")} {m && ` · ${countLabel(m.turn_count, "turn")}`}
                     {m?.chat_id && onChat && (
                       <button className="float-right text-foreground" onClick={() => onChat(m.chat_id!)}>
                         Thread →
