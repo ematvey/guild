@@ -2,6 +2,8 @@
 
 Harbor-based evaluation harness comparing **Single Agent** baselines (`pi-single`, `guild-single`) against **Guild Swarms** (`pi-swarm`, `guild-swarm`) on **Terminal-Bench 4.1** (`terminal-bench/terminal-bench@latest`), strictly constrained to local DeepSeek (`deepseek-v4.1-flash`).
 
+The swarm exports public conversation history in `swarm_comments.json` and card activity in `task_comments.json`. The summary records the submitting member, comment ID, actual turn count and private message count. Private message bodies are excluded. Task status alone never submits a trial.
+
 ## Rules & Invariants
 
 - **Dedicated Team + isolated VM executor (32 GiB RAM cap)**: Provision a separate Guild Team linked to a dedicated, isolated VM executor (capped at **32 GiB RAM**, with `pi` and `guild-runner` installed inside the VM) for running evaluations, and explicitly instruct all eval workers about the 32 GiB VM RAM ceiling. Never run untrusted benchmark tasks directly on a shared workstation host.
@@ -15,7 +17,7 @@ Harbor-based evaluation harness comparing **Single Agent** baselines (`pi-single
 
 - `common.py` — Local DeepSeek enforcement (`deepseek-v4.1-flash`), live Harbor Docker container ID resolution, shared container prompt builder, and Guild HTTP client (with Cloudflare WAF headers `User-Agent: guild-cli/1.0` and `Origin`).
 - `guild_single_agent.py` — Harbor `BaseAgent` running a single headless `pi` agent (`--provider llm.gateway --model deepseek-v4.1-flash`) against the live Harbor Docker container via `docker exec`.
-- `guild_swarm_agent.py` — Harbor `BaseAgent` creating a task on the Guild `EVAL` board assigned to `Eval Swarm` (`eval-lead` + `eval-operator` + `eval-verifier`, all `deepseek-v4.1-flash`), polling until terminal completion, and letting Harbor run the official Terminal-Bench verifier.
+- `guild_swarm_agent.py` — Harbor `BaseAgent` creating a task on the Guild `EVAL` board assigned to `Eval Swarm` (`eval-lead` + `eval-operator` + `eval-verifier`, all `deepseek-v4.1-flash`), waiting for a roster member to post `SUBMIT <container_id>` on the card and all pending and running turns to drain, and letting Harbor run the official Terminal-Bench verifier.
 - `setup_eval_swarm.py` — Idempotently provisions the `eval-lead`, `eval-operator`, `eval-verifier` profiles, `Eval Swarm`, and `EVAL` board on a Guild dev instance.
 - `run_compare.py` — Orchestrates identical Terminal-Bench task slices across `single` and `swarm` modes and prints a side-by-side Markdown comparison report.
 

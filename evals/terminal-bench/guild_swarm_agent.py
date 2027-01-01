@@ -22,6 +22,7 @@ from common import (
     DEFAULT_SWARM_SLUG,
     REQUIRED_MODEL,
     GuildClient,
+    accepted_submission,
     build_container_prompt,
     enforce_local_deepseek,
     format_agent_mention,
@@ -29,7 +30,6 @@ from common import (
     resolve_container_id,
 )
 
-TERMINAL_TASK_STATUSES = {"done", "blocked", "cancelled"}
 TASK_LINK_RE = re.compile(r"/task/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})")
 
 
@@ -175,25 +175,16 @@ class GuildSwarmAgent(BaseAgent):
         final_swarm: dict[str, Any] = {}
         comments: list[dict[str, Any]] = []
 
+        submission = None
         if task_id is not None:
             self.logger.info("Coordinator created task %s for container %s", task_id, container_id)
-            needs_review_idle_ticks = 0
             while True:
                 final_task = await asyncio.to_thread(client.get_task, task_id)
+                comments = await asyncio.to_thread(client.get_task_comments, task_id)
                 final_swarm = await asyncio.to_thread(client.get_task_swarm, task_id)
-
-                status = (final_task.get("status") or "").lower()
-                members = final_swarm.get("members") or []
-                working = sum(1 for m in members if (m.get("status") or "").lower() == "working")
-
-                if status in TERMINAL_TASK_STATUSES and working == 0:
+                submission = accepted_submission(task_id, container_id, final_swarm, comments)
+                if submission:
                     break
-                if status == "needs_review" and working == 0:
-                    needs_review_idle_ticks += 1
-                    if needs_review_idle_ticks >= 2:
-                        break
-                else:
-                    needs_review_idle_ticks = 0
 
                 if deadline is not None and time.monotonic() >= deadline:
                     timed_out = True
@@ -206,11 +197,7 @@ class GuildSwarmAgent(BaseAgent):
                     break
                 await asyncio.sleep(self._poll_interval_sec)
 
-            try:
-                comments = await asyncio.to_thread(client.get_task_comments, task_id)
-            except Exception:
-                comments = []
-
+        messages = final_swarm.get("messages") or []
         elapsed_sec = round(time.monotonic() - started, 2)
         members = final_swarm.get("members") or []
         member_breakdown = []
@@ -235,8 +222,7 @@ class GuildSwarmAgent(BaseAgent):
                 }
             )
 
-        if total_turns == 0:
-            total_turns = int(final_swarm.get("turn_count") or len(comments))
+        total_turns = int(final_swarm.get("total_turns", total_turns))
 
         task_key = final_task.get("task_key") or (task_id[:8] if task_id else "no-task")
         task_url = (
@@ -267,6 +253,10 @@ class GuildSwarmAgent(BaseAgent):
             "timed_out": timed_out,
             "turns": total_turns,
             "comment_count": len(comments),
+            "shared_message_count": len(messages),
+            "dm_count": final_swarm.get("dm_count"),
+            "submission_comment_id": submission.get("id") if submission else None,
+            "submitted_by": submission.get("sender_member_id") if submission else None,
             "members": member_breakdown,
             "thread_links": thread_links,
             "langfuse_url": langfuse_link,
@@ -276,11 +266,13 @@ class GuildSwarmAgent(BaseAgent):
             json.dumps(summary, indent=2), encoding="utf-8"
         )
         (self.logs_dir / "swarm_comments.json").write_text(
+            json.dumps(messages, indent=2), encoding="utf-8"
+        )
+        (self.logs_dir / "task_comments.json").write_text(
             json.dumps(comments, indent=2), encoding="utf-8"
         )
         (self.logs_dir / "channel_replies.json").write_text(
             json.dumps(channel_replies, indent=2), encoding="utf-8"
         )
 
-        context.cost_usd = 0.0
         context.metadata = summary

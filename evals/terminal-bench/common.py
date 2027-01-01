@@ -76,6 +76,24 @@ async def resolve_container_id(environment: Any) -> tuple[str, str]:
     return raw_host, workdir
 
 
+def submission_marker(container_id: str) -> str:
+    return f"SUBMIT {container_id}"
+
+
+def accepted_submission(task_id: str, container_id: str, swarm: dict, comments: list) -> dict | None:
+    """Accept only a roster member's explicit handoff for this trial after the swarm drains."""
+    members = swarm.get("members") or []
+    if swarm.get("task_id") != task_id or not members or any(
+        m.get("status") not in {"idle", "done", "paused", "failed"} or m.get("pending_wakeup")
+        for m in members
+    ):
+        return None
+    roster = {m["id"] for m in members if m.get("id")}
+    return next((c for c in comments if c.get("task_id") == task_id
+                 and c.get("sender_member_id") in roster
+                 and (c.get("body") or "").strip() == submission_marker(container_id)), None)
+
+
 def build_container_prompt(
     instruction: str,
     container_id: str,
@@ -90,6 +108,12 @@ def build_container_prompt(
         "You are solving a Terminal-Bench task as a single autonomous agent."
         if mode == "single"
         else "You are solving a Terminal-Bench task as a Guild Swarm. Follow your configured swarm role."
+    )
+    submission = (
+        f"- Once the team has finished all changes and verification, one member must call "
+        f"`task_comment_post` on this task with the exact body `{submission_marker(container_id)}`. "
+        "This submits the container to Harbor. Board status does not submit. Stop editing after submission.\n"
+        if mode == "swarm" else ""
     )
     if harness == "guild":
         target_machine = f" on machine `{machine_id}`" if machine_id else ""
@@ -122,6 +146,7 @@ def build_container_prompt(
         "Keep memory usage bounded (avoid unbounded in-memory datasets, massive parallel compile jobs, or high-worker pools that could OOM the VM).\n"
         "- When finished, ensure all required files and services inside the container are left in the exact final state "
         "expected by the task verifier, then summarize your verified result.\n\n"
+        f"{submission}"
         "## Task Instruction\n\n"
         f"{instruction.strip()}\n"
     )
