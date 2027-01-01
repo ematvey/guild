@@ -149,7 +149,7 @@ and their status appear in the subagent tree.
 
 A Team member can start a Swarm with a message and an optional Task link. The instance snapshots the roster, instructions and machine pool. Each participant receives a separate internal Thread and an instance-local handle. Human messages address the team or named peers. An agent reply enters the shared conversation and explicit mentions wake peers. Messages arriving during a Turn remain pending until the participant is idle. A Team member can end an idle conversation. Ending it leaves the linked Task unchanged.
 
-Shared Swarm posts show the addressed peers or Everyone. A mention addresses a peer without restricting visibility. Code examples do not count as addresses. Private peer messages stay out of the shared conversation. Participants keep updates brief and share detailed evidence by reference.
+Shared Swarm posts show the addressed peers or Everyone. For task_swarm_post the sender chooses recipients, broadcast=true, or a private to_handle. Guild resolves recipients to task member IDs. Targeted posts appear in the human conversation and only enter the sender’s and named peers’ agent histories. Body mentions do not change this audience. Human steering and direct-start conversations use @mentions outside code to address peers. Task swarm chat also recognizes an unambiguous opening member name. Automatic final replies go to human readers. Group messages require an explicit tool post for a response. Private peer messages stay out of the shared conversation. Participants keep updates brief and share detailed evidence by reference.
 
 ## Supervision and assignments
 

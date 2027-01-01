@@ -986,7 +986,19 @@ func (d *AgentDispatcher) HandleTaskCommentMention(ctx context.Context, ev TaskC
 	}
 	// Explicit mentions take precedence over general steering.
 	if swarm, err := d.store.GetTaskSwarmInternal(ctx, ev.OrgID, ev.TaskID); err == nil && len(swarm.Members) > 0 && !swarm.Paused {
-		if mentionedWorkers := matchSwarmMembersInBody(ev.Comment.Body, swarm.Members); len(mentionedWorkers) > 0 {
+		mentionedWorkers := matchSwarmMembersInBody(ev.Comment.Body, swarm.Members)
+		if _, targeted := ev.Comment.Metadata["swarm_targets"]; targeted {
+			mentionedWorkers = nil
+			for _, m := range swarm.Members {
+				if ev.Comment.includesPeer(m.ID) {
+					mentionedWorkers = append(mentionedWorkers, m)
+				}
+			}
+			if len(mentionedWorkers) == 0 {
+				return
+			}
+		}
+		if len(mentionedWorkers) > 0 {
 			dispatched := make(map[string]struct{}, len(mentionedWorkers))
 			for _, m := range mentionedWorkers {
 				if m.ProfileID != "" {
@@ -1022,7 +1034,7 @@ func (d *AgentDispatcher) HandleTaskCommentMention(ctx context.Context, ev TaskC
 					continue
 				}
 				dispatched[m.ProfileID] = struct{}{}
-				go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{OrgID: ev.OrgID, TaskID: ev.TaskID, MemberID: m.ID, CallerUserID: ev.CallerUserID, CallerIsAdmin: ev.CallerIsAdmin, TriggerMessage: &ev.Comment, PostFinalText: true})
+				go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{OrgID: ev.OrgID, TaskID: ev.TaskID, MemberID: m.ID, CallerUserID: ev.CallerUserID, CallerIsAdmin: ev.CallerIsAdmin, TriggerMessage: &ev.Comment, PostFinalText: !ev.Comment.SwarmMessage})
 			}
 			d.dispatchCommentWorkflowRules(ctx, ev, dispatched)
 			return

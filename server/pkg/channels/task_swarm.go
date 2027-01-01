@@ -251,7 +251,9 @@ func (s *Store) GetTaskSwarm(ctx context.Context, orgID, userID string, isAdmin 
 	}
 	for i := range state.Messages {
 		msg := &state.Messages[i]
-		msg.AddressedHandles = addressedHandles(msg.Body, msg.SenderHandle, state.Members)
+		if msg.Metadata["swarm_targets"] == nil && msg.Metadata["swarm_broadcast"] != true {
+			msg.AddressedHandles = addressedHandles(msg.Body, msg.SenderHandle, state.Members)
+		}
 	}
 	if s.CheckTaskWritePermission(ctx, orgID, userID, isAdmin, task) == nil {
 		if err := s.loadSwarmReview(ctx, orgID, taskID, userID, &state); err != nil {

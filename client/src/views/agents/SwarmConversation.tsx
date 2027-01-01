@@ -4,7 +4,7 @@ import { CHAT_COLUMN_CLASS } from "../thread/blocks";
 import { Avatar } from "@guild/ui/components/avatar";
 import { withAttachmentLinks } from "../channels/ChannelAttachments";
 import { templateMembers, swarmDisplayHandle } from "./active-swarms";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { toast } from "sonner";
@@ -391,7 +391,7 @@ export function SwarmConversation({
                 : undefined
             }
           >
-            <div className="sticky top-0 z-10 flex items-start gap-2 bg-background py-2">
+            <div className="flex items-start gap-2 pb-1">
               <Avatar
                 name={p.sender_handle?.split("-").slice(-2).join(" ") ?? p.author_label}
                 src={p.author_avatar_url}
@@ -411,7 +411,9 @@ export function SwarmConversation({
                   onMention={mention}
                 />
                 <div className="text-xs leading-5">
-                  {p.addressed_handles?.length ? (
+                  {"human_reply" in p && p.human_reply ? (
+                    <span className="text-muted-foreground">Reply to user</span>
+                  ) : p.addressed_handles?.length ? (
                     <span className="font-medium text-foreground [overflow-wrap:anywhere]">
                       To{" "}
                       {p.addressed_handles.map((handle, i) => (
@@ -438,13 +440,15 @@ export function SwarmConversation({
                 </div>
               </div>
             </div>
-            <ChannelMessageBody
-              body={p.body}
-              members={members}
-              className="mt-0.5"
-              onMention={mention}
-              onOpenTask={onTask}
-            />
+            <SwarmMessagePreview onToggle={scroll.onFrameToggle}>
+              <ChannelMessageBody
+                body={p.body}
+                members={members}
+                className="[&>:first-child]:mt-0 [&>:last-child]:mb-0"
+                onMention={mention}
+                onOpenTask={onTask}
+              />
+            </SwarmMessagePreview>
           </article>
         ))}
       </ChatTranscript>
@@ -494,6 +498,62 @@ export function SwarmConversation({
           }
         />
       </div>
+    </div>
+  );
+}
+
+function SwarmMessagePreview({ children, onToggle }: { children: ReactNode; onToggle: () => void }) {
+  const id = useId();
+  const body = useRef<HTMLDivElement>(null);
+  const [long, setLong] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  useLayoutEffect(() => {
+    const node = body.current;
+    if (!node) return;
+    const measure = () => setLong(node.scrollHeight > parseFloat(getComputedStyle(node).lineHeight) * 8 + 1);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  const clipped = long && !expanded;
+  return (
+    <div>
+      <div
+        id={id}
+        className={clipped ? "relative max-h-[8lh] overflow-clip text-base" : "text-base"}
+        onFocusCapture={() => {
+          if (clipped) setExpanded(true);
+        }}
+      >
+        <div ref={body} className="flow-root">
+          {children}
+        </div>
+        {clipped && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-background"
+          />
+        )}
+      </div>
+      {long && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="-ml-2 px-2 text-sm text-muted-foreground"
+          aria-expanded={expanded}
+          aria-controls={id}
+          onClick={() => {
+            onToggle();
+            if (expanded && body.current && body.current.getBoundingClientRect().top < 0)
+              body.current.closest("article")?.scrollIntoView({ block: "start" });
+            setExpanded(!expanded);
+          }}
+        >
+          {expanded ? "Show less" : "Show more"}
+        </Button>
+      )}
     </div>
   );
 }

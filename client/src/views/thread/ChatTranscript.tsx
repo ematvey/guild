@@ -122,7 +122,7 @@ export function ChatTranscript({
         >
           <div
             ref={scroll.setContentEl}
-            className={`${CHAT_COLUMN_CLASS} flex flex-col gap-6 px-4 ${inlineHeader ? "pt-3" : "pt-[calc(var(--spacing)*20+env(safe-area-inset-top))]"} text-sm text-[var(--chat-foreground)] [&_strong]:text-foreground [&_b]:text-foreground`}
+            className={`${CHAT_COLUMN_CLASS} flex flex-col px-4 ${inlineHeader ? "gap-4 pt-3" : "gap-6 pt-[calc(var(--spacing)*20+env(safe-area-inset-top))]"} text-sm text-[var(--chat-foreground)] [&_strong]:text-foreground [&_b]:text-foreground`}
             style={{ paddingBottom: scroll.composerH + 8 }}
           >
             {children}

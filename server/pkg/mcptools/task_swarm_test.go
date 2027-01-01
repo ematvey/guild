@@ -205,6 +205,22 @@ func TestTaskSwarmMCPTools(t *testing.T) {
 	}
 	spy.mu.Unlock()
 
+	for _, args := range []map[string]any{{}, {"recipients": []string{}}, {"recipients": []string{"pi-alpha", "unknown"}}, {"recipients": []string{"pi-alpha"}, "broadcast": true}, {"broadcast": true, "to_handle": "pi-alpha"}} {
+		args["task_id"] = task.ID
+		args["body"] = "invalid audience"
+		resp := callRPC("tools/call", map[string]any{"name": "task_swarm_post", "arguments": args})
+		if resp["result"].(map[string]any)["isError"] != true {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+	for _, args := range []map[string]any{{"recipients": []string{"@pi-alpha", "pi-alpha"}}, {"broadcast": true}} {
+		args["task_id"] = task.ID
+		args["body"] = "explicit audience"
+		resp := callRPC("tools/call", map[string]any{"name": "task_swarm_post", "arguments": args})
+		if resp["result"].(map[string]any)["isError"] == true {
+			t.Fatal(resp)
+		}
+	}
 	// 4. Read roster and set worker status to done.
 	rosterResp := callRPC("tools/call", map[string]any{
 		"name":      "task_swarm_roster",
@@ -396,7 +412,7 @@ func TestTaskSwarmMCPToolsACL(t *testing.T) {
 	}{
 		{"task_swarm_roster", map[string]any{"task_id": privTask.ID}},
 		{"task_swarm_read", map[string]any{"task_id": privTask.ID}},
-		{"task_swarm_post", map[string]any{"task_id": privTask.ID, "body": "lead update"}},
+		{"task_swarm_post", map[string]any{"task_id": privTask.ID, "body": "lead update", "broadcast": true}},
 		{"task_swarm_spawn_worker", map[string]any{"task_id": privTask.ID, "profile_slug": "general-worker", "brief": "dispatched by lead"}},
 		{"task_swarm_set_status", map[string]any{"task_id": privTask.ID, "status": "idle"}},
 	} {

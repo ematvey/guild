@@ -297,6 +297,103 @@ func TestDesignATaskSwarmRosterSteeringDMsAndReview(t *testing.T) {
 	}
 }
 
+func TestExplicitSwarmDelivery(t *testing.T) {
+	store, orgID, aliceID, _, _, profileID, channelID, _ := setupTasksFixture(t)
+	ctx := context.Background()
+
+	task, err := store.CreateTask(ctx, orgID, aliceID, false, channelID, channels.CreateTaskInput{
+		Title:       "Targeted delivery",
+		Description: "Only explicit recipients receive tool posts.",
+		Status:      "in_progress",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	lead, err := store.EnsureIndividual(ctx, orgID, task.ID, profileID, "")
+	if err != nil {
+		t.Fatalf("EnsureIndividual: %v", err)
+	}
+	w1, err := store.AddSwarmMember(ctx, orgID, task.ID, channels.AddSwarmMemberInput{
+		ProfileID: profileID,
+		Handle:    "worker",
+		Role:      channels.SwarmRoleWorker,
+		Brief:     "First worker",
+	})
+	if err != nil {
+		t.Fatalf("AddSwarmMember w1: %v", err)
+	}
+	w2, err := store.AddSwarmMember(ctx, orgID, task.ID, channels.AddSwarmMemberInput{
+		ProfileID: profileID,
+		Handle:    "worker", // auto-numbered to worker-2
+		Role:      channels.SwarmRoleWorker,
+		Brief:     "Second worker",
+	})
+	if err != nil {
+		t.Fatalf("AddSwarmMember w2: %v", err)
+	}
+	if w1.Handle != "worker" || w2.Handle != "worker-2" {
+		t.Fatalf("unexpected handles: w1=%q w2=%q", w1.Handle, w2.Handle)
+	}
+
+	msg, err := store.PostSwarmMessage(ctx, orgID, task.ID, channels.PostSwarmMessageInput{SenderMemberID: lead.ID, SenderHandle: lead.Handle, ProfileID: profileID, Body: "Check with @worker-2 later", Targets: map[string]string{w1.ID: w1.Handle}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []channels.TaskSwarmMember{lead, w1, w2} {
+		want := m.ID != w2.ID
+		check := func(items []channels.TaskComment, err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, item := range items {
+				if item.ID == msg.ID {
+					if !want {
+						t.Fatal("unaddressed member received post")
+					}
+					return
+				}
+			}
+			if want {
+				t.Fatal("missing targeted message")
+			}
+		}
+		for _, dm := range []bool{false, true} {
+			for _, parent := range []string{"", msg.ID} {
+				check(store.ListSwarmMessagesInternal(ctx, orgID, task.ID, parent, m.ID, dm, 20))
+			}
+		}
+		batch, _, e := store.ListSwarmMessagesAfterInternal(ctx, orgID, task.ID, m.ID, time.Unix(0, 0), 20)
+		check(batch, e)
+	}
+	state, err := store.GetTaskSwarm(ctx, orgID, aliceID, false, task.ID)
+	if err != nil || len(state.Messages) != 1 || strings.Join(state.Messages[0].AddressedHandles, ",") != w1.Handle {
+		t.Fatalf("human snapshot: %v %v", state.Messages, err)
+	}
+	mux := http.NewServeMux()
+	channels.NewHandler(store, func(next http.Handler) http.Handler { return next }, func(context.Context) (channels.Caller, bool) {
+		return channels.Caller{OrgID: orgID, UserID: aliceID}, true
+	}).RegisterRoutes(mux)
+	for _, body := range []string{"worker-2 why is the task still open?", "hello swarm."} {
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/v1/tasks/"+task.ID+"/comments", strings.NewReader(`{"body":"`+body+`","swarm_message":true}`)))
+		if rr.Code != http.StatusCreated {
+			t.Fatal(rr.Body.String())
+		}
+	}
+	state, err = store.GetTaskSwarm(ctx, orgID, aliceID, false, task.ID)
+	if err != nil || len(state.Messages) != 3 || strings.Join(state.Messages[1].AddressedHandles, ",") != w2.Handle || state.Messages[2].Metadata["swarm_broadcast"] != true {
+		t.Fatalf("human routing: %v %v", state.Messages, err)
+	}
+	runner := &recordingSwarmRunner{}
+	dispatcher := channels.NewAgentDispatcher(store, nil, runner, nil)
+	dispatcher.WakeSwarmPeersForMessage(ctx, orgID, task.ID, aliceID, false, msg)
+	waitForCount(t, runner, 1)
+	if got := runner.snapshot()[0].Metadata["swarm_handle"]; got != w1.Handle {
+		t.Fatalf("unexpected wake %s", got)
+	}
+}
 func TestWakeSwarmPeersIgnoresCodeMentionsAndRespectsMessagesInAnyColumn(t *testing.T) {
 	store, orgID, aliceID, _, _, profileID, channelID, _ := setupTasksFixture(t)
 	ctx := context.Background()

@@ -18,3 +18,13 @@ func TestSharedSwarmAddresses(t *testing.T) {
 		}
 	}
 }
+
+func TestHumanSwarmOpeningName(t *testing.T) {
+	members := []TaskSwarmMember{{ID: "1", Handle: "team-lead-1"}, {ID: "2", Handle: "team-builder-1"}, {ID: "3", Handle: "team-builder-2"}}
+	for body, want := range map[string]string{"lead why is this open?": "1", "Lead, check": "1", "builder-2: check": "3", "builder check": "", "hello swarm": "", "ask the lead": "", "lead ask @team-builder-1": "2"} {
+		got := humanSwarmTargets(body, members)
+		if want == "" && len(got) != 0 || want != "" && (len(got) != 1 || got[0].ID != want) {
+			t.Errorf("%s: %v", body, got)
+		}
+	}
+}

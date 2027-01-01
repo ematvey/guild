@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -66,6 +67,9 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		return
 	}
 	msg := ev.TriggerMessage
+	if msg != nil && !msg.includesPeer(member.ID) {
+		return
+	}
 	humanFollowup := member.SupervisorID == "" && msg != nil && msg.Kind == "comment" && msg.TaskID == ev.TaskID &&
 		msg.AuthorUserID != nil && *msg.AuthorUserID == ev.CallerUserID && msg.AuthorProfileID == nil
 	if member.Status == SwarmStatusPaused || (member.Status == SwarmStatusDone && !humanFollowup) {
@@ -193,6 +197,9 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		}
 	}
 	b.WriteString("\n" + sharedWorkInstructions + "\n")
+	if msg != nil && msg.SwarmMessage && msg.AuthorUserID != nil && msg.Metadata["swarm_broadcast"] == true {
+		b.WriteString("This human message is shared with the team. Only act if the request concerns you. Do not change task state on someone else's behalf. Your final text stays in your thread. Use task_swarm_post with broadcast=true only if you have a useful answer for the team. Skip acknowledgments and standing-by replies.\n")
+	}
 	if len(swarm.Members) > 0 {
 		b.WriteString("\nSwarm Roster:\n")
 		for _, m := range swarm.Members {
@@ -283,7 +290,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	}
 	if !isResumed {
 		b.WriteString("\nCoordination rules:\n")
-		b.WriteString("- Use task_swarm_post(task_id, body) for the swarm conversation, or pass to_handle to DM a peer directly. Use task_comment_post(task_id, body) for updates intended for the task card.\n")
+		b.WriteString("- Humans can see targeted and broadcast swarm posts. Use task_comment_post(task_id, body) for updates intended for the task card.\n")
 		b.WriteString("- Use task_swarm_read(task_id) and task_swarm_roster(task_id) to inspect peer updates.\n")
 		b.WriteString("- Use task_swarm_spawn_worker to add a teammate, spawn_subagent for temporary help when available, and channel_task_update to report progress.\n")
 		b.WriteString("- If no further action is needed, stay concise and do not spam the board.\n")
@@ -662,7 +669,12 @@ func (d *AgentDispatcher) WakeSwarmPeersForMessage(ctx context.Context, orgID, t
 		if direct && (msg.RecipientMemberID == nil || *msg.RecipientMemberID != m.ID) {
 			continue
 		}
-		addressed := direct || bodyMentionsToken(body, m.Handle)
+		_, targeted := msg.Metadata["swarm_targets"]
+		if !msg.includesPeer(m.ID) {
+			continue
+		}
+		broadcast := msg.Metadata["swarm_broadcast"] == true
+		addressed := direct || targeted || broadcast || bodyMentionsToken(body, m.Handle)
 		if !addressed && m.Status != SwarmStatusWorking {
 			continue
 		}
@@ -671,10 +683,48 @@ func (d *AgentDispatcher) WakeSwarmPeersForMessage(ctx context.Context, orgID, t
 				d.deliverLive(context.Background(), orgID, taskID, m, msg)
 				return
 			}
-			d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{OrgID: orgID, TaskID: taskID, MemberID: m.ID, CallerUserID: callerUserID, CallerIsAdmin: callerIsAdmin, TriggerMessage: &msg, PostFinalText: !direct})
+			d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{OrgID: orgID, TaskID: taskID, MemberID: m.ID, CallerUserID: callerUserID, CallerIsAdmin: callerIsAdmin, TriggerMessage: &msg, PostFinalText: !direct && !targeted && !broadcast})
 		}(m)
 	}
 
+}
+
+func (c TaskComment) includesPeer(id string) bool {
+	targets, targeted := c.Metadata["swarm_targets"].(map[string]any)
+	return !targeted || targets[id] != nil
+}
+
+// Explicit handles win. A unique opening name also supports "lead, why ..."
+// for a roster containing handles such as team-lead-1 and team-builder-1.
+func humanSwarmTargets(body string, members []TaskSwarmMember) []TaskSwarmMember {
+	if matches := matchSwarmMembersInBody(body, members); len(matches) > 0 {
+		return matches
+	}
+	words := strings.Fields(strings.ToLower(body))
+	if len(words) == 0 {
+		return nil
+	}
+	first := strings.TrimPrefix(strings.TrimRight(words[0], ",:!?"), "@")
+	if first == "" {
+		return nil
+	}
+	var found []TaskSwarmMember
+	for _, m := range members {
+		name := strings.ToLower(m.Handle)
+		base := name
+		if i := strings.LastIndexByte(name, '-'); i > 0 {
+			if _, err := strconv.Atoi(name[i+1:]); err == nil {
+				base = name[:i]
+			}
+		}
+		if first == name || first == base || strings.HasSuffix(base, "-"+first) || strings.HasSuffix(name, "-"+first) {
+			found = append(found, m)
+		}
+	}
+	if len(found) == 1 {
+		return found
+	}
+	return nil
 }
 
 // Addressing is public. Private messages never enter the shared snapshot.
@@ -720,6 +770,9 @@ func (d *AgentDispatcher) deliverLive(ctx context.Context, org, task string, m T
 		return false
 	}
 	if msg.RecipientMemberID != nil && *msg.RecipientMemberID != m.ID || msg.RecipientHandle != "" && msg.RecipientMemberID == nil {
+		return false
+	}
+	if !msg.includesPeer(m.ID) {
 		return false
 	}
 	if msg.SenderMemberID != nil && *msg.SenderMemberID == m.ID {

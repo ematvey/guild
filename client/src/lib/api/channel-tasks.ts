@@ -180,6 +180,7 @@ export interface TaskComment {
   sender_handle?: string;
   recipient_handle?: string;
   addressed_handles?: string[];
+  human_reply?: boolean;
   body: string;
   created_at: string;
 }
