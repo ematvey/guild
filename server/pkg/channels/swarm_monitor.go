@@ -216,7 +216,7 @@ func snapshotTelemetryTime(snap *machines.MachineTelemetrySnapshot) time.Time {
 // SwarmMonitor periodically probes working Task Swarm members using Guild-controlled
 // liveness probes instead of brittle TTL leases. Confirmed-alive runs are never
 // interrupted regardless of how long they stay quiet; confirmed-dead runs are
-// marked failed, audited on the task, and reported to the Swarm Lead.
+// marked failed, audited on the task, and reported to the delegating member.
 type SwarmMonitor struct {
 	store       *Store
 	probe       RunProbeSource
@@ -399,23 +399,15 @@ func (m *SwarmMonitor) SweepOnce(ctx context.Context) (reaped int, err error) {
 				"reason", reason,
 			)
 
-			// If the dead member was a worker (not lead), wake the Swarm Lead so it
-			// can retry, reassign, or handle the failure.
-			if c.member.Role != SwarmRoleLead && m.dispatcher != nil {
-				var lead *TaskSwarmMember
-				var lerr error
-				if c.member.SupervisorID != "" {
-					lead, lerr = m.store.LookupSwarmMemberByID(ctx, c.member.OrgID, c.member.TaskID, c.member.SupervisorID)
-				} else {
-					lead, lerr = m.store.LookupSwarmLead(ctx, c.member.OrgID, c.member.TaskID)
-				}
-				if lerr == nil && lead != nil && lead.ID != c.member.ID &&
-					lead.Status != SwarmStatusPaused && lead.Status != SwarmStatusDone {
+			if c.member.SupervisorID != "" && m.dispatcher != nil {
+				parent, lerr := m.store.LookupSwarmMemberByID(ctx, c.member.OrgID, c.member.TaskID, c.member.SupervisorID)
+				if lerr == nil && parent != nil && parent.ID != c.member.ID &&
+					parent.Status != SwarmStatusPaused && parent.Status != SwarmStatusDone {
 					trigger := fmt.Sprintf("Worker @%s failed liveness probe (%s). Decide whether to retry, reassign, or continue without it.", c.member.Handle, reason)
 					ev := SwarmDispatchEvent{
 						OrgID:          c.member.OrgID,
 						TaskID:         c.member.TaskID,
-						MemberID:       lead.ID,
+						MemberID:       parent.ID,
 						CallerUserID:   c.callerUserID,
 						CallerIsAdmin:  c.callerIsAdmin,
 						TriggerSummary: trigger,
@@ -640,21 +632,15 @@ func (m *SwarmMonitor) reconcileTerminalTurn(ctx context.Context, c workingSwarm
 			TriggerSummary: note,
 			PostFinalText:  false,
 		})
-	} else if c.member.Role != SwarmRoleLead && c.member.DelegationID == "" && m.dispatcher != nil {
-		var lead *TaskSwarmMember
-		var lerr error
-		if c.member.SupervisorID != "" {
-			lead, lerr = m.store.LookupSwarmMemberByID(ctx, c.member.OrgID, c.member.TaskID, c.member.SupervisorID)
-		} else {
-			lead, lerr = m.store.LookupSwarmLead(ctx, c.member.OrgID, c.member.TaskID)
-		}
-		if lerr == nil && lead != nil && lead.ID != c.member.ID &&
-			lead.Status != SwarmStatusPaused && lead.Status != SwarmStatusDone {
+	} else if c.member.SupervisorID != "" && c.member.DelegationID == "" && m.dispatcher != nil {
+		parent, lerr := m.store.LookupSwarmMemberByID(ctx, c.member.OrgID, c.member.TaskID, c.member.SupervisorID)
+		if lerr == nil && parent != nil && parent.ID != c.member.ID &&
+			parent.Status != SwarmStatusPaused && parent.Status != SwarmStatusDone {
 			trigger := fmt.Sprintf("Worker @%s completed its turn (%s). Review its findings on the Task Message Board and continue.", c.member.Handle, status)
 			go m.dispatcher.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
 				OrgID:          c.member.OrgID,
 				TaskID:         c.member.TaskID,
-				MemberID:       lead.ID,
+				MemberID:       parent.ID,
 				CallerUserID:   c.callerUserID,
 				CallerIsAdmin:  c.callerIsAdmin,
 				TriggerSummary: trigger,

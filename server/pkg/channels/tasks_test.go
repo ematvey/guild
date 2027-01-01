@@ -1224,8 +1224,7 @@ func TestTaskProfileACLAndSourceChannelACL(t *testing.T) {
 	restrictedSwarm, err := store.CreateAgentSwarm(ctx, orgID, adminID, channels.CreateAgentSwarmInput{
 		Slug:                  "eng-swarm",
 		Label:                 "Engineering Swarm",
-		LeadProfileID:         &restrictedProfileID,
-		ParticipantProfileIDs: []string{generalProfileID},
+		ParticipantProfileIDs: []string{restrictedProfileID, generalProfileID},
 	})
 	if err != nil {
 		t.Fatalf("CreateAgentSwarm: %v", err)

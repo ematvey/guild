@@ -480,7 +480,7 @@ func mergeExternalSessionOptions(prevOpts, nextOpts json.RawMessage, instruction
 	return out
 }
 
-const externalHarnessNoSubagentsGuardrail = "System note: Native harness subagents are disabled and must never be invoked. Coordinate with existing teammates through task_swarm_post. Only the lead can add a teammate via Guild's `task_swarm_spawn_worker` MCP tool."
+const externalHarnessNoSubagentsGuardrail = "System note: Native harness subagents are disabled and must never be invoked. Coordinate with existing teammates through task_swarm_post. Any participant can add a teammate via Guild's `task_swarm_spawn_worker` MCP tool."
 
 func injectExternalHarnessGuardrail(prompt string) string {
 	trimmed := strings.TrimSpace(prompt)

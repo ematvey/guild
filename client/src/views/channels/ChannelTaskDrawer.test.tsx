@@ -373,7 +373,7 @@ describe("ChannelTaskDrawer", () => {
     }
   });
 
-  it("labels swarm callout as 'Open lead thread' and resolves worker comment thread via swarm.members", async () => {
+  it("omits privileged callout and resolves participant comment thread via swarm.members", async () => {
     const task = makeTask();
     const onOpenChat = vi.fn();
     mockGetTaskSwarm.mockResolvedValue(SWARM_STATE);
@@ -391,12 +391,12 @@ describe("ChannelTaskDrawer", () => {
     };
     mockListTaskComments.mockResolvedValue([workerComment]);
 
-    const { getAllByRole } = render(
+    const { getAllByRole,queryByRole } = render(
       <ChannelTaskDrawer taskId={task.id} tasks={[task]} loaded onClose={() => {}} onOpenChat={onOpenChat} />,
     );
 
     await waitFor(() => {
-      expect(getAllByRole("button", { name: /open lead thread/i }).length).toBeGreaterThan(0);
+      expect(queryByRole("button",{name:/open lead thread/i})).toBeNull();expect(getAllByRole("button",{name:/^open thread$/i}).length).toBeGreaterThan(0);
     });
 
     const openThreadButtons = getAllByRole("button", { name: /^open thread$/i });

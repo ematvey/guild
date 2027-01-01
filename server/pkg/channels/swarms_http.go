@@ -1,7 +1,6 @@
 package channels
 
 import (
-	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -47,14 +46,6 @@ func (h *Handler) handleCreateSwarm(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, err)
 		return
-	}
-	if body.LeadProfileID != nil {
-		if pid := strings.TrimSpace(*body.LeadProfileID); pid != "" {
-			if err := h.store.CanUserAccessProfile(r.Context(), c.OrgID, c.UserID, c.IsAdmin, pid, ""); err != nil {
-				writeError(w, err)
-				return
-			}
-		}
 	}
 	for _, raw := range body.ParticipantProfileIDs {
 		if pid := strings.TrimSpace(raw); pid != "" {
@@ -123,22 +114,6 @@ func (h *Handler) handleUpdateSwarm(w http.ResponseWriter, r *http.Request) {
 	if err := json.Unmarshal(raw, &body); err != nil {
 		writeError(w, errBadRequest("invalid JSON body"))
 		return
-	}
-	// Detect explicit `"lead_profile_id": null` so clearing the lead via JSON null is rejected.
-	var rawMap map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &rawMap); err == nil {
-		if val, present := rawMap["lead_profile_id"]; present && bytes.Equal(bytes.TrimSpace(val), []byte("null")) {
-			body.ClearLeadProfile = true
-		}
-	}
-
-	if !body.ClearLeadProfile && body.LeadProfileID != nil {
-		if pid := strings.TrimSpace(*body.LeadProfileID); pid != "" {
-			if err := h.store.CanUserAccessProfile(r.Context(), c.OrgID, c.UserID, c.IsAdmin, pid, ""); err != nil {
-				writeError(w, err)
-				return
-			}
-		}
 	}
 	if body.ParticipantProfileIDs != nil {
 		for _, raw := range *body.ParticipantProfileIDs {

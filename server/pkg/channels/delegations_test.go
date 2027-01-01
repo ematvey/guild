@@ -21,7 +21,7 @@ func TestRecursiveAssignmentSettlement(t *testing.T) {
 	}
 	task, err := s.CreateTask(ctx, org, user, false, ch, channels.CreateTaskInput{Title: "Review", Status: "in_progress"})
 	check(err)
-	lead, err := s.EnsureSwarmLead(ctx, org, task.ID, profile, "")
+	lead, err := s.EnsureIndividual(ctx, org, task.ID, profile, "")
 	check(err)
 	spawn := func(parent string) channels.TaskSwarmMember {
 		m, err := s.AddSwarmMember(ctx, org, task.ID, channels.AddSwarmMemberInput{ProfileID: profile, SupervisorID: parent, Brief: "Check", OutputSchema: json.RawMessage(`{"type":"string"}`)})
@@ -113,7 +113,7 @@ func TestDelegationSubtreeControl(t *testing.T) {
 	}
 	task, err := s.CreateTask(ctx, org, user, false, ch, channels.CreateTaskInput{Title: "Tree", Status: "in_progress"})
 	check(err)
-	lead, err := s.EnsureSwarmLead(ctx, org, task.ID, profile, "")
+	lead, err := s.EnsureIndividual(ctx, org, task.ID, profile, "")
 	check(err)
 	spawn := func(parent string) channels.TaskSwarmMember {
 		m, err := s.AddSwarmMember(ctx, org, task.ID, channels.AddSwarmMemberInput{ProfileID: profile, SupervisorID: parent, Brief: "Verify"})
@@ -155,7 +155,7 @@ func TestRecoverDelegationAnswerAndInterruptedTurn(t *testing.T) {
 	check(err)
 	chat := crypto.UUIDv7()
 	execSQL(`INSERT INTO chats(id,org_id,user_id,title) VALUES($1,$2,$3,'Lead')`, chat, org, user)
-	lead, err := s.EnsureSwarmLead(ctx, org, task.ID, leadProfile, chat)
+	lead, err := s.EnsureIndividual(ctx, org, task.ID, leadProfile, chat)
 	check(err)
 	w, err := s.AddSwarmMember(ctx, org, task.ID, channels.AddSwarmMemberInput{ProfileID: workerProfile, SupervisorID: lead.ID, Brief: "Review", DestinationMachine: "team-a"})
 	check(err)
@@ -239,7 +239,7 @@ func TestRecoverDelegationPreservesInvokingMember(t *testing.T) {
 	// Alice owns the shared singleton chat for the lead profile.
 	sharedChat := crypto.UUIDv7()
 	execSQL(`INSERT INTO chats(id, org_id, user_id, title) VALUES($1, $2, $3, 'Shared Lead')`, sharedChat, org, alice)
-	lead, err := s.EnsureSwarmLead(ctx, org, task.ID, leadProfile, sharedChat)
+	lead, err := s.EnsureIndividual(ctx, org, task.ID, leadProfile, sharedChat)
 	check(err)
 
 	// Bob invokes a delegation through that shared lead chat.
@@ -329,7 +329,7 @@ func TestRecoverUnadmittedClaimPreservesInvokingMember(t *testing.T) {
 	// Alice creates the task.
 	task, err := s.CreateTask(ctx, org, alice, false, ch.ID, channels.CreateTaskInput{Title: "Claim Recovery", Status: "in_progress"})
 	check(err)
-	lead, err := s.EnsureSwarmLead(ctx, org, task.ID, leadProfile, "")
+	lead, err := s.EnsureIndividual(ctx, org, task.ID, leadProfile, "")
 	check(err)
 
 	// Bob claims a turn, and the server restarts before RunProfile admits a turn_commands row.
@@ -369,7 +369,7 @@ func TestExplicitFinalReplySettlesAssignment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lead, err := s.EnsureSwarmLead(ctx, org, task.ID, profile, "")
+	lead, err := s.EnsureIndividual(ctx, org, task.ID, profile, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,7 +402,7 @@ func TestPauseRacesSwarmCompletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lead, err := s.EnsureSwarmLead(ctx, org, task.ID, profile, "")
+	lead, err := s.EnsureIndividual(ctx, org, task.ID, profile, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +446,7 @@ func TestSupersededFinalReplyLeavesNewTurnWorking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lead, err := s.EnsureSwarmLead(ctx, org, task.ID, profile, "")
+	lead, err := s.EnsureIndividual(ctx, org, task.ID, profile, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -497,7 +497,7 @@ func TestOpenDecisionSnapshots(t *testing.T) {
 	}
 	task, err := s.CreateTask(ctx, org, user, false, ch, channels.CreateTaskInput{Title: "Check", Status: "in_progress"})
 	check(err)
-	lead, err := s.EnsureSwarmLead(ctx, org, task.ID, profile, "")
+	lead, err := s.EnsureIndividual(ctx, org, task.ID, profile, "")
 	check(err)
 	ask := func() (channels.TaskSwarmMember, string) {
 		t.Helper()
@@ -537,7 +537,7 @@ func TestOpenDecisionSnapshots(t *testing.T) {
 	snapshot(user, ch, 0)
 	task, err = s.CreateTask(ctx, org, user, false, private, channels.CreateTaskInput{Title: "Private", Status: "in_progress"})
 	check(err)
-	lead, err = s.EnsureSwarmLead(ctx, org, task.ID, profile, "")
+	lead, err = s.EnsureIndividual(ctx, org, task.ID, profile, "")
 	check(err)
 	ask()
 	rows, err := s.ListVisibleTasks(ctx, org, reader, false, channels.ListTasksFilter{})

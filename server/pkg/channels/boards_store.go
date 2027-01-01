@@ -45,7 +45,6 @@ type BoardSwarmSummary struct {
 	Slug             string `json:"slug"`
 	Label            string `json:"label"`
 	Description      string `json:"description"`
-	LeadLabel        string `json:"lead_label,omitempty"`
 	ParticipantCount int    `json:"participant_count"`
 }
 
@@ -281,10 +280,8 @@ func (s *Store) hydrateBoards(ctx context.Context, orgID string, boards []Board)
 				sw.slug,
 				sw.label,
 				COALESCE(sw.description, ''),
-				COALESCE(NULLIF(lp.label, ''), lp.slug, ''),
 				COALESCE(array_length(sw.participant_profile_ids, 1), 0)
 			FROM agent_swarms sw
-			LEFT JOIN profiles lp ON lp.id = sw.lead_profile_id
 			WHERE sw.org_id = $1::uuid AND sw.id = ANY($2::uuid[])
 		`, orgID, ids)
 		if err != nil {
@@ -292,7 +289,7 @@ func (s *Store) hydrateBoards(ctx context.Context, orgID string, boards []Board)
 		}
 		for rows.Next() {
 			var sw BoardSwarmSummary
-			if err := rows.Scan(&sw.ID, &sw.Slug, &sw.Label, &sw.Description, &sw.LeadLabel, &sw.ParticipantCount); err != nil {
+			if err := rows.Scan(&sw.ID, &sw.Slug, &sw.Label, &sw.Description, &sw.ParticipantCount); err != nil {
 				rows.Close()
 				return err
 			}
@@ -380,7 +377,7 @@ func (s *Store) ListBoards(ctx context.Context, orgID, filterProfileID string) (
 			          FROM agent_swarms sw
 			          WHERE sw.org_id = boards.org_id
 			            AND sw.id = ANY(boards.member_swarm_ids)
-			            AND (sw.lead_profile_id = $2::uuid OR $2::uuid = ANY(sw.participant_profile_ids))
+			            AND ($2::uuid = ANY(sw.participant_profile_ids))
 			      )
 			  )
 			ORDER BY created_at ASC, id ASC

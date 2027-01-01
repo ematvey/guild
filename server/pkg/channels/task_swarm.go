@@ -17,7 +17,6 @@ import (
 )
 
 const (
-	SwarmRoleLead   = "lead"
 	SwarmRoleWorker = "worker"
 
 	SwarmStatusIdle    = "idle"
@@ -36,7 +35,7 @@ var (
 	pendingSwarmThreadTitles sync.Map // map[memberID string]string
 )
 
-// TaskSwarmMember is one agent in a Task's Swarm Roster (Lead or Worker).
+// TaskSwarmMember is one agent in a Task's Swarm Roster.
 type TaskSwarmMember struct {
 	Steering              string     `json:"-"`
 	OutputContract        string     `json:"-"`
@@ -84,7 +83,7 @@ type TaskSwarmState struct {
 	Members    []TaskSwarmMember `json:"members"`
 }
 
-// AddSwarmMemberInput describes a Lead or Worker being added to a Task's Swarm Roster.
+// AddSwarmMemberInput describes a participant being added to a Task's Swarm Roster.
 type AddSwarmMemberInput struct {
 	Persistent         bool `json:"-"`
 	initialTeam        *AgentSwarm
@@ -224,7 +223,7 @@ func normalizeSwarmHandle(raw string) string {
 }
 
 func isValidSwarmRole(role string) bool {
-	return role == SwarmRoleLead || role == SwarmRoleWorker
+	return role == SwarmRoleWorker
 }
 
 func isValidSwarmStatus(status string) bool {
@@ -285,7 +284,7 @@ func (s *Store) GetTaskSwarmInternal(ctx context.Context, orgID, taskID string) 
 		 FROM task_swarm_members m
 		 LEFT JOIN profiles p ON p.id = m.profile_id
 		 WHERE m.org_id = $1 AND m.task_id = $2
-		 ORDER BY CASE WHEN m.role = 'lead' THEN 0 ELSE 1 END, m.created_at ASC, m.id ASC`,
+		 ORDER BY m.created_at ASC, m.id ASC`,
 		orgID, taskID,
 	)
 	if err != nil {
@@ -366,7 +365,7 @@ func (s *Store) IsProfileSingletonChat(ctx context.Context, orgID, profileID, ch
 
 // LookupSwarmMemberByTaskAndChatID resolves a swarm member within taskID from
 // its inner execution chat_id. Scoping by task_id is required because a
-// singleton profile's chat_id may be bound as lead across multiple tasks.
+// singleton profile's chat_id may be bound across multiple tasks.
 func (s *Store) LookupSwarmMemberByTaskAndChatID(ctx context.Context, orgID, taskID, chatID string) (*TaskSwarmMember, error) {
 	if !crypto.IsUUID(taskID) || !crypto.IsUUID(chatID) {
 		return nil, nil
@@ -412,16 +411,16 @@ func (s *Store) LookupSwarmMemberByChatID(ctx context.Context, orgID, chatID str
 	return &m, nil
 }
 
-// LookupSwarmLead returns the Lead member of taskID, if one is registered.
-func (s *Store) LookupSwarmLead(ctx context.Context, orgID, taskID string) (*TaskSwarmMember, error) {
+// lookupIndividual returns the individual executor of taskID, if one is registered.
+func (s *Store) lookupIndividual(ctx context.Context, orgID, taskID, profileID string) (*TaskSwarmMember, error) {
 	m, err := scanTaskSwarmMember(s.pool.QueryRow(ctx,
 		`SELECT `+taskSwarmMemberWithTitleSelect+`
 		 FROM task_swarm_members m
 		 LEFT JOIN profiles p ON p.id = m.profile_id
-		 WHERE m.org_id = $1 AND m.task_id = $2 AND m.role = 'lead'
-		 ORDER BY m.created_at DESC
+		 WHERE m.org_id = $1 AND m.task_id = $2 AND m.profile_id=$3 AND m.supervisor_id IS NULL
+		 ORDER BY m.created_at ASC, m.id ASC
 		 LIMIT 1`,
-		orgID, taskID,
+		orgID, taskID, profileID,
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -432,7 +431,7 @@ func (s *Store) LookupSwarmLead(ctx context.Context, orgID, taskID string) (*Tas
 	return &m, nil
 }
 
-// AddSwarmMember adds a Lead or Worker to taskID's Swarm Roster, auto-assigning a unique handle
+// AddSwarmMember adds a participant to taskID's Swarm Roster, auto-assigning a unique handle
 // (e.g. "<slug>-1", "<slug>-2") when handle is omitted or collides, and notifies live subscribers.
 func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in AddSwarmMemberInput) (TaskSwarmMember, error) {
 	if in.OutputSchema != nil {
@@ -491,7 +490,7 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 				return errBadRequest("missing swarm participant profile")
 			}
 			var current bool
-			if err := tx.QueryRow(ctx, `SELECT coalesce(assignee_type='swarm' AND assignee_id::text=$2,false) AND NOT EXISTS (SELECT 1 FROM task_swarm_members WHERE task_id=$1 AND role='lead') FROM channel_tasks WHERE id=$1`, taskID, in.initialTeam.ID).Scan(&current); err != nil {
+			if err := tx.QueryRow(ctx, `SELECT coalesce(assignee_type='swarm' AND assignee_id::text=$2,false) AND NOT EXISTS (SELECT 1 FROM task_swarm_members WHERE task_id=$1 AND supervisor_id IS NULL) FROM channel_tasks WHERE id=$1`, taskID, in.initialTeam.ID).Scan(&current); err != nil {
 				return err
 			}
 			if !current {
@@ -555,8 +554,8 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 			var allowed bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM task_swarm_members m JOIN channel_tasks t ON t.id=m.task_id
  WHERE m.org_id=$1 AND m.task_id=$2 AND m.id=$3 AND m.status IN ('working','idle')
- AND NOT t.swarm_paused AND (NOT $5 OR m.role='lead')
- AND (t.assignee_type IS DISTINCT FROM 'swarm' OR EXISTS(SELECT 1 FROM agent_swarms a WHERE a.id=t.assignee_id AND a.org_id=t.org_id AND $4=ANY(a.participant_profile_ids))))`, orgID, taskID, in.SupervisorID, prof.ID, in.Persistent).Scan(&allowed); err != nil {
+ AND NOT t.swarm_paused
+ AND (t.assignee_type IS DISTINCT FROM 'swarm' OR EXISTS(SELECT 1 FROM agent_swarms a WHERE a.id=t.assignee_id AND a.org_id=t.org_id AND $4=ANY(a.participant_profile_ids))))`, orgID, taskID, in.SupervisorID, prof.ID).Scan(&allowed); err != nil {
 				return err
 			}
 			if !allowed {
@@ -570,7 +569,7 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 			}
 			in.Brief += "\nRead the prior assignment result in source_result via task_swarm_assignment."
 		}
-		// A lead can admit a peer without becoming its supervisor.
+		// A member can admit a peer without becoming its supervisor.
 		supervisorID := in.SupervisorID
 		if in.Persistent {
 			supervisorID = ""
@@ -592,10 +591,11 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 		}
 
 		if in.initialTeam != nil {
-			for _, participant := range in.initialTeam.Participants {
-				if participant.ID == prof.ID {
-					continue
-				}
+			if _, err := tx.Exec(ctx, "UPDATE channel_tasks SET status='in_progress' WHERE id=$1 AND status='queued'", taskID); err != nil {
+				return err
+			}
+			*in.initialIDs = append(*in.initialIDs, memberID)
+			for _, participant := range in.initialTeam.Participants[1:] {
 				id := crypto.UUIDv7()
 				peerHandle := allocate(normalizeSwarmHandle(participant.Slug), false)
 				if _, err := tx.Exec(ctx, `INSERT INTO task_swarm_members(id,org_id,task_id,profile_id,handle,role,status,brief) VALUES($1,$2,$3,$4,$5,'worker','idle',$6)`, id, orgID, taskID, participant.ID, peerHandle, in.initialTeam.Instructions); err != nil {
@@ -679,9 +679,9 @@ func (s *Store) SetSwarmChatThreadTitle(ctx context.Context, orgID, chatID, memb
 	return err
 }
 
-// EnsureSwarmLead returns or registers the task-local lead.
-func (s *Store) EnsureSwarmLead(ctx context.Context, orgID, taskID, profileID, chatID string) (TaskSwarmMember, error) {
-	if existing, err := s.LookupSwarmLead(ctx, orgID, taskID); err == nil && existing != nil {
+// EnsureIndividual returns or registers the individual executor.
+func (s *Store) EnsureIndividual(ctx context.Context, orgID, taskID, profileID, chatID string) (TaskSwarmMember, error) {
+	if existing, err := s.lookupIndividual(ctx, orgID, taskID, profileID); err == nil && existing != nil {
 		if chatID != "" && crypto.IsUUID(chatID) && (existing.ChatID == nil || *existing.ChatID != chatID) {
 			if updated, uerr := s.UpdateSwarmMemberState(ctx, orgID, taskID, existing.ID, "", chatID, false); uerr == nil {
 				return updated, nil
@@ -691,7 +691,7 @@ func (s *Store) EnsureSwarmLead(ctx context.Context, orgID, taskID, profileID, c
 	}
 	return s.AddSwarmMember(ctx, orgID, taskID, AddSwarmMemberInput{
 		ProfileID: profileID,
-		Role:      SwarmRoleLead,
+		Role:      SwarmRoleWorker,
 		ChatID:    chatID,
 	})
 }
@@ -751,7 +751,7 @@ func (s *Store) claimMemberTurn(ctx context.Context, orgID, taskID, memberID, ca
 			     updated_at = now()
 			 WHERE id = $1 AND task_id = $2 AND org_id = $3
 			   AND status NOT IN ('working','paused')
-               AND (status <> 'done' OR ($6::timestamptz IS NOT NULL AND role='lead'))
+               AND (status <> 'done' OR ($6::timestamptz IS NOT NULL AND supervisor_id IS NULL))
                AND ($6 IS NULL OR last_consumed_message_at IS NULL OR last_consumed_message_at < $6)
                AND (NOT EXISTS (SELECT 1 FROM swarm_delegations WHERE worker_id=$1)
                     OR EXISTS (SELECT 1 FROM swarm_delegations WHERE worker_id=$1 AND outcome IS NULL))`,
@@ -1251,8 +1251,6 @@ func (s *Store) UpdateSwarmMemberStateWithWakeups(ctx context.Context, orgID, ta
 			}
 			if updated.ChatID != nil && crypto.IsUUID(*updated.ChatID) {
 				targetChats = append(targetChats, *updated.ChatID)
-			} else if updated.Role == SwarmRoleLead && taskChatID != nil && crypto.IsUUID(*taskChatID) {
-				targetChats = append(targetChats, *taskChatID)
 			}
 			if len(targetChats) > 0 {
 				tRows, tErr := tx.Query(ctx,

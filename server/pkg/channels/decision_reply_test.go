@@ -20,7 +20,7 @@ func TestDecisionReplyAcceptsOneAnswer(t *testing.T) {
 	}
 	task, err := s.CreateTask(ctx, org, user, false, ch, channels.CreateTaskInput{Title: "Renewals", Status: "in_progress"})
 	check(err)
-	lead, err := s.EnsureSwarmLead(ctx, org, task.ID, profile, "")
+	lead, err := s.EnsureIndividual(ctx, org, task.ID, profile, "")
 	check(err)
 	worker, err := s.AddSwarmMember(ctx, org, task.ID, channels.AddSwarmMemberInput{ProfileID: profile, SupervisorID: lead.ID, Brief: "Check cohort"})
 	check(err)

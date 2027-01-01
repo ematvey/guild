@@ -149,20 +149,22 @@ and their status appear in the subagent tree.
 
 A Thread has one ownership kind. Personal Chats contains user roots. A Profile,
 Routine, native Subagent, or Task Swarm owns its execution Threads. The
-supervisor of a native child is its parent Thread. Persistent participants and the Lead
+supervisor of a native child is its parent Thread. Persistent participants
 are peers. Only an explicit delegation establishes supervision.
 Peer messages carry information and grant no control rights.
 
 A Task is the shared outcome. Each configured participant instance has its
 own handle and internal Thread. Guild registers the entire roster atomically
-and starts the Lead and participants concurrently with the original Task.
+and starts all participants concurrently with the original Task.
 Repeated participant profile IDs designate separate instances. Default
 handles start at `<profile-slug>-1` in each Task. The roster, execution
 Thread and mentions use the same handle. Explicit handles remain unique
-within the Task. The Lead
+within the Task. Each participant
 can add persistent teammates from the configured Profiles. Authorized
 Members can also add participants. A participant can use native Subagents
 for temporary work within its authority. A child does not join the roster.
+
+Active swarms lists accessible teams with a roster, including those waiting for messages. Each entry opens the linked Task.
 
 An ordinary Turn ends in idle. A participant remains reachable. A direct
 message or explicit mention wakes its recipient. Active teammates receive
@@ -187,10 +189,9 @@ Local edits and provider sessions remain on the originating Machine.
 ### Task assignment and activity
 
 A Task can go directly to an individual Profile or to a Swarm. A Swarm has
-a Lead and at least one other distinct Profile. Its roster and instructions
-guide how the Lead involves participants. A Task keeps a single chronological
+at least two instances. Profile prompts and capabilities define their work. A Task keeps a single chronological
 timeline of comments and events, including agent messages, decisions,
-assignment changes and status changes. A human comment can wake the Lead in any
+assignment changes and status changes. A human comment can wake the team in any
 column, including Done, without reopening the Task. Mentions, direct messages,
 and results reach their recipients regardless of Task status. Explicit pause,
 retirement, reassignment and deletion control execution.
@@ -210,7 +211,7 @@ After a server restart, the Swarm monitor reconciles a hosted member only when t
 
 ### Steering and human review
 
-A Member with Task write access can address the Lead, one active worker, or
+A Member with Task write access can address one participant, or
 the entire Task. Each instruction records the author, text, scope, revision,
 and intended recipients. A paused recipient keeps its queued instruction.
 The next Turn claim takes queued instructions in revision order. Its Turn
@@ -223,7 +224,7 @@ source assignment, result, acknowledgement and applicable revisions. The
 peer roster excludes this review data. Task-wide steering marks earlier
 completed results stale. Worker steering affects that worker's earlier
 results. A request for changes can identify one completed assignment for
-the Lead to revisit. A stale result stays available for comparison. The
+the team to revisit. A stale result stays available for comparison. The
 reviewer requests fresh work or records why the earlier evidence still
 applies. Independent verification requirements still apply.
 
@@ -292,5 +293,5 @@ tool, matching title and argument object. These calls follow the MCP permission
 path. Unknown execute requests without a parseable command fail closed.
 An empty final response in a channel or task comment carries no claim of success.
 
-A cancelled lead Turn records a failure only when its claim transitions to failed.
+A cancelled participant Turn records a failure only when its claim transitions to failed.
 Pause and retirement retain their committed status and do not emit a task failure.

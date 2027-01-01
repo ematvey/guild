@@ -23,7 +23,7 @@ func TestScopedSteeringAndReview(t *testing.T) {
 	}
 	task, e := s.CreateTask(ctx, org, user, false, ch, channels.CreateTaskInput{Title: "Weekly report", Status: "in_progress"})
 	check(e)
-	lead, e := s.EnsureSwarmLead(ctx, org, task.ID, profile, "")
+	lead, e := s.EnsureIndividual(ctx, org, task.ID, profile, "")
 	check(e)
 	worker, e := s.AddSwarmMember(ctx, org, task.ID, channels.AddSwarmMemberInput{ProfileID: profile, Handle: "analyst", Role: "worker", SupervisorID: lead.ID, Brief: "Summarize activity"})
 	check(e)

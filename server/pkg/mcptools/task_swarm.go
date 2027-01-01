@@ -40,7 +40,7 @@ func taskSwarmToolDefinitions() []toolDefinition {
 			}}},
 		{
 			Name:        "task_swarm_roster",
-			Description: "List all agents (Lead and Workers) in a Task's Swarm Roster, including their @handles, roles, live status, model/harness, and turn counts.",
+			Description: "List all agents in a Task's Swarm Roster, including their @handles, roles, live status, model/harness, and turn counts.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"task_id"},
@@ -54,7 +54,7 @@ func taskSwarmToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "task_swarm_spawn_worker",
-			Description: "Lead only. Add another persistent teammate to the task. Existing teammates are already working independently.",
+			Description: "Add another persistent teammate to the task. Existing teammates are already working independently.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"task_id", "brief"},
@@ -248,9 +248,6 @@ func (h *Handler) callTaskSwarmSpawnWorker(ctx context.Context, actor *ActorIden
 
 	var supervisor string
 	if callerMember != nil {
-		if callerMember.Role != channels.SwarmRoleLead {
-			return toolError("Only the lead can add teammates. Use spawn_subagent for temporary help.")
-		}
 		supervisor = callerMember.ID
 	} else if actor.ProfileID != "" {
 		return toolError("agent must be bound to this task")
@@ -461,7 +458,7 @@ func (h *Handler) callTaskSwarmSetStatus(ctx context.Context, actor *ActorIdenti
 				CallerUserID:   actor.UserID,
 				CallerIsAdmin:  isAdmin,
 				TriggerSummary: note,
-				PostFinalText:  w.Role == channels.SwarmRoleLead,
+				PostFinalText:  true,
 			})
 		}
 	}

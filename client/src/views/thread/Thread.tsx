@@ -649,6 +649,7 @@ function ThreadView(props: ThreadProps) {
   ) : route.agentsPage ? (
     <RoutePage title="Agents" onOpenDrawer={openDrawerFromContent} ownHeader>
       <AgentsWorkspacePage
+        onOpenTask={(id) => pushRoute({ tasksPage: true, tasksTaskId: id, tasksBoardId: channelTasksStore.get().byId[id]?.board_id ?? null })}
         profileId={route.agentsProfileId ?? null}
         memoryFile={route.agentsMemoryFile ?? null}
         memoryMode={route.agentsMemoryMode ?? "preview"}

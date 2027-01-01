@@ -57,6 +57,7 @@ import { toast } from "sonner";
 import { HarnessIcon, formatHarnessName } from "../../components/HarnessIcon";
 import { trackDrag } from "../../lib/drag";
 import { listTeamExecutors, type HarnessHealthInfo, type TeamExecutor } from "../../lib/api/executors";
+import { useAllTasks } from "../channels/channel-tasks-store";
 import { listSwarms, type AgentSwarm } from "../../lib/api/swarms";
 import {
   setSyncedProfileMemory,
@@ -456,6 +457,7 @@ export function AgentsWorkspacePage({
   memoryMode = "preview",
   role,
   onSelectAgent,
+  onOpenTask,
   onSelectMemoryFile,
   onChangeMemoryMode,
   onOpenChat,
@@ -465,12 +467,15 @@ export function AgentsWorkspacePage({
   memoryFile?: string | null;
   memoryMode?: MemoryViewMode;
   role: string;
+  onOpenTask: (id: string) => void;
   onSelectAgent: (nextProfileId: string | null) => void;
   onSelectMemoryFile?: (path: string | null) => void;
   onChangeMemoryMode?: (mode: MemoryViewMode) => void;
   onOpenChat: (chatId: string) => void;
   onOpenExecutors?: () => void;
 }) {
+  const { tasks } = useAllTasks();
+  const activeSwarms = tasks.filter((t) => t.assignee_type === "swarm" && t.swarm_instance_slug && (t.swarm_total ?? 0) > 0);
   const isAdmin = role === "admin";
   const adminStore = useAdminProfiles();
   const workStore = useWorkProfiles();
@@ -1097,7 +1102,7 @@ export function AgentsWorkspacePage({
   // Directory View (`/agents`)
   // =========================================================================
   if (!profileId) {
-    const profileLabelById = new Map(profiles.map((p) => [p.id, p.label]));
+
     return (
       <div className="flex min-h-0 flex-1 flex-col bg-background">
         <header
@@ -1267,6 +1272,29 @@ export function AgentsWorkspacePage({
             </div>
           )}
 
+          {activeSwarms.length > 0 && (
+            <section aria-label="Active swarms" className="border-t border-border/50 py-2">
+              <h2 className="px-4 py-1 text-xs font-semibold text-muted-foreground">Active swarms</h2>
+              {activeSwarms.map((task) => (
+                <button
+                  type="button"
+                  key={task.id}
+                  onClick={() => onOpenTask(task.id)}
+                  className="flex w-full items-center gap-3 px-4 py-2 text-left hover:bg-accent/50"
+                >
+                  <div className="min-w-0 flex-1">
+                    <FadeText className="text-sm font-medium">{task.swarm_instance_slug}</FadeText>
+                    <FadeText className="text-xs text-muted-foreground">{task.title}</FadeText>
+                  </div>
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    {task.swarm_total} members · {task.swarm_working ? `${task.swarm_working} working` : task.swarm_paused ? "Paused" : task.swarm_failed ? "Failed" : "Idle"}
+                  </span>
+                  <Icon icon={ArrowRight01Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                </button>
+              ))}
+            </section>
+          )}
+
           {/* Swarms section */}
           <div className="border-t border-border/50">
             <div className="flex items-center justify-between gap-2 px-4 py-2.5">
@@ -1295,7 +1323,7 @@ export function AgentsWorkspacePage({
               swarmsLoaded && (
                 <div className="flex flex-col items-start gap-1.5 px-4 pb-6 pt-1">
                   <p className="text-xs text-muted-foreground">
-                    Group a Swarm Lead with participant agents to coordinate multi-step tasks.
+                    Choose agents to work together on a shared task.
                   </p>
                   {isAdmin && (
                     <Button
@@ -1314,10 +1342,6 @@ export function AgentsWorkspacePage({
             ) : (
               <div className="divide-y divide-border/40">
                 {swarms.map((s) => {
-                  const leadName =
-                    s.lead_profile?.label ||
-                    (s.lead_profile_id ? profileLabelById.get(s.lead_profile_id) : null) ||
-                    "No lead";
                   const participantCount = s.participant_profile_ids?.length ?? s.participants?.length ?? 0;
                   return (
                     <div
@@ -1349,8 +1373,6 @@ export function AgentsWorkspacePage({
                           )}
                         </div>
                         <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground/80">
-                          <span>{leadName}</span>
-                          <span aria-hidden="true">·</span>
                           <span className="tabular-nums">
                             {participantCount} {participantCount === 1 ? "participant" : "participants"}
                           </span>

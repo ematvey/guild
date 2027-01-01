@@ -53,7 +53,7 @@ func (h *Handler) handleSteerTaskSwarm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Message = strings.TrimSpace(in.Message)
-	if !crypto.IsUUID(id) || in.Revision == nil || in.Message == "" || !((in.Scope == "worker" && crypto.IsUUID(in.MemberID)) || ((in.Scope == "lead" || in.Scope == "task") && in.MemberID == "")) {
+	if !crypto.IsUUID(id) || in.Revision == nil || in.Message == "" || !((in.Scope == "worker" && crypto.IsUUID(in.MemberID)) || ((in.Scope == "task") && in.MemberID == "")) {
 		writeError(w, errBadRequest("choose a scope and provide an instruction and current revision"))
 		return
 	}
@@ -121,7 +121,7 @@ func recordSteer(ctx context.Context, tx pgx.Tx, task, user, scope, member, mess
 	}
 	rows, err := tx.Query(ctx, `INSERT INTO swarm_steer_recipients(task_id,revision,member_id)
  SELECT task_id,$2,id FROM task_swarm_members m WHERE task_id=$1 AND status IN ('idle','working','paused')
- AND ($3='task' OR ($3 in ('lead','changes') AND role='lead') OR ($3='worker' AND role='worker' AND id=nullif($4,'')::uuid))
+ AND ($3='task' OR ($3='changes' AND supervisor_id IS NULL) OR ($3='worker' AND role='worker' AND id=nullif($4,'')::uuid))
  AND (NOT EXISTS(SELECT 1 FROM swarm_delegations WHERE worker_id=m.id) OR EXISTS(SELECT 1 FROM swarm_delegations WHERE worker_id=m.id AND outcome IS NULL))
  RETURNING member_id::text`, task, rev, scope, member)
 	if err != nil {
@@ -162,14 +162,14 @@ func checkSteeringReview(ctx context.Context, tx pgx.Tx, org, task, user string,
 			}
 			p.ReviewFeedback = fmt.Sprintf("Revisit @%s result %s. %s", handle, p.ReviewAssignmentID, p.ReviewFeedback)
 		}
-		if _, err := tx.Exec(ctx, `UPDATE task_swarm_members SET status='idle' WHERE task_id=$1 AND role='lead' AND status='done'`, task); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE task_swarm_members SET status='idle' WHERE task_id=$1 AND supervisor_id IS NULL AND status='done'`, task); err != nil {
 			return err
 		}
-		var hasLead bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM task_swarm_members WHERE task_id=$1 AND role='lead')`, task).Scan(&hasLead); err != nil {
+		var hasParticipants bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM task_swarm_members WHERE task_id=$1 AND supervisor_id IS NULL)`, task).Scan(&hasParticipants); err != nil {
 			return err
 		}
-		if hasLead && (p.ReviewRevision != nil || rev != 0) {
+		if hasParticipants && (p.ReviewRevision != nil || rev != 0) {
 			if _, err := recordSteer(ctx, tx, task, user, "changes", "", p.ReviewFeedback, p.ReviewAssignmentID); err != nil {
 				return err
 			}
@@ -236,7 +236,7 @@ func (m *SwarmMonitor) dispatchHumanRequests(ctx context.Context, events []Swarm
 func (m *SwarmMonitor) recoverTaskComments(ctx context.Context) error {
 	rows, err := m.store.pool.Query(ctx, `SELECT t.org_id::text,t.id::text,w.id::text,u.id::text,u.role='admin',
  c.id::text,c.author_label,c.body,c.created_at
- FROM channel_tasks t JOIN task_swarm_members w ON w.task_id=t.id AND w.role='lead'
+ FROM channel_tasks t JOIN task_swarm_members w ON w.task_id=t.id AND w.supervisor_id IS NULL
  JOIN channel_task_comments c ON c.task_id=t.id AND c.created_at=t.updated_at
  JOIN users u ON u.id=c.author_user_id AND u.org_id=t.org_id
  WHERE u.active AND NOT t.swarm_paused AND t.deleted_at IS NULL

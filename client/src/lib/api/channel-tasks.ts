@@ -235,7 +235,7 @@ export interface SwarmReview {
 
 export function steerTaskSwarm(
   taskId: string,
-  scope: "lead" | "task" | "worker",
+  scope: "task" | "worker",
   memberId: string | undefined,
   message: string,
   revision: number,
@@ -363,7 +363,7 @@ export async function setTaskSwarmPaused(taskId: string, paused: boolean): Promi
   return request<TaskSwarmState>("POST", `/api/v1/tasks/${encodeURIComponent(taskId)}/swarm/${action}`);
 }
 
-/** Explicit review sign-off: Approve & Complete or Request Changes (waking the Lead). */
+/** Explicit review sign-off: Approve & Complete or Request Changes (waking the team). */
 export async function reviewTask(
   taskId: string,
   action: "approve" | "request_changes",

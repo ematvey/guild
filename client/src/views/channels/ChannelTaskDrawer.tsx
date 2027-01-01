@@ -105,9 +105,6 @@ const PROPERTIES_RAIL_WIDTH_KEY = "guild.channel.taskPropertiesWidth";
 
 function formatSwarmSummary(swarm: AgentSwarm): string {
   const parts: string[] = [];
-  if (swarm.lead_profile?.label) {
-    parts.push(swarm.lead_profile.label);
-  }
   const participantCount = swarm.participants?.length || swarm.participant_profile_ids?.length || 0;
   if (participantCount > 0) {
     parts.push(`${participantCount} ${participantCount === 1 ? "participant" : "participants"}`);
@@ -1177,7 +1174,6 @@ export function ChannelTaskDrawer({
     task &&
       ((task.swarm_working ?? 0) > 0 || hasWorkingSwarmMember || (task.assignee_type === "swarm" && isAgentWorking)),
   );
-  const leadSwarmMember = useMemo(() => swarm?.members.find((m) => m.role === "lead") ?? null, [swarm?.members]);
   const swarmMentionCandidates = useMemo<ExtraMentionCandidate[]>(() => {
     if (!swarm?.members?.length) return [];
     return swarm.members
@@ -1186,7 +1182,7 @@ export function ChannelTaskDrawer({
         id: m.id,
         handle: m.handle,
         label: `@${m.handle}`,
-        secondary: [m.profile_label, m.role].filter(Boolean).join(" · "),
+        secondary: [m.profile_label].filter(Boolean).join(" · "),
       }));
   }, [swarm?.members]);
   const parentTask = useMemo(
@@ -1291,20 +1287,17 @@ export function ChannelTaskDrawer({
               : "Assigned agent"}
       </p>
       {(() => {
-        const calloutChatId = isSwarmAssignee ? (leadSwarmMember?.chat_id ?? task.chat_id) : task.chat_id;
+const calloutChatId=isSwarmAssignee?null:task.chat_id;
         if (!calloutChatId || !onOpenChat) return null;
         return (
           <div className="pt-0.5">
             <button
               type="button"
               onClick={() => openLinkedThread(calloutChatId)}
-              title={
-                isSwarmAssignee && leadSwarmMember?.handle ? `Open lead thread (@${leadSwarmMember.handle})` : undefined
-              }
               className="inline-flex h-6 items-center gap-1.5 -ml-1.5 rounded-md px-1.5 text-left text-xs font-medium text-blue-600 whitespace-nowrap transition-colors hover:bg-accent/50 dark:text-blue-400"
             >
               <Icon icon={Message01Icon} className="size-3.5 shrink-0" aria-hidden="true" />
-              <span>{isSwarmAssignee ? "Open lead thread" : "Open thread"}</span>
+<span>Open thread</span>
             </button>
           </div>
         );

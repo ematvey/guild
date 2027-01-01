@@ -957,10 +957,10 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 		if err != nil {
 			return nil, err
 		}
-		if resolvedSwarm.LeadProfileID == nil || !hasOtherParticipant(*resolvedSwarm.LeadProfileID, resolvedSwarm.ParticipantProfileIDs) {
+		if len(resolvedSwarm.ParticipantProfileIDs) < 2 {
 			return nil, errBadRequest("Assign an individual agent or choose a swarm with at least two agents.")
 		}
-		for _, pid := range append([]string{*resolvedSwarm.LeadProfileID}, resolvedSwarm.ParticipantProfileIDs...) {
+		for _, pid := range resolvedSwarm.ParticipantProfileIDs {
 			if !isAdmin && userID != "" {
 				if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, pid, ""); err != nil {
 					return nil, err
@@ -1362,10 +1362,10 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			if err != nil {
 				return nil, err
 			}
-			if resolvedSwarm.LeadProfileID == nil || !hasOtherParticipant(*resolvedSwarm.LeadProfileID, resolvedSwarm.ParticipantProfileIDs) {
+			if len(resolvedSwarm.ParticipantProfileIDs) < 2 {
 				return nil, errBadRequest("Assign an individual agent or choose a swarm with at least two agents.")
 			}
-			for _, pid := range append([]string{*resolvedSwarm.LeadProfileID}, resolvedSwarm.ParticipantProfileIDs...) {
+			for _, pid := range resolvedSwarm.ParticipantProfileIDs {
 				if !isAdmin && userID != "" {
 					if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, pid, ""); err != nil {
 						return nil, err

@@ -18,8 +18,7 @@ func TestSwarmTaskAssignmentMonotonicInstanceSlugAndMaxTurns(t *testing.T) {
 		Slug:                  "delivery-swarm",
 		Label:                 "Delivery Swarm",
 		Description:           "Coordinates end-to-end feature delivery.",
-		LeadProfileID:         &profileID,
-		ParticipantProfileIDs: []string{taskParticipantID},
+		ParticipantProfileIDs: []string{profileID, taskParticipantID},
 		Instructions:          "Split work into design, implementation, and verification.",
 		MaxTurns:              55,
 	})
@@ -123,58 +122,7 @@ func TestSwarmTaskAssignmentMonotonicInstanceSlugAndMaxTurns(t *testing.T) {
 	}
 }
 
-func TestFormatSwarmLeadPromptSection(t *testing.T) {
-	if got := channels.FormatSwarmLeadPromptSection(nil, "delivery-swarm-1"); got != "" {
-		t.Fatalf("expected empty string for nil swarm, got %q", got)
-	}
-
-	swarm := &channels.AgentSwarm{
-		Slug:         "delivery-swarm",
-		Label:        "Delivery Swarm",
-		Description:  "Multi-agent engineering squad.",
-		Instructions: "Always run reviewer before marking needs_review.",
-		Participants: []channels.SwarmProfileSummary{
-			{Slug: "coder", Label: "Coder Agent", RoleSummary: "Implements backend and frontend code."},
-			{Slug: "reviewer", Label: "Code Reviewer", RoleSummary: "Audits diffs and runs tests."},
-		},
-	}
-
-	got := channels.FormatSwarmLeadPromptSection(swarm, "delivery-swarm-7")
-	for _, want := range []string{
-		"Delivery Swarm",
-		"delivery-swarm-7",
-		"Multi-agent engineering squad.",
-		"Always run reviewer before marking needs_review.",
-		"Coder Agent",
-		"`coder`",
-		"Implements backend and frontend code.",
-		"Code Reviewer",
-		"`reviewer`",
-		"Audits diffs and runs tests.",
-		"task_swarm_spawn_worker",
-		"task_swarm_roster",
-		"task_swarm_post",
-		"task_swarm_read",
-		"task_swarm_set_status",
-		"Your team starts together",
-		"spawn_subagent",
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("FormatSwarmLeadPromptSection missing %q in:\n%s", want, got)
-		}
-	}
-	for _, forbidden := range []string{
-		"task_swarm_add",
-		"task_swarm_steer",
-		"task_swarm_wait",
-	} {
-		if strings.Contains(got, forbidden) {
-			t.Errorf("FormatSwarmLeadPromptSection must not reference non-existent tool %q in:\n%s", forbidden, got)
-		}
-	}
-}
-
-func TestSwarmAutoDispatchSpawnsTaskSpecificLead(t *testing.T) {
+func TestSwarmAutoDispatchStartsAllPeers(t *testing.T) {
 	store, orgID, aliceID, _, _, profileID, channelID, _ := setupTasksFixture(t)
 	ctx := context.Background()
 
@@ -186,8 +134,7 @@ func TestSwarmAutoDispatchSpawnsTaskSpecificLead(t *testing.T) {
 		Slug:                  "qa-swarm",
 		Label:                 "QA Swarm",
 		Description:           "Automated verification squad.",
-		LeadProfileID:         &profileID,
-		ParticipantProfileIDs: []string{taskParticipantID, taskParticipantID},
+		ParticipantProfileIDs: []string{profileID, taskParticipantID, taskParticipantID},
 		Instructions:          "Coordinate test execution across workers.",
 		MaxTurns:              25,
 	})
@@ -209,7 +156,10 @@ func TestSwarmAutoDispatchSpawnsTaskSpecificLead(t *testing.T) {
 	var call swarmRunCall
 	handles := map[string]bool{}
 	for _, c := range runner.snapshot() {
-		if c.Metadata["source"] == "task_swarm_lead" {
+		if c.Metadata["source"] != "task_swarm" || c.Metadata["session_mode"] != "per_task" || c.Metadata["swarm_member_id"] == "" {
+			t.Fatalf("non-peer dispatch: %v", c.Metadata)
+		}
+		if c.Metadata["swarm_handle"] == "research-agent-1" {
 			call = c
 		}
 		handles[c.Metadata["swarm_handle"]] = true
@@ -220,8 +170,8 @@ func TestSwarmAutoDispatchSpawnsTaskSpecificLead(t *testing.T) {
 	if len(handles) != 3 {
 		t.Fatalf("expected three distinct sessions: %v", handles)
 	}
-	if call.Metadata["source"] != "task_swarm_lead" {
-		t.Fatalf("expected metadata source=task_swarm_lead, got %q", call.Metadata["source"])
+	if call.Metadata["source"] != "task_swarm" {
+		t.Fatalf("expected metadata source=task_swarm, got %q", call.Metadata["source"])
 	}
 	if call.Metadata["session_mode"] != "per_task" || call.Metadata["force_new_session"] != "true" {
 		t.Fatalf("expected forced task-specific session metadata, got %+v", call.Metadata)
@@ -232,19 +182,19 @@ func TestSwarmAutoDispatchSpawnsTaskSpecificLead(t *testing.T) {
 	if call.Metadata["chat_id"] != "" {
 		t.Fatalf("expected no pre-bound singleton chat_id, got %q", call.Metadata["chat_id"])
 	}
-	for _, want := range []string{"QA Swarm", "qa-swarm-1", "Coordinate test execution across workers."} {
+	for _, want := range []string{"Coordinate test execution across workers."} {
 		if !strings.Contains(call.Prompt, want) {
 			t.Errorf("dispatch prompt missing %q:\n%s", want, call.Prompt)
 		}
 	}
 
-	// Verify Swarm Lead was registered in task_swarm_members.
+	// Verify that all configured instances are peers.
 	state, err := store.GetTaskSwarmInternal(ctx, orgID, task.ID)
 	if err != nil {
 		t.Fatalf("GetTaskSwarmInternal: %v", err)
 	}
 	if len(state.Members) != 3 {
-		t.Fatalf("expected lead and two participants, got %d", len(state.Members))
+		t.Fatalf("expected three participants, got %d", len(state.Members))
 	}
 	for _, m := range state.Members {
 		if m.SupervisorID != "" || !handles[m.Handle] {
@@ -254,16 +204,13 @@ func TestSwarmAutoDispatchSpawnsTaskSpecificLead(t *testing.T) {
 	if !handles["participant-1"] || !handles["participant-2"] {
 		t.Fatalf("instance handles %v", handles)
 	}
-	if state.Members[0].Role != channels.SwarmRoleLead {
-		t.Fatalf("expected lead role, got %q", state.Members[0].Role)
-	}
-	if state.Members[0].Handle != "research-agent-1" {
-		t.Fatalf("expected task-local lead handle research-agent-1 (distinct from swarm instance slug qa-swarm-1), got %q", state.Members[0].Handle)
+	if !handles["research-agent-1"] {
+		t.Fatal("missing configured peer")
 	}
 	if call.Metadata["swarm_handle"] != "research-agent-1" {
 		t.Fatalf("expected metadata swarm_handle=research-agent-1, got %q", call.Metadata["swarm_handle"])
 	}
-	if !strings.Contains(call.Prompt, "Your Lead Handle: @research-agent-1") {
+	if !strings.Contains(call.Prompt, "You are @research-agent-1") {
 		t.Fatalf("expected Lead prompt to include task-local handle @research-agent-1:\n%s", call.Prompt)
 	}
 }
@@ -334,7 +281,7 @@ func TestPersistentPeersNumberedPerTask(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		lead, err := s.EnsureSwarmLead(ctx, org, task.ID, profile, "")
+		lead, err := s.EnsureIndividual(ctx, org, task.ID, profile, "")
 		if err != nil || lead.Handle != "research-agent-1" {
 			t.Fatalf("lead %+v: %v", lead, err)
 		}

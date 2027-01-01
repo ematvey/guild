@@ -32,7 +32,7 @@ func (s *Store) CollaborateArtifacts(ctx context.Context, org, task, member stri
 	var result json.RawMessage
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var channel, project *string
-		var handle, role string
+		var handle string
 		// Match review's lock order so a decision cannot race an amendment.
 		err := tx.QueryRow(ctx, `SELECT channel_id::text,project_id::text FROM channel_tasks
   WHERE id=$1 AND org_id=$2 AND deleted_at IS NULL AND NOT swarm_paused
@@ -43,8 +43,8 @@ func (s *Store) CollaborateArtifacts(ctx context.Context, org, task, member stri
 		if err != nil {
 			return err
 		}
-		err = tx.QueryRow(ctx, `SELECT handle,role FROM task_swarm_members WHERE task_id=$1 AND org_id=$2 AND id=$3
-  AND status='working' FOR UPDATE`, task, org, member).Scan(&handle, &role)
+		err = tx.QueryRow(ctx, `SELECT handle FROM task_swarm_members WHERE task_id=$1 AND org_id=$2 AND id=$3
+  AND status='working' FOR UPDATE`, task, org, member).Scan(&handle)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errForbidden("A working member of this Task is required.")
 		}
@@ -57,8 +57,8 @@ func (s *Store) CollaborateArtifacts(ctx context.Context, org, task, member stri
 		}
 		id := in.ArtifactID
 		if in.Action == "resolve_dispute" {
-			if role != SwarmRoleLead || !crypto.IsUUID(in.ID) {
-				return errBadRequest("Only the Lead can resolve a dispute by ID.")
+			if !crypto.IsUUID(in.ID) {
+				return errBadRequest("A dispute ID is required.")
 			}
 			err = tx.QueryRow(ctx, `SELECT artifact_id::text FROM swarm_artifact_disputes
     WHERE task_id=$1 AND id=$2 AND resolved_at IS NULL`, task, in.ID).Scan(&id)

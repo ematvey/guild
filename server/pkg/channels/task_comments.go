@@ -120,11 +120,6 @@ const taskCommentSelectColumns = `
 		WHEN ctc.author_profile_id IS NOT NULL
 		     AND NULLIF(BTRIM(COALESCE(ch.title, '')), '') IS NOT NULL
 		THEN BTRIM(ch.title)
-		WHEN ctc.author_profile_id IS NOT NULL
-		     AND ct.assignee_type = 'swarm'
-		     AND sw.lead_profile_id = ctc.author_profile_id
-		     AND NULLIF(BTRIM(COALESCE(ct.swarm_instance_slug, '')), '') IS NOT NULL
-		THEN BTRIM(ct.swarm_instance_slug)
 		ELSE ctc.author_label
 	END AS author_label,
 	ctc.author_avatar_url,
@@ -157,19 +152,13 @@ const taskCommentJoinChats = `
 		END,
 		CASE
 			WHEN ctc.author_profile_id IS NOT NULL
-			     AND ct.assignee_type = 'swarm'
-			     AND sw.lead_profile_id = ctc.author_profile_id
-			THEN ct.chat_id
-		END,
-		CASE
-			WHEN ctc.author_profile_id IS NOT NULL
 			THEN (
 				SELECT m.chat_id
 				FROM task_swarm_members m
 				WHERE m.task_id = ctc.task_id
 				  AND m.profile_id = ctc.author_profile_id
 				  AND m.chat_id IS NOT NULL
-				ORDER BY CASE WHEN m.role = 'lead' THEN 0 ELSE 1 END, m.created_at DESC
+				ORDER BY m.created_at DESC
 				LIMIT 1
 			)
 		END

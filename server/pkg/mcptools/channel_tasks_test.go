@@ -304,8 +304,7 @@ func TestListBoardsAndBoardAwareTaskCreate(t *testing.T) {
 		Slug:                  "research-swarm",
 		Label:                 "Research Swarm",
 		Description:           "Deep technical research",
-		LeadProfileID:         &leadProfileID,
-		ParticipantProfileIDs: []string{workerProfileID},
+		ParticipantProfileIDs: []string{leadProfileID,workerProfileID},
 	})
 	if err != nil {
 		t.Fatalf("create swarm: %v", err)
@@ -412,7 +411,7 @@ func TestListBoardsAndBoardAwareTaskCreate(t *testing.T) {
 		t.Fatalf("expected 1 member swarm, got %+v", memberSwarms)
 	}
 	sw0 := memberSwarms[0].(map[string]any)
-	if sw0["slug"].(string) != "research-swarm" || sw0["lead_label"].(string) != "Research Lead" || int(sw0["participant_count"].(float64)) != 1 {
+	if sw0["slug"].(string) != "research-swarm" || int(sw0["participant_count"].(float64)) != 2 {
 		t.Fatalf("unexpected member_swarm summary: %+v", sw0)
 	}
 

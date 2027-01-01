@@ -218,18 +218,6 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 				boundTask = true
 			}
 		}
-		if src == "task_swarm_lead" {
-			if taskID := strings.TrimSpace(metadata["task_id"]); crypto.IsUUID(taskID) {
-				tag, execErr := a.Store.Pool.Exec(ctx,
-					`UPDATE channel_tasks
-					 SET chat_id = $2::uuid, updated_at = now()
-					 WHERE id = $1::uuid AND org_id = $3::uuid AND (chat_id IS NULL OR $4)`,
-					taskID, chat, org, createdInternalChat)
-				if execErr == nil && tag.RowsAffected() > 0 {
-					boundTask = true
-				}
-			}
-		}
 		if taskID := strings.TrimSpace(metadata["task_id"]); crypto.IsUUID(taskID) {
 			_, _ = a.Store.Pool.Exec(ctx,
 				`INSERT INTO task_execution_chats (org_id, task_id, chat_id)

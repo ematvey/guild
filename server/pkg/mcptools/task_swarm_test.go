@@ -78,8 +78,8 @@ func TestTaskSwarmMCPTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create task: %v", err)
 	}
-	if _, err := chStore.EnsureSwarmLead(ctx, orgID, task.ID, profileID, chatID); err != nil {
-		t.Fatalf("EnsureSwarmLead: %v", err)
+	if _, err := chStore.EnsureIndividual(ctx, orgID, task.ID, profileID, chatID); err != nil {
+		t.Fatalf("EnsureIndividual: %v", err)
 	}
 
 	spy := &spySwarmDispatcher{}
@@ -288,16 +288,16 @@ func TestTaskSwarmMCPToolsACL(t *testing.T) {
 		t.Fatalf("create pubTask: %v", err)
 	}
 
-	privLead, err := chStore.EnsureSwarmLead(ctx, orgID, privTask.ID, generalProfileID, leadChatID)
+	privLead, err := chStore.EnsureIndividual(ctx, orgID, privTask.ID, generalProfileID, leadChatID)
 	if err != nil {
-		t.Fatalf("EnsureSwarmLead privTask: %v", err)
+		t.Fatalf("EnsureIndividual privTask: %v", err)
 	}
-	roLead, err := chStore.EnsureSwarmLead(ctx, orgID, roTask.ID, generalProfileID, "")
+	roLead, err := chStore.EnsureIndividual(ctx, orgID, roTask.ID, generalProfileID, "")
 	if err != nil {
-		t.Fatalf("EnsureSwarmLead roTask: %v", err)
+		t.Fatalf("EnsureIndividual roTask: %v", err)
 	}
-	if _, err := chStore.EnsureSwarmLead(ctx, orgID, pubTask.ID, generalProfileID, ""); err != nil {
-		t.Fatalf("EnsureSwarmLead pubTask: %v", err)
+	if _, err := chStore.EnsureIndividual(ctx, orgID, pubTask.ID, generalProfileID, ""); err != nil {
+		t.Fatalf("EnsureIndividual pubTask: %v", err)
 	}
 
 	var activeActor *mcptools.ActorIdentity

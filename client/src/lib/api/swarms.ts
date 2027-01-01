@@ -18,8 +18,6 @@ export interface AgentSwarm {
   slug: string;
   label: string;
   description: string;
-  lead_profile_id: string | null;
-  lead_profile?: SwarmProfileSummary;
   participant_profile_ids: string[];
   participants: SwarmProfileSummary[];
   instructions: string;
@@ -34,7 +32,6 @@ export interface CreateAgentSwarmInput {
   slug?: string;
   label: string;
   description?: string;
-  lead_profile_id?: string | null;
   participant_profile_ids?: string[];
   instructions?: string;
   max_turns?: number;
@@ -45,7 +42,6 @@ export interface UpdateAgentSwarmInput {
   slug?: string;
   label?: string;
   description?: string;
-  lead_profile_id?: string | null;
   participant_profile_ids?: string[];
   instructions?: string;
   max_turns?: number;

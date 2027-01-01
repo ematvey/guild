@@ -255,8 +255,7 @@ def provision(
             "slug": pi_swarm_slug,
             "label": "Eval Swarm (Pi)",
             "description": "Local DeepSeek-only (deepseek-v4.1-flash) Pi Lead + Operator + Verifier swarm.",
-            "lead_profile_id": profile_ids["eval-lead"],
-            "participant_profile_ids": [profile_ids["eval-operator"], profile_ids["eval-verifier"]],
+            "participant_profile_ids": [profile_ids["eval-lead"], profile_ids["eval-operator"], profile_ids["eval-verifier"]],
             "instructions": (
                 "Solve Terminal-Bench tasks inside the provided Docker container using `docker exec`. "
                 "Work together on the shared task and communicate directly with teammates."
@@ -273,8 +272,7 @@ def provision(
             "slug": guild_swarm_slug,
             "label": "Eval Swarm (Guild Harness)",
             "description": "Local DeepSeek-only (deepseek-v4.1-flash) Guild General Lead + Operator + Verifier swarm.",
-            "lead_profile_id": profile_ids["eval-guild-lead"],
-            "participant_profile_ids": [profile_ids["eval-guild-operator"], profile_ids["eval-guild-verifier"]],
+            "participant_profile_ids": [profile_ids["eval-guild-lead"], profile_ids["eval-guild-operator"], profile_ids["eval-guild-verifier"]],
             "instructions": (
                 "Solve Terminal-Bench tasks inside the provided Docker container using `machine_list` + `machine_exec`. "
                 "Work together on the shared task and communicate directly with teammates."

@@ -303,7 +303,7 @@ func channelTaskToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "list_swarms",
-			Description: "List the organization's configured Agent Swarms (id, slug, label, description, lead_profile, participants, max_turns) so you can discover available swarms and assign multi-step tasks with assignee_type='swarm'.",
+			Description: "List the organization's configured Agent Swarms (id, slug, label, description, participants, max_turns) so you can discover available swarms and assign multi-step tasks with assignee_type='swarm'.",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
@@ -423,7 +423,7 @@ func (h *Handler) callChannelTaskCreate(ctx context.Context, actor *ActorIdentit
 	}
 	// Only bind task.chat_id to the creator's chat when the creator is executing the task itself.
 	// When a Coordinator creates a task for a Swarm or another agent, task.chat_id stays empty
-	// until the assigned Swarm Lead / worker creates its own execution thread (origin_chat_id on
+	// until the assigned member creates its own execution thread (origin_chat_id on
 	// the created-task event still preserves the link back to the Coordinator's message).
 	isSelfAssigned := in.AssigneeType != nil && *in.AssigneeType == "profile" &&
 		in.AssigneeID != nil && *in.AssigneeID == actor.ProfileID
@@ -751,7 +751,6 @@ func (h *Handler) callListSwarms(ctx context.Context, actor *ActorIdentity) map[
 		Slug         string                         `json:"slug"`
 		Label        string                         `json:"label"`
 		Description  string                         `json:"description"`
-		LeadProfile  *channels.SwarmProfileSummary  `json:"lead_profile,omitempty"`
 		Participants []channels.SwarmProfileSummary `json:"participants"`
 		MaxTurns     int                            `json:"max_turns"`
 	}
@@ -762,7 +761,6 @@ func (h *Handler) callListSwarms(ctx context.Context, actor *ActorIdentity) map[
 			Slug:         sw.Slug,
 			Label:        sw.Label,
 			Description:  sw.Description,
-			LeadProfile:  sw.LeadProfile,
 			Participants: sw.Participants,
 			MaxTurns:     sw.MaxTurns,
 		})
@@ -801,7 +799,6 @@ func (h *Handler) callListBoards(ctx context.Context, actor *ActorIdentity, args
 		ID               string `json:"id"`
 		Slug             string `json:"slug"`
 		Label            string `json:"label"`
-		LeadLabel        string `json:"lead_label,omitempty"`
 		ParticipantCount int    `json:"participant_count"`
 	}
 	type boardSummary struct {
@@ -830,7 +827,6 @@ func (h *Handler) callListBoards(ctx context.Context, actor *ActorIdentity, args
 				ID:               sw.ID,
 				Slug:             sw.Slug,
 				Label:            sw.Label,
-				LeadLabel:        sw.LeadLabel,
 				ParticipantCount: sw.ParticipantCount,
 			})
 		}

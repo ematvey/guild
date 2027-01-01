@@ -2,7 +2,6 @@ package channels_test
 
 import (
 	"context"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -58,9 +57,9 @@ func TestSwarmMonitorProbeOutcomes(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 
-	lead, err := store.EnsureSwarmLead(ctx, orgID, task.ID, profileID, "")
+	lead, err := store.EnsureIndividual(ctx, orgID, task.ID, profileID, "")
 	if err != nil {
-		t.Fatalf("EnsureSwarmLead: %v", err)
+		t.Fatalf("EnsureIndividual: %v", err)
 	}
 
 	aliveWorker, err := store.AddSwarmMember(ctx, orgID, task.ID, channels.AddSwarmMemberInput{
@@ -203,20 +202,8 @@ func TestSwarmMonitorProbeOutcomes(t *testing.T) {
 		t.Fatalf("expected swarm_member_probe_failed audit event in channel_task_comments, got %+v", comments)
 	}
 
-	// Wait briefly for the async Swarm Lead wakeup goroutine.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if len(wakeDisp.snapshot()) > 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	wakes := wakeDisp.snapshot()
-	if len(wakes) != 1 {
-		t.Fatalf("expected 1 Swarm Lead wakeup, got %d", len(wakes))
-	}
-	if wakes[0].MemberID != lead.ID || !strings.Contains(wakes[0].TriggerSummary, "@crashed-worker") {
-		t.Fatalf("unexpected Lead wakeup event: %+v", wakes[0])
+	if wakes := wakeDisp.snapshot(); len(wakes) != 0 {
+		t.Fatalf("unrelated participant %s received wakeup: %v", lead.ID, wakes)
 	}
 }
 
@@ -367,7 +354,7 @@ func TestRecoverCompletedHostedTurnWithPendingDM(t *testing.T) {
 	check(err)
 	chat := crypto.UUIDv7()
 	exec("INSERT INTO chats(id,org_id,user_id,title,internal) VALUES ($1,$2,$3,'Discussion',true)", chat, org, user)
-	lead, err := s.EnsureSwarmLead(ctx, org, task.ID, profile, chat)
+	lead, err := s.EnsureIndividual(ctx, org, task.ID, profile, chat)
 	check(err)
 	claimed, ok, err := s.ClaimSwarmMemberForTurnWithCaller(ctx, org, task.ID, lead.ID, user, false)
 	check(err)

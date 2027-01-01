@@ -128,7 +128,7 @@ func (h *Handler) handleUpdateTaskSwarmMember(w http.ResponseWriter, r *http.Req
 				CallerUserID:   c.UserID,
 				CallerIsAdmin:  c.IsAdmin,
 				TriggerSummary: note,
-				PostFinalText:  w.Role == SwarmRoleLead,
+				PostFinalText:  true,
 			})
 		}
 	}
@@ -172,7 +172,7 @@ func (h *Handler) setTaskSwarmPaused(w http.ResponseWriter, r *http.Request, pau
 				CallerUserID:   c.UserID,
 				CallerIsAdmin:  c.IsAdmin,
 				TriggerSummary: note,
-				PostFinalText:  w.Role == SwarmRoleLead,
+				PostFinalText:  true,
 			})
 		}
 	}
@@ -233,29 +233,14 @@ func (h *Handler) handleReviewTask(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
-		// Wake the Swarm Lead (if present) or fall back to task runner / comment trigger.
-		if h.swarmDispatcher != nil {
-			if lead, lerr := h.store.LookupSwarmLead(r.Context(), c.OrgID, taskID); lerr == nil && lead != nil {
-				msgCopy := comment
-				go h.swarmDispatcher.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
-					OrgID:          c.OrgID,
-					TaskID:         taskID,
-					MemberID:       lead.ID,
-					CallerUserID:   c.UserID,
-					CallerIsAdmin:  c.IsAdmin,
-					TriggerSummary: "A human reviewer requested changes and moved the task back to In Progress.",
-					TriggerMessage: &msgCopy,
-					PostFinalText:  true,
-				})
-			} else if h.taskCommentTrigger != nil {
-				go h.taskCommentTrigger(context.Background(), TaskCommentTriggerEvent{
-					OrgID:         c.OrgID,
-					TaskID:        taskID,
-					CallerUserID:  c.UserID,
-					CallerIsAdmin: c.IsAdmin,
-					Comment:       comment,
-				})
-			}
+		if h.taskCommentTrigger != nil {
+			go h.taskCommentTrigger(context.Background(), TaskCommentTriggerEvent{
+				OrgID:         c.OrgID,
+				TaskID:        taskID,
+				CallerUserID:  c.UserID,
+				CallerIsAdmin: c.IsAdmin,
+				Comment:       comment,
+			})
 		}
 		writeJSON(w, http.StatusOK, updated)
 

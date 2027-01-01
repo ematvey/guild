@@ -25,7 +25,7 @@ func TestTaskAssignmentEntryPoints(t *testing.T) {
 	createSwarm := func(slug string) string {
 		t.Helper()
 		swarm, err := s.CreateAgentSwarm(ctx, org, user, channels.CreateAgentSwarmInput{
-			Slug: slug, Label: slug, LeadProfileID: &lead, ParticipantProfileIDs: []string{worker},
+			Slug: slug, Label: slug, ParticipantProfileIDs: []string{lead, worker},
 		})
 		check(err)
 		return swarm.ID

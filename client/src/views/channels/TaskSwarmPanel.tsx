@@ -71,7 +71,7 @@ function swarmStatusLabel(status: TaskSwarmStatus): string {
 
 export function TaskReviewBar({ task, swarm }: { task: ChannelTask; swarm: TaskSwarmState | null }) {
   const [busy, setBusy] = useState(false);
-  const [recipient, setRecipient] = useState("lead");
+  const [recipient, setRecipient] = useState("task");
   const [draft, setDraft] = useState("");
   const [requesting, setRequesting] = useState(false);
   const [target, setTarget] = useState("");
@@ -87,7 +87,7 @@ export function TaskReviewBar({ task, swarm }: { task: ChannelTask; swarm: TaskS
   const { assignments, revisions, revision } = review;
   const eligible = swarm.members.filter((m) => m.status !== "done" && m.status !== "failed");
   const active = eligible.filter(
-    (m) => recipient === "task" || (recipient === "lead" ? m.role === "lead" : m.id === recipient),
+    (m) => recipient === "task" || m.id===recipient,
   );
   const results = assignments.filter((a) => a.state === "completed");
   const outdated = results.filter(
@@ -99,9 +99,8 @@ export function TaskReviewBar({ task, swarm }: { task: ChannelTask; swarm: TaskS
   const changed = base !== null && revision !== base;
   const steering = eligible.length > 0;
   const scopes = [
-    { id: "lead", label: "Lead only" },
     { id: "task", label: "Entire task" },
-    ...eligible.filter((m) => m.role === "worker").map((m) => ({ id: m.id, label: `Participant · @${m.handle}` })),
+    ...eligible.map((m) => ({ id: m.id, label: `Participant · @${m.handle}` })),
   ];
   const reviewable = task.status === "needs_review";
   if (!steering && !reviewable && !assignments.length && !revisions.length) return null;
@@ -110,10 +109,10 @@ export function TaskReviewBar({ task, swarm }: { task: ChannelTask; swarm: TaskS
     setBusy(true);
     try {
       if (action === "steer") {
-        const worker = recipient !== "lead" && recipient !== "task";
+        const worker = recipient !== "task";
         await steerTaskSwarm(
           task.id,
-          worker ? "worker" : recipient === "task" ? "task" : "lead",
+          worker ? "worker" : "task",
           worker ? recipient : undefined,
           draft.trim(),
           revision,
@@ -226,7 +225,7 @@ export function TaskReviewBar({ task, swarm }: { task: ChannelTask; swarm: TaskS
             <details key={r.revision} className="space-y-1">
               <summary className="cursor-pointer text-muted-foreground">
                 {r.author} ·{" "}
-                {{ worker: "Worker", lead: "Lead", task: "Entire task", changes: "Changes requested" }[r.scope]} ·
+                {{ worker: "Participant", lead: "Participant", task: "Entire task", changes: "Changes requested" }[r.scope]} ·
                 Revision {r.revision} · {new Date(r.created_at).toLocaleString()}
               </summary>
               <p className="whitespace-pre-wrap break-words leading-relaxed">{r.message}</p>
@@ -636,7 +635,6 @@ export function TaskSwarmRoster({
             const question = openDecisions?.find((decision) => decision.worker_handle === m.handle);
             const metaParts = [
               question ? "Awaiting decision" : swarmStatusLabel(m.status),
-              m.role,
               question && m.status === "paused" ? "paused" : null,
               m.model_override || m.model_route,
               m.harness,

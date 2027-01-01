@@ -18,7 +18,7 @@ func TestSharedArtifacts(t *testing.T) {
 	}
 	task, e := s.CreateTask(ctx, org, user, false, ch, channels.CreateTaskInput{Title: "Report", Status: "in_progress"})
 	check(e)
-	lead, e := s.EnsureSwarmLead(ctx, org, task.ID, profile, "")
+	lead, e := s.EnsureIndividual(ctx, org, task.ID, profile, "")
 	check(e)
 	worker, e := s.AddSwarmMember(ctx, org, task.ID, channels.AddSwarmMemberInput{ProfileID: profile, Handle: "analyst", Role: "worker", SupervisorID: lead.ID, Brief: "Summarize"})
 	check(e)
@@ -99,9 +99,8 @@ func TestSharedArtifacts(t *testing.T) {
 	resolve := input{Action: "resolve_dispute", ID: pending.Disputes[0].ID, Revision: 1, Body: "Excluded trials", Evidence: "Paid ledger"}
 	act(lead.ID, resolve, nil)
 	resolve.Revision = 2
-	act(worker.ID, resolve, nil)
 	var resolved artifact
-	act(lead.ID, resolve, &resolved)
+	act(worker.ID, resolve, &resolved)
 	act(lead.ID, resolve, nil)
 	act(worker.ID, list, &all)
 	if len(all) != 1 || len(all[0].Versions) != 1 || len(all[0].Disputes) != 1 {
@@ -109,7 +108,7 @@ func TestSharedArtifacts(t *testing.T) {
 	}
 	a := all[0]
 	d := a.Disputes[0]
-	if a.Body != "Two" || a.Revision != 2 || a.Versions[0].Body != "Four" || a.Versions[0].Evidence != first.Evidence || d.Resolution != resolve.Body || d.ResolvedRevision != 2 || d.Revision != 1 || d.ResolvedBy != lead.Handle {
+	if a.Body != "Two" || a.Revision != 2 || a.Versions[0].Body != "Four" || a.Versions[0].Evidence != first.Evidence || d.Resolution != resolve.Body || d.ResolvedRevision != 2 || d.Revision != 1 || d.ResolvedBy != worker.Handle {
 		t.Fatal(a)
 	}
 

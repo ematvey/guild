@@ -190,9 +190,6 @@ function isEditableElement(target: EventTarget | null): boolean {
 
 function formatSwarmSummary(swarm: AgentSwarm): string {
   const parts: string[] = [];
-  if (swarm.lead_profile?.label) {
-    parts.push(swarm.lead_profile.label);
-  }
   const participantCount = swarm.participants?.length || swarm.participant_profile_ids?.length || 0;
   if (participantCount > 0) {
     parts.push(`${participantCount} ${participantCount === 1 ? "participant" : "participants"}`);
