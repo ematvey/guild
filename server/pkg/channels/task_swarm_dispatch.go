@@ -677,6 +677,17 @@ func (d *AgentDispatcher) WakeSwarmPeersForMessage(ctx context.Context, orgID, t
 
 }
 
+// Addressing is public. Private messages never enter the shared snapshot.
+func addressedHandles(body, sender string, members []TaskSwarmMember) []string {
+	var handles []string
+	for _, member := range matchSwarmMembersInBody(body, members) {
+		if !strings.EqualFold(sender, member.Handle) {
+			handles = append(handles, member.Handle)
+		}
+	}
+	return handles
+}
+
 // matchSwarmMembersInBody returns swarm members whose @handle is explicitly mentioned in body.
 func matchSwarmMembersInBody(body string, members []TaskSwarmMember) []TaskSwarmMember {
 	strippedBody := stripMarkdownCode(body)

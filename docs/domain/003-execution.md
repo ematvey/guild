@@ -149,6 +149,8 @@ and their status appear in the subagent tree.
 
 A Team member can start a Swarm with a message and an optional Task link. The instance snapshots the roster, instructions and machine pool. Each participant receives a separate internal Thread and an instance-local handle. Human messages address the team or named peers. An agent reply enters the shared conversation and explicit mentions wake peers. Messages arriving during a Turn remain pending until the participant is idle. A Team member can end an idle conversation. Ending it leaves the linked Task unchanged.
 
+Shared Swarm posts show the addressed peers or Everyone. A mention addresses a peer without restricting visibility. Code examples do not count as addresses. Private peer messages stay out of the shared conversation. Participants keep updates brief and share detailed evidence by reference.
+
 ## Supervision and assignments
 
 A Thread has one ownership kind. Personal Chats contains user roots. A Profile,

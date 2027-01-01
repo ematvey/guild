@@ -439,8 +439,7 @@ func TestDirectSwarmTeamBoundary(t *testing.T) {
 			if len(list) != 1 || len(list[0].Instances) != 1 {
 				t.Fatal("missing direct swarm")
 			}
-			var posts []any
-			json.Unmarshal(list[0].Instances[0].Posts, &posts)
+			posts := list[0].Instances[0].Posts
 			if len(posts) == n {
 				return
 			}

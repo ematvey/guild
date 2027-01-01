@@ -38,6 +38,7 @@ type TaskComment struct {
 	SenderMemberID    *string        `json:"sender_member_id,omitempty"`
 	RecipientMemberID *string        `json:"recipient_member_id,omitempty"`
 	SenderHandle      string         `json:"sender_handle,omitempty"`
+	AddressedHandles  []string       `json:"addressed_handles,omitempty"`
 	RecipientHandle   string         `json:"recipient_handle,omitempty"`
 	Body              string         `json:"body"`
 	Metadata          map[string]any `json:"metadata,omitempty"`

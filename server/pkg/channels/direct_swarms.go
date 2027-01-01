@@ -2,10 +2,10 @@ package channels
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"guild.dev/server/pkg/crypto"
@@ -15,11 +15,23 @@ import (
 
 // SwarmInstance is a team conversation. A task link conveys no additional access.
 type SwarmInstance struct {
-	ID     string          `json:"id"`
-	Slug   string          `json:"slug"`
-	TaskID string          `json:"task_id,omitempty"`
-	Peers  json.RawMessage `json:"peers"`
-	Posts  json.RawMessage `json:"posts"`
+	ID     string       `json:"id"`
+	Slug   string       `json:"slug"`
+	TaskID string       `json:"task_id,omitempty"`
+	Peers  []DirectPeer `json:"peers"`
+	Posts  []DirectPost `json:"posts"`
+}
+
+type DirectPeer struct {
+	Handle  string `json:"handle"`
+	Working bool   `json:"working"`
+}
+
+type DirectPost struct {
+	Author           string    `json:"author"`
+	Body             string    `json:"body"`
+	CreatedAt        time.Time `json:"created_at"`
+	AddressedHandles []string  `json:"addressed_handles,omitempty"`
 }
 
 func (s *Store) checkTeam(ctx context.Context, org, id string) error {
@@ -88,6 +100,16 @@ func (s *Store) VisibleSwarms(ctx context.Context, org, user string) ([]AgentSwa
 			return nil, err
 		}
 		if j, ok := idx[id]; ok && result[j].CanStart {
+			members := make([]TaskSwarmMember, len(instance.Peers))
+			for k, peer := range instance.Peers {
+				members[k] = TaskSwarmMember{ID: peer.Handle, Handle: peer.Handle}
+			}
+			for k := range instance.Posts {
+				post := &instance.Posts[k]
+				if k > 0 { // The opening brief always goes to the whole team.
+					post.AddressedHandles = addressedHandles(post.Body, strings.TrimPrefix(post.Author, "@"), members)
+				}
+			}
 			result[j].Instances = append(result[j].Instances, instance)
 		}
 	}
@@ -331,7 +353,7 @@ func (d *AgentDispatcher) runDirectPeer(org, id, handle string) {
 	} else {
 		meta["force_new_session"] = "true"
 	}
-	prompt := fmt.Sprintf("You are @%s in a team conversation. Participants: %s. Your final reply is shared with the team. Address a peer by @handle to wake them.\n%s\nNew messages:\n%s", handle, roster, instructions, updates)
+	prompt := fmt.Sprintf("You are @%s in a team conversation. Participants: %s. Your final reply is shared with the team. Address a peer by @handle to wake them.\n%s\n%s\nNew messages:\n%s", handle, roster, swarmMessageGuidance, instructions, updates)
 	body := "The sender no longer has access to this participant."
 	if d.store.inTeam(ctx, org, caller, team) && d.store.CanUserAccessProfile(ctx, org, caller, false, profileID, "") == nil {
 		res, runErr := d.runner.RunProfile(runtime.WithSwarmProfile(ctx, profileID), org, caller, slug, prompt, meta)

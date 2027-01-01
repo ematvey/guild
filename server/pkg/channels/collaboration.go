@@ -6,4 +6,6 @@ type CollaborationInput struct {
 	DependsOn                                                   []string
 }
 
-const sharedWorkInstructions = "Share plans, findings and blockers with task_swarm_post. Coordinate directly with peers by @handle. End your turn when waiting. You remain available for messages."
+const swarmMessageGuidance = "Keep team messages and final replies brief. Lead with the decision, new finding, blocker or request. Address only peers who need to act. Skip acknowledgments, repeated plans and progress narration. Link to detailed evidence or give a shared file path instead of pasting logs. Include essential details when needed to act."
+
+const sharedWorkInstructions = swarmMessageGuidance + " Share plans, findings and blockers with task_swarm_post. Coordinate directly with peers by @handle. End your turn when waiting. You remain available for messages."

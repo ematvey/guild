@@ -5,7 +5,6 @@
 // scrolling back to the last character re-attaches.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useComposerHeight } from "./use-composer-height";
-import type { RenderBlock } from "../../../lib/thread-reducer";
 
 /** Distance from the top of the scroll pane where older history starts
  *  prefetching so the reader does not hit the top edge mid-gesture. */
@@ -77,7 +76,7 @@ export function useScrollPin(input: {
    *  unmounts the "Load earlier messages" button. */
   prependVersion?: number;
   displayedChatId: string | null;
-  blocks: RenderBlock[];
+  blocks: readonly unknown[];
   /** State-only height changes with no block change (the subagent tree,
    *  compaction line, working indicator, banners, the older-page button). */
   repinKeys: readonly unknown[];
@@ -331,7 +330,7 @@ export function useScrollPin(input: {
       paneEl.scrollTop = paneEl.scrollHeight;
     };
     const observer = new ResizeObserver(pin);
-    observer.observe(contentEl);
+    observer.observe(contentEl, { box: "border-box" });
     observer.observe(paneEl);
     return () => {
       observer.disconnect();

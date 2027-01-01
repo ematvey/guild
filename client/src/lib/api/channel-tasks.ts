@@ -179,6 +179,7 @@ export interface TaskComment {
   recipient_member_id?: string | null;
   sender_handle?: string;
   recipient_handle?: string;
+  addressed_handles?: string[];
   body: string;
   created_at: string;
 }

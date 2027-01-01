@@ -89,7 +89,7 @@ export interface SwarmInstance {
   slug: string;
   task_id?: string;
   peers: { handle: string; working: boolean }[];
-  posts: { author: string; body: string; created_at: string }[];
+  posts: { addressed_handles?: string[]; author: string; body: string; created_at: string }[];
 }
 
 export function postToSwarm(swarmId: string, instanceId: string | undefined, body: string, taskId?: string) {

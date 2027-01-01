@@ -1,4 +1,7 @@
-import { useComposerHeight } from "../thread/hooks/use-composer-height";
+import { useScrollPin } from "../thread/hooks/use-scroll-pin";
+import { ChatTranscript } from "../thread/ChatTranscript";
+import { CHAT_COLUMN_CLASS } from "../thread/blocks";
+import { Avatar } from "@guild/ui/components/avatar";
 import { withAttachmentLinks } from "../channels/ChannelAttachments";
 import { templateMembers } from "./active-swarms";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
@@ -121,6 +124,7 @@ export function SwarmConversation({
     : (instance?.posts ?? []).map((p, i) => ({
         id: String(i),
         author_label: p.author,
+        addressed_handles: p.addressed_handles,
         author_user_id: null,
         author_avatar_url: null,
         sender_handle: peers.find((peer) => "@" + peer.handle === p.author)?.handle,
@@ -131,30 +135,37 @@ export function SwarmConversation({
   for (const { sender_handle: handle } of posts) {
     if (handle && !speakers.has(handle)) speakers.set(handle, `var(--chart-${1 + (speakers.size % 6)})`);
   }
-  const { composerH, setComposerEl } = useComposerHeight();
   const follow = useRef(true);
   const mention = (handle: string) => composer.current?.insertMentionHandle(handle);
   const transcript = useRef<HTMLDivElement>(null);
-  const content = useRef<HTMLDivElement>(null);
+  const [atBottom, setAtBottom] = useState(true);
+  const conversationId = task?.id ?? instance?.id ?? swarm?.id ?? null;
+  const scroll = useScrollPin({
+    pane: transcript,
+    stick: follow,
+    setAtBottom,
+    scrollRestoreRef: useRef(null),
+    earlierAnchor: useRef(null),
+    displayedChatId: conversationId,
+    blocks: posts,
+    repinKeys: [posts.length],
+    onNearTop: () => {},
+  });
+  const turnItems = posts.map((post, i) => ({
+    key: post.id,
+    index: i + 1,
+    working: false,
+    ts: post.created_at,
+    preview: `${post.sender_handle ?? post.author_label} · ${post.body.slice(0, 120).replace(/\s+/g, " ")}`,
+  }));
   const lastTarget = useRef("");
-  useEffect(() => {
-    const pane = transcript.current;
-    const messages = content.current;
-    if (!pane || !messages) return;
-    const pin = () => {
-      if (follow.current && !lastTarget.current) pane.scrollTop = pane.scrollHeight;
-    };
-    const observer = new ResizeObserver(pin);
-    observer.observe(pane);
-    observer.observe(messages, { box: "border-box" });
-    return () => observer.disconnect();
-  }, []);
   useEffect(() => {
     const focus = () => {
       const id = window.location.hash.slice(1);
       const target = id.startsWith("comment-") ? document.getElementById(id) : null;
       if (target && task) {
         if (lastTarget.current !== id) {
+          follow.current = false;
           target.scrollIntoView({ block: "start" });
           lastTarget.current = id;
           const commentId = id.slice(8);
@@ -350,41 +361,40 @@ export function SwarmConversation({
           </DropdownMenuContent>
         </DropdownMenu>
       </header>
-      <div
-        ref={transcript}
-        data-scrollable
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-        }}
+      <ChatTranscript
+        viewChatId={conversationId}
+        inlineHeader
+        turnItems={turnItems}
+        scroll={{ ...scroll, pane: transcript, atBottom }}
       >
-        <div
-          ref={content}
-          className="mx-auto max-w-3xl space-y-5 px-4 pt-4 sm:px-6"
-          style={{ paddingBottom: composerH }}
-        >
-          {!active && (
-            <div className="space-y-2">
-              <h2 className="text-base font-semibold">Start swarm</h2>
-              <p className="text-sm text-muted-foreground">{swarm?.participants.map((p) => p.label).join(" · ")}</p>
-            </div>
-          )}
-          {posts.map((p) => (
-            <article
-              key={p.id}
-              id={`comment-${p.id}`}
-              className="min-w-0 border-l-2 border-transparent pl-3"
-              style={
-                p.sender_handle
-                  ? ({
-                      "--speaker": speakers.get(p.sender_handle),
-                      borderColor: "color-mix(in srgb, var(--speaker) 48%, transparent)",
-                    } as CSSProperties)
-                  : undefined
-              }
-            >
-              <div className="sticky top-0 z-10 bg-background py-1">
+        {!active && (
+          <div className="space-y-2">
+            <h2 className="text-base font-semibold">Start swarm</h2>
+            <p className="text-sm text-muted-foreground">{swarm?.participants.map((p) => p.label).join(" · ")}</p>
+          </div>
+        )}
+        {posts.map((p) => (
+          <article
+            key={p.id}
+            data-user-turn={p.id}
+            id={`comment-${p.id}`}
+            className="min-w-0 border-l-[3px] border-transparent pl-2.5"
+            style={
+              p.sender_handle
+                ? ({
+                    "--speaker": speakers.get(p.sender_handle),
+                    borderColor: "color-mix(in srgb, var(--speaker) 72%, transparent)",
+                  } as CSSProperties)
+                : undefined
+            }
+          >
+            <div className="sticky top-0 z-10 flex items-start gap-2 bg-background py-2">
+              <Avatar
+                name={p.sender_handle?.split("-").slice(-2).join(" ") ?? p.author_label}
+                src={p.author_avatar_url}
+                className="size-8 rounded-lg text-xs"
+              />
+              <div className="min-w-0">
                 <ChannelMessageHeader
                   message={p}
                   participantHandle={p.sender_handle}
@@ -392,25 +402,34 @@ export function SwarmConversation({
                   members={members}
                   onMention={mention}
                 />
+                <div className="text-xs leading-5">
+                  {p.addressed_handles?.length ? (
+                    <span className="font-medium text-foreground [overflow-wrap:anywhere]">
+                      To {p.addressed_handles.map((handle) => "@" + handle).join(", ")}
+                    </span>
+                  ) : (
+                    <span className="text-muted-foreground">Everyone</span>
+                  )}
+                </div>
               </div>
-              <ChannelMessageBody
-                body={p.body}
-                members={members}
-                className="mt-0.5"
-                onMention={mention}
-                onOpenTask={onTask}
-              />
-            </article>
-          ))}
-        </div>
-      </div>
-      <div className="absolute inset-x-0 bottom-0 mx-auto w-full max-w-3xl">
+            </div>
+            <ChannelMessageBody
+              body={p.body}
+              members={members}
+              className="mt-0.5"
+              onMention={mention}
+              onOpenTask={onTask}
+            />
+          </article>
+        ))}
+      </ChatTranscript>
+      <div className={`absolute inset-x-0 bottom-0 ${CHAT_COLUMN_CLASS}`}>
         <EntityComposer
           composerRef={composer}
           scopeKey={"swarm:" + (task?.id ?? instance?.id ?? swarm?.id)}
           channelId={linked?.channel_id ?? null}
           enableAttachments
-          floatingRef={setComposerEl}
+          floatingRef={scroll.setComposerEl}
           addMenuItems={
             active ? (
               <DropdownMenuItem onSelect={() => setOpen(true)}>

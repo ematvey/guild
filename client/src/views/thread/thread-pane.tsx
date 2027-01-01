@@ -1,26 +1,9 @@
 // The transcript pane: the scrolling message column of the open chat, its
 // empty and loading states, the older-page button, the running subagents and
 // the jump-to-bottom button.
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type RefObject,
-  type UIEvent,
-} from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Markdown from "react-markdown";
-import {
-  ArrowDown02Icon,
-  ArrowRight01Icon,
-  CornerUpLeftIcon,
-  FlashIcon,
-  Folder01Icon,
-  Layers01Icon,
-} from "@hugeicons/core-free-icons";
+import { ArrowRight01Icon, CornerUpLeftIcon, FlashIcon, Folder01Icon, Layers01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import { cn } from "@guild/ui/lib/utils";
@@ -34,7 +17,7 @@ import {
   navigateInternalGuildPath,
   WRAP_ANYWHERE,
 } from "../markdown";
-import { FRAME_ROW_CLASS, FrameToggleContext } from "../frame";
+import { FRAME_ROW_CLASS } from "../frame";
 import { LivePhaseRow, WorkedForBlock, groupTranscriptEntries, viewEntries, type ViewEntry } from "../worked-for-block";
 import { RunningSubagents } from "../agents/RunningSubagents";
 import { SubagentClosedRecord, SubagentResultRecord, SubagentSpawnRecord } from "../agents/subagent-blocks";
@@ -42,19 +25,13 @@ import type { ChatSubagentNode, ThreadType } from "../../lib/api/chats";
 import { archivedChatsStore, chatsStore } from "./chat-stores";
 import type { TurnPhase } from "../../lib/thread-events";
 import type { RenderBlock } from "../../lib/thread-reducer";
-import {
-  ThreadSkeleton,
-  ThreadProgress,
-  ReasoningFrame,
-  CompactionCard,
-  MessageStamp,
-  prettyStamp,
-  CHAT_COLUMN_CLASS,
-} from "./blocks";
+import { ThreadSkeleton, ReasoningFrame, CompactionCard, MessageStamp, prettyStamp } from "./blocks";
 import { ToolFrame } from "./tool-blocks";
 import { ApprovalCard } from "./approval-card";
 import { QuestionCard } from "./question-card";
-import { TurnRail, type TurnRailItem } from "./components/TurnRail";
+import { ChatTranscript, type ThreadPaneScroll } from "./ChatTranscript";
+export type { ThreadPaneScroll } from "./ChatTranscript";
+import type { TurnRailItem } from "./components/TurnRail";
 import { GenuiPlacementContext, answersAfter } from "../genui/actions";
 import { AttachmentImageThumb, AttachmentFileChip } from "./attachments";
 import { findInlineSpaceMentions, useMentionableSpaces, type MentionableSpace } from "./hooks/use-composer";
@@ -466,19 +443,6 @@ function useDisplayEntries(blocks: RenderBlock[], busy: boolean) {
   return useMemo(() => viewEntries(blocks, busy), [blocks, busy]);
 }
 
-export interface ThreadPaneScroll {
-  pane: RefObject<HTMLDivElement | null>;
-  onScroll: (e: UIEvent<HTMLDivElement>) => void;
-  setContentEl: (el: HTMLDivElement | null) => void;
-  composerH: number;
-  paneH?: number;
-  onFrameToggle: () => void;
-  atBottom: boolean;
-  scrollToBottom: () => void;
-  scrollToTurn?: (turnKey: string, behavior?: ScrollBehavior) => void;
-  scrubToTurn?: (position: number) => string | null;
-}
-
 export function ThreadPane({
   blocks,
   loading,
@@ -614,74 +578,6 @@ export function ThreadPane({
     }
     return out;
   }, [blocks, busy]);
-
-  const [activeTurnKey, setActiveTurnKey] = useState<string | null>(null);
-  const effectiveActiveTurnKey = useMemo(() => {
-    if (activeTurnKey && turnItems.some((item) => item.key === activeTurnKey)) return activeTurnKey;
-    return turnItems.length > 0 ? turnItems[turnItems.length - 1]!.key : null;
-  }, [activeTurnKey, turnItems]);
-
-  const syncActiveTurnFromScroll = useCallback(() => {
-    const paneEl = scroll.pane.current;
-    if (!paneEl || turnItems.length < 2) return;
-    const paneTop = paneEl.getBoundingClientRect().top;
-    const nodes = paneEl.querySelectorAll<HTMLElement>("[data-user-turn]");
-    let best: string | null = null;
-    for (const node of nodes) {
-      const key = node.getAttribute("data-user-turn");
-      if (!key) continue;
-      const top = node.getBoundingClientRect().top - paneTop;
-      if (top <= 112 || best === null) {
-        best = key;
-      } else {
-        break;
-      }
-    }
-    if (best !== null) {
-      setActiveTurnKey((prev) => (prev === best ? prev : best));
-    }
-  }, [scroll.pane, turnItems.length]);
-
-  useEffect(() => {
-    const raf = requestAnimationFrame(syncActiveTurnFromScroll);
-    return () => cancelAnimationFrame(raf);
-  }, [viewChatId, turnItems.length, busy, syncActiveTurnFromScroll]);
-
-  const activeTurnRafRef = useRef(0);
-  useEffect(
-    () => () => {
-      if (activeTurnRafRef.current) cancelAnimationFrame(activeTurnRafRef.current);
-    },
-    [],
-  );
-
-  const handlePaneScroll = useCallback(
-    (e: UIEvent<HTMLDivElement>) => {
-      scroll.onScroll(e);
-      if (turnItems.length < 2 || activeTurnRafRef.current) return;
-      activeTurnRafRef.current = requestAnimationFrame(() => {
-        activeTurnRafRef.current = 0;
-        syncActiveTurnFromScroll();
-      });
-    },
-    [scroll.onScroll, turnItems.length, syncActiveTurnFromScroll],
-  );
-
-  const handleRailSelect = useCallback(
-    (turnKey: string) => {
-      setActiveTurnKey(turnKey);
-      scroll.scrollToTurn?.(turnKey, "smooth");
-    },
-    [scroll.scrollToTurn],
-  );
-
-  const handleRailScrub = useCallback(
-    (position: number) => {
-      const hit = scroll.scrubToTurn?.(position);
-      if (hit) setActiveTurnKey((prev) => (prev === hit ? prev : hit));
-    },
-    [scroll.scrubToTurn],
-  );
 
   // The transcript is the expensive subtree: every keystroke in the
   // composer re-renders the view, and a long thread holds thousands of
@@ -968,91 +864,34 @@ export function ThreadPane({
   }
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
-      {navigating && <ThreadProgress />}
-      <TurnRail
-        items={turnItems}
-        activeKey={effectiveActiveTurnKey}
-        onSelect={handleRailSelect}
-        onScrub={scroll.scrubToTurn ? handleRailScrub : undefined}
-      />
-      <FrameToggleContext.Provider value={scroll.onFrameToggle}>
-        <div
-          ref={scroll.pane}
-          data-scrollable
-          className="min-h-0 flex-1 overflow-x-clip overflow-y-auto overscroll-none [overflow-anchor:none] [scrollbar-gutter:stable] md:pl-7 md:pr-2 lg:px-8"
-          onScroll={handlePaneScroll}
-        >
-          <div
-            ref={scroll.setContentEl}
-            className={`${CHAT_COLUMN_CLASS} flex flex-col gap-6 px-4 pt-[calc(var(--spacing)*20+env(safe-area-inset-top))] text-sm text-[var(--chat-foreground)] [&_strong]:text-foreground [&_b]:text-foreground`}
-            style={{ paddingBottom: scroll.composerH + 8 }}
+    <ChatTranscript scroll={scroll} turnItems={turnItems} viewChatId={viewChatId} navigating={navigating} busy={busy}>
+      {originLink && originAsThreadLink && (
+        <div className="flex justify-start">
+          <button
+            type="button"
+            onClick={() => onOpenChat(originLink.chat_id)}
+            className="flex w-fit items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
           >
-            {originLink && originAsThreadLink && (
-              <div className="flex justify-start">
-                <button
-                  type="button"
-                  onClick={() => onOpenChat(originLink.chat_id)}
-                  className="flex w-fit items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
-                >
-                  <Icon icon={CornerUpLeftIcon} className="size-3.5 shrink-0" aria-hidden="true" />
-                  <FadeText>Latest routine run</FadeText>
-                  <FadeText className="max-w-56 text-foreground">{originLink.title}</FadeText>
-                </button>
-              </div>
-            )}
-            {hasMore && (
-              <div data-earlier-loader className="flex justify-center">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="text-muted-foreground"
-                  disabled={loadingEarlier}
-                  onClick={onLoadEarlier}
-                >
-                  {loadingEarlier ? "Loading earlier messages…" : "Load earlier messages"}
-                </Button>
-              </div>
-            )}
-            {sectionElements}
-          </div>
-        </div>
-      </FrameToggleContext.Provider>
-      {/* Subtle bottom overflow veil: whisper-light fade above the composer
-          whenever content extends below the viewport, dissolving cleanly once
-          the reader reaches the bottom. */}
-      <div
-        aria-hidden="true"
-        data-overflow-fade={!scroll.atBottom ? "true" : undefined}
-        className={`pointer-events-none absolute inset-x-0 z-[9] h-8 transition-opacity duration-200 ${
-          scroll.atBottom ? "opacity-0" : "opacity-100"
-        }`}
-        style={{
-          bottom: Math.max(0, scroll.composerH - 12),
-          background:
-            "linear-gradient(to top, color-mix(in srgb, var(--chat-background, var(--background)) 52%, transparent) 0%, color-mix(in srgb, var(--chat-background, var(--background)) 18%, transparent) 55%, transparent 100%)",
-        }}
-      />
-      {/* Floating jump-to-bottom: only while the user reads above the tail,
-          above the composer so it never covers it. */}
-      {!scroll.atBottom && (
-        <div
-          className="pointer-events-none absolute inset-x-0 z-20 px-3 sm:px-4 md:pl-10 md:pr-4 lg:px-10"
-          style={{ bottom: scroll.composerH }}
-        >
-          <div className={`${CHAT_COLUMN_CLASS} flex justify-end`}>
-            <button
-              type="button"
-              onClick={scroll.scrollToBottom}
-              aria-label="Scroll to the bottom"
-              title="Scroll to the bottom"
-              className="pointer-events-auto flex size-9 items-center justify-center rounded-full border border-border bg-card text-muted-foreground shadow-lg transition-colors hover:bg-muted hover:text-foreground pointer-coarse:size-10"
-            >
-              <Icon icon={ArrowDown02Icon} className="size-4" />
-            </button>
-          </div>
+            <Icon icon={CornerUpLeftIcon} className="size-3.5 shrink-0" aria-hidden="true" />
+            <FadeText>Latest routine run</FadeText>
+            <FadeText className="max-w-56 text-foreground">{originLink.title}</FadeText>
+          </button>
         </div>
       )}
-    </div>
+      {hasMore && (
+        <div data-earlier-loader className="flex justify-center">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="text-muted-foreground"
+            disabled={loadingEarlier}
+            onClick={onLoadEarlier}
+          >
+            {loadingEarlier ? "Loading earlier messages…" : "Load earlier messages"}
+          </Button>
+        </div>
+      )}
+      {sectionElements}
+    </ChatTranscript>
   );
 }

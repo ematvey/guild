@@ -56,10 +56,12 @@ function buildNotches(items: TurnRailItem[]): RailNotch[] {
 
 export const TurnRail = memo(function TurnRail({
   items,
+  showOnMobile = false,
   activeKey,
   onSelect,
   onScrub,
 }: {
+  showOnMobile?: boolean;
   items: TurnRailItem[];
   activeKey: string | null;
   onSelect: (turnKey: string) => void;
@@ -217,7 +219,7 @@ export const TurnRail = memo(function TurnRail({
       aria-label="Conversation messages"
       data-turn-rail
       data-dragging={dragging ? "true" : undefined}
-      className="pointer-events-auto absolute left-2.5 top-1/2 z-20 hidden -translate-y-1/2 select-none items-center md:flex"
+      className={`pointer-events-auto absolute top-1/2 z-20 -translate-y-1/2 select-none items-center md:left-2.5 md:flex ${showOnMobile ? "left-1 flex" : "hidden"}`}
     >
       <div
         ref={trackRef}
@@ -227,7 +229,7 @@ export const TurnRail = memo(function TurnRail({
         onPointerUp={(e) => finishDrag(e, false)}
         onPointerCancel={(e) => finishDrag(e, true)}
         onPointerLeave={handleTrackPointerLeave}
-        className={`relative flex max-h-[55vh] touch-none flex-col items-start gap-0 py-2 pr-2 ${
+        className={`relative flex max-h-[55vh] touch-none flex-col items-start gap-0 py-2 ${showOnMobile ? "max-md:w-6" : ""} pr-2 ${
           dragging ? "cursor-grabbing" : "cursor-grab"
         }`}
       >
@@ -271,7 +273,7 @@ export const TurnRail = memo(function TurnRail({
             role="tooltip"
             data-turn-rail-tooltip
             style={{ top: focused.y }}
-            className={`pointer-events-none absolute left-full ml-1.5 flex w-max max-w-72 -translate-y-1/2 items-center gap-2 rounded-xl border border-border/80 bg-popover/95 px-3 py-1.5 shadow-lg backdrop-blur-md ${
+            className={`pointer-events-none absolute left-full ml-1.5 flex w-max max-w-[min(18rem,80vw)] -translate-y-1/2 items-center gap-2 rounded-xl border border-border/80 bg-popover/95 px-3 py-1.5 shadow-lg backdrop-blur-md ${
               dragging ? "transition-none" : "transition-[top] duration-75 ease-out"
             }`}
           >
