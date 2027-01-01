@@ -7,7 +7,20 @@ import { endSwarm, postToSwarm, type AgentSwarm, type SwarmInstance } from "../.
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { MobileShellHeaderLeading } from "../thread/surfaces/mobile-shell-context";
 import { useAllTasks } from "../channels/channel-tasks-store";
-import { MessageMarkdown } from "../markdown";
+import { ChannelMessageBody } from "../channels/ChannelMentions";
+import { ChannelMessageHeader } from "../channels/ChannelMessageHeader";
+import { EntityComposer, type EntityComposerHandle, type EntityComposerSendPayload } from "../channels/EntityComposer";
+import type { ChannelMember } from "../../lib/api/channels";
+import { Sheet, SheetContent, SheetTitle, SheetTrigger, SheetDescription } from "@guild/ui/components/sheet";
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+} from "@guild/ui/components/dropdown-menu";
+import { Icon } from "@guild/ui/components/icon";
+import { MoreHorizontalIcon, UserGroupIcon, ArrowLeft01Icon } from "@hugeicons/core-free-icons";
+import { useIsMobile } from "@guild/ui/hooks/use-mobile";
 
 import {
   getTaskSwarm,
@@ -87,22 +100,32 @@ export function SwarmConversation({
   instance?: SwarmInstance;
   onStarted?: (id: string) => void;
 }) {
-  const [body, setBody] = useState("");
+  const [linking, setLinking] = useState(false);
   const [taskId, setTaskId] = useState("");
-  const [sending, setSending] = useState(false);
-  const { tasks } = useAllTasks();
-  const [adding, setAdding] = useState(false);
+  const [members, setMembers] = useState<ChannelMember[]>([]);
+  const [open, setOpen] = useState(false);
   const [profile, setProfile] = useState("");
-  const input = useRef<HTMLTextAreaElement>(null);
+  const composer = useRef<EntityComposerHandle>(null);
+  const mobile = useIsMobile();
+  const { tasks } = useAllTasks();
   const choices = templateMembers(swarm);
+  const peers = task
+    ? (roster?.members ?? []).map((m) => ({ handle: m.handle, working: m.status === "working" }))
+    : (instance?.peers ?? []);
+  const working = peers.filter((p) => p.working).length;
   const posts = task
-    ? (comments ?? []).map((c) => ({
-        id: c.id,
-        author: c.sender_handle ? "@" + c.sender_handle : c.author_label,
-        body: c.body,
-        created_at: c.created_at,
-      }))
-    : (instance?.posts ?? []);
+    ? (comments ?? [])
+    : (instance?.posts ?? []).map((p, i) => ({
+        id: String(i),
+        author_label: p.author,
+        author_user_id: null,
+        author_avatar_url: null,
+        sender_handle: peers.find((peer) => "@" + peer.handle === p.author)?.handle,
+        body: p.body,
+        created_at: p.created_at,
+      }));
+  const follow = useRef(true);
+  const mention = (handle: string) => composer.current?.insertMentionHandle(handle);
   const end = useRef<HTMLDivElement>(null);
   const lastTarget = useRef("");
   useEffect(() => {
@@ -119,7 +142,7 @@ export function SwarmConversation({
               lastTarget.current = "";
             });
         }
-      } else if (!lastTarget.current) end.current?.scrollIntoView({ block: "nearest" });
+      } else if (!lastTarget.current && follow.current) end.current?.scrollIntoView({ block: "nearest" });
     };
     focus();
     window.addEventListener("hashchange", focus);
@@ -127,194 +150,250 @@ export function SwarmConversation({
   }, [posts.length, task]);
   const busy = instance?.peers.some((p) => p.working);
   const linked = task ?? tasks.find((task) => task.id === instance?.task_id);
-  async function send() {
-    if (sending || !body.trim() || (adding && !profile)) return;
-    setSending(true);
-    try {
-      if (task) await postTaskSwarmMessage(task.id, body.trim());
-      else if (instance && adding) {
-        await request("POST", "/api/v1/swarm-instances/" + instance.id + "/messages", {
-          add_profile_id: profile,
-          body: body.trim(),
-        });
-        setAdding(false);
-        setProfile("");
-      } else if (swarm) {
-        const result = await postToSwarm(swarm.id, instance?.id, body.trim(), taskId || undefined);
-        if (!instance) onStarted?.(result.id);
-      }
-      setBody("");
+  async function send({ body }: EntityComposerSendPayload) {
+    follow.current = true;
+    if (task) await postTaskSwarmMessage(task.id, body);
+    else if (swarm) {
+      const result = await postToSwarm(swarm.id, instance?.id, body, taskId || undefined);
       setTaskId("");
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Could not send message.");
-    } finally {
-      setSending(false);
+      setLinking(false);
+      if (!instance) onStarted?.(result.id);
     }
   }
+  function failed(err: unknown) {
+    toast.error(err instanceof Error ? err.message : "Could not send message.");
+  }
+  const title = task?.swarm_instance_slug ?? instance?.slug ?? swarm?.label;
+  const active = Boolean(task || instance);
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <header
         {...titleBarDragDeep}
-        className={`flex items-center gap-2 border-b border-border/50 px-4 text-sm ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
+        className={`flex shrink-0 items-center gap-1 border-b border-border/50 px-2 sm:px-4 text-sm ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
       >
         <MobileShellHeaderLeading />
-        <button onClick={onBack} className="text-muted-foreground">
-          Agents
-        </button>
-        <span className="text-muted-foreground">/</span>
-        <FadeText className="min-w-0 flex-1">{task?.swarm_instance_slug ?? instance?.slug ?? swarm?.label}</FadeText>
-        {onEdit && (
-          <Button variant="ghost" size="sm" onClick={onEdit}>
-            Edit template
-          </Button>
-        )}
-        {instance && (
+        <Button variant="ghost" size="sm" aria-label="Back to agents" className="hidden sm:flex" onClick={onBack}>
+          <Icon icon={ArrowLeft01Icon} className="size-4" />
+        </Button>
+        <FadeText className="min-w-0 flex-1 font-medium" title={title}>
+          {title}
+        </FadeText>
+        {linked && (
           <Button
             variant="ghost"
             size="sm"
-            disabled={busy}
-            onClick={async () => {
-              try {
-                await endSwarm(instance.id);
-                onBack();
-              } catch {
-                toast.error("Could not end this swarm.");
-              }
-            }}
+            title={linked.title}
+            onClick={() => onTask(linked.id)}
+            className="max-w-28 px-1.5 text-xs text-muted-foreground"
           >
-            End swarm
+            <FadeText>{linked.task_key || "Task"}</FadeText>
           </Button>
         )}
+        {active && (
+          <Sheet open={open} onOpenChange={setOpen}>
+            <SheetTrigger asChild>
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label={`Participants, ${working} working of ${peers.length}`}
+                className="gap-1 px-2"
+              >
+                {working > 0 && <span className="size-1.5 rounded-full bg-blue-500" />}
+                <Icon icon={UserGroupIcon} className="size-4" />
+                {peers.length}
+              </Button>
+            </SheetTrigger>
+            <SheetContent
+              side={mobile ? "bottom" : "right"}
+              className={
+                mobile
+                  ? "max-h-[85dvh] rounded-t-2xl px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))]"
+                  : "w-[28rem] max-w-full p-5"
+              }
+            >
+              <div>
+                <SheetTitle>Participants</SheetTitle>
+                <SheetDescription>{title}</SheetDescription>
+              </div>
+              <div data-scrollable className="min-h-0 overflow-y-auto">
+                {task && onChat ? (
+                  <TaskSwarmRoster
+                    taskId={task.id}
+                    swarm={roster ?? null}
+                    profiles={choices}
+                    onReload={() => {}}
+                    onOpenChat={onChat}
+                    onSteerHandle={(handle) => {
+                      setOpen(false);
+                      requestAnimationFrame(() => mention(handle));
+                    }}
+                  />
+                ) : (
+                  <>
+                    {peers.map((peer) => (
+                      <button
+                        key={peer.handle}
+                        className="flex w-full items-center gap-2 py-3 text-left text-sm"
+                        onClick={() => {
+                          setOpen(false);
+                          requestAnimationFrame(() => mention(peer.handle));
+                        }}
+                      >
+                        <FadeText className="min-w-0 flex-1">@{peer.handle}</FadeText>
+                        <span className="text-xs text-muted-foreground">{peer.working ? "Working" : "Idle"}</span>
+                      </button>
+                    ))}
+                    {instance && choices.length > 0 && (
+                      <div className="mt-2 border-t border-border/50 pt-3">
+                        <select
+                          aria-label="Participant"
+                          className="w-full bg-background py-2 text-sm"
+                          value={profile}
+                          onChange={(e) => setProfile(e.target.value)}
+                        >
+                          <option value="">Add participant…</option>
+                          {choices.map((p) => (
+                            <option value={p.id} key={p.id}>
+                              {p.label}
+                            </option>
+                          ))}
+                        </select>
+                        {profile && (
+                          <EntityComposer
+                            scopeKey={"add:" + instance.id + profile}
+                            channelId={null}
+                            variant="drawer"
+                            placeholder="Give this participant a brief…"
+                            ariaLabel="Participant brief"
+                            sendAriaLabel="Add participant"
+                            onSendError={failed}
+                            onSend={async ({ body }) => {
+                              await request("POST", "/api/v1/swarm-instances/" + instance.id + "/messages", {
+                                add_profile_id: profile,
+                                body,
+                              });
+                              setProfile("");
+                              setOpen(false);
+                            }}
+                          />
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </SheetContent>
+          </Sheet>
+        )}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="sm" className="px-2" aria-label="Swarm actions">
+              <Icon icon={MoreHorizontalIcon} className="size-4" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {instance && (
+              <DropdownMenuItem
+                onSelect={() => {
+                  setLinking(!linking);
+                  setTaskId("");
+                }}
+              >
+                {linking ? "Cancel task link" : linked ? "Change linked task" : "Link task"}
+              </DropdownMenuItem>
+            )}
+            {onEdit && <DropdownMenuItem onSelect={onEdit}>Edit template</DropdownMenuItem>}
+            {instance && (
+              <DropdownMenuItem
+                disabled={busy}
+                onSelect={async () => {
+                  try {
+                    await endSwarm(instance.id);
+                    onBack();
+                  } catch (e) {
+                    failed(e);
+                  }
+                }}
+              >
+                End swarm
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem onSelect={onBack}>All agents</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </header>
-      <div data-scrollable className="max-h-[40%] shrink-0 overflow-y-auto border-b border-border/50">
-        <div className="mx-auto max-w-3xl px-5 py-3">
-          <h2 className="text-base font-semibold">{swarm?.label ?? task?.assignee_label}</h2>
-          <p className="text-xs text-muted-foreground">
-            {swarm?.team_name && swarm.team_name + " · "}Team conversation
-          </p>
-          {task && onChat ? (
-            <TaskSwarmRoster
-              taskId={task.id}
-              swarm={roster ?? null}
-              swarmInstanceSlug={task.swarm_instance_slug}
-              profiles={choices}
-              onReload={() => {}}
-              onOpenChat={onChat}
-              onSteerHandle={(handle) => {
-                setBody((prev) => prev + "@" + handle + " ");
-                input.current?.focus();
-              }}
-            />
-          ) : (
-            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
-              {instance
-                ? instance.peers.map((p) => (
-                    <span key={p.handle} className={p.working ? "text-blue-500" : "text-muted-foreground"}>
-                      @{p.handle} · {p.working ? "working" : "idle"}
-                    </span>
-                  ))
-                : swarm?.participants.map((p, i) => <span key={i}>{p.label}</span>)}
-              {instance && choices.length > 0 && (
-                <button
-                  className="text-foreground"
-                  onClick={() => {
-                    setAdding(!adding);
-                    setProfile("");
-                    input.current?.focus();
-                  }}
-                >
-                  {adding ? "Cancel addition" : "+ Add participant"}
-                </button>
-              )}
+      <div
+        data-scrollable
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+        }}
+      >
+        <div className="mx-auto max-w-3xl space-y-5 px-4 py-4 sm:px-6">
+          {!active && (
+            <div className="space-y-2">
+              <h2 className="text-base font-semibold">Start swarm</h2>
+              <p className="text-sm text-muted-foreground">{swarm?.participants.map((p) => p.label).join(" · ")}</p>
             </div>
           )}
-          {linked && (
-            <button className="mt-2 block w-full text-left text-sm text-blue-500" onClick={() => onTask(linked.id)}>
-              <FadeText>
-                {linked.task_key} {linked.title}
-              </FadeText>
-            </button>
-          )}
-        </div>
-      </div>
-      <div data-scrollable className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-3xl space-y-5 px-5 py-5">
-          {posts.map((post, i) => (
-            <article key={i} id={"id" in post ? "comment-" + post.id : undefined}>
-              <div className="mb-1 flex flex-wrap items-baseline gap-x-2 text-sm font-medium">
-                {post.author}
-                <time className="text-xs font-normal text-muted-foreground">
-                  {new Date(post.created_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
-                </time>
-              </div>
-              <MessageMarkdown>{post.body}</MessageMarkdown>
+          {posts.map((p) => (
+            <article key={p.id} id={"comment-" + p.id} className="min-w-0">
+              <ChannelMessageHeader
+                message={p}
+                participantHandle={p.sender_handle}
+                plainAuthor={!!instance && !p.sender_handle}
+                members={members}
+                onMention={mention}
+              />
+              <ChannelMessageBody
+                body={p.body}
+                members={members}
+                className="mt-0.5"
+                onMention={mention}
+                onOpenTask={onTask}
+              />
             </article>
           ))}
           <div ref={end} />
         </div>
       </div>
-      <div className="mx-auto w-full max-w-3xl p-4">
-        <div className="rounded-xl border border-border/60 bg-muted/30 p-3">
-          {adding && (
-            <select
-              aria-label="Participant"
-              className="mb-2 w-full bg-background text-sm"
-              value={profile}
-              onChange={(e) => setProfile(e.target.value)}
-            >
-              <option value="">Choose a template member</option>
-              {choices.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.label}
-                </option>
-              ))}
-            </select>
-          )}
-          <textarea
-            ref={input}
-            aria-label="Message swarm"
-            rows={3}
-            className="w-full resize-none bg-transparent text-sm outline-none"
-            value={body}
-            disabled={sending}
-            placeholder={
-              adding
-                ? "Give the new participant a brief…"
-                : instance || task
-                  ? "Message everyone or @mention a participant…"
-                  : "What should the team work on?"
-            }
-            onChange={(e) => setBody(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                void send();
-              }
-            }}
-          />
-          <div className="flex items-center justify-between gap-3">
-            {!task && !adding ? (
+      <div className="mx-auto w-full max-w-3xl shrink-0">
+        <EntityComposer
+          composerRef={composer}
+          scopeKey={"swarm:" + (task?.id ?? instance?.id ?? swarm?.id)}
+          channelId={task?.channel_id ?? null}
+          variant="drawer"
+          placeholder={active ? "Message swarm…" : "What should the team work on?"}
+          ariaLabel="Message swarm"
+          sendAriaLabel={active ? "Send" : "Start swarm"}
+          maxHeight={140}
+          extraMentionCandidates={peers.map((p) => ({
+            id: p.handle,
+            handle: p.handle,
+            secondary: p.working ? "Working" : "Idle",
+          }))}
+          onMembersChange={setMembers}
+          onSend={send}
+          onSendError={failed}
+          headerSlot={
+            !task && (!instance || linking) ? (
               <select
-                className="min-w-0 max-w-64 bg-background text-xs text-muted-foreground"
                 aria-label="Link task"
+                className="mb-1 max-w-full bg-background py-1 text-xs text-muted-foreground"
                 value={taskId}
                 onChange={(e) => setTaskId(e.target.value)}
               >
-                <option value="">{linked ? "Change linked task" : "Link task (optional)"}</option>
+                <option value="">Link task (optional)</option>
                 {tasks.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.task_key} {t.title}
                   </option>
                 ))}
               </select>
-            ) : (
-              <span />
-            )}
-            <Button size="sm" disabled={sending || !body.trim() || (adding && !profile)} onClick={send}>
-              {adding ? "Add participant" : instance || task ? "Send" : "Start swarm"}
-            </Button>
-          </div>
-        </div>
+            ) : undefined
+          }
+        />
       </div>
     </div>
   );

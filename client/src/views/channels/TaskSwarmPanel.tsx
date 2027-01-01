@@ -417,7 +417,7 @@ export function TaskSwarmRoster({
   const [workerBrief, setWorkerBrief] = useState("");
 
   const members = swarm?.members ?? [];
-  const activeCount = members.filter((m) => m.status === "working" || m.status === "idle").length;
+  const workingCount = members.filter((m) => m.status === "working").length;
 
   const handleToggleSwarmPause = async () => {
     if (!swarm || busy) return;
@@ -486,7 +486,7 @@ export function TaskSwarmRoster({
           {members.length > 0 ? (
             <span className="shrink-0 tabular-nums text-muted-foreground/75">
               {" · "}
-              {swarm?.paused ? "paused" : `${activeCount} active`}
+              {swarm?.paused ? "paused" : `${workingCount} working`}
             </span>
           ) : assignedAgentLabel ? (
             <span className="shrink-0 tabular-nums text-muted-foreground/75">
