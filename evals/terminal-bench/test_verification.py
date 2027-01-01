@@ -24,5 +24,6 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
     def test_primary_is_only_submission_target(self):
         prompt = build_container_prompt("task", "original", "/app", mode="swarm", verification_id="other")
         self.assertIn("container `other`", prompt)
+        self.assertIn("--only-binary=:all: --python-version", prompt)
         self.assertIn("SUBMIT original", prompt)
         self.assertNotIn("SUBMIT other", prompt)

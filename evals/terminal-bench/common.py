@@ -142,6 +142,11 @@ def build_container_prompt(
             "created from the pristine trial image without runtime state or network access. Use this container "
             "to reconstruct and test the submitted files with declared dependencies. Transfer only deliverables "
             "directly between these two containers using docker exec pipes, never host files. "
+            "For changed dependencies, check portability before signing off. Use the primary container to "
+            "resolve binary distributions for the current and next minor runtime, unless the project fixes "
+            "the runtime. For Python, use pip download --only-binary=:all: --python-version for each target "
+            "in separate empty directories. Do not assume a compiler or the live package cache on deployment. "
+            "Report unsupported targets and missing artifacts to the team. "
             f"Only the original container `{container_id}` is graded. Keep the second one disposable.\n"
         )
     return (
