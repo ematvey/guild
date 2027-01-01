@@ -223,6 +223,10 @@ class GuildClient:
         res = self.request("GET", "/api/v1/org/harnesses")
         return res.get("harnesses", res) if isinstance(res, dict) else (res or [])
 
+    def list_work_profiles(self) -> list[dict[str, Any]]:
+        """Resolve channel mentions with the submitting member's permissions."""
+        return self.request("GET", "/api/v1/profiles")["profiles"]
+
     def list_profiles(self) -> list[dict[str, Any]]:
         res = self.request("GET", "/api/v1/org/profiles")
         return res.get("profiles", res) if isinstance(res, dict) else (res or [])

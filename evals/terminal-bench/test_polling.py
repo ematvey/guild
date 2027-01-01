@@ -12,6 +12,11 @@ class PollingTests(unittest.TestCase):
     def setUp(self):
         self.client = GuildClient("https://guild.example.com", "test", retry_poll_reads=True)
 
+    def test_channel_mentions_use_member_directory(self, open_url, sleep):
+        open_url.return_value = io.BytesIO(b'{"profiles":[{"slug":"coordinator"}]}')
+        self.assertEqual(self.client.list_work_profiles(), [{"slug": "coordinator"}])
+        self.assertEqual(open_url.call_args.args[0].full_url, "https://guild.example.com/api/v1/profiles")
+
     def test_recovers_after_repeated_timeouts(self, open_url, sleep):
         class SlowBody(io.BytesIO):
             def read(self):
