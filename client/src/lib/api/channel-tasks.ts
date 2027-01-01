@@ -291,6 +291,7 @@ export interface SwarmArtifact extends SwarmArtifactVersion {
   }>;
 }
 export interface TaskSwarmState {
+  workspace?: import("./swarms").SwarmWorkspace;
   messages?: TaskComment[];
   work_items?: SwarmWorkItem[];
   artifacts?: SwarmArtifact[];

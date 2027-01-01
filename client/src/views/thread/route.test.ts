@@ -606,7 +606,7 @@ describe("rail tabs, boards, board settings, and filter URL state", () => {
     expect(parseInternalGuildPath("mailto:alice@example.com")).toBeNull();
 
     // MD_CLASS must not hardcode text-sm so callers (ProgressiveMarkdown, PreviewPane, genui) keep text-base.
-    expect(MD_CLASS).not.toMatch(/\btext-sm\b/);
+    expect(MD_CLASS.split(/\s+/)).not.toContain("text-sm");
     expect(MESSAGE_BODY_CLASS).toContain("text-base");
     expect(MESSAGE_BODY_CLASS).toContain("leading-[1.85]");
   });

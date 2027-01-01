@@ -133,6 +133,27 @@ func TestSwarmFiles(t *testing.T) {
 		t.Fatal("channel cursor or scope")
 	}
 	first := call(true, write)
+	mux := http.NewServeMux()
+	channels.NewHandler(chStore, func(h http.Handler) http.Handler { return h }, func(context.Context) (channels.Caller, bool) {
+		return channels.Caller{OrgID: orgID, UserID: aliceID}, true
+	}).WithObjects(service.Objects).RegisterSwarmRoutes(mux)
+	checkFile := func(id string, status int) {
+		t.Helper()
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, httptest.NewRequest("GET", "/api/v1/swarm-instances/"+id+"/file?path=plan.md", nil))
+		if rr.Code != status || status == 200 && !strings.Contains(rr.Body.String(), `"content":"test"`) {
+			t.Fatal(rr.Code, rr.Body.String())
+		}
+	}
+	state, err := chStore.GetTaskSwarm(ctx, orgID, aliceID, false, task.ID)
+	if err != nil || !strings.Contains(string(state.Workspace), "plan.md") || !strings.Contains(string(state.Workspace), "independent result") {
+		t.Fatal(err, string(state.Workspace))
+	}
+	var manifest struct{ ID string }
+	if err := json.Unmarshal(state.Workspace, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	checkFile(manifest.ID, 200)
 	actorChat = peer
 	if got := call(true, read); got["content"] != "test" || got["revision"] != first["revision"] {
 		t.Fatal(got)
@@ -168,7 +189,9 @@ func TestSwarmFiles(t *testing.T) {
 	actorChat = direct
 	call(false, read)
 	call(true, write)
+	checkFile(instance, 200)
 	mustExec("DELETE FROM team_members WHERE team_id=$1", team)
+	checkFile(instance, 403)
 	call(false, read)
 	actorChat = chatID
 	mustExec("UPDATE channel_tasks SET swarm_instance_slug='pair-3' WHERE id=$1", task.ID)

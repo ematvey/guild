@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -58,7 +59,14 @@ func (s *SwarmWorkspace) Apply(ctx context.Context, org, user, chat, profile str
 			return err
 		}
 		_, err = tx.Exec(ctx, `UPDATE memory_repos SET head_sha=$2,bundle_s3_key=$3,bundle_bytes=$4,version=version+1,updated_at=now() WHERE id=$1`, id, result.Revision, newKey, len(archive))
-		return err
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO swarm_files(instance_id,path,revision,author) VALUES($1,$2,$3,$4) ON CONFLICT(instance_id,path) DO UPDATE SET revision=excluded.revision,author=excluded.author,updated_at=now()`, instance, req.Path, result.Revision, handle)
+		if err != nil {
+			return err
+		}
+		return notifySwarmWorkspace(ctx, tx, org, instance)
 	})
 	return result, err
 }
@@ -110,4 +118,59 @@ func (s *SwarmWorkspace) Collect(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func notifySwarmWorkspace(ctx context.Context, tx pgx.Tx, org, id string) error {
+	var task, channel, project *string
+	if err := tx.QueryRow(ctx, `SELECT t.id::text,t.channel_id::text,t.project_id::text FROM swarm_instances i LEFT JOIN channel_tasks t ON t.id=i.task_id AND i.assigned WHERE i.id=$1`, id).Scan(&task, &channel, &project); err != nil {
+		return err
+	}
+	if task != nil {
+		return notifyTasksChanged(ctx, tx, org, channel, project, *task)
+	}
+	notifyWorkspaceSync(ctx, tx, org, "swarms", "")
+	return nil
+}
+
+func (h *Handler) readSwarmFile(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errForbidden("Access denied"))
+		return
+	}
+	ctx := r.Context()
+	id := r.PathValue("instanceID")
+	var task, team string
+	var assigned bool
+	if !crypto.IsUUID(id) || h.store.pool.QueryRow(ctx, `SELECT i.assigned,coalesce(i.task_id::text,''),coalesce(i.team_id::text,'') FROM swarm_instances i JOIN agent_swarms a ON a.id=i.swarm_id WHERE i.id=$1 AND a.org_id=$2 AND i.ended_at IS NULL`, id, c.OrgID).Scan(&assigned, &task, &team) != nil {
+		writeError(w, errNotFound("Unavailable swarm"))
+		return
+	}
+	if assigned {
+		if _, err := h.store.GetTaskByID(ctx, c.OrgID, c.UserID, c.IsAdmin, task); err != nil {
+			writeError(w, err)
+			return
+		}
+	} else if !h.store.inTeam(ctx, c.OrgID, c.UserID, team) {
+		writeError(w, errForbidden("Team membership required"))
+		return
+	}
+	var result gitmemory.Result
+	err := db.WithTx(ctx, h.store.pool, func(tx pgx.Tx) error {
+		var head, key string
+		if err := tx.QueryRow(ctx, `SELECT head_sha,bundle_s3_key FROM memory_repos WHERE org_id=$1 AND owner_id=$2 AND scope='swarm' AND slug='files' FOR SHARE`, c.OrgID, id).Scan(&head, &key); err != nil {
+			return err
+		}
+		data, err := h.objects.Get(ctx, key)
+		if err != nil {
+			return err
+		}
+		result, _, err = gitmemory.Apply(data, head, "", gitmemory.Request{Action: "read", Path: r.URL.Query().Get("path"), Revision: r.URL.Query().Get("revision")})
+		return err
+	})
+	if err != nil {
+		writeError(w, errNotFound("File unavailable"))
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }

@@ -160,6 +160,7 @@ Participants use `swarm_channel` to publish to named topics without waking peers
 ## Shared swarm files
 
 An active participant uses `swarm_files` to publish, list or read text files during a Turn. Guild binds the internal Thread to its participant before admission. The authenticated Thread, Profile and current roster select the repository. Each direct instance and each Task assignment has its own repository. A Task link does not combine repositories. Private Profile memory stays separate.
+Run viewers see the shared file index and named topics over the member socket. Reading a file revision requires access to the assigned Task or membership in the direct instance Team. The Brief and Team charts count public messages by send time. The Timeline groups consecutive directed peer messages and Chat retains individual messages.
 
 Each publication commits to the shared Git branch. Participants share a path and commit ID in conversation. Reads can select that exact revision. To update a file, supply the blob ID from its last read. A stale write returns a conflict so the participant can read and reconcile. Edits to different files preserve each other. Guild stores the compressed repository in object storage and serializes changes to its head in PostgreSQL.
 

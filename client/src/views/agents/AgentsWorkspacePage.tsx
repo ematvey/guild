@@ -489,7 +489,8 @@ export function AgentsWorkspacePage({
   const [refreshingExecutors, setRefreshingExecutors] = useState(false);
   const [swarms, setSwarms] = useState<AgentSwarm[]>([]);
   const [swarmsLoaded, setSwarmsLoaded] = useState(false);
-  const swarmIdFromRoute = profileId && profileId.startsWith("swarm:") ? profileId.slice("swarm:".length) : null;
+  const swarmRoute = profileId?.startsWith("swarm:") ? profileId.slice("swarm:".length) : null;
+  const [swarmIdFromRoute = null, runView = ""] = swarmRoute?.split("~") ?? [];
   const effectiveProfileId = profileId && profileId.startsWith("swarm:") ? null : profileId;
   const [selectedSwarmId, setSelectedSwarmId] = useState<string | null>(swarmIdFromRoute);
   const syncedSwarms = useSyncedSwarms();
@@ -1096,6 +1097,8 @@ export function AgentsWorkspacePage({
     return (
       <TaskConversation
         key={task.id + task.swarm_instance_slug}
+        runView={runView}
+        changeView={(view) => onSelectAgent("swarm:" + swarmIdFromRoute + "~" + view)}
         task={task}
         template={template}
         onChat={onOpenChat}
@@ -1120,6 +1123,8 @@ export function AgentsWorkspacePage({
     return (
       <SwarmConversation
         key={swarmIdFromRoute}
+        runView={runView}
+        changeView={(view) => onSelectAgent("swarm:" + swarmIdFromRoute + "~" + view)}
         swarm={team}
         instance={active?.instance}
         onEdit={isAdmin ? () => handleSelectSwarm(team.id) : undefined}

@@ -84,7 +84,13 @@ export async function deleteSwarm(swarmId: string): Promise<void> {
   await request<void>("DELETE", `/api/v1/swarms/${encodeURIComponent(swarmId)}`);
 }
 
+export interface SwarmWorkspace {
+  id: string;
+  files: { path: string; author: string; revision: string; time: string }[];
+  topics: { topic: string; author: string; body: string; time: string }[];
+}
 export interface SwarmInstance {
+  workspace?: SwarmWorkspace;
   id: string;
   slug: string;
   task_id?: string;

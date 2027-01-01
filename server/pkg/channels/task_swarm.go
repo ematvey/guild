@@ -71,6 +71,7 @@ type TaskSwarmMember struct {
 
 // TaskSwarmState is the full Swarm Roster + controls snapshot for a Task.
 type TaskSwarmState struct {
+	Workspace  json.RawMessage   `json:"workspace,omitempty"`
 	WorkItems  json.RawMessage   `json:"work_items"`
 	Artifacts  json.RawMessage   `json:"artifacts"`
 	Review     json.RawMessage   `json:"review,omitempty"`
@@ -243,6 +244,9 @@ func (s *Store) GetTaskSwarm(ctx context.Context, orgID, userID string, isAdmin 
 	}
 	state, err := s.GetTaskSwarmInternal(ctx, orgID, taskID)
 	if err != nil {
+		return TaskSwarmState{}, err
+	}
+	if err := s.pool.QueryRow(ctx, "SELECT (SELECT workspace FROM swarm_workspace WHERE task_id=$1 AND assigned)", taskID).Scan(&state.Workspace); err != nil {
 		return TaskSwarmState{}, err
 	}
 	state.Messages, err = s.listPublicTaskPosts(ctx, orgID, taskID, true)

@@ -44,8 +44,12 @@ func (s *SwarmWorkspace) Channel(ctx context.Context, org, user, chat, profile, 
 			if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", instance+":"+topic); err != nil {
 				return err
 			}
-			return tx.QueryRow(ctx, `INSERT INTO swarm_posts(instance_id,topic,author,body) VALUES($1,$2,$3,$4)
+			err = tx.QueryRow(ctx, `INSERT INTO swarm_posts(instance_id,topic,author,body) VALUES($1,$2,$3,$4)
  RETURNING json_build_object('id',id,'topic',topic)`, instance, topic, "@"+handle, body).Scan(&result)
+			if err != nil {
+				return err
+			}
+			return notifySwarmWorkspace(ctx, tx, org, instance)
 		case "subscribe", "unsubscribe":
 			return tx.QueryRow(ctx, `INSERT INTO swarm_subscriptions(instance_id,chat_id,topic,subscribed)
  VALUES($1,$2,$3,$4) ON CONFLICT(instance_id,chat_id,topic) DO UPDATE SET subscribed=excluded.subscribed

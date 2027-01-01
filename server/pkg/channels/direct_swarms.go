@@ -2,6 +2,7 @@ package channels
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -14,11 +15,12 @@ import (
 
 // SwarmInstance is a team conversation. A task link conveys no additional access.
 type SwarmInstance struct {
-	ID     string       `json:"id"`
-	Slug   string       `json:"slug"`
-	TaskID string       `json:"task_id,omitempty"`
-	Peers  []DirectPeer `json:"peers"`
-	Posts  []DirectPost `json:"posts"`
+	Workspace json.RawMessage `json:"workspace,omitempty"`
+	ID        string          `json:"id"`
+	Slug      string          `json:"slug"`
+	TaskID    string          `json:"task_id,omitempty"`
+	Peers     []DirectPeer    `json:"peers"`
+	Posts     []DirectPost    `json:"posts"`
 }
 
 type DirectPeer struct {
@@ -83,7 +85,7 @@ func (s *Store) VisibleSwarms(ctx context.Context, org, user string) ([]AgentSwa
 		idx[sw.ID] = len(result)
 		result = append(result, sw)
 	}
-	rows, err := s.pool.Query(ctx, `SELECT i.swarm_id::text,i.id::text,i.slug,coalesce(i.task_id::text,''),
+	rows, err := s.pool.Query(ctx, `SELECT i.swarm_id::text,i.id::text,i.slug,(SELECT workspace FROM swarm_workspace WHERE id=i.id),coalesce(i.task_id::text,''),
  (SELECT json_agg(json_build_object('handle',p.handle,'working',p.running OR p.pending_by IS NOT NULL) ORDER BY p.handle) FROM swarm_peers p WHERE p.instance_id=i.id),
  (SELECT json_agg(json_build_object('author',m.author,'body',m.body,'created_at',m.created_at,'addressed_handles',m.addressed_handles) ORDER BY m.id) FROM swarm_posts m WHERE m.instance_id=i.id AND m.topic='')
  FROM swarm_instances i JOIN teams t ON t.id=i.team_id JOIN team_members tm ON tm.team_id=t.id
@@ -95,7 +97,7 @@ func (s *Store) VisibleSwarms(ctx context.Context, org, user string) ([]AgentSwa
 	for rows.Next() {
 		var id string
 		var instance SwarmInstance
-		if err = rows.Scan(&id, &instance.ID, &instance.Slug, &instance.TaskID, &instance.Peers, &instance.Posts); err != nil {
+		if err = rows.Scan(&id, &instance.ID, &instance.Slug, &instance.Workspace, &instance.TaskID, &instance.Peers, &instance.Posts); err != nil {
 			return nil, err
 		}
 		if j, ok := idx[id]; ok && result[j].CanStart {
