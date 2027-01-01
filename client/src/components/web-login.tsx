@@ -279,8 +279,6 @@ export function WebLogin({
             </div>
           )}
 
-          {signedOut && !error && <p className="text-sm text-muted-foreground">You signed out.</p>}
-
           {loading ? (
             <Button disabled>Checking sign-in…</Button>
           ) : discovery?.native ? (

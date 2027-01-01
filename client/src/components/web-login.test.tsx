@@ -144,6 +144,15 @@ describe("WebLogin", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
+  it("shows the native form without a status message after sign-out", async () => {
+    markSignedOut();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ native: true, providers: [] })));
+    render(<WebLogin navigate={vi.fn()} />);
+    expect(await screen.findByLabelText("Email")).toBeTruthy();
+    expect(screen.getByLabelText("Password")).toBeTruthy();
+    expect(screen.queryByText("You signed out.")).toBeNull();
+  });
+
   it("prevents auto-redirect after explicit sign-out and shows the Sign in again button", async () => {
     markSignedOut();
     const navigate = vi.fn();
@@ -166,7 +175,7 @@ describe("WebLogin", () => {
       ),
     );
     render(<WebLogin navigate={navigate} />);
-    expect(screen.getByText("You signed out.")).toBeTruthy();
+    expect(screen.queryByText("You signed out.")).toBeNull();
     const signInAgain = await screen.findByRole("button", { name: "Sign in again" });
     expect(navigate).not.toHaveBeenCalled();
 
@@ -201,7 +210,7 @@ describe("WebLogin", () => {
       ),
     );
     render(<WebLogin navigate={navigate} />);
-    expect(screen.getByText("You signed out.")).toBeTruthy();
+    expect(screen.queryByText("You signed out.")).toBeNull();
     const signInAgain = await screen.findByRole("button", { name: "Sign in again" });
     expect(navigate).not.toHaveBeenCalled();
     expect(consumeSignedOut()).toBe(true);
