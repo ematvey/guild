@@ -92,7 +92,11 @@ export interface SwarmInstance {
 }
 
 export function postToSwarm(swarmId: string, instanceId: string | undefined, body: string, taskId?: string) {
-  return request<{ id: string }>("POST", instanceId ? `/api/v1/swarm-instances/${instanceId}/messages` : `/api/v1/swarms/${swarmId}/start`, { body, task_id: taskId });
+  return request<{ id: string }>(
+    "POST",
+    instanceId ? `/api/v1/swarm-instances/${instanceId}/messages` : `/api/v1/swarms/${swarmId}/start`,
+    { body, task_id: taskId },
+  );
 }
 
 export function endSwarm(id: string) {

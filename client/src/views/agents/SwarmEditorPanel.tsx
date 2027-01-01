@@ -114,7 +114,7 @@ function draftFromSwarm(s: AgentSwarm): SwarmDraft {
     label: s.label ?? "",
     slug: s.slug ?? "",
     description: s.description ?? "",
-    participant_profile_ids: (s.participant_profile_ids ?? []),
+    participant_profile_ids: s.participant_profile_ids ?? [],
     instructions: s.instructions ?? "",
     max_turns:
       typeof s.max_turns === "number" && Number.isFinite(s.max_turns) && s.max_turns > 0
@@ -251,7 +251,10 @@ export function SwarmEditorPanel({
   );
   const [teams, setTeams] = useState<{ id: string; label: string }[]>([]);
   useEffect(() => {
-    if (isAdmin && !swarm?.team_id) void listAccessTeams().then(setTeams).catch(() => toast.error("Could not load teams."));
+    if (isAdmin && !swarm?.team_id)
+      void listAccessTeams()
+        .then(setTeams)
+        .catch(() => toast.error("Could not load teams."));
   }, [isAdmin, swarm?.team_id]);
   const [slugTouched, setSlugTouched] = useState(!isCreating);
   const [saving, setSaving] = useState(false);
@@ -357,7 +360,6 @@ export function SwarmEditorPanel({
     }
   }, [isCreating, swarm?.id, swarm?.updated_at]);
 
-
   useLayoutEffect(() => {
     const el = labelRef.current;
     if (!el) return;
@@ -385,9 +387,11 @@ export function SwarmEditorPanel({
 
   const allAgents = useMemo(() => profiles.map(toDisplayAgentFromProfile), [profiles]);
 
-
   const selectedParticipants = useMemo(
-    () => [...new Set(draft.participant_profile_ids)].map((id) => agentLookup.get(id)).filter((a): a is DisplayAgent => Boolean(a)),
+    () =>
+      [...new Set(draft.participant_profile_ids)]
+        .map((id) => agentLookup.get(id))
+        .filter((a): a is DisplayAgent => Boolean(a)),
     [draft.participant_profile_ids, agentLookup],
   );
 
@@ -462,7 +466,8 @@ export function SwarmEditorPanel({
         toast.error("Swarm name is required.");
         return;
       }
-if(nextDraft.participant_profile_ids.length<2){toast.error("Add at least two participants.");
+      if (nextDraft.participant_profile_ids.length < 2) {
+        toast.error("Add at least two participants.");
         return;
       }
       const normalizedTurns =
@@ -684,12 +689,28 @@ if(nextDraft.participant_profile_ids.length<2){toast.error("Add at least two par
         <div data-scrollable className="px-6 py-7 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:overscroll-none lg:px-10">
           <div className="mx-auto max-w-3xl space-y-6">
             <div className="flex items-center justify-between gap-3 text-sm">
-              {swarm?.team_id ? <span className="text-muted-foreground">{swarm.team_name}</span> :
-                <select aria-label="Team" className="min-w-0 bg-background text-sm" value={draft.team_id} onChange={(e) => setDraft({ ...draft, team_id: e.target.value })}>
+              {swarm?.team_id ? (
+                <span className="text-muted-foreground">{swarm.team_name}</span>
+              ) : (
+                <select
+                  aria-label="Team"
+                  className="min-w-0 bg-background text-sm"
+                  value={draft.team_id}
+                  onChange={(e) => setDraft({ ...draft, team_id: e.target.value })}
+                >
                   <option value="">Select team</option>
-                  {teams.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
-                </select>}
-              {swarm?.can_start && <Button disabled={isDirty} size="sm" onClick={onStart}>Start swarm</Button>}
+                  {teams.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {swarm?.can_start && (
+                <Button disabled={isDirty} size="sm" onClick={onStart}>
+                  Start swarm
+                </Button>
+              )}
             </div>
             {/* Inline borderless title + description */}
             <div className="space-y-1.5">
@@ -847,24 +868,47 @@ if(nextDraft.participant_profile_ids.length<2){toast.error("Add at least two par
                           </div>
                           {subline && <FadeText className="text-xs text-muted-foreground">{subline}</FadeText>}
                         </div>
-                        <div className="flex shrink-0 items-center gap-1" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
+                        <div
+                          className="flex shrink-0 items-center gap-1"
+                          onClick={(event) => event.stopPropagation()}
+                          onKeyDown={(event) => event.stopPropagation()}
+                        >
                           {isAdmin && (
-                            <Button type="button" variant="ghost" size="sm" className="size-7 p-0"
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="size-7 p-0"
                               aria-label={count === 1 ? `Remove ${agent.label}` : `Fewer ${agent.label} instances`}
-                              onClick={() => setDraft((prev) => ({
-                                ...prev,
-                                participant_profile_ids: prev.participant_profile_ids.filter((_, i, ids) => i !== ids.lastIndexOf(agent.id)),
-                              }))}>
+                              onClick={() =>
+                                setDraft((prev) => ({
+                                  ...prev,
+                                  participant_profile_ids: prev.participant_profile_ids.filter(
+                                    (_, i, ids) => i !== ids.lastIndexOf(agent.id),
+                                  ),
+                                }))
+                              }
+                            >
                               {count === 1 ? <Icon icon={Cancel01Icon} className="size-3.5" /> : "−"}
                             </Button>
                           )}
-                          <span className="min-w-4 text-center text-sm tabular-nums" aria-label={`${count} instances`}>{count}</span>
+                          <span className="min-w-4 text-center text-sm tabular-nums" aria-label={`${count} instances`}>
+                            {count}
+                          </span>
                           {isAdmin && (
-                            <Button type="button" variant="ghost" size="sm" className="size-7 p-0"
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="size-7 p-0"
                               aria-label={`More ${agent.label} instances`}
-                              onClick={() => setDraft((prev) => ({
-                                ...prev, participant_profile_ids: [...prev.participant_profile_ids, agent.id],
-                              }))}>
+                              onClick={() =>
+                                setDraft((prev) => ({
+                                  ...prev,
+                                  participant_profile_ids: [...prev.participant_profile_ids, agent.id],
+                                }))
+                              }
+                            >
                               <Icon icon={Add01Icon} className="size-3.5" />
                             </Button>
                           )}
@@ -950,7 +994,9 @@ if(nextDraft.participant_profile_ids.length<2){toast.error("Add at least two par
               </PropertyRow>
 
               <PropertyRow label="Participants">
-                <div className="px-1.5 py-1 text-xs text-foreground tabular-nums">{draft.participant_profile_ids.length}</div>
+                <div className="px-1.5 py-1 text-xs text-foreground tabular-nums">
+                  {draft.participant_profile_ids.length}
+                </div>
               </PropertyRow>
 
               <PropertyRow label="Machine" title="Pin this swarm to a specific Team Machine or let Guild auto-route">

@@ -391,12 +391,13 @@ describe("ChannelTaskDrawer", () => {
     };
     mockListTaskComments.mockResolvedValue([workerComment]);
 
-    const { getAllByRole,queryByRole } = render(
+    const { getAllByRole, queryByRole } = render(
       <ChannelTaskDrawer taskId={task.id} tasks={[task]} loaded onClose={() => {}} onOpenChat={onOpenChat} />,
     );
 
     await waitFor(() => {
-      expect(queryByRole("button",{name:/open lead thread/i})).toBeNull();expect(getAllByRole("button",{name:/^open thread$/i}).length).toBeGreaterThan(0);
+      expect(queryByRole("button", { name: /open lead thread/i })).toBeNull();
+      expect(getAllByRole("button", { name: /^open thread$/i }).length).toBeGreaterThan(0);
     });
 
     const openThreadButtons = getAllByRole("button", { name: /^open thread$/i });

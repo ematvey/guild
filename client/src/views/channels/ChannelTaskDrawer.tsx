@@ -1287,7 +1287,7 @@ export function ChannelTaskDrawer({
               : "Assigned agent"}
       </p>
       {(() => {
-const calloutChatId=isSwarmAssignee?null:task.chat_id;
+        const calloutChatId = isSwarmAssignee ? null : task.chat_id;
         if (!calloutChatId || !onOpenChat) return null;
         return (
           <div className="pt-0.5">
@@ -1297,7 +1297,7 @@ const calloutChatId=isSwarmAssignee?null:task.chat_id;
               className="inline-flex h-6 items-center gap-1.5 -ml-1.5 rounded-md px-1.5 text-left text-xs font-medium text-blue-600 whitespace-nowrap transition-colors hover:bg-accent/50 dark:text-blue-400"
             >
               <Icon icon={Message01Icon} className="size-3.5 shrink-0" aria-hidden="true" />
-<span>Open thread</span>
+              <span>Open thread</span>
             </button>
           </div>
         );

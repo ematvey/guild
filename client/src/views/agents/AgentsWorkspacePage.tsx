@@ -476,7 +476,9 @@ export function AgentsWorkspacePage({
   onOpenExecutors?: () => void;
 }) {
   const { tasks } = useAllTasks();
-  const activeSwarms = tasks.filter((t) => t.assignee_type === "swarm" && t.swarm_instance_slug && (t.swarm_total ?? 0) >= 2);
+  const activeSwarms = tasks.filter(
+    (t) => t.assignee_type === "swarm" && t.swarm_instance_slug && (t.swarm_total ?? 0) >= 2,
+  );
   const isAdmin = role === "admin";
   const adminStore = useAdminProfiles();
   const workStore = useWorkProfiles();
@@ -1083,10 +1085,25 @@ export function AgentsWorkspacePage({
   const direct = swarms.flatMap((swarm) => (swarm.instances ?? []).map((instance) => ({ swarm, instance })));
   if (swarmIdFromRoute?.startsWith("start:") || swarmIdFromRoute?.startsWith("run:")) {
     const active = direct.find(({ instance }) => instance.id === swarmIdFromRoute.slice(4));
-    const team = swarmIdFromRoute.startsWith("start:") ? swarms.find((s) => s.id === swarmIdFromRoute.slice(6)) : active?.swarm;
-    if (!team?.can_start) return <div className="p-6 text-sm text-muted-foreground"><button onClick={() => handleSelectSwarm(null)}>Agents</button> · Conversation unavailable</div>;
-    return <SwarmConversation key={swarmIdFromRoute} swarm={team} instance={active?.instance}
-      onBack={() => handleSelectSwarm(null)} onStarted={(id) => handleSelectSwarm("run:" + id)} onTask={onOpenTask} />;
+    const team = swarmIdFromRoute.startsWith("start:")
+      ? swarms.find((s) => s.id === swarmIdFromRoute.slice(6))
+      : active?.swarm;
+    if (!team?.can_start)
+      return (
+        <div className="p-6 text-sm text-muted-foreground">
+          <button onClick={() => handleSelectSwarm(null)}>Agents</button> · Conversation unavailable
+        </div>
+      );
+    return (
+      <SwarmConversation
+        key={swarmIdFromRoute}
+        swarm={team}
+        instance={active?.instance}
+        onBack={() => handleSelectSwarm(null)}
+        onStarted={(id) => handleSelectSwarm("run:" + id)}
+        onTask={onOpenTask}
+      />
+    );
   }
   if (selectedSwarmId !== null) {
     const isCreatingSwarm = selectedSwarmId === "new";
@@ -1112,7 +1129,6 @@ export function AgentsWorkspacePage({
   // Directory View (`/agents`)
   // =========================================================================
   if (!profileId) {
-
     return (
       <div className="flex min-h-0 flex-1 flex-col bg-background">
         <header
@@ -1286,13 +1302,21 @@ export function AgentsWorkspacePage({
             <section aria-label="Active swarms" className="border-t border-border/50 py-2">
               <h2 className="px-4 py-1 text-xs font-semibold text-muted-foreground">Active swarms</h2>
               {direct.map(({ swarm, instance }) => (
-                <button key={instance.id} type="button" className="flex w-full items-center gap-3 px-4 py-2 text-left hover:bg-accent/50"
-                  onClick={() => handleSelectSwarm("run:" + instance.id)}>
+                <button
+                  key={instance.id}
+                  type="button"
+                  className="flex w-full items-center gap-3 px-4 py-2 text-left hover:bg-accent/50"
+                  onClick={() => handleSelectSwarm("run:" + instance.id)}
+                >
                   <div className="min-w-0 flex-1">
                     <FadeText className="text-sm font-medium">{instance.slug}</FadeText>
-                    <FadeText className="text-xs text-muted-foreground">{swarm.team_name} · {instance.posts[0]?.body}</FadeText>
+                    <FadeText className="text-xs text-muted-foreground">
+                      {swarm.team_name} · {instance.posts[0]?.body}
+                    </FadeText>
                   </div>
-                  <span className="shrink-0 text-xs text-muted-foreground">{instance.peers.length} members · {instance.peers.some((p) => p.working) ? "Working" : "Idle"}</span>
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    {instance.peers.length} members · {instance.peers.some((p) => p.working) ? "Working" : "Idle"}
+                  </span>
                   <Icon icon={ArrowRight01Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
                 </button>
               ))}
@@ -1308,7 +1332,14 @@ export function AgentsWorkspacePage({
                     <FadeText className="text-xs text-muted-foreground">{task.title}</FadeText>
                   </div>
                   <span className="shrink-0 text-xs text-muted-foreground">
-                    {task.swarm_total} members · {task.swarm_working ? `${task.swarm_working} working` : task.swarm_paused ? "Paused" : task.swarm_failed ? "Failed" : "Idle"}
+                    {task.swarm_total} members ·{" "}
+                    {task.swarm_working
+                      ? `${task.swarm_working} working`
+                      : task.swarm_paused
+                        ? "Paused"
+                        : task.swarm_failed
+                          ? "Failed"
+                          : "Idle"}
                   </span>
                   <Icon icon={ArrowRight01Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
                 </button>
@@ -1343,9 +1374,7 @@ export function AgentsWorkspacePage({
             {swarms.length === 0 ? (
               swarmsLoaded && (
                 <div className="flex flex-col items-start gap-1.5 px-4 pb-6 pt-1">
-                  <p className="text-xs text-muted-foreground">
-                    Choose agents to work together on a shared task.
-                  </p>
+                  <p className="text-xs text-muted-foreground">Choose agents to work together on a shared task.</p>
                   {isAdmin && (
                     <Button
                       type="button"
@@ -1395,7 +1424,8 @@ export function AgentsWorkspacePage({
                         </div>
                         <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground/80">
                           <span className="tabular-nums">
-                            {s.team_name || "Select team"} · {participantCount} {participantCount === 1 ? "participant" : "participants"}
+                            {s.team_name || "Select team"} · {participantCount}{" "}
+                            {participantCount === 1 ? "participant" : "participants"}
                           </span>
                         </div>
                       </div>

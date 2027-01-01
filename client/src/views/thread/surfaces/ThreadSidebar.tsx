@@ -999,7 +999,9 @@ export const ThreadSidebar = memo(function ThreadSidebar({
             let subtitleClass = "text-muted-foreground";
 
             if (item.kind === "task" && item.mention) {
-              iconNode = <Icon icon={AtIcon} className="size-3.5 shrink-0 text-blue-600 dark:text-blue-400" aria-hidden="true" />;
+              iconNode = (
+                <Icon icon={AtIcon} className="size-3.5 shrink-0 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+              );
               titleText = item.mention.excerpt;
               subtitleText = `${item.mention.author_label} mentioned you · ${item.task.title}`;
             } else if (item.kind === "task" && item.decision) {

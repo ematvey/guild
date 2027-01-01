@@ -25,8 +25,11 @@ describe("Task responsibility", () => {
 
 it("links public task mentions to their own comment even while work is in progress", () => {
   const task = {
-    id: "task", status: "in_progress",
-    unread_mentions: [{ comment_id: "reply", author_label: "Reviewer", excerpt: "Ready", created_at: "2026-01-01T00:00:00Z" }],
+    id: "task",
+    status: "in_progress",
+    unread_mentions: [
+      { comment_id: "reply", author_label: "Reviewer", excerpt: "Ready", created_at: "2026-01-01T00:00:00Z" },
+    ],
   } as ChannelTask;
   const [item] = taskInboxItems(task);
   expect(item?.category).toBe("mentions");

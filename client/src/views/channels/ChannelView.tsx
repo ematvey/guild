@@ -81,11 +81,7 @@ import { ChannelTaskDrawer } from "./ChannelTaskDrawer";
 import { ChannelThreadDrawer, type DeepLinkHashTarget } from "./ChannelThreadDrawer";
 import { ChannelAttachments } from "./ChannelAttachments";
 import { ChannelMembersPopover } from "./ChannelMembersPopover";
-import {
-  ChannelMessageBody,
-  navigateInternalPath,
-  useChannelMentionPeople,
-} from "./ChannelMentions";
+import { ChannelMessageBody, navigateInternalPath, useChannelMentionPeople } from "./ChannelMentions";
 import { EntityComposer, type EntityComposerHandle, type EntityComposerSendPayload } from "./EntityComposer";
 
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
@@ -975,7 +971,11 @@ export function ChannelView({
                                 )}
                                 <div className="min-w-0 flex-1">
                                   {!grouped && (
-                                    <ChannelMessageHeader message={msg} members={members} onMention={handleMentionHandle} />
+                                    <ChannelMessageHeader
+                                      message={msg}
+                                      members={members}
+                                      onMention={handleMentionHandle}
+                                    />
                                   )}
                                   <ChannelMessageBody
                                     body={msg.body}

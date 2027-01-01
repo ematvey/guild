@@ -450,5 +450,9 @@ export async function updateChannelBoardKey(channelId: string, boardKey: string)
 }
 
 export async function markTaskMentionRead(taskId: string, commentId: string): Promise<void> {
-  await request<void>("POST", `/api/v1/tasks/${encodeURIComponent(taskId)}/comments/${encodeURIComponent(commentId)}/read`, {});
+  await request<void>(
+    "POST",
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/comments/${encodeURIComponent(commentId)}/read`,
+    {},
+  );
 }

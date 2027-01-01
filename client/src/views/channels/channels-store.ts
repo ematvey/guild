@@ -507,11 +507,7 @@ export function applyChannelThreadReplies(
           if (m.seq < minExistingSeq) minExistingSeq = m.seq;
         }
       }
-      const hasGap =
-        hasMore &&
-        minIncomingSeq !== Infinity &&
-        maxExistingSeq > 0 &&
-        maxExistingSeq < minIncomingSeq;
+      const hasGap = hasMore && minIncomingSeq !== Infinity && maxExistingSeq > 0 && maxExistingSeq < minIncomingSeq;
       if (hasGap) {
         // More than one page arrived while unsubscribed/disconnected: drop stale
         // pre-gap confirmed replies so pagination stays contiguous from minIncomingSeq.

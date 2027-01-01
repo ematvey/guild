@@ -86,9 +86,7 @@ export function TaskReviewBar({ task, swarm }: { task: ChannelTask; swarm: TaskS
   if (!review) return null;
   const { assignments, revisions, revision } = review;
   const eligible = swarm.members.filter((m) => m.status !== "done" && m.status !== "failed");
-  const active = eligible.filter(
-    (m) => recipient === "task" || m.id===recipient,
-  );
+  const active = eligible.filter((m) => recipient === "task" || m.id === recipient);
   const results = assignments.filter((a) => a.state === "completed");
   const outdated = results.filter(
     (a) => a.stale_since !== null && !results.some((n) => n.worker === a.worker && n.stale_since === null),
@@ -225,8 +223,12 @@ export function TaskReviewBar({ task, swarm }: { task: ChannelTask; swarm: TaskS
             <details key={r.revision} className="space-y-1">
               <summary className="cursor-pointer text-muted-foreground">
                 {r.author} ·{" "}
-                {{ worker: "Participant", lead: "Participant", task: "Entire task", changes: "Changes requested" }[r.scope]} ·
-                Revision {r.revision} · {new Date(r.created_at).toLocaleString()}
+                {
+                  { worker: "Participant", lead: "Participant", task: "Entire task", changes: "Changes requested" }[
+                    r.scope
+                  ]
+                }{" "}
+                · Revision {r.revision} · {new Date(r.created_at).toLocaleString()}
               </summary>
               <p className="whitespace-pre-wrap break-words leading-relaxed">{r.message}</p>
               <p className="text-muted-foreground">
@@ -624,9 +626,7 @@ export function TaskSwarmRoster({
       )}
 
       {members.length === 0 && !assignedAgentLabel && !addingProfile && (
-        <p className="mt-2 text-xs text-muted-foreground/75">
-          No participants yet.
-        </p>
+        <p className="mt-2 text-xs text-muted-foreground/75">No participants yet.</p>
       )}
 
       {members.length > 0 && (
