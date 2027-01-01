@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"guild.dev/server/pkg/channels"
 	"guild.dev/server/pkg/crypto"
@@ -221,7 +222,9 @@ func TestNextSwarmInstanceSlug(t *testing.T) {
 }
 
 func TestAgentSwarmsHTTPHandler(t *testing.T) {
-	store, orgID, aliceID, leadID, workerID, _, _ := setupSwarmsFixture(t)
+	store, orgID, aliceID, leadID, workerID, _, execSQL := setupSwarmsFixture(t)
+	team := crypto.UUIDv7()
+	execSQL("INSERT INTO teams(id,org_id,name) VALUES($1,$2,'Team')", team, orgID)
 
 	passThrough := func(next http.Handler) http.Handler { return next }
 	callerLookup := func(context.Context) (channels.Caller, bool) {
@@ -242,6 +245,7 @@ func TestAgentSwarmsHTTPHandler(t *testing.T) {
 	// POST /api/v1/swarms
 	createBody, _ := json.Marshal(map[string]any{
 		"label":                   "QA Swarm",
+		"team_id":                 team,
 		"participant_profile_ids": []string{leadID, workerID},
 		"machine_pool":            "qa-pool",
 	})
@@ -333,7 +337,7 @@ func TestAgentSwarmsHTTPRequiresAdmin(t *testing.T) {
 	mux := http.NewServeMux()
 	bobHandler.RegisterSwarmRoutes(mux)
 
-	// Read endpoints stay readable by org members.
+	// Unassigned definitions are available only to administrators.
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/swarms", nil))
 	if rec.Code != http.StatusOK {
@@ -341,8 +345,8 @@ func TestAgentSwarmsHTTPRequiresAdmin(t *testing.T) {
 	}
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/swarms/"+existing.ID, nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/swarms/{id} as member: expected 200, got %d body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET /api/v1/swarms/{id} as member: expected 404, got %d body=%s", rec.Code, rec.Body.String())
 	}
 
 	// Write endpoints require org admin (403 Forbidden for non-admin member).
@@ -387,4 +391,68 @@ func TestSwarmRequiresTwoInstances(t *testing.T) {
 	if _, err = s.UpdateAgentSwarm(ctx, org, sw.ID, channels.UpdateAgentSwarmInput{ParticipantProfileIDs: &[]string{worker}}); err == nil {
 		t.Fatal("accepted a single-member roster")
 	}
+}
+
+func TestDirectSwarmTeamBoundary(t *testing.T) {
+	store, org, user, profile, _, _, exec := setupSwarmsFixture(t)
+	ctx := context.Background()
+	team := crypto.UUIDv7()
+	exec("INSERT INTO teams(id,org_id,name) VALUES($1,$2,'Example')", team, org)
+	exec("INSERT INTO team_members(team_id,user_id) VALUES($1,$2)", team, user)
+	sw, err := store.CreateAgentSwarm(ctx, org, user, channels.CreateAgentSwarmInput{TeamID: team, Label: "Pair", ParticipantProfileIDs: []string{profile, profile}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &recordingSwarmRunner{replyFn: func(call swarmRunCall) channels.HeadlessRunResult {
+		return channels.HeadlessRunResult{Status: "completed", FinalText: "Ready"}
+	}}
+	mux := http.NewServeMux()
+	channels.NewHandler(store, func(next http.Handler) http.Handler { return next }, func(context.Context) (channels.Caller, bool) {
+		return channels.Caller{OrgID: org, UserID: user, IsAdmin: true}, true
+	}).WithSwarmDispatcher(channels.NewAgentDispatcher(store, nil, runner, nil)).RegisterSwarmRoutes(mux)
+	post := func(path, body string, code int) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/"+path, bytes.NewBufferString(body)))
+		if rec.Code != code {
+			t.Fatalf("%s %d %s", path, rec.Code, rec.Body.String())
+		}
+		var r struct{ ID string }
+		json.Unmarshal(rec.Body.Bytes(), &r)
+		return r.ID
+	}
+	id := post("swarms/"+sw.ID+"/start", `{"body":"Investigate"}`, 202)
+	waitForCount(t, runner, 2)
+	wait := func(n int) {
+		t.Helper()
+		for end := time.Now().Add(4 * time.Second); time.Now().Before(end); {
+			list, e := store.VisibleSwarms(ctx, org, user)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if len(list) != 1 || len(list[0].Instances) != 1 {
+				t.Fatal("missing direct swarm")
+			}
+			var posts []any
+			json.Unmarshal(list[0].Instances[0].Posts, &posts)
+			if len(posts) == n {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("missing posts")
+	}
+	wait(3)
+	post("swarm-instances/"+id+"/messages", `{"body":"@swarm-lead-2 check"}`, 202)
+	wait(5)
+	if runner.count() != 3 || runner.snapshot()[2].Metadata["swarm_handle"] != "swarm-lead-2" {
+		t.Fatal("wrong target")
+	}
+	exec("DELETE FROM team_members WHERE team_id=$1", team)
+	list, e := store.VisibleSwarms(ctx, org, user)
+	if e != nil || len(list) != 1 || len(list[0].Instances) != 0 {
+		t.Fatal("revoked team conversation visible")
+	}
+	post("swarm-instances/"+id+"/messages", `{"body":"test"}`, 404)
+	post("swarms/"+sw.ID+"/start", `{"body":"test"}`, 403)
 }

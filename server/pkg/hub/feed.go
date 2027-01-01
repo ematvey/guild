@@ -57,7 +57,7 @@ type SnapshotProviders struct {
 	ChannelTasks         func(ctx context.Context, orgID, userID, channelID string) (json.RawMessage, error)
 	ChannelMentions      func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Boards               func(ctx context.Context, orgID string) (json.RawMessage, error)
-	Swarms               func(ctx context.Context, orgID string) (json.RawMessage, error)
+	Swarms               func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	TeamExecutors        func(ctx context.Context, orgID string) (json.RawMessage, error)
 	ProfileMemory        func(ctx context.Context, orgID, userID, userRole, profileID string) (json.RawMessage, bool, error)
 	TaskDetail           func(ctx context.Context, orgID, userID string, isAdmin bool, taskID string) (json.RawMessage, bool, error)
@@ -2035,22 +2035,20 @@ func (f *FeedForwarder) broadcastWorkspaceSync(ctx context.Context, orgID, resou
 		if f.providers.Swarms == nil {
 			return
 		}
-		raw, err := f.providers.Swarms(pctx, orgID)
-		if err != nil {
-			f.logger.Warn("workspace_sync swarms snapshot failed", "org_id", orgID, "err", err)
-			return
-		}
-		if len(raw) == 0 {
-			raw = json.RawMessage("[]")
-		}
-		frame := ServerFrame{Type: "workspace_sync", Resource: "swarms", EntityID: entityID, Data: raw}
 		for _, m := range members {
 			if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "workspace_sync") {
 				continue
 			}
-			m.Sink.Send(frame)
+			raw, err := f.providers.Swarms(pctx, orgID, m.UserID)
+			if err != nil {
+				f.logger.Warn("swarm snapshot failed", "err", err)
+				continue
+			}
+			if len(raw) == 0 {
+				raw = json.RawMessage("[]")
+			}
+			m.Sink.Send(ServerFrame{Type: "workspace_sync", Resource: "swarms", Data: raw})
 		}
-
 	case "team_executors":
 		if f.providers.TeamExecutors == nil {
 			return
@@ -2508,7 +2506,7 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 		}
 		if f.providers.Swarms != nil {
 			run("workspace_sync_swarms", func(pctx context.Context) error {
-				raw, err := f.providers.Swarms(pctx, orgID)
+				raw, err := f.providers.Swarms(pctx, orgID, userID)
 				if err != nil {
 					return err
 				}

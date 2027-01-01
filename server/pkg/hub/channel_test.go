@@ -781,7 +781,7 @@ func TestFeedForwarder_TeamExecutorMachineStatusAndReconnectWorkspaceSync(t *tes
 	execSnap := json.RawMessage(`[{"machine_id":"` + machineID + `","online":true}]`)
 	feed := hub.NewFeedForwarder(liveHub, nil, nh, hub.SnapshotProviders{
 		Boards:        func(_ context.Context, _ string) (json.RawMessage, error) { return boardsSnap, nil },
-		Swarms:        func(_ context.Context, _ string) (json.RawMessage, error) { return swarmsSnap, nil },
+		Swarms:        func(_ context.Context, _, _ string) (json.RawMessage, error) { return swarmsSnap, nil },
 		TeamExecutors: func(_ context.Context, _ string) (json.RawMessage, error) { return execSnap, nil },
 	}, nil)
 	feed.Start()

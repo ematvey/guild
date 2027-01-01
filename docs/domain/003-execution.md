@@ -145,6 +145,10 @@ the parent settles, then enqueue a result Turn for that parent Thread.
 Restate enforces the Profile’s execution deadline for both modes. Child Runs
 and their status appear in the subagent tree.
 
+## Direct swarm conversations
+
+A Team member can start a Swarm with a message and an optional Task link. The instance snapshots the roster, instructions and machine pool. Each participant receives a separate internal Thread and an instance-local handle. Human messages address the team or named peers. An agent reply enters the shared conversation and explicit mentions wake peers. Messages arriving during a Turn remain pending until the participant is idle. A Team member can end an idle conversation. Ending it leaves the linked Task unchanged.
+
 ## Supervision and assignments
 
 A Thread has one ownership kind. Personal Chats contains user roots. A Profile,

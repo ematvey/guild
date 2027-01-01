@@ -1,4 +1,4 @@
-// Top-level org-wide Agent Swarms REST API client.
+// Team Agent Swarms REST API client.
 
 import { request } from "./request";
 
@@ -13,6 +13,10 @@ export interface SwarmProfileSummary {
 }
 
 export interface AgentSwarm {
+  team_id: string;
+  team_name: string;
+  instances?: SwarmInstance[];
+  can_start?: boolean;
   id: string;
   org_id: string;
   slug: string;
@@ -29,6 +33,7 @@ export interface AgentSwarm {
 }
 
 export interface CreateAgentSwarmInput {
+  team_id: string;
   slug?: string;
   label: string;
   description?: string;
@@ -39,6 +44,7 @@ export interface CreateAgentSwarmInput {
 }
 
 export interface UpdateAgentSwarmInput {
+  team_id?: string;
   slug?: string;
   label?: string;
   description?: string;
@@ -75,4 +81,20 @@ export async function updateSwarm(swarmId: string, patch: UpdateAgentSwarmInput)
 /** Deletes an Agent Swarm. */
 export async function deleteSwarm(swarmId: string): Promise<void> {
   await request<void>("DELETE", `/api/v1/swarms/${encodeURIComponent(swarmId)}`);
+}
+
+export interface SwarmInstance {
+  id: string;
+  slug: string;
+  task_id?: string;
+  peers: { handle: string; working: boolean }[];
+  posts: { author: string; body: string; created_at: string }[];
+}
+
+export function postToSwarm(swarmId: string, instanceId: string | undefined, body: string, taskId?: string) {
+  return request<{ id: string }>("POST", instanceId ? `/api/v1/swarm-instances/${instanceId}/messages` : `/api/v1/swarms/${swarmId}/start`, { body, task_id: taskId });
+}
+
+export function endSwarm(id: string) {
+  return request("POST", `/api/v1/swarm-instances/${id}/end`, {});
 }

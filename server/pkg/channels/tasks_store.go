@@ -957,6 +957,9 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 		if err != nil {
 			return nil, err
 		}
+		if !isAdmin && resolvedSwarm.TeamID != "" && !s.inTeam(ctx, orgID, userID, resolvedSwarm.TeamID) {
+			return nil, errForbidden("Swarm team membership required.")
+		}
 		if len(resolvedSwarm.ParticipantProfileIDs) < 2 {
 			return nil, errBadRequest("Assign an individual agent or choose a swarm with at least two agents.")
 		}
@@ -1361,6 +1364,9 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			}
 			if err != nil {
 				return nil, err
+			}
+			if !isAdmin && resolvedSwarm.TeamID != "" && !s.inTeam(ctx, orgID, userID, resolvedSwarm.TeamID) {
+				return nil, errForbidden("Swarm team membership required.")
 			}
 			if len(resolvedSwarm.ParticipantProfileIDs) < 2 {
 				return nil, errBadRequest("Assign an individual agent or choose a swarm with at least two agents.")

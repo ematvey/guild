@@ -227,7 +227,11 @@ def provision(
     pi_swarm_slug: str,
     guild_swarm_slug: str,
     machine_root_folder: str = "",
+    team_id: str = "",
 ) -> dict[str, Any]:
+    team_id = team_id or os.environ.get("GUILD_EVAL_TEAM_ID", "")
+    if not team_id:
+        raise ValueError("Set GUILD_EVAL_TEAM_ID to the dedicated evaluation team ID")
     harnesses = client.list_harnesses()
     if not harnesses:
         raise RuntimeError("No harnesses found on target Guild server")
@@ -253,6 +257,7 @@ def provision(
         existing_swarms,
         {
             "slug": pi_swarm_slug,
+            "team_id": team_id,
             "label": "Eval Swarm (Pi)",
             "description": "Local DeepSeek-only (deepseek-v4.1-flash) Pi Lead + Operator + Verifier swarm.",
             "participant_profile_ids": [profile_ids["eval-lead"], profile_ids["eval-operator"], profile_ids["eval-verifier"]],
@@ -270,6 +275,7 @@ def provision(
         existing_swarms,
         {
             "slug": guild_swarm_slug,
+            "team_id": team_id,
             "label": "Eval Swarm (Guild Harness)",
             "description": "Local DeepSeek-only (deepseek-v4.1-flash) Guild General Lead + Operator + Verifier swarm.",
             "participant_profile_ids": [profile_ids["eval-guild-lead"], profile_ids["eval-guild-operator"], profile_ids["eval-guild-verifier"]],

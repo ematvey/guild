@@ -27,7 +27,7 @@ type ChannelTasksStore interface {
 	PostAgentMessage(ctx context.Context, orgID, channelID, parentMessageID, profileID, profileName, body string) (*channels.ChannelMessage, error)
 	RecordMentions(ctx context.Context, orgID, channelID, messageID, authorUserID, body string) ([]string, error)
 	PostAgentTaskComment(ctx context.Context, orgID, taskID, profileID, profileLabel, body string) (channels.TaskComment, error)
-	ListAgentSwarms(ctx context.Context, orgID string) ([]channels.AgentSwarm, error)
+	VisibleSwarms(ctx context.Context, orgID, userID string) ([]channels.AgentSwarm, error)
 	ListBoards(ctx context.Context, orgID, filterProfileID string) ([]channels.Board, error)
 	GetBoard(ctx context.Context, orgID, idOrKey string) (*channels.Board, error)
 }
@@ -742,7 +742,7 @@ func (h *Handler) callListSwarms(ctx context.Context, actor *ActorIdentity) map[
 	if h.deps.ChannelTasks == nil {
 		return toolError("channel tasks store is not configured")
 	}
-	swarms, err := h.deps.ChannelTasks.ListAgentSwarms(ctx, actor.OrgID)
+	swarms, err := h.deps.ChannelTasks.VisibleSwarms(ctx, actor.OrgID, actor.UserID)
 	if err != nil {
 		return toolError(err.Error())
 	}

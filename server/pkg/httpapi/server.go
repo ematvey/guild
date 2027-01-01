@@ -1111,8 +1111,8 @@ func NewApp(
 		}
 		return json.Marshal(boards)
 	}
-	providers.Swarms = func(ctx context.Context, orgID string) (json.RawMessage, error) {
-		swarms, err := channelsStore.ListAgentSwarms(ctx, orgID)
+	providers.Swarms = func(ctx context.Context, orgID, userID string) (json.RawMessage, error) {
+		swarms, err := channelsStore.VisibleSwarms(ctx, orgID, userID)
 		if err != nil {
 			return nil, err
 		}

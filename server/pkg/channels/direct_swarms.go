@@ -1,0 +1,329 @@
+package channels
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/db"
+)
+
+// SwarmInstance is a team conversation. A task link conveys no additional access.
+type SwarmInstance struct {
+	ID     string          `json:"id"`
+	Slug   string          `json:"slug"`
+	TaskID string          `json:"task_id,omitempty"`
+	Peers  json.RawMessage `json:"peers"`
+	Posts  json.RawMessage `json:"posts"`
+}
+
+func (s *Store) checkTeam(ctx context.Context, org, id string) error {
+	var valid bool
+	if !crypto.IsUUID(id) {
+		return errBadRequest("Select a team.")
+	}
+	if err := s.pool.QueryRow(ctx, "SELECT EXISTS(SELECT FROM teams WHERE id=$1 AND org_id=$2)", id, org).Scan(&valid); err != nil {
+		return err
+	}
+	if !valid {
+		return errBadRequest("Unknown team.")
+	}
+	return nil
+}
+
+func (s *Store) inTeam(ctx context.Context, org, user, id string) bool {
+	if !crypto.IsUUID(id) || !crypto.IsUUID(user) {
+		return false
+	}
+	var ok bool
+	return s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM teams t JOIN team_members m ON m.team_id=t.id JOIN users u ON u.id=m.user_id AND u.org_id=t.org_id WHERE t.org_id=$1 AND u.active AND m.user_id=$2 AND t.id=$3)`, org, user, id).Scan(&ok) == nil && ok
+}
+
+func (s *Store) VisibleSwarms(ctx context.Context, org, user string) ([]AgentSwarm, error) {
+	if !crypto.IsUUID(user) {
+		return []AgentSwarm{}, nil
+	}
+	all, err := s.ListAgentSwarms(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	var admin bool
+	var teams []string
+	if err = s.pool.QueryRow(ctx, `SELECT role='admin',ARRAY(SELECT team_id::text FROM team_members WHERE user_id=$2) FROM users WHERE org_id=$1 AND id=$2 AND active`, org, user).Scan(&admin, &teams); err != nil {
+		return nil, err
+	}
+	result := []AgentSwarm{}
+	idx := map[string]int{}
+	for _, sw := range all {
+		for _, id := range teams {
+			if id == sw.TeamID {
+				sw.CanStart = true
+				break
+			}
+		}
+		if !admin && !sw.CanStart {
+			continue
+		}
+		idx[sw.ID] = len(result)
+		result = append(result, sw)
+	}
+	rows, err := s.pool.Query(ctx, `SELECT i.swarm_id::text,i.id::text,i.slug,coalesce(i.task_id::text,''),
+ (SELECT json_agg(json_build_object('handle',p.handle,'working',p.running OR p.pending_by IS NOT NULL) ORDER BY p.handle) FROM swarm_peers p WHERE p.instance_id=i.id),
+ (SELECT json_agg(json_build_object('author',m.author,'body',m.body,'created_at',m.created_at) ORDER BY m.id) FROM swarm_posts m WHERE m.instance_id=i.id)
+ FROM swarm_instances i JOIN teams t ON t.id=i.team_id JOIN team_members tm ON tm.team_id=t.id
+ WHERE tm.user_id=$2 AND t.org_id=$1 AND i.ended_at IS NULL ORDER BY i.created_at DESC`, org, user)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var instance SwarmInstance
+		if err = rows.Scan(&id, &instance.ID, &instance.Slug, &instance.TaskID, &instance.Peers, &instance.Posts); err != nil {
+			return nil, err
+		}
+		if j, ok := idx[id]; ok && result[j].CanStart {
+			result[j].Instances = append(result[j].Instances, instance)
+		}
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	for j := range result {
+		for k, i := range result[j].Instances {
+			if i.TaskID != "" {
+				if _, e := s.GetTaskByID(ctx, org, user, admin, i.TaskID); e != nil {
+					result[j].Instances[k].TaskID = ""
+				}
+			}
+		}
+	}
+	return result, nil
+}
+
+func (h *Handler) startDirect(w http.ResponseWriter, r *http.Request)   { h.postDirect(w, r, true) }
+
+func (h *Handler) messageDirect(w http.ResponseWriter, r *http.Request) { h.postDirect(w, r, false) }
+
+func (h *Handler) postDirect(w http.ResponseWriter, r *http.Request, start bool) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		return
+	}
+	d, ok := h.swarmDispatcher.(*AgentDispatcher)
+	if !ok || d.runner == nil {
+		writeError(w, errBadRequest("Swarm execution unavailable."))
+		return
+	}
+	ctx := r.Context()
+	var in struct {
+		Body   string `json:"body"`
+		TaskID string `json:"task_id"`
+	}
+	if decodeJSON(r, &in) != nil || strings.TrimSpace(in.Body) == "" {
+		writeError(w, errBadRequest("Enter a message."))
+		return
+	}
+	if in.TaskID != "" {
+		if _, err := h.store.GetTaskByID(ctx, c.OrgID, c.UserID, c.IsAdmin, in.TaskID); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+	id := r.PathValue("instanceID")
+	var sw *AgentSwarm
+	if start {
+		var err error
+		sw, err = h.store.GetAgentSwarm(ctx, c.OrgID, r.PathValue("swarmID"))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if !h.store.inTeam(ctx, c.OrgID, c.UserID, sw.TeamID) {
+			writeError(w, errForbidden("Join the owning team to start this swarm."))
+			return
+		}
+		if len(sw.Participants) < 2 || len(sw.Participants) != len(sw.ParticipantProfileIDs) {
+			writeError(w, errBadRequest("Check participant profiles."))
+			return
+		}
+		for _, p := range sw.Participants {
+			if err = h.store.CanUserAccessProfile(ctx, c.OrgID, c.UserID, c.IsAdmin, p.ID, ""); err != nil {
+				writeError(w, err)
+				return
+			}
+		}
+		id = crypto.UUIDv7()
+	}
+	if !crypto.IsUUID(id) {
+		writeError(w, errBadRequest("Invalid swarm instance."))
+		return
+	}
+	err := db.WithTx(ctx, h.store.pool, func(tx pgx.Tx) error {
+		if start {
+			var slug string
+			if err := tx.QueryRow(ctx, `UPDATE agent_swarms SET next_instance_seq=next_instance_seq+1 WHERE id=$1 AND org_id=$2 AND team_id=$3 RETURNING slug||'-'||next_instance_seq`, sw.ID, c.OrgID, sw.TeamID).Scan(&slug); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO swarm_instances(id,swarm_id,team_id,slug,instructions,machine_pool) VALUES($1,$2,$3,$4,$5,$6)`, id, sw.ID, sw.TeamID, slug, sw.Instructions, sw.MachinePool); err != nil {
+				return err
+			}
+			counts := map[string]int{}
+			for _, p := range sw.Participants {
+				base := normalizeSwarmHandle(p.Slug)
+				counts[base]++
+				if _, err := tx.Exec(ctx, `INSERT INTO swarm_peers(instance_id,handle,profile_id) VALUES($1,$2,$3)`, id, fmt.Sprintf("%s-%d", base, counts[base]), p.ID); err != nil {
+					return err
+				}
+			}
+		}
+		var author string
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(NULLIF(u.display_name,''),u.email) FROM swarm_instances i JOIN team_members tm ON tm.team_id=i.team_id JOIN users u ON u.id=tm.user_id WHERE i.id=$1 AND u.id=$2 AND u.org_id=$3 AND u.active AND i.ended_at IS NULL FOR UPDATE OF i`, id, c.UserID, c.OrgID).Scan(&author); err != nil {
+			return errNotFound("Swarm unavailable.")
+		}
+		if in.TaskID != "" {
+			if _, err := tx.Exec(ctx, "UPDATE swarm_instances SET task_id=$2 WHERE id=$1", id, in.TaskID); err != nil {
+				return err
+			}
+		}
+		return postToPeers(ctx, tx, id, author, in.Body, c.UserID, "", start)
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	notifyWorkspaceSync(ctx, h.store.pool, c.OrgID, "swarms", "")
+	go d.runPendingPeers(c.OrgID, id)
+	writeJSON(w, http.StatusAccepted, map[string]string{"id": id})
+}
+
+func postToPeers(ctx context.Context, tx pgx.Tx, id, author, body, user, sender string, start bool) error {
+	if _, err := tx.Exec(ctx, "INSERT INTO swarm_posts(instance_id,author,body) VALUES($1,$2,$3)", id, author, body); err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx, "SELECT handle FROM swarm_peers WHERE instance_id=$1 AND handle<>$2", id, sender)
+	if err != nil {
+		return err
+	}
+	peers, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	var targets []string
+	plain := stripMarkdownCode(body)
+	for _, handle := range peers {
+		if bodyMentionsToken(plain, handle) {
+			targets = append(targets, handle)
+		}
+	}
+	if start || sender == "" && len(targets) == 0 {
+		targets = peers
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	_, err = tx.Exec(ctx, "UPDATE swarm_peers SET pending_by=$2 WHERE instance_id=$1 AND handle=ANY($3)", id, user, targets)
+	return err
+}
+
+func (h *Handler) endDirect(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		return
+	}
+	tag, err := h.store.pool.Exec(r.Context(), `UPDATE swarm_instances i SET ended_at=now() FROM teams t JOIN team_members m ON t.id=m.team_id WHERE i.team_id=t.id AND i.id=$1 AND t.org_id=$2 AND m.user_id=$3 AND i.ended_at IS NULL AND NOT EXISTS(SELECT FROM swarm_peers p WHERE p.instance_id=i.id AND (p.running OR p.pending_by IS NOT NULL))`, r.PathValue("instanceID"), c.OrgID, c.UserID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if tag.RowsAffected() != 1 {
+		writeError(w, errConflict("not_idle", "Only an idle team conversation can be ended."))
+		return
+	}
+	notifyWorkspaceSync(r.Context(), h.store.pool, c.OrgID, "swarms", "")
+	writeJSON(w, http.StatusOK, map[string]bool{"ended": true})
+}
+
+// One pending sender per peer coalesces notifications while the transcript preserves every post.
+func (d *AgentDispatcher) runPendingPeers(org, id string) {
+	ctx := context.Background()
+	rows, err := d.store.pool.Query(ctx, `SELECT handle FROM swarm_peers WHERE instance_id=$1 AND pending_by IS NOT NULL AND NOT running`, id)
+	if err != nil {
+		d.logger.Error("pending peers", "err", err)
+		return
+	}
+	handles, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return
+	}
+	for _, handle := range handles {
+		go d.runDirectPeer(org, id, handle)
+	}
+}
+
+func (d *AgentDispatcher) runDirectPeer(org, id, handle string) {
+	ctx := context.Background()
+	var caller, slug, instructions, pool, chat, roster, updates, team string
+	var seq int64
+	err := db.WithTx(ctx, d.store.pool, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `SELECT p.pending_by::text,f.slug,i.instructions,i.machine_pool,COALESCE(p.chat_id::text,''),i.team_id::text,
+ (SELECT string_agg('@'||handle,', ' ORDER BY handle) FROM swarm_peers WHERE instance_id=i.id),
+ (SELECT coalesce(string_agg(author||': '||body,E'\n' ORDER BY id),'') FROM swarm_posts WHERE instance_id=i.id AND id>p.consumed),
+ (SELECT max(id) FROM swarm_posts WHERE instance_id=i.id)
+ FROM swarm_peers p JOIN swarm_instances i ON i.id=p.instance_id JOIN profiles f ON f.id=p.profile_id
+ WHERE p.instance_id=$1 AND p.handle=$2 AND NOT p.running AND p.pending_by IS NOT NULL AND i.ended_at IS NULL AND f.org_id=$3 FOR UPDATE OF p`, id, handle, org).Scan(&caller, &slug, &instructions, &pool, &chat, &team, &roster, &updates, &seq)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, "UPDATE swarm_peers SET running=true,pending_by=NULL WHERE instance_id=$1 AND handle=$2", id, handle)
+		return err
+	})
+	if err != nil {
+		if err != pgx.ErrNoRows {
+			d.logger.Warn("claim direct peer", "err", err)
+		}
+		return
+	}
+	notifyWorkspaceSync(ctx, d.store.pool, org, "swarms", "")
+	meta := map[string]string{"source": "task_swarm", "internal": "true", "session_mode": "per_task", "swarm_instance_id": id, "swarm_handle": handle, "machine_pool": pool}
+	if chat != "" {
+		meta["chat_id"] = chat
+	} else {
+		meta["force_new_session"] = "true"
+	}
+	prompt := fmt.Sprintf("You are @%s in a team conversation. Participants: %s. Your final reply is shared with the team. Address a peer by @handle to wake them.\n%s\nNew messages:\n%s", handle, roster, instructions, updates)
+	body := "The sender no longer has access to this participant."
+	if d.store.inTeam(ctx, org, caller, team) && d.store.CanUserAccessProfile(ctx, org, caller, false, "", slug) == nil {
+		res, runErr := d.runner.RunProfile(ctx, org, caller, slug, prompt, meta)
+		if crypto.IsUUID(res.ChatID) {
+			chat = res.ChatID
+		}
+		body = strings.TrimSpace(res.FinalText)
+		if runErr != nil || res.Status == "failed" || res.Status == "cancelled" {
+			body = "The turn did not complete."
+		}
+	}
+	err = db.WithTx(ctx, d.store.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT id FROM swarm_instances WHERE id=$1 FOR UPDATE", id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE swarm_peers SET running=false,chat_id=NULLIF($3,'')::uuid,consumed=$4 WHERE instance_id=$1 AND handle=$2`, id, handle, chat, seq); err != nil {
+			return err
+		}
+		if body == "" {
+			return nil
+		}
+		return postToPeers(ctx, tx, id, "@"+handle, body, caller, handle, false)
+	})
+	if err != nil {
+		d.logger.Error("complete direct peer", "err", err)
+		return
+	}
+	notifyWorkspaceSync(ctx, d.store.pool, org, "swarms", "")
+	d.runPendingPeers(org, id)
+}

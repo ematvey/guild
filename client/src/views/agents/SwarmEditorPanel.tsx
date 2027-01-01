@@ -52,6 +52,7 @@ import { trackDrag } from "../../lib/drag";
 import { listTeamExecutors, type HarnessHealthInfo, type TeamExecutor } from "../../lib/api/executors";
 import { setSyncedTeamExecutors, useSyncedTeamExecutors } from "../../lib/workspace-sync-store";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
+import { listAccessTeams } from "../access/access-api";
 import { createSwarm, deleteSwarm, updateSwarm, type AgentSwarm, type SwarmProfileSummary } from "../../lib/api/swarms";
 import type { ProfileRow } from "../org/runtime/runtime-api";
 import { CompactMarkdownEditor } from "../spaces/editor/CompactMarkdownEditor";
@@ -84,6 +85,7 @@ function slugify(input: string): string {
 }
 
 interface SwarmDraft {
+  team_id: string;
   label: string;
   slug: string;
   description: string;
@@ -95,6 +97,7 @@ interface SwarmDraft {
 
 function emptySwarmDraft(): SwarmDraft {
   return {
+    team_id: "",
     label: "",
     slug: "",
     description: "",
@@ -107,6 +110,7 @@ function emptySwarmDraft(): SwarmDraft {
 
 function draftFromSwarm(s: AgentSwarm): SwarmDraft {
   return {
+    team_id: s.team_id ?? "",
     label: s.label ?? "",
     slug: s.slug ?? "",
     description: s.description ?? "",
@@ -224,6 +228,7 @@ export function SwarmEditorPanel({
   profiles,
   isAdmin,
   onBack,
+  onStart,
   onOpenAgent,
   onSaved,
   onDeleted,
@@ -233,6 +238,7 @@ export function SwarmEditorPanel({
   profiles: ProfileRow[];
   isAdmin: boolean;
   onBack: () => void;
+  onStart: () => void;
   onOpenAgent?: (agentId: string) => void;
   onSaved: (saved: AgentSwarm) => void;
   onDeleted: (deletedId: string) => void;
@@ -243,6 +249,10 @@ export function SwarmEditorPanel({
   const [savedDraft, setSavedDraft] = useState<SwarmDraft>(() =>
     isCreating || !swarm ? emptySwarmDraft() : draftFromSwarm(swarm),
   );
+  const [teams, setTeams] = useState<{ id: string; label: string }[]>([]);
+  useEffect(() => {
+    if (isAdmin && !swarm?.team_id) void listAccessTeams().then(setTeams).catch(() => toast.error("Could not load teams."));
+  }, [isAdmin, swarm?.team_id]);
   const [slugTouched, setSlugTouched] = useState(!isCreating);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(saving);
@@ -468,6 +478,7 @@ if(nextDraft.participant_profile_ids.length<2){toast.error("Add at least two par
             label,
             slug: slug || undefined,
             description: nextDraft.description.trim(),
+            team_id: nextDraft.team_id,
             participant_profile_ids: nextDraft.participant_profile_ids,
             instructions: nextDraft.instructions,
             max_turns: normalizedTurns,
@@ -482,6 +493,7 @@ if(nextDraft.participant_profile_ids.length<2){toast.error("Add at least two par
           const updated = await updateSwarm(swarm.id, {
             label,
             description: nextDraft.description.trim(),
+            team_id: nextDraft.team_id,
             participant_profile_ids: nextDraft.participant_profile_ids,
             instructions: nextDraft.instructions,
             max_turns: normalizedTurns,
@@ -627,7 +639,7 @@ if(nextDraft.participant_profile_ids.length<2){toast.error("Add at least two par
               <Button
                 type="button"
                 size="sm"
-                disabled={!draft.label.trim() || draft.participant_profile_ids.length < 2}
+                disabled={!draft.team_id || !draft.label.trim() || draft.participant_profile_ids.length < 2}
                 onClick={() => void persistDraft(draft)}
                 className="h-7 px-3 text-xs"
               >
@@ -652,7 +664,7 @@ if(nextDraft.participant_profile_ids.length<2){toast.error("Add at least two par
               <Button
                 type="button"
                 size="sm"
-                disabled={saving || !draft.label.trim() || draft.participant_profile_ids.length < 2}
+                disabled={saving || !draft.team_id || !draft.label.trim() || draft.participant_profile_ids.length < 2}
                 onClick={() => void persistDraft(draft)}
                 className="h-7 px-3 text-xs"
               >
@@ -671,6 +683,14 @@ if(nextDraft.participant_profile_ids.length<2){toast.error("Add at least two par
         {/* Left: borderless document canvas */}
         <div data-scrollable className="px-6 py-7 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:overscroll-none lg:px-10">
           <div className="mx-auto max-w-3xl space-y-6">
+            <div className="flex items-center justify-between gap-3 text-sm">
+              {swarm?.team_id ? <span className="text-muted-foreground">{swarm.team_name}</span> :
+                <select aria-label="Team" className="min-w-0 bg-background text-sm" value={draft.team_id} onChange={(e) => setDraft({ ...draft, team_id: e.target.value })}>
+                  <option value="">Select team</option>
+                  {teams.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+                </select>}
+              {swarm?.can_start && <Button disabled={isDirty} size="sm" onClick={onStart}>Start swarm</Button>}
+            </div>
             {/* Inline borderless title + description */}
             <div className="space-y-1.5">
               <textarea

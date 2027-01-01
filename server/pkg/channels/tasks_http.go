@@ -274,6 +274,10 @@ func (h *Handler) handleRunTaskByID(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
+		if !c.IsAdmin && !h.store.inTeam(r.Context(), c.OrgID, c.UserID, assignedSwarm.TeamID) {
+			writeError(w, errForbidden("Swarm team membership required."))
+			return
+		}
 		if len(assignedSwarm.ParticipantProfileIDs) < 2 {
 			writeError(w, errBadRequest("A swarm needs two participants."))
 			return
@@ -686,6 +690,10 @@ func (h *Handler) handleRunTask(w http.ResponseWriter, r *http.Request) {
 		assignedSwarm, err = h.store.GetAgentSwarm(r.Context(), c.OrgID, strings.TrimSpace(*task.AssigneeID))
 		if err != nil {
 			writeError(w, err)
+			return
+		}
+		if !c.IsAdmin && !h.store.inTeam(r.Context(), c.OrgID, c.UserID, assignedSwarm.TeamID) {
+			writeError(w, errForbidden("Swarm team membership required."))
 			return
 		}
 		if len(assignedSwarm.ParticipantProfileIDs) < 2 {

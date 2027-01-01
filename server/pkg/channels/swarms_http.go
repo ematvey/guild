@@ -11,6 +11,9 @@ import (
 
 // RegisterSwarmRoutes attaches top-level /api/v1/swarms CRUD endpoints.
 func (h *Handler) RegisterSwarmRoutes(mux *http.ServeMux) {
+	mux.Handle("POST /api/v1/swarms/{swarmID}/start", h.requireUser(http.HandlerFunc(h.startDirect)))
+	mux.Handle("POST /api/v1/swarm-instances/{instanceID}/messages", h.requireUser(http.HandlerFunc(h.messageDirect)))
+	mux.Handle("POST /api/v1/swarm-instances/{instanceID}/end", h.requireUser(http.HandlerFunc(h.endDirect)))
 	mux.Handle("GET /api/v1/swarms", h.requireUser(http.HandlerFunc(h.handleListSwarms)))
 	mux.Handle("POST /api/v1/swarms", h.requireUser(http.HandlerFunc(h.handleCreateSwarm)))
 	mux.Handle("GET /api/v1/swarms/{swarmID}", h.requireUser(http.HandlerFunc(h.handleGetSwarm)))
@@ -24,7 +27,7 @@ func (h *Handler) handleListSwarms(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errInternal("missing caller"))
 		return
 	}
-	swarms, err := h.store.ListAgentSwarms(r.Context(), c.OrgID)
+	swarms, err := h.store.VisibleSwarms(r.Context(), c.OrgID, c.UserID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -45,6 +48,10 @@ func (h *Handler) handleCreateSwarm(w http.ResponseWriter, r *http.Request) {
 	var body CreateAgentSwarmInput
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, err)
+		return
+	}
+	if body.TeamID == "" {
+		writeError(w, errBadRequest("Select a team."))
 		return
 	}
 	for _, raw := range body.ParticipantProfileIDs {
@@ -81,6 +88,10 @@ func (h *Handler) handleGetSwarm(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		writeError(w, err)
+		return
+	}
+	if !c.IsAdmin && !h.store.inTeam(r.Context(), c.OrgID, c.UserID, sw.TeamID) {
+		writeError(w, errNotFound("swarm not found"))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"swarm": sw})

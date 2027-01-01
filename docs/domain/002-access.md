@@ -185,3 +185,7 @@ Task permissions apply.
 An inactive or inaccessible owner cannot receive questions. Writers then see
 the questions in their Inbox. An unavailable reviewer retains the sign-off
 requirement. The owner or creator sees the review request for reassignment.
+
+## Team swarms
+
+An administrator creates each Swarm in one Team. Administrators can manage definitions. Only current members of the owning Team can start, view, post to or end its direct conversations. A Task link neither adds conversation readers nor grants Task access. Guild checks the viewer’s Task access before including the link. An unassigned definition requires team selection before direct use.
