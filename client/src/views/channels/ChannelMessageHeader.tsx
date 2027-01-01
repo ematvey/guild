@@ -29,12 +29,14 @@ export function formatMessageTime(iso: string): string {
 export function ChannelMessageHeader({
   message,
   participantHandle,
+  participantLabel,
   plainAuthor,
   members,
   onMention,
 }: {
   message: MessageAuthor;
   participantHandle?: string;
+  participantLabel?: string;
   plainAuthor?: boolean;
   members: ChannelMember[];
   onMention: (handle: string) => void;
@@ -46,10 +48,12 @@ export function ChannelMessageHeader({
         {participantHandle ? (
           <button
             type="button"
-            className="font-semibold text-[color:var(--speaker,currentColor)] hover:underline"
+            title={`@${participantHandle}`}
+            aria-label={`@${participantHandle}`}
+            className="text-base font-semibold text-[color:var(--speaker,currentColor)] hover:underline"
             onClick={() => onMention(participantHandle)}
           >
-            @{participantHandle}
+            @{participantLabel ?? participantHandle}
           </button>
         ) : plainAuthor ? (
           <span className="font-semibold">{message.author_label}</span>

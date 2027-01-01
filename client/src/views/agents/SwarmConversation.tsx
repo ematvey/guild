@@ -3,7 +3,7 @@ import { ChatTranscript } from "../thread/ChatTranscript";
 import { CHAT_COLUMN_CLASS } from "../thread/blocks";
 import { Avatar } from "@guild/ui/components/avatar";
 import { withAttachmentLinks } from "../channels/ChannelAttachments";
-import { templateMembers } from "./active-swarms";
+import { templateMembers, swarmDisplayHandle } from "./active-swarms";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
@@ -135,6 +135,9 @@ export function SwarmConversation({
   for (const { sender_handle: handle } of posts) {
     if (handle && !speakers.has(handle)) speakers.set(handle, `var(--chart-${1 + (speakers.size % 6)})`);
   }
+  const displayHandle = swarmDisplayHandle(
+    Array.from(new Set([...peers.map((peer) => peer.handle), ...speakers.keys()])),
+  );
   const follow = useRef(true);
   const mention = (handle: string) => composer.current?.insertMentionHandle(handle);
   const transcript = useRef<HTMLDivElement>(null);
@@ -392,12 +395,17 @@ export function SwarmConversation({
               <Avatar
                 name={p.sender_handle?.split("-").slice(-2).join(" ") ?? p.author_label}
                 src={p.author_avatar_url}
-                className="size-8 rounded-lg text-xs"
+                className={
+                  p.sender_handle
+                    ? "size-8 rounded-lg border-transparent bg-[color-mix(in_srgb,var(--speaker)_14%,transparent)] text-xs !text-[color:var(--speaker)]"
+                    : "size-8 rounded-lg text-xs"
+                }
               />
               <div className="min-w-0">
                 <ChannelMessageHeader
                   message={p}
                   participantHandle={p.sender_handle}
+                  participantLabel={p.sender_handle ? displayHandle(p.sender_handle) : undefined}
                   plainAuthor={!!instance && !p.sender_handle}
                   members={members}
                   onMention={mention}
@@ -405,10 +413,27 @@ export function SwarmConversation({
                 <div className="text-xs leading-5">
                   {p.addressed_handles?.length ? (
                     <span className="font-medium text-foreground [overflow-wrap:anywhere]">
-                      To {p.addressed_handles.map((handle) => "@" + handle).join(", ")}
+                      To{" "}
+                      {p.addressed_handles.map((handle, i) => (
+                        <span key={handle}>
+                          {i > 0 ? ", " : ""}
+                          <button
+                            type="button"
+                            className="hover:underline"
+                            title={`@${handle}`}
+                            aria-label={`Mention @${handle}`}
+                            onClick={() => mention(handle)}
+                          >
+                            @{displayHandle(handle)}
+                          </button>
+                        </span>
+                      ))}
                     </span>
                   ) : (
-                    <span className="text-muted-foreground">Everyone</span>
+                    <span className="inline-flex items-center gap-1 text-muted-foreground">
+                      <Icon icon={UserGroupIcon} className="size-3.5" aria-hidden="true" />
+                      Everyone
+                    </span>
                   )}
                 </div>
               </div>

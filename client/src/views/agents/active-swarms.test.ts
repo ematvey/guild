@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { ChannelTask } from "../../lib/api/channel-tasks";
 import type { AgentSwarm } from "../../lib/api/swarms";
-import { activeSwarmRows, templateMembers } from "./active-swarms";
+import { activeSwarmRows, templateMembers, swarmDisplayHandle } from "./active-swarms";
 
 it("keeps a linked direct conversation distinct from its task's own peers", () => {
   const template = {
@@ -23,4 +23,11 @@ it("keeps a linked direct conversation distinct from its task's own peers", () =
     ["task:task", 2, 3],
   ]);
   expect(templateMembers(template)).toHaveLength(1);
+});
+
+it("shortens only shared prefixes and keeps roles and ordinals", () => {
+  const display = swarmDisplayHandle(["team-ops-builder-1", "team-ops-builder-2"]);
+  expect(display("team-ops-builder-2")).toBe("builder-2");
+  expect(display("other-builder-2")).toBe("other-builder-2");
+  expect(swarmDisplayHandle(["alpha-builder-1", "beta-builder-1"])("alpha-builder-1")).toBe("alpha-builder-1");
 });
