@@ -1286,3 +1286,35 @@ func TestLivePeerMessagesReachActiveSession(t *testing.T) {
 		t.Fatalf("unexpected second turn: %+v %v", m, err)
 	}
 }
+
+func TestTaskPersonMentions(t *testing.T) {
+	store, org, user, profile, _, _, execSQL := setupSwarmsFixture(t)
+	ctx := context.Background()
+	execSQL("UPDATE users SET display_name='Review Owner' WHERE id=$1", user)
+	ch, err := store.Create(ctx, org, user, "task-mentions", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := store.CreateTask(ctx, org, user, true, ch.ID, channels.CreateTaskInput{Title: "Review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(body string, to string) channels.TaskComment {
+		c, err := store.PostSwarmMessage(ctx, org, task.ID, channels.PostSwarmMessageInput{ProfileID: profile, Body: body, RecipientHandle: to})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	post("example `@Review Owner`", "")
+	post("@Review Owner", "tester")
+	post("@Review Owner-2", "")
+	comment := post("STATUS @Review Owner — ready", "")
+	if !strings.Contains(comment.Body, "[@Review Owner](/mention/person/"+user+")") {
+		t.Fatal(comment.Body)
+	}
+	tasks, err := store.ListVisibleTasks(ctx, org, user, true, channels.ListTasksFilter{})
+	if err != nil || len(tasks) != 1 || len(tasks[0].UnreadMentions) != 1 || tasks[0].UnreadMentions[0].CommentID != comment.ID {
+		t.Fatalf("%+v %v", tasks, err)
+	}
+}

@@ -1251,6 +1251,14 @@
         "owner_label": "Alice",
         "reviewer_user_id": "018f0b7c-0000-7000-8000-000000000003",
         "reviewer_label": "Bob",
+        "unread_mentions": [
+          {
+            "comment_id": "018f0b7c-0000-7000-8000-000000000227",
+            "author_label": "Reviewer",
+            "excerpt": "Please review",
+            "created_at": "2026-01-01T12:00:00Z"
+          }
+        ],
         "open_decisions": [
           {
             "assignment_id": "018f0b7c-0000-7000-8000-000000000226",

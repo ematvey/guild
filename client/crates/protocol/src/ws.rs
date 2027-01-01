@@ -157,6 +157,14 @@ pub struct TaskDecision {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TaskMention {
+    pub comment_id: Uuid,
+    pub author_label: String,
+    pub excerpt: String,
+    pub created_at: String,
+}
+
 /// One task on a Channel's or org's shared task board.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ChannelTask {
@@ -207,6 +215,8 @@ pub struct ChannelTask {
     pub swarm_paused: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swarm_failed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_mentions: Option<Vec<TaskMention>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_decisions: Option<Vec<TaskDecision>>,
     pub channel_id: Option<String>,

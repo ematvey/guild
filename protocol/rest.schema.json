@@ -2317,6 +2317,20 @@
         "reviewer_label": { "type": "string" },
         "owner_unavailable": { "type": "boolean" },
         "reviewer_unavailable": { "type": "boolean" },
+        "unread_mentions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["comment_id", "author_label", "excerpt", "created_at"],
+            "properties": {
+              "comment_id": { "$ref": "#/$defs/Uuid" },
+              "author_label": { "type": "string" },
+              "excerpt": { "type": "string" },
+              "created_at": { "$ref": "#/$defs/DateTime" }
+            }
+          }
+        },
         "open_decisions": {
           "type": "array",
           "items": {

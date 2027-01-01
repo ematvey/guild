@@ -67,10 +67,10 @@ type MentionNotifier func(ctx context.Context, mentionedUserIDs []string, channe
 
 // Handler exposes /api/v1/channels HTTP endpoints.
 type Handler struct {
-	store           *Store
-	objects         s3.Store
-	requireUser     func(http.Handler) http.Handler
-	caller          CallerLookup
+	store              *Store
+	objects            s3.Store
+	requireUser        func(http.Handler) http.Handler
+	caller             CallerLookup
 	agentTrigger       AgentTrigger
 	taskRunner         TaskRunner
 	taskCommentTrigger TaskCommentTrigger
@@ -155,6 +155,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/tasks/{task_id}/claim", h.requireUser(http.HandlerFunc(h.handleClaimTaskByID)))
 	mux.Handle("POST /api/v1/tasks/{task_id}/run", h.requireUser(http.HandlerFunc(h.handleRunTaskByID)))
 	mux.Handle("GET /api/v1/tasks/{task_id}/comments", h.requireUser(http.HandlerFunc(h.handleListTaskComments)))
+	mux.Handle("POST /api/v1/tasks/{task_id}/comments/{comment_id}/read", h.requireUser(http.HandlerFunc(h.handleReadTaskMention)))
 	mux.Handle("POST /api/v1/tasks/{task_id}/comments", h.requireUser(http.HandlerFunc(h.handlePostTaskComment)))
 	mux.Handle("GET /api/v1/tasks/{task_id}/swarm", h.requireUser(http.HandlerFunc(h.handleGetTaskSwarm)))
 	mux.Handle("POST /api/v1/tasks/{task_id}/swarm/steer", h.requireUser(http.HandlerFunc(h.handleSteerTaskSwarm)))

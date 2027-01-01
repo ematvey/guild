@@ -331,9 +331,11 @@ export function AttentionPage({
   const selectedItem = useMemo(() => {
     const current = filteredItems.find((item) => item.key === selectedKey);
     if (current) return current;
-    if (!draft || draft.key !== selectedKey) return null;
-    const task = allTasks.find((task) => task.id === draft.taskId);
-    return task ? { kind: "task" as const, key: draft.key, task } : null;
+    // Keep a read mention open at its permalink while the task is still visible.
+    const mentionTaskId = /^task-mention:([^:]+):[^:]+$/.exec(selectedKey ?? "")?.[1];
+    const taskId = mentionTaskId ?? (draft?.key === selectedKey ? draft?.taskId : null);
+    const task = taskId && allTasks.find((task) => task.id === taskId);
+    return task && selectedKey ? { kind: "task" as const, key: selectedKey, task } : null;
   }, [filteredItems, selectedKey, draft, allTasks]);
   useEffect(() => {
     if (draft && draft.key !== selectedKey) setDraft(null);

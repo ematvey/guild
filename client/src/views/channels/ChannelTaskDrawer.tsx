@@ -56,6 +56,7 @@ import {
   getTaskSwarm,
   listBoardStatuses,
   listTaskComments,
+  markTaskMentionRead,
   postTaskComment,
   updateTask,
   type BoardStatus,
@@ -650,6 +651,11 @@ export function ChannelTaskDrawer({
       }
       if (scrollAndHighlightItem(target.id, target.kind, false)) {
         lastScrolledHashRef.current = cacheKey;
+        if (target.kind === "comment" && taskId && task?.unread_mentions?.some((m) => m.comment_id === target.id)) {
+          void markTaskMentionRead(taskId, target.id).catch(() => {
+            lastScrolledHashRef.current = null;
+          });
+        }
       }
     };
     applyHash(false);
@@ -660,7 +666,7 @@ export function ChannelTaskDrawer({
       window.removeEventListener("hashchange", onNav);
       window.removeEventListener("popstate", onNav);
     };
-  }, [taskId, commentsLoaded, allComments, hashTarget, scrollAndHighlightItem, showDMs]);
+  }, [taskId, task?.unread_mentions, commentsLoaded, allComments, hashTarget, scrollAndHighlightItem, showDMs]);
 
   const boardStatusScopeKey = taskBoardId
     ? `board:${taskBoardId}`

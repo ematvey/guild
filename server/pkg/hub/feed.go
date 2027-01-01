@@ -1414,6 +1414,9 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 							isAdmin = true
 						}
 						snap, allowed, err := f.providers.TaskDetail(ctx, m.OrgID, m.UserID, isAdmin, msg.TaskID)
+						if err != nil {
+							f.logger.Warn("task detail snapshot failed", "task_id", msg.TaskID, "err", err)
+						}
 						if err != nil || !allowed || len(snap) == 0 {
 							detailByUser[m.UserID] = nil
 							continue

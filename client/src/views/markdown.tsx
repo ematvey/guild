@@ -251,7 +251,7 @@ function fencedCode(node: HastNode | undefined): { className: string; text: stri
 /// space, which turns a list written with plain bullet characters into one
 /// paragraph. A message is prose on a screen, not a document: its lines stay
 /// lines.
-export const CHAT_MD_PLUGINS = [remarkGfm, remarkBreaks];
+export const CHAT_MD_PLUGINS: NonNullable<Options["remarkPlugins"]> = [[remarkGfm, { singleTilde: false }], remarkBreaks];
 
 /// Anchor for markdown content: internal Guild routes navigate via SPA,
 /// external links route through `openExternal`. Images load by the

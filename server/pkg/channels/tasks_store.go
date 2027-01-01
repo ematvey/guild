@@ -73,6 +73,7 @@ type ChannelTask struct {
 	SwarmWorking         int            `json:"swarm_working"`
 	SwarmPaused          int            `json:"swarm_paused"`
 	SwarmFailed          int            `json:"swarm_failed"`
+	UnreadMentions       []TaskMention  `json:"unread_mentions,omitempty"`
 	OpenDecisions        []TaskDecision `json:"open_decisions,omitempty"`
 	SwarmInstanceSlug    string         `json:"swarm_instance_slug"`
 	Position             float64        `json:"position"`
@@ -733,7 +734,7 @@ func (s *Store) ListVisibleTasks(ctx context.Context, orgID, userID string, isAd
 			return nil, err
 		}
 	}
-	return out, nil
+	return out, s.attachTaskMentions(ctx, orgID, userID, out)
 }
 
 // ListTasks returns all non-deleted tasks for channelID ordered by status, position ASC, created_at ASC.

@@ -4,7 +4,8 @@ import type { RouteHashTarget } from "../thread/route";
 export interface TaskInboxItem {
   kind: "task";
   key: string;
-  category: "tasks";
+  category: "tasks" | "mentions";
+  mention?: NonNullable<ChannelTask["unread_mentions"]>[number];
   timestamp: number;
   isoTime: string;
   task: ChannelTask;
@@ -13,6 +14,17 @@ export interface TaskInboxItem {
 
 export function taskInboxItems(task: ChannelTask, memberId?: string | null): TaskInboxItem[] {
   const items: TaskInboxItem[] = [];
+  for (const mention of task.unread_mentions ?? []) {
+    items.push({
+      kind: "task",
+      key: `task-mention:${task.id}:${mention.comment_id}`,
+      category: "mentions",
+      timestamp: Date.parse(mention.created_at) || 0,
+      isoTime: mention.created_at,
+      task,
+      mention,
+    });
+  }
   const responsible = !task.owner_user_id || task.owner_unavailable || task.owner_user_id === memberId;
   const reviewing =
     !task.reviewer_user_id ||
@@ -44,6 +56,6 @@ export function taskInboxItems(task: ChannelTask, memberId?: string | null): Tas
 }
 
 export function decisionTarget(key: string | null): RouteHashTarget | null {
-  const match = /^decision:[^:]+:[^:]+:([^:]+)$/.exec(key ?? "");
+  const match = /^(?:decision:[^:]+:[^:]+|task-mention:[^:]+):([^:]+)$/.exec(key ?? "");
   return match?.[1] ? { kind: "comment", value: match[1] } : null;
 }

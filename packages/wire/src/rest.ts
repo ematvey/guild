@@ -1368,6 +1368,12 @@ export interface ChannelTask {
   swarm_working?: number;
   swarm_paused?: number;
   swarm_failed?: number;
+  unread_mentions?: Array<{
+    comment_id: string;
+    author_label: string;
+    excerpt: string;
+    created_at: string;
+  }>;
   open_decisions?: Array<{
     assignment_id: string;
     comment_id: string;

@@ -339,3 +339,47 @@ func TestDefaultProfileSystemPromptMigrationMatchesGoConstant(t *testing.T) {
 		t.Fatalf("migration 0182 unexpectedly mutated non-default profile: %q", gotNonDefault)
 	}
 }
+
+func TestTaskNotificationIndependentOfSlowThread(t *testing.T) {
+	b, _ := bustest.Start(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	hub := db.NewNotifyHub(ctx, b, nil)
+	defer hub.Close()
+	held, release, received := make(chan struct{}), make(chan struct{}), make(chan struct{}, 2)
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	hub.Subscribe("guild_thread_events", func(_, _ string) { close(held); <-release })
+	hub.Subscribe("guild_channel_tasks", func(_, _ string) { received <- struct{}{} })
+	if err := hub.WaitReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.PublishString("guild.notify.guild_thread_events", "thread"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-held:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := b.PublishString("guild.notify.guild_channel_tasks", "task"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-received:
+	case <-ctx.Done():
+		t.Fatal("task blocked by thread")
+	}
+	close(release)
+	if err := hub.Barrier(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(received) != 0 {
+		t.Fatal("duplicate task event")
+	}
+}

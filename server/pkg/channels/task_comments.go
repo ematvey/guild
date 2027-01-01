@@ -450,6 +450,11 @@ func (s *Store) PostTaskReply(ctx context.Context, orgID, userID string, isAdmin
 			}
 		}
 
+		resolved, resolveErr := resolveTaskPeople(ctx, tx, orgID, taskID, trimmed)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		trimmed = resolved
 		commentID := crypto.UUIDv7()
 		c, err := scanTaskComment(tx.QueryRow(ctx,
 			`INSERT INTO channel_task_comments (
@@ -475,6 +480,9 @@ func (s *Store) PostTaskReply(ctx context.Context, orgID, userID string, isAdmin
 			}
 		}
 		if err := notifyTasksChanged(ctx, tx, orgID, task.ChannelID, task.ProjectID, task.ID); err != nil {
+			return err
+		}
+		if err := recordTaskMentions(ctx, tx, orgID, c); err != nil {
 			return err
 		}
 		created = c
@@ -565,6 +573,11 @@ func (s *Store) PostSwarmMessage(ctx context.Context, orgID, taskID string, in P
 			).Scan(&label)
 		}
 
+		resolved, resolveErr := resolveTaskPeople(ctx, tx, orgID, taskID, trimmed)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		trimmed = resolved
 		commentID := crypto.UUIDv7()
 		c, err := scanTaskComment(tx.QueryRow(ctx,
 			`INSERT INTO channel_task_comments (
@@ -585,6 +598,9 @@ func (s *Store) PostSwarmMessage(ctx context.Context, orgID, taskID string, in P
 			return err
 		}
 		if err := notifyTasksChanged(ctx, tx, orgID, channelID, projectID, taskID); err != nil {
+			return err
+		}
+		if err := recordTaskMentions(ctx, tx, orgID, c); err != nil {
 			return err
 		}
 		created = c
@@ -671,6 +687,11 @@ func (s *Store) PostAgentTaskCommentWithSenderAndMetadata(
 			).Scan(&label)
 		}
 
+		resolved, resolveErr := resolveTaskPeople(ctx, tx, orgID, taskID, trimmed)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		trimmed = resolved
 		commentID := crypto.UUIDv7()
 		c, err := scanTaskComment(tx.QueryRow(ctx,
 			`INSERT INTO channel_task_comments (
@@ -688,6 +709,9 @@ func (s *Store) PostAgentTaskCommentWithSenderAndMetadata(
 			return err
 		}
 		if err := notifyTasksChanged(ctx, tx, orgID, channelID, projectID, taskID); err != nil {
+			return err
+		}
+		if err := recordTaskMentions(ctx, tx, orgID, c); err != nil {
 			return err
 		}
 		created = c
