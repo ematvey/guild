@@ -1,3 +1,4 @@
+import { ComposerAddTrigger, AttachFilesItem } from "./ComposerAddTrigger";
 // The composer that floats over the transcript: a read-only notice, a
 // loading placeholder, or the editable card — queued chips, retryable sends,
 // attachments, the mention picker, the prompt, and the action row (attach,
@@ -9,7 +10,6 @@ import {
   ArrowLeft01Icon,
   ArrowRight01Icon,
   ArrowUp02Icon,
-  Attachment01Icon,
   CornerDownRightIcon,
   Delete02Icon,
   Folder01Icon,
@@ -936,31 +936,16 @@ export function ThreadComposer({
                   }
                 }}
               >
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    className="size-8 shrink-0 rounded-full text-foreground/85 hover:bg-foreground/10 hover:text-foreground pointer-coarse:size-10"
-                    disabled={busy || navigating}
-                    title="Add files or reference a space or project"
-                    aria-label="Add files or reference a space or project"
-                  >
-                    <Icon icon={Add01Icon} className="size-4" />
-                  </Button>
-                </DropdownMenuTrigger>
+                <ComposerAddTrigger disabled={busy || navigating} label="Add files or reference a space or project" />
                 <DropdownMenuContent align="start" className="min-w-56 w-max max-w-[calc(100vw-2rem)]">
                   {addMenuView === "root" ? (
                     <>
-                      <DropdownMenuItem
+                      <AttachFilesItem
                         onSelect={() => {
                           setAddMenuOpen(false);
                           fileInput.current?.click();
                         }}
-                      >
-                        <Icon icon={Attachment01Icon} aria-hidden="true" />
-                        <span className="text-sm text-foreground">Attach files</span>
-                      </DropdownMenuItem>
+                      />
                       {mentionableSpaces.length > 0 && (
                         <DropdownMenuItem
                           onSelect={(e) => {

@@ -89,7 +89,7 @@ import { isImeEnter } from "../thread/route";
 import { MobileShellHeaderLeading } from "../thread/surfaces/mobile-shell-context";
 import { useWorkProfiles } from "../thread/work-profiles-store";
 import { CHANNEL_TASK_COLUMNS, TaskStatusIcon, formatTaskIdentifier, getTaskStatusMeta } from "./ChannelBoardView";
-import { isInlineImageType } from "./ChannelAttachments";
+import { withAttachmentLinks } from "./ChannelAttachments";
 import { ChannelAuthorTrigger, ChannelMessageBody, navigateInternalPath } from "./ChannelMentions";
 import type { DeepLinkHashTarget } from "./ChannelThreadDrawer";
 import {
@@ -899,10 +899,7 @@ export function ChannelTaskDrawer({
       if (!task) return;
       const targetTaskId = task.id;
       const savedReplyingTo = replyingTo;
-      const attachmentLines = uploaded.map((att) =>
-        isInlineImageType(att.content_type) ? `![${att.filename}](${att.url})` : `[${att.filename}](${att.url})`,
-      );
-      const finalBody = [body, ...attachmentLines].filter(Boolean).join("\n\n");
+      const finalBody = withAttachmentLinks(body, uploaded);
       if (!finalBody) return;
       const tempId =
         typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"

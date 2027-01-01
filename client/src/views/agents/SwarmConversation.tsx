@@ -1,3 +1,5 @@
+import { useComposerHeight } from "../thread/hooks/use-composer-height";
+import { withAttachmentLinks } from "../channels/ChannelAttachments";
 import { templateMembers } from "./active-swarms";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@guild/ui/components/button";
@@ -125,6 +127,7 @@ export function SwarmConversation({
         body: p.body,
         created_at: p.created_at,
       }));
+  const { composerH, setComposerEl } = useComposerHeight();
   const follow = useRef(true);
   const mention = (handle: string) => composer.current?.insertMentionHandle(handle);
   const end = useRef<HTMLDivElement>(null);
@@ -148,10 +151,11 @@ export function SwarmConversation({
     focus();
     window.addEventListener("hashchange", focus);
     return () => window.removeEventListener("hashchange", focus);
-  }, [posts.length, task]);
+  }, [posts.length, task, composerH]);
   const busy = instance?.peers.some((p) => p.working);
   const linked = task ?? tasks.find((task) => task.id === instance?.task_id);
-  async function send({ body }: EntityComposerSendPayload) {
+  async function send({ body: text, attachments }: EntityComposerSendPayload) {
+    const body = withAttachmentLinks(text, attachments);
     follow.current = true;
     if (task) await postTaskSwarmMessage(task.id, body);
     else if (swarm) {
@@ -167,7 +171,7 @@ export function SwarmConversation({
   const title = task?.swarm_instance_slug ?? instance?.slug ?? swarm?.label;
   const active = Boolean(task || instance);
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <header
         {...titleBarDragDeep}
         className={`flex shrink-0 items-center gap-1 border-b border-border/50 px-2 sm:px-4 text-sm ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
@@ -362,19 +366,20 @@ export function SwarmConversation({
               />
             </article>
           ))}
-          <div ref={end} />
+          <div ref={end} style={{ height: composerH }} />
         </div>
       </div>
-      <div className="mx-auto w-full max-w-3xl shrink-0">
+      <div className="absolute inset-x-0 bottom-0 mx-auto w-full max-w-3xl">
         <EntityComposer
           composerRef={composer}
           scopeKey={"swarm:" + (task?.id ?? instance?.id ?? swarm?.id)}
-          channelId={task?.channel_id ?? null}
-          variant="drawer"
+          channelId={linked?.channel_id ?? null}
+          enableAttachments
+          floatingRef={setComposerEl}
+          variant="floating"
           placeholder={active ? "Message swarm…" : "What should the team work on?"}
           ariaLabel="Message swarm"
           sendAriaLabel={active ? "Send" : "Start swarm"}
-          maxHeight={140}
           extraMentionCandidates={peers.map((p) => ({
             id: p.handle,
             handle: p.handle,

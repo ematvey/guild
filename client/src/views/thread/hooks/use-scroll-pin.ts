@@ -4,6 +4,7 @@
 // `stick.current` truthful; scrolling up detaches into free scroll and
 // scrolling back to the last character re-attaches.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useComposerHeight } from "./use-composer-height";
 import type { RenderBlock } from "../../../lib/thread-reducer";
 
 /** Distance from the top of the scroll pane where older history starts
@@ -111,8 +112,7 @@ export function useScrollPin(input: {
   // the whole chat column out, so the composer remounts and an
   // observe-once effect would keep watching the detached node while the
   // padding froze at a stale height.
-  const [composerEl, setComposerEl] = useState<HTMLDivElement | null>(null);
-  const [composerH, setComposerH] = useState(128);
+  const { composerH, setComposerEl } = useComposerHeight();
   const [paneH, setPaneH] = useState(0);
   // The content column is observed together with the pane: any change in
   // either height re-pins the bottom while the reader is at the bottom.
@@ -172,17 +172,6 @@ export function useScrollPin(input: {
     },
     [cancelScrollAnim],
   );
-
-  useLayoutEffect(() => {
-    if (!composerEl) {
-      setComposerH(0);
-      return;
-    }
-    const ro = new ResizeObserver(() => setComposerH(composerEl.offsetHeight));
-    ro.observe(composerEl);
-    setComposerH(composerEl.offsetHeight);
-    return () => ro.disconnect();
-  }, [composerEl]);
 
   useEffect(
     () => () => {

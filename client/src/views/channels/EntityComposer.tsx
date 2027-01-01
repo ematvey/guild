@@ -20,6 +20,8 @@ import { ArrowUp02Icon, AtIcon, Attachment01Icon, HashtagIcon } from "@hugeicons
 import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import type { ChannelAttachment, ChannelMember } from "../../lib/api/channels";
+import { ComposerAddTrigger, AttachFilesItem } from "../thread/ComposerAddTrigger";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@guild/ui/components/dropdown-menu";
 import { isImeEnter } from "../thread/route";
 import { ChannelComposerAttachments, useChannelComposerAttachments } from "./ChannelAttachments";
 import {
@@ -78,6 +80,7 @@ export interface EntityComposerProps {
   onSendError?: (error: unknown, scopeKey: string) => void;
   /** Receives loaded mention people so callers do not need a duplicate fetch. */
   onMembersChange?: (members: ChannelMember[]) => void;
+  floatingRef?: (node: HTMLDivElement | null) => void;
   composerRef?: RefObject<EntityComposerHandle | null>;
 }
 
@@ -98,6 +101,7 @@ export function EntityComposer({
   onSendError,
   onMembersChange,
   composerRef,
+  floatingRef,
 }: EntityComposerProps) {
   const [draft, setDraft] = useState("");
   const [cursorPos, setCursorPos] = useState(0);
@@ -459,41 +463,62 @@ export function EntityComposer({
           }
         >
           <div className="flex items-center gap-0.5">
-            {attachmentsEnabled && (
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                aria-label="Attach files"
-                title="Attach files"
-                onClick={() => attachments.openFilePicker()}
-                className={iconBtnSize}
-              >
-                <Icon icon={Attachment01Icon} className={iconSize} aria-hidden="true" />
-              </Button>
-            )}
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              aria-label="Mention person, agent, project, or space"
-              title="Mention (@)"
-              onClick={() => mentions.triggerMention()}
-              className={iconBtnSize}
-            >
-              <Icon icon={AtIcon} className={iconSize} aria-hidden="true" />
-            </Button>
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              aria-label="Reference channel"
-              title="Reference channel (#)"
-              onClick={() => mentions.triggerChannelReference()}
-              className={iconBtnSize}
-            >
-              <Icon icon={HashtagIcon} className={iconSize} aria-hidden="true" />
-            </Button>
+            {isFloating ? (
+              <DropdownMenu>
+                <ComposerAddTrigger
+                  label={attachmentsEnabled ? "Add files, mentions or references" : "Add mentions or references"}
+                />
+                <DropdownMenuContent align="start" side="top" onCloseAutoFocus={(event) => event.preventDefault()}>
+                  {attachmentsEnabled && <AttachFilesItem onSelect={() => attachments.openFilePicker()} />}
+                  <DropdownMenuItem onSelect={() => mentions.triggerMention()}>
+                    <Icon icon={AtIcon} aria-hidden="true" />
+                    Mention
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => mentions.triggerChannelReference()}>
+                    <Icon icon={HashtagIcon} aria-hidden="true" />
+                    Reference channel
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : (
+              <>
+                {attachmentsEnabled && (
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    aria-label="Attach files"
+                    title="Attach files"
+                    onClick={() => attachments.openFilePicker()}
+                    className={iconBtnSize}
+                  >
+                    <Icon icon={Attachment01Icon} className={iconSize} aria-hidden="true" />
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  aria-label="Mention person, agent, project, or space"
+                  title="Mention (@)"
+                  onClick={() => mentions.triggerMention()}
+                  className={iconBtnSize}
+                >
+                  <Icon icon={AtIcon} className={iconSize} aria-hidden="true" />
+                </Button>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  aria-label="Reference channel"
+                  title="Reference channel (#)"
+                  onClick={() => mentions.triggerChannelReference()}
+                  className={iconBtnSize}
+                >
+                  <Icon icon={HashtagIcon} className={iconSize} aria-hidden="true" />
+                </Button>
+              </>
+            )}{" "}
           </div>
           <Button
             type="button"
@@ -513,7 +538,10 @@ export function EntityComposer({
 
   if (isFloating) {
     return (
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-background via-background/95 to-transparent px-4 pt-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6">
+      <div
+        ref={floatingRef}
+        className="pointer-events-none absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-background via-background/95 to-transparent px-4 pt-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6"
+      >
         {innerContent}
       </div>
     );
