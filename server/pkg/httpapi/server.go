@@ -30,6 +30,7 @@ import (
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/gateway"
+	"guild.dev/server/pkg/gitmemory"
 	"guild.dev/server/pkg/hub"
 	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/mcp"
@@ -933,6 +934,7 @@ func NewApp(
 		return id, nil
 	})
 	mcpToolsHandler := mcptools.NewHandler(mcptools.Deps{
+		SwarmFiles:   &gitmemory.SwarmFiles{Pool: pool, Objects: objects},
 		Resolver:     guildToolsResolver,
 		History:      &threadHistoryAdapter{store: threadsStore},
 		Apps:         appsSvc,
@@ -2199,6 +2201,7 @@ var builtinOrchestrationGuildTools = []string{
 	"task_swarm_roster",
 	"task_swarm_assignment", "task_swarm_collaborate",
 	"task_swarm_spawn_worker",
+	"swarm_files",
 	"task_swarm_post",
 	"task_swarm_read",
 	"task_swarm_set_status",

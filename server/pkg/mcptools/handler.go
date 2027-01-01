@@ -14,6 +14,7 @@ import (
 	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/apps"
 	"guild.dev/server/pkg/channels"
+	"guild.dev/server/pkg/gitmemory"
 	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/projects"
 	"guild.dev/server/pkg/skills"
@@ -29,20 +30,20 @@ const (
 
 // ActorIdentity carries the authenticated Actor's Member and Thread scope.
 type ActorIdentity struct {
-	OrgID               string
-	UserID              string
-	ChatID              string
-	ProfileID           string
-	ProfileLabel        string
-	Role                string
-	Email               string
-	Label               string
-	External            bool
-	DisableHistoryTools bool
-	DisableAppTools     bool
-	DisableSpaceTools   bool
-	ProjectID           string
-	SpaceRefs           []SpaceRefPrompt
+	OrgID                 string
+	UserID                string
+	ChatID                string
+	ProfileID             string
+	ProfileLabel          string
+	Role                  string
+	Email                 string
+	Label                 string
+	External              bool
+	DisableHistoryTools   bool
+	DisableAppTools       bool
+	DisableSpaceTools     bool
+	ProjectID             string
+	SpaceRefs             []SpaceRefPrompt
 	ToolAllowlist         []string
 	ToolDenylist          []string
 	ApprovalRequiredTools []string
@@ -181,6 +182,7 @@ type Deps struct {
 	Spaces        *spaces.Service
 	Projects      *projects.Store
 	ChannelTasks  ChannelTasksStore
+	SwarmFiles    *gitmemory.SwarmFiles
 	TaskSwarm     TaskSwarmStore
 	SwarmDispatch channels.SwarmDispatcher
 	AgentMemory   AgentMemoryService
@@ -639,6 +641,9 @@ func (h *Handler) toolDefinitions(includeHistory, includeApps, includeSpaces boo
 	if h.deps.ChannelTasks != nil {
 		all = append(all, channelTaskToolDefinitions()...)
 	}
+	if h.deps.SwarmFiles != nil && actor.ChatID != "" && actor.ProfileID != "" {
+		all = append(all, swarmFilesDefinition())
+	}
 	if h.deps.TaskSwarm != nil {
 		all = append(all, taskSwarmToolDefinitions()...)
 	}
@@ -751,6 +756,8 @@ func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name s
 		return h.callTaskSwarmRoster(ctx, actor, args), nil
 	case "task_swarm_spawn_worker":
 		return h.callTaskSwarmSpawnWorker(ctx, actor, args), nil
+	case "swarm_files":
+		return h.callSwarmFiles(ctx, actor, args), nil
 	case "task_swarm_post":
 		return h.callTaskSwarmPost(ctx, actor, args), nil
 	case "task_swarm_read":

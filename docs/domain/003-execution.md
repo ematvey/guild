@@ -151,6 +151,12 @@ A Team member can start a Swarm with a message and an optional Task link. The in
 
 Shared Swarm posts show the addressed peers or Everyone. For task_swarm_post the sender chooses recipients, broadcast=true, or a private to_handle. Guild resolves recipients to task member IDs. Targeted posts appear in the human conversation and only enter the sender’s and named peers’ agent histories. Body mentions do not change this audience. Human steering and direct-start conversations use @mentions outside code to address peers. Plain names leave the audience unchanged. Each participant receives shared conversation guidance and decides whether the human is addressing them. A normal final answer reaches the human. An exact NO_REPLY stays silent. Private peer messages stay out of the shared conversation. Participants keep updates brief and share detailed evidence by reference.
 
+## Shared swarm files
+
+An active participant uses `swarm_files` to publish, list or read text files during a Turn. Guild binds the internal Thread to its participant before admission. The authenticated Thread, Profile and current roster select the repository. Each direct instance and each Task assignment has its own repository. A Task link does not combine repositories. Private Profile memory stays separate.
+
+Each publication commits to the shared Git branch. Participants share a path and commit ID in conversation. Reads can select that exact revision. To update a file, supply the blob ID from its last read. A stale write returns a conflict so the participant can read and reconcile. Edits to different files preserve each other. Guild stores the compressed repository in object storage and serializes changes to its head in PostgreSQL.
+
 ## Supervision and assignments
 
 A Thread has one ownership kind. Personal Chats contains user roots. A Profile,

@@ -207,6 +207,19 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 	// clicks and first-turn MCP tools (e.g. task_swarm_spawn_worker) resolve the
 	// member-to-chat binding from second 0.
 	if isInternalRun && metadata != nil && crypto.IsUUID(chat) {
+		if instance := metadata["swarm_instance_id"]; instance != "" {
+			tag, err := a.Store.Pool.Exec(ctx, `UPDATE swarm_peers p SET chat_id=$1
+                FROM swarm_instances i JOIN teams t ON t.id=i.team_id
+                WHERE p.instance_id=i.id AND i.id=$2 AND t.org_id=$3 AND p.profile_id=$4
+                AND p.handle=$5 AND p.running AND i.ended_at IS NULL AND (p.chat_id IS NULL OR p.chat_id=$1)`,
+				chat, instance, org, profile.ID, metadata["swarm_handle"])
+			if err != nil {
+				return nil, nil, err
+			}
+			if tag.RowsAffected() != 1 {
+				return nil, nil, runtime.ErrForbidden("direct swarm peer unavailable")
+			}
+		}
 		boundTask := false
 		if memberID := strings.TrimSpace(metadata["swarm_member_id"]); crypto.IsUUID(memberID) {
 			tag, execErr := a.Store.Pool.Exec(ctx,

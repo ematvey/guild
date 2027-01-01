@@ -544,6 +544,7 @@ var reservedRunMetadataKeys = map[string]struct{}{
 	"swarm_handle":           {},
 	"swarm_id":               {},
 	"swarm_instance_slug":    {},
+	"swarm_instance_id":      {},
 	"task_id":                {},
 	"channel_id":             {},
 	"channel_attachment_ids": {},
