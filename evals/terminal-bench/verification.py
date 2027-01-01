@@ -25,7 +25,7 @@ async def verification_workspace(container_id):
         "inspect", "--format",
         "[{{json .Image}},{{.HostConfig.Memory}},{{.HostConfig.NanoCpus}}]", container_id,
     ))
-    args = ["create", "--label", f"guild.verifies={container_id}", "--entrypoint", "/bin/sh"]
+    args = ["create", "--network", "none", "--label", f"guild.verifies={container_id}", "--entrypoint", "/bin/sh"]
     if memory:
         args.extend(["--memory", str(memory)])
     if cpus:

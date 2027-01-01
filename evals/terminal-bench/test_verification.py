@@ -18,6 +18,7 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("4294967296", args)
         self.assertIn("2.0", args)
         self.assertNotIn("--volumes-from", args)
+        self.assertEqual(args[args.index("--network") + 1], "none")
         docker.assert_awaited_with("rm", "-f", "-v", "f"*64)
 
     def test_primary_is_only_submission_target(self):

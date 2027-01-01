@@ -139,7 +139,7 @@ def build_container_prompt(
     if verification_id:
         exec_guidance += (
             f"- Independent verification workspace: Docker container `{verification_id}` on the same VM, "
-            "created from the pristine trial image without runtime state. The verifier may also use this container "
+            "created from the pristine trial image without runtime state or network access. Use this container "
             "to reconstruct and test the submitted files with declared dependencies. Transfer only deliverables "
             "directly between these two containers using docker exec pipes, never host files. "
             f"Only the original container `{container_id}` is graded. Keep the second one disposable.\n"
