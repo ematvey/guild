@@ -1,7 +1,7 @@
 import { useComposerHeight } from "../thread/hooks/use-composer-height";
 import { withAttachmentLinks } from "../channels/ChannelAttachments";
 import { templateMembers } from "./active-swarms";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { toast } from "sonner";
@@ -127,6 +127,10 @@ export function SwarmConversation({
         body: p.body,
         created_at: p.created_at,
       }));
+  const speakers = new Map<string, string>();
+  for (const { sender_handle: handle } of posts) {
+    if (handle && !speakers.has(handle)) speakers.set(handle, `var(--chart-${1 + (speakers.size % 6)})`);
+  }
   const { composerH, setComposerEl } = useComposerHeight();
   const follow = useRef(true);
   const mention = (handle: string) => composer.current?.insertMentionHandle(handle);
@@ -142,7 +146,7 @@ export function SwarmConversation({
     };
     const observer = new ResizeObserver(pin);
     observer.observe(pane);
-    observer.observe(messages);
+    observer.observe(messages, { box: "border-box" });
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
@@ -367,14 +371,28 @@ export function SwarmConversation({
             </div>
           )}
           {posts.map((p) => (
-            <article key={p.id} id={"comment-" + p.id} className="min-w-0">
-              <ChannelMessageHeader
-                message={p}
-                participantHandle={p.sender_handle}
-                plainAuthor={!!instance && !p.sender_handle}
-                members={members}
-                onMention={mention}
-              />
+            <article
+              key={p.id}
+              id={`comment-${p.id}`}
+              className="min-w-0 border-l-2 border-transparent pl-3"
+              style={
+                p.sender_handle
+                  ? ({
+                      "--speaker": speakers.get(p.sender_handle),
+                      borderColor: "color-mix(in srgb, var(--speaker) 48%, transparent)",
+                    } as CSSProperties)
+                  : undefined
+              }
+            >
+              <div className="sticky top-0 z-10 bg-background py-1">
+                <ChannelMessageHeader
+                  message={p}
+                  participantHandle={p.sender_handle}
+                  plainAuthor={!!instance && !p.sender_handle}
+                  members={members}
+                  onMention={mention}
+                />
+              </div>
               <ChannelMessageBody
                 body={p.body}
                 members={members}
@@ -393,6 +411,14 @@ export function SwarmConversation({
           channelId={linked?.channel_id ?? null}
           enableAttachments
           floatingRef={setComposerEl}
+          addMenuItems={
+            active ? (
+              <DropdownMenuItem onSelect={() => setOpen(true)}>
+                <Icon icon={UserGroupIcon} aria-hidden="true" />
+                Participants
+              </DropdownMenuItem>
+            ) : undefined
+          }
           variant="floating"
           placeholder={active ? "Message swarm…" : "What should the team work on?"}
           ariaLabel="Message swarm"

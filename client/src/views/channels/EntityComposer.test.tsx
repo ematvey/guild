@@ -66,6 +66,10 @@ describe("EntityComposer", () => {
     expect(textarea.hasAttribute("data-scrollable")).toBe(true);
     expect(container.innerHTML).toContain("pb-[max(0.75rem,env(safe-area-inset-bottom))]");
     expect(container.innerHTML).toContain("pointer-coarse:size-10");
+    fireEvent.click(getByLabelText("Mention person, agent, project, or space"));
+    expect(textarea.value).toBe("@");
+    fireEvent.click(getByLabelText("Reference channel"));
+    expect(textarea.value).toContain("#");
     expect(getByLabelText("Add files, mentions or references").getAttribute("aria-haspopup")).toBe("menu");
   });
 

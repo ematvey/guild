@@ -80,6 +80,7 @@ export interface EntityComposerProps {
   onSendError?: (error: unknown, scopeKey: string) => void;
   /** Receives loaded mention people so callers do not need a duplicate fetch. */
   onMembersChange?: (members: ChannelMember[]) => void;
+  addMenuItems?: ReactNode;
   floatingRef?: (node: HTMLDivElement | null) => void;
   composerRef?: RefObject<EntityComposerHandle | null>;
 }
@@ -102,6 +103,7 @@ export function EntityComposer({
   onMembersChange,
   composerRef,
   floatingRef,
+  addMenuItems,
 }: EntityComposerProps) {
   const [draft, setDraft] = useState("");
   const [cursorPos, setCursorPos] = useState(0);
@@ -469,6 +471,7 @@ export function EntityComposer({
                   label={attachmentsEnabled ? "Add files, mentions or references" : "Add mentions or references"}
                 />
                 <DropdownMenuContent align="start" side="top" onCloseAutoFocus={(event) => event.preventDefault()}>
+                  {addMenuItems}
                   {attachmentsEnabled && <AttachFilesItem onSelect={() => attachments.openFilePicker()} />}
                   <DropdownMenuItem onSelect={() => mentions.triggerMention()}>
                     <Icon icon={AtIcon} aria-hidden="true" />
@@ -480,45 +483,41 @@ export function EntityComposer({
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
-            ) : (
-              <>
-                {attachmentsEnabled && (
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    aria-label="Attach files"
-                    title="Attach files"
-                    onClick={() => attachments.openFilePicker()}
-                    className={iconBtnSize}
-                  >
-                    <Icon icon={Attachment01Icon} className={iconSize} aria-hidden="true" />
-                  </Button>
-                )}
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="ghost"
-                  aria-label="Mention person, agent, project, or space"
-                  title="Mention (@)"
-                  onClick={() => mentions.triggerMention()}
-                  className={iconBtnSize}
-                >
-                  <Icon icon={AtIcon} className={iconSize} aria-hidden="true" />
-                </Button>
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="ghost"
-                  aria-label="Reference channel"
-                  title="Reference channel (#)"
-                  onClick={() => mentions.triggerChannelReference()}
-                  className={iconBtnSize}
-                >
-                  <Icon icon={HashtagIcon} className={iconSize} aria-hidden="true" />
-                </Button>
-              </>
-            )}{" "}
+            ) : attachmentsEnabled ? (
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                aria-label="Attach files"
+                title="Attach files"
+                onClick={() => attachments.openFilePicker()}
+                className={iconBtnSize}
+              >
+                <Icon icon={Attachment01Icon} className={iconSize} aria-hidden="true" />
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              aria-label="Mention person, agent, project, or space"
+              title="Mention (@)"
+              onClick={() => mentions.triggerMention()}
+              className={iconBtnSize}
+            >
+              <Icon icon={AtIcon} className={iconSize} aria-hidden="true" />
+            </Button>
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              aria-label="Reference channel"
+              title="Reference channel (#)"
+              onClick={() => mentions.triggerChannelReference()}
+              className={iconBtnSize}
+            >
+              <Icon icon={HashtagIcon} className={iconSize} aria-hidden="true" />
+            </Button>
           </div>
           <Button
             type="button"

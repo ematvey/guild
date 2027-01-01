@@ -44,7 +44,11 @@ export function ChannelMessageHeader({
     <div className="flex flex-wrap items-baseline gap-x-2">
       <FadeText title={message.author_label} className="max-w-full text-left text-sm">
         {participantHandle ? (
-          <button type="button" className="font-semibold hover:underline" onClick={() => onMention(participantHandle)}>
+          <button
+            type="button"
+            className="font-semibold text-[color:var(--speaker,currentColor)] hover:underline"
+            onClick={() => onMention(participantHandle)}
+          >
             @{participantHandle}
           </button>
         ) : plainAuthor ? (
@@ -64,7 +68,7 @@ export function ChannelMessageHeader({
         )}
       </FadeText>
       <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
-        {system ? "System · " : participantHandle || message.author_profile_id ? "Agent · " : null}
+        {system ? "System · " : !participantHandle && message.author_profile_id ? "Agent · " : null}
         <time dateTime={message.created_at}>{formatMessageTime(message.created_at)}</time>
       </span>
     </div>
