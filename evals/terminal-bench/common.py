@@ -89,13 +89,7 @@ def build_container_prompt(
     role_note = (
         "You are solving a Terminal-Bench task as a single autonomous agent."
         if mode == "single"
-        else (
-            "You are solving a Terminal-Bench task as a Guild Swarm (Lead + Operator + Verifier). "
-            "The Lead should coordinate: delegate implementation/execution to the Operator via "
-            "`task_swarm_spawn_worker` and immediately end its turn (Guild wakes the Lead when the Operator finishes), "
-            "then spawn the Verifier to independently run checks inside the container before calling "
-            "`channel_task_update(task_id=..., status='done')`."
-        )
+        else "You are solving a Terminal-Bench task as a Guild Swarm. Follow your configured swarm role."
     )
     if harness == "guild":
         target_machine = f" on machine `{machine_id}`" if machine_id else ""
