@@ -235,7 +235,7 @@ func (m *SwarmMonitor) dispatchHumanRequests(ctx context.Context, events []Swarm
 // Explicit mentions and decision replies have their own recipients.
 func (m *SwarmMonitor) recoverTaskComments(ctx context.Context) error {
 	rows, err := m.store.pool.Query(ctx, `SELECT t.org_id::text,t.id::text,w.id::text,u.id::text,u.role='admin',
- c.id::text,c.author_label,c.body,c.created_at,c.swarm_message,c.metadata
+ c.id::text,c.author_label,c.body,c.created_at,c.swarm_message
  FROM channel_tasks t JOIN task_swarm_members w ON w.task_id=t.id AND w.supervisor_id IS NULL
  JOIN channel_task_comments c ON c.task_id=t.id AND c.created_at=t.updated_at
  JOIN users u ON u.id=c.author_user_id AND u.org_id=t.org_id
@@ -250,8 +250,7 @@ func (m *SwarmMonitor) recoverTaskComments(ctx context.Context) error {
 	events, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (SwarmDispatchEvent, error) {
 		c := TaskComment{Kind: "comment"}
 		e := SwarmDispatchEvent{TriggerMessage: &c, PostFinalText: true}
-		err := r.Scan(&e.OrgID, &e.TaskID, &e.MemberID, &e.CallerUserID, &e.CallerIsAdmin, &c.ID, &c.AuthorLabel, &c.Body, &c.CreatedAt, &c.SwarmMessage, &c.Metadata)
-		e.PostFinalText = !c.SwarmMessage || c.Metadata["swarm_targets"] != nil
+		err := r.Scan(&e.OrgID, &e.TaskID, &e.MemberID, &e.CallerUserID, &e.CallerIsAdmin, &c.ID, &c.AuthorLabel, &c.Body, &c.CreatedAt, &c.SwarmMessage)
 		c.TaskID = e.TaskID
 		c.AuthorUserID = &e.CallerUserID
 		return e, err

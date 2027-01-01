@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -121,7 +120,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		return
 	}
 	if !ok {
-		if msg != nil && d.deliverLive(ctx, ev.OrgID, task.ID, *member, *msg) {
+		if msg != nil && d.deliverLive(ctx, ev.OrgID, task.ID, *member, *msg, swarm.Members) {
 			return
 		}
 		marked, markErr := d.store.MarkSwarmMemberPendingWakeupWithCaller(ctx, ev.OrgID, ev.TaskID, member.ID, triggerNote, ev.CallerUserID, ev.CallerIsAdmin)
@@ -197,8 +196,17 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		}
 	}
 	b.WriteString("\n" + sharedWorkInstructions + "\n")
-	if msg != nil && msg.SwarmMessage && msg.AuthorUserID != nil && msg.Metadata["swarm_broadcast"] == true {
-		b.WriteString("This human message is shared with the team. Only act if the request concerns you. Do not change task state on someone else's behalf. Your final text stays in your thread. Use task_swarm_post with broadcast=true only if you have a useful answer for the team. Skip acknowledgments and standing-by replies.\n")
+	humanChat := msg != nil && msg.SwarmMessage && msg.AuthorUserID != nil
+	if !humanChat {
+		for _, c := range msgsToShow {
+			if c.SwarmMessage && c.AuthorUserID != nil {
+				fmt.Fprintf(&b, "You are @%s. %s Review the shared history for context. Do not answer old requests again.\n", member.Handle, sharedConversationGuidance)
+				break
+			}
+		}
+	}
+	if humanChat {
+		b.WriteString("If you choose to answer the human, your final text is delivered to them unless you already posted. Use task_swarm_post only to contact peers.\n")
 	}
 	if len(swarm.Members) > 0 {
 		b.WriteString("\nSwarm Roster:\n")
@@ -237,6 +245,9 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 			b.WriteString("\nTask activity, swarm conversation & your DMs:\n")
 		}
 		for _, c := range msgsToShow {
+			if humanChat && c.ID == msg.ID {
+				continue
+			}
 			speaker := c.AuthorLabel
 			if c.SenderHandle != "" {
 				speaker = "@" + c.SenderHandle
@@ -247,6 +258,9 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 			prefix := "[Card] "
 			if c.SwarmMessage {
 				prefix = "[Swarm] "
+				if c.AuthorUserID != nil {
+					prefix = "[Human in shared conversation to " + swarmAudience(c.AddressedHandles) + "] "
+				}
 			}
 			if c.RecipientHandle != "" {
 				prefix = fmt.Sprintf("[DM to @%s] ", c.RecipientHandle)
@@ -277,7 +291,9 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	if trigger := strings.TrimSpace(ev.TriggerSummary); trigger != "" {
 		fmt.Fprintf(&b, "\nTrigger:\n%s\n", trigger)
 	}
-	if ev.TriggerMessage != nil {
+	if humanChat {
+		b.WriteString("\n" + taskHumanMessage(*msg, member.Handle, swarm.Members) + "\n")
+	} else if ev.TriggerMessage != nil {
 		sender := ev.TriggerMessage.AuthorLabel
 		if ev.TriggerMessage.SenderHandle != "" {
 			sender = "@" + ev.TriggerMessage.SenderHandle
@@ -372,7 +388,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		}
 		replyBody = fmt.Sprintf("@%s failed: %s", member.Handle, conciseErr(msg))
 	} else {
-		replyBody = strings.TrimSpace(res.FinalText)
+		replyBody = swarmReply(res.FinalText)
 	}
 
 	// A tool-less harness can explicitly submit the same contract. Ordinary
@@ -680,7 +696,7 @@ func (d *AgentDispatcher) WakeSwarmPeersForMessage(ctx context.Context, orgID, t
 		}
 		go func(m TaskSwarmMember) {
 			if !addressed {
-				d.deliverLive(context.Background(), orgID, taskID, m, msg)
+				d.deliverLive(context.Background(), orgID, taskID, m, msg, swarm.Members)
 				return
 			}
 			d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{OrgID: orgID, TaskID: taskID, MemberID: m.ID, CallerUserID: callerUserID, CallerIsAdmin: callerIsAdmin, TriggerMessage: &msg, PostFinalText: !direct && !targeted && !broadcast})
@@ -692,39 +708,6 @@ func (d *AgentDispatcher) WakeSwarmPeersForMessage(ctx context.Context, orgID, t
 func (c TaskComment) includesPeer(id string) bool {
 	targets, targeted := c.Metadata["swarm_targets"].(map[string]any)
 	return !targeted || targets[id] != nil
-}
-
-// Explicit handles win. A unique opening name also supports "lead, why ..."
-// for a roster containing handles such as team-lead-1 and team-builder-1.
-func humanSwarmTargets(body string, members []TaskSwarmMember) []TaskSwarmMember {
-	if matches := matchSwarmMembersInBody(body, members); len(matches) > 0 {
-		return matches
-	}
-	words := strings.Fields(strings.ToLower(body))
-	if len(words) == 0 {
-		return nil
-	}
-	first := strings.TrimPrefix(strings.TrimRight(words[0], ",:!?"), "@")
-	if first == "" {
-		return nil
-	}
-	var found []TaskSwarmMember
-	for _, m := range members {
-		name := strings.ToLower(m.Handle)
-		base := name
-		if i := strings.LastIndexByte(name, '-'); i > 0 {
-			if _, err := strconv.Atoi(name[i+1:]); err == nil {
-				base = name[:i]
-			}
-		}
-		if first == name || first == base || strings.HasSuffix(base, "-"+first) || strings.HasSuffix(name, "-"+first) {
-			found = append(found, m)
-		}
-	}
-	if len(found) == 1 {
-		return found
-	}
-	return nil
 }
 
 // Addressing is public. Private messages never enter the shared snapshot.
@@ -765,7 +748,15 @@ func (d *AgentDispatcher) WithPeerDelivery(send func(context.Context, string, st
 	return d
 }
 
-func (d *AgentDispatcher) deliverLive(ctx context.Context, org, task string, m TaskSwarmMember, msg TaskComment) bool {
+func taskHumanMessage(msg TaskComment, self string, members []TaskSwarmMember) string {
+	handles := make([]string, 0, len(members))
+	for _, m := range members {
+		handles = append(handles, "@"+m.Handle)
+	}
+	return humanSwarmMessage(msg.AuthorLabel, msg.Body, self, strings.Join(handles, ", "), msg.AddressedHandles)
+}
+
+func (d *AgentDispatcher) deliverLive(ctx context.Context, org, task string, m TaskSwarmMember, msg TaskComment, members []TaskSwarmMember) bool {
 	if d.steerPeer == nil || m.Status != SwarmStatusWorking || m.ChatID == nil || msg.TaskID != task || msg.Kind != "comment" {
 		return false
 	}
@@ -790,5 +781,8 @@ func (d *AgentDispatcher) deliverLive(ctx context.Context, org, task string, m T
 		scope = "Direct message"
 	}
 	text := fmt.Sprintf("%s from %s [%s]: %s", scope, sender, msg.ID, msg.Body)
+	if msg.SwarmMessage && msg.AuthorUserID != nil {
+		text = taskHumanMessage(msg, m.Handle, members)
+	}
 	return d.steerPeer(ctx, *m.ChatID, text) == nil
 }

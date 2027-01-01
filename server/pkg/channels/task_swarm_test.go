@@ -375,7 +375,7 @@ func TestExplicitSwarmDelivery(t *testing.T) {
 	channels.NewHandler(store, func(next http.Handler) http.Handler { return next }, func(context.Context) (channels.Caller, bool) {
 		return channels.Caller{OrgID: orgID, UserID: aliceID}, true
 	}).RegisterRoutes(mux)
-	for _, body := range []string{"worker-2 why is the task still open?", "hello swarm."} {
+	for _, body := range []string{"@worker-2 why is the task still open?", "worker-2 why is the task still open?"} {
 		rr := httptest.NewRecorder()
 		mux.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/v1/tasks/"+task.ID+"/comments", strings.NewReader(`{"body":"`+body+`","swarm_message":true}`)))
 		if rr.Code != http.StatusCreated {
@@ -394,6 +394,57 @@ func TestExplicitSwarmDelivery(t *testing.T) {
 		t.Fatalf("unexpected wake %s", got)
 	}
 }
+
+func TestHumanGroupReplyOrSilence(t *testing.T) {
+	store, org, user, _, _, profile, channel, _ := setupTasksFixture(t)
+	ctx := context.Background()
+	task, err := store.CreateTask(ctx, org, user, false, channel, channels.CreateTaskInput{Title: "Review", Status: "in_progress"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"team-lead-1", "team-builder-1"} {
+		if _, err := store.AddSwarmMember(ctx, org, task.ID, channels.AddSwarmMemberInput{ProfileID: profile, Handle: name, Role: channels.SwarmRoleWorker}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mux := http.NewServeMux()
+	channels.NewHandler(store, func(h http.Handler) http.Handler { return h }, func(context.Context) (channels.Caller, bool) { return channels.Caller{OrgID: org, UserID: user}, true }).RegisterRoutes(mux)
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/v1/tasks/"+task.ID+"/comments", strings.NewReader(`{"body":"lead why is this open?","swarm_message":true}`)))
+	if rr.Code != http.StatusCreated {
+		t.Fatal(rr.Body.String())
+	}
+	state, err := store.GetTaskSwarm(ctx, org, user, false, task.ID)
+	if err != nil || len(state.Messages) != 1 {
+		t.Fatal(err)
+	}
+	runner := &recordingSwarmRunner{replyFn: func(call swarmRunCall) channels.HeadlessRunResult {
+		answer := "NO_REPLY"
+		if call.Metadata["swarm_handle"] == "team-lead-1" {
+			answer = "Waiting for verification."
+		}
+		return channels.HeadlessRunResult{Status: "completed", FinalText: answer}
+	}}
+	d := channels.NewAgentDispatcher(store, nil, runner, nil)
+	d.HandleTaskCommentMention(ctx, channels.TaskCommentTriggerEvent{OrgID: org, TaskID: task.ID, CallerUserID: user, Comment: state.Messages[0]})
+	waitForCount(t, runner, 2)
+	for _, call := range runner.snapshot() {
+		if !strings.Contains(call.Prompt, "Audience: Everyone") || !strings.Contains(call.Prompt, "You: @"+call.Metadata["swarm_handle"]) || strings.Count(call.Prompt, "lead why is this open?") != 1 {
+			t.Fatalf("wrong shared context: %s", call.Prompt)
+		}
+	}
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		state, err = store.GetTaskSwarm(ctx, org, user, false, task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(state.Messages) == 2 && state.Messages[1].Body == "Waiting for verification." && state.Members[0].Status != "working" && state.Members[1].Status != "working" {
+			return
+		}
+	}
+	t.Fatalf("unexpected conversation: %+v", state.Messages)
+}
+
 func TestWakeSwarmPeersIgnoresCodeMentionsAndRespectsMessagesInAnyColumn(t *testing.T) {
 	store, orgID, aliceID, _, _, profileID, channelID, _ := setupTasksFixture(t)
 	ctx := context.Background()

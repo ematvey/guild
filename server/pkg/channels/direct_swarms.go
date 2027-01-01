@@ -325,15 +325,18 @@ func (d *AgentDispatcher) runPendingPeers(org, id string) {
 
 func (d *AgentDispatcher) runDirectPeer(org, id, handle string) {
 	ctx := context.Background()
-	var caller, profileID, slug, instructions, pool, chat, roster, updates, team string
+	var caller, profileID, slug, instructions, pool, chat, team string
+	var roster []string
+	var updates []DirectPost
+	var initial bool
 	var seq int64
 	err := db.WithTx(ctx, d.store.pool, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `SELECT p.pending_by::text,p.profile_id::text,f.slug,i.instructions,i.machine_pool,COALESCE(p.chat_id::text,''),i.team_id::text,
- (SELECT string_agg('@'||handle,', ' ORDER BY handle) FROM swarm_peers WHERE instance_id=i.id),
- (SELECT coalesce(string_agg(author||': '||body,E'\n' ORDER BY id),'') FROM swarm_posts WHERE instance_id=i.id AND id>p.consumed),
- (SELECT max(id) FROM swarm_posts WHERE instance_id=i.id)
+ (SELECT array_agg(handle ORDER BY handle) FROM swarm_peers WHERE instance_id=i.id),
+ (SELECT json_agg(json_build_object('author',author,'body',body) ORDER BY id) FROM swarm_posts WHERE instance_id=i.id AND id>p.consumed),
+ (SELECT max(id) FROM swarm_posts WHERE instance_id=i.id),p.consumed=0
  FROM swarm_peers p JOIN swarm_instances i ON i.id=p.instance_id JOIN profiles f ON f.id=p.profile_id
- WHERE p.instance_id=$1 AND p.handle=$2 AND NOT p.running AND p.pending_by IS NOT NULL AND i.ended_at IS NULL AND f.org_id=$3 FOR UPDATE OF p`, id, handle, org).Scan(&caller, &profileID, &slug, &instructions, &pool, &chat, &team, &roster, &updates, &seq)
+ WHERE p.instance_id=$1 AND p.handle=$2 AND NOT p.running AND p.pending_by IS NOT NULL AND i.ended_at IS NULL AND f.org_id=$3 FOR UPDATE OF p`, id, handle, org).Scan(&caller, &profileID, &slug, &instructions, &pool, &chat, &team, &roster, &updates, &seq, &initial)
 		if err != nil {
 			return err
 		}
@@ -353,14 +356,14 @@ func (d *AgentDispatcher) runDirectPeer(org, id, handle string) {
 	} else {
 		meta["force_new_session"] = "true"
 	}
-	prompt := fmt.Sprintf("You are @%s in a team conversation. Participants: %s. Your final reply is shared with the team. Address a peer by @handle to wake them.\n%s\n%s\nNew messages:\n%s", handle, roster, swarmMessageGuidance, instructions, updates)
+	prompt := directSwarmPrompt(handle, roster, instructions, updates, initial)
 	body := "The sender no longer has access to this participant."
 	if d.store.inTeam(ctx, org, caller, team) && d.store.CanUserAccessProfile(ctx, org, caller, false, profileID, "") == nil {
 		res, runErr := d.runner.RunProfile(runtime.WithSwarmProfile(ctx, profileID), org, caller, slug, prompt, meta)
 		if crypto.IsUUID(res.ChatID) {
 			chat = res.ChatID
 		}
-		body = strings.TrimSpace(res.FinalText)
+		body = swarmReply(res.FinalText)
 		if runErr != nil || res.Status == "failed" || res.Status == "cancelled" {
 			body = "The turn did not complete."
 		}
@@ -383,4 +386,29 @@ func (d *AgentDispatcher) runDirectPeer(org, id, handle string) {
 	}
 	notifyWorkspaceSync(ctx, d.store.pool, org, "swarms", "")
 	d.runPendingPeers(org, id)
+}
+
+func directSwarmPrompt(handle string, roster []string, instructions string, updates []DirectPost, initial bool) string {
+	var b strings.Builder
+	participants := swarmAudience(roster)
+	fmt.Fprintf(&b, "You are @%s in a team conversation. Participants: %s. Your final reply is shared with the team. Address a peer by @handle to wake them.\n%s\n%s\n%s\nNew messages:\n", handle, participants, swarmMessageGuidance, sharedConversationGuidance, instructions)
+	for index, post := range updates {
+		agent := false
+		var targets []string
+		plain := stripMarkdownCode(post.Body)
+		for _, peer := range roster {
+			if post.Author == "@"+peer {
+				agent = true
+			}
+			if !(initial && index == 0) && bodyMentionsToken(plain, peer) {
+				targets = append(targets, peer)
+			}
+		}
+		if agent {
+			fmt.Fprintf(&b, "%s (agent): %s\n", post.Author, post.Body)
+		} else {
+			fmt.Fprintf(&b, "Sender: %s (human)\nAudience: %s\nMessage:\n%s\n", post.Author, swarmAudience(targets), post.Body)
+		}
+	}
+	return b.String()
 }

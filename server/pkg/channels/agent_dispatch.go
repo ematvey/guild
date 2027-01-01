@@ -1034,7 +1034,7 @@ func (d *AgentDispatcher) HandleTaskCommentMention(ctx context.Context, ev TaskC
 					continue
 				}
 				dispatched[m.ProfileID] = struct{}{}
-				go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{OrgID: ev.OrgID, TaskID: ev.TaskID, MemberID: m.ID, CallerUserID: ev.CallerUserID, CallerIsAdmin: ev.CallerIsAdmin, TriggerMessage: &ev.Comment, PostFinalText: !ev.Comment.SwarmMessage})
+				go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{OrgID: ev.OrgID, TaskID: ev.TaskID, MemberID: m.ID, CallerUserID: ev.CallerUserID, CallerIsAdmin: ev.CallerIsAdmin, TriggerMessage: &ev.Comment, PostFinalText: true})
 			}
 			d.dispatchCommentWorkflowRules(ctx, ev, dispatched)
 			return

@@ -448,7 +448,7 @@ func (s *Store) postTaskReply(ctx context.Context, orgID, userID string, isAdmin
 				return err
 			}
 			targets := map[string]string{}
-			for _, m := range humanSwarmTargets(trimmed, members) {
+			for _, m := range matchSwarmMembersInBody(trimmed, members) {
 				targets[m.ID] = m.Handle
 			}
 			if len(targets) > 0 {
