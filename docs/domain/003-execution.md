@@ -164,7 +164,7 @@ can add persistent teammates from the configured Profiles. Authorized
 Members can also add participants. A participant can use native Subagents
 for temporary work within its authority. A child does not join the roster.
 
-Active swarms lists accessible teams with a roster, including those waiting for messages. Each entry opens the linked Task.
+Active swarms lists accessible teams with at least two instances, including those waiting for messages. Each entry opens the linked Task.
 
 An ordinary Turn ends in idle. A participant remains reachable. A direct
 message or explicit mention wakes its recipient. Active teammates receive

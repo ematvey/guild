@@ -475,7 +475,7 @@ export function AgentsWorkspacePage({
   onOpenExecutors?: () => void;
 }) {
   const { tasks } = useAllTasks();
-  const activeSwarms = tasks.filter((t) => t.assignee_type === "swarm" && t.swarm_instance_slug && (t.swarm_total ?? 0) > 0);
+  const activeSwarms = tasks.filter((t) => t.assignee_type === "swarm" && t.swarm_instance_slug && (t.swarm_total ?? 0) >= 2);
   const isAdmin = role === "admin";
   const adminStore = useAdminProfiles();
   const workStore = useWorkProfiles();

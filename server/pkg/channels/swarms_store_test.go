@@ -236,7 +236,7 @@ func TestAgentSwarmsHTTPHandler(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/swarms", bytes.NewBufferString(`{"label":"No Lead Swarm"}`))
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("POST /api/v1/swarms without lead: expected 400, got %d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("POST /api/v1/swarms without participants: expected 400, got %d body=%s", rec.Code, rec.Body.String())
 	}
 
 	// POST /api/v1/swarms
@@ -285,7 +285,7 @@ func TestAgentSwarmsHTTPHandler(t *testing.T) {
 		t.Fatalf("GET /api/v1/swarms/{id}: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// PATCH /api/v1/swarms/{swarmID} updating label while preserving existing lead succeeds.
+	// PATCH /api/v1/swarms/{swarmID} updating label while preserving the roster succeeds.
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPatch, "/api/v1/swarms/"+swarmID, bytes.NewBufferString(`{"label":"QA Swarm v2"}`))
 	mux.ServeHTTP(rec, req)
@@ -347,8 +347,8 @@ func TestAgentSwarmsHTTPRequiresAdmin(t *testing.T) {
 
 	// Write endpoints require org admin (403 Forbidden for non-admin member).
 	createBody, _ := json.Marshal(map[string]any{
-		"label":           "Unauthorized Swarm",
-		"lead_profile_id": leadID,
+		"label":                   "Unauthorized Swarm",
+		"participant_profile_ids": []string{leadID, workerID},
 	})
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/swarms", bytes.NewReader(createBody)))
