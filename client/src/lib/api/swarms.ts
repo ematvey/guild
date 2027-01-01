@@ -1,5 +1,6 @@
 // Team Agent Swarms REST API client.
 
+import type { UpsertProfileInput } from "../../views/org/runtime/runtime-api";
 import { request } from "./request";
 
 export interface SwarmProfileSummary {
@@ -25,7 +26,6 @@ export interface AgentSwarm {
   participant_profile_ids: string[];
   participants: SwarmProfileSummary[];
   instructions: string;
-  max_turns: number;
   machine_pool?: string;
   next_instance_seq: number;
   created_at: string;
@@ -38,19 +38,20 @@ export interface CreateAgentSwarmInput {
   label: string;
   description?: string;
   participant_profile_ids?: string[];
+  new_participants?: UpsertProfileInput[];
   instructions?: string;
-  max_turns?: number;
   machine_pool?: string;
 }
 
 export interface UpdateAgentSwarmInput {
+  participant_updates?: Record<string, UpsertProfileInput>;
   team_id?: string;
   slug?: string;
   label?: string;
   description?: string;
   participant_profile_ids?: string[];
+  new_participants?: UpsertProfileInput[];
   instructions?: string;
-  max_turns?: number;
   machine_pool?: string;
 }
 

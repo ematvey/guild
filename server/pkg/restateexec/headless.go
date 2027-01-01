@@ -111,7 +111,7 @@ func isInternalRunSource(src string) bool {
 }
 
 func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slug, text string, attachments []string, unattended bool, metadata map[string]string, principal *runtime.PrincipalInfo) (*threads.TurnCommand, *runtime.ProfileRow, error) {
-	profile, err := a.Store.Runtime.GetProfileBySlug(ctx, org, slug)
+	profile, err := a.Store.Runtime.ResolveRunProfile(ctx, org, slug)
 	if err != nil {
 		return nil, nil, err
 	}

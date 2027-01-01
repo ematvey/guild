@@ -168,7 +168,11 @@ can add persistent teammates from the configured Profiles. Authorized
 Members can also add participants. A participant can use native Subagents
 for temporary work within its authority. A child does not join the roster.
 
-Active swarms lists accessible teams with at least two instances, including those waiting for messages. Each entry opens the linked Task.
+Active swarms lists accessible conversations, including those waiting for messages. Each entry opens the conversation and live roster. The linked Task opens separately. Adding a participant starts one more instance with its own handle and Thread. The template count stays unchanged.
+
+Task-linked swarm messages belong to the swarm conversation. Public peer coordination appears there, while direct messages remain private. Human Task comments, explicit agent updates, decisions and Task events appear on the Task. A mention links to the message in its own conversation.
+
+A Swarm template owns its member Profiles. Each has its own prompt, model and tool policy. Adding a copy of a standalone Profile copies its configuration and leaves its memory and conversations separate. Each participant uses a session scoped to that swarm run. Only standalone agents offer a persistent session across requests. Swarm execution has no turn budget.
 
 An ordinary Turn ends in idle. A participant remains reachable. A direct
 message or explicit mention wakes its recipient. Active teammates receive

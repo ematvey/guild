@@ -477,7 +477,7 @@ func (m *SwarmMonitor) reconcileUnadmittedClaim(ctx context.Context, c workingSw
 		note := strings.TrimSpace(pendingNote)
 		if note == "" {
 			if hadPendingWakeup {
-				note = "New swarm updates arrived while your previous turn was restarting. Review the latest Task Message Board messages and continue."
+				note = "New swarm updates arrived while your previous turn was restarting. Review the latest task and swarm messages and continue."
 			} else {
 				note = "Retrying swarm turn after server restart before turn admission."
 			}
@@ -615,7 +615,7 @@ func (m *SwarmMonitor) reconcileTerminalTurn(ctx context.Context, c workingSwarm
 	if hadPendingWakeup && updatedMember.Status == SwarmStatusIdle && m.dispatcher != nil {
 		note := strings.TrimSpace(pendingNote)
 		if note == "" {
-			note = "New swarm updates arrived while your previous turn was running. Review the latest Task Message Board messages and continue."
+			note = "New swarm updates arrived while your previous turn was running. Review the latest task and swarm messages and continue."
 		}
 		wakeupCallerUserID := c.callerUserID
 		wakeupCallerIsAdmin := c.callerIsAdmin
@@ -636,7 +636,7 @@ func (m *SwarmMonitor) reconcileTerminalTurn(ctx context.Context, c workingSwarm
 		parent, lerr := m.store.LookupSwarmMemberByID(ctx, c.member.OrgID, c.member.TaskID, c.member.SupervisorID)
 		if lerr == nil && parent != nil && parent.ID != c.member.ID &&
 			parent.Status != SwarmStatusPaused && parent.Status != SwarmStatusDone {
-			trigger := fmt.Sprintf("Worker @%s completed its turn (%s). Review its findings on the Task Message Board and continue.", c.member.Handle, status)
+			trigger := fmt.Sprintf("Worker @%s completed its turn (%s). Review its findings on the swarm conversation and continue.", c.member.Handle, status)
 			go m.dispatcher.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
 				OrgID:          c.member.OrgID,
 				TaskID:         c.member.TaskID,

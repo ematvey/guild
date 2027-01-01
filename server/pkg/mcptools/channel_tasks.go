@@ -303,7 +303,7 @@ func channelTaskToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "list_swarms",
-			Description: "List the organization's configured Agent Swarms (id, slug, label, description, participants, max_turns) so you can discover available swarms and assign multi-step tasks with assignee_type='swarm'.",
+			Description: "List the organization's configured Agent Swarms (id, slug, label, description, participants) so you can discover available swarms and assign multi-step tasks with assignee_type='swarm'.",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
@@ -505,7 +505,7 @@ func (h *Handler) callChannelTaskUpdate(ctx context.Context, actor *ActorIdentit
 		if err != nil {
 			return toolError(err.Error())
 		}
-		if m != nil && m.Role == channels.SwarmRoleWorker {
+		if m != nil && m.SupervisorID != "" {
 			return toolError("report task changes to your supervisor")
 		}
 	}

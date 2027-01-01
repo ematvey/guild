@@ -847,7 +847,7 @@ export function BoardSettingsPage({
                   {/* Swarms */}
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-medium text-muted-foreground">Swarms</span>
+                      <span className="text-xs font-medium text-muted-foreground">Swarm templates</span>
                       <span className="text-xs tabular-nums text-muted-foreground/70">
                         {boardDraft.member_swarm_ids.length}
                       </span>

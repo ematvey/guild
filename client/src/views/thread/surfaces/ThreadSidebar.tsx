@@ -37,6 +37,7 @@ import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { useAgentList } from "../../agents/agents-store";
 import { listBoards, type Board } from "../../../lib/api/boards";
 import type { ChannelTask } from "../../../lib/api/channel-tasks";
+import { activeSwarmRows } from "../../agents/active-swarms";
 import { listSwarms, type AgentSwarm } from "../../../lib/api/swarms";
 import { useAdminProfiles } from "../../org/runtime/profiles-store";
 import { useWorkProfiles } from "../work-profiles-store";
@@ -519,6 +520,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       window.removeEventListener("guild:swarms-changed", load);
     };
   }, [panelMode, syncedSwarms === null]);
+  const runs = panelMode === "agents" ? activeSwarmRows(sidebarSwarms, tasks) : [];
 
   const renderSidebarSurface = (mode: "chats" | "channels" | "projects") => (
     <SidebarSurface
@@ -578,6 +580,15 @@ export const ThreadSidebar = memo(function ThreadSidebar({
   const selectAttentionItem = useCallback(
     (itemKey: string, opts?: { keepMobileOpen?: boolean }) => {
       if (!opts?.keepMobileOpen) closeMobile();
+      const item = inboxItems.find((i) => i.key === itemKey);
+      if (item?.kind === "task" && item.mention?.swarm_message) {
+        pushRoute({
+          agentsPage: true,
+          agentsProfileId: "swarm:task:" + item.task.id,
+          hashTarget: decisionTarget(itemKey),
+        });
+        return;
+      }
       pushRoute({
         ...CHAT_ROOT,
         tab: "chats",
@@ -587,7 +598,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
         hashTarget: decisionTarget(itemKey),
       });
     },
-    [pushRoute, isMobile, onMobileOpenChange],
+    [pushRoute, isMobile, onMobileOpenChange, inboxItems],
   );
 
   const handleInboxKeyDown = useCallback(
@@ -840,6 +851,32 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       </div>
     ) : panelMode === "agents" ? (
       <div className="flex flex-col">
+        <section aria-label="Active swarms" className="mx-2 space-y-0.5 border-b border-border/50 py-2">
+          <h2 className="px-2 py-1 text-xs font-medium text-muted-foreground">Active swarms</h2>
+          {runs.length === 0 && <p className="px-2 py-1 text-xs text-muted-foreground">No active swarms</p>}
+          {runs.map((run) => {
+            const id = "swarm:" + run.route;
+            return (
+              <button
+                key={id}
+                type="button"
+                aria-current={route.agentsProfileId === id ? "page" : undefined}
+                onClick={() => openAgents(id)}
+                title={run.slug + " · " + run.detail}
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-sidebar-accent aria-[current=page]:bg-sidebar-accent"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`size-1.5 shrink-0 rounded-full ${run.working ? "bg-blue-500" : "bg-muted-foreground/50"}`}
+                />
+                <FadeText className="min-w-0 flex-1 whitespace-nowrap">{run.slug}</FadeText>
+                <span className="shrink-0 text-xs text-muted-foreground">
+                  {run.working ? run.working + " working" : run.idle}
+                </span>
+              </button>
+            );
+          })}
+        </section>
         <div className="space-y-0.5 px-2 py-2">
           <button
             type="button"
@@ -894,12 +931,12 @@ export const ThreadSidebar = memo(function ThreadSidebar({
         <div aria-hidden="true" className="mx-2 my-1 h-px bg-border/50" />
         <div className="space-y-0.5 px-2 py-2">
           <div className="flex h-7 items-center justify-between px-2">
-            <span className="text-xs font-medium text-muted-foreground">Swarms</span>
+            <span className="text-xs font-medium text-muted-foreground">Swarm templates</span>
             <button
               type="button"
               onClick={() => openAgents("swarm:new")}
-              title="New swarm"
-              aria-label="New swarm"
+              title="New swarm template"
+              aria-label="New swarm template"
               className="inline-flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
             >
               <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
@@ -916,7 +953,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
               }`}
             >
               <Icon icon={Add01Icon} className="size-3.5 shrink-0" aria-hidden="true" />
-              <FadeText className="min-w-0 flex-1 whitespace-nowrap">New swarm</FadeText>
+              <FadeText className="min-w-0 flex-1 whitespace-nowrap">New swarm template</FadeText>
             </button>
           ) : (
             sidebarSwarms.map((swarm) => {

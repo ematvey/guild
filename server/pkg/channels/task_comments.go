@@ -26,6 +26,7 @@ const (
 
 // TaskComment represents a human/agent comment, threaded reply, peer DM, or system activity event on a Task.
 type TaskComment struct {
+	SwarmMessage      bool           `json:"swarm_message,omitempty"`
 	ID                string         `json:"id"`
 	TaskID            string         `json:"task_id"`
 	Kind              string         `json:"kind"`
@@ -46,7 +47,7 @@ type TaskComment struct {
 const taskCommentColumns = `
 	id::text,
 	task_id::text,
-	kind,
+	kind, swarm_message,
 	author_user_id::text,
 	author_profile_id::text,
 	author_label,
@@ -67,7 +68,7 @@ func scanTaskComment(row pgx.Row) (TaskComment, error) {
 	err := row.Scan(
 		&c.ID,
 		&c.TaskID,
-		&c.Kind,
+		&c.Kind, &c.SwarmMessage,
 		&c.AuthorUserID,
 		&c.AuthorProfileID,
 		&c.AuthorLabel,
@@ -113,7 +114,7 @@ func taskStatusDisplayLabel(status string) string {
 const taskCommentSelectColumns = `
 	ctc.id::text,
 	ctc.task_id::text,
-	ctc.kind,
+	ctc.kind, ctc.swarm_message,
 	ctc.author_user_id::text,
 	ctc.author_profile_id::text,
 	CASE
@@ -170,19 +171,20 @@ func (s *Store) ListTaskComments(ctx context.Context, orgID, userID string, isAd
 	return s.ListTaskCommentsFiltered(ctx, orgID, userID, isAdmin, taskID, false)
 }
 
-// ListTaskCommentsFiltered returns comments and activity events for taskID; when includeDMs is true,
-// peer-to-peer agent DMs inside the task swarm are included alongside public board messages.
-func (s *Store) ListTaskCommentsFiltered(ctx context.Context, orgID, userID string, isAdmin bool, taskID string, includeDMs bool) ([]TaskComment, error) {
+// ListTaskCommentsFiltered keeps the legacy includeDMs argument for callers.
+// Only card comments and events belong in either timeline projection.
+func (s *Store) ListTaskCommentsFiltered(ctx context.Context, orgID, userID string, isAdmin bool, taskID string, _ bool) ([]TaskComment, error) {
 	if _, err := s.GetTaskByID(ctx, orgID, userID, isAdmin, taskID); err != nil {
 		return nil, err
 	}
-	query := `SELECT ` + taskCommentSelectColumns + taskCommentJoinChats + `
-		 WHERE ctc.org_id = $1 AND ctc.task_id = $2`
-	if !includeDMs {
-		query += ` AND ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = ''`
-	}
-	query += ` ORDER BY ctc.created_at ASC, ctc.id ASC`
-	rows, err := s.pool.Query(ctx, query, orgID, taskID)
+	return s.listPublicTaskPosts(ctx, orgID, taskID, false)
+}
+
+func (s *Store) listPublicTaskPosts(ctx context.Context, orgID, taskID string, swarm bool) ([]TaskComment, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+taskCommentSelectColumns+taskCommentJoinChats+`
+ WHERE ctc.org_id = $1 AND ctc.task_id = $2 AND ctc.swarm_message = $3
+ AND ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = ''
+ ORDER BY ctc.created_at ASC, ctc.id ASC`, orgID, taskID, swarm)
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +201,7 @@ func (s *Store) ListTaskCommentsFiltered(ctx context.Context, orgID, userID stri
 	return out, rows.Err()
 }
 
-// ListSwarmMessagesInternal returns recent messages on a task's Message Board, a specific reply thread,
+// ListSwarmMessagesInternal returns recent messages on the card and in the swarm conversation, a specific reply thread,
 // or DMs involving memberID (for agent MCP reads and dispatch context).
 func (s *Store) ListSwarmMessagesInternal(ctx context.Context, orgID, taskID, parentCommentID, memberID string, includeDMs bool, limit int) ([]TaskComment, error) {
 	if limit <= 0 || limit > 100 {
@@ -282,7 +284,7 @@ func (s *Store) ListSwarmMessagesInternal(ctx context.Context, orgID, taskID, pa
 }
 
 // ListSwarmMessagesAfterInternal returns the next contiguous batch of unread
-// task board messages and DMs involving memberID strictly after the given
+// card and swarm messages and DMs involving memberID strictly after the given
 // watermark, ordered ascending by created_at. Ties on the batch's boundary
 // timestamp are included together so advancing the watermark to the last
 // returned message's created_at never skips a sibling message with the same
@@ -384,6 +386,13 @@ func (s *Store) PostTaskCommentThreaded(ctx context.Context, orgID, userID strin
 // PostTaskReply binds an explicit decision to the question the Member saw.
 // A competing answer or replacement question rolls back the entire comment.
 func (s *Store) PostTaskReply(ctx context.Context, orgID, userID string, isAdmin bool, taskID, body, parentCommentID, assignmentID string) (TaskComment, error) {
+	return s.postTaskReply(ctx, orgID, userID, isAdmin, taskID, body, parentCommentID, assignmentID, false)
+}
+
+func (s *Store) postTaskReply(ctx context.Context, orgID, userID string, isAdmin bool, taskID, body, parentCommentID, assignmentID string, swarm bool) (TaskComment, error) {
+	if swarm && assignmentID != "" {
+		return TaskComment{}, errBadRequest("Decision answers belong on the task.")
+	}
 	if assignmentID != "" && (!crypto.IsUUID(assignmentID) || strings.TrimSpace(parentCommentID) == "") {
 		return TaskComment{}, errBadRequest("a decision requires an assignment and question")
 	}
@@ -423,14 +432,23 @@ func (s *Store) PostTaskReply(ctx context.Context, orgID, userID string, isAdmin
 			return err
 		}
 
+		if swarm {
+			var exists bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM task_swarm_members WHERE org_id=$1 AND task_id=$2 OFFSET 1)`, orgID, taskID).Scan(&exists); err != nil {
+				return err
+			}
+			if !exists {
+				return errBadRequest("This task has no swarm.")
+			}
+		}
 		if parentPtr != nil {
 			var parentExists bool
 			if err := tx.QueryRow(ctx,
 				`SELECT EXISTS (
 					SELECT 1 FROM channel_task_comments
-					WHERE id = $1::uuid AND org_id = $2::uuid AND task_id = $3::uuid
+					WHERE id = $1::uuid AND org_id = $2::uuid AND task_id = $3::uuid AND swarm_message=$4 AND recipient_member_id IS NULL AND COALESCE(recipient_handle,'')=''
 				)`,
-				*parentPtr, orgID, task.ID,
+				*parentPtr, orgID, task.ID, swarm,
 			).Scan(&parentExists); err != nil {
 				return err
 			}
@@ -447,10 +465,10 @@ func (s *Store) PostTaskReply(ctx context.Context, orgID, userID string, isAdmin
 		commentID := crypto.UUIDv7()
 		c, err := scanTaskComment(tx.QueryRow(ctx,
 			`INSERT INTO channel_task_comments (
-				id, org_id, task_id, kind, author_user_id, author_label, author_avatar_url, parent_comment_id, body
-			) VALUES ($1, $2, $3, 'comment', $4, $5, $6, $7, $8)
+				id, org_id, task_id, kind, author_user_id, author_label, author_avatar_url, parent_comment_id, body, swarm_message
+			) VALUES ($1, $2, $3, 'comment', $4, $5, $6, $7, $8, $9)
 			RETURNING `+taskCommentColumns,
-			commentID, orgID, taskID, userID, authorLabel, authorAvatar, parentPtr, trimmed,
+			commentID, orgID, taskID, userID, authorLabel, authorAvatar, parentPtr, trimmed, swarm,
 		))
 		if err != nil {
 			return err
@@ -483,7 +501,7 @@ func (s *Store) PostTaskReply(ctx context.Context, orgID, userID string, isAdmin
 	return created, nil
 }
 
-// PostSwarmMessageInput describes an agent post, threaded reply, or peer-to-peer DM on a Task Message Board.
+// PostSwarmMessageInput describes an agent post, threaded reply, or peer-to-peer DM in a swarm conversation.
 type PostSwarmMessageInput struct {
 	ProfileID         string
 	ProfileLabel      string
@@ -495,7 +513,22 @@ type PostSwarmMessageInput struct {
 	Body              string
 }
 
-// PostSwarmMessage inserts an agent-authored Task Message Board post, reply, or peer DM.
+// postParticipantReply routes automatic output using the roster at completion.
+// An individual may have added teammates during the turn.
+func (s *Store) postParticipantReply(ctx context.Context, orgID, taskID string, in PostSwarmMessageInput, meta map[string]any) (TaskComment, error) {
+	if in.SenderMemberID != "" {
+		var team bool
+		if err := s.pool.QueryRow(ctx, `SELECT coalesce(assignee_type='swarm',false) OR coalesce(swarm_instance_slug,'')<>'' OR EXISTS(SELECT 1 FROM task_swarm_members m WHERE m.task_id=t.id OFFSET 1) FROM channel_tasks t WHERE org_id=$1 AND id=$2`, orgID, taskID).Scan(&team); err != nil {
+			return TaskComment{}, err
+		}
+		if team {
+			return s.PostSwarmMessage(ctx, orgID, taskID, in)
+		}
+	}
+	return s.PostAgentTaskCommentWithSenderAndMetadata(ctx, orgID, taskID, in.ProfileID, in.ProfileLabel, in.SenderMemberID, in.SenderHandle, in.Body, meta)
+}
+
+// PostSwarmMessage inserts an agent-authored swarm conversation post, reply, or peer DM.
 func (s *Store) PostSwarmMessage(ctx context.Context, orgID, taskID string, in PostSwarmMessageInput) (TaskComment, error) {
 	trimmed := strings.TrimSpace(in.Body)
 	if trimmed == "" {
@@ -572,8 +605,8 @@ func (s *Store) PostSwarmMessage(ctx context.Context, orgID, taskID string, in P
 			`INSERT INTO channel_task_comments (
 				id, org_id, task_id, kind, author_profile_id, author_label,
 				parent_comment_id, sender_member_id, recipient_member_id,
-				sender_handle, recipient_handle, body
-			) VALUES ($1, $2, $3, 'comment', $4, $5, $6, $7, $8, $9, $10, $11)
+				sender_handle, recipient_handle, body, swarm_message
+			) VALUES ($1, $2, $3, 'comment', $4, $5, $6, $7, $8, $9, $10, $11, true)
 			RETURNING `+taskCommentColumns,
 			commentID, orgID, taskID, profIDPtr, label,
 			parentPtr, senderMemPtr, recipMemPtr,

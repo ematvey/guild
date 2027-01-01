@@ -1017,7 +1017,9 @@ export function ChannelBoardView({
           {swarms.length > 0 && (
             <>
               <DropdownMenuSeparator />
-              <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Swarms</DropdownMenuLabel>
+              <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+                Swarm templates
+              </DropdownMenuLabel>
               {swarms.map((s) => {
                 const selected = task.assignee_type === "swarm" && task.assignee_id === s.id;
                 const summary = formatSwarmSummary(s);

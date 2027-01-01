@@ -57,7 +57,8 @@ import { toast } from "sonner";
 import { HarnessIcon, formatHarnessName } from "../../components/HarnessIcon";
 import { trackDrag } from "../../lib/drag";
 import { listTeamExecutors, type HarnessHealthInfo, type TeamExecutor } from "../../lib/api/executors";
-import { SwarmConversation } from "./SwarmConversation";
+import { activeSwarmRows } from "./active-swarms";
+import { SwarmConversation, TaskConversation } from "./SwarmConversation";
 import { useAllTasks } from "../channels/channel-tasks-store";
 import { listSwarms, type AgentSwarm } from "../../lib/api/swarms";
 import {
@@ -475,10 +476,7 @@ export function AgentsWorkspacePage({
   onOpenChat: (chatId: string) => void;
   onOpenExecutors?: () => void;
 }) {
-  const { tasks } = useAllTasks();
-  const activeSwarms = tasks.filter(
-    (t) => t.assignee_type === "swarm" && t.swarm_instance_slug && (t.swarm_total ?? 0) >= 2,
-  );
+  const { tasks, loaded: tasksLoaded } = useAllTasks();
   const isAdmin = role === "admin";
   const adminStore = useAdminProfiles();
   const workStore = useWorkProfiles();
@@ -1082,6 +1080,31 @@ export function AgentsWorkspacePage({
   // =========================================================================
   // Swarm Detail / Create View
   // =========================================================================
+  const runs = activeSwarmRows(swarms, tasks);
+  if (swarmIdFromRoute?.startsWith("task:")) {
+    const task = tasks.find(
+      (t) => t.id === swarmIdFromRoute.slice(5) && t.assignee_type === "swarm" && t.swarm_instance_slug,
+    );
+    if (!task)
+      return (
+        <div className="p-6 text-sm text-muted-foreground">
+          <button onClick={() => handleSelectSwarm(null)}>Agents</button> ·{" "}
+          {tasksLoaded ? "Conversation unavailable" : "Loading swarm…"}
+        </div>
+      );
+    const template = swarms.find((s) => s.id === task.assignee_id);
+    return (
+      <TaskConversation
+        key={task.id + task.swarm_instance_slug}
+        task={task}
+        template={template}
+        onChat={onOpenChat}
+        onBack={() => handleSelectSwarm(null)}
+        onTask={onOpenTask}
+        onEdit={isAdmin && template ? () => handleSelectSwarm(template.id) : undefined}
+      />
+    );
+  }
   const direct = swarms.flatMap((swarm) => (swarm.instances ?? []).map((instance) => ({ swarm, instance })));
   if (swarmIdFromRoute?.startsWith("start:") || swarmIdFromRoute?.startsWith("run:")) {
     const active = direct.find(({ instance }) => instance.id === swarmIdFromRoute.slice(4));
@@ -1099,6 +1122,7 @@ export function AgentsWorkspacePage({
         key={swarmIdFromRoute}
         swarm={team}
         instance={active?.instance}
+        onEdit={isAdmin ? () => handleSelectSwarm(team.id) : undefined}
         onBack={() => handleSelectSwarm(null)}
         onStarted={(id) => handleSelectSwarm("run:" + id)}
         onTask={onOpenTask}
@@ -1118,7 +1142,8 @@ export function AgentsWorkspacePage({
         profiles={profiles}
         isAdmin={isAdmin}
         onBack={() => handleSelectSwarm(null)}
-        onOpenAgent={(agentId) => onSelectAgent(agentId)}
+        modelChoices={modelChoices}
+        integrations={integrations.map((i) => ({ value: i.name, label: i.name }))}
         onSaved={handleSwarmSaved}
         onDeleted={handleSwarmDeleted}
       />
@@ -1167,6 +1192,27 @@ export function AgentsWorkspacePage({
         </header>
 
         <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
+          {runs.length > 0 && (
+            <section aria-label="Active swarms" className="border-b border-border/50 py-2">
+              <h2 className="px-4 py-1 text-xs font-semibold text-muted-foreground">Active swarms</h2>
+              {runs.map((run) => (
+                <button
+                  key={run.route}
+                  onClick={() => handleSelectSwarm(run.route)}
+                  className="flex w-full items-center gap-3 px-4 py-2 text-left hover:bg-accent/50"
+                >
+                  <div className="min-w-0 flex-1">
+                    <FadeText className="text-sm font-medium">{run.slug}</FadeText>
+                    <FadeText className="text-xs text-muted-foreground">{run.detail}</FadeText>
+                  </div>
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    {run.total} members · {run.working ? run.working + " working" : run.idle}
+                  </span>
+                  <Icon icon={ArrowRight01Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                </button>
+              ))}
+            </section>
+          )}
           {!loaded && profiles.length === 0 ? (
             <div className="px-4 py-4">
               <SkeletonRows rows={4} />
@@ -1298,67 +1344,18 @@ export function AgentsWorkspacePage({
             </div>
           )}
 
-          {(direct.length > 0 || activeSwarms.length > 0) && (
-            <section aria-label="Active swarms" className="border-t border-border/50 py-2">
-              <h2 className="px-4 py-1 text-xs font-semibold text-muted-foreground">Active swarms</h2>
-              {direct.map(({ swarm, instance }) => (
-                <button
-                  key={instance.id}
-                  type="button"
-                  className="flex w-full items-center gap-3 px-4 py-2 text-left hover:bg-accent/50"
-                  onClick={() => handleSelectSwarm("run:" + instance.id)}
-                >
-                  <div className="min-w-0 flex-1">
-                    <FadeText className="text-sm font-medium">{instance.slug}</FadeText>
-                    <FadeText className="text-xs text-muted-foreground">
-                      {swarm.team_name} · {instance.posts[0]?.body}
-                    </FadeText>
-                  </div>
-                  <span className="shrink-0 text-xs text-muted-foreground">
-                    {instance.peers.length} members · {instance.peers.some((p) => p.working) ? "Working" : "Idle"}
-                  </span>
-                  <Icon icon={ArrowRight01Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                </button>
-              ))}
-              {activeSwarms.map((task) => (
-                <button
-                  type="button"
-                  key={task.id}
-                  onClick={() => onOpenTask(task.id)}
-                  className="flex w-full items-center gap-3 px-4 py-2 text-left hover:bg-accent/50"
-                >
-                  <div className="min-w-0 flex-1">
-                    <FadeText className="text-sm font-medium">{task.swarm_instance_slug}</FadeText>
-                    <FadeText className="text-xs text-muted-foreground">{task.title}</FadeText>
-                  </div>
-                  <span className="shrink-0 text-xs text-muted-foreground">
-                    {task.swarm_total} members ·{" "}
-                    {task.swarm_working
-                      ? `${task.swarm_working} working`
-                      : task.swarm_paused
-                        ? "Paused"
-                        : task.swarm_failed
-                          ? "Failed"
-                          : "Idle"}
-                  </span>
-                  <Icon icon={ArrowRight01Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                </button>
-              ))}
-            </section>
-          )}
-
           {/* Swarms section */}
           <div className="border-t border-border/50">
             <div className="flex items-center justify-between gap-2 px-4 py-2.5">
               <div className="flex items-center gap-1.5">
-                <h2 className="text-xs font-semibold text-muted-foreground">Swarms</h2>
+                <h2 className="text-xs font-semibold text-muted-foreground">Swarm templates</h2>
                 {isAdmin && (
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon"
-                    aria-label="New swarm"
-                    title="New swarm"
+                    aria-label="New swarm template"
+                    title="New swarm template"
                     onClick={() => handleSelectSwarm("new")}
                     className="size-6 text-muted-foreground hover:text-foreground"
                   >
@@ -1384,7 +1381,7 @@ export function AgentsWorkspacePage({
                       className="-ml-2 h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
                     >
                       <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
-                      New swarm
+                      New swarm template
                     </Button>
                   )}
                 </div>

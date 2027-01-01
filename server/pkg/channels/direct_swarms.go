@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/runtime"
 )
 
 // SwarmInstance is a team conversation. A task link conveys no additional access.
@@ -106,7 +107,7 @@ func (s *Store) VisibleSwarms(ctx context.Context, org, user string) ([]AgentSwa
 	return result, nil
 }
 
-func (h *Handler) startDirect(w http.ResponseWriter, r *http.Request)   { h.postDirect(w, r, true) }
+func (h *Handler) startDirect(w http.ResponseWriter, r *http.Request) { h.postDirect(w, r, true) }
 
 func (h *Handler) messageDirect(w http.ResponseWriter, r *http.Request) { h.postDirect(w, r, false) }
 
@@ -122,12 +123,23 @@ func (h *Handler) postDirect(w http.ResponseWriter, r *http.Request, start bool)
 	}
 	ctx := r.Context()
 	var in struct {
-		Body   string `json:"body"`
-		TaskID string `json:"task_id"`
+		Body      string `json:"body"`
+		TaskID    string `json:"task_id"`
+		ProfileID string `json:"add_profile_id"`
 	}
 	if decodeJSON(r, &in) != nil || strings.TrimSpace(in.Body) == "" {
 		writeError(w, errBadRequest("Enter a message."))
 		return
+	}
+	if in.ProfileID != "" {
+		if start || !crypto.IsUUID(in.ProfileID) {
+			writeError(w, errBadRequest("Choose a participant for an active swarm."))
+			return
+		}
+		if err := h.store.CanUserAccessProfile(ctx, c.OrgID, c.UserID, false, in.ProfileID, ""); err != nil {
+			writeError(w, err)
+			return
+		}
 	}
 	if in.TaskID != "" {
 		if _, err := h.store.GetTaskByID(ctx, c.OrgID, c.UserID, c.IsAdmin, in.TaskID); err != nil {
@@ -188,6 +200,29 @@ func (h *Handler) postDirect(w http.ResponseWriter, r *http.Request, start bool)
 		}
 		if in.TaskID != "" {
 			if _, err := tx.Exec(ctx, "UPDATE swarm_instances SET task_id=$2 WHERE id=$1", id, in.TaskID); err != nil {
+				return err
+			}
+		}
+		if in.ProfileID != "" {
+			// The instance lock serializes handle allocation with other additions and ending the run.
+			var slug string
+			if err := tx.QueryRow(ctx, "SELECT p.slug FROM profiles p JOIN agent_swarms s ON p.swarm_id=s.id JOIN swarm_instances i ON i.swarm_id=s.id WHERE p.id=$1 AND p.org_id=$2 AND i.id=$3 AND p.id=ANY(s.participant_profile_ids)", in.ProfileID, c.OrgID, id).Scan(&slug); err != nil {
+				if err == pgx.ErrNoRows {
+					return errBadRequest("Choose a member of this swarm template.")
+				}
+				return err
+			}
+			base := normalizeSwarmHandle(slug)
+			for n := 1; ; n++ {
+				handle := fmt.Sprintf("%s-%d", base, n)
+				tag, err := tx.Exec(ctx, "INSERT INTO swarm_peers(instance_id,handle,profile_id,pending_by) VALUES($1,$2,$3,$4) ON CONFLICT (instance_id,handle) DO NOTHING", id, handle, in.ProfileID, c.UserID)
+				if err != nil {
+					return err
+				}
+				if tag.RowsAffected() == 0 {
+					continue
+				}
+				_, err = tx.Exec(ctx, "INSERT INTO swarm_posts(instance_id,author,body) VALUES($1,$2,$3)", id, author, "@"+handle+" "+strings.TrimSpace(in.Body))
 				return err
 			}
 		}
@@ -268,15 +303,15 @@ func (d *AgentDispatcher) runPendingPeers(org, id string) {
 
 func (d *AgentDispatcher) runDirectPeer(org, id, handle string) {
 	ctx := context.Background()
-	var caller, slug, instructions, pool, chat, roster, updates, team string
+	var caller, profileID, slug, instructions, pool, chat, roster, updates, team string
 	var seq int64
 	err := db.WithTx(ctx, d.store.pool, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `SELECT p.pending_by::text,f.slug,i.instructions,i.machine_pool,COALESCE(p.chat_id::text,''),i.team_id::text,
+		err := tx.QueryRow(ctx, `SELECT p.pending_by::text,p.profile_id::text,f.slug,i.instructions,i.machine_pool,COALESCE(p.chat_id::text,''),i.team_id::text,
  (SELECT string_agg('@'||handle,', ' ORDER BY handle) FROM swarm_peers WHERE instance_id=i.id),
  (SELECT coalesce(string_agg(author||': '||body,E'\n' ORDER BY id),'') FROM swarm_posts WHERE instance_id=i.id AND id>p.consumed),
  (SELECT max(id) FROM swarm_posts WHERE instance_id=i.id)
  FROM swarm_peers p JOIN swarm_instances i ON i.id=p.instance_id JOIN profiles f ON f.id=p.profile_id
- WHERE p.instance_id=$1 AND p.handle=$2 AND NOT p.running AND p.pending_by IS NOT NULL AND i.ended_at IS NULL AND f.org_id=$3 FOR UPDATE OF p`, id, handle, org).Scan(&caller, &slug, &instructions, &pool, &chat, &team, &roster, &updates, &seq)
+ WHERE p.instance_id=$1 AND p.handle=$2 AND NOT p.running AND p.pending_by IS NOT NULL AND i.ended_at IS NULL AND f.org_id=$3 FOR UPDATE OF p`, id, handle, org).Scan(&caller, &profileID, &slug, &instructions, &pool, &chat, &team, &roster, &updates, &seq)
 		if err != nil {
 			return err
 		}
@@ -298,8 +333,8 @@ func (d *AgentDispatcher) runDirectPeer(org, id, handle string) {
 	}
 	prompt := fmt.Sprintf("You are @%s in a team conversation. Participants: %s. Your final reply is shared with the team. Address a peer by @handle to wake them.\n%s\nNew messages:\n%s", handle, roster, instructions, updates)
 	body := "The sender no longer has access to this participant."
-	if d.store.inTeam(ctx, org, caller, team) && d.store.CanUserAccessProfile(ctx, org, caller, false, "", slug) == nil {
-		res, runErr := d.runner.RunProfile(ctx, org, caller, slug, prompt, meta)
+	if d.store.inTeam(ctx, org, caller, team) && d.store.CanUserAccessProfile(ctx, org, caller, false, profileID, "") == nil {
+		res, runErr := d.runner.RunProfile(runtime.WithSwarmProfile(ctx, profileID), org, caller, slug, prompt, meta)
 		if crypto.IsUUID(res.ChatID) {
 			chat = res.ChatID
 		}

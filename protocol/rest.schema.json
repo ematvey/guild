@@ -2324,6 +2324,7 @@
             "additionalProperties": false,
             "required": ["comment_id", "author_label", "excerpt", "created_at"],
             "properties": {
+              "swarm_message": { "type": "boolean" },
               "comment_id": { "$ref": "#/$defs/Uuid" },
               "author_label": { "type": "string" },
               "excerpt": { "type": "string" },

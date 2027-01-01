@@ -544,7 +544,7 @@ func (s *Store) LookupProfile(ctx context.Context, orgID, profileID, profileSlug
 		).Scan(&p.ID, &p.Slug, &p.Label, &p.SessionMode, &p.SingletonChatID)
 	case profileSlug != "":
 		err = s.pool.QueryRow(ctx,
-			`SELECT id::text, slug, label, COALESCE(session_mode, 'per_task'), COALESCE(singleton_chat_id::text, '') FROM profiles WHERE org_id = $1 AND slug = $2`,
+			`SELECT id::text, slug, label, COALESCE(session_mode, 'per_task'), COALESCE(singleton_chat_id::text, '') FROM profiles WHERE org_id = $1 AND swarm_id IS NULL AND slug = $2`,
 			orgID, profileSlug,
 		).Scan(&p.ID, &p.Slug, &p.Label, &p.SessionMode, &p.SingletonChatID)
 	default:
@@ -931,6 +931,9 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 		if !crypto.IsUUID(*assigneeID) {
 			return nil, errBadRequest("invalid actor id")
 		}
+		if err := s.verifyOrgProfilesExist(ctx, orgID, []string{*assigneeID}); err != nil {
+			return nil, err
+		}
 		if !isAdmin && strings.TrimSpace(userID) != "" {
 			if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, *assigneeID, ""); err != nil {
 				return nil, err
@@ -946,7 +949,6 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 	var (
 		resolvedSwarm     *AgentSwarm
 		swarmInstanceSlug string
-		swarmMaxTurns     = defaultSwarmMaxTurns
 	)
 	if assigneeType != nil && *assigneeType == "swarm" && assigneeID != nil {
 		if crypto.IsUUID(*assigneeID) {
@@ -980,9 +982,6 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 		swarmInstanceSlug, err = s.NextSwarmInstanceSlug(ctx, orgID, resolvedSwarm.ID)
 		if err != nil {
 			return nil, err
-		}
-		if resolvedSwarm.MaxTurns > 0 {
-			swarmMaxTurns = resolvedSwarm.MaxTurns
 		}
 	}
 
@@ -1110,22 +1109,22 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 				task_number, task_key, title, description, status,
 				assignee_type, assignee_id, assignee_label,
 				parent_task_id, blocked_by_task_id, source_message_id, chat_id,
-				swarm_instance_slug, swarm_max_turns,
+				swarm_instance_slug,
 				position, created_by_user_id, created_by_label, owner_user_id, reviewer_user_id
 			) VALUES (
 				$1, $2, $3, $4, $5, $6, $7,
 				$8, $9, $10, $11, $12,
 				$13, $14, $15,
 				$16, $17, $18, $19,
-				$20, $21,
-				$22, $23, $24, $25, $26
+				$20,
+				$21, $22, $23, $24, $25
 			)
 			RETURNING `+channelTaskColumns,
 			taskID, orgID, targetBoardID, targetChannelID, targetProjectID, coordinatorProfileID, sourceChannelID,
 			taskNumber, taskKey, title, desc, status,
 			assigneeType, assigneeID, assigneeLabel,
 			parentTaskID, blockedByTaskID, sourceMessageID, chatID,
-			swarmInstanceSlug, swarmMaxTurns,
+			swarmInstanceSlug,
 			position, userID, createdByLabel, in.OwnerUserID, in.ReviewerUserID,
 		))
 		if err != nil {
@@ -1337,13 +1336,14 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 		resolvedSwarm           *AgentSwarm
 		updateSwarmInstanceSlug bool
 		newSwarmInstanceSlug    string
-		updateSwarmMaxTurns     bool
-		newSwarmMaxTurns        int
 	)
 	if updateAssignee {
 		if newAssigneeType != nil && *newAssigneeType == "profile" && newAssigneeID != nil {
 			if !crypto.IsUUID(*newAssigneeID) {
 				return nil, errBadRequest("invalid actor id")
+			}
+			if err := s.verifyOrgProfilesExist(ctx, orgID, []string{*newAssigneeID}); err != nil {
+				return nil, err
 			}
 			if !isAdmin && strings.TrimSpace(userID) != "" {
 				if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, *newAssigneeID, ""); err != nil {
@@ -1394,10 +1394,6 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 					return nil, err
 				}
 				updateSwarmInstanceSlug = true
-				if resolvedSwarm.MaxTurns > 0 {
-					newSwarmMaxTurns = resolvedSwarm.MaxTurns
-					updateSwarmMaxTurns = true
-				}
 			}
 		} else {
 			// Unassigned or reassigned to a non-swarm ('member' / 'profile'): clear swarm_instance_slug.
@@ -1553,9 +1549,8 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			     claimed_by_id = CASE WHEN $21::boolean THEN NULL ELSE claimed_by_id END,
 			     claimed_by_label = CASE WHEN $21::boolean THEN '' ELSE claimed_by_label END,
 			     swarm_instance_slug = CASE WHEN $24::boolean THEN $25 ELSE swarm_instance_slug END,
-			     swarm_max_turns = CASE WHEN $26::boolean THEN $27 ELSE swarm_max_turns END,
-			     owner_user_id = CASE WHEN $28::boolean THEN $29::uuid ELSE owner_user_id END,
-			     reviewer_user_id = CASE WHEN $30::boolean THEN $31::uuid ELSE reviewer_user_id END,
+			     owner_user_id = CASE WHEN $26::boolean THEN $27::uuid ELSE owner_user_id END,
+			     reviewer_user_id = CASE WHEN $28::boolean THEN $29::uuid ELSE reviewer_user_id END,
 			     claim_version = claim_version + 1,
 			     updated_at = now()
 			 WHERE id = $1
@@ -1577,7 +1572,6 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			requiredChannelID,
 			patch.ExpectedClaimVersion,
 			updateSwarmInstanceSlug, newSwarmInstanceSlug,
-			updateSwarmMaxTurns, newSwarmMaxTurns,
 			setOwner, patch.OwnerUserID, setReviewer, patch.ReviewerUserID,
 		))
 		if errors.Is(err, pgx.ErrNoRows) {

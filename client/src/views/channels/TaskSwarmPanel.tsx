@@ -487,7 +487,6 @@ export function TaskSwarmRoster({
             <span className="shrink-0 tabular-nums text-muted-foreground/75">
               {" · "}
               {swarm?.paused ? "paused" : `${activeCount} active`}
-              {swarm && swarm.max_turns > 0 ? ` · ${swarm.total_turns}/${swarm.max_turns} turns` : ""}
             </span>
           ) : assignedAgentLabel ? (
             <span className="shrink-0 tabular-nums text-muted-foreground/75">
@@ -527,7 +526,7 @@ export function TaskSwarmRoster({
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="max-h-64 w-56 overflow-y-auto">
                 <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
-                  Spawn agent onto task
+                  Add participant
                 </DropdownMenuLabel>
                 {profiles.map((p) => (
                   <DropdownMenuItem

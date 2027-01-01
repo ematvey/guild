@@ -79,7 +79,7 @@ func TestAgentSwarmsCRUDHydrationAndSlugUniqueness(t *testing.T) {
 	if created.NextInstanceSeq != 0 {
 		t.Fatalf("expected next_instance_seq=0, got %d", created.NextInstanceSeq)
 	}
-	if len(created.ParticipantProfileIDs) != 4 || created.ParticipantProfileIDs[3] != workerID || created.ParticipantProfileIDs[1] != workerID || created.ParticipantProfileIDs[2] != reviewerID {
+	if len(created.ParticipantProfileIDs) != 4 || created.ParticipantProfileIDs[3] != created.ParticipantProfileIDs[1] || created.ParticipantProfileIDs[1] == workerID || created.ParticipantProfileIDs[2] == reviewerID {
 		t.Fatalf("expected ordered participant IDs, got %v", created.ParticipantProfileIDs)
 	}
 	if len(created.Participants) != 4 {
@@ -136,7 +136,13 @@ func TestAgentSwarmsCRUDHydrationAndSlugUniqueness(t *testing.T) {
 		t.Fatalf("expected id %s, got %s", created.ID, bySlug.ID)
 	}
 
-	// Update label, lead, participants, max_turns, and machine_pool.
+	execSQL(`UPDATE agent_swarms SET max_turns = 1 WHERE id = $1`, created.ID)
+	legacy, err := store.GetAgentSwarm(ctx, orgID, created.ID)
+	if err != nil || legacy.MaxTurns != 0 {
+		t.Fatalf("expected unbounded swarm despite persisted limit, got %+v, err %v", legacy, err)
+	}
+
+	// Update the configuration and ignore a legacy turn limit.
 	newLabel := "Core Delivery Swarm"
 	newMaxTurns := 45
 	newPool := "ml-pool"
@@ -150,7 +156,7 @@ func TestAgentSwarmsCRUDHydrationAndSlugUniqueness(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpdateAgentSwarm: %v", err)
 	}
-	if updated.Label != newLabel || updated.MaxTurns != 45 || updated.MachinePool != "ml-pool" {
+	if updated.Label != newLabel || updated.MaxTurns != 0 || updated.MachinePool != "ml-pool" {
 		t.Fatalf("unexpected updated swarm: %+v", updated)
 	}
 	emptyPool := ""
@@ -163,7 +169,7 @@ func TestAgentSwarmsCRUDHydrationAndSlugUniqueness(t *testing.T) {
 	if clearedPool.MachinePool != "" {
 		t.Fatalf("expected cleared machine_pool '', got %q", clearedPool.MachinePool)
 	}
-	if len(updated.Participants) != 2 || updated.Participants[0].ID != reviewerID {
+	if len(updated.Participants) != 2 || updated.Participants[0].ID == reviewerID || updated.Participants[0].Label != "Code Reviewer" {
 		t.Fatalf("unexpected updated participants: %+v", updated.Participants)
 	}
 
@@ -448,7 +454,19 @@ func TestDirectSwarmTeamBoundary(t *testing.T) {
 	if runner.count() != 3 || runner.snapshot()[2].Metadata["swarm_handle"] != "swarm-lead-2" {
 		t.Fatal("wrong target")
 	}
+	post("swarm-instances/"+id+"/messages", `{"body":"Review","add_profile_id":"`+profile+`"}`, 400)
+	add := `{"body":"Review the conversation","add_profile_id":"` + sw.ParticipantProfileIDs[0] + `"}`
+	post("swarm-instances/"+id+"/messages", add, 202)
+	wait(7)
+	if runner.count() != 4 || runner.snapshot()[3].Metadata["swarm_handle"] != "swarm-lead-3" {
+		t.Fatal("new participant did not start independently")
+	}
+	original, err := store.GetAgentSwarm(ctx, org, sw.ID)
+	if err != nil || len(original.Participants) != 2 {
+		t.Fatal("live addition changed the template")
+	}
 	exec("DELETE FROM team_members WHERE team_id=$1", team)
+	post("swarm-instances/"+id+"/messages", add, 404)
 	list, e := store.VisibleSwarms(ctx, org, user)
 	if e != nil || len(list) != 1 || len(list[0].Instances) != 0 {
 		t.Fatal("revoked team conversation visible")

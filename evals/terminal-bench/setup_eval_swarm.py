@@ -265,7 +265,6 @@ def provision(
                 "Solve Terminal-Bench tasks inside the provided Docker container using `docker exec`. "
                 "Work together on the shared task and communicate directly with teammates."
             ),
-            "max_turns": 0,
             "machine_pool": machine_pool,
         },
     )
@@ -283,7 +282,6 @@ def provision(
                 "Solve Terminal-Bench tasks inside the provided Docker container using `machine_list` + `machine_exec`. "
                 "Work together on the shared task and communicate directly with teammates."
             ),
-            "max_turns": 0,
             "machine_pool": machine_pool,
         },
     )

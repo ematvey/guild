@@ -9,7 +9,7 @@ import (
 	"guild.dev/server/pkg/crypto"
 )
 
-// TaskSwarmStore is the narrow Design A Swarm Roster + Task Message Board boundary
+// TaskSwarmStore is the narrow Design A Swarm Roster + swarm conversation boundary
 // implemented by channels.Store.
 type TaskSwarmStore interface {
 	AskDecision(context.Context, string, string, string, string, string) (string, error)
@@ -96,7 +96,7 @@ func taskSwarmToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "task_swarm_post",
-			Description: "Post a message on a Task's Message Board, reply to a specific post (parent_comment_id), or send a direct peer-to-peer DM to another swarm member (to_handle). Automatically wakes @mentioned peers or the DM recipient.",
+			Description: "Post in the swarm conversation (use task_comment_post for card updates), reply to a specific post (parent_comment_id), or send a direct peer-to-peer DM to another swarm member (to_handle). Automatically wakes @mentioned peers or the DM recipient.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"task_id", "body"},
@@ -111,7 +111,7 @@ func taskSwarmToolDefinitions() []toolDefinition {
 					},
 					"parent_comment_id": map[string]any{
 						"type":        "string",
-						"description": "Optional comment UUID to reply in-thread on the Task Message Board.",
+						"description": "Optional comment UUID to reply in the swarm conversation.",
 					},
 					"to_handle": map[string]any{
 						"type":        "string",
@@ -122,7 +122,7 @@ func taskSwarmToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "task_swarm_read",
-			Description: "Read recent messages from a Task's Message Board, a specific reply thread, or peer DMs involving you.",
+			Description: "Read recent messages from the task card and swarm conversation, a specific reply thread, or peer DMs involving you.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"task_id"},

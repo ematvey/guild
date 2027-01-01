@@ -25,7 +25,6 @@ const (
 	SwarmStatusDone    = "done"
 	SwarmStatusFailed  = "failed"
 
-	defaultSwarmMaxTurns      = 0 // 0 = unbounded unless explicitly configured
 	maxSwarmThreadTitleRunes  = 160
 	swarmThreadTitleSeparator = " · "
 )
@@ -77,9 +76,10 @@ type TaskSwarmState struct {
 	Review     json.RawMessage   `json:"review,omitempty"`
 	TaskID     string            `json:"task_id"`
 	Paused     bool              `json:"paused"`
-	MaxTurns   int               `json:"max_turns"`
+	MaxTurns   int               `json:"max_turns"` // Deprecated: ignored on input, always zero on output.
 	TotalTurns int               `json:"total_turns"`
 	DMCount    int               `json:"dm_count"`
+	Messages   []TaskComment     `json:"messages"`
 	Members    []TaskSwarmMember `json:"members"`
 }
 
@@ -245,6 +245,10 @@ func (s *Store) GetTaskSwarm(ctx context.Context, orgID, userID string, isAdmin 
 	if err != nil {
 		return TaskSwarmState{}, err
 	}
+	state.Messages, err = s.listPublicTaskPosts(ctx, orgID, taskID, true)
+	if err != nil {
+		return TaskSwarmState{}, err
+	}
 	if s.CheckTaskWritePermission(ctx, orgID, userID, isAdmin, task) == nil {
 		if err := s.loadSwarmReview(ctx, orgID, taskID, userID, &state); err != nil {
 			return TaskSwarmState{}, err
@@ -257,16 +261,15 @@ func (s *Store) GetTaskSwarm(ctx context.Context, orgID, userID string, isAdmin 
 // (for internal agent dispatch and MCP tools that already authorized the task).
 func (s *Store) GetTaskSwarmInternal(ctx context.Context, orgID, taskID string) (TaskSwarmState, error) {
 	state := TaskSwarmState{
-		TaskID:   taskID,
-		MaxTurns: defaultSwarmMaxTurns,
-		Members:  make([]TaskSwarmMember, 0),
+		TaskID:  taskID,
+		Members: make([]TaskSwarmMember, 0),
 	}
 	if err := s.pool.QueryRow(ctx,
-		`SELECT swarm_paused, swarm_max_turns, `+workSnapshotSQL+`, `+artifactSnapshotSQL+`
+		`SELECT swarm_paused, `+workSnapshotSQL+`, `+artifactSnapshotSQL+`
 		 FROM channel_tasks
 		 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
 		taskID, orgID,
-	).Scan(&state.Paused, &state.MaxTurns, &state.WorkItems, &state.Artifacts); err != nil {
+	).Scan(&state.Paused, &state.WorkItems, &state.Artifacts); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return TaskSwarmState{}, errNotFound("no such task")
 		}
@@ -485,6 +488,18 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 			return err
 		}
 
+		var validProfile bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (
+   SELECT FROM profiles p WHERE p.org_id=$1 AND p.id=$2 AND (
+    p.swarm_id IS NULL OR EXISTS (
+     SELECT FROM channel_tasks t JOIN agent_swarms sw ON sw.id=p.swarm_id
+     WHERE t.id=$3 AND t.assignee_type='swarm' AND t.assignee_id=sw.id AND p.id=ANY(sw.participant_profile_ids)
+    )))`, orgID, prof.ID, taskID).Scan(&validProfile); err != nil {
+			return err
+		}
+		if !validProfile {
+			return errBadRequest("Participant does not belong to this task's swarm.")
+		}
 		if in.initialTeam != nil {
 			if len(in.initialTeam.Participants) != len(in.initialTeam.ParticipantProfileIDs) {
 				return errBadRequest("missing swarm participant profile")
@@ -1491,7 +1506,7 @@ func (s *Store) SetTaskSwarmPausedWithWakeups(ctx context.Context, orgID, userID
 		}
 	}
 
-	state, err := s.GetTaskSwarmInternal(ctx, orgID, taskID)
+	state, err := s.GetTaskSwarm(ctx, orgID, userID, isAdmin, taskID)
 	return state, wakeups, err
 }
 

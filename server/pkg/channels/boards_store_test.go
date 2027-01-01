@@ -139,8 +139,15 @@ func TestBoardsCRUDHydrationAndFiltering(t *testing.T) {
 		t.Fatalf("ListBoards unfiltered: len=%d err=%v", len(allBoards), err)
 	}
 
-	// ListBoards filtered by workerID finds created board via swarm membership.
-	filteredBySwarmMember, err := store.ListBoards(ctx, orgID, workerID)
+	// Only the template copy is a board member.
+	if rows, err := store.ListBoards(ctx, orgID, workerID); err != nil || len(rows) != 0 {
+		t.Fatalf("source agent inherited board access: %v", err)
+	}
+	sw, err := store.GetAgentSwarm(ctx, orgID, swarmID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filteredBySwarmMember, err := store.ListBoards(ctx, orgID, sw.ParticipantProfileIDs[1])
 	if err != nil || len(filteredBySwarmMember) != 1 || filteredBySwarmMember[0].ID != created.ID {
 		t.Fatalf("ListBoards filter by swarm participant: got=%+v err=%v", filteredBySwarmMember, err)
 	}

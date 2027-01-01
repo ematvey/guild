@@ -1145,10 +1145,6 @@ func NewApp(
 		if err != nil {
 			return nil, false, err
 		}
-		commentsWithDMs, err := channelsStore.ListTaskCommentsFiltered(ctx, orgID, userID, isAdmin, taskID, true)
-		if err != nil {
-			return nil, false, err
-		}
 		swarmState, err := channelsStore.GetTaskSwarm(ctx, orgID, userID, isAdmin, taskID)
 		if err != nil {
 			return nil, false, err
@@ -1156,7 +1152,7 @@ func NewApp(
 		raw, err := json.Marshal(map[string]any{
 			"task_id":           taskID,
 			"comments":          comments,
-			"comments_with_dms": commentsWithDMs,
+			"comments_with_dms": comments,
 			"swarm":             swarmState,
 		})
 		if err != nil {

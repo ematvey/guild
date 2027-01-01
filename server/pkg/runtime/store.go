@@ -507,7 +507,7 @@ func (s *Store) EnsureBuiltinHarnesses(ctx context.Context, orgID *string, defau
 // ============================================================================
 
 const profileSelectCols = `
-	sponsor_id::text, COALESCE((SELECT NULLIF(btrim(u.display_name),'') FROM users u
+	swarm_id::text, sponsor_id::text, COALESCE((SELECT NULLIF(btrim(u.display_name),'') FROM users u
 	WHERE u.id=profiles.sponsor_id AND u.org_id=profiles.org_id AND u.active),''),
 	id::text, org_id::text, slug, label, description, harness_id::text,
 	model_route, system_prompt, mcp_policy, egress_profile,
@@ -523,7 +523,7 @@ func scanProfileRow(row pgx.Row) (*ProfileRow, error) {
 	var p ProfileRow
 	var mcpRaw, egressRaw, subRaw []byte
 	err := row.Scan(
-		&p.SponsorID, &p.SponsorName,
+		&p.SwarmID, &p.SponsorID, &p.SponsorName,
 		&p.ID, &p.OrgID, &p.Slug, &p.Label, &p.Description, &p.HarnessID,
 		&p.ModelRoute, &p.SystemPrompt, &mcpRaw, &egressRaw,
 		&subRaw, &p.AllowedTeams, &p.DefaultSpaceIDs,
@@ -573,7 +573,7 @@ func (s *Store) ListProfiles(ctx context.Context, orgID string, workOnly bool) (
 	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
 		SELECT %s
 		FROM profiles
-		WHERE org_id = $1::uuid %s
+		WHERE org_id = $1::uuid AND swarm_id IS NULL %s
 		ORDER BY is_default_thread DESC, label ASC, slug ASC
 	`, profileSelectCols, workClause), orgID)
 	if err != nil {
@@ -617,7 +617,7 @@ func (s *Store) GetProfileByID(ctx context.Context, id string) (*ProfileRow, err
 // GetProfileBySlug loads one profile in orgID by unique slug.
 func (s *Store) GetProfileBySlug(ctx context.Context, orgID, slug string) (*ProfileRow, error) {
 	p, err := scanProfileRow(s.pool.QueryRow(ctx, fmt.Sprintf(`
-		SELECT %s FROM profiles WHERE org_id = $1::uuid AND slug = $2
+		SELECT %s FROM profiles WHERE org_id = $1::uuid AND swarm_id IS NULL AND slug = $2
 	`, profileSelectCols), orgID, strings.TrimSpace(slug)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound("no such profile")
@@ -629,7 +629,7 @@ func (s *Store) GetProfileBySlug(ctx context.Context, orgID, slug string) (*Prof
 func (s *Store) GetDefaultThreadProfile(ctx context.Context, orgID string) (*ProfileRow, error) {
 	p, err := scanProfileRow(s.pool.QueryRow(ctx, fmt.Sprintf(`
 		SELECT %s FROM profiles
-		WHERE org_id = $1::uuid
+		WHERE org_id = $1::uuid AND swarm_id IS NULL
 		ORDER BY is_default_thread DESC, available_in_work DESC, created_at ASC
 		LIMIT 1
 	`, profileSelectCols), orgID))
@@ -643,7 +643,7 @@ func (s *Store) GetDefaultThreadProfile(ctx context.Context, orgID string) (*Pro
 func (s *Store) GetDefaultRoutineProfile(ctx context.Context, orgID string) (*ProfileRow, error) {
 	p, err := scanProfileRow(s.pool.QueryRow(ctx, fmt.Sprintf(`
 		SELECT %s FROM profiles
-		WHERE org_id = $1::uuid
+		WHERE org_id = $1::uuid AND swarm_id IS NULL
 		ORDER BY is_default_routine DESC, is_default_thread DESC, created_at ASC
 		LIMIT 1
 	`, profileSelectCols), orgID))
@@ -655,8 +655,40 @@ func (s *Store) GetDefaultRoutineProfile(ctx context.Context, orgID string) (*Pr
 
 // UpsertProfile inserts a new Profile or updates an existing one (bumping revision monotonically).
 func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, error) {
+	in.SwarmID = nil
+	return s.upsertProfile(ctx, nil, in)
+}
+
+// CreateSwarmProfile stores a new participant in the same transaction as its template.
+func (s *Store) CreateSwarmProfile(ctx context.Context, tx pgx.Tx, orgID, swarmID string, in ProfileRow) (*ProfileRow, error) {
+	in.ID, in.OrgID, in.SwarmID = crypto.UUIDv7(), orgID, &swarmID
+	return s.upsertProfile(ctx, tx, in)
+}
+
+// UpdateSwarmProfile saves a template member alongside the template in one transaction.
+func (s *Store) UpdateSwarmProfile(ctx context.Context, tx pgx.Tx, orgID, swarmID, id string, in ProfileRow) error {
+	if !crypto.IsUUID(id) {
+		return ErrBadRequest("Invalid template member.")
+	}
+	var owner string
+	if err := tx.QueryRow(ctx, "SELECT swarm_id::text FROM profiles WHERE id=$1 AND org_id=$2 AND swarm_id=$3 FOR UPDATE", id, orgID, swarmID).Scan(&owner); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrBadRequest("Choose a member of this template.")
+		}
+		return err
+	}
+	in.ID, in.OrgID, in.SwarmID = id, orgID, &owner
+	_, err := s.upsertProfile(ctx, tx, in)
+	return err
+}
+
+func (s *Store) upsertProfile(ctx context.Context, outer pgx.Tx, in ProfileRow) (*ProfileRow, error) {
+	var q db.Querier = s.pool
+	if outer != nil {
+		q = outer
+	}
 	if strings.TrimSpace(in.HarnessID) == "" {
-		harness, err := scanHarnessRow(s.pool.QueryRow(ctx, fmt.Sprintf(`
+		harness, err := scanHarnessRow(q.QueryRow(ctx, fmt.Sprintf(`
 			SELECT %s FROM harnesses
 			WHERE slug = 'general' AND builtin AND enabled AND (org_id = $1::uuid OR org_id IS NULL)
 			ORDER BY (org_id IS NOT NULL) DESC LIMIT 1
@@ -767,7 +799,7 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 	}
 
 	var out *ProfileRow
-	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+	save := func(tx pgx.Tx) error {
 		var harnessEnabled bool
 		hErr := tx.QueryRow(ctx,
 			`SELECT enabled FROM harnesses WHERE id = $1::uuid AND (org_id IS NULL OR org_id = $2::uuid)`,
@@ -782,7 +814,7 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 		var existingID, existingHarnessID string
 		if callerSuppliedID {
 			var ownerOrgID string
-			qerr := tx.QueryRow(ctx, `SELECT org_id::text, harness_id::text FROM profiles WHERE id = $1::uuid`, in.ID).Scan(&ownerOrgID, &existingHarnessID)
+			qerr := tx.QueryRow(ctx, `SELECT org_id::text, harness_id::text, swarm_id::text FROM profiles WHERE id = $1::uuid FOR UPDATE`, in.ID).Scan(&ownerOrgID, &existingHarnessID, &in.SwarmID)
 			if qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
 				return qerr
 			}
@@ -795,8 +827,8 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 			// Reject renaming or inserting a profile with a slug already owned by another profile in this org.
 			var slugOwnerID string
 			serr := tx.QueryRow(ctx,
-				`SELECT id::text FROM profiles WHERE org_id = $1::uuid AND slug = $2 AND id <> $3::uuid LIMIT 1`,
-				in.OrgID, in.Slug, in.ID,
+				`SELECT id::text FROM profiles WHERE org_id = $1::uuid AND slug = $2 AND id <> $3::uuid AND swarm_id IS NOT DISTINCT FROM $4::uuid LIMIT 1`,
+				in.OrgID, in.Slug, in.ID, in.SwarmID,
 			).Scan(&slugOwnerID)
 			if serr != nil && !errors.Is(serr, pgx.ErrNoRows) {
 				return serr
@@ -806,7 +838,7 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 			}
 		} else {
 			qerr := tx.QueryRow(ctx,
-				`SELECT id::text, harness_id::text FROM profiles WHERE org_id = $1::uuid AND slug = $2 LIMIT 1`,
+				`SELECT id::text, harness_id::text FROM profiles WHERE org_id = $1::uuid AND slug = $2 AND swarm_id IS NULL LIMIT 1`,
 				in.OrgID, in.Slug,
 			).Scan(&existingID, &existingHarnessID)
 			if qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
@@ -839,6 +871,10 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 			targetID = existingID
 		}
 
+		if in.SwarmID != nil {
+			in.IsDefaultThread, in.IsDefaultRoutine, in.AvailableInWork = false, false, false
+			in.SessionMode, in.SingletonChatID = "per_task", nil
+		}
 		if in.IsDefaultThread {
 			if _, err := tx.Exec(ctx,
 				`UPDATE profiles SET is_default_thread = false WHERE org_id = $1::uuid AND id <> $2::uuid AND is_default_thread = true`,
@@ -904,6 +940,10 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 				}
 				return err
 			}
+			if in.SwarmID != nil {
+				payload, _ := json.Marshal(map[string]string{"org_id": in.OrgID, "resource": "swarms", "entity_id": *in.SwarmID})
+				return db.Notify(ctx, tx, "guild_workspace_sync", string(payload))
+			}
 			notifyPayload, _ := json.Marshal(map[string]string{"org_id": in.OrgID})
 			return db.Notify(ctx, tx, "guild_execution_profiles", string(notifyPayload))
 		}
@@ -916,9 +956,9 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 				is_default_thread, is_default_routine,
 				runtime_kind, session_mode, singleton_chat_id, can_invoke,
 				external_harness, machine_pool, curator_space_id,
-				dream_enabled, dream_interval_hours, dream_min_events, sponsor_id, revision
+				dream_enabled, dream_interval_hours, dream_min_events, sponsor_id, revision, swarm_id
 			)
-			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12, $13::uuid[], $14, $15, $16, $17, $18, $19::uuid, $20, $21, $22, $23::uuid, $24, $25, $26, NULLIF($27::text,'')::uuid, 1)
+			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12, $13::uuid[], $14, $15, $16, $17, $18, $19::uuid, $20, $21, $22, $23::uuid, $24, $25, $26, NULLIF($27::text,'')::uuid, 1, $28::uuid)
 			RETURNING %s
 		`, profileSelectCols),
 			in.ID, in.OrgID, in.Slug, in.Label, in.Description, in.HarnessID,
@@ -927,7 +967,7 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 			in.IsDefaultThread, in.IsDefaultRoutine,
 			in.RuntimeKind, in.SessionMode, in.SingletonChatID, in.CanInvoke,
 			in.ExternalHarness, in.MachinePool, in.CuratorSpaceID,
-			in.DreamEnabled, max(1, in.DreamIntervalHours), max(1, in.DreamMinEvents), in.SponsorID,
+			in.DreamEnabled, max(1, in.DreamIntervalHours), max(1, in.DreamMinEvents), in.SponsorID, in.SwarmID,
 		))
 		if err != nil {
 			return err
@@ -946,8 +986,16 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 			return err
 		}
 		notifyPayload, _ := json.Marshal(map[string]string{"org_id": in.OrgID})
+		if in.SwarmID != nil {
+			return nil
+		}
 		return db.Notify(ctx, tx, "guild_execution_profiles", string(notifyPayload))
-	})
+	}
+	if outer != nil {
+		err = save(outer)
+	} else {
+		err = db.WithTx(ctx, s.pool, save)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -972,7 +1020,7 @@ func (s *Store) SetProfileSingletonChatID(ctx context.Context, orgID, profileID,
 // DeleteProfile deletes a profile in orgID by id.
 func (s *Store) DeleteProfile(ctx context.Context, orgID, id string) error {
 	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `DELETE FROM profiles WHERE id = $1::uuid AND org_id = $2::uuid`, id, orgID)
+		tag, err := tx.Exec(ctx, `DELETE FROM profiles WHERE swarm_id IS NULL AND id = $1::uuid AND org_id = $2::uuid`, id, orgID)
 		if err != nil {
 			return err
 		}

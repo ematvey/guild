@@ -82,13 +82,14 @@ func TestTaskSwarmMCPTools(t *testing.T) {
 		t.Fatalf("EnsureIndividual: %v", err)
 	}
 
+	actorChat := chatID
 	spy := &spySwarmDispatcher{}
 	h := mcptools.NewHandler(mcptools.Deps{
 		Resolver: mcptools.ActorResolverFunc(func(r *http.Request) (*mcptools.ActorIdentity, error) {
 			return &mcptools.ActorIdentity{
 				OrgID:        orgID,
 				UserID:       aliceID,
-				ChatID:       chatID,
+				ChatID:       actorChat,
 				ProfileID:    profileID,
 				ProfileLabel: "Pi Worker",
 				Role:         "member",
@@ -169,6 +170,12 @@ func TestTaskSwarmMCPTools(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT owner_kind,supervisor_chat_id::text FROM thread_supervision WHERE chat_id=$1`, workerChat).Scan(&owner, &parent); err != nil || owner != "task_swarm" || parent != chatID {
 		t.Fatalf("invalid supervision link %s %s %v", owner, parent, err)
 	}
+	actorChat = workerChat
+	update := map[string]any{"name": "channel_task_update", "arguments": map[string]any{"task_id": task.ID, "status": "done"}}
+	if resp := callRPC("tools/call", update); resp["result"].(map[string]any)["isError"] != true {
+		t.Fatal("delegated worker changed parent task")
+	}
+	actorChat = chatID
 	native := crypto.UUIDv7()
 	mustExec(`INSERT INTO subagent_runs(id,org_id,parent_chat_id,role,prompt,mode,status) VALUES($1,$2,$3,'review','check','async','running')`, native, orgID, workerChat)
 	if _, err := chStore.SubmitDelegation(ctx, orgID, task.ID, worker.ID, worker.DelegationID, "premature"); err == nil {
@@ -219,6 +226,10 @@ func TestTaskSwarmMCPTools(t *testing.T) {
 	_, _, err = runtime.NewStore(pool).ReserveSubagentRun(ctx, runtime.SubagentRunRow{OrgID: orgID, ParentChatID: nativeChat, Role: "review", Prompt: "verify", Mode: "async"}, "", 0, 0)
 	if err == nil || !strings.Contains(err.Error(), "swarm supervisor is inactive") {
 		t.Fatalf("native grandchild bypassed retirement: %v", err)
+	}
+
+	if resp := callRPC("tools/call", update); resp["result"].(map[string]any)["isError"] == true {
+		t.Fatalf("unsupervised peer could not complete task: %v", resp)
 	}
 
 }
