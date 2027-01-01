@@ -67,7 +67,7 @@ func TestGetChatProvenanceEndpoint(t *testing.T) {
 	// Register lead in task_swarm_members with its own instance handle (distinct from swarm_instance_slug).
 	if _, err := pool.Exec(ctx,
 		`INSERT INTO task_swarm_members (id, org_id, task_id, profile_id, handle, role, status, chat_id)
-		 VALUES ($1, $2, $3, $4, 'research-lead-1', 'lead', 'working', $5)`,
+		 VALUES ($1, $2, $3, $4, 'research-lead-1', 'worker', 'working', $5)`,
 		crypto.UUIDv7(), f.orgID, taskID, profileID, leadChatID,
 	); err != nil {
 		t.Fatalf("insert lead swarm member: %v", err)
@@ -167,7 +167,7 @@ func TestGetChatProvenanceEndpoint(t *testing.T) {
 		t.Fatalf("unexpected lead current: %+v", leadProv.Current)
 	}
 
-	// Case 2: Swarm worker thread with NULL parent_chat_id -> Board / Task / Swarm (research-swarm-4) / Lead (research-lead-1) / Worker (fm-implementer-2).
+	// Peer threads share the swarm ancestor, even when another peer owns the task chat.
 	workerProv := fetchProvenance(workerChatID)
 	if workerProv.Board == nil || workerProv.Board.BoardKey != "RES" {
 		t.Fatalf("unexpected worker board: %+v", workerProv.Board)
@@ -175,10 +175,8 @@ func TestGetChatProvenanceEndpoint(t *testing.T) {
 	if workerProv.Task == nil || workerProv.Task.TaskKey != "RES-1" {
 		t.Fatalf("unexpected worker task: %+v", workerProv.Task)
 	}
-	if len(workerProv.Ancestors) != 2 ||
-		workerProv.Ancestors[0].ID != "" || workerProv.Ancestors[0].Label != "research-swarm-4" ||
-		workerProv.Ancestors[1].ID != leadChatID || workerProv.Ancestors[1].Label != "research-lead-1" {
-		t.Fatalf("expected worker ancestors=[swarm research-swarm-4, lead research-lead-1], got %+v", workerProv.Ancestors)
+	if len(workerProv.Ancestors) != 1 || workerProv.Ancestors[0].ID != "" || workerProv.Ancestors[0].Label != "research-swarm-4" {
+		t.Fatalf("expected only the swarm as peer ancestor, got %+v", workerProv.Ancestors)
 	}
 	if workerProv.Current.ID != workerChatID || workerProv.Current.Label != "fm-implementer-2" || workerProv.Current.Subtitle != "Implement provenance" {
 		t.Fatalf("unexpected worker current: %+v", workerProv.Current)

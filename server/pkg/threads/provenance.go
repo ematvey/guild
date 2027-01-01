@@ -242,56 +242,6 @@ func (s *Store) GetChatProvenance(ctx context.Context, orgID, chatID string) (*C
 		}
 	}
 
-	// 4. If current chat is a swarm worker and its parent_chat_id is NULL, include the
-	// task's Lead chat (role = 'lead' in task_swarm_members, or task.chat_id) as parent ancestor.
-	if hasCurrentTSM && currentTSM.Role == "worker" && currentChat.ParentChatID == "" && matchedTask != nil {
-		var leadChatID, leadHandle, leadTitle string
-		err := s.pool.QueryRow(ctx,
-			`SELECT m.chat_id::text, m.handle, COALESCE(c.title, '')
-			 FROM task_swarm_members m
-			 LEFT JOIN chats c ON c.id = m.chat_id
-			 WHERE m.org_id = $1::uuid AND m.task_id = $2::uuid
-			   AND m.role = 'lead' AND m.chat_id IS NOT NULL
-			 ORDER BY m.created_at ASC
-			 LIMIT 1`,
-			orgID, matchedTask.ID,
-		).Scan(&leadChatID, &leadHandle, &leadTitle)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
-		}
-		if leadChatID == "" && matchedTask.ChatID != "" {
-			leadChatID = matchedTask.ChatID
-			_ = s.pool.QueryRow(ctx,
-				`SELECT COALESCE(title, '') FROM chats WHERE id = $1::uuid AND org_id = $2::uuid`,
-				leadChatID, orgID,
-			).Scan(&leadTitle)
-		}
-		if leadChatID != "" && leadChatID != currentChat.ID {
-			alreadyPresent := false
-			for _, anc := range ancestorChats {
-				if anc.ID == leadChatID {
-					alreadyPresent = true
-					break
-				}
-			}
-			if !alreadyPresent {
-				ancestorChats = append(ancestorChats, chatChainRow{
-					ID:    leadChatID,
-					Title: leadTitle,
-				})
-				if leadHandle != "" {
-					tsmByChat[leadChatID] = swarmMemberMatch{
-						TaskID:    matchedTask.ID,
-						ChatID:    leadChatID,
-						Handle:    leadHandle,
-						Role:      "lead",
-						ChatTitle: leadTitle,
-					}
-				}
-			}
-		}
-	}
-
 	swarmSlug := ""
 	if matchedTask != nil {
 		swarmSlug = strings.TrimSpace(matchedTask.SwarmInstanceSlug)
@@ -299,7 +249,7 @@ func (s *Store) GetChatProvenance(ctx context.Context, orgID, chatID string) (*C
 
 	// Build normalized ancestors slice (oldest/root first).
 	// When the linked task belongs to a Swarm instance, include the Swarm instance
-	// as a collective container segment between Task and the Lead/Worker threads.
+	// as a collective container segment between Task and the participant threads.
 	ancestors := make([]ProvenanceNode, 0, len(ancestorChats)+1)
 	if swarmSlug != "" {
 		ancestors = append(ancestors, ProvenanceNode{
