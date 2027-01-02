@@ -207,7 +207,11 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 	if isInternalRun && metadata != nil && crypto.IsUUID(chat) {
 		boundPeer := false
 		if instance := strings.TrimSpace(metadata["swarm_instance_id"]); crypto.IsUUID(instance) && a.Store != nil && a.Store.SwarmLifecycle != nil {
-			if err := a.Store.SwarmLifecycle.BindSwarmPeerChat(ctx, org, instance, profile.ID, metadata["swarm_handle"], chat); err != nil {
+			peerRef := strings.TrimSpace(metadata["swarm_peer_id"])
+			if peerRef == "" {
+				peerRef = metadata["swarm_handle"]
+			}
+			if err := a.Store.SwarmLifecycle.BindSwarmPeerChat(ctx, org, instance, profile.ID, peerRef, chat); err != nil {
 				return nil, nil, err
 			}
 			boundPeer = true

@@ -446,14 +446,25 @@ func (d *AgentDispatcher) HandleTaskAutoDispatch(ctx context.Context, ev TaskAut
 	// when needed, then continue evaluating column workflow rules so status-transition
 	// actions (e.g. an independent reviewer on needs_review) still run.
 	seen := make(map[string]struct{})
-	if ev.Task.AssigneeType != nil && *ev.Task.AssigneeType == "swarm" && ev.Task.AssigneeID != nil && strings.TrimSpace(*ev.Task.AssigneeID) != "" {
-		swarmID := strings.TrimSpace(*ev.Task.AssigneeID)
-		swarm, err := d.store.GetAgentSwarm(ctx, ev.OrgID, swarmID)
-		if err != nil || swarm == nil {
-			d.logger.Warn("swarm auto-dispatch: failed to load agent swarm", "task_id", ev.Task.ID, "swarm_id", swarmID, "err", err)
-		} else if d.StartAssignedSwarm(ctx, TaskRunEvent{OrgID: ev.OrgID, Task: ev.Task, CallerUserID: ev.CallerUserID, CallerIsAdmin: ev.CallerIsAdmin}, *swarm, false) {
-			for _, id := range swarm.ParticipantProfileIDs {
-				seen[id] = struct{}{}
+	if ev.Task.AssigneeType != nil && *ev.Task.AssigneeType == "swarm" {
+		runEv := TaskRunEvent{OrgID: ev.OrgID, Task: ev.Task, CallerUserID: ev.CallerUserID, CallerIsAdmin: ev.CallerIsAdmin}
+		if d.StartAssignedSwarmInstance(ctx, runEv, false) {
+			if ev.Task.SwarmInstanceID != nil {
+				if inst, iErr := d.store.GetSwarmInstanceInternal(ctx, ev.OrgID, *ev.Task.SwarmInstanceID, SwarmPeerQuery{IncludeDormant: true}); iErr == nil && inst != nil {
+					for _, p := range inst.Peers {
+						seen[p.ProfileID] = struct{}{}
+					}
+				}
+			}
+		} else if ev.Task.AssigneeID != nil && strings.TrimSpace(*ev.Task.AssigneeID) != "" {
+			swarmID := strings.TrimSpace(*ev.Task.AssigneeID)
+			swarm, err := d.store.GetAgentSwarm(ctx, ev.OrgID, swarmID)
+			if err != nil || swarm == nil {
+				d.logger.Warn("swarm auto-dispatch: failed to load agent swarm", "task_id", ev.Task.ID, "swarm_id", swarmID, "err", err)
+			} else if d.StartAssignedSwarm(ctx, runEv, *swarm, false) {
+				for _, id := range swarm.ParticipantProfileIDs {
+					seen[id] = struct{}{}
+				}
 			}
 		}
 	}
@@ -556,10 +567,15 @@ func (d *AgentDispatcher) HandleTaskAutoDispatch(ctx context.Context, ev TaskAut
 // and transitions the task from in_progress to needs_review (or blocked on failure)
 // if the agent did not already update it.
 func (d *AgentDispatcher) HandleTaskRun(ctx context.Context, ev TaskRunEvent) {
-	if ev.Task.AssigneeType != nil && *ev.Task.AssigneeType == "swarm" && ev.Task.AssigneeID != nil && strings.TrimSpace(*ev.Task.AssigneeID) != "" {
-		if swarm, err := d.store.GetAgentSwarm(ctx, ev.OrgID, strings.TrimSpace(*ev.Task.AssigneeID)); err == nil && swarm != nil {
-			d.DispatchRoster(ctx, ev, *swarm)
+	if ev.Task.AssigneeType != nil && *ev.Task.AssigneeType == "swarm" {
+		if d.StartAssignedSwarmInstance(ctx, ev, true) {
 			return
+		}
+		if ev.Task.AssigneeID != nil && strings.TrimSpace(*ev.Task.AssigneeID) != "" {
+			if swarm, err := d.store.GetAgentSwarm(ctx, ev.OrgID, strings.TrimSpace(*ev.Task.AssigneeID)); err == nil && swarm != nil {
+				d.DispatchRoster(ctx, ev, *swarm)
+				return
+			}
 		}
 	}
 	d.handleTaskRunWithRule(ctx, ev, nil)
@@ -568,6 +584,12 @@ func (d *AgentDispatcher) HandleTaskRun(ctx context.Context, ev TaskRunEvent) {
 // DispatchRoster starts or resumes the assigned swarm instance for a manual run.
 func (d *AgentDispatcher) DispatchRoster(ctx context.Context, ev TaskRunEvent, swarm AgentSwarm) {
 	d.StartAssignedSwarm(ctx, ev, swarm, true)
+}
+
+// DispatchAssignedInstance wakes an existing task-assigned SwarmInstance directly,
+// even when its source template was deleted.
+func (d *AgentDispatcher) DispatchAssignedInstance(ctx context.Context, ev TaskRunEvent) {
+	d.StartAssignedSwarmInstance(ctx, ev, true)
 }
 
 func (d *AgentDispatcher) handleTaskRunWithRule(ctx context.Context, ev TaskRunEvent, rule *ColumnWorkflowRule) {

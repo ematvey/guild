@@ -24,14 +24,14 @@ func (d *AgentDispatcher) WithPeerDelivery(send func(context.Context, string, st
 	return d
 }
 
-// RunPendingPeers wakes all non-running, non-paused peers with pending work on instanceID.
+// RunPendingPeers wakes all non-running, non-paused, non-retired peers with pending work on instanceID.
 func (d *AgentDispatcher) RunPendingPeers(orgID, instanceID string) {
 	if d == nil || d.store == nil || d.runner == nil || !crypto.IsUUID(instanceID) {
 		return
 	}
 	ctx := context.Background()
 	rows, err := d.store.pool.Query(ctx, `
-		SELECT p.handle
+		SELECT p.id::text
 		FROM swarm_peers p
 		JOIN swarm_instances i ON i.id = p.instance_id
 		WHERE p.instance_id = $1 AND i.org_id = $2
@@ -44,13 +44,13 @@ func (d *AgentDispatcher) RunPendingPeers(orgID, instanceID string) {
 		d.logger.Error("swarm pending peers", "instance_id", instanceID, "err", err)
 		return
 	}
-	handles, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	peerIDs, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return
 	}
-	for _, handle := range handles {
-		h := handle
-		go d.runSwarmPeer(orgID, instanceID, h)
+	for _, peerID := range peerIDs {
+		pid := peerID
+		go d.runSwarmPeer(orgID, instanceID, pid)
 	}
 }
 
@@ -100,16 +100,16 @@ func (d *AgentDispatcher) DeliverLivePeerPost(ctx context.Context, orgID, instan
 			rows, qErr := d.store.pool.Query(ctx, `
 				SELECT m.author, m.recipient_handle, m.body
 				FROM swarm_posts m
-				JOIN swarm_peers sp ON sp.instance_id = m.instance_id AND sp.handle = $2
+				JOIN swarm_peers sp ON sp.instance_id = m.instance_id AND sp.id = $2::uuid
 				WHERE m.instance_id = $1 AND m.topic = ''
 				  AND NOT sp.admission_pending
 				  AND m.id > sp.consumed AND m.id < $3
 				  AND (
 				    m.recipient_handle = ''
-				    OR (m.recipient_handle <> '' AND (m.recipient_handle = $2 OR m.sender_handle = $2))
+				    OR (m.recipient_handle <> '' AND (m.recipient_handle = sp.handle OR m.sender_handle = sp.handle))
 				  )
 				ORDER BY m.id ASC`,
-				instanceID, p.Handle, post.ID,
+				instanceID, p.ID, post.ID,
 			)
 			if qErr != nil {
 				backlogComplete = false
@@ -147,20 +147,76 @@ func (d *AgentDispatcher) DeliverLivePeerPost(ctx context.Context, orgID, instan
 				      WHEN EXISTS (
 				        SELECT 1 FROM swarm_posts m
 				        WHERE m.instance_id = $1 AND m.topic = '' AND m.id > $3
-				          AND m.sender_handle <> $2
+				          AND m.sender_handle <> swarm_peers.handle
 				          AND (
-				            m.recipient_handle = $2
-				            OR (m.recipient_handle = '' AND ($2 = ANY(m.addressed_handles) OR COALESCE(cardinality(m.addressed_handles), 0) = 0))
+				            m.recipient_handle = swarm_peers.handle
+				            OR (m.recipient_handle = '' AND (swarm_peers.handle = ANY(m.addressed_handles) OR COALESCE(cardinality(m.addressed_handles), 0) = 0))
 				          )
 				      ) THEN pending_by
 				      ELSE NULL
 				    END,
 				    updated_at = now()
-				WHERE instance_id = $1 AND handle = $2 AND status = 'working' AND NOT admission_pending`,
-				instanceID, p.Handle, post.ID,
+				WHERE instance_id = $1 AND id = $2::uuid AND status = 'working' AND NOT admission_pending`,
+				instanceID, p.ID, post.ID,
 			)
 		}
 	}
+}
+
+// StartAssignedSwarmInstance wakes an existing task-assigned SwarmInstance
+// directly without needing its original template (which may have been deleted).
+// Returns true when an existing populated instance handled the dispatch.
+func (d *AgentDispatcher) StartAssignedSwarmInstance(ctx context.Context, ev TaskRunEvent, manual bool) bool {
+	if d == nil || d.store == nil || d.runner == nil || ev.Task.SwarmInstanceID == nil || !crypto.IsUUID(*ev.Task.SwarmInstanceID) {
+		return false
+	}
+	instanceID := strings.TrimSpace(*ev.Task.SwarmInstanceID)
+	var handled, shouldRun bool
+	err := db.WithTx(ctx, d.store.pool, func(tx pgx.Tx) error {
+		var paused bool
+		var endedAt *string
+		if err := tx.QueryRow(ctx, `SELECT paused, ended_at::text FROM swarm_instances WHERE id=$1 AND org_id=$2 FOR UPDATE`, instanceID, ev.OrgID).Scan(&paused, &endedAt); err != nil {
+			if err == pgx.ErrNoRows {
+				return nil
+			}
+			return err
+		}
+		var existingPeers int
+		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM swarm_peers WHERE instance_id=$1`, instanceID).Scan(&existingPeers); err != nil {
+			return err
+		}
+		if existingPeers == 0 {
+			return nil
+		}
+		handled = true
+		if paused || endedAt != nil || !manual {
+			return nil
+		}
+		if crypto.IsUUID(ev.CallerUserID) {
+			if _, err := tx.Exec(ctx, `
+				UPDATE swarm_peers
+				SET pending_by = $2, pending_is_admin = $3,
+				    updated_at = now()
+				WHERE instance_id = $1 AND status NOT IN ('working', 'paused', 'done')`,
+				instanceID, ev.CallerUserID, ev.CallerIsAdmin,
+			); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE channel_tasks SET status='in_progress', updated_at=now() WHERE id=$1 AND status='queued'`, ev.Task.ID); err != nil {
+				return err
+			}
+			shouldRun = true
+		}
+		return notifySwarmInstanceChanged(ctx, tx, ev.OrgID, instanceID)
+	})
+	if err != nil {
+		d.logger.Warn("start assigned swarm instance failed", "task_id", ev.Task.ID, "instance_id", instanceID, "err", err)
+		return false
+	}
+	if shouldRun {
+		d.RunPendingPeers(ev.OrgID, instanceID)
+	}
+	return handled
 }
 
 // StartAssignedSwarm ensures all participants of an assigned swarm template are
@@ -308,10 +364,10 @@ func (d *AgentDispatcher) loadLinkedTaskContext(ctx context.Context, orgID, call
 	return &swarmTaskContext{Task: task, CanWrite: canWrite}
 }
 
-func (d *AgentDispatcher) runSwarmPeer(orgID, instanceID, handle string) {
+func (d *AgentDispatcher) runSwarmPeer(orgID, instanceID, peerID string) {
 	ctx := context.Background()
 	var (
-		peerID, caller, profileID, slug, instructions, pool, chat, teamID, ownerUserID, taskID, brief, modelOverride, pendingNote, instanceSlug string
+		handle, caller, profileID, slug, instructions, pool, chat, teamID, ownerUserID, taskID, brief, modelOverride, pendingNote, instanceSlug string
 		assigned, callerIsAdmin, initial                                                                                                        bool
 		turnCount                                                                                                                               int
 		seq                                                                                                                                     int64
@@ -319,7 +375,7 @@ func (d *AgentDispatcher) runSwarmPeer(orgID, instanceID, handle string) {
 	)
 	err := db.WithTx(ctx, d.store.pool, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `
-			SELECT p.id::text, p.pending_by::text, p.pending_is_admin, p.profile_id::text, f.slug,
+			SELECT p.handle, p.pending_by::text, p.pending_is_admin, p.profile_id::text, f.slug,
 			       i.instructions, COALESCE(NULLIF(f.machine_pool, ''), i.machine_pool), COALESCE(p.chat_id::text, ''), COALESCE(i.team_id::text, ''),
 			       COALESCE(i.owner_user_id::text, ''), COALESCE(i.task_id::text, ''), i.assigned, i.slug,
 			       COALESCE(p.brief, ''), COALESCE(p.model_override, ''), COALESCE(p.pending_note, ''),
@@ -340,15 +396,15 @@ func (d *AgentDispatcher) runSwarmPeer(orgID, instanceID, handle string) {
 			FROM swarm_peers p
 			JOIN swarm_instances i ON i.id = p.instance_id
 			JOIN profiles f ON f.id = p.profile_id
-			WHERE p.instance_id = $1 AND p.handle = $2 AND i.org_id = $3
+			WHERE p.instance_id = $1 AND p.id = $2::uuid AND i.org_id = $3
 			  AND p.status NOT IN ('working', 'paused', 'done')
 			  AND p.pending_by IS NOT NULL
 			  AND NOT i.paused AND i.ended_at IS NULL
 			  AND f.org_id = $3
 			FOR UPDATE OF p`,
-			instanceID, handle, orgID,
+			instanceID, peerID, orgID,
 		).Scan(
-			&peerID, &caller, &callerIsAdmin, &profileID, &slug,
+			&handle, &caller, &callerIsAdmin, &profileID, &slug,
 			&instructions, &pool, &chat, &teamID,
 			&ownerUserID, &taskID, &assigned, &instanceSlug,
 			&brief, &modelOverride, &pendingNote,
@@ -373,8 +429,8 @@ func (d *AgentDispatcher) runSwarmPeer(orgID, instanceID, handle string) {
 			    last_failed = false,
 			    status_reason = '',
 			    updated_at = now()
-			WHERE instance_id = $1 AND handle = $2`,
-			instanceID, handle, caller, callerIsAdmin,
+			WHERE instance_id = $1 AND id = $2::uuid`,
+			instanceID, peerID, caller, callerIsAdmin,
 		); err != nil {
 			return err
 		}
@@ -382,7 +438,7 @@ func (d *AgentDispatcher) runSwarmPeer(orgID, instanceID, handle string) {
 	})
 	if err != nil {
 		if err != pgx.ErrNoRows {
-			d.logger.Warn("claim swarm peer", "instance_id", instanceID, "handle", handle, "err", err)
+			d.logger.Warn("claim swarm peer", "instance_id", instanceID, "peer_id", peerID, "err", err)
 		}
 		return
 	}
@@ -461,9 +517,9 @@ func (d *AgentDispatcher) runSwarmPeer(orgID, instanceID, handle string) {
 		if _, err := tx.Exec(ctx, `SELECT id FROM swarm_instances WHERE id=$1 FOR UPDATE`, instanceID); err != nil {
 			return err
 		}
-		var curStatus string
+		var curStatus, curHandle string
 		var curTurn int
-		if err := tx.QueryRow(ctx, `SELECT status, turn_count FROM swarm_peers WHERE instance_id=$1 AND handle=$2 FOR UPDATE`, instanceID, handle).Scan(&curStatus, &curTurn); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT status, turn_count, handle FROM swarm_peers WHERE instance_id=$1 AND id=$2::uuid FOR UPDATE`, instanceID, peerID).Scan(&curStatus, &curTurn, &curHandle); err != nil {
 			return err
 		}
 		if curTurn != turnCount {
@@ -495,14 +551,14 @@ func (d *AgentDispatcher) runSwarmPeer(orgID, instanceID, handle string) {
 			    status_reason = $7,
 			    admission_pending = false,
 			    updated_at = now()
-			WHERE instance_id = $1 AND handle = $2`,
-			instanceID, handle, nextStatus, chat, seq, failed, statusReason,
+			WHERE instance_id = $1 AND id = $2::uuid`,
+			instanceID, peerID, nextStatus, chat, seq, failed, statusReason,
 		); err != nil {
 			return err
 		}
 		if body != "" && nextStatus == SwarmStatusIdle {
 			profPtr := profileID
-			p, err := postToPeersTx(ctx, tx, instanceID, "@"+handle, nil, &profPtr, handle, body, caller, callerIsAdmin, false)
+			p, err := postToPeersTx(ctx, tx, instanceID, "@"+curHandle, nil, &profPtr, curHandle, body, caller, callerIsAdmin, false)
 			if err != nil {
 				return err
 			}
@@ -511,7 +567,7 @@ func (d *AgentDispatcher) runSwarmPeer(orgID, instanceID, handle string) {
 		return notifySwarmInstanceChanged(ctx, tx, orgID, instanceID)
 	})
 	if err != nil {
-		d.logger.Error("complete swarm peer", "instance_id", instanceID, "handle", handle, "err", err)
+		d.logger.Error("complete swarm peer", "instance_id", instanceID, "peer_id", peerID, "err", err)
 		return
 	}
 	if posted != nil {
@@ -561,10 +617,8 @@ func buildSwarmPeerPrompt(
 	if trimmed := strings.TrimSpace(instructions); trimmed != "" {
 		fmt.Fprintf(&b, "\nSwarm instructions:\n%s\n", trimmed)
 	}
-	if initial {
-		if trimmed := strings.TrimSpace(brief); trimmed != "" && trimmed != strings.TrimSpace(instructions) {
-			fmt.Fprintf(&b, "\nYour brief:\n%s\n", trimmed)
-		}
+	if trimmed := strings.TrimSpace(brief); trimmed != "" && trimmed != strings.TrimSpace(instructions) {
+		fmt.Fprintf(&b, "\nYour brief:\n%s\n", trimmed)
 	}
 
 	// Narrow optional Task bridge: inject Task summary and explicit card-writing rights.

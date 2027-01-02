@@ -96,6 +96,7 @@ export interface ChannelMention {
 export type WorkspaceSyncResource =
   | "boards"
   | "swarms"
+  | "swarm_instances"
   | "team_executors"
   | "profile_memory"
   | "task_detail"

@@ -60,18 +60,11 @@ export function applyWorkspaceSync(resource: WorkspaceSyncResource, entityId?: s
         if (!Array.isArray(data)) return prev;
         return { ...prev, boards: data as Board[] };
       case "swarms":
-        if (Array.isArray(data)) {
-          return { ...prev, swarms: data as AgentSwarm[] };
-        }
-        if (typeof data === "object") {
-          const payload = data as { swarms?: AgentSwarm[]; instances?: SwarmInstance[] };
-          return {
-            ...prev,
-            swarms: Array.isArray(payload.swarms) ? payload.swarms : prev.swarms,
-            swarmInstances: Array.isArray(payload.instances) ? payload.instances : prev.swarmInstances,
-          };
-        }
-        return prev;
+        if (!Array.isArray(data)) return prev;
+        return { ...prev, swarms: data as AgentSwarm[] };
+      case "swarm_instances":
+        if (!Array.isArray(data)) return prev;
+        return { ...prev, swarmInstances: data as SwarmInstance[] };
       case "team_executors":
         if (!Array.isArray(data)) return prev;
         return { ...prev, teamExecutors: data as TeamExecutor[] };

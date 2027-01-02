@@ -1,6 +1,13 @@
+// @vitest-environment happy-dom
+import { cleanup, fireEvent, render } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
+import { applyWorkspaceSync, workspaceSyncStore } from "../../lib/workspace-sync-store";
 import { exchanges, excerpt, resolveView, panelRoute, SwarmRunView } from "./SwarmRunView";
+
+afterEach(() => {
+  cleanup();
+});
 it("keeps human requests and broadcasts visible between directed exchanges", () => {
   const peer = {
     id: "1",
@@ -219,4 +226,83 @@ it("renders live Settings tab with Name, Shared instructions, Machine pool, and 
   expect(html).toContain("Machine pool");
   expect(html).toContain("pool-east");
   expect(html).toContain("Save as template");
+});
+
+it("preserves unsaved peer edits across incoming live snapshots", () => {
+  const basePeer = {
+    id: "peer-1",
+    handle: "lead-1",
+    profile_label: "Lead Architect",
+    role_summary: "Owns architecture",
+    system_prompt: "Keep modules cohesive.",
+    model_route: "claude-sonnet-4-5",
+    machine_pool: "box-a",
+    runtime_kind: "guild",
+    mcp_policy: { mode: "all_allowed" as const },
+    working: false,
+    status: "idle" as const,
+    turn_count: 3,
+  };
+  const { getByLabelText, queryByText, rerender } = render(
+    <SwarmRunView
+      view="activity"
+      route="activity:team:lead-1"
+      peers={[basePeer]}
+      posts={[]}
+      display={(h) => h}
+      members={[]}
+      composerHeight={80}
+      mention={() => {}}
+      change={() => {}}
+      onTask={() => {}}
+      onUpdatePeer={async () => {}}
+      onRetirePeer={async () => {}}
+    />,
+  );
+
+  const nameInput = getByLabelText("Name") as HTMLInputElement;
+  expect(nameInput.value).toBe("Lead Architect");
+  fireEvent.change(nameInput, { target: { value: "Edited Live Name" } });
+  expect(nameInput.value).toBe("Edited Live Name");
+  expect(queryByText("Save changes")).not.toBeNull();
+
+  // Incoming live snapshot: peer flips to working with fresh object references and updated turn_count.
+  rerender(
+    <SwarmRunView
+      view="activity"
+      route="activity:team:lead-1"
+      peers={[
+        {
+          ...basePeer,
+          working: true,
+          status: "working",
+          turn_count: 4,
+          mcp_policy: { mode: "all_allowed" },
+        },
+      ]}
+      posts={[]}
+      display={(h) => h}
+      members={[]}
+      composerHeight={80}
+      mention={() => {}}
+      change={() => {}}
+      onTask={() => {}}
+      onUpdatePeer={async () => {}}
+      onRetirePeer={async () => {}}
+    />,
+  );
+
+  expect((getByLabelText("Name") as HTMLInputElement).value).toBe("Edited Live Name");
+  expect(queryByText("Save changes")).not.toBeNull();
+});
+
+it("keeps workspace_sync swarms as an array and applies additive swarm_instances separately", () => {
+  applyWorkspaceSync("swarms", undefined, [{ id: "tpl-1", label: "Blueprint", participants: [] }]);
+  applyWorkspaceSync("swarm_instances", undefined, [{ id: "inst-1", slug: "ad-hoc-1", peers: [], posts: [] }]);
+  const state = workspaceSyncStore.get();
+  expect(state.swarms?.map((s) => s.id)).toEqual(["tpl-1"]);
+  expect(state.swarmInstances?.map((i) => i.id)).toEqual(["inst-1"]);
+  // Non-array payloads on "swarms" are ignored for backward compatibility.
+  applyWorkspaceSync("swarms", undefined, { swarms: [], instances: [] });
+  expect(workspaceSyncStore.get().swarms?.map((s) => s.id)).toEqual(["tpl-1"]);
 });

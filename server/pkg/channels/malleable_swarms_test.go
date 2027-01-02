@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -642,4 +643,360 @@ func TestMalleableSwarmInstancesEndToEnd(t *testing.T) {
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
+}
+
+func TestMalleableSwarmsReviewRegressions(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewTestDB(t)
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	orgID := crypto.UUIDv7()
+	generalHarnessID := crypto.UUIDv7()
+	customHarnessID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	teamID := crypto.UUIDv7()
+	spaceID := crypto.UUIDv7()
+
+	mustExec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+
+	mustExec(`INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID)
+	mustExec(`INSERT INTO harnesses (id, org_id, slug, label, image_ref, builtin, enabled) VALUES ($1, $2, 'general', 'General', 'guild.example.com/general:latest', true, true)`, generalHarnessID, orgID)
+	mustExec(`INSERT INTO harnesses (id, org_id, slug, label, image_ref, builtin, enabled) VALUES ($1, $2, 'special', 'Special', 'guild.example.com/special:latest', false, true)`, customHarnessID, orgID)
+	mustExec(`INSERT INTO users (id, org_id, email, display_name, password_hash, role, active) VALUES ($1, $2, 'alice@example.com', 'Alice', '', 'admin', true)`, aliceID, orgID)
+	mustExec(`INSERT INTO teams (id, org_id, name) VALUES ($1, $2, 'Core')`, teamID, orgID)
+	mustExec(`INSERT INTO team_members (team_id, user_id) VALUES ($1, $2)`, teamID, aliceID)
+
+	rtStore := runtime.NewStore(pool)
+	chStore := channels.NewStore(pool)
+
+	// -------------------------------------------------------------------------
+	// Regression 1 [P1]: Renaming a working peer mid-turn settles cleanly by peer ID
+	// and publishes the reply under the new handle.
+	// -------------------------------------------------------------------------
+	t.Run("rename_working_peer_mid_turn_settles_with_new_handle", func(t *testing.T) {
+		started := make(chan struct{}, 1)
+		release := make(chan struct{})
+		runner := &recordingSwarmRunner{replyFn: func(call swarmRunCall) channels.HeadlessRunResult {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-release
+			return channels.HeadlessRunResult{Status: "completed", FinalText: "Finished after rename."}
+		}}
+		disp := channels.NewAgentDispatcher(chStore, nil, runner, nil)
+
+		inst, shouldDispatch, err := chStore.CreateAdHocSwarmInstance(ctx, orgID, aliceID, true, channels.CreateAdHocSwarmInput{
+			Label:   "Rename Race",
+			Message: "Run long check",
+			Participants: []channels.AddSwarmPeerInput{
+				{Handle: "old-handle", Label: "Worker"},
+			},
+		})
+		if err != nil || !shouldDispatch {
+			t.Fatalf("CreateAdHocSwarmInstance: err=%v shouldDispatch=%v", err, shouldDispatch)
+		}
+		peerID := inst.Peers[0].ID
+		go disp.RunPendingPeers(orgID, inst.ID)
+
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for working peer turn to start")
+		}
+
+		// Rename the peer WHILE its turn is actively running.
+		newHandle := "new-handle"
+		updatedPeer, _, err := chStore.UpdateSwarmPeer(ctx, orgID, aliceID, true, inst.ID, peerID, channels.UpdateSwarmPeerInput{
+			Handle: &newHandle,
+		})
+		if err != nil || updatedPeer.Handle != "new-handle" {
+			t.Fatalf("UpdateSwarmPeer rename mid-turn: peer=%+v err=%v", updatedPeer, err)
+		}
+
+		// Release the turn and verify settlement succeeds under new-handle.
+		close(release)
+		var finalInst *channels.SwarmInstance
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+			cur, err := chStore.GetSwarmInstance(ctx, orgID, aliceID, true, inst.ID, channels.SwarmPeerQuery{IncludeDormant: true})
+			if err == nil && len(cur.Peers) == 1 && cur.Peers[0].Status == channels.SwarmStatusIdle {
+				finalInst = cur
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if finalInst == nil {
+			t.Fatal("renamed working peer stayed stranded instead of settling to idle")
+		}
+		var foundReply bool
+		for _, post := range finalInst.Posts {
+			if post.Author == "@new-handle" && post.SenderHandle == "new-handle" && strings.Contains(post.Body, "Finished after rename.") {
+				foundReply = true
+			}
+		}
+		if !foundReply {
+			t.Fatalf("expected settled reply published under @new-handle, got posts=%+v", finalInst.Posts)
+		}
+	})
+
+	// -------------------------------------------------------------------------
+	// Regression 3 [P2]: Ad-hoc launch from template blueprint clones full profile
+	// config (subagent_policy, default_space_ids, egress_profile, custom harness_id).
+	// -------------------------------------------------------------------------
+	t.Run("adhoc_launch_from_template_clones_full_profile_config", func(t *testing.T) {
+		richProfile, err := rtStore.UpsertProfile(ctx, runtime.ProfileRow{
+			OrgID:           orgID,
+			Slug:            "rich-architect",
+			Label:           "Rich Architect",
+			HarnessID:       customHarnessID,
+			ModelRoute:      "model-base",
+			SystemPrompt:    "Keep invariants.",
+			EgressProfile:   runtime.EgressProfileConfig{Name: "restricted-egress", HTTPSAllowlist: []string{"api.example.com"}},
+			SubagentPolicy:  runtime.SubagentPolicy{Enabled: true, MaxDepth: 2, MaxConcurrent: 3},
+			DefaultSpaceIDs: []string{spaceID},
+			AvailableInWork: true,
+		})
+		if err != nil {
+			t.Fatalf("UpsertProfile richProfile: %v", err)
+		}
+		tpl, err := chStore.CreateAgentSwarm(ctx, orgID, aliceID, channels.CreateAgentSwarmInput{
+			Personal:              true,
+			Label:                 "Rich Blueprint",
+			ParticipantProfileIDs: []string{richProfile.ID, richProfile.ID},
+		})
+		if err != nil {
+			t.Fatalf("CreateAgentSwarm: %v", err)
+		}
+
+		inst, _, err := chStore.CreateAdHocSwarmInstance(ctx, orgID, aliceID, true, channels.CreateAdHocSwarmInput{
+			TemplateSwarmID: tpl.ID,
+			Label:           "From Blueprint",
+			Participants: []channels.AddSwarmPeerInput{
+				{
+					ProfileID:  tpl.ParticipantProfileIDs[0],
+					Handle:     "arch-custom",
+					ModelRoute: "model-overridden",
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("CreateAdHocSwarmInstance with template_swarm_id: %v", err)
+		}
+		if len(inst.Peers) != 1 {
+			t.Fatalf("expected 1 peer, got %d", len(inst.Peers))
+		}
+		cloned, err := rtStore.GetProfile(ctx, orgID, inst.Peers[0].ProfileID)
+		if err != nil {
+			t.Fatalf("GetProfile cloned: %v", err)
+		}
+		if cloned.SwarmInstanceID == nil || *cloned.SwarmInstanceID != inst.ID {
+			t.Fatalf("expected instance-owned profile, got %+v", cloned)
+		}
+		if cloned.HarnessID != customHarnessID ||
+			!cloned.SubagentPolicy.Enabled || cloned.SubagentPolicy.MaxDepth != 2 ||
+			cloned.EgressProfile.Name != "restricted-egress" ||
+			len(cloned.DefaultSpaceIDs) != 1 || cloned.DefaultSpaceIDs[0] != spaceID ||
+			cloned.ModelRoute != "model-overridden" {
+			t.Fatalf("cloned profile lost template fields or override: %+v", cloned)
+		}
+	})
+
+	// -------------------------------------------------------------------------
+	// Regression 5 [P2]: Rerunning a task assigned to a swarm succeeds after the
+	// source template has been deleted.
+	// -------------------------------------------------------------------------
+	t.Run("assigned_task_rerun_succeeds_after_template_deletion", func(t *testing.T) {
+		p1, err := rtStore.UpsertProfile(ctx, runtime.ProfileRow{
+			OrgID: orgID, Slug: "task-peer-a", Label: "Peer A", HarnessID: generalHarnessID, AvailableInWork: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p2, err := rtStore.UpsertProfile(ctx, runtime.ProfileRow{
+			OrgID: orgID, Slug: "task-peer-b", Label: "Peer B", HarnessID: generalHarnessID, AvailableInWork: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tpl, err := chStore.CreateAgentSwarm(ctx, orgID, aliceID, channels.CreateAgentSwarmInput{
+			TeamID:                teamID,
+			Label:                 "Task Swarm Blueprint",
+			ParticipantProfileIDs: []string{p1.ID, p2.ID},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		runner := &recordingSwarmRunner{}
+		disp := channels.NewAgentDispatcher(chStore, nil, runner, nil)
+		chStore.SetTaskAutoDispatcher(disp.AutoDispatcher())
+
+		mux := http.NewServeMux()
+		h := channels.NewHandler(
+			chStore,
+			func(next http.Handler) http.Handler { return next },
+			func(context.Context) (channels.Caller, bool) {
+				return channels.Caller{OrgID: orgID, UserID: aliceID, IsAdmin: true}, true
+			},
+		).WithSwarmDispatcher(disp)
+		h.RegisterRoutes(mux)
+		h.RegisterSwarmRoutes(mux)
+
+		ch, err := chStore.Create(ctx, orgID, aliceID, "rerun-room", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		task, err := chStore.CreateTask(ctx, orgID, aliceID, true, ch.ID, channels.CreateTaskInput{
+			Title:        "Survive template delete",
+			AssigneeType: strPtr("swarm"),
+			AssigneeID:   strPtr(tpl.ID),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitForCount(t, runner, 2)
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+			cur, err := chStore.GetTaskSwarmInstance(ctx, orgID, aliceID, true, task.ID, channels.SwarmPeerQuery{IncludeDormant: true})
+			if err == nil && cur != nil && len(cur.Peers) == 2 && cur.Peers[0].Status == channels.SwarmStatusIdle && cur.Peers[1].Status == channels.SwarmStatusIdle {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+
+		// Delete the template while the task keeps its assigned swarm instance.
+		if err := chStore.DeleteAgentSwarm(ctx, orgID, tpl.ID); err != nil {
+			t.Fatalf("DeleteAgentSwarm: %v", err)
+		}
+
+		// Manually rerun the task via HTTP — must succeed (202) and wake both peers!
+		beforeRerun := runner.count()
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/tasks/"+task.ID+"/run", bytes.NewBufferString(`{}`)))
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("POST /api/v1/tasks/{id}/run after template delete: status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		waitForCount(t, runner, beforeRerun+2)
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+			cur, err := chStore.GetTaskSwarmInstance(ctx, orgID, aliceID, true, task.ID, channels.SwarmPeerQuery{IncludeDormant: true})
+			if err == nil && cur != nil && len(cur.Peers) == 2 && cur.Peers[0].Status == channels.SwarmStatusIdle && cur.Peers[1].Status == channels.SwarmStatusIdle {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+	})
+
+	// -------------------------------------------------------------------------
+	// Regression 6 [P2]: Concurrent PATCH /api/v1/swarm-instances/{id} merges
+	// fields under FOR UPDATE without clobbering sibling updates.
+	// -------------------------------------------------------------------------
+	t.Run("concurrent_update_swarm_instance_merges_under_lock", func(t *testing.T) {
+		inst, _, err := chStore.CreateAdHocSwarmInstance(ctx, orgID, aliceID, true, channels.CreateAdHocSwarmInput{
+			Label:        "Initial Label",
+			Instructions: "Initial Instructions",
+			MachinePool:  "initial-pool",
+			Participants: []channels.AddSwarmPeerInput{{Handle: "solo", Label: "Solo"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var wg sync.WaitGroup
+		errs := make(chan error, 3)
+		startGate := make(chan struct{})
+		patches := []channels.UpdateSwarmInstanceInput{
+			{Label: strPtr("Concurrent Label")},
+			{Instructions: strPtr("Concurrent Instructions")},
+			{MachinePool: strPtr("concurrent-pool")},
+		}
+		for _, patch := range patches {
+			p := patch
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-startGate
+				if _, uErr := chStore.UpdateSwarmInstance(ctx, orgID, aliceID, true, inst.ID, p); uErr != nil {
+					errs <- uErr
+				}
+			}()
+		}
+		close(startGate)
+		wg.Wait()
+		close(errs)
+		for uErr := range errs {
+			t.Fatalf("concurrent UpdateSwarmInstance error: %v", uErr)
+		}
+
+		finalInst, err := chStore.GetSwarmInstance(ctx, orgID, aliceID, true, inst.ID, channels.SwarmPeerQuery{IncludeDormant: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if finalInst.Label != "Concurrent Label" ||
+			finalInst.Instructions != "Concurrent Instructions" ||
+			finalInst.MachinePool != "concurrent-pool" {
+			t.Fatalf("concurrent UpdateSwarmInstance clobbered a sibling field: %+v", finalInst)
+		}
+	})
+
+	// -------------------------------------------------------------------------
+	// Regression 7 [P2]: Edited peer brief is delivered on subsequent turns
+	// (when initial == false).
+	// -------------------------------------------------------------------------
+	t.Run("edited_peer_brief_delivered_on_subsequent_turn", func(t *testing.T) {
+		runner := &recordingSwarmRunner{}
+		disp := channels.NewAgentDispatcher(chStore, nil, runner, nil)
+
+		inst, shouldDispatch, err := chStore.CreateAdHocSwarmInstance(ctx, orgID, aliceID, true, channels.CreateAdHocSwarmInput{
+			Label:   "Brief Update Swarm",
+			Message: "Start turn 1",
+			Participants: []channels.AddSwarmPeerInput{
+				{Handle: "reviewer", Label: "Reviewer", Brief: "Initial brief v1."},
+			},
+		})
+		if err != nil || !shouldDispatch {
+			t.Fatalf("CreateAdHocSwarmInstance: err=%v shouldDispatch=%v", err, shouldDispatch)
+		}
+		peerID := inst.Peers[0].ID
+		disp.RunPendingPeers(orgID, inst.ID)
+		waitForCount(t, runner, 1)
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+			cur, err := chStore.GetSwarmInstance(ctx, orgID, aliceID, true, inst.ID, channels.SwarmPeerQuery{IncludeDormant: true})
+			if err == nil && len(cur.Peers) == 1 && cur.Peers[0].Status == channels.SwarmStatusIdle {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+
+		// Edit brief after Turn 1 completes.
+		newBrief := "Focus exclusively on TLS certificate validation."
+		if _, _, err := chStore.UpdateSwarmPeer(ctx, orgID, aliceID, true, inst.ID, peerID, channels.UpdateSwarmPeerInput{
+			Brief: &newBrief,
+		}); err != nil {
+			t.Fatalf("UpdateSwarmPeer brief: %v", err)
+		}
+
+		// Trigger Turn 2 and confirm Turn 2 prompt carries the newly edited brief.
+		if _, err := chStore.PostHumanSwarmMessage(ctx, orgID, aliceID, true, inst.ID, "@reviewer please proceed", "", ""); err != nil {
+			t.Fatalf("PostHumanSwarmMessage: %v", err)
+		}
+		disp.RunPendingPeers(orgID, inst.ID)
+		waitForCount(t, runner, 2)
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+			cur, err := chStore.GetSwarmInstance(ctx, orgID, aliceID, true, inst.ID, channels.SwarmPeerQuery{IncludeDormant: true})
+			if err == nil && len(cur.Peers) == 1 && cur.Peers[0].Status == channels.SwarmStatusIdle {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		turn2Prompt := runner.snapshot()[1].Prompt
+		if !strings.Contains(turn2Prompt, newBrief) {
+			t.Fatalf("expected Turn 2 prompt to contain edited brief %q, got:\n%s", newBrief, turn2Prompt)
+		}
+	})
 }

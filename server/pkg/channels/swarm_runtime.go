@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/runtime"
@@ -133,6 +134,7 @@ type AddSwarmPeerInput struct {
 	CallerIsAdmin       bool               `json:"-"`
 	Start               bool               `json:"-"`
 	InitialConsumedZero bool               `json:"-"`
+	SourceTemplateID    string             `json:"-"`
 }
 
 func (in AddSwarmPeerInput) hasProfileRef() bool {
@@ -154,16 +156,17 @@ func (in AddSwarmPeerInput) hasInlineConfig() bool {
 
 // CreateAdHocSwarmInput creates a self-contained SwarmInstance with no template.
 type CreateAdHocSwarmInput struct {
-	Personal     *bool               `json:"personal,omitempty"`
-	TeamID       string              `json:"team_id,omitempty"`
-	Label        string              `json:"label"`
-	Slug         string              `json:"slug,omitempty"`
-	Instructions string              `json:"instructions,omitempty"`
-	MachinePool  string              `json:"machine_pool,omitempty"`
-	TaskID       string              `json:"task_id,omitempty"`
-	Message      string              `json:"message,omitempty"`
-	Body         string              `json:"body,omitempty"`
-	Participants []AddSwarmPeerInput `json:"participants"`
+	Personal        *bool               `json:"personal,omitempty"`
+	TeamID          string              `json:"team_id,omitempty"`
+	TemplateSwarmID string              `json:"template_swarm_id,omitempty"`
+	Label           string              `json:"label"`
+	Slug            string              `json:"slug,omitempty"`
+	Instructions    string              `json:"instructions,omitempty"`
+	MachinePool     string              `json:"machine_pool,omitempty"`
+	TaskID          string              `json:"task_id,omitempty"`
+	Message         string              `json:"message,omitempty"`
+	Body            string              `json:"body,omitempty"`
+	Participants    []AddSwarmPeerInput `json:"participants"`
 }
 
 // DirectSwarmStartOptions holds optional instance-level overrides when launching from a template.
@@ -1050,6 +1053,15 @@ func (s *Store) CreateAdHocSwarmInstance(ctx context.Context, orgID, userID stri
 		}
 	}
 
+	var sourceTemplateID string
+	if tplRef := strings.TrimSpace(in.TemplateSwarmID); tplRef != "" {
+		tpl, err := s.CheckSwarmAccess(ctx, orgID, userID, isAdmin, tplRef, false)
+		if err != nil {
+			return nil, false, err
+		}
+		sourceTemplateID = tpl.ID
+	}
+
 	for _, part := range in.Participants {
 		if part.hasProfileRef() {
 			if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, part.ProfileID, part.ProfileSlug); err != nil {
@@ -1096,6 +1108,7 @@ func (s *Store) CreateAdHocSwarmInstance(ctx context.Context, orgID, userID stri
 			part.CallerUserID = userID
 			part.CallerIsAdmin = isAdmin
 			part.InitialConsumedZero = true
+			part.SourceTemplateID = sourceTemplateID
 			if message == "" && strings.TrimSpace(part.Brief) != "" {
 				part.Start = true
 				shouldDispatch = true
@@ -1123,7 +1136,8 @@ func (s *Store) CreateAdHocSwarmInstance(ctx context.Context, orgID, userID stri
 }
 
 // UpdateSwarmInstance mutates a live SwarmInstance's label, instructions, and/or
-// machine_pool, posting a concise system event when instructions or machine_pool changes.
+// machine_pool, merging only provided fields under the row lock and posting a
+// concise system event when instructions or machine_pool changes.
 func (s *Store) UpdateSwarmInstance(ctx context.Context, orgID, userID string, isAdmin bool, instanceID string, in UpdateSwarmInstanceInput) (*SwarmInstance, error) {
 	meta, err := s.CheckSwarmInstanceAccess(ctx, orgID, userID, isAdmin, instanceID, true)
 	if err != nil {
@@ -1132,45 +1146,22 @@ func (s *Store) UpdateSwarmInstance(ctx context.Context, orgID, userID string, i
 	if meta.EndedAt != nil {
 		return nil, errNotFound("Swarm unavailable.")
 	}
-
-	nextLabel := meta.Label
-	nextInstructions := meta.Instructions
-	nextPool := meta.MachinePool
-	var notices []string
-
 	if in.Label != nil {
-		v := strings.TrimSpace(*in.Label)
-		if utf8.RuneCountInString(v) > maxAgentSwarmLabelRunes {
+		if utf8.RuneCountInString(strings.TrimSpace(*in.Label)) > maxAgentSwarmLabelRunes {
 			return nil, errBadRequest(fmt.Sprintf("label exceeds %d characters", maxAgentSwarmLabelRunes))
 		}
-		nextLabel = v
-	}
-	if in.Instructions != nil {
-		v := strings.TrimSpace(*in.Instructions)
-		if v != meta.Instructions {
-			if v == "" {
-				notices = append(notices, "cleared swarm instructions")
-			} else {
-				notices = append(notices, "updated swarm instructions")
-			}
-		}
-		nextInstructions = v
-	}
-	if in.MachinePool != nil {
-		v := strings.TrimSpace(*in.MachinePool)
-		if v != meta.MachinePool {
-			if v == "" {
-				notices = append(notices, "cleared machine pool")
-			} else {
-				notices = append(notices, fmt.Sprintf("updated machine pool to %s", v))
-			}
-		}
-		nextPool = v
 	}
 
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var curLabel, curInstructions, curPool string
 		var endedAt *time.Time
-		if err := tx.QueryRow(ctx, `SELECT ended_at FROM swarm_instances WHERE id = $1 AND org_id = $2 FOR UPDATE`, instanceID, orgID).Scan(&endedAt); err != nil {
+		if err := tx.QueryRow(ctx, `
+			SELECT COALESCE(label, ''), instructions, machine_pool, ended_at
+			FROM swarm_instances
+			WHERE id = $1 AND org_id = $2
+			FOR UPDATE`,
+			instanceID, orgID,
+		).Scan(&curLabel, &curInstructions, &curPool, &endedAt); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return errNotFound("Swarm unavailable.")
 			}
@@ -1179,6 +1170,38 @@ func (s *Store) UpdateSwarmInstance(ctx context.Context, orgID, userID string, i
 		if endedAt != nil {
 			return errNotFound("Swarm unavailable.")
 		}
+
+		nextLabel := curLabel
+		nextInstructions := curInstructions
+		nextPool := curPool
+		var notices []string
+
+		if in.Label != nil {
+			nextLabel = strings.TrimSpace(*in.Label)
+		}
+		if in.Instructions != nil {
+			v := strings.TrimSpace(*in.Instructions)
+			if v != curInstructions {
+				if v == "" {
+					notices = append(notices, "cleared swarm instructions")
+				} else {
+					notices = append(notices, "updated swarm instructions")
+				}
+			}
+			nextInstructions = v
+		}
+		if in.MachinePool != nil {
+			v := strings.TrimSpace(*in.MachinePool)
+			if v != curPool {
+				if v == "" {
+					notices = append(notices, "cleared machine pool")
+				} else {
+					notices = append(notices, fmt.Sprintf("updated machine pool to %s", v))
+				}
+			}
+			nextPool = v
+		}
+
 		if _, err := tx.Exec(ctx, `
 			UPDATE swarm_instances
 			SET label = $2, instructions = $3, machine_pool = $4, updated_at = now()
@@ -1427,7 +1450,8 @@ func (s *Store) insertSwarmPeerTx(ctx context.Context, tx pgx.Tx, orgID, instanc
 			return SwarmPeer{}, errNotFound("No such agent profile.")
 		}
 
-		// Allow standalone org profiles, members of the same template, or profiles
+		// Allow standalone org profiles, members of the same template (or an
+		// explicitly authorized blueprint template_swarm_id), or profiles
 		// already owned by this swarm instance; reject foreign template/instance profiles.
 		var validProfile bool
 		if err := tx.QueryRow(ctx, `
@@ -1437,11 +1461,14 @@ func (s *Store) insertSwarmPeerTx(ctx context.Context, tx pgx.Tx, orgID, instanc
 				WHERE p.org_id = $1 AND p.id = $2
 				  AND (
 					(p.swarm_id IS NULL AND p.swarm_instance_id IS NULL)
-					OR (p.swarm_id IS NOT NULL AND i.swarm_id IS NOT NULL AND p.swarm_id = i.swarm_id)
+					OR (p.swarm_id IS NOT NULL AND (
+						(i.swarm_id IS NOT NULL AND p.swarm_id = i.swarm_id)
+						OR (NULLIF($4, '')::uuid IS NOT NULL AND p.swarm_id = NULLIF($4, '')::uuid)
+					))
 					OR (p.swarm_instance_id = i.id)
 				  )
 			)`,
-			orgID, prof.ID, instanceID,
+			orgID, prof.ID, instanceID, strings.TrimSpace(in.SourceTemplateID),
 		).Scan(&validProfile); err != nil {
 			return SwarmPeer{}, err
 		}
@@ -2771,18 +2798,33 @@ func (s *Store) ValidateSwarmAdmissionTx(ctx context.Context, tx pgx.Tx, orgID, 
 
 // BindSwarmPeerChat binds an active working swarm peer to its internal execution
 // chat immediately before Turn admission so live inspection and first-turn MCP
-// tools resolve the peer from second zero.
-func (s *Store) BindSwarmPeerChat(ctx context.Context, orgID, instanceID, profileID, handle, chatID string) error {
+// tools resolve the peer from second zero. peerRef may be the immutable peer UUID
+// or legacy handle.
+func (s *Store) BindSwarmPeerChat(ctx context.Context, orgID, instanceID, profileID, peerRef, chatID string) error {
 	if s == nil || s.pool == nil || !crypto.IsUUID(orgID) || !crypto.IsUUID(instanceID) || !crypto.IsUUID(profileID) || !crypto.IsUUID(chatID) {
 		return errForbidden("swarm peer unavailable")
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE swarm_peers p SET chat_id = $1, updated_at = now()
-		FROM swarm_instances i
-		WHERE p.instance_id = i.id AND i.id = $2::uuid AND i.org_id = $3::uuid
-		  AND p.profile_id = $4::uuid AND p.handle = $5
-		  AND p.status = 'working' AND NOT i.paused AND i.ended_at IS NULL
-		  AND (p.chat_id IS NULL OR p.chat_id = $1::uuid)`,
-		chatID, instanceID, orgID, profileID, handle)
+	var (
+		tag pgconn.CommandTag
+		err error
+	)
+	if crypto.IsUUID(peerRef) {
+		tag, err = s.pool.Exec(ctx, `UPDATE swarm_peers p SET chat_id = $1, updated_at = now()
+			FROM swarm_instances i
+			WHERE p.instance_id = i.id AND i.id = $2::uuid AND i.org_id = $3::uuid
+			  AND p.profile_id = $4::uuid AND p.id = $5::uuid
+			  AND p.status = 'working' AND NOT i.paused AND i.ended_at IS NULL
+			  AND (p.chat_id IS NULL OR p.chat_id = $1::uuid)`,
+			chatID, instanceID, orgID, profileID, peerRef)
+	} else {
+		tag, err = s.pool.Exec(ctx, `UPDATE swarm_peers p SET chat_id = $1, updated_at = now()
+			FROM swarm_instances i
+			WHERE p.instance_id = i.id AND i.id = $2::uuid AND i.org_id = $3::uuid
+			  AND p.profile_id = $4::uuid AND p.handle = $5
+			  AND p.status = 'working' AND NOT i.paused AND i.ended_at IS NULL
+			  AND (p.chat_id IS NULL OR p.chat_id = $1::uuid)`,
+			chatID, instanceID, orgID, profileID, peerRef)
+	}
 	if err != nil {
 		return err
 	}

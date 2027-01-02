@@ -328,13 +328,14 @@ function LivePeerDetailPanel({
 }) {
   const peerKey = peer.id || peer.handle;
   const status: SwarmStatus = peer.status ?? (peer.working ? "working" : "idle");
+  const mcpPolicyKey = JSON.stringify(peer.mcp_policy ?? null);
   const initialDraft = useMemo(
     () =>
       memberInputFromPeer({
         id: peerKey,
         handle: peer.handle,
-        working: peer.working,
-        status,
+        working: false,
+        status: "idle",
         profile_id: peer.profile_id,
         profile_slug: peer.profile_slug,
         profile_label: peer.profile_label,
@@ -342,7 +343,7 @@ function LivePeerDetailPanel({
         system_prompt: peer.system_prompt,
         machine_pool: peer.machine_pool,
         harness_id: peer.harness_id,
-        mcp_policy: peer.mcp_policy,
+        mcp_policy: mcpPolicyKey === "null" ? undefined : JSON.parse(mcpPolicyKey),
         model_override: peer.model_override,
         model_route: peer.model_route,
         runtime_kind: peer.runtime_kind,
@@ -351,8 +352,6 @@ function LivePeerDetailPanel({
     [
       peerKey,
       peer.handle,
-      peer.working,
-      status,
       peer.profile_id,
       peer.profile_slug,
       peer.profile_label,
@@ -360,21 +359,38 @@ function LivePeerDetailPanel({
       peer.system_prompt,
       peer.machine_pool,
       peer.harness_id,
-      peer.mcp_policy,
+      mcpPolicyKey,
       peer.model_override,
       peer.model_route,
       peer.runtime_kind,
       peer.harness,
     ],
   );
+  const initialSig = useMemo(() => JSON.stringify(initialDraft), [initialDraft]);
+  const [baseDraft, setBaseDraft] = useState<UpsertProfileInput>(initialDraft);
   const [draft, setDraft] = useState<UpsertProfileInput>(initialDraft);
   const [saving, setSaving] = useState(false);
+  const prevPeerKeyRef = useRef(peerKey);
+  const draftSigRef = useRef(initialSig);
+  const baseSigRef = useRef(initialSig);
+  draftSigRef.current = JSON.stringify(draft);
+  baseSigRef.current = JSON.stringify(baseDraft);
 
   useEffect(() => {
-    setDraft(initialDraft);
-  }, [initialDraft]);
+    if (prevPeerKeyRef.current !== peerKey) {
+      prevPeerKeyRef.current = peerKey;
+      setBaseDraft(initialDraft);
+      setDraft(initialDraft);
+      return;
+    }
+    // Same peer: preserve unsaved edits across incoming live snapshots.
+    if (draftSigRef.current === baseSigRef.current && initialSig !== baseSigRef.current) {
+      setBaseDraft(initialDraft);
+      setDraft(initialDraft);
+    }
+  }, [peerKey, initialDraft, initialSig]);
 
-  const isDirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(initialDraft), [draft, initialDraft]);
+  const isDirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(baseDraft), [draft, baseDraft]);
 
   async function savePeer() {
     if (!onUpdatePeer || saving) return;
@@ -395,6 +411,7 @@ function LivePeerDetailPanel({
         patch.handle = draft.slug;
       }
       await onUpdatePeer(peerKey, patch);
+      setBaseDraft(draft);
     } finally {
       setSaving(false);
     }
@@ -501,7 +518,10 @@ function LivePeerDetailPanel({
               <button
                 type="button"
                 disabled={saving}
-                onClick={() => setDraft(initialDraft)}
+                onClick={() => {
+                  setBaseDraft(initialDraft);
+                  setDraft(initialDraft);
+                }}
                 className="px-2 py-1 text-muted-foreground hover:text-foreground"
               >
                 Revert
@@ -542,23 +562,49 @@ function LiveSwarmSettingsPanel({
   onUpdateInstance?: (patch: UpdateSwarmInstanceInput) => Promise<void>;
   onSaveAsTemplate?: (input?: SaveSwarmTemplateInput) => Promise<void>;
 }) {
-  const [name, setName] = useState(instance.label || instance.slug || "");
-  const [instructions, setInstructions] = useState(instance.instructions ?? "");
-  const [machinePool, setMachinePool] = useState(instance.machine_pool ?? "");
+  const initialName = instance.label || instance.slug || "";
+  const initialInstructions = instance.instructions ?? "";
+  const initialPool = instance.machine_pool ?? "";
+  const [baseSettings, setBaseSettings] = useState({
+    name: initialName,
+    instructions: initialInstructions,
+    machinePool: initialPool,
+  });
+  const [name, setName] = useState(initialName);
+  const [instructions, setInstructions] = useState(initialInstructions);
+  const [machinePool, setMachinePool] = useState(initialPool);
   const [saving, setSaving] = useState(false);
   const [savingTemplate, setSavingTemplate] = useState(false);
   const [templateName, setTemplateName] = useState("");
+  const prevInstanceIdRef = useRef(instance.id);
+  const dirtySettingsRef = useRef(false);
+  dirtySettingsRef.current =
+    name.trim() !== baseSettings.name.trim() ||
+    instructions.trim() !== baseSettings.instructions.trim() ||
+    machinePool.trim() !== baseSettings.machinePool.trim();
 
   useEffect(() => {
-    setName(instance.label || instance.slug || "");
-    setInstructions(instance.instructions ?? "");
-    setMachinePool(instance.machine_pool ?? "");
-  }, [instance.id, instance.label, instance.slug, instance.instructions, instance.machine_pool]);
+    const next = { name: initialName, instructions: initialInstructions, machinePool: initialPool };
+    if (prevInstanceIdRef.current !== instance.id) {
+      prevInstanceIdRef.current = instance.id;
+      setBaseSettings(next);
+      setName(next.name);
+      setInstructions(next.instructions);
+      setMachinePool(next.machinePool);
+      return;
+    }
+    if (!dirtySettingsRef.current) {
+      setBaseSettings(next);
+      setName(next.name);
+      setInstructions(next.instructions);
+      setMachinePool(next.machinePool);
+    }
+  }, [instance.id, initialName, initialInstructions, initialPool]);
 
   const isDirty =
-    name.trim() !== (instance.label || instance.slug || "").trim() ||
-    instructions.trim() !== (instance.instructions ?? "").trim() ||
-    machinePool.trim() !== (instance.machine_pool ?? "").trim();
+    name.trim() !== baseSettings.name.trim() ||
+    instructions.trim() !== baseSettings.instructions.trim() ||
+    machinePool.trim() !== baseSettings.machinePool.trim();
 
   async function saveSettings() {
     if (!onUpdateInstance || saving) return;
@@ -569,6 +615,7 @@ function LiveSwarmSettingsPanel({
         instructions,
         machine_pool: machinePool.trim(),
       });
+      setBaseSettings({ name: name.trim(), instructions, machinePool: machinePool.trim() });
     } finally {
       setSaving(false);
     }
@@ -660,9 +707,11 @@ function LiveSwarmSettingsPanel({
             type="button"
             disabled={saving}
             onClick={() => {
-              setName(instance.label || instance.slug || "");
-              setInstructions(instance.instructions ?? "");
-              setMachinePool(instance.machine_pool ?? "");
+              const next = { name: initialName, instructions: initialInstructions, machinePool: initialPool };
+              setBaseSettings(next);
+              setName(next.name);
+              setInstructions(next.instructions);
+              setMachinePool(next.machinePool);
             }}
             className="px-2 py-1 text-muted-foreground hover:text-foreground"
           >

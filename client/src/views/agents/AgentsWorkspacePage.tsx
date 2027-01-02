@@ -490,6 +490,7 @@ function AdHocSwarmLauncher({
 }) {
   const [personal, setPersonal] = useState(true);
   const [teamId, setTeamId] = useState("");
+  const [templateSwarmId, setTemplateSwarmId] = useState<string | null>(null);
   const [teams, setTeams] = useState<{ id: string; label: string }[]>([]);
   const [label, setLabel] = useState("");
   const [instructions, setInstructions] = useState("");
@@ -514,6 +515,7 @@ function AdHocSwarmLauncher({
   }, []);
 
   function applyBlueprint(tpl: AgentSwarm) {
+    setTemplateSwarmId(tpl.id);
     setLabel(tpl.label);
     setPersonal(Boolean(tpl.personal || !tpl.team_id));
     setTeamId(tpl.personal ? "" : tpl.team_id || "");
@@ -521,6 +523,7 @@ function AdHocSwarmLauncher({
     setMachinePool(tpl.machine_pool ?? "");
     const nextParts: AdHocParticipantDraft[] = (tpl.participants ?? []).map((p, idx) => ({
       key: `tpl-${tpl.id}-${idx}-${Date.now()}`,
+      profileId: p.id,
       input: memberInputFromSummary(p),
     }));
     setParticipants(nextParts);
@@ -588,11 +591,13 @@ function AdHocSwarmLauncher({
         runtime_kind: item.input.runtime_kind || undefined,
         external_harness: item.input.external_harness?.trim() || undefined,
         machine_pool: item.input.machine_pool?.trim() || undefined,
+        harness_id: item.input.harness_id || undefined,
         mcp_policy: item.input.mcp_policy,
       }));
       const created = await createAdHocSwarm({
         personal,
         team_id: personal ? undefined : teamId,
+        template_swarm_id: templateSwarmId || undefined,
         label: label.trim() || "Swarm",
         instructions: instructions.trim() || undefined,
         machine_pool: machinePool.trim() || undefined,

@@ -214,6 +214,7 @@ export interface AddSwarmPeerInput {
 export interface CreateAdHocSwarmInput {
   personal?: boolean;
   team_id?: string;
+  template_swarm_id?: string;
   label: string;
   slug?: string;
   instructions?: string;

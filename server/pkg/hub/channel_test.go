@@ -778,11 +778,13 @@ func TestFeedForwarder_TeamExecutorMachineStatusAndReconnectWorkspaceSync(t *tes
 
 	boardsSnap := json.RawMessage(`[{"id":"b1","board_key":"ENG","name":"Engineering"}]`)
 	swarmsSnap := json.RawMessage(`[{"id":"s1","name":"Core Swarm"}]`)
+	swarmInstancesSnap := json.RawMessage(`[{"id":"inst-1","slug":"ad-hoc-1","peers":[],"posts":[]}]`)
 	execSnap := json.RawMessage(`[{"machine_id":"` + machineID + `","online":true}]`)
 	feed := hub.NewFeedForwarder(liveHub, nil, nh, hub.SnapshotProviders{
-		Boards:        func(_ context.Context, _ string) (json.RawMessage, error) { return boardsSnap, nil },
-		Swarms:        func(_ context.Context, _, _ string) (json.RawMessage, error) { return swarmsSnap, nil },
-		TeamExecutors: func(_ context.Context, _ string) (json.RawMessage, error) { return execSnap, nil },
+		Boards:         func(_ context.Context, _ string) (json.RawMessage, error) { return boardsSnap, nil },
+		Swarms:         func(_ context.Context, _, _ string) (json.RawMessage, error) { return swarmsSnap, nil },
+		SwarmInstances: func(_ context.Context, _, _ string) (json.RawMessage, error) { return swarmInstancesSnap, nil },
+		TeamExecutors:  func(_ context.Context, _ string) (json.RawMessage, error) { return execSnap, nil },
 	}, nil)
 	feed.Start()
 	defer feed.Close()
@@ -841,9 +843,10 @@ func TestFeedForwarder_TeamExecutorMachineStatusAndReconnectWorkspaceSync(t *tes
 		}
 	}
 	for res, want := range map[string]string{
-		"boards":         string(boardsSnap),
-		"swarms":         string(swarmsSnap),
-		"team_executors": string(execSnap),
+		"boards":          string(boardsSnap),
+		"swarms":          string(swarmsSnap),
+		"swarm_instances": string(swarmInstancesSnap),
+		"team_executors":  string(execSnap),
 	} {
 		if aliceGot[res] != want {
 			t.Errorf("expected admin alice to receive workspace_sync(%q)=%s on HandleReconnect, got %q", res, want, aliceGot[res])
@@ -856,8 +859,8 @@ func TestFeedForwarder_TeamExecutorMachineStatusAndReconnectWorkspaceSync(t *tes
 			bobGot[it.Frame.Resource] = string(it.Frame.Data)
 		}
 	}
-	if bobGot["boards"] != string(boardsSnap) || bobGot["swarms"] != string(swarmsSnap) {
-		t.Errorf("expected member bob to receive boards and swarms snapshots on HandleReconnect, got %+v", bobGot)
+	if bobGot["boards"] != string(boardsSnap) || bobGot["swarms"] != string(swarmsSnap) || bobGot["swarm_instances"] != string(swarmInstancesSnap) {
+		t.Errorf("expected member bob to receive boards, swarms, and swarm_instances snapshots on HandleReconnect, got %+v", bobGot)
 	}
 	if _, leaked := bobGot["team_executors"]; leaked {
 		t.Errorf("non-admin bob must not receive team_executors on HandleReconnect")
@@ -867,5 +870,24 @@ func TestFeedForwarder_TeamExecutorMachineStatusAndReconnectWorkspaceSync(t *tes
 		if it.Frame.Type == "workspace_sync" {
 			t.Fatalf("control socket must not receive workspace_sync on HandleReconnect")
 		}
+	}
+
+	// 4. Live guild_workspace_sync("swarms") pushes both backward-compatible "swarms" array
+	// and additive "swarm_instances" array to work sockets.
+	if err := db.Notify(ctx, nil, "guild_workspace_sync", `{"org_id":"`+orgID+`","resource":"swarms","entity_id":"inst-1"}`); err != nil {
+		t.Fatalf("db.Notify(guild_workspace_sync swarms): %v", err)
+	}
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("Barrier(guild_workspace_sync swarms): %v", err)
+	}
+	bobItems, _, _, _, _, _ = bobSink.Drain()
+	bobLive := make(map[string]string)
+	for _, it := range bobItems {
+		if it.Frame.Type == "workspace_sync" {
+			bobLive[it.Frame.Resource] = string(it.Frame.Data)
+		}
+	}
+	if bobLive["swarms"] != string(swarmsSnap) || bobLive["swarm_instances"] != string(swarmInstancesSnap) {
+		t.Errorf("expected live swarms sync to push both swarms and swarm_instances arrays, got %+v", bobLive)
 	}
 }
