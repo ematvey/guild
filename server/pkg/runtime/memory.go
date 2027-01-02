@@ -603,6 +603,7 @@ func (s *Store) ListProfilesDueForAutoDream(ctx context.Context) ([]ProfileRow, 
 		SELECT %s
 		FROM profiles
 		WHERE dream_enabled = TRUE
+          AND swarm_instance_id IS NULL
           AND (swarm_id IS NULL OR EXISTS (SELECT FROM agent_swarms sw
                WHERE sw.id=profiles.swarm_id AND profiles.id=ANY(sw.participant_profile_ids)))
 		  AND (last_dream_at IS NULL OR last_dream_at < now() - make_interval(hours => GREATEST(1, dream_interval_hours)))

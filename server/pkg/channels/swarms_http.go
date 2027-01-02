@@ -14,12 +14,17 @@ import (
 // RegisterSwarmRoutes attaches top-level /api/v1/swarms and unified
 // /api/v1/swarm-instances endpoints.
 func (h *Handler) RegisterSwarmRoutes(mux *http.ServeMux) {
+	mux.Handle("GET /api/v1/swarm-instances", h.requireUser(http.HandlerFunc(h.handleListSwarmInstances)))
+	mux.Handle("POST /api/v1/swarm-instances", h.requireUser(http.HandlerFunc(h.handleCreateAdHocSwarmInstance)))
 	mux.Handle("GET /api/v1/swarm-instances/{instanceID}", h.requireUser(http.HandlerFunc(h.handleGetSwarmInstance)))
+	mux.Handle("PATCH /api/v1/swarm-instances/{instanceID}", h.requireUser(http.HandlerFunc(h.handleUpdateSwarmInstance)))
 	mux.Handle("GET /api/v1/swarm-instances/{instanceID}/file", h.requireUser(http.HandlerFunc(h.readSwarmFile)))
 	mux.Handle("POST /api/v1/swarms/{swarmID}/start", h.requireUser(http.HandlerFunc(h.handleStartDirectSwarm)))
 	mux.Handle("POST /api/v1/swarm-instances/{instanceID}/messages", h.requireUser(http.HandlerFunc(h.handlePostSwarmInstanceMessage)))
 	mux.Handle("POST /api/v1/swarm-instances/{instanceID}/peers", h.requireUser(http.HandlerFunc(h.handleAddSwarmInstancePeer)))
 	mux.Handle("PATCH /api/v1/swarm-instances/{instanceID}/peers/{peerID}", h.requireUser(http.HandlerFunc(h.handleUpdateSwarmInstancePeer)))
+	mux.Handle("DELETE /api/v1/swarm-instances/{instanceID}/peers/{peerID}", h.requireUser(http.HandlerFunc(h.handleRetireSwarmInstancePeer)))
+	mux.Handle("POST /api/v1/swarm-instances/{instanceID}/save-template", h.requireUser(http.HandlerFunc(h.handleSaveSwarmInstanceAsTemplate)))
 	mux.Handle("POST /api/v1/swarm-instances/{instanceID}/pause", h.requireUser(http.HandlerFunc(h.handlePauseSwarmInstance)))
 	mux.Handle("POST /api/v1/swarm-instances/{instanceID}/resume", h.requireUser(http.HandlerFunc(h.handleResumeSwarmInstance)))
 	mux.Handle("POST /api/v1/swarm-instances/{instanceID}/end", h.requireUser(http.HandlerFunc(h.handleEndDirectSwarm)))
@@ -29,6 +34,62 @@ func (h *Handler) RegisterSwarmRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/swarms/{swarmID}", h.requireUser(http.HandlerFunc(h.handleGetSwarm)))
 	mux.Handle("PATCH /api/v1/swarms/{swarmID}", h.requireUser(http.HandlerFunc(h.handleUpdateSwarm)))
 	mux.Handle("DELETE /api/v1/swarms/{swarmID}", h.requireUser(http.HandlerFunc(h.handleDeleteSwarm)))
+}
+
+func (h *Handler) handleListSwarmInstances(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	instances, err := h.store.ListVisibleSwarmInstances(r.Context(), c.OrgID, c.UserID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"instances": instances})
+}
+
+func (h *Handler) handleCreateAdHocSwarmInstance(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	var body CreateAdHocSwarmInput
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, err)
+		return
+	}
+	inst, shouldDispatch, err := h.store.CreateAdHocSwarmInstance(r.Context(), c.OrgID, c.UserID, c.IsAdmin, body)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if shouldDispatch && h.swarmDispatcher != nil {
+		go h.swarmDispatcher.RunPendingPeers(c.OrgID, inst.ID)
+	}
+	writeJSON(w, http.StatusCreated, inst)
+}
+
+func (h *Handler) handleUpdateSwarmInstance(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	instanceID := r.PathValue("instanceID")
+	var body UpdateSwarmInstanceInput
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, err)
+		return
+	}
+	updated, err := h.store.UpdateSwarmInstance(r.Context(), c.OrgID, c.UserID, c.IsAdmin, instanceID, body)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
 }
 
 func parseSwarmPeerQuery(r *http.Request) SwarmPeerQuery {
@@ -115,14 +176,21 @@ func (h *Handler) handleStartDirectSwarm(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var in struct {
-		Body   string `json:"body"`
-		TaskID string `json:"task_id"`
+		Body         string  `json:"body"`
+		TaskID       string  `json:"task_id"`
+		Label        *string `json:"label,omitempty"`
+		Instructions *string `json:"instructions,omitempty"`
+		MachinePool  *string `json:"machine_pool,omitempty"`
 	}
 	if decodeJSON(r, &in) != nil || strings.TrimSpace(in.Body) == "" {
 		writeError(w, errBadRequest("Enter a message."))
 		return
 	}
-	id, err := h.store.StartDirectSwarm(r.Context(), c.OrgID, c.UserID, c.IsAdmin, r.PathValue("swarmID"), in.Body, in.TaskID)
+	id, err := h.store.StartDirectSwarmWithOptions(r.Context(), c.OrgID, c.UserID, c.IsAdmin, r.PathValue("swarmID"), in.Body, in.TaskID, DirectSwarmStartOptions{
+		Label:        in.Label,
+		Instructions: in.Instructions,
+		MachinePool:  in.MachinePool,
+	})
 	if err != nil {
 		writeError(w, err)
 		return
@@ -181,9 +249,11 @@ func (h *Handler) handleAddSwarmInstancePeer(w http.ResponseWriter, r *http.Requ
 		writeError(w, err)
 		return
 	}
-	if err := h.store.CanUserAccessProfile(r.Context(), c.OrgID, c.UserID, c.IsAdmin, body.ProfileID, body.ProfileSlug); err != nil {
-		writeError(w, err)
-		return
+	if body.hasProfileRef() {
+		if err := h.store.CanUserAccessProfile(r.Context(), c.OrgID, c.UserID, c.IsAdmin, body.ProfileID, body.ProfileSlug); err != nil {
+			writeError(w, err)
+			return
+		}
 	}
 	shouldStart := strings.TrimSpace(body.Brief) != ""
 	if body.Start != nil {
@@ -212,14 +282,12 @@ func (h *Handler) handleUpdateSwarmInstancePeer(w http.ResponseWriter, r *http.R
 	}
 	instanceID := r.PathValue("instanceID")
 	peerID := r.PathValue("peerID")
-	var body struct {
-		Status string `json:"status"`
-	}
+	var body UpdateSwarmPeerInput
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, err)
 		return
 	}
-	updated, shouldDispatch, err := h.store.SetSwarmPeerStatus(r.Context(), c.OrgID, c.UserID, c.IsAdmin, instanceID, peerID, strings.TrimSpace(body.Status))
+	updated, shouldDispatch, err := h.store.UpdateSwarmPeer(r.Context(), c.OrgID, c.UserID, c.IsAdmin, instanceID, peerID, body)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -228,6 +296,51 @@ func (h *Handler) handleUpdateSwarmInstancePeer(w http.ResponseWriter, r *http.R
 		go h.swarmDispatcher.RunPendingPeers(c.OrgID, instanceID)
 	}
 	writeJSON(w, http.StatusOK, updated)
+}
+
+func (h *Handler) handleRetireSwarmInstancePeer(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	instanceID := r.PathValue("instanceID")
+	peerID := r.PathValue("peerID")
+	retired, err := h.store.RetireSwarmPeer(r.Context(), c.OrgID, c.UserID, c.IsAdmin, instanceID, peerID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, retired)
+}
+
+func (h *Handler) handleSaveSwarmInstanceAsTemplate(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	instanceID := r.PathValue("instanceID")
+	var body SaveSwarmInstanceAsTemplateInput
+	if r.Body != nil {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			writeError(w, errBadRequest("invalid JSON body"))
+			return
+		}
+		if len(strings.TrimSpace(string(raw))) > 0 {
+			if err := json.Unmarshal(raw, &body); err != nil {
+				writeError(w, errBadRequest("invalid JSON body"))
+				return
+			}
+		}
+	}
+	created, err := h.store.SaveSwarmInstanceAsTemplate(r.Context(), c.OrgID, c.UserID, c.IsAdmin, instanceID, body)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"swarm": created})
 }
 
 func (h *Handler) handlePauseSwarmInstance(w http.ResponseWriter, r *http.Request) {
@@ -343,7 +456,12 @@ func (h *Handler) handleListSwarms(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"swarms": swarms})
+	instances, err := h.store.ListVisibleSwarmInstances(r.Context(), c.OrgID, c.UserID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"swarms": swarms, "instances": instances})
 }
 
 func (h *Handler) handleCreateSwarm(w http.ResponseWriter, r *http.Request) {

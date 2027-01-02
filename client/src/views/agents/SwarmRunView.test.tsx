@@ -145,3 +145,78 @@ it("collapses older dormant peers behind an on-demand Show all button", () => {
   );
   expect(html).toContain("+ 4 dormant · Show all");
 });
+
+it("hydrates the inline SwarmMemberEditor immediately when expanding a live peer", () => {
+  const html = renderToStaticMarkup(
+    <SwarmRunView
+      view="activity"
+      route="activity:team:lead-1"
+      peers={[
+        {
+          id: "peer-1",
+          handle: "lead-1",
+          profile_label: "Lead Architect",
+          role_summary: "Owns architecture",
+          system_prompt: "Keep modules cohesive.",
+          model_route: "claude-sonnet-4-5",
+          machine_pool: "box-a",
+          runtime_kind: "guild",
+          working: false,
+          status: "idle",
+          turn_count: 3,
+        },
+      ]}
+      posts={[]}
+      display={(h) => h}
+      members={[]}
+      composerHeight={80}
+      mention={() => {}}
+      change={() => {}}
+      onTask={() => {}}
+      onUpdatePeer={async () => {}}
+      onRetirePeer={async () => {}}
+    />,
+  );
+  expect(html).not.toContain("Loading agent");
+  expect(html).toContain("Lead Architect");
+  expect(html).toContain("Owns architecture");
+  expect(html).toContain("claude-sonnet-4-5");
+  expect(html).toContain("box-a");
+  expect(html).toContain("Applies on next turn");
+  expect(html).toContain("Retire");
+});
+
+it("renders live Settings tab with Name, Shared instructions, Machine pool, and Save as template", () => {
+  const html = renderToStaticMarkup(
+    <SwarmRunView
+      view="activity"
+      route="activity:settings"
+      instance={{
+        id: "inst-1",
+        slug: "incident-triage",
+        label: "Incident Triage",
+        instructions: "Coordinate via shared files.",
+        machine_pool: "pool-east",
+        personal: true,
+        peers: [],
+        posts: [],
+      }}
+      peers={[]}
+      posts={[]}
+      display={(h) => h}
+      members={[]}
+      composerHeight={80}
+      mention={() => {}}
+      change={() => {}}
+      onTask={() => {}}
+      onUpdateInstance={async () => {}}
+      onSaveAsTemplate={async () => {}}
+    />,
+  );
+  expect(html).toContain("Swarm name");
+  expect(html).toContain("Incident Triage");
+  expect(html).toContain("Shared instructions");
+  expect(html).toContain("Machine pool");
+  expect(html).toContain("pool-east");
+  expect(html).toContain("Save as template");
+});

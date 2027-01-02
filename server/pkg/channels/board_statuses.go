@@ -157,7 +157,7 @@ func (s *Store) hydrateBoardStatusListeners(ctx context.Context, orgID string, s
 	rows, err := s.pool.Query(ctx, `
 		SELECT id::text, slug, label, COALESCE(session_mode, 'per_task'), COALESCE(singleton_chat_id::text, '')
 		FROM profiles
-		WHERE swarm_id IS NULL AND org_id = $1::uuid AND id = ANY($2::uuid[])`,
+		WHERE swarm_id IS NULL AND swarm_instance_id IS NULL AND org_id = $1::uuid AND id = ANY($2::uuid[])`,
 		orgID, ids,
 	)
 	if err != nil {
@@ -793,7 +793,7 @@ func (s *Store) ListenersForStatus(ctx context.Context, orgID, boardID, channelI
 	rows, err := s.pool.Query(ctx, `
 		SELECT id::text, slug, label, COALESCE(session_mode, 'per_task'), COALESCE(singleton_chat_id::text, '')
 		FROM profiles
-		WHERE swarm_id IS NULL AND org_id = $1::uuid AND id = ANY($2::uuid[])`,
+		WHERE swarm_id IS NULL AND swarm_instance_id IS NULL AND org_id = $1::uuid AND id = ANY($2::uuid[])`,
 		orgID, ids,
 	)
 	if err != nil {

@@ -437,10 +437,17 @@ func TestDirectSwarmTeamBoundary(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if len(list) != 1 || len(list[0].Instances) != 1 {
+			var found *channels.AgentSwarm
+			for i := range list {
+				if list[i].ID == sw.ID {
+					found = &list[i]
+					break
+				}
+			}
+			if found == nil || len(found.Instances) != 1 {
 				t.Fatal("missing direct swarm")
 			}
-			posts := list[0].Instances[0].Posts
+			posts := found.Instances[0].Posts
 			if len(posts) == n {
 				return
 			}
@@ -467,7 +474,12 @@ func TestDirectSwarmTeamBoundary(t *testing.T) {
 	if lead2 == nil || lead2.Status != "idle" || lead2.TurnCount != 2 || lead2.TurnStartedAt != nil || lead2.LastActivityAt == nil {
 		t.Fatalf("unexpected direct peer live state: %+v", lead2)
 	}
-	post("swarm-instances/"+id+"/messages", `{"body":"Review","add_profile_id":"`+profile+`"}`, 400)
+	// A foreign swarm template's private profile cannot be added into this swarm instance.
+	otherSw, err := store.CreateAgentSwarm(ctx, org, user, channels.CreateAgentSwarmInput{TeamID: team, Label: "Other Pair", ParticipantProfileIDs: []string{profile, profile}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	post("swarm-instances/"+id+"/messages", `{"body":"Review","add_profile_id":"`+otherSw.ParticipantProfileIDs[0]+`"}`, 400)
 	add := `{"body":"Review the conversation","add_profile_id":"` + sw.ParticipantProfileIDs[0] + `"}`
 	post("swarm-instances/"+id+"/messages", add, 202)
 	wait(7)
@@ -484,7 +496,7 @@ func TestDirectSwarmTeamBoundary(t *testing.T) {
 	exec("DELETE FROM team_members WHERE team_id=$1", team)
 	post("swarm-instances/"+id+"/messages", add, 403)
 	list, e := store.VisibleSwarms(ctx, org, user)
-	if e != nil || len(list) != 1 || len(list[0].Instances) != 0 {
+	if e != nil || len(list) != 2 || len(list[0].Instances) != 0 {
 		t.Fatal("revoked team conversation visible")
 	}
 	post("swarm-instances/"+id+"/messages", `{"body":"test"}`, 403)

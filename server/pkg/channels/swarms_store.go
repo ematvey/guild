@@ -212,7 +212,7 @@ func (s *Store) verifyOrgProfilesExist(ctx context.Context, orgID string, profil
 	if err := s.pool.QueryRow(ctx, `
 		SELECT COUNT(*)
 		FROM profiles
-		WHERE org_id = $1::uuid AND swarm_id IS NULL AND id = ANY($2::uuid[])
+		WHERE org_id = $1::uuid AND swarm_id IS NULL AND swarm_instance_id IS NULL AND id = ANY($2::uuid[])
 	`, orgID, list).Scan(&count); err != nil {
 		return err
 	}
@@ -538,7 +538,7 @@ func (s *Store) bindParticipants(ctx context.Context, tx pgx.Tx, sw *AgentSwarm,
 			continue
 		}
 		var id string
-		err := tx.QueryRow(ctx, `SELECT CASE WHEN swarm_id IS NULL THEN copy_swarm_profile($1,id) ELSE id END::text FROM profiles WHERE org_id=$2 AND id=$3 AND (swarm_id IS NULL OR swarm_id=$1)`, sw.ID, sw.OrgID, pid).Scan(&id)
+		err := tx.QueryRow(ctx, `SELECT CASE WHEN swarm_id IS NULL THEN copy_swarm_profile($1,id) ELSE id END::text FROM profiles WHERE org_id=$2 AND id=$3 AND swarm_instance_id IS NULL AND (swarm_id IS NULL OR swarm_id=$1)`, sw.ID, sw.OrgID, pid).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errBadRequest("Choose a global agent or one belonging to this swarm.")
 		}
@@ -788,30 +788,70 @@ func (s *Store) UpdateAgentSwarm(ctx context.Context, orgID, swarmID string, in 
 	return &slice[0], nil
 }
 
-// DeleteAgentSwarm deletes an org-level Agent Swarm.
+// DeleteAgentSwarm deletes an Agent Swarm template. Running and historical
+// swarm instances are decoupled (swarm_instances.swarm_id ON DELETE SET NULL);
+// any legacy pre-migration peers still pointing at a template-owned profile are
+// cloned into their owning swarm_instance_id first so deletion never destroys
+// running or historical swarm peers.
 func (s *Store) DeleteAgentSwarm(ctx context.Context, orgID, swarmID string) error {
 	if !crypto.IsUUID(orgID) || !crypto.IsUUID(swarmID) {
 		return errBadRequest("invalid org or swarm id")
 	}
-	tag, err := s.pool.Exec(ctx, `
-		DELETE FROM agent_swarms
-		WHERE org_id = $1::uuid AND id = $2::uuid
-		  AND NOT EXISTS (
-			SELECT 1 FROM swarm_instances
-			WHERE swarm_id = $2::uuid AND NOT assigned AND ended_at IS NULL
-		  )
-		  AND NOT EXISTS (
-			SELECT 1 FROM swarm_peers sp
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		type legacyPeer struct {
+			peerID     string
+			instanceID string
+			profileID  string
+			handle     string
+		}
+		rows, err := tx.Query(ctx, `
+			SELECT sp.id::text, sp.instance_id::text, sp.profile_id::text, sp.handle
+			FROM swarm_peers sp
 			JOIN profiles p ON p.id = sp.profile_id
-			JOIN swarm_instances si ON si.id = sp.instance_id
-			WHERE p.swarm_id = $2::uuid AND si.ended_at IS NULL
-		  )
-	`, orgID, swarmID)
+			WHERE p.org_id = $1::uuid AND p.swarm_id = $2::uuid
+			FOR UPDATE OF sp`,
+			orgID, swarmID,
+		)
+		if err != nil {
+			return err
+		}
+		var legacy []legacyPeer
+		for rows.Next() {
+			var lp legacyPeer
+			if sErr := rows.Scan(&lp.peerID, &lp.instanceID, &lp.profileID, &lp.handle); sErr != nil {
+				rows.Close()
+				return sErr
+			}
+			legacy = append(legacy, lp)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(legacy) > 0 {
+			rtStore := runtime.NewStore(s.pool)
+			for _, lp := range legacy {
+				cloned, cErr := rtStore.CloneProfileForSwarmInstance(ctx, tx, orgID, lp.instanceID, lp.profileID, lp.handle)
+				if cErr != nil {
+					return cErr
+				}
+				if _, uErr := tx.Exec(ctx, `UPDATE swarm_peers SET profile_id = $2::uuid, updated_at = now() WHERE id = $1::uuid`, lp.peerID, cloned.ID); uErr != nil {
+					return uErr
+				}
+			}
+		}
+
+		tag, err := tx.Exec(ctx, `DELETE FROM agent_swarms WHERE org_id = $1::uuid AND id = $2::uuid`, orgID, swarmID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errNotFound("swarm not found")
+		}
+		return nil
+	})
 	if err != nil {
 		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return errConflict("active_swarm", "End active conversations and remove linked task rosters before deleting the swarm.")
 	}
 	notifyWorkspaceSync(ctx, s.pool, orgID, "swarms", swarmID)
 	return nil

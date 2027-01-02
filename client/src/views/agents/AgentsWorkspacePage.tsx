@@ -60,12 +60,23 @@ import { listTeamExecutors, type HarnessHealthInfo, type TeamExecutor } from "..
 import { activeSwarmRows } from "./active-swarms";
 import { SwarmConversation, TaskConversation } from "./SwarmConversation";
 import { useAllTasks } from "../channels/channel-tasks-store";
-import { listSwarms, type AgentSwarm } from "../../lib/api/swarms";
+import {
+  createAdHocSwarm,
+  getSwarmInstance,
+  listSwarmsWithInstances,
+  type AddSwarmPeerInput,
+  type AgentSwarm,
+  type SwarmInstance,
+} from "../../lib/api/swarms";
+import { personalMachineToExecutor } from "../../lib/api/machines";
+import { listAccessTeams } from "../access/access-api";
 import {
   setSyncedProfileMemory,
+  setSyncedSwarmInstances,
   setSyncedSwarms,
   setSyncedTeamExecutors,
   useSyncedProfileMemory,
+  useSyncedSwarmInstances,
   useSyncedSwarms,
   useSyncedTeamExecutors,
   useTaskDetailReconnectEpoch,
@@ -95,6 +106,7 @@ import { useWorkProfiles } from "../thread/work-profiles-store";
 import { AgentMemoryWorkspace, type MemoryViewMode } from "./AgentMemoryWorkspace";
 import { AgentResponsibility } from "./AgentResponsibility";
 import { SwarmEditorPanel } from "./SwarmEditorPanel";
+import { SwarmMemberEditor, memberInput, memberInputFromSummary, type Choice } from "./SwarmMemberEditor";
 
 type AgentHealthStatus = {
   healthy: boolean;
@@ -453,6 +465,493 @@ function ToolSwitchRow({
   );
 }
 
+type AdHocParticipantDraft = {
+  key: string;
+  profileId?: string;
+  input: UpsertProfileInput;
+};
+
+function AdHocSwarmLauncher({
+  templates,
+  profiles,
+  executors,
+  modelChoices,
+  integrations,
+  onBack,
+  onLaunched,
+}: {
+  templates: AgentSwarm[];
+  profiles: ProfileRow[];
+  executors: TeamExecutor[];
+  modelChoices: Choice[];
+  integrations: Choice[];
+  onBack: () => void;
+  onLaunched: (instance: SwarmInstance) => void;
+}) {
+  const [personal, setPersonal] = useState(true);
+  const [teamId, setTeamId] = useState("");
+  const [teams, setTeams] = useState<{ id: string; label: string }[]>([]);
+  const [label, setLabel] = useState("");
+  const [instructions, setInstructions] = useState("");
+  const [machinePool, setMachinePool] = useState("");
+  const [message, setMessage] = useState("");
+  const [participants, setParticipants] = useState<AdHocParticipantDraft[]>([]);
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const [launching, setLaunching] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void listAccessTeams()
+      .then((rows) => {
+        if (!cancelled) setTeams(rows ?? []);
+      })
+      .catch(() => {
+        /* ignore */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  function applyBlueprint(tpl: AgentSwarm) {
+    setLabel(tpl.label);
+    setPersonal(Boolean(tpl.personal || !tpl.team_id));
+    setTeamId(tpl.personal ? "" : tpl.team_id || "");
+    setInstructions(tpl.instructions ?? "");
+    setMachinePool(tpl.machine_pool ?? "");
+    const nextParts: AdHocParticipantDraft[] = (tpl.participants ?? []).map((p, idx) => ({
+      key: `tpl-${tpl.id}-${idx}-${Date.now()}`,
+      input: memberInputFromSummary(p),
+    }));
+    setParticipants(nextParts);
+    setExpandedKey(null);
+  }
+
+  function addExistingProfile(p: ProfileRow) {
+    const key = `prof-${p.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setParticipants((prev) => [...prev, { key, profileId: p.id, input: memberInput(p) }]);
+    setExpandedKey(key);
+  }
+
+  function addCustomPeer() {
+    const key = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setParticipants((prev) => [
+      ...prev,
+      {
+        key,
+        input: {
+          label: "",
+          slug: "",
+          description: "",
+          system_prompt: "",
+          model_route: "",
+          runtime_kind: "guild",
+          external_harness: "",
+          machine_pool: "",
+          mcp_policy: {
+            mode: "all_allowed",
+            include_machine_tools: true,
+            include_space_tools: true,
+            include_guild_history_tools: true,
+          },
+          subagent_policy: { enabled: false },
+          session_mode: "per_task",
+          available_in_work: false,
+          allowed_teams: [],
+          is_default_thread: false,
+          is_default_routine: false,
+        },
+      },
+    ]);
+    setExpandedKey(key);
+  }
+
+  async function launch() {
+    if (launching) return;
+    if (participants.length === 0) {
+      toast.error("Add at least one participant.");
+      return;
+    }
+    if (!personal && !teamId) {
+      toast.error("Select a team or switch scope to Personal.");
+      return;
+    }
+    setLaunching(true);
+    try {
+      const specs: AddSwarmPeerInput[] = participants.map((item) => ({
+        profile_id: item.profileId,
+        handle: item.input.slug.trim() || undefined,
+        label: item.input.label.trim() || item.input.slug.trim() || "Agent",
+        role_summary: item.input.description.trim() || undefined,
+        system_prompt: item.input.system_prompt.trim() || undefined,
+        model_route: item.input.model_route.trim() || undefined,
+        runtime_kind: item.input.runtime_kind || undefined,
+        external_harness: item.input.external_harness?.trim() || undefined,
+        machine_pool: item.input.machine_pool?.trim() || undefined,
+        mcp_policy: item.input.mcp_policy,
+      }));
+      const created = await createAdHocSwarm({
+        personal,
+        team_id: personal ? undefined : teamId,
+        label: label.trim() || "Swarm",
+        instructions: instructions.trim() || undefined,
+        machine_pool: machinePool.trim() || undefined,
+        message: message.trim() || undefined,
+        participants: specs,
+      });
+      toast.success(`Launched ${created.label || created.slug}`);
+      onLaunched(created);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not launch swarm");
+    } finally {
+      setLaunching(false);
+    }
+  }
+
+  const selectedMachineLabel = machinePool.trim()
+    ? executors.find((ex) => ex.machine_id === machinePool || ex.pool === machinePool)?.label || machinePool
+    : "Any compatible machine";
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col bg-background">
+      <header
+        {...titleBarDragDeep}
+        className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-4 ${TOP_ROW} ${CAPTION_BUTTONS_INSET}`}
+      >
+        <div className="flex min-w-0 items-center gap-1.5 text-sm">
+          <MobileShellHeaderLeading />
+          <button
+            type="button"
+            onClick={onBack}
+            className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
+          >
+            Agents
+          </button>
+          <span className="text-muted-foreground/50">/</span>
+          <span className="font-semibold text-foreground">Launch swarm</span>
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          disabled={launching || participants.length === 0}
+          onClick={() => void launch()}
+          className="h-7 px-3 text-xs"
+        >
+          {launching ? "Launching…" : "Launch swarm"}
+        </Button>
+      </header>
+
+      <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
+        <div className="mx-auto max-w-2xl space-y-6">
+          {templates.length > 0 && (
+            <div className="flex items-center justify-between gap-3 border-b border-border/50 pb-4 text-xs">
+              <div className="text-muted-foreground">Start from a reusable blueprint or configure from scratch.</div>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button type="button" variant="ghost" size="sm" className="h-7 gap-1 px-2 text-xs">
+                    <span>Use template</span>
+                    <Icon icon={ArrowDown01Icon} className="size-3.5" aria-hidden="true" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-60">
+                  <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+                    Swarm templates
+                  </DropdownMenuLabel>
+                  {templates.map((tpl) => (
+                    <DropdownMenuItem key={tpl.id} onSelect={() => applyBlueprint(tpl)}>
+                      <FadeText className="flex-1 text-xs">{tpl.label}</FadeText>
+                      <span className="text-2xs text-muted-foreground">{tpl.participants?.length ?? 0} peers</span>
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          )}
+
+          <div className="space-y-2">
+            <input
+              type="text"
+              aria-label="Swarm name"
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+              placeholder="Swarm name"
+              className="w-full border-0 bg-transparent text-xl font-semibold text-foreground placeholder:text-muted-foreground/45 shadow-none outline-none"
+            />
+            <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPersonal(true);
+                    setTeamId("");
+                  }}
+                  className={
+                    personal ? "font-medium text-foreground underline underline-offset-4" : "hover:text-foreground"
+                  }
+                >
+                  Personal
+                </button>
+                {teams.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPersonal(false);
+                      if (!teamId && teams[0]) setTeamId(teams[0].id);
+                    }}
+                    className={
+                      !personal ? "font-medium text-foreground underline underline-offset-4" : "hover:text-foreground"
+                    }
+                  >
+                    Team
+                  </button>
+                )}
+              </div>
+              {!personal && teams.length > 0 && (
+                <select
+                  aria-label="Owning team"
+                  value={teamId}
+                  onChange={(e) => setTeamId(e.target.value)}
+                  className="bg-transparent text-xs text-foreground outline-none"
+                >
+                  {teams.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button type="button" className="text-xs text-muted-foreground hover:text-foreground">
+                    Machine: <span className="text-foreground">{selectedMachineLabel}</span>
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-60">
+                  <DropdownMenuItem onSelect={() => setMachinePool("")}>
+                    <span className="flex-1 text-xs">Any compatible machine</span>
+                    {!machinePool && <Icon icon={Tick02Icon} className="size-3.5" />}
+                  </DropdownMenuItem>
+                  {executors.map((ex) => (
+                    <DropdownMenuItem key={ex.machine_id} onSelect={() => setMachinePool(ex.machine_id)}>
+                      <FadeText className="flex-1 text-xs">{ex.label || ex.device_name || ex.machine_id}</FadeText>
+                      {machinePool === ex.machine_id && <Icon icon={Tick02Icon} className="size-3.5" />}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-xs font-medium text-muted-foreground">Shared instructions</div>
+            <CompactMarkdownEditor
+              docKey="adhoc-swarm-instructions"
+              ariaLabel="Shared instructions"
+              value={instructions}
+              editable
+              onChange={setInstructions}
+              placeholder="Shared goals, constraints, and coordination instructions for the swarm…"
+              minHeightClassName="min-h-[5rem]"
+            />
+          </div>
+
+          <div className="space-y-2 border-t border-border/50 pt-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-medium text-muted-foreground">Participants ({participants.length})</div>
+              <div className="flex items-center gap-2">
+                {profiles.length > 0 && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button type="button" variant="ghost" size="sm" className="h-7 gap-1 px-2 text-xs">
+                        <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
+                        <span>Add agent</span>
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="max-h-64 w-60 overflow-y-auto">
+                      {profiles.map((p) => (
+                        <DropdownMenuItem key={p.id} onSelect={() => addExistingProfile(p)}>
+                          <FadeText className="flex-1 text-xs">{p.label}</FadeText>
+                          <span className="font-mono text-2xs text-muted-foreground">@{p.slug}</span>
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                )}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={addCustomPeer}
+                  className="h-7 gap-1 px-2 text-xs"
+                >
+                  <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
+                  <span>Custom peer</span>
+                </Button>
+              </div>
+            </div>
+
+            {participants.length === 0 ? (
+              <p className="py-2 text-xs text-muted-foreground">
+                Add one or more agents or custom peers to compose this swarm.
+              </p>
+            ) : (
+              <div className="divide-y divide-border/50">
+                {participants.map((item) => {
+                  const isOpen = expandedKey === item.key;
+                  return (
+                    <div key={item.key} className="py-2">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedKey(isOpen ? null : item.key)}
+                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        >
+                          <FadeText className="font-medium text-foreground">
+                            {item.input.label || "Untitled peer"}
+                          </FadeText>
+                          {item.input.slug && (
+                            <span className="shrink-0 font-mono text-muted-foreground">@{item.input.slug}</span>
+                          )}
+                          {item.input.model_route && (
+                            <FadeText className="min-w-0 text-muted-foreground">· {item.input.model_route}</FadeText>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setParticipants((prev) => prev.filter((p) => p.key !== item.key))}
+                          className="shrink-0 text-muted-foreground hover:text-destructive"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                      {isOpen && (
+                        <div className="mt-2">
+                          <SwarmMemberEditor
+                            id={item.key}
+                            value={item.input}
+                            existing={false}
+                            compact
+                            showMachinePool
+                            instructionsHint="Initial instructions for this peer"
+                            onChange={(nextInput) =>
+                              setParticipants((prev) =>
+                                prev.map((p) => (p.key === item.key ? { ...p, input: nextInput } : p)),
+                              )
+                            }
+                            modelChoices={modelChoices}
+                            integrations={integrations}
+                            executors={executors}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-1.5 border-t border-border/50 pt-4">
+            <div className="text-xs font-medium text-muted-foreground">Opening message</div>
+            <textarea
+              rows={3}
+              aria-label="Opening message"
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              placeholder="What should the swarm work on first?"
+              className="w-full resize-none border-0 bg-transparent text-sm leading-relaxed text-foreground placeholder:text-muted-foreground/50 shadow-none outline-none"
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DirectSwarmRunLoader({
+  instanceId,
+  initialInstance,
+  template,
+  runView,
+  changeView,
+  onChat,
+  onEdit,
+  onBack,
+  onTask,
+  isAdmin,
+  profiles,
+  modelChoices,
+  integrations,
+  executors,
+  onSavedTemplate,
+}: {
+  instanceId: string;
+  initialInstance?: SwarmInstance;
+  template?: AgentSwarm;
+  runView?: string;
+  changeView: (view: string) => void;
+  onChat: (id: string) => void;
+  onEdit?: () => void;
+  onBack: () => void;
+  onTask: (id: string) => void;
+  isAdmin: boolean;
+  profiles: ProfileRow[];
+  modelChoices: Choice[];
+  integrations: Choice[];
+  executors: TeamExecutor[];
+  onSavedTemplate: (saved: AgentSwarm) => void;
+}) {
+  const [seed, setSeed] = useState<SwarmInstance | null>(null);
+  const [error, setError] = useState(false);
+
+  useEffect(() => {
+    if (initialInstance) return;
+    let cancelled = false;
+    setSeed(null);
+    setError(false);
+    void getSwarmInstance(instanceId)
+      .then((inst) => {
+        if (!cancelled) setSeed(inst);
+      })
+      .catch(() => {
+        if (!cancelled) setError(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [instanceId, initialInstance]);
+
+  const resolved = initialInstance ?? seed;
+  if (!resolved) {
+    return (
+      <div className="p-6 text-sm text-muted-foreground">
+        <button type="button" onClick={onBack}>
+          Agents
+        </button>{" "}
+        · {error ? "Conversation unavailable" : "Loading swarm…"}
+      </div>
+    );
+  }
+  return (
+    <SwarmConversation
+      runView={runView}
+      changeView={changeView}
+      swarm={template}
+      instance={resolved}
+      onChat={onChat}
+      onEdit={onEdit}
+      onBack={onBack}
+      onTask={onTask}
+      isAdmin={isAdmin}
+      profiles={profiles}
+      modelChoices={modelChoices}
+      integrations={integrations}
+      executors={executors}
+      onSavedTemplate={onSavedTemplate}
+    />
+  );
+}
+
 export function AgentsWorkspacePage({
   profileId,
   memoryFile = null,
@@ -488,27 +987,40 @@ export function AgentsWorkspacePage({
   const [executors, setExecutors] = useState<TeamExecutor[]>([]);
   const [refreshingExecutors, setRefreshingExecutors] = useState(false);
   const [swarms, setSwarms] = useState<AgentSwarm[]>([]);
+  const [swarmInstances, setSwarmInstances] = useState<SwarmInstance[]>([]);
   const [swarmsLoaded, setSwarmsLoaded] = useState(false);
   const swarmRoute = profileId?.startsWith("swarm:") ? profileId.slice("swarm:".length) : null;
   const [swarmIdFromRoute = null, runView = ""] = swarmRoute?.split("~") ?? [];
   const effectiveProfileId = profileId && profileId.startsWith("swarm:") ? null : profileId;
   const [selectedSwarmId, setSelectedSwarmId] = useState<string | null>(swarmIdFromRoute);
   const syncedSwarms = useSyncedSwarms();
+  const syncedSwarmInstances = useSyncedSwarmInstances();
   const syncedExecutors = useSyncedTeamExecutors();
+
+  useEffect(() => {
+    if (syncedSwarmInstances !== null) {
+      setSwarmInstances(syncedSwarmInstances);
+    }
+  }, [syncedSwarmInstances]);
 
   useEffect(() => {
     if (syncedSwarms !== null) {
       setSwarms(syncedSwarms);
       setSwarmsLoaded(true);
-      return;
+      if (syncedSwarmInstances !== null) {
+        return;
+      }
     }
     let cancelled = false;
-    void listSwarms()
-      .then((rows) => {
+    void listSwarmsWithInstances()
+      .then(({ swarms: rows, instances: insts }) => {
         if (!cancelled) {
           const list = Array.isArray(rows) ? rows : [];
+          const instList = Array.isArray(insts) ? insts : [];
           setSyncedSwarms(list);
+          setSyncedSwarmInstances(instList);
           setSwarms(list);
+          setSwarmInstances(instList);
         }
       })
       .catch(() => {
@@ -520,7 +1032,7 @@ export function AgentsWorkspacePage({
     return () => {
       cancelled = true;
     };
-  }, [syncedSwarms]);
+  }, [syncedSwarms, syncedSwarmInstances]);
 
   useEffect(() => {
     if (swarmIdFromRoute) {
@@ -1079,9 +1591,35 @@ export function AgentsWorkspacePage({
   };
 
   // =========================================================================
-  // Swarm Detail / Create View
+  // Swarm Detail / Create / Launch View
   // =========================================================================
-  const runs = activeSwarmRows(swarms, tasks);
+  const combinedExecutors = useMemo(() => {
+    const map = new Map<string, TeamExecutor>();
+    for (const ex of executors) map.set(ex.machine_id, ex);
+    for (const m of machines) {
+      if (!map.has(m.machine_id)) map.set(m.machine_id, personalMachineToExecutor(m));
+    }
+    return Array.from(map.values());
+  }, [executors, machines]);
+  const integrationChoices = useMemo(() => integrations.map((i) => ({ value: i.name, label: i.name })), [integrations]);
+  const runs = activeSwarmRows(swarms, tasks, swarmInstances);
+  if (swarmIdFromRoute === "launch") {
+    return (
+      <AdHocSwarmLauncher
+        templates={swarms}
+        profiles={profiles}
+        executors={combinedExecutors}
+        modelChoices={modelChoices}
+        integrations={integrationChoices}
+        onBack={() => handleSelectSwarm(null)}
+        onLaunched={(created) => {
+          setSwarmInstances((prev) => [created, ...prev.filter((i) => i.id !== created.id)]);
+          setSyncedSwarmInstances([created, ...swarmInstances.filter((i) => i.id !== created.id)]);
+          handleSelectSwarm("run:" + created.id);
+        }}
+      />
+    );
+  }
   if (swarmIdFromRoute?.startsWith("task:")) {
     const task = tasks.find(
       (t) => t.id === swarmIdFromRoute.slice(5) && t.assignee_type === "swarm" && t.swarm_instance_slug,
@@ -1105,15 +1643,18 @@ export function AgentsWorkspacePage({
         onBack={() => handleSelectSwarm(null)}
         onTask={onOpenTask}
         onEdit={isAdmin && template ? () => handleSelectSwarm(template.id) : undefined}
+        isAdmin={isAdmin}
+        profiles={profiles}
+        modelChoices={modelChoices}
+        integrations={integrationChoices}
+        executors={combinedExecutors}
+        onSavedTemplate={handleSwarmSaved}
       />
     );
   }
   const direct = swarms.flatMap((swarm) => (swarm.instances ?? []).map((instance) => ({ swarm, instance })));
-  if (swarmIdFromRoute?.startsWith("start:") || swarmIdFromRoute?.startsWith("run:")) {
-    const active = direct.find(({ instance }) => instance.id === swarmIdFromRoute.slice(4));
-    const team = swarmIdFromRoute.startsWith("start:")
-      ? swarms.find((s) => s.id === swarmIdFromRoute.slice(6))
-      : active?.swarm;
+  if (swarmIdFromRoute?.startsWith("start:")) {
+    const team = swarms.find((s) => s.id === swarmIdFromRoute.slice(6));
     if (!team?.can_start)
       return (
         <div className="p-6 text-sm text-muted-foreground">
@@ -1126,12 +1667,46 @@ export function AgentsWorkspacePage({
         runView={runView}
         changeView={(view) => onSelectAgent("swarm:" + swarmIdFromRoute + "~" + view)}
         swarm={team}
-        instance={active?.instance}
         onChat={onOpenChat}
         onEdit={isAdmin || team.personal ? () => handleSelectSwarm(team.id) : undefined}
         onBack={() => handleSelectSwarm(null)}
         onStarted={(id) => handleSelectSwarm("run:" + id)}
         onTask={onOpenTask}
+        isAdmin={isAdmin}
+        profiles={profiles}
+        modelChoices={modelChoices}
+        integrations={integrationChoices}
+        executors={combinedExecutors}
+        onSavedTemplate={handleSwarmSaved}
+      />
+    );
+  }
+  if (swarmIdFromRoute?.startsWith("run:")) {
+    const instanceId = swarmIdFromRoute.slice(4);
+    const activeFromDirect = direct.find(({ instance }) => instance.id === instanceId);
+    const activeFromAll = swarmInstances.find((inst) => inst.id === instanceId);
+    const resolvedInstance = activeFromAll ?? activeFromDirect?.instance;
+    const template =
+      activeFromDirect?.swarm ??
+      (resolvedInstance?.swarm_id ? swarms.find((s) => s.id === resolvedInstance.swarm_id) : undefined);
+    return (
+      <DirectSwarmRunLoader
+        key={instanceId}
+        instanceId={instanceId}
+        initialInstance={resolvedInstance}
+        template={template}
+        runView={runView}
+        changeView={(view) => onSelectAgent("swarm:" + swarmIdFromRoute + "~" + view)}
+        onChat={onOpenChat}
+        onEdit={template && (isAdmin || template.personal) ? () => handleSelectSwarm(template.id) : undefined}
+        onBack={() => handleSelectSwarm(null)}
+        onTask={onOpenTask}
+        isAdmin={isAdmin}
+        profiles={profiles}
+        modelChoices={modelChoices}
+        integrations={integrationChoices}
+        executors={combinedExecutors}
+        onSavedTemplate={handleSwarmSaved}
       />
     );
   }
@@ -1183,18 +1758,30 @@ export function AgentsWorkspacePage({
               </Button>
             )}
           </div>
-          {isAdmin && onOpenExecutors && (
+          <div className="flex shrink-0 items-center gap-1">
             <Button
               type="button"
               variant="ghost"
               size="sm"
-              onClick={onOpenExecutors}
+              onClick={() => handleSelectSwarm("launch")}
               className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
             >
-              <Icon icon={LaptopPhoneSyncIcon} className="size-3.5" aria-hidden="true" />
-              Team Machines
+              <Icon icon={UserGroupIcon} className="size-3.5" aria-hidden="true" />
+              New swarm
             </Button>
-          )}
+            {isAdmin && onOpenExecutors && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={onOpenExecutors}
+                className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+              >
+                <Icon icon={LaptopPhoneSyncIcon} className="size-3.5" aria-hidden="true" />
+                Team Machines
+              </Button>
+            )}
+          </div>
         </header>
 
         <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">

@@ -257,8 +257,9 @@ func (p SubagentPolicy) Normalized() SubagentPolicy {
 
 // ProfileRow maps directly to the PostgreSQL profiles table (migration 0164).
 type ProfileRow struct {
-	SwarmID *string `json:"swarm_id,omitempty"`
-	SponsorID *string `json:"sponsor_id,omitempty"`
+	SwarmID         *string `json:"swarm_id,omitempty"`
+	SwarmInstanceID *string `json:"swarm_instance_id,omitempty"`
+	SponsorID       *string `json:"sponsor_id,omitempty"`
 	SponsorName string `json:"sponsor_name,omitempty"`
 	ID                string              `json:"id"`
 	OrgID             string              `json:"org_id"`

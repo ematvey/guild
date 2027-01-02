@@ -12,7 +12,7 @@ import {
 } from "@guild/ui/components/dropdown-menu";
 import { HarnessIcon, formatHarnessName } from "../../components/HarnessIcon";
 import type { TeamExecutor } from "../../lib/api/executors";
-import type { SwarmProfileSummary } from "../../lib/api/swarms";
+import type { SwarmPeer, SwarmProfileSummary } from "../../lib/api/swarms";
 import { getProfile, type MCPPolicy, type ProfileRow, type UpsertProfileInput } from "../org/runtime/runtime-api";
 import { CompactMarkdownEditor } from "../spaces/editor/CompactMarkdownEditor";
 
@@ -64,6 +64,34 @@ export function memberInput(profile?: ProfileRow): UpsertProfileInput {
     session_mode: "per_task",
     available_in_work: false,
     allowed_teams: profile?.swarm_id ? profile.allowed_teams : [],
+    is_default_thread: false,
+    is_default_routine: false,
+  };
+}
+
+export function memberInputFromPeer(peer: SwarmPeer): UpsertProfileInput {
+  const runtimeKind = peer.runtime_kind || "guild";
+  const externalHarness = runtimeKind === "external_harness" ? (peer.harness ?? "") : "";
+  return {
+    label: peer.profile_label || peer.handle || "",
+    slug: peer.handle || peer.profile_slug || "",
+    description: peer.role_summary ?? "",
+    system_prompt: peer.system_prompt ?? "",
+    model_route: peer.model_override || peer.model_route || "",
+    runtime_kind: runtimeKind,
+    external_harness: externalHarness,
+    machine_pool: peer.machine_pool ?? "",
+    harness_id: peer.harness_id || undefined,
+    mcp_policy: peer.mcp_policy ?? {
+      mode: "all_allowed",
+      include_machine_tools: true,
+      include_space_tools: true,
+      include_guild_history_tools: true,
+    },
+    subagent_policy: { enabled: false },
+    session_mode: "per_task",
+    available_in_work: false,
+    allowed_teams: [],
     is_default_thread: false,
     is_default_routine: false,
   };
@@ -163,6 +191,9 @@ export function SwarmMemberEditor({
   modelChoices,
   integrations,
   executors = [],
+  showMachinePool = false,
+  instructionsHint = "Applies to future runs",
+  compact = false,
 }: {
   id: string;
   value?: UpsertProfileInput;
@@ -174,6 +205,9 @@ export function SwarmMemberEditor({
   modelChoices: Choice[];
   integrations: Choice[];
   executors?: TeamExecutor[];
+  showMachinePool?: boolean;
+  instructionsHint?: string;
+  compact?: boolean;
 }) {
   const hydratedInitial = useMemo(() => {
     if (initial) {
@@ -263,7 +297,7 @@ export function SwarmMemberEditor({
   const selectedModeMeta = MCP_MODE_OPTIONS.find((m) => m.id === mode) ?? MCP_MODE_OPTIONS[0];
 
   return (
-    <div className="mb-3 ml-5 space-y-5 border-l border-border/50 pl-5 pt-2 pb-3">
+    <div className={compact ? "space-y-4 pt-2 pb-2" : "mb-3 ml-5 space-y-5 border-l border-border/50 pl-5 pt-2 pb-3"}>
       {/* Borderless inline identity (matches standalone Agent editor) */}
       <div className="space-y-1">
         <input
@@ -314,7 +348,7 @@ export function SwarmMemberEditor({
       <div className="space-y-1.5">
         <div className="flex items-baseline justify-between gap-2">
           <span className="text-xs font-medium text-muted-foreground">Agent instructions</span>
-          <span className="text-2xs text-muted-foreground/65">Applies to future runs</span>
+          <span className="text-2xs text-muted-foreground/65">{instructionsHint}</span>
         </div>
         <CompactMarkdownEditor
           docKey={"participant:" + id}
@@ -462,6 +496,39 @@ export function SwarmMemberEditor({
             </DropdownMenuContent>
           </DropdownMenu>
         </MemberPropertyRow>
+
+        {showMachinePool && (
+          <MemberPropertyRow label="Machine pool">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="Machine pool"
+                  className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50"
+                >
+                  <FadeText className="flex-1">
+                    {member.machine_pool
+                      ? executors.find((ex) => ex.machine_id === member.machine_pool || ex.pool === member.machine_pool)
+                          ?.label || member.machine_pool
+                      : "Inherit swarm pool"}
+                  </FadeText>
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-60">
+                <DropdownMenuItem onSelect={() => change({ machine_pool: "" })}>
+                  <span className="flex-1 text-xs">Inherit swarm pool</span>
+                  {!member.machine_pool && <Icon icon={Tick02Icon} className="size-3.5" />}
+                </DropdownMenuItem>
+                {executors.map((ex) => (
+                  <DropdownMenuItem key={ex.machine_id} onSelect={() => change({ machine_pool: ex.machine_id })}>
+                    <FadeText className="flex-1 text-xs">{ex.label || ex.device_name || ex.machine_id}</FadeText>
+                    {member.machine_pool === ex.machine_id && <Icon icon={Tick02Icon} className="size-3.5" />}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </MemberPropertyRow>
+        )}
 
         <MemberPropertyRow label="MCP integrations">
           <DropdownMenu>

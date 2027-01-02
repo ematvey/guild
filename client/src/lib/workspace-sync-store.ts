@@ -24,6 +24,7 @@ export interface TaskDetailSnapshot {
 export interface WorkspaceSyncState {
   boards: Board[] | null;
   swarms: AgentSwarm[] | null;
+  swarmInstances: SwarmInstance[] | null;
   teamExecutors: TeamExecutor[] | null;
   profileMemory: Record<string, AgentMemorySnapshot>;
   taskDetails: Record<string, TaskDetailSnapshot>;
@@ -34,6 +35,7 @@ export interface WorkspaceSyncState {
 const INITIAL_STATE: WorkspaceSyncState = {
   boards: null,
   swarms: null,
+  swarmInstances: null,
   teamExecutors: null,
   profileMemory: {},
   taskDetails: {},
@@ -58,8 +60,18 @@ export function applyWorkspaceSync(resource: WorkspaceSyncResource, entityId?: s
         if (!Array.isArray(data)) return prev;
         return { ...prev, boards: data as Board[] };
       case "swarms":
-        if (!Array.isArray(data)) return prev;
-        return { ...prev, swarms: data as AgentSwarm[] };
+        if (Array.isArray(data)) {
+          return { ...prev, swarms: data as AgentSwarm[] };
+        }
+        if (typeof data === "object") {
+          const payload = data as { swarms?: AgentSwarm[]; instances?: SwarmInstance[] };
+          return {
+            ...prev,
+            swarms: Array.isArray(payload.swarms) ? payload.swarms : prev.swarms,
+            swarmInstances: Array.isArray(payload.instances) ? payload.instances : prev.swarmInstances,
+          };
+        }
+        return prev;
       case "team_executors":
         if (!Array.isArray(data)) return prev;
         return { ...prev, teamExecutors: data as TeamExecutor[] };
@@ -115,6 +127,11 @@ export function setSyncedSwarms(swarms: AgentSwarm[]): void {
   workspaceSyncStore.update((prev) => ({ ...prev, swarms }));
 }
 
+/** Seeds or updates the direct swarm instances snapshot in the store. */
+export function setSyncedSwarmInstances(swarmInstances: SwarmInstance[]): void {
+  workspaceSyncStore.update((prev) => ({ ...prev, swarmInstances }));
+}
+
 /** Seeds or updates the team executors snapshot in the store (initial paint or local mutation). */
 export function setSyncedTeamExecutors(teamExecutors: TeamExecutor[]): void {
   workspaceSyncStore.update((prev) => ({ ...prev, teamExecutors }));
@@ -138,6 +155,10 @@ export function useSyncedBoards(): Board[] | null {
 
 export function useSyncedSwarms(): AgentSwarm[] | null {
   return workspaceSyncStore.use((s) => s.swarms);
+}
+
+export function useSyncedSwarmInstances(): SwarmInstance[] | null {
+  return workspaceSyncStore.use((s) => s.swarmInstances);
 }
 
 export function useSyncedTeamExecutors(): TeamExecutor[] | null {

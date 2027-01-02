@@ -311,6 +311,8 @@ func (h *Handler) handleCreateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	body.ID = ""
 	body.OrgID = user.OrgID
+	body.SwarmID = nil
+	body.SwarmInstanceID = nil
 	row, err := h.store.UpsertProfile(r.Context(), body)
 	if err != nil {
 		writeErr(w, err)
@@ -335,12 +337,19 @@ func (h *Handler) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, ErrBadRequest("invalid json body"))
 		return
 	}
-	if _, err := h.store.GetProfile(r.Context(), user.OrgID, id); err != nil {
+	existing, err := h.store.GetProfile(r.Context(), user.OrgID, id)
+	if err != nil {
 		writeErr(w, err)
+		return
+	}
+	if existing.SwarmInstanceID != nil {
+		writeErr(w, ErrForbidden("swarm instance profiles must be edited through the swarm instance API"))
 		return
 	}
 	body.ID = id
 	body.OrgID = user.OrgID
+	body.SwarmID = nil
+	body.SwarmInstanceID = nil
 	row, err := h.store.UpsertProfile(r.Context(), body)
 	if err != nil {
 		writeErr(w, err)
@@ -577,10 +586,13 @@ var reservedRunMetadataKeys = map[string]struct{}{
 	"internal":               {},
 	"source":                 {},
 	"swarm_member_id":        {},
+	"swarm_peer_id":          {},
 	"swarm_handle":           {},
 	"swarm_id":               {},
 	"swarm_instance_slug":    {},
 	"swarm_instance_id":      {},
+	"swarm_turn_count":       {},
+	"swarm_consumed_seq":     {},
 	"task_id":                {},
 	"channel_id":             {},
 	"channel_attachment_ids": {},

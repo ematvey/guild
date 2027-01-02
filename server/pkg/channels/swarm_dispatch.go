@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/runtime"
 )
 
 // SwarmDispatcher drives live execution for all SwarmInstances (direct and task-assigned).
@@ -35,7 +36,7 @@ func (d *AgentDispatcher) RunPendingPeers(orgID, instanceID string) {
 		JOIN swarm_instances i ON i.id = p.instance_id
 		WHERE p.instance_id = $1 AND i.org_id = $2
 		  AND p.pending_by IS NOT NULL
-		  AND p.status NOT IN ('working', 'paused')
+		  AND p.status NOT IN ('working', 'paused', 'done')
 		  AND NOT i.paused AND i.ended_at IS NULL`,
 		instanceID, orgID,
 	)
@@ -193,14 +194,13 @@ func (d *AgentDispatcher) StartAssignedSwarm(ctx context.Context, ev TaskRunEven
 			if !manual {
 				return nil
 			}
-			// Manual re-run wakes all non-paused idle/done peers.
+			// Manual re-run wakes all active non-paused, non-retired peers.
 			if crypto.IsUUID(ev.CallerUserID) {
 				if _, err := tx.Exec(ctx, `
 					UPDATE swarm_peers
 					SET pending_by = $2, pending_is_admin = $3,
-					    status = CASE WHEN status = 'done' THEN 'idle' ELSE status END,
 					    updated_at = now()
-					WHERE instance_id = $1 AND status NOT IN ('working', 'paused')`,
+					WHERE instance_id = $1 AND status NOT IN ('working', 'paused', 'done')`,
 					instanceID, ev.CallerUserID, ev.CallerIsAdmin,
 				); err != nil {
 					return err
@@ -213,21 +213,37 @@ func (d *AgentDispatcher) StartAssignedSwarm(ctx context.Context, ev TaskRunEven
 		if len(swarm.Participants) != len(swarm.ParticipantProfileIDs) {
 			return errBadRequest("missing swarm participant profile")
 		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE swarm_instances
+			SET label = COALESCE(NULLIF(label, ''), NULLIF($2, ''), slug),
+			    instructions = CASE WHEN instructions = '' THEN $3 ELSE instructions END,
+			    machine_pool = CASE WHEN machine_pool = '' THEN $4 ELSE machine_pool END,
+			    updated_at = now()
+			WHERE id = $1 AND org_id = $5`,
+			instanceID, swarm.Label, swarm.Instructions, swarm.MachinePool, ev.OrgID,
+		); err != nil {
+			return err
+		}
 		participantSlugs := make([]string, len(swarm.Participants))
 		for i, p := range swarm.Participants {
 			participantSlugs[i] = p.Slug
 		}
 		bases := swarmPeerBaseHandles(participantSlugs, swarm.Slug)
 		counts := map[string]int{}
+		rtStore := runtime.NewStore(d.store.pool)
 		for i, p := range swarm.Participants {
 			base := bases[i]
 			counts[base]++
 			handle := fmt.Sprintf("%s-%d", base, counts[base])
+			cloned, cErr := rtStore.CloneProfileForSwarmInstance(ctx, tx, ev.OrgID, instanceID, p.ID, handle)
+			if cErr != nil {
+				return cErr
+			}
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO swarm_peers(instance_id, handle, profile_id, status, brief, pending_by, pending_is_admin, last_activity_at)
 				VALUES($1, $2, $3, 'idle', $4, NULLIF($5,'')::uuid, $6, now())
 				ON CONFLICT (instance_id, handle) DO NOTHING`,
-				instanceID, handle, p.ID, strings.TrimSpace(swarm.Instructions), ev.CallerUserID, ev.CallerIsAdmin,
+				instanceID, handle, cloned.ID, strings.TrimSpace(swarm.Instructions), ev.CallerUserID, ev.CallerIsAdmin,
 			); err != nil {
 				return err
 			}
@@ -304,7 +320,7 @@ func (d *AgentDispatcher) runSwarmPeer(orgID, instanceID, handle string) {
 	err := db.WithTx(ctx, d.store.pool, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `
 			SELECT p.id::text, p.pending_by::text, p.pending_is_admin, p.profile_id::text, f.slug,
-			       i.instructions, i.machine_pool, COALESCE(p.chat_id::text, ''), COALESCE(i.team_id::text, ''),
+			       i.instructions, COALESCE(NULLIF(f.machine_pool, ''), i.machine_pool), COALESCE(p.chat_id::text, ''), COALESCE(i.team_id::text, ''),
 			       COALESCE(i.owner_user_id::text, ''), COALESCE(i.task_id::text, ''), i.assigned, i.slug,
 			       COALESCE(p.brief, ''), COALESCE(p.model_override, ''), COALESCE(p.pending_note, ''),
 			       p.turn_count + 1,
@@ -325,7 +341,7 @@ func (d *AgentDispatcher) runSwarmPeer(orgID, instanceID, handle string) {
 			JOIN swarm_instances i ON i.id = p.instance_id
 			JOIN profiles f ON f.id = p.profile_id
 			WHERE p.instance_id = $1 AND p.handle = $2 AND i.org_id = $3
-			  AND p.status NOT IN ('working', 'paused')
+			  AND p.status NOT IN ('working', 'paused', 'done')
 			  AND p.pending_by IS NOT NULL
 			  AND NOT i.paused AND i.ended_at IS NULL
 			  AND f.org_id = $3

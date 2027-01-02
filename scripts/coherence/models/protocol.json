@@ -270,7 +270,10 @@
         "MessageAudio",
         "Project",
         "LocalProjectFolder",
-        "CreateProjectRequest"
+        "CreateProjectRequest",
+        "SwarmPeer",
+        "SwarmPost",
+        "SwarmInstance"
       ],
       "aliases": [],
       "representations": [

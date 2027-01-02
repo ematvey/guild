@@ -14,19 +14,26 @@ import (
 // management boundary implemented by channels.Store.
 type SwarmManagementStore interface {
 	VisibleSwarms(ctx context.Context, orgID, userID string) ([]channels.AgentSwarm, error)
+	ListVisibleSwarmInstances(ctx context.Context, orgID, userID string) ([]channels.SwarmInstance, error)
 	CheckSwarmAccess(ctx context.Context, orgID, userID string, isAdmin bool, swarmIDOrSlug string, requireManage bool) (*channels.AgentSwarm, error)
 	CanUserAccessProfile(ctx context.Context, orgID, userID string, isAdmin bool, profileID, profileSlug string) error
 	CreateAgentSwarm(ctx context.Context, orgID, userID string, in channels.CreateAgentSwarmInput) (*channels.AgentSwarm, error)
 	UpdateAgentSwarm(ctx context.Context, orgID, swarmID string, in channels.UpdateAgentSwarmInput) (*channels.AgentSwarm, error)
 	DeleteAgentSwarm(ctx context.Context, orgID, swarmID string) error
 	StartDirectSwarm(ctx context.Context, orgID, userID string, isAdmin bool, swarmID, body, taskID string) (string, error)
+	StartDirectSwarmWithOptions(ctx context.Context, orgID, userID string, isAdmin bool, swarmID, body, taskID string, opts channels.DirectSwarmStartOptions) (string, error)
+	CreateAdHocSwarmInstance(ctx context.Context, orgID, userID string, isAdmin bool, in channels.CreateAdHocSwarmInput) (*channels.SwarmInstance, bool, error)
 	GetSwarmInstance(ctx context.Context, orgID, userID string, isAdmin bool, instanceID string, query channels.SwarmPeerQuery) (*channels.SwarmInstance, error)
+	UpdateSwarmInstance(ctx context.Context, orgID, userID string, isAdmin bool, instanceID string, in channels.UpdateSwarmInstanceInput) (*channels.SwarmInstance, error)
 	PostHumanSwarmMessage(ctx context.Context, orgID, userID string, isAdmin bool, instanceID, body, taskID, addProfileID string) (channels.SwarmPost, error)
 	CheckSwarmInstanceAccess(ctx context.Context, orgID, userID string, isAdmin bool, instanceID string, requireWrite bool) (*channels.SwarmInstanceMeta, error)
 	AddSwarmPeer(ctx context.Context, orgID, instanceID string, in channels.AddSwarmPeerInput) (channels.SwarmPeer, error)
+	UpdateSwarmPeer(ctx context.Context, orgID, userID string, isAdmin bool, instanceID, peerRef string, in channels.UpdateSwarmPeerInput) (channels.SwarmPeer, bool, error)
+	RetireSwarmPeer(ctx context.Context, orgID, userID string, isAdmin bool, instanceID, peerRef string) (channels.SwarmPeer, error)
 	SetSwarmPeerStatus(ctx context.Context, orgID, userID string, isAdmin bool, instanceID, peerRef, targetStatus string) (channels.SwarmPeer, bool, error)
 	SetSwarmInstancePaused(ctx context.Context, orgID, userID string, isAdmin bool, instanceID string, paused bool) (*channels.SwarmInstance, bool, error)
 	EndDirectSwarm(ctx context.Context, orgID, userID, instanceID string) error
+	SaveSwarmInstanceAsTemplate(ctx context.Context, orgID, userID string, isAdmin bool, instanceID string, in channels.SaveSwarmInstanceAsTemplateInput) (*channels.AgentSwarm, error)
 }
 
 func (h *Handler) swarmManager() SwarmManagementStore {
@@ -75,6 +82,25 @@ func swarmParticipantSchema(requireLabel bool) map[string]any {
 		s["required"] = []string{"label"}
 	}
 	return s
+}
+
+func swarmInlinePeerProperties() map[string]any {
+	return map[string]any{
+		"profile_id":       map[string]any{"type": "string", "description": "Optional existing Profile UUID to clone into this swarm instance."},
+		"profile_slug":     map[string]any{"type": "string", "description": "Optional existing Profile slug to clone into this swarm instance."},
+		"handle":           map[string]any{"type": "string", "description": "Optional @handle inside the swarm (auto-allocated if omitted or taken)."},
+		"label":            map[string]any{"type": "string", "description": "Display name of the peer."},
+		"role_summary":     map[string]any{"type": "string", "description": "Short role summary for this peer."},
+		"system_prompt":    map[string]any{"type": "string", "description": "System prompt / instructions for this peer."},
+		"model_route":      map[string]any{"type": "string", "description": "Model name/route for this peer."},
+		"model_override":   map[string]any{"type": "string", "description": "Optional legacy model override (prefer model_route)."},
+		"runtime_kind":     map[string]any{"type": "string", "enum": []string{"guild", "external_harness"}, "description": "Execution runtime ('guild' hosted or 'external_harness' on a connected machine)."},
+		"external_harness": map[string]any{"type": "string", "description": "External harness name when runtime_kind='external_harness' (e.g. 'claude', 'codex', 'pi', 'agy')."},
+		"machine_pool":     map[string]any{"type": "string", "description": "Optional machine ID or pool override for this peer."},
+		"harness_id":       map[string]any{"type": "string", "description": "Optional Harness UUID (defaults to org built-in general harness)."},
+		"mcp_policy":       map[string]any{"type": "object", "description": "Optional MCP tool policy object for this peer."},
+		"brief":            map[string]any{"type": "string", "description": "Optional opening brief for this peer."},
+	}
 }
 
 func swarmManagementToolDefinitions() []toolDefinition {
@@ -175,7 +201,7 @@ func swarmManagementToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "swarm_delete",
-			Description: "Delete an idle Swarm template you own (personal) or administer (team). End active swarm instances first.",
+			Description: "Delete a Swarm template you own (personal) or administer (team). Running and historical swarm instances remain intact and independent.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"swarm_id"},
@@ -189,23 +215,156 @@ func swarmManagementToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "swarm_start",
-			Description: "Launch a new live Swarm conversation instance from a visible personal or team Swarm template with an opening message. Returns the instance_id, slug, and clickable Guild URL (`/agents/swarm:run:<instance_id>`).",
+			Description: "Launch a new live Swarm conversation instance either from a visible Swarm template (`swarm_id`/`slug`, with optional `instructions`/`machine_pool`/`label` overrides) OR ad-hoc with no template (`label`, `participants`, `message`/`body`, `personal`/`team_id`, optional `instructions`/`machine_pool`). Returns the `instance_id`, `slug`, and clickable Guild URL (`/agents/swarm:run:<instance_id>`).",
 			InputSchema: map[string]any{
-				"type":     "object",
-				"required": []string{"swarm_id", "body"},
+				"type": "object",
 				"properties": map[string]any{
 					"swarm_id": map[string]any{
 						"type":        "string",
-						"description": "UUID or slug of the Swarm template to launch.",
+						"description": "Optional UUID or slug of a Swarm template to launch from. Omit to launch an ad-hoc swarm directly.",
+					},
+					"slug": map[string]any{
+						"type":        "string",
+						"description": "Template slug (when launching from a template) or custom instance slug (for ad-hoc swarms).",
 					},
 					"body": map[string]any{
 						"type":        "string",
-						"description": "Opening brief/prompt to send to the swarm.",
+						"description": "Opening brief/prompt to send to the swarm (alias: message).",
+					},
+					"message": map[string]any{
+						"type":        "string",
+						"description": "Opening brief/prompt to send to the swarm (alias: body).",
+					},
+					"label": map[string]any{
+						"type":        "string",
+						"description": "Display name for the live swarm instance (optional override when launching from template, or name for an ad-hoc swarm).",
+					},
+					"instructions": map[string]any{
+						"type":        "string",
+						"description": "Shared coordination instructions for the live swarm instance.",
+					},
+					"machine_pool": map[string]any{
+						"type":        "string",
+						"description": "Optional machine ID or pool override for the live swarm instance.",
+					},
+					"personal": map[string]any{
+						"type":        "boolean",
+						"description": "For ad-hoc swarms: true (default when team_id is omitted) creates a private personal swarm; false requires team_id.",
+					},
+					"team_id": map[string]any{
+						"type":        "string",
+						"description": "For ad-hoc team swarms: owning Team UUID (caller must belong to the team).",
+					},
+					"participants": map[string]any{
+						"type": "array",
+						"items": map[string]any{
+							"type":       "object",
+							"properties": swarmInlinePeerProperties(),
+						},
+						"description": "For ad-hoc swarms (at least 1 participant): each entry is a profile_id/profile_slug ref (with optional overrides) or an inline custom peer spec.",
 					},
 					"task_id": map[string]any{
 						"type":        "string",
 						"description": "Optional readable Task UUID to link as context (does not assign the swarm to the task).",
 					},
+				},
+			},
+		},
+		{
+			Name:        "swarm_instance_update",
+			Description: "Update a live Swarm instance's display name (`label`), shared `instructions`, or `machine_pool` without modifying any template.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"instance_id"},
+				"properties": map[string]any{
+					"instance_id": map[string]any{
+						"type":        "string",
+						"description": "UUID of the live Swarm instance.",
+					},
+					"label": map[string]any{
+						"type":        "string",
+						"description": "New display name for the live swarm instance.",
+					},
+					"instructions": map[string]any{
+						"type":        "string",
+						"description": "Updated shared coordination instructions for the live swarm.",
+					},
+					"machine_pool": map[string]any{
+						"type":        "string",
+						"description": "Updated machine ID or pool for the live swarm (empty string clears).",
+					},
+				},
+			},
+		},
+		{
+			Name:        "swarm_instance_add_peer",
+			Description: "Add a live participant to an active Swarm instance from an existing profile (`profile_id`/`profile_slug`, cloned into the instance with optional overrides) OR a pure inline custom peer spec (`handle`, `label`, `role_summary`, `system_prompt`, `model_route`, `runtime_kind`, `external_harness`, `machine_pool`, `mcp_policy`, `brief`).",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"instance_id"},
+				"properties": func() map[string]any {
+					props := swarmInlinePeerProperties()
+					props["instance_id"] = map[string]any{
+						"type":        "string",
+						"description": "UUID of the live Swarm instance.",
+					}
+					props["start"] = map[string]any{
+						"type":        "boolean",
+						"description": "Whether to start the added peer immediately (defaults to true when brief is non-empty).",
+					}
+					return props
+				}(),
+			},
+		},
+		{
+			Name:        "swarm_instance_update_peer",
+			Description: "Edit a live participant's configuration or status in an active Swarm instance (status, handle, label, role_summary, system_prompt, model_route, runtime_kind, external_harness, machine_pool, mcp_policy, brief). Set status='done' to retire the peer while keeping its thread history.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"instance_id", "peer"},
+				"properties": map[string]any{
+					"instance_id": map[string]any{
+						"type":        "string",
+						"description": "UUID of the live Swarm instance.",
+					},
+					"peer": map[string]any{
+						"type":        "string",
+						"description": "Peer @handle or UUID to update.",
+					},
+					"status": map[string]any{
+						"type":        "string",
+						"enum":        []string{"idle", "paused", "done"},
+						"description": "Target peer status ('idle' to resume/re-activate, 'paused' to pause, 'done' to retire).",
+					},
+					"handle":           map[string]any{"type": "string", "description": "New @handle for this peer (must be unique in the swarm)."},
+					"label":            map[string]any{"type": "string", "description": "Updated display name."},
+					"role_summary":     map[string]any{"type": "string", "description": "Updated short role summary."},
+					"system_prompt":    map[string]any{"type": "string", "description": "Updated system instructions for subsequent turns."},
+					"model_route":      map[string]any{"type": "string", "description": "Updated model name/route for subsequent turns."},
+					"runtime_kind":     map[string]any{"type": "string", "enum": []string{"guild", "external_harness"}},
+					"external_harness": map[string]any{"type": "string"},
+					"machine_pool":     map[string]any{"type": "string"},
+					"harness_id":       map[string]any{"type": "string"},
+					"mcp_policy":       map[string]any{"type": "object"},
+					"brief":            map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "swarm_instance_save_template",
+			Description: "Snapshot a live Swarm instance (its label, instructions, machine pool, and active non-retired peers) into a new reusable Swarm template.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"instance_id"},
+				"properties": map[string]any{
+					"instance_id": map[string]any{
+						"type":        "string",
+						"description": "UUID of the live Swarm instance.",
+					},
+					"label":       map[string]any{"type": "string", "description": "Optional name for the saved template (defaults to instance label/slug)."},
+					"slug":        map[string]any{"type": "string", "description": "Optional slug for the saved template."},
+					"description": map[string]any{"type": "string", "description": "Optional template description."},
+					"team_id":     map[string]any{"type": "string", "description": "Optional Team UUID when saving a team template from a task-assigned swarm."},
 				},
 			},
 		},
@@ -672,6 +831,45 @@ func (h *Handler) callSwarmDelete(ctx context.Context, actor *ActorIdentity, arg
 	})
 }
 
+func decodeMCPPolicyArg(raw any) (*runtime.MCPPolicy, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return nil, err
+	}
+	var mp runtime.MCPPolicy
+	if err := json.Unmarshal(b, &mp); err != nil {
+		return nil, fmt.Errorf("invalid mcp_policy: %w", err)
+	}
+	return &mp, nil
+}
+
+func decodeAddSwarmPeerArgs(args map[string]any) (channels.AddSwarmPeerInput, error) {
+	mp, err := decodeMCPPolicyArg(args["mcp_policy"])
+	if err != nil {
+		return channels.AddSwarmPeerInput{}, err
+	}
+	return channels.AddSwarmPeerInput{
+		ProfileID:       strings.TrimSpace(strArg(args, "profile_id")),
+		ProfileSlug:     strings.TrimSpace(strArg(args, "profile_slug")),
+		Handle:          strings.TrimSpace(strArg(args, "handle")),
+		Label:           strings.TrimSpace(strArg(args, "label")),
+		RoleSummary:     strings.TrimSpace(strArg(args, "role_summary")),
+		Description:     strings.TrimSpace(strArg(args, "description")),
+		SystemPrompt:    strings.TrimSpace(strArg(args, "system_prompt")),
+		ModelRoute:      strings.TrimSpace(strArg(args, "model_route")),
+		ModelOverride:   strings.TrimSpace(strArg(args, "model_override")),
+		RuntimeKind:     strings.TrimSpace(strArg(args, "runtime_kind")),
+		ExternalHarness: strings.TrimSpace(strArg(args, "external_harness")),
+		MachinePool:     strings.TrimSpace(strArg(args, "machine_pool")),
+		HarnessID:       strings.TrimSpace(strArg(args, "harness_id")),
+		MCPPolicy:       mp,
+		Brief:           strings.TrimSpace(strArg(args, "brief")),
+	}, nil
+}
+
 func (h *Handler) callSwarmStart(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
 	mgr := h.swarmManager()
 	if mgr == nil {
@@ -682,26 +880,263 @@ func (h *Handler) callSwarmStart(ctx context.Context, actor *ActorIdentity, args
 		return toolError("swarm execution is unavailable on this server")
 	}
 	isAdmin := strings.EqualFold(strings.TrimSpace(actor.Role), "admin")
-	sw, err := mgr.CheckSwarmAccess(ctx, actor.OrgID, actor.UserID, isAdmin, strArg(args, "swarm_id"), false)
+
+	body := strings.TrimSpace(strArg(args, "body"))
+	if body == "" {
+		body = strings.TrimSpace(strArg(args, "message"))
+	}
+	taskID := strings.TrimSpace(strArg(args, "task_id"))
+	rawParticipants, hasParticipants := args["participants"]
+	swarmRef := strings.TrimSpace(strArg(args, "swarm_id"))
+	if swarmRef == "" && !hasParticipants {
+		swarmRef = strings.TrimSpace(strArg(args, "slug"))
+	}
+
+	// Ad-hoc launch (no template needed) when participants are provided or no swarm_id/slug is given.
+	if swarmRef == "" {
+		items, ok := rawParticipants.([]any)
+		if !ok || len(items) == 0 {
+			return toolError("provide swarm_id (to launch from a template) or participants (to launch an ad-hoc swarm)")
+		}
+		peers := make([]channels.AddSwarmPeerInput, 0, len(items))
+		for _, item := range items {
+			obj, ok := item.(map[string]any)
+			if !ok {
+				return toolError("each participant must be an object")
+			}
+			peerIn, err := decodeAddSwarmPeerArgs(obj)
+			if err != nil {
+				return toolError(err.Error())
+			}
+			peers = append(peers, peerIn)
+		}
+		var personal *bool
+		if raw, ok := args["personal"].(bool); ok {
+			personal = &raw
+		}
+		inst, shouldDispatch, err := mgr.CreateAdHocSwarmInstance(ctx, actor.OrgID, actor.UserID, isAdmin, channels.CreateAdHocSwarmInput{
+			Personal:     personal,
+			TeamID:       strings.TrimSpace(strArg(args, "team_id")),
+			Label:        strings.TrimSpace(strArg(args, "label")),
+			Slug:         strings.TrimSpace(strArg(args, "slug")),
+			Instructions: strings.TrimSpace(strArg(args, "instructions")),
+			MachinePool:  strings.TrimSpace(strArg(args, "machine_pool")),
+			TaskID:       taskID,
+			Message:      body,
+			Participants: peers,
+		})
+		if err != nil {
+			return toolError(err.Error())
+		}
+		if shouldDispatch {
+			go disp.RunPendingPeers(actor.OrgID, inst.ID)
+		}
+		return toolJSON(map[string]any{
+			"instance_id": inst.ID,
+			"slug":        inst.Slug,
+			"label":       inst.Label,
+			"personal":    inst.Personal,
+			"instance":    inst,
+			"url":         swarmInstanceURL(inst.ID),
+		})
+	}
+
+	sw, err := mgr.CheckSwarmAccess(ctx, actor.OrgID, actor.UserID, isAdmin, swarmRef, false)
 	if err != nil {
 		return toolError(err.Error())
 	}
-	instanceID, err := mgr.StartDirectSwarm(ctx, actor.OrgID, actor.UserID, isAdmin, sw.ID, strArg(args, "body"), strArg(args, "task_id"))
+	var opts channels.DirectSwarmStartOptions
+	if v, ok := args["label"].(string); ok {
+		opts.Label = &v
+	}
+	if v, ok := args["instructions"].(string); ok {
+		opts.Instructions = &v
+	}
+	if v, ok := args["machine_pool"].(string); ok {
+		opts.MachinePool = &v
+	}
+	instanceID, err := mgr.StartDirectSwarmWithOptions(ctx, actor.OrgID, actor.UserID, isAdmin, sw.ID, body, taskID, opts)
 	if err != nil {
 		return toolError(err.Error())
 	}
 	go disp.RunPendingPeers(actor.OrgID, instanceID)
 
 	slug := ""
+	label := sw.Label
 	if inst, gErr := mgr.GetSwarmInstance(ctx, actor.OrgID, actor.UserID, isAdmin, instanceID, channels.SwarmPeerQuery{}); gErr == nil && inst != nil {
 		slug = inst.Slug
+		if inst.Label != "" {
+			label = inst.Label
+		}
 	}
 	return toolJSON(map[string]any{
 		"instance_id": instanceID,
 		"slug":        slug,
+		"label":       label,
 		"personal":    sw.Personal,
 		"url":         swarmInstanceURL(instanceID),
 		"swarm_url":   swarmTemplateURL(sw.ID),
+	})
+}
+
+func (h *Handler) callSwarmInstanceUpdate(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
+	mgr := h.swarmManager()
+	if mgr == nil {
+		return toolError("swarm management is not configured on this server")
+	}
+	isAdmin := strings.EqualFold(strings.TrimSpace(actor.Role), "admin")
+	instanceID := strings.TrimSpace(strArg(args, "instance_id"))
+	var patch channels.UpdateSwarmInstanceInput
+	if v, ok := args["label"].(string); ok {
+		patch.Label = &v
+	}
+	if v, ok := args["instructions"].(string); ok {
+		patch.Instructions = &v
+	}
+	if v, ok := args["machine_pool"].(string); ok {
+		patch.MachinePool = &v
+	}
+	updated, err := mgr.UpdateSwarmInstance(ctx, actor.OrgID, actor.UserID, isAdmin, instanceID, patch)
+	if err != nil {
+		return toolError(err.Error())
+	}
+	return toolJSON(map[string]any{
+		"instance": updated,
+		"url":      swarmInstanceURL(instanceID),
+	})
+}
+
+func (h *Handler) callSwarmInstanceAddPeer(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
+	mgr := h.swarmManager()
+	if mgr == nil {
+		return toolError("swarm management is not configured on this server")
+	}
+	isAdmin := strings.EqualFold(strings.TrimSpace(actor.Role), "admin")
+	instanceID := strings.TrimSpace(strArg(args, "instance_id"))
+	if _, err := mgr.CheckSwarmInstanceAccess(ctx, actor.OrgID, actor.UserID, isAdmin, instanceID, true); err != nil {
+		return toolError(err.Error())
+	}
+	in, err := decodeAddSwarmPeerArgs(args)
+	if err != nil {
+		return toolError(err.Error())
+	}
+	if in.ProfileID != "" || in.ProfileSlug != "" {
+		if err := mgr.CanUserAccessProfile(ctx, actor.OrgID, actor.UserID, isAdmin, in.ProfileID, in.ProfileSlug); err != nil {
+			return toolError(err.Error())
+		}
+	}
+	shouldStart := in.Brief != ""
+	if raw, ok := args["start"].(bool); ok {
+		shouldStart = raw
+	}
+	in.CallerUserID = actor.UserID
+	in.CallerIsAdmin = isAdmin
+	in.Start = shouldStart
+
+	peer, err := mgr.AddSwarmPeer(ctx, actor.OrgID, instanceID, in)
+	if err != nil {
+		return toolError(err.Error())
+	}
+	if shouldStart {
+		if disp := h.swarmDispatch(); disp != nil {
+			go disp.RunPendingPeers(actor.OrgID, instanceID)
+		}
+	}
+	return toolJSON(map[string]any{
+		"peer": peer,
+		"url":  swarmInstanceURL(instanceID),
+	})
+}
+
+func (h *Handler) callSwarmInstanceUpdatePeer(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
+	mgr := h.swarmManager()
+	if mgr == nil {
+		return toolError("swarm management is not configured on this server")
+	}
+	isAdmin := strings.EqualFold(strings.TrimSpace(actor.Role), "admin")
+	instanceID := strings.TrimSpace(strArg(args, "instance_id"))
+	peerRef := strings.TrimSpace(strArg(args, "peer"))
+	if peerRef == "" {
+		return toolError("peer handle or UUID is required")
+	}
+	var patch channels.UpdateSwarmPeerInput
+	if v, ok := args["status"].(string); ok {
+		patch.Status = &v
+	}
+	if v, ok := args["handle"].(string); ok {
+		patch.Handle = &v
+	}
+	if v, ok := args["brief"].(string); ok {
+		patch.Brief = &v
+	}
+	if v, ok := args["label"].(string); ok {
+		patch.Label = &v
+	}
+	if v, ok := args["role_summary"].(string); ok {
+		patch.RoleSummary = &v
+	}
+	if v, ok := args["description"].(string); ok {
+		patch.Description = &v
+	}
+	if v, ok := args["system_prompt"].(string); ok {
+		patch.SystemPrompt = &v
+	}
+	if v, ok := args["model_route"].(string); ok {
+		patch.ModelRoute = &v
+	}
+	if v, ok := args["runtime_kind"].(string); ok {
+		patch.RuntimeKind = &v
+	}
+	if v, ok := args["external_harness"].(string); ok {
+		patch.ExternalHarness = &v
+	}
+	if v, ok := args["machine_pool"].(string); ok {
+		patch.MachinePool = &v
+	}
+	if v, ok := args["harness_id"].(string); ok {
+		patch.HarnessID = &v
+	}
+	if raw, ok := args["mcp_policy"]; ok && raw != nil {
+		mp, err := decodeMCPPolicyArg(raw)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		patch.MCPPolicy = mp
+	}
+	updated, shouldDispatch, err := mgr.UpdateSwarmPeer(ctx, actor.OrgID, actor.UserID, isAdmin, instanceID, peerRef, patch)
+	if err != nil {
+		return toolError(err.Error())
+	}
+	if shouldDispatch {
+		if disp := h.swarmDispatch(); disp != nil {
+			go disp.RunPendingPeers(actor.OrgID, instanceID)
+		}
+	}
+	return toolJSON(map[string]any{
+		"peer": updated,
+		"url":  swarmInstanceURL(instanceID),
+	})
+}
+
+func (h *Handler) callSwarmInstanceSaveTemplate(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
+	mgr := h.swarmManager()
+	if mgr == nil {
+		return toolError("swarm management is not configured on this server")
+	}
+	isAdmin := strings.EqualFold(strings.TrimSpace(actor.Role), "admin")
+	instanceID := strings.TrimSpace(strArg(args, "instance_id"))
+	created, err := mgr.SaveSwarmInstanceAsTemplate(ctx, actor.OrgID, actor.UserID, isAdmin, instanceID, channels.SaveSwarmInstanceAsTemplateInput{
+		Label:       strArg(args, "label"),
+		Slug:        strArg(args, "slug"),
+		Description: strArg(args, "description"),
+		TeamID:      strArg(args, "team_id"),
+	})
+	if err != nil {
+		return toolError(err.Error())
+	}
+	return toolJSON(map[string]any{
+		"swarm": created,
+		"url":   swarmTemplateURL(created.ID),
 	})
 }
 
@@ -820,41 +1255,7 @@ func (h *Handler) callSwarmInstanceControl(ctx context.Context, actor *ActorIden
 			"url":  swarmInstanceURL(instanceID),
 		})
 	case "add_peer":
-		if _, err := mgr.CheckSwarmInstanceAccess(ctx, actor.OrgID, actor.UserID, isAdmin, instanceID, true); err != nil {
-			return toolError(err.Error())
-		}
-		profileID := strings.TrimSpace(strArg(args, "profile_id"))
-		profileSlug := strings.TrimSpace(strArg(args, "profile_slug"))
-		if err := mgr.CanUserAccessProfile(ctx, actor.OrgID, actor.UserID, isAdmin, profileID, profileSlug); err != nil {
-			return toolError(err.Error())
-		}
-		brief := strings.TrimSpace(strArg(args, "brief"))
-		shouldStart := brief != ""
-		if raw, ok := args["start"].(bool); ok {
-			shouldStart = raw
-		}
-		peer, err := mgr.AddSwarmPeer(ctx, actor.OrgID, instanceID, channels.AddSwarmPeerInput{
-			ProfileID:     profileID,
-			ProfileSlug:   profileSlug,
-			Handle:        strArg(args, "handle"),
-			Brief:         brief,
-			ModelOverride: strArg(args, "model_override"),
-			CallerUserID:  actor.UserID,
-			CallerIsAdmin: isAdmin,
-			Start:         shouldStart,
-		})
-		if err != nil {
-			return toolError(err.Error())
-		}
-		if shouldStart {
-			if disp := h.swarmDispatch(); disp != nil {
-				go disp.RunPendingPeers(actor.OrgID, instanceID)
-			}
-		}
-		return toolJSON(map[string]any{
-			"peer": peer,
-			"url":  swarmInstanceURL(instanceID),
-		})
+		return h.callSwarmInstanceAddPeer(ctx, actor, args)
 	default:
 		return toolError("action must be one of: pause, resume, end, add_peer, set_peer_status")
 	}

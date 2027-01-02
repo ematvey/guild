@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/runtime"
 )
 
 const (
@@ -40,6 +41,9 @@ type SwarmInstance struct {
 	OwnerUserID  string          `json:"owner_user_id,omitempty"`
 	Personal     bool            `json:"personal,omitempty"`
 	Slug         string          `json:"slug"`
+	Label        string          `json:"label,omitempty"`
+	Instructions string          `json:"instructions,omitempty"`
+	MachinePool  string          `json:"machine_pool,omitempty"`
 	TaskID       string          `json:"task_id,omitempty"`
 	Assigned     bool            `json:"assigned"`
 	Paused       bool            `json:"paused"`
@@ -56,29 +60,34 @@ type SwarmInstance struct {
 
 // SwarmPeer is one participant inside a SwarmInstance.
 type SwarmPeer struct {
-	ID             string     `json:"id"`
-	InstanceID     string     `json:"instance_id,omitempty"`
-	Handle         string     `json:"handle"`
-	ProfileID      string     `json:"profile_id,omitempty"`
-	ProfileSlug    string     `json:"profile_slug,omitempty"`
-	ProfileLabel   string     `json:"profile_label,omitempty"`
-	Working        bool       `json:"working"`
-	Status         string     `json:"status"`
-	ChatID         *string    `json:"chat_id,omitempty"`
-	Brief          string     `json:"brief,omitempty"`
-	ModelOverride  string     `json:"model_override,omitempty"`
-	ModelRoute     string     `json:"model_route,omitempty"`
-	RuntimeKind    string     `json:"runtime_kind,omitempty"`
-	Harness        string     `json:"harness,omitempty"`
-	MachineID      string     `json:"machine_id,omitempty"`
-	TurnCount      int        `json:"turn_count"`
-	TurnStartedAt  *time.Time `json:"turn_started_at,omitempty"`
-	LastActivityAt *time.Time `json:"last_activity_at,omitempty"`
-	StatusReason   string     `json:"status_reason,omitempty"`
-	CurrentFocus   string     `json:"current_focus,omitempty"`
-	Dormant        bool       `json:"dormant,omitempty"`
-	CreatedAt      time.Time  `json:"created_at,omitempty"`
-	UpdatedAt      time.Time  `json:"updated_at,omitempty"`
+	ID             string             `json:"id"`
+	InstanceID     string             `json:"instance_id,omitempty"`
+	Handle         string             `json:"handle"`
+	ProfileID      string             `json:"profile_id,omitempty"`
+	ProfileSlug    string             `json:"profile_slug,omitempty"`
+	ProfileLabel   string             `json:"profile_label,omitempty"`
+	RoleSummary    string             `json:"role_summary,omitempty"`
+	SystemPrompt   string             `json:"system_prompt,omitempty"`
+	MachinePool    string             `json:"machine_pool,omitempty"`
+	HarnessID      string             `json:"harness_id,omitempty"`
+	MCPPolicy      *runtime.MCPPolicy `json:"mcp_policy,omitempty"`
+	Working        bool               `json:"working"`
+	Status         string             `json:"status"`
+	ChatID         *string            `json:"chat_id,omitempty"`
+	Brief          string             `json:"brief,omitempty"`
+	ModelOverride  string             `json:"model_override,omitempty"`
+	ModelRoute     string             `json:"model_route,omitempty"`
+	RuntimeKind    string             `json:"runtime_kind,omitempty"`
+	Harness        string             `json:"harness,omitempty"`
+	MachineID      string             `json:"machine_id,omitempty"`
+	TurnCount      int                `json:"turn_count"`
+	TurnStartedAt  *time.Time         `json:"turn_started_at,omitempty"`
+	LastActivityAt *time.Time         `json:"last_activity_at,omitempty"`
+	StatusReason   string             `json:"status_reason,omitempty"`
+	CurrentFocus   string             `json:"current_focus,omitempty"`
+	Dormant        bool               `json:"dormant,omitempty"`
+	CreatedAt      time.Time          `json:"created_at,omitempty"`
+	UpdatedAt      time.Time          `json:"updated_at,omitempty"`
 }
 
 // SwarmPost is one message in a SwarmInstance's shared conversation or peer DM.
@@ -101,16 +110,112 @@ type SwarmPeerQuery struct {
 	IncludeDormant bool
 }
 
-// AddSwarmPeerInput describes a new participant added to a SwarmInstance.
+// AddSwarmPeerInput describes a new participant added to a SwarmInstance,
+// either by referencing an existing profile (cloned into swarm_instance_id
+// with optional inline overrides) or by specifying a pure inline custom peer.
 type AddSwarmPeerInput struct {
-	ProfileID     string `json:"profile_id"`
-	ProfileSlug   string `json:"profile_slug"`
-	Handle        string `json:"handle"`
-	Brief         string `json:"brief"`
-	ModelOverride string `json:"model_override"`
-	CallerUserID  string `json:"-"`
-	CallerIsAdmin bool   `json:"-"`
-	Start         bool   `json:"-"`
+	ProfileID           string             `json:"profile_id,omitempty"`
+	ProfileSlug         string             `json:"profile_slug,omitempty"`
+	Handle              string             `json:"handle,omitempty"`
+	Label               string             `json:"label,omitempty"`
+	RoleSummary         string             `json:"role_summary,omitempty"`
+	Description         string             `json:"description,omitempty"`
+	SystemPrompt        string             `json:"system_prompt,omitempty"`
+	ModelRoute          string             `json:"model_route,omitempty"`
+	ModelOverride       string             `json:"model_override,omitempty"`
+	RuntimeKind         string             `json:"runtime_kind,omitempty"`
+	ExternalHarness     string             `json:"external_harness,omitempty"`
+	MachinePool         string             `json:"machine_pool,omitempty"`
+	MCPPolicy           *runtime.MCPPolicy `json:"mcp_policy,omitempty"`
+	HarnessID           string             `json:"harness_id,omitempty"`
+	Brief               string             `json:"brief,omitempty"`
+	CallerUserID        string             `json:"-"`
+	CallerIsAdmin       bool               `json:"-"`
+	Start               bool               `json:"-"`
+	InitialConsumedZero bool               `json:"-"`
+}
+
+func (in AddSwarmPeerInput) hasProfileRef() bool {
+	return strings.TrimSpace(in.ProfileID) != "" || strings.TrimSpace(in.ProfileSlug) != ""
+}
+
+func (in AddSwarmPeerInput) hasInlineConfig() bool {
+	return strings.TrimSpace(in.Label) != "" ||
+		strings.TrimSpace(in.RoleSummary) != "" ||
+		strings.TrimSpace(in.Description) != "" ||
+		strings.TrimSpace(in.SystemPrompt) != "" ||
+		strings.TrimSpace(in.ModelRoute) != "" ||
+		strings.TrimSpace(in.RuntimeKind) != "" ||
+		strings.TrimSpace(in.ExternalHarness) != "" ||
+		strings.TrimSpace(in.MachinePool) != "" ||
+		strings.TrimSpace(in.HarnessID) != "" ||
+		in.MCPPolicy != nil
+}
+
+// CreateAdHocSwarmInput creates a self-contained SwarmInstance with no template.
+type CreateAdHocSwarmInput struct {
+	Personal     *bool               `json:"personal,omitempty"`
+	TeamID       string              `json:"team_id,omitempty"`
+	Label        string              `json:"label"`
+	Slug         string              `json:"slug,omitempty"`
+	Instructions string              `json:"instructions,omitempty"`
+	MachinePool  string              `json:"machine_pool,omitempty"`
+	TaskID       string              `json:"task_id,omitempty"`
+	Message      string              `json:"message,omitempty"`
+	Body         string              `json:"body,omitempty"`
+	Participants []AddSwarmPeerInput `json:"participants"`
+}
+
+// DirectSwarmStartOptions holds optional instance-level overrides when launching from a template.
+type DirectSwarmStartOptions struct {
+	Label        *string `json:"label,omitempty"`
+	Instructions *string `json:"instructions,omitempty"`
+	MachinePool  *string `json:"machine_pool,omitempty"`
+}
+
+// UpdateSwarmInstanceInput patches live instance-level settings.
+type UpdateSwarmInstanceInput struct {
+	Label        *string `json:"label,omitempty"`
+	Instructions *string `json:"instructions,omitempty"`
+	MachinePool  *string `json:"machine_pool,omitempty"`
+}
+
+// UpdateSwarmPeerInput patches live peer status, handle, brief, and/or profile config.
+type UpdateSwarmPeerInput struct {
+	Status          *string            `json:"status,omitempty"`
+	Handle          *string            `json:"handle,omitempty"`
+	Brief           *string            `json:"brief,omitempty"`
+	Label           *string            `json:"label,omitempty"`
+	RoleSummary     *string            `json:"role_summary,omitempty"`
+	Description     *string            `json:"description,omitempty"`
+	SystemPrompt    *string            `json:"system_prompt,omitempty"`
+	ModelRoute      *string            `json:"model_route,omitempty"`
+	RuntimeKind     *string            `json:"runtime_kind,omitempty"`
+	ExternalHarness *string            `json:"external_harness,omitempty"`
+	MachinePool     *string            `json:"machine_pool,omitempty"`
+	MCPPolicy       *runtime.MCPPolicy `json:"mcp_policy,omitempty"`
+	HarnessID       *string            `json:"harness_id,omitempty"`
+}
+
+func (in UpdateSwarmPeerInput) hasProfileEdits() bool {
+	return in.Label != nil ||
+		in.RoleSummary != nil ||
+		in.Description != nil ||
+		in.SystemPrompt != nil ||
+		in.ModelRoute != nil ||
+		in.RuntimeKind != nil ||
+		in.ExternalHarness != nil ||
+		in.MachinePool != nil ||
+		in.MCPPolicy != nil ||
+		in.HarnessID != nil
+}
+
+// SaveSwarmInstanceAsTemplateInput snapshots a live SwarmInstance into a reusable template.
+type SaveSwarmInstanceAsTemplateInput struct {
+	Label       string `json:"label,omitempty"`
+	Slug        string `json:"slug,omitempty"`
+	Description string `json:"description,omitempty"`
+	TeamID      string `json:"team_id,omitempty"`
 }
 
 // SwarmPostInput describes an agent post or private peer DM within a SwarmInstance.
@@ -131,6 +236,7 @@ type SwarmInstanceMeta struct {
 	TaskID       string
 	Assigned     bool
 	Slug         string
+	Label        string
 	Instructions string
 	MachinePool  string
 	Paused       bool
@@ -398,11 +504,11 @@ func (s *Store) CheckSwarmInstanceAccess(ctx context.Context, orgID, userID stri
 		SELECT i.id::text, i.org_id::text, COALESCE(i.swarm_id::text, ''),
 		       COALESCE(i.team_id::text, ''), COALESCE(i.owner_user_id::text, ''),
 		       COALESCE(i.task_id::text, ''),
-		       i.assigned, i.slug, i.instructions, i.machine_pool, i.paused, i.ended_at
+		       i.assigned, i.slug, COALESCE(i.label, ''), i.instructions, i.machine_pool, i.paused, i.ended_at
 		FROM swarm_instances i
 		WHERE i.id = $1 AND i.org_id = $2`,
 		instanceID, orgID,
-	).Scan(&m.ID, &m.OrgID, &m.SwarmID, &m.TeamID, &m.OwnerUserID, &m.TaskID, &m.Assigned, &m.Slug, &m.Instructions, &m.MachinePool, &m.Paused, &m.EndedAt)
+	).Scan(&m.ID, &m.OrgID, &m.SwarmID, &m.TeamID, &m.OwnerUserID, &m.TaskID, &m.Assigned, &m.Slug, &m.Label, &m.Instructions, &m.MachinePool, &m.Paused, &m.EndedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound("Swarm unavailable.")
 	}
@@ -443,6 +549,11 @@ const swarmPeerSelectCols = `
 	p.profile_id::text,
 	COALESCE(pr.slug, ''),
 	COALESCE(NULLIF(pr.label, ''), pr.slug, ''),
+	COALESCE(pr.description, ''),
+	COALESCE(pr.system_prompt, ''),
+	COALESCE(pr.machine_pool, ''),
+	COALESCE(pr.harness_id::text, ''),
+	pr.mcp_policy,
 	(p.status = 'working' OR p.running),
 	p.status,
 	p.chat_id::text,
@@ -463,12 +574,20 @@ const swarmPeerSelectCols = `
 
 func scanSwarmPeer(row pgx.Row) (SwarmPeer, error) {
 	var p SwarmPeer
+	var mcpRaw []byte
 	err := row.Scan(
 		&p.ID, &p.InstanceID, &p.Handle, &p.ProfileID, &p.ProfileSlug, &p.ProfileLabel,
+		&p.RoleSummary, &p.SystemPrompt, &p.MachinePool, &p.HarnessID, &mcpRaw,
 		&p.Working, &p.Status, &p.ChatID, &p.Brief, &p.ModelOverride, &p.ModelRoute,
 		&p.RuntimeKind, &p.Harness, &p.MachineID, &p.TurnCount, &p.TurnStartedAt,
 		&p.LastActivityAt, &p.StatusReason, &p.CurrentFocus, &p.CreatedAt, &p.UpdatedAt,
 	)
+	if err == nil && len(mcpRaw) > 0 && string(mcpRaw) != "null" {
+		var mp runtime.MCPPolicy
+		if json.Unmarshal(mcpRaw, &mp) == nil {
+			p.MCPPolicy = &mp
+		}
+	}
 	return p, err
 }
 
@@ -501,7 +620,8 @@ func (s *Store) loadSwarmInstanceByID(ctx context.Context, orgID, instanceID str
 	err := s.pool.QueryRow(ctx, `
 		SELECT i.id::text, i.org_id::text, COALESCE(i.swarm_id::text, ''),
 		       COALESCE(i.team_id::text, ''), COALESCE(i.owner_user_id::text, ''),
-		       i.slug, COALESCE(i.task_id::text, ''),
+		       i.slug, COALESCE(i.label, ''), i.instructions, i.machine_pool,
+		       COALESCE(i.task_id::text, ''),
 		       i.assigned, i.paused, i.created_at, i.ended_at,
 		       (SELECT workspace FROM swarm_workspace WHERE id = i.id),
 		       (SELECT COUNT(*)::int FROM swarm_posts WHERE instance_id = i.id AND topic = '' AND recipient_handle <> '')
@@ -510,7 +630,8 @@ func (s *Store) loadSwarmInstanceByID(ctx context.Context, orgID, instanceID str
 		instanceID, orgID,
 	).Scan(
 		&inst.ID, &inst.OrgID, &inst.SwarmID, &inst.TeamID, &inst.OwnerUserID,
-		&inst.Slug, &inst.TaskID,
+		&inst.Slug, &inst.Label, &inst.Instructions, &inst.MachinePool,
+		&inst.TaskID,
 		&inst.Assigned, &inst.Paused, &inst.CreatedAt, &inst.EndedAt,
 		&inst.Workspace, &inst.DMCount,
 	)
@@ -717,10 +838,63 @@ func (s *Store) VisibleSwarms(ctx context.Context, org, user string) ([]AgentSwa
 	return result, nil
 }
 
+// ListVisibleSwarmInstances returns all active direct SwarmInstances visible to
+// user in org (both template-backed and ad-hoc/detached instances where swarm_id IS NULL).
+func (s *Store) ListVisibleSwarmInstances(ctx context.Context, org, user string) ([]SwarmInstance, error) {
+	if !crypto.IsUUID(org) || !crypto.IsUUID(user) {
+		return []SwarmInstance{}, nil
+	}
+	var admin bool
+	if err := s.pool.QueryRow(ctx, `SELECT role = 'admin' FROM users WHERE org_id = $1 AND id = $2 AND active`, org, user).Scan(&admin); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return []SwarmInstance{}, nil
+		}
+		return nil, err
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT i.id::text
+		FROM swarm_instances i
+		WHERE NOT i.assigned
+		  AND i.org_id = $1 AND i.ended_at IS NULL
+		  AND (
+			i.owner_user_id = $2
+			OR (i.owner_user_id IS NULL AND EXISTS (
+			  SELECT 1 FROM teams t
+			  JOIN team_members tm ON tm.team_id = t.id
+			  WHERE t.id = i.team_id AND t.org_id = $1 AND tm.user_id = $2
+			))
+		  )
+		ORDER BY i.created_at DESC`,
+		org, user,
+	)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SwarmInstance, 0, len(ids))
+	for _, id := range ids {
+		inst, err := s.loadSwarmInstanceByID(ctx, org, id, SwarmPeerQuery{}, user, admin)
+		if err != nil {
+			continue
+		}
+		out = append(out, *inst)
+	}
+	return out, nil
+}
+
 // StartDirectSwarm allocates a new direct team or personal SwarmInstance,
-// registers all template participants, posts the opening brief, and marks all
-// peers pending.
+// snapshots template label/instructions/machine_pool, clones participant
+// profiles into swarm_instance_id, posts the opening brief, and marks peers pending.
 func (s *Store) StartDirectSwarm(ctx context.Context, orgID, userID string, isAdmin bool, swarmID, body, taskID string) (string, error) {
+	return s.StartDirectSwarmWithOptions(ctx, orgID, userID, isAdmin, swarmID, body, taskID, DirectSwarmStartOptions{})
+}
+
+// StartDirectSwarmWithOptions allocates a new direct SwarmInstance from a
+// template with optional instance-level label/instructions/machine_pool overrides.
+func (s *Store) StartDirectSwarmWithOptions(ctx context.Context, orgID, userID string, isAdmin bool, swarmID, body, taskID string, opts DirectSwarmStartOptions) (string, error) {
 	body = strings.TrimSpace(body)
 	if body == "" {
 		return "", errBadRequest("Enter a message.")
@@ -750,6 +924,24 @@ func (s *Store) StartDirectSwarm(ctx context.Context, orgID, userID string, isAd
 		}
 	}
 
+	label := strings.TrimSpace(sw.Label)
+	if opts.Label != nil {
+		if v := strings.TrimSpace(*opts.Label); v != "" {
+			if utf8.RuneCountInString(v) > maxAgentSwarmLabelRunes {
+				return "", errBadRequest(fmt.Sprintf("label exceeds %d characters", maxAgentSwarmLabelRunes))
+			}
+			label = v
+		}
+	}
+	instructions := sw.Instructions
+	if opts.Instructions != nil {
+		instructions = strings.TrimSpace(*opts.Instructions)
+	}
+	machinePool := sw.MachinePool
+	if opts.MachinePool != nil {
+		machinePool = strings.TrimSpace(*opts.MachinePool)
+	}
+
 	id := crypto.UUIDv7()
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var slug string
@@ -757,14 +949,20 @@ func (s *Store) StartDirectSwarm(ctx context.Context, orgID, userID string, isAd
 			if err := tx.QueryRow(ctx, `UPDATE agent_swarms SET next_instance_seq=next_instance_seq+1 WHERE id=$1 AND org_id=$2 AND owner_user_id=$3 RETURNING slug||'-'||next_instance_seq`, sw.ID, orgID, userID).Scan(&slug); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO swarm_instances(id,org_id,swarm_id,team_id,owner_user_id,slug,instructions,machine_pool,task_id,assigned) VALUES($1,$2,$3,NULL,$4,$5,$6,$7,NULLIF($8,'')::uuid,false)`, id, orgID, sw.ID, userID, slug, sw.Instructions, sw.MachinePool, taskID); err != nil {
+			if label == "" {
+				label = slug
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO swarm_instances(id,org_id,swarm_id,team_id,owner_user_id,slug,label,instructions,machine_pool,task_id,assigned) VALUES($1,$2,$3,NULL,$4,$5,$6,$7,$8,NULLIF($9,'')::uuid,false)`, id, orgID, sw.ID, userID, slug, label, instructions, machinePool, taskID); err != nil {
 				return err
 			}
 		} else {
 			if err := tx.QueryRow(ctx, `UPDATE agent_swarms SET next_instance_seq=next_instance_seq+1 WHERE id=$1 AND org_id=$2 AND team_id=$3 RETURNING slug||'-'||next_instance_seq`, sw.ID, orgID, sw.TeamID).Scan(&slug); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO swarm_instances(id,org_id,swarm_id,team_id,owner_user_id,slug,instructions,machine_pool,task_id,assigned) VALUES($1,$2,$3,$4,NULL,$5,$6,$7,NULLIF($8,'')::uuid,false)`, id, orgID, sw.ID, sw.TeamID, slug, sw.Instructions, sw.MachinePool, taskID); err != nil {
+			if label == "" {
+				label = slug
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO swarm_instances(id,org_id,swarm_id,team_id,owner_user_id,slug,label,instructions,machine_pool,task_id,assigned) VALUES($1,$2,$3,$4,NULL,$5,$6,$7,$8,NULLIF($9,'')::uuid,false)`, id, orgID, sw.ID, sw.TeamID, slug, label, instructions, machinePool, taskID); err != nil {
 				return err
 			}
 		}
@@ -774,10 +972,16 @@ func (s *Store) StartDirectSwarm(ctx context.Context, orgID, userID string, isAd
 		}
 		bases := swarmPeerBaseHandles(participantSlugs, sw.Slug)
 		counts := map[string]int{}
+		rtStore := runtime.NewStore(s.pool)
 		for i, p := range sw.Participants {
 			base := bases[i]
 			counts[base]++
-			if _, err := tx.Exec(ctx, `INSERT INTO swarm_peers(instance_id,handle,profile_id,status) VALUES($1,$2,$3,'idle')`, id, fmt.Sprintf("%s-%d", base, counts[base]), p.ID); err != nil {
+			handle := fmt.Sprintf("%s-%d", base, counts[base])
+			cloned, cErr := rtStore.CloneProfileForSwarmInstance(ctx, tx, orgID, id, p.ID, handle)
+			if cErr != nil {
+				return cErr
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO swarm_peers(instance_id,handle,profile_id,status) VALUES($1,$2,$3,'idle')`, id, handle, cloned.ID); err != nil {
 				return err
 			}
 		}
@@ -794,6 +998,211 @@ func (s *Store) StartDirectSwarm(ctx context.Context, orgID, userID string, isAd
 		return "", err
 	}
 	return id, nil
+}
+
+// CreateAdHocSwarmInstance launches a self-contained SwarmInstance directly
+// without requiring a reusable template (swarm_id = NULL).
+func (s *Store) CreateAdHocSwarmInstance(ctx context.Context, orgID, userID string, isAdmin bool, in CreateAdHocSwarmInput) (*SwarmInstance, bool, error) {
+	if !crypto.IsUUID(orgID) || !crypto.IsUUID(userID) {
+		return nil, false, errBadRequest("valid org and signed-in user are required")
+	}
+	teamID := strings.TrimSpace(in.TeamID)
+	personal := teamID == ""
+	if in.Personal != nil {
+		personal = *in.Personal
+	}
+	if personal {
+		if teamID != "" {
+			return nil, false, errBadRequest("Personal swarms cannot belong to a team.")
+		}
+	} else {
+		if teamID == "" {
+			return nil, false, errBadRequest("Select a team or set personal=true.")
+		}
+		if err := s.checkTeam(ctx, orgID, teamID); err != nil {
+			return nil, false, err
+		}
+		if !s.inTeam(ctx, orgID, userID, teamID) {
+			return nil, false, errForbidden("Join the owning team to start a team swarm.")
+		}
+	}
+
+	if len(in.Participants) == 0 {
+		return nil, false, errBadRequest("Add at least one participant to start a swarm.")
+	}
+
+	label := strings.TrimSpace(in.Label)
+	if label == "" {
+		label = "Ad-hoc Swarm"
+	}
+	if utf8.RuneCountInString(label) > maxAgentSwarmLabelRunes {
+		return nil, false, errBadRequest(fmt.Sprintf("label exceeds %d characters", maxAgentSwarmLabelRunes))
+	}
+	slug, err := normalizeSwarmSlug(in.Slug, label)
+	if err != nil {
+		return nil, false, err
+	}
+
+	taskID := strings.TrimSpace(in.TaskID)
+	if taskID != "" {
+		if _, err := s.GetTaskByID(ctx, orgID, userID, isAdmin, taskID); err != nil {
+			return nil, false, err
+		}
+	}
+
+	for _, part := range in.Participants {
+		if part.hasProfileRef() {
+			if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, part.ProfileID, part.ProfileSlug); err != nil {
+				return nil, false, err
+			}
+		} else if strings.TrimSpace(part.Handle) == "" && strings.TrimSpace(part.Label) == "" {
+			return nil, false, errBadRequest("Each participant requires profile_id, profile_slug, or an inline handle/label.")
+		}
+	}
+
+	message := strings.TrimSpace(in.Message)
+	if message == "" {
+		message = strings.TrimSpace(in.Body)
+	}
+	instructions := strings.TrimSpace(in.Instructions)
+	machinePool := strings.TrimSpace(in.MachinePool)
+
+	instanceID := crypto.UUIDv7()
+	shouldDispatch := false
+	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var author string
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(NULLIF(display_name,''),email) FROM users WHERE id=$1 AND org_id=$2 AND active`, userID, orgID).Scan(&author); err != nil {
+			return errForbidden("Account unavailable.")
+		}
+		if personal {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO swarm_instances(id, org_id, swarm_id, team_id, owner_user_id, slug, label, instructions, machine_pool, task_id, assigned)
+				VALUES($1, $2, NULL, NULL, $3, $4, $5, $6, $7, NULLIF($8,'')::uuid, false)`,
+				instanceID, orgID, userID, slug, label, instructions, machinePool, taskID,
+			); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO swarm_instances(id, org_id, swarm_id, team_id, owner_user_id, slug, label, instructions, machine_pool, task_id, assigned)
+				VALUES($1, $2, NULL, $3, NULL, $4, $5, $6, $7, NULLIF($8,'')::uuid, false)`,
+				instanceID, orgID, teamID, slug, label, instructions, machinePool, taskID,
+			); err != nil {
+				return err
+			}
+		}
+
+		for _, part := range in.Participants {
+			part.CallerUserID = userID
+			part.CallerIsAdmin = isAdmin
+			part.InitialConsumedZero = true
+			if message == "" && strings.TrimSpace(part.Brief) != "" {
+				part.Start = true
+				shouldDispatch = true
+			} else if message != "" {
+				part.Start = false
+			}
+			if _, err := s.insertSwarmPeerTx(ctx, tx, orgID, instanceID, part); err != nil {
+				return err
+			}
+		}
+
+		if message != "" {
+			if _, err := postToPeersTx(ctx, tx, instanceID, author, &userID, nil, "", message, userID, isAdmin, true); err != nil {
+				return err
+			}
+			shouldDispatch = true
+		}
+		return notifySwarmInstanceChanged(ctx, tx, orgID, instanceID)
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	inst, err := s.loadSwarmInstanceByID(ctx, orgID, instanceID, SwarmPeerQuery{}, userID, isAdmin)
+	return inst, shouldDispatch, err
+}
+
+// UpdateSwarmInstance mutates a live SwarmInstance's label, instructions, and/or
+// machine_pool, posting a concise system event when instructions or machine_pool changes.
+func (s *Store) UpdateSwarmInstance(ctx context.Context, orgID, userID string, isAdmin bool, instanceID string, in UpdateSwarmInstanceInput) (*SwarmInstance, error) {
+	meta, err := s.CheckSwarmInstanceAccess(ctx, orgID, userID, isAdmin, instanceID, true)
+	if err != nil {
+		return nil, err
+	}
+	if meta.EndedAt != nil {
+		return nil, errNotFound("Swarm unavailable.")
+	}
+
+	nextLabel := meta.Label
+	nextInstructions := meta.Instructions
+	nextPool := meta.MachinePool
+	var notices []string
+
+	if in.Label != nil {
+		v := strings.TrimSpace(*in.Label)
+		if utf8.RuneCountInString(v) > maxAgentSwarmLabelRunes {
+			return nil, errBadRequest(fmt.Sprintf("label exceeds %d characters", maxAgentSwarmLabelRunes))
+		}
+		nextLabel = v
+	}
+	if in.Instructions != nil {
+		v := strings.TrimSpace(*in.Instructions)
+		if v != meta.Instructions {
+			if v == "" {
+				notices = append(notices, "cleared swarm instructions")
+			} else {
+				notices = append(notices, "updated swarm instructions")
+			}
+		}
+		nextInstructions = v
+	}
+	if in.MachinePool != nil {
+		v := strings.TrimSpace(*in.MachinePool)
+		if v != meta.MachinePool {
+			if v == "" {
+				notices = append(notices, "cleared machine pool")
+			} else {
+				notices = append(notices, fmt.Sprintf("updated machine pool to %s", v))
+			}
+		}
+		nextPool = v
+	}
+
+	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var endedAt *time.Time
+		if err := tx.QueryRow(ctx, `SELECT ended_at FROM swarm_instances WHERE id = $1 AND org_id = $2 FOR UPDATE`, instanceID, orgID).Scan(&endedAt); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errNotFound("Swarm unavailable.")
+			}
+			return err
+		}
+		if endedAt != nil {
+			return errNotFound("Swarm unavailable.")
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE swarm_instances
+			SET label = $2, instructions = $3, machine_pool = $4, updated_at = now()
+			WHERE id = $1 AND org_id = $5`,
+			instanceID, nextLabel, nextInstructions, nextPool, orgID,
+		); err != nil {
+			return err
+		}
+		if len(notices) > 0 {
+			body := "Swarm settings updated: " + strings.Join(notices, ", ") + "."
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO swarm_posts(instance_id, author, author_user_id, addressed_handles, human_reply, body)
+				VALUES($1, 'System', NULLIF($2,'')::uuid, ARRAY[]::text[], false, $3)`,
+				instanceID, userID, body,
+			); err != nil {
+				return err
+			}
+		}
+		return notifySwarmInstanceChanged(ctx, tx, orgID, instanceID)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.loadSwarmInstanceByID(ctx, orgID, instanceID, SwarmPeerQuery{}, userID, isAdmin)
 }
 
 // PostHumanSwarmMessage posts a human message to any active SwarmInstance
@@ -891,7 +1300,7 @@ func postToPeersTx(ctx context.Context, tx pgx.Tx, instanceID, author string, au
 			return SwarmPost{}, err
 		}
 		allPeers = append(allPeers, p)
-		if p.Handle != senderHandle && p.Status != SwarmStatusPaused {
+		if p.Handle != senderHandle && p.Status != SwarmStatusPaused && p.Status != SwarmStatusDone {
 			otherNonPaused = append(otherNonPaused, p.Handle)
 		}
 	}
@@ -922,14 +1331,13 @@ func postToPeersTx(ctx context.Context, tx pgx.Tx, instanceID, author string, au
 		wakeTargets = otherNonPaused
 	}
 	if len(wakeTargets) > 0 && crypto.IsUUID(wakeUserID) {
-		// Re-open done peers when explicitly addressed by a human or peer.
+		// Never auto-wake paused or retired ('done') peers; explicit PATCH status:'idle' re-activates retired peers.
 		if _, err := tx.Exec(ctx, `
 			UPDATE swarm_peers
 			SET pending_by = $2,
 			    pending_is_admin = $3,
-			    status = CASE WHEN status = 'done' THEN 'idle' ELSE status END,
 			    updated_at = now()
-			WHERE instance_id = $1 AND handle = ANY($4) AND status <> 'paused'`,
+			WHERE instance_id = $1 AND handle = ANY($4) AND status NOT IN ('paused', 'done')`,
 			instanceID, wakeUserID, wakeIsAdmin, wakeTargets,
 		); err != nil {
 			return SwarmPost{}, err
@@ -966,40 +1374,27 @@ func (s *Store) AddSwarmPeer(ctx context.Context, orgID, instanceID string, in A
 	return created, err
 }
 
+func mapRuntimeErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	var api *runtime.APIError
+	if errors.As(err, &api) {
+		switch api.Status {
+		case 400:
+			return errBadRequest(api.Message)
+		case 403:
+			return errForbidden(api.Message)
+		case 404:
+			return errNotFound(api.Message)
+		case 409:
+			return errConflict(api.Code, api.Message)
+		}
+	}
+	return err
+}
+
 func (s *Store) insertSwarmPeerTx(ctx context.Context, tx pgx.Tx, orgID, instanceID string, in AddSwarmPeerInput) (SwarmPeer, error) {
-	prof, err := s.LookupProfile(ctx, orgID, in.ProfileID, in.ProfileSlug)
-	if err != nil {
-		return SwarmPeer{}, err
-	}
-	if prof == nil {
-		return SwarmPeer{}, errNotFound("No such agent profile.")
-	}
-
-	// Enforce swarm template participant boundary when the profile is swarm-owned
-	// or the instance is template-backed.
-	var validProfile bool
-	if err := tx.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM profiles p
-			JOIN swarm_instances i ON i.id = $3 AND i.org_id = $1
-			WHERE p.org_id = $1 AND p.id = $2
-			  AND (
-				(p.swarm_id IS NULL AND (i.swarm_id IS NULL OR EXISTS (
-					SELECT 1 FROM agent_swarms sw WHERE sw.id = i.swarm_id AND p.id = ANY(sw.participant_profile_ids)
-				) OR i.assigned))
-				OR (p.swarm_id IS NOT NULL AND EXISTS (
-					SELECT 1 FROM agent_swarms sw WHERE sw.id = p.swarm_id AND sw.id = i.swarm_id AND p.id = ANY(sw.participant_profile_ids)
-				))
-			  )
-		)`,
-		orgID, prof.ID, instanceID,
-	).Scan(&validProfile); err != nil {
-		return SwarmPeer{}, err
-	}
-	if !validProfile {
-		return SwarmPeer{}, errBadRequest("Choose a member of this swarm template.")
-	}
-
 	rows, err := tx.Query(ctx, `SELECT lower(handle) FROM swarm_peers WHERE instance_id=$1`, instanceID)
 	if err != nil {
 		return SwarmPeer{}, err
@@ -1018,7 +1413,145 @@ func (s *Store) insertSwarmPeerTx(ctx context.Context, tx pgx.Tx, orgID, instanc
 		return SwarmPeer{}, err
 	}
 
+	rtStore := runtime.NewStore(s.pool)
 	explicit := normalizeSwarmHandle(in.Handle)
+	var instanceProfileID string
+	var baseSlug string
+
+	if in.hasProfileRef() {
+		prof, err := s.LookupProfile(ctx, orgID, in.ProfileID, in.ProfileSlug)
+		if err != nil {
+			return SwarmPeer{}, err
+		}
+		if prof == nil {
+			return SwarmPeer{}, errNotFound("No such agent profile.")
+		}
+
+		// Allow standalone org profiles, members of the same template, or profiles
+		// already owned by this swarm instance; reject foreign template/instance profiles.
+		var validProfile bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM profiles p
+				JOIN swarm_instances i ON i.id = $3 AND i.org_id = $1
+				WHERE p.org_id = $1 AND p.id = $2
+				  AND (
+					(p.swarm_id IS NULL AND p.swarm_instance_id IS NULL)
+					OR (p.swarm_id IS NOT NULL AND i.swarm_id IS NOT NULL AND p.swarm_id = i.swarm_id)
+					OR (p.swarm_instance_id = i.id)
+				  )
+			)`,
+			orgID, prof.ID, instanceID,
+		).Scan(&validProfile); err != nil {
+			return SwarmPeer{}, err
+		}
+		if !validProfile {
+			return SwarmPeer{}, errBadRequest("Choose a global agent or a member of this swarm.")
+		}
+		baseSlug = prof.Slug
+
+		desiredSlug := explicit
+		if desiredSlug == "" {
+			desiredSlug = prof.Slug
+		}
+		cloned, err := rtStore.CloneProfileForSwarmInstance(ctx, tx, orgID, instanceID, prof.ID, desiredSlug)
+		if err != nil {
+			return SwarmPeer{}, mapRuntimeErr(err)
+		}
+		if in.hasInlineConfig() {
+			patched := *cloned
+			if v := strings.TrimSpace(in.Label); v != "" {
+				patched.Label = v
+			}
+			roleSummary := strings.TrimSpace(in.RoleSummary)
+			if roleSummary == "" {
+				roleSummary = strings.TrimSpace(in.Description)
+			}
+			if roleSummary != "" {
+				patched.Description = roleSummary
+			}
+			if v := strings.TrimSpace(in.SystemPrompt); v != "" {
+				patched.SystemPrompt = v
+			}
+			if v := strings.TrimSpace(in.ModelRoute); v != "" {
+				patched.ModelRoute = v
+			}
+			if v := strings.TrimSpace(in.RuntimeKind); v != "" {
+				patched.RuntimeKind = v
+			}
+			if v := strings.TrimSpace(in.ExternalHarness); v != "" {
+				patched.ExternalHarness = v
+				if strings.TrimSpace(in.RuntimeKind) == "" {
+					patched.RuntimeKind = "external_harness"
+				}
+			}
+			if v := strings.TrimSpace(in.MachinePool); v != "" {
+				patched.MachinePool = v
+			}
+			if v := strings.TrimSpace(in.HarnessID); v != "" {
+				patched.HarnessID = v
+			}
+			if in.MCPPolicy != nil {
+				patched.MCPPolicy = *in.MCPPolicy
+			}
+			if err := rtStore.UpdateSwarmInstanceProfile(ctx, tx, orgID, instanceID, cloned.ID, patched); err != nil {
+				return SwarmPeer{}, mapRuntimeErr(err)
+			}
+		}
+		instanceProfileID = cloned.ID
+	} else {
+		// Pure inline ad-hoc custom peer spec.
+		label := strings.TrimSpace(in.Label)
+		if label == "" && explicit != "" {
+			label = explicit
+		}
+		if label == "" {
+			return SwarmPeer{}, errBadRequest("Provide profile_id, profile_slug, or an inline handle/label.")
+		}
+		slugSeed := explicit
+		if slugSeed == "" {
+			slugSeed = normalizeSwarmHandle(label)
+		}
+		if slugSeed == "" {
+			slugSeed = "peer"
+		}
+		baseSlug = slugSeed
+		roleSummary := strings.TrimSpace(in.RoleSummary)
+		if roleSummary == "" {
+			roleSummary = strings.TrimSpace(in.Description)
+		}
+		runtimeKind := strings.TrimSpace(in.RuntimeKind)
+		extHarness := strings.TrimSpace(in.ExternalHarness)
+		if runtimeKind == "" {
+			if extHarness != "" {
+				runtimeKind = "external_harness"
+			} else {
+				runtimeKind = "guild"
+			}
+		}
+		mcpPolicy := runtime.MCPPolicy{Mode: "all_allowed"}
+		if in.MCPPolicy != nil {
+			mcpPolicy = *in.MCPPolicy
+		}
+		createdProf, err := rtStore.CreateSwarmInstanceProfile(ctx, tx, orgID, instanceID, runtime.ProfileRow{
+			Slug:            slugSeed,
+			Label:           label,
+			Description:     roleSummary,
+			HarnessID:       strings.TrimSpace(in.HarnessID),
+			ModelRoute:      strings.TrimSpace(in.ModelRoute),
+			SystemPrompt:    strings.TrimSpace(in.SystemPrompt),
+			MCPPolicy:       mcpPolicy,
+			RuntimeKind:     runtimeKind,
+			ExternalHarness: extHarness,
+			MachinePool:     strings.TrimSpace(in.MachinePool),
+			SessionMode:     "per_task",
+		})
+		if err != nil {
+			return SwarmPeer{}, mapRuntimeErr(err)
+		}
+		instanceProfileID = createdProf.ID
+	}
+
 	base := explicit
 	if base == "" {
 		var swarmSlug string
@@ -1034,7 +1567,7 @@ func (s *Store) insertSwarmPeerTx(ctx context.Context, tx pgx.Tx, orgID, instanc
 			WHERE i.id = $1`,
 			instanceID,
 		).Scan(&swarmSlug, &templateSlugs)
-		slugs := append([]string{prof.Slug}, templateSlugs...)
+		slugs := append([]string{baseSlug}, templateSlugs...)
 		bases := swarmPeerBaseHandles(slugs, swarmSlug)
 		if len(bases) > 0 {
 			base = bases[0]
@@ -1074,20 +1607,36 @@ func (s *Store) insertSwarmPeerTx(ctx context.Context, tx pgx.Tx, orgID, instanc
 		pendingBy = &uid
 	}
 	peerID := crypto.UUIDv7()
-	_, err = tx.Exec(ctx, `
-		INSERT INTO swarm_peers (
-			id, instance_id, handle, profile_id, status, brief, model_override,
-			consumed, pending_by, pending_is_admin, pending_note, last_activity_at
-		) VALUES (
-			$1, $2, $3, $4, 'idle', $5, $6,
-			COALESCE((SELECT MAX(id) FROM swarm_posts WHERE instance_id = $2), 0),
-			$7, $8, $9, now()
-		)`,
-		peerID, instanceID, handle, prof.ID,
-		strings.TrimSpace(in.Brief),
-		strings.TrimSpace(in.ModelOverride),
-		pendingBy, in.CallerIsAdmin, strings.TrimSpace(in.Brief),
-	)
+	if in.InitialConsumedZero {
+		_, err = tx.Exec(ctx, `
+			INSERT INTO swarm_peers (
+				id, instance_id, handle, profile_id, status, brief, model_override,
+				consumed, pending_by, pending_is_admin, pending_note, last_activity_at
+			) VALUES (
+				$1, $2, $3, $4, 'idle', $5, $6,
+				0, $7, $8, $9, now()
+			)`,
+			peerID, instanceID, handle, instanceProfileID,
+			strings.TrimSpace(in.Brief),
+			strings.TrimSpace(in.ModelOverride),
+			pendingBy, in.CallerIsAdmin, strings.TrimSpace(in.Brief),
+		)
+	} else {
+		_, err = tx.Exec(ctx, `
+			INSERT INTO swarm_peers (
+				id, instance_id, handle, profile_id, status, brief, model_override,
+				consumed, pending_by, pending_is_admin, pending_note, last_activity_at
+			) VALUES (
+				$1, $2, $3, $4, 'idle', $5, $6,
+				COALESCE((SELECT MAX(id) FROM swarm_posts WHERE instance_id = $2), 0),
+				$7, $8, $9, now()
+			)`,
+			peerID, instanceID, handle, instanceProfileID,
+			strings.TrimSpace(in.Brief),
+			strings.TrimSpace(in.ModelOverride),
+			pendingBy, in.CallerIsAdmin, strings.TrimSpace(in.Brief),
+		)
+	}
 	if err != nil {
 		return SwarmPeer{}, err
 	}
@@ -1213,8 +1762,28 @@ func (s *Store) SetSwarmInstancePaused(ctx context.Context, orgID, userID string
 // on any SwarmInstance (direct or task-assigned), accepting either peer UUID or
 // handle as peerRef.
 func (s *Store) SetSwarmPeerStatus(ctx context.Context, orgID, userID string, isAdmin bool, instanceID, peerRef, targetStatus string) (SwarmPeer, bool, error) {
-	if targetStatus != SwarmStatusPaused && targetStatus != SwarmStatusIdle && targetStatus != SwarmStatusDone {
-		return SwarmPeer{}, false, errBadRequest("status must be 'idle', 'paused', or 'done'")
+	st := strings.TrimSpace(targetStatus)
+	return s.UpdateSwarmPeer(ctx, orgID, userID, isAdmin, instanceID, peerRef, UpdateSwarmPeerInput{Status: &st})
+}
+
+// UpdateSwarmPeer mutates any subset of a live peer's status, handle, brief,
+// and profile configuration. Performs copy-on-write cloning into
+// profiles.swarm_instance_id if a legacy pre-migration peer still points at a
+// non-instance profile.
+func (s *Store) UpdateSwarmPeer(ctx context.Context, orgID, userID string, isAdmin bool, instanceID, peerRef string, in UpdateSwarmPeerInput) (SwarmPeer, bool, error) {
+	if in.Status != nil {
+		st := strings.TrimSpace(*in.Status)
+		if st != SwarmStatusPaused && st != SwarmStatusIdle && st != SwarmStatusDone {
+			return SwarmPeer{}, false, errBadRequest("status must be 'idle', 'paused', or 'done'")
+		}
+		in.Status = &st
+	}
+	var newHandle string
+	if in.Handle != nil {
+		newHandle = normalizeSwarmHandle(*in.Handle)
+		if newHandle == "" {
+			return SwarmPeer{}, false, errBadRequest("handle must contain at least one letter or digit")
+		}
 	}
 	meta, err := s.CheckSwarmInstanceAccess(ctx, orgID, userID, isAdmin, instanceID, true)
 	if err != nil {
@@ -1227,17 +1796,18 @@ func (s *Store) SetSwarmPeerStatus(ctx context.Context, orgID, userID string, is
 	var cancelTargets []turnCancelTarget
 	var updated SwarmPeer
 	shouldDispatch := false
+	rtStore := runtime.NewStore(s.pool)
 
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		var peerID, prevStatus string
+		var peerID, prevHandle, profileID, prevStatus string
 		var chatID *string
 		var prevPending *string
 		refNorm := normalizeSwarmHandle(peerRef)
 		var qErr error
 		if crypto.IsUUID(peerRef) {
-			qErr = tx.QueryRow(ctx, `SELECT id::text, status, chat_id::text, pending_by::text FROM swarm_peers WHERE instance_id=$1 AND id=$2 FOR UPDATE`, instanceID, peerRef).Scan(&peerID, &prevStatus, &chatID, &prevPending)
+			qErr = tx.QueryRow(ctx, `SELECT id::text, handle, profile_id::text, status, chat_id::text, pending_by::text FROM swarm_peers WHERE instance_id=$1 AND id=$2 FOR UPDATE`, instanceID, peerRef).Scan(&peerID, &prevHandle, &profileID, &prevStatus, &chatID, &prevPending)
 		} else {
-			qErr = tx.QueryRow(ctx, `SELECT id::text, status, chat_id::text, pending_by::text FROM swarm_peers WHERE instance_id=$1 AND lower(handle)=$2 FOR UPDATE`, instanceID, refNorm).Scan(&peerID, &prevStatus, &chatID, &prevPending)
+			qErr = tx.QueryRow(ctx, `SELECT id::text, handle, profile_id::text, status, chat_id::text, pending_by::text FROM swarm_peers WHERE instance_id=$1 AND lower(handle)=$2 FOR UPDATE`, instanceID, refNorm).Scan(&peerID, &prevHandle, &profileID, &prevStatus, &chatID, &prevPending)
 		}
 		if errors.Is(qErr, pgx.ErrNoRows) {
 			return errNotFound("No such swarm participant.")
@@ -1246,79 +1816,235 @@ func (s *Store) SetSwarmPeerStatus(ctx context.Context, orgID, userID string, is
 			return qErr
 		}
 
-		switch targetStatus {
-		case SwarmStatusPaused:
-			if _, err := tx.Exec(ctx, `
-				UPDATE swarm_peers
-				SET status = 'paused',
-				    running = false,
-				    turn_started_at = NULL,
-				    status_reason = CASE WHEN status = 'working' OR pending_by IS NOT NULL THEN 'Paused with queued work' ELSE 'Paused' END,
-				    pending_by = CASE WHEN status = 'working' OR pending_by IS NOT NULL THEN COALESCE(pending_by, active_caller_user_id, NULLIF($2,'')::uuid) ELSE NULL END,
-				    pending_is_admin = CASE WHEN status = 'working' OR pending_by IS NOT NULL THEN COALESCE(pending_is_admin, active_caller_is_admin, $3) ELSE false END,
-				    pending_note = CASE
-				      WHEN pending_note <> '' THEN pending_note
-				      WHEN status = 'working' THEN 'Participant resumed after being paused. Continue your work.'
-				      ELSE ''
-				    END,
-				    last_activity_at = now(),
-				    updated_at = now()
-				WHERE id = $1`,
-				peerID, userID, isAdmin,
-			); err != nil {
+		curHandle := prevHandle
+		var configChanges []string
+
+		if in.Handle != nil && newHandle != prevHandle {
+			var taken bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM swarm_peers WHERE instance_id = $1 AND lower(handle) = $2 AND id <> $3)`, instanceID, strings.ToLower(newHandle), peerID).Scan(&taken); err != nil {
 				return err
 			}
-		case SwarmStatusIdle:
-			if _, err := tx.Exec(ctx, `
-				UPDATE swarm_peers
-				SET status = 'idle',
-				    running = false,
-				    turn_started_at = NULL,
-				    status_reason = '',
-				    last_activity_at = now(),
-				    updated_at = now()
-				WHERE id = $1`,
-				peerID,
-			); err != nil {
+			if taken {
+				return errConflict("handle_taken", fmt.Sprintf("handle @%s is already in use in this swarm", newHandle))
+			}
+			if _, err := tx.Exec(ctx, `UPDATE swarm_peers SET handle = $2, updated_at = now() WHERE id = $1`, peerID, newHandle); err != nil {
 				return err
 			}
-			shouldDispatch = prevPending != nil && !meta.Paused
-		case SwarmStatusDone:
-			if _, err := tx.Exec(ctx, `
-				UPDATE swarm_peers
-				SET status = 'done',
-				    running = false,
-				    turn_started_at = NULL,
-				    status_reason = 'Stopped',
-				    pending_by = NULL,
-				    pending_note = '',
-				    last_activity_at = now(),
-				    updated_at = now()
-				WHERE id = $1`,
-				peerID,
-			); err != nil {
+			configChanges = append(configChanges, fmt.Sprintf("renamed @%s to @%s", prevHandle, newHandle))
+			curHandle = newHandle
+		}
+
+		if in.Brief != nil {
+			if _, err := tx.Exec(ctx, `UPDATE swarm_peers SET brief = $2, updated_at = now() WHERE id = $1`, peerID, strings.TrimSpace(*in.Brief)); err != nil {
 				return err
+			}
+			configChanges = append(configChanges, "brief")
+		}
+
+		if in.hasProfileEdits() {
+			prof, pErr := rtStore.GetProfileTx(ctx, tx, orgID, profileID)
+			if pErr != nil {
+				return mapRuntimeErr(pErr)
+			}
+			// Copy-on-write for legacy pre-migration peers still pointing at a template/global profile.
+			if prof.SwarmInstanceID == nil || *prof.SwarmInstanceID != instanceID {
+				cloned, cErr := rtStore.CloneProfileForSwarmInstance(ctx, tx, orgID, instanceID, prof.ID, curHandle)
+				if cErr != nil {
+					return mapRuntimeErr(cErr)
+				}
+				if _, uErr := tx.Exec(ctx, `UPDATE swarm_peers SET profile_id = $2::uuid, updated_at = now() WHERE id = $1`, peerID, cloned.ID); uErr != nil {
+					return uErr
+				}
+				prof = cloned
+			}
+			if in.Label != nil {
+				v := strings.TrimSpace(*in.Label)
+				if v == "" {
+					return errBadRequest("label cannot be empty")
+				}
+				if v != prof.Label {
+					configChanges = append(configChanges, "name")
+				}
+				prof.Label = v
+			}
+			if in.RoleSummary != nil {
+				v := strings.TrimSpace(*in.RoleSummary)
+				if v != prof.Description {
+					configChanges = append(configChanges, "role summary")
+				}
+				prof.Description = v
+			} else if in.Description != nil {
+				v := strings.TrimSpace(*in.Description)
+				if v != prof.Description {
+					configChanges = append(configChanges, "role summary")
+				}
+				prof.Description = v
+			}
+			if in.SystemPrompt != nil {
+				v := strings.TrimSpace(*in.SystemPrompt)
+				if v != prof.SystemPrompt {
+					configChanges = append(configChanges, "instructions")
+				}
+				prof.SystemPrompt = v
+			}
+			clearModelOverride := false
+			if in.ModelRoute != nil {
+				v := strings.TrimSpace(*in.ModelRoute)
+				if v != prof.ModelRoute {
+					configChanges = append(configChanges, "model")
+				}
+				prof.ModelRoute = v
+				clearModelOverride = true
+			}
+			clearPeerHarness := false
+			if in.RuntimeKind != nil {
+				v := strings.TrimSpace(*in.RuntimeKind)
+				if v == "" {
+					v = "guild"
+				}
+				if v != prof.RuntimeKind {
+					configChanges = append(configChanges, "runtime")
+				}
+				prof.RuntimeKind = v
+				if v == "guild" && in.ExternalHarness == nil {
+					prof.ExternalHarness = ""
+				}
+				clearPeerHarness = true
+			}
+			if in.ExternalHarness != nil {
+				v := strings.TrimSpace(*in.ExternalHarness)
+				if v != prof.ExternalHarness {
+					configChanges = append(configChanges, "harness")
+				}
+				prof.ExternalHarness = v
+				if v != "" && in.RuntimeKind == nil {
+					prof.RuntimeKind = "external_harness"
+				}
+				clearPeerHarness = true
+			}
+			if in.MachinePool != nil {
+				v := strings.TrimSpace(*in.MachinePool)
+				if v != prof.MachinePool {
+					configChanges = append(configChanges, "machine pool")
+				}
+				prof.MachinePool = v
+			}
+			if in.HarnessID != nil {
+				v := strings.TrimSpace(*in.HarnessID)
+				if v != "" {
+					if v != prof.HarnessID {
+						configChanges = append(configChanges, "harness")
+					}
+					prof.HarnessID = v
+				}
+			}
+			if in.MCPPolicy != nil {
+				prof.MCPPolicy = *in.MCPPolicy
+				configChanges = append(configChanges, "tools")
+			}
+			if err := rtStore.UpdateSwarmInstanceProfile(ctx, tx, orgID, instanceID, prof.ID, *prof); err != nil {
+				return mapRuntimeErr(err)
+			}
+			if clearModelOverride {
+				if _, err := tx.Exec(ctx, `UPDATE swarm_peers SET model_override = '', updated_at = now() WHERE id = $1`, peerID); err != nil {
+					return err
+				}
+			}
+			if clearPeerHarness {
+				if _, err := tx.Exec(ctx, `UPDATE swarm_peers SET harness = '', updated_at = now() WHERE id = $1`, peerID); err != nil {
+					return err
+				}
 			}
 		}
 
-		if (targetStatus == SwarmStatusPaused || targetStatus == SwarmStatusDone) && chatID != nil && crypto.IsUUID(*chatID) {
-			rows, tErr := tx.Query(ctx, `
-				SELECT tc.chat_id::text, tc.id::text
-				FROM turn_commands tc
-				WHERE tc.org_id = $1::uuid AND tc.chat_id = $2::uuid
-				  AND tc.status IN ('pending', 'submitted', 'running') AND tc.finished_at IS NULL`,
-				orgID, *chatID,
-			)
-			if tErr != nil {
-				return tErr
-			}
-			for rows.Next() {
-				var cid, tid string
-				if sErr := rows.Scan(&cid, &tid); sErr == nil && crypto.IsUUID(cid) && crypto.IsUUID(tid) {
-					cancelTargets = append(cancelTargets, turnCancelTarget{chatID: cid, turnID: tid})
+		if in.Status != nil {
+			targetStatus := *in.Status
+			switch targetStatus {
+			case SwarmStatusPaused:
+				if _, err := tx.Exec(ctx, `
+					UPDATE swarm_peers
+					SET status = 'paused',
+					    running = false,
+					    turn_started_at = NULL,
+					    status_reason = CASE WHEN status = 'working' OR pending_by IS NOT NULL THEN 'Paused with queued work' ELSE 'Paused' END,
+					    pending_by = CASE WHEN status = 'working' OR pending_by IS NOT NULL THEN COALESCE(pending_by, active_caller_user_id, NULLIF($2,'')::uuid) ELSE NULL END,
+					    pending_is_admin = CASE WHEN status = 'working' OR pending_by IS NOT NULL THEN COALESCE(pending_is_admin, active_caller_is_admin, $3) ELSE false END,
+					    pending_note = CASE
+					      WHEN pending_note <> '' THEN pending_note
+					      WHEN status = 'working' THEN 'Participant resumed after being paused. Continue your work.'
+					      ELSE ''
+					    END,
+					    last_activity_at = now(),
+					    updated_at = now()
+					WHERE id = $1`,
+					peerID, userID, isAdmin,
+				); err != nil {
+					return err
+				}
+			case SwarmStatusIdle:
+				if _, err := tx.Exec(ctx, `
+					UPDATE swarm_peers
+					SET status = 'idle',
+					    running = false,
+					    turn_started_at = NULL,
+					    status_reason = '',
+					    last_activity_at = now(),
+					    updated_at = now()
+					WHERE id = $1`,
+					peerID,
+				); err != nil {
+					return err
+				}
+				shouldDispatch = prevPending != nil && !meta.Paused
+			case SwarmStatusDone:
+				if _, err := tx.Exec(ctx, `
+					UPDATE swarm_peers
+					SET status = 'done',
+					    running = false,
+					    turn_started_at = NULL,
+					    status_reason = 'Retired',
+					    pending_by = NULL,
+					    pending_note = '',
+					    pending_is_admin = false,
+					    last_activity_at = now(),
+					    updated_at = now()
+					WHERE id = $1`,
+					peerID,
+				); err != nil {
+					return err
 				}
 			}
-			rows.Close()
+
+			if (targetStatus == SwarmStatusPaused || targetStatus == SwarmStatusDone) && chatID != nil && crypto.IsUUID(*chatID) {
+				rows, tErr := tx.Query(ctx, `
+					SELECT tc.chat_id::text, tc.id::text
+					FROM turn_commands tc
+					WHERE tc.org_id = $1::uuid AND tc.chat_id = $2::uuid
+					  AND tc.status IN ('pending', 'submitted', 'running') AND tc.finished_at IS NULL`,
+					orgID, *chatID,
+				)
+				if tErr != nil {
+					return tErr
+				}
+				for rows.Next() {
+					var cid, tid string
+					if sErr := rows.Scan(&cid, &tid); sErr == nil && crypto.IsUUID(cid) && crypto.IsUUID(tid) {
+						cancelTargets = append(cancelTargets, turnCancelTarget{chatID: cid, turnID: tid})
+					}
+				}
+				rows.Close()
+			}
+		}
+
+		if len(configChanges) > 0 {
+			body := fmt.Sprintf("Updated @%s (%s).", curHandle, strings.Join(configChanges, ", "))
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO swarm_posts(instance_id, author, author_user_id, addressed_handles, human_reply, body)
+				VALUES($1, 'System', NULLIF($2,'')::uuid, ARRAY[]::text[], false, $3)`,
+				instanceID, userID, body,
+			); err != nil {
+				return err
+			}
 		}
 
 		var scanErr error
@@ -1341,6 +2067,144 @@ func (s *Store) SetSwarmPeerStatus(ctx context.Context, orgID, userID string, is
 		s.cancelTurnTargets(orgID, cancelTargets)
 	}
 	return updated, shouldDispatch, nil
+}
+
+// RetireSwarmPeer retires a live peer (status='done', status_reason='Retired',
+// cancels active turns, clears pending_by, and preserves thread history).
+func (s *Store) RetireSwarmPeer(ctx context.Context, orgID, userID string, isAdmin bool, instanceID, peerRef string) (SwarmPeer, error) {
+	done := SwarmStatusDone
+	peer, _, err := s.UpdateSwarmPeer(ctx, orgID, userID, isAdmin, instanceID, peerRef, UpdateSwarmPeerInput{Status: &done})
+	return peer, err
+}
+
+// SaveSwarmInstanceAsTemplate snapshots a live SwarmInstance (label,
+// instructions, machine_pool, and all active non-done peers' profiles) into a
+// new reusable agent_swarms template.
+func (s *Store) SaveSwarmInstanceAsTemplate(ctx context.Context, orgID, userID string, isAdmin bool, instanceID string, in SaveSwarmInstanceAsTemplateInput) (*AgentSwarm, error) {
+	meta, err := s.CheckSwarmInstanceAccess(ctx, orgID, userID, isAdmin, instanceID, false)
+	if err != nil {
+		return nil, err
+	}
+	personal := meta.OwnerUserID != ""
+	teamID := meta.TeamID
+	if personal {
+		if meta.OwnerUserID != userID {
+			return nil, errNotFound("Swarm unavailable.")
+		}
+		teamID = ""
+	} else {
+		if !isAdmin {
+			return nil, errForbidden("only organization admins can save team swarm templates")
+		}
+		if teamID == "" && strings.TrimSpace(in.TeamID) != "" {
+			teamID = strings.TrimSpace(in.TeamID)
+		}
+		if teamID != "" {
+			if err := s.checkTeam(ctx, orgID, teamID); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	allPeers, err := s.listAllSwarmPeersTx(ctx, s.pool, instanceID)
+	if err != nil {
+		return nil, err
+	}
+	rtStore := runtime.NewStore(s.pool)
+	var newParticipants []runtime.ProfileRow
+	usedSlugs := map[string]struct{}{}
+	for _, peer := range allPeers {
+		if peer.Status == SwarmStatusDone {
+			continue
+		}
+		prof, pErr := rtStore.GetProfile(ctx, orgID, peer.ProfileID)
+		if pErr != nil {
+			return nil, mapRuntimeErr(pErr)
+		}
+		row := *prof
+		row.ID = ""
+		row.SwarmID = nil
+		row.SwarmInstanceID = nil
+		row.AvailableInWork = false
+		row.IsDefaultThread = false
+		row.IsDefaultRoutine = false
+		row.SessionMode = "per_task"
+		row.SingletonChatID = nil
+		if peer.ModelOverride != "" && row.ModelRoute == "" {
+			row.ModelRoute = peer.ModelOverride
+		}
+		base := normalizeSwarmHandle(peer.Handle)
+		if base == "" {
+			base = normalizeSwarmHandle(row.Slug)
+		}
+		if base == "" {
+			base = "peer"
+		}
+		slug := base
+		for n := 2; ; n++ {
+			if _, taken := usedSlugs[slug]; !taken {
+				break
+			}
+			tail := fmt.Sprintf("-%d", n)
+			prefix := base
+			if len(prefix)+len(tail) > 64 {
+				prefix = strings.TrimRight(prefix[:64-len(tail)], "-_")
+			}
+			slug = prefix + tail
+		}
+		usedSlugs[slug] = struct{}{}
+		row.Slug = slug
+		newParticipants = append(newParticipants, row)
+	}
+	if len(newParticipants) < 2 {
+		return nil, errBadRequest("At least two active participants are required to save a swarm template.")
+	}
+
+	label := strings.TrimSpace(in.Label)
+	if label == "" {
+		label = strings.TrimSpace(meta.Label)
+	}
+	if label == "" {
+		label = meta.Slug
+	}
+	if label == "" {
+		label = "Saved Swarm"
+	}
+	explicitSlug := strings.TrimSpace(in.Slug)
+	slug := explicitSlug
+	if slug == "" {
+		base := slugifySwarmLabel(label)
+		cand := base
+		for suffix := 2; ; suffix++ {
+			var exists bool
+			if personal {
+				_ = s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM agent_swarms WHERE org_id=$1 AND owner_user_id=$2 AND slug=$3)`, orgID, userID, cand).Scan(&exists)
+			} else {
+				_ = s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM agent_swarms WHERE org_id=$1 AND owner_user_id IS NULL AND slug=$2)`, orgID, cand).Scan(&exists)
+			}
+			if !exists {
+				slug = cand
+				break
+			}
+			tail := fmt.Sprintf("-%d", suffix)
+			prefix := base
+			if len(prefix)+len(tail) > maxAgentSwarmSlugLen {
+				prefix = strings.TrimRight(prefix[:maxAgentSwarmSlugLen-len(tail)], "-")
+			}
+			cand = prefix + tail
+		}
+	}
+
+	return s.CreateAgentSwarm(ctx, orgID, userID, CreateAgentSwarmInput{
+		Personal:        personal,
+		TeamID:          teamID,
+		Label:           label,
+		Slug:            slug,
+		Description:     strings.TrimSpace(in.Description),
+		Instructions:    meta.Instructions,
+		MachinePool:     meta.MachinePool,
+		NewParticipants: newParticipants,
+	})
 }
 
 func (s *Store) cancelTurnTargets(orgID string, targets []turnCancelTarget) {
@@ -1458,6 +2322,7 @@ func (s *Store) EnsureTaskSwarmInstance(ctx context.Context, orgID, taskID strin
 		}
 		instructions := ""
 		pool := ""
+		label := slug
 		if swarm != nil {
 			sid := swarm.ID
 			swarmID = &sid
@@ -1465,14 +2330,17 @@ func (s *Store) EnsureTaskSwarmInstance(ctx context.Context, orgID, taskID strin
 				tid := swarm.TeamID
 				teamID = &tid
 			}
+			if strings.TrimSpace(swarm.Label) != "" {
+				label = strings.TrimSpace(swarm.Label)
+			}
 			instructions = swarm.Instructions
 			pool = swarm.MachinePool
 		}
 		_, err := tx.Exec(ctx, `
-			INSERT INTO swarm_instances(id, org_id, swarm_id, team_id, slug, instructions, machine_pool, task_id, assigned)
-			VALUES($1, $2, $3, $4, $5, $6, $7, $8, true)
+			INSERT INTO swarm_instances(id, org_id, swarm_id, team_id, slug, label, instructions, machine_pool, task_id, assigned)
+			VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, true)
 			ON CONFLICT (id) DO NOTHING`,
-			instanceID, orgID, swarmID, teamID, slug, instructions, pool, taskID,
+			instanceID, orgID, swarmID, teamID, slug, label, instructions, pool, taskID,
 		)
 		return err
 	})
@@ -1642,10 +2510,10 @@ func (s *Store) PostAgentSwarmMessage(ctx context.Context, orgID, userID string,
 			}
 			sort.Strings(addressed)
 		} else if in.Broadcast {
-			// Broadcast to all non-paused peers except sender.
+			// Broadcast to all non-paused, non-retired peers except sender.
 			addressed = []string{}
 			for _, p := range allPeers {
-				if p.Handle != peer.Handle && p.Status != SwarmStatusPaused {
+				if p.Handle != peer.Handle && p.Status != SwarmStatusPaused && p.Status != SwarmStatusDone {
 					wakeTargets = append(wakeTargets, p.Handle)
 				}
 			}
@@ -1685,9 +2553,8 @@ func (s *Store) PostAgentSwarmMessage(ctx context.Context, orgID, userID string,
 				UPDATE swarm_peers
 				SET pending_by = $2,
 				    pending_is_admin = $3,
-				    status = CASE WHEN status = 'done' THEN 'idle' ELSE status END,
 				    updated_at = now()
-				WHERE instance_id = $1 AND handle = ANY($4) AND status <> 'paused'`,
+				WHERE instance_id = $1 AND handle = ANY($4) AND status NOT IN ('paused', 'done')`,
 				instanceID, userID, isAdmin, wakeTargets,
 			); err != nil {
 				return err
@@ -1784,22 +2651,25 @@ func (s *Store) GetSwarmRosterForPeer(ctx context.Context, orgID, userID, chatID
 }
 
 // AddSwarmPeerFromAgent adds a new peer to the authenticated participant's
-// SwarmInstance after verifying profile access and invocation rules.
+// SwarmInstance (either from an existing profile ref, a pure inline custom
+// peer spec, or defaulting to cloning the caller's own profile).
 func (s *Store) AddSwarmPeerFromAgent(ctx context.Context, orgID, userID string, isAdmin bool, chatID, profileID string, in AddSwarmPeerInput) (string, SwarmPeer, error) {
 	if strings.TrimSpace(in.Brief) == "" {
 		return "", SwarmPeer{}, errBadRequest("brief is required")
 	}
-	if strings.TrimSpace(in.ProfileID) == "" && strings.TrimSpace(in.ProfileSlug) == "" {
+	if !in.hasProfileRef() && !in.hasInlineConfig() {
 		in.ProfileID = profileID
 	}
-	if !isAdmin && strings.TrimSpace(userID) != "" {
-		if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, in.ProfileID, in.ProfileSlug); err != nil {
-			return "", SwarmPeer{}, err
+	if in.hasProfileRef() {
+		if !isAdmin && strings.TrimSpace(userID) != "" {
+			if err := s.CanUserAccessProfile(ctx, orgID, userID, isAdmin, in.ProfileID, in.ProfileSlug); err != nil {
+				return "", SwarmPeer{}, err
+			}
 		}
-	}
-	if strings.TrimSpace(profileID) != "" {
-		if err := s.CanProfileInvoke(ctx, orgID, profileID, in.ProfileID, in.ProfileSlug); err != nil {
-			return "", SwarmPeer{}, err
+		if strings.TrimSpace(profileID) != "" && in.ProfileID != profileID {
+			if err := s.CanProfileInvoke(ctx, orgID, profileID, in.ProfileID, in.ProfileSlug); err != nil {
+				return "", SwarmPeer{}, err
+			}
 		}
 	}
 

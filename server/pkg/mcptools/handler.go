@@ -762,6 +762,14 @@ func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name s
 		return h.callSwarmStart(ctx, actor, args), nil
 	case "swarm_instance_get":
 		return h.callSwarmInstanceGet(ctx, actor, args), nil
+	case "swarm_instance_update":
+		return h.callSwarmInstanceUpdate(ctx, actor, args), nil
+	case "swarm_instance_add_peer":
+		return h.callSwarmInstanceAddPeer(ctx, actor, args), nil
+	case "swarm_instance_update_peer":
+		return h.callSwarmInstanceUpdatePeer(ctx, actor, args), nil
+	case "swarm_instance_save_template":
+		return h.callSwarmInstanceSaveTemplate(ctx, actor, args), nil
 	case "swarm_instance_message":
 		return h.callSwarmInstanceMessage(ctx, actor, args), nil
 	case "swarm_instance_control":

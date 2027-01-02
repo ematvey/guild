@@ -787,7 +787,50 @@ func (h *Handler) callListSwarms(ctx context.Context, actor *ActorIdentity, args
 			MaxTurns:     sw.MaxTurns,
 		})
 	}
-	return toolJSON(map[string]any{"swarms": out})
+	resp := map[string]any{"swarms": out}
+	if mgr := h.swarmManager(); mgr != nil {
+		if allInsts, iErr := mgr.ListVisibleSwarmInstances(ctx, actor.OrgID, actor.UserID); iErr == nil && len(allInsts) > 0 {
+			type activeInstanceSummary struct {
+				ID         string `json:"id"`
+				Slug       string `json:"slug"`
+				Label      string `json:"label,omitempty"`
+				SwarmID    string `json:"swarm_id,omitempty"`
+				Personal   bool   `json:"personal"`
+				URL        string `json:"url"`
+				Paused     bool   `json:"paused"`
+				Working    int    `json:"working"`
+				TotalPeers int    `json:"total_peers"`
+			}
+			active := make([]activeInstanceSummary, 0, len(allInsts))
+			for _, inst := range allInsts {
+				if scope == "personal" && !inst.Personal {
+					continue
+				}
+				if scope == "team" && inst.Personal {
+					continue
+				}
+				working := 0
+				for _, p := range inst.Peers {
+					if p.Working || p.Status == channels.SwarmStatusWorking {
+						working++
+					}
+				}
+				active = append(active, activeInstanceSummary{
+					ID:         inst.ID,
+					Slug:       inst.Slug,
+					Label:      inst.Label,
+					SwarmID:    inst.SwarmID,
+					Personal:   inst.Personal,
+					URL:        swarmInstanceURL(inst.ID),
+					Paused:     inst.Paused,
+					Working:    working,
+					TotalPeers: inst.TotalPeers,
+				})
+			}
+			resp["active_instances"] = active
+		}
+	}
+	return toolJSON(resp)
 }
 
 func (h *Handler) callListBoards(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {

@@ -1121,7 +1121,14 @@ func NewApp(
 		if err != nil {
 			return nil, err
 		}
-		return json.Marshal(swarms)
+		instances, err := channelsStore.ListVisibleSwarmInstances(ctx, orgID, userID)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{
+			"swarms":    swarms,
+			"instances": instances,
+		})
 	}
 	providers.TeamExecutors = func(ctx context.Context, orgID string) (json.RawMessage, error) {
 		rows, err := machinesStore.ListTeamExecutors(ctx, orgID)
