@@ -1,5 +1,5 @@
 import { ResizeHandle, useResizableWidth } from "../../components/ResizeHandle";
-import { useId, useEffect, useRef, useState, type ReactNode, type CSSProperties } from "react";
+import { useLayoutEffect, useId, useEffect, useRef, useState, type ReactNode, type CSSProperties } from "react";
 import { FadeText } from "@guild/ui/components/fade-text";
 import type { ChannelTask, TaskComment, TaskSwarmState } from "../../lib/api/channel-tasks";
 import type { SwarmWorkspace } from "../../lib/api/swarms";
@@ -50,6 +50,8 @@ type Props = {
 };
 const clock = (stamp: string) => new Date(stamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const label = "text-xs font-medium text-muted-foreground";
+export const clippedMessageFade = "linear-gradient(to bottom, black calc(100% - 1.65em), transparent)";
+
 function FoldedMessage({
   children,
   body,
@@ -59,28 +61,44 @@ function FoldedMessage({
 }: Pick<Props, "members" | "mention" | "onTask"> & { children: ReactNode; body: string }) {
   const [open, setOpen] = useState(false);
   const id = useId();
+  const content = useRef<HTMLDivElement>(null);
+  const [long, setLong] = useState(false);
+  useLayoutEffect(() => {
+    const message = content.current?.firstElementChild;
+    if (!message) return;
+    const measure = () => setLong(message.scrollHeight > parseFloat(getComputedStyle(message).lineHeight) * 2 + 1);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(message);
+    return () => observer.disconnect();
+  }, [body]);
+  const clipped = long && !open;
   return (
     <div className="relative min-w-0 border-b border-border/50 py-3">
       <button
         type="button"
-        className="flex w-full items-baseline gap-2 text-left text-xs aria-[expanded=false]:after:absolute aria-[expanded=false]:after:inset-0 aria-[expanded=false]:after:z-10"
-        aria-expanded={open}
+        className="flex w-full items-baseline gap-2 text-left text-xs disabled:cursor-default aria-[expanded=false]:after:absolute aria-[expanded=false]:after:inset-0 aria-[expanded=false]:after:z-10"
+        disabled={!long}
+        aria-expanded={long ? open : undefined}
         aria-controls={id}
-        aria-description={open ? undefined : excerpt(body)}
+        aria-description={clipped ? excerpt(body) : undefined}
         onClick={() => setOpen(!open)}
       >
         {children}
-        <span aria-hidden className={open ? "rotate-90 text-muted-foreground" : "text-muted-foreground"}>
-          ›
-        </span>
       </button>
-      <div id={id} inert={!open} className="mt-1">
+      <div
+        ref={content}
+        id={id}
+        inert={clipped}
+        className="mt-1"
+        style={clipped ? { maskImage: clippedMessageFade, WebkitMaskImage: clippedMessageFade } : undefined}
+      >
         <ChannelMessageBody
           body={body}
           members={members}
           onMention={mention}
           onOpenTask={onTask}
-          className={`[&>:first-child]:mt-0 [&>:last-child]:mb-0 ${open ? "" : "max-h-[2lh] overflow-clip"}`}
+          className={`[&>:first-child]:mt-0 [&>:last-child]:mb-0 ${clipped ? "max-h-[2lh] overflow-clip" : ""}`}
         />
       </div>
     </div>
@@ -373,13 +391,14 @@ export function SwarmRunView(props: Props) {
           if (g.length === 1) return update(g[0]!);
           return (
             <details key={g[0]!.id} className="border-b border-border/50 py-3">
-              <summary className="cursor-pointer text-xs text-muted-foreground">
-                {clock(e.time)} · {g.length} directed messages{" "}
-                <span className="text-foreground">
+              <summary className="flex cursor-pointer list-none items-baseline gap-2 text-xs text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+                <time className="shrink-0 tabular-nums">{clock(e.time)}</time>
+                <span className="shrink-0 font-medium text-foreground">{g.length} directed messages</span>
+                <FadeText className="min-w-0 flex-1">
                   {Array.from(new Set(g.flatMap((p) => [p.sender_handle!, ...p.addressed_handles!])))
                     .map(display)
                     .join(" · ")}
-                </span>
+                </FadeText>
               </summary>
               <div className="border-l border-border pl-3">{g.slice().reverse().map(update)}</div>
             </details>

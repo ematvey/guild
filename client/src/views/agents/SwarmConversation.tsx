@@ -40,7 +40,7 @@ import { useSyncedTaskDetail, useTaskDetailReconnectEpoch } from "../../lib/work
 import { TaskSwarmRoster } from "../channels/TaskSwarmPanel";
 import { request } from "../../lib/api/request";
 
-import { SwarmRunView, resolveView } from "./SwarmRunView";
+import { clippedMessageFade, SwarmRunView, resolveView } from "./SwarmRunView";
 
 type Navigation = {
   runView?: string;
@@ -619,7 +619,11 @@ function SwarmMessagePreview({ children, onToggle }: { children: ReactNode; onTo
       <div
         id={id}
         className={clipped ? "overflow-clip text-base" : "text-base"}
-        style={clipped ? { maxHeight: height } : undefined}
+        style={
+          clipped
+            ? { maxHeight: height, maskImage: clippedMessageFade, WebkitMaskImage: clippedMessageFade }
+            : undefined
+        }
         onFocusCapture={() => {
           if (clipped) setExpanded(true);
         }}
