@@ -68,6 +68,7 @@ import {
 } from "../../lib/api/channel-tasks";
 import { TaskResponsibility } from "./TaskResponsibility";
 import type { ChannelMember } from "../../lib/api/channels";
+import { templateMembers } from "../agents/active-swarms";
 import { listSwarms, type AgentSwarm } from "../../lib/api/swarms";
 import { ResizeHandle, useResizableWidth } from "../../components/ResizeHandle";
 import { RememberAnswer } from "./RememberAnswer";
@@ -88,7 +89,7 @@ import { isImeEnter } from "../thread/route";
 import { MobileShellHeaderLeading } from "../thread/surfaces/mobile-shell-context";
 import { useWorkProfiles } from "../thread/work-profiles-store";
 import { CHANNEL_TASK_COLUMNS, TaskStatusIcon, formatTaskIdentifier, getTaskStatusMeta } from "./ChannelBoardView";
-import { isInlineImageType } from "./ChannelAttachments";
+import { withAttachmentLinks } from "./ChannelAttachments";
 import { ChannelAuthorTrigger, ChannelMessageBody, navigateInternalPath } from "./ChannelMentions";
 import type { DeepLinkHashTarget } from "./ChannelThreadDrawer";
 import {
@@ -512,7 +513,7 @@ export function ChannelTaskDrawer({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  const [allComments, setComments] = useState<TaskComment[]>([]);
+  const [comments, setComments] = useState<TaskComment[]>([]);
   const [commentsLoaded, setCommentsLoaded] = useState(false);
   const [boardStatuses, setBoardStatuses] = useState<BoardStatus[]>([]);
   const [fetchedSwarms, setFetchedSwarms] = useState<AgentSwarm[]>([]);
@@ -520,11 +521,6 @@ export function ChannelTaskDrawer({
   const [swarm, setSwarm] = useState<TaskSwarmState | null>(null);
   const [swarmReloadTick, setSwarmReloadTick] = useState(0);
   const syncedTaskDetail = useSyncedTaskDetail(task?.id);
-  const [showDMs, setShowDMs] = useState(false);
-  const comments = useMemo(
-    () => (showDMs ? allComments : allComments.filter((item) => !item.recipient_member_id && !item.recipient_handle)),
-    [allComments, showDMs],
-  );
   const [replyingTo, setReplyingTo] = useState<ReplyTarget | null>(null);
 
   const hasWorkingSwarmMember = Boolean(
@@ -639,11 +635,11 @@ export function ChannelTaskDrawer({
       }
       const cacheKey = `${taskId}:${target.kind}:${target.id}`;
       if (!force && lastScrolledHashRef.current === cacheKey) return;
-      if (
-        !showDMs &&
-        allComments.some((item) => item.id === target.id && (item.recipient_member_id || item.recipient_handle))
-      ) {
-        setShowDMs(true);
+      if (taskId && target.kind === "comment" && swarm?.messages?.some((m) => m.id === target.id)) {
+        lastScrolledHashRef.current = cacheKey;
+        navigateInternalPath(
+          "/agents/" + encodeURIComponent("swarm:task:" + taskId) + "#comment-" + encodeURIComponent(target.id),
+        );
         return;
       }
       if (scrollAndHighlightItem(target.id, target.kind, false)) {
@@ -663,7 +659,7 @@ export function ChannelTaskDrawer({
       window.removeEventListener("hashchange", onNav);
       window.removeEventListener("popstate", onNav);
     };
-  }, [taskId, task?.unread_mentions, commentsLoaded, allComments, hashTarget, scrollAndHighlightItem, showDMs]);
+  }, [taskId, task?.unread_mentions, commentsLoaded, comments, hashTarget, scrollAndHighlightItem, swarm?.messages]);
 
   const boardStatusScopeKey = taskBoardId
     ? `board:${taskBoardId}`
@@ -831,7 +827,7 @@ export function ChannelTaskDrawer({
     setComments([]);
     setCommentsLoaded(false);
     setSwarm(null);
-    setShowDMs(false);
+
     setReplyingTo(null);
     failedReplyingToRef.current = null;
     lastScrolledHashRef.current = null;
@@ -854,7 +850,7 @@ export function ChannelTaskDrawer({
     if (syncedTaskDetail.swarm !== undefined) {
       setSwarm(syncedTaskDetail.swarm);
     }
-    const nextComments = syncedTaskDetail.comments_with_dms ?? syncedTaskDetail.comments;
+    const nextComments = syncedTaskDetail.comments;
     if (Array.isArray(nextComments)) {
       setComments(nextComments);
       setCommentsLoaded(true);
@@ -884,7 +880,7 @@ export function ChannelTaskDrawer({
     if (!task?.id) return;
     if (syncedTaskDetail) return;
     let cancelled = false;
-    void listTaskComments(task.id, true)
+    void listTaskComments(task.id)
       .then((list) => {
         if (cancelled || (swarmReloadTick === 0 && hasLiveTaskDetailRef.current)) return;
         setComments(list);
@@ -903,10 +899,7 @@ export function ChannelTaskDrawer({
       if (!task) return;
       const targetTaskId = task.id;
       const savedReplyingTo = replyingTo;
-      const attachmentLines = uploaded.map((att) =>
-        isInlineImageType(att.content_type) ? `![${att.filename}](${att.url})` : `[${att.filename}](${att.url})`,
-      );
-      const finalBody = [body, ...attachmentLines].filter(Boolean).join("\n\n");
+      const finalBody = withAttachmentLinks(body, uploaded);
       if (!finalBody) return;
       const tempId =
         typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -1408,7 +1401,9 @@ export function ChannelTaskDrawer({
               {swarms.length > 0 && (
                 <>
                   <DropdownMenuSeparator />
-                  <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Swarms</DropdownMenuLabel>
+                  <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+                    Swarm templates
+                  </DropdownMenuLabel>
                   {swarms.map((s) => {
                     const selected = task.assignee_type === "swarm" && task.assignee_id === s.id;
                     const summary = formatSwarmSummary(s);
@@ -1757,7 +1752,7 @@ export function ChannelTaskDrawer({
         taskId={task.id}
         swarm={swarm}
         swarmInstanceSlug={task.swarm_instance_slug ?? null}
-        profiles={profiles}
+        profiles={isSwarmAssignee ? templateMembers(swarms.find((s) => s.id === task.assignee_id)) : profiles}
         assignedAgentLabel={
           isProfileAssignee
             ? agentInstanceLabel || task.assignee_label
@@ -1778,13 +1773,13 @@ export function ChannelTaskDrawer({
     <section aria-label="Activity" className="border-t border-border/50 pt-4">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-xs font-medium text-muted-foreground">Activity</h3>
-        {swarm && swarm.dm_count > 0 && (
+        {isSwarmAssignee && task.swarm_instance_slug && (
           <button
             type="button"
-            onClick={() => setShowDMs((v) => !v)}
-            className="text-xs text-muted-foreground transition-colors hover:text-foreground"
+            onClick={() => navigateInternalPath("/agents/" + encodeURIComponent("swarm:task:" + task.id))}
+            className="text-xs text-blue-500 hover:underline"
           >
-            {showDMs ? `Hide DMs (${swarm.dm_count})` : `Show DMs (${swarm.dm_count})`}
+            Open swarm conversation →
           </button>
         )}
       </div>

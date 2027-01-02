@@ -417,7 +417,7 @@ export function TaskSwarmRoster({
   const [workerBrief, setWorkerBrief] = useState("");
 
   const members = swarm?.members ?? [];
-  const activeCount = members.filter((m) => m.status === "working" || m.status === "idle").length;
+  const workingCount = members.filter((m) => m.status === "working").length;
 
   const handleToggleSwarmPause = async () => {
     if (!swarm || busy) return;
@@ -473,9 +473,9 @@ export function TaskSwarmRoster({
   if (members.length === 0 && !assignedAgentLabel && !resolvedSwarmTitle && profiles.length === 0) return null;
 
   return (
-    <section aria-label="Swarm roster" className="border-t border-border/50 pt-4">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+    <section aria-label="Swarm roster" className="border-t border-border/50 pt-3">
+      <div className="flex flex-wrap items-center justify-between gap-1">
+        <div className="flex min-w-0 flex-[1_1_11rem] items-center gap-1.5 text-xs text-muted-foreground">
           <FadeText
             className={`min-w-0 font-medium ${
               resolvedSwarmTitle ? "font-mono text-foreground" : "text-muted-foreground"
@@ -486,8 +486,7 @@ export function TaskSwarmRoster({
           {members.length > 0 ? (
             <span className="shrink-0 tabular-nums text-muted-foreground/75">
               {" · "}
-              {swarm?.paused ? "paused" : `${activeCount} active`}
-              {swarm && swarm.max_turns > 0 ? ` · ${swarm.total_turns}/${swarm.max_turns} turns` : ""}
+              {swarm?.paused ? "paused" : `${workingCount} working`}
             </span>
           ) : assignedAgentLabel ? (
             <span className="shrink-0 tabular-nums text-muted-foreground/75">
@@ -527,7 +526,7 @@ export function TaskSwarmRoster({
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="max-h-64 w-56 overflow-y-auto">
                 <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
-                  Spawn agent onto task
+                  Add participant
                 </DropdownMenuLabel>
                 {profiles.map((p) => (
                   <DropdownMenuItem
@@ -640,8 +639,8 @@ export function TaskSwarmRoster({
               m.harness,
             ].filter(Boolean);
             return (
-              <li key={m.id} className="group flex items-center justify-between gap-2 py-1.5 text-xs">
-                <div className="flex min-w-0 flex-1 items-center gap-2">
+              <li key={m.id} className="group flex flex-wrap items-center justify-between gap-x-2 py-1.5 text-xs">
+                <div className="flex min-w-0 flex-[1_1_13rem] items-center gap-2">
                   <span
                     aria-hidden="true"
                     className={`size-1.5 shrink-0 rounded-full ${question ? "bg-amber-500" : swarmStatusDotClass(m.status)}`}
@@ -656,14 +655,14 @@ export function TaskSwarmRoster({
                   </div>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="ml-auto flex shrink-0 items-center gap-1">
                   {m.status !== "done" && m.status !== "failed" && (
                     <button
                       type="button"
                       title={`Steer @${m.handle}`}
                       aria-label={`Steer @${m.handle}`}
                       onClick={() => onSteerHandle(m.handle)}
-                      className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+                      className="inline-flex size-8 sm:size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
                     >
                       <Icon icon={AtIcon} className="size-3" aria-hidden="true" />
                     </button>
@@ -675,7 +674,7 @@ export function TaskSwarmRoster({
                       title={m.status === "paused" ? `Resume @${m.handle}` : `Pause @${m.handle}`}
                       aria-label={m.status === "paused" ? `Resume @${m.handle}` : `Pause @${m.handle}`}
                       onClick={() => void handleToggleMemberPause(m)}
-                      className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+                      className="inline-flex size-8 sm:size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
                     >
                       <Icon icon={m.status === "paused" ? PlayIcon : PauseIcon} className="size-3" aria-hidden="true" />
                     </button>

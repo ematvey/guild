@@ -21,7 +21,7 @@ type SwarmDispatchEvent struct {
 	TriggerSummary string
 	TriggerMessage *TaskComment
 	// PostFinalText controls whether non-empty FinalText from the run is echoed
-	// onto the Task Message Board automatically (true for human steering / initial brief;
+	// onto the swarm conversation automatically (true for human steering / initial brief;
 	// false when the agent is expected to post explicitly via task_swarm_post).
 	PostFinalText bool
 }
@@ -65,16 +65,12 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		return
 	}
 	msg := ev.TriggerMessage
+	if msg != nil && !msg.includesPeer(member.ID) {
+		return
+	}
 	humanFollowup := member.SupervisorID == "" && msg != nil && msg.Kind == "comment" && msg.TaskID == ev.TaskID &&
 		msg.AuthorUserID != nil && *msg.AuthorUserID == ev.CallerUserID && msg.AuthorProfileID == nil
 	if member.Status == SwarmStatusPaused || (member.Status == SwarmStatusDone && !humanFollowup) {
-		return
-	}
-
-	if swarm.MaxTurns > 0 && swarm.TotalTurns >= swarm.MaxTurns {
-		d.store.RecordTaskEvent(ctx, ev.OrgID, ev.TaskID, nil, &member.ProfileID, member.Handle,
-			fmt.Sprintf("paused swarm after reaching turn limit (%d)", swarm.MaxTurns))
-		_, _ = d.store.UpdateSwarmMemberState(ctx, ev.OrgID, ev.TaskID, member.ID, SwarmStatusPaused, "", false)
 		return
 	}
 
@@ -123,7 +119,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		return
 	}
 	if !ok {
-		if msg != nil && d.deliverLive(ctx, ev.OrgID, task.ID, *member, *msg) {
+		if msg != nil && d.deliverLive(ctx, ev.OrgID, task.ID, *member, *msg, swarm.Members) {
 			return
 		}
 		marked, markErr := d.store.MarkSwarmMemberPendingWakeupWithCaller(ctx, ev.OrgID, ev.TaskID, member.ID, triggerNote, ev.CallerUserID, ev.CallerIsAdmin)
@@ -199,6 +195,18 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		}
 	}
 	b.WriteString("\n" + sharedWorkInstructions + "\n")
+	humanChat := msg != nil && msg.SwarmMessage && msg.AuthorUserID != nil
+	if !humanChat {
+		for _, c := range msgsToShow {
+			if c.SwarmMessage && c.AuthorUserID != nil {
+				fmt.Fprintf(&b, "You are @%s. %s Review the shared history for context. Do not answer old requests again.\n", member.Handle, sharedConversationGuidance)
+				break
+			}
+		}
+	}
+	if humanChat {
+		b.WriteString("If you choose to answer the human, your final text is delivered to them unless you already posted. Use task_swarm_post only to contact peers.\n")
+	}
 	if len(swarm.Members) > 0 {
 		b.WriteString("\nSwarm Roster:\n")
 		for _, m := range swarm.Members {
@@ -231,11 +239,14 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	shouldAdvanceConsumedAt := !maxConsumedAt.IsZero() && maxConsumedAt.After(prevConsumedAt)
 	if len(msgsToShow) > 0 {
 		if isResumed {
-			b.WriteString("\nNew board messages & DMs since your last turn:\n")
+			b.WriteString("\nNew task and swarm messages since your last turn:\n")
 		} else {
-			b.WriteString("\nTask Message Board & your DMs:\n")
+			b.WriteString("\nTask activity, swarm conversation & your DMs:\n")
 		}
 		for _, c := range msgsToShow {
+			if humanChat && c.ID == msg.ID {
+				continue
+			}
 			speaker := c.AuthorLabel
 			if c.SenderHandle != "" {
 				speaker = "@" + c.SenderHandle
@@ -243,7 +254,13 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 			if speaker == "" {
 				speaker = "Member"
 			}
-			prefix := ""
+			prefix := "[Card] "
+			if c.SwarmMessage {
+				prefix = "[Swarm] "
+				if c.AuthorUserID != nil {
+					prefix = "[Human in shared conversation to " + swarmAudience(c.AddressedHandles) + "] "
+				}
+			}
 			if c.RecipientHandle != "" {
 				prefix = fmt.Sprintf("[DM to @%s] ", c.RecipientHandle)
 			}
@@ -273,7 +290,9 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	if trigger := strings.TrimSpace(ev.TriggerSummary); trigger != "" {
 		fmt.Fprintf(&b, "\nTrigger:\n%s\n", trigger)
 	}
-	if ev.TriggerMessage != nil {
+	if humanChat {
+		b.WriteString("\n" + taskHumanMessage(*msg, member.Handle, swarm.Members) + "\n")
+	} else if ev.TriggerMessage != nil {
 		sender := ev.TriggerMessage.AuthorLabel
 		if ev.TriggerMessage.SenderHandle != "" {
 			sender = "@" + ev.TriggerMessage.SenderHandle
@@ -286,7 +305,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	}
 	if !isResumed {
 		b.WriteString("\nCoordination rules:\n")
-		b.WriteString("- Use task_swarm_post(task_id, body) to share findings on the Task Message Board, or pass to_handle to DM a peer directly.\n")
+		b.WriteString("- Humans can see targeted and broadcast swarm posts. Use task_comment_post(task_id, body) for updates intended for the task card.\n")
 		b.WriteString("- Use task_swarm_read(task_id) and task_swarm_roster(task_id) to inspect peer updates.\n")
 		b.WriteString("- Use task_swarm_spawn_worker to add a teammate, spawn_subagent for temporary help when available, and channel_task_update to report progress.\n")
 		b.WriteString("- If no further action is needed, stay concise and do not spam the board.\n")
@@ -298,12 +317,8 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	}
 
 	metadata := map[string]string{
-		"source":           "task_swarm",
-		"internal":         "true",
-		"session_mode":     "per_task",
 		"task_id":          task.ID,
 		"swarm_member_id":  member.ID,
-		"swarm_handle":     member.Handle,
 		"swarm_turn_count": fmt.Sprintf("%d", member.TurnCount),
 	}
 	if shouldAdvanceConsumedAt {
@@ -314,11 +329,6 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	}
 	if threadTitle != "" {
 		metadata["thread_title"] = threadTitle
-	}
-	if rebindSingleton || existingChatID == "" {
-		metadata["force_new_session"] = "true"
-	} else if existingChatID != "" {
-		metadata["chat_id"] = existingChatID
 	}
 	if member.DestinationMachine != "" {
 		metadata["destination_machine"] = member.DestinationMachine
@@ -349,7 +359,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	}
 
 	runStartedAt := time.Now().UTC()
-	res, err := d.runner.RunProfile(runCtx, ev.OrgID, ev.CallerUserID, member.ProfileSlug, b.String(), metadata)
+	res, err := d.runSwarmTurn(runCtx, ev.OrgID, ev.CallerUserID, member.ProfileID, member.ProfileSlug, member.Handle, existingChatID, b.String(), metadata)
 
 	postCtx, postCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer postCancel()
@@ -368,7 +378,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		}
 		replyBody = fmt.Sprintf("@%s failed: %s", member.Handle, conciseErr(msg))
 	} else {
-		replyBody = strings.TrimSpace(res.FinalText)
+		replyBody = swarmReply(res.FinalText)
 	}
 
 	// A tool-less harness can explicitly submit the same contract. Ordinary
@@ -396,7 +406,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		_ = d.store.AdvanceSwarmMemberConsumedAt(postCtx, ev.OrgID, ev.TaskID, member.ID, maxConsumedAt)
 	}
 	if hasMoreUnread && err == nil {
-		_, _ = d.store.MarkSwarmMemberPendingWakeupWithCaller(postCtx, ev.OrgID, ev.TaskID, member.ID, "Remaining unread board messages & DMs", ev.CallerUserID, ev.CallerIsAdmin)
+		_, _ = d.store.MarkSwarmMemberPendingWakeupWithCaller(postCtx, ev.OrgID, ev.TaskID, member.ID, "Remaining unread task and swarm messages & DMs", ev.CallerUserID, ev.CallerIsAdmin)
 	}
 	// Preserve done/paused status if the agent or a human changed it during the turn,
 	// and atomically consume any coalesced pending_wakeup flag.
@@ -435,27 +445,25 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		d.store.RecordTaskEvent(postCtx, ev.OrgID, task.ID, nil, &member.ProfileID, member.Handle, replyBody)
 		if member.SupervisorID != "" {
 			if latestSwarm, serr := d.store.GetTaskSwarmInternal(postCtx, ev.OrgID, task.ID); serr == nil && !latestSwarm.Paused {
-				if latestSwarm.MaxTurns <= 0 || latestSwarm.TotalTurns < latestSwarm.MaxTurns {
-					for _, m := range latestSwarm.Members {
-						if m.ID != member.SupervisorID || m.ID == member.ID {
-							continue
-						}
-						if m.Status == SwarmStatusPaused || m.Status == SwarmStatusDone {
-							break
-						}
-						parentID := m.ID
-						trigger := fmt.Sprintf("Worker @%s failed (%s). Inspect the error, retry or delegate to another worker, or mark the task blocked if unrecoverable.", member.Handle, replyBody)
-						go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
-							OrgID:          ev.OrgID,
-							TaskID:         task.ID,
-							MemberID:       parentID,
-							CallerUserID:   ev.CallerUserID,
-							CallerIsAdmin:  ev.CallerIsAdmin,
-							TriggerSummary: trigger,
-							PostFinalText:  false,
-						})
+				for _, m := range latestSwarm.Members {
+					if m.ID != member.SupervisorID || m.ID == member.ID {
+						continue
+					}
+					if m.Status == SwarmStatusPaused || m.Status == SwarmStatusDone {
 						break
 					}
+					parentID := m.ID
+					trigger := fmt.Sprintf("Worker @%s failed (%s). Inspect the error, retry or delegate to another worker, or mark the task blocked if unrecoverable.", member.Handle, replyBody)
+					go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
+						OrgID:          ev.OrgID,
+						TaskID:         task.ID,
+						MemberID:       parentID,
+						CallerUserID:   ev.CallerUserID,
+						CallerIsAdmin:  ev.CallerIsAdmin,
+						TriggerSummary: trigger,
+						PostFinalText:  false,
+					})
+					break
 				}
 			}
 		}
@@ -475,19 +483,19 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 				tail := string(runes[len(runes)-(maxTaskCommentRunes-128)*2/3:])
 				bodyToPost = fmt.Sprintf("%s\n\n... [%d chars omitted] ...\n\n%s", head, len(runes)-(maxTaskCommentRunes-128), tail)
 			}
-			posted, postErr := d.store.PostSwarmMessage(postCtx, ev.OrgID, task.ID, PostSwarmMessageInput{
+			posted, postErr := d.store.postParticipantReply(postCtx, ev.OrgID, task.ID, PostSwarmMessageInput{
 				ProfileID:      member.ProfileID,
 				ProfileLabel:   member.ProfileLabel,
 				SenderMemberID: member.ID,
 				SenderHandle:   member.Handle,
 				ParentCommentID: func() string {
-					if ev.TriggerMessage != nil && ev.TriggerMessage.ParentCommentID != nil {
+					if ev.TriggerMessage != nil && ev.TriggerMessage.SwarmMessage && ev.TriggerMessage.ParentCommentID != nil {
 						return *ev.TriggerMessage.ParentCommentID
 					}
 					return ""
 				}(),
 				Body: bodyToPost,
-			})
+			}, nil)
 			if postErr != nil {
 				d.logger.Warn("swarm member post reply failed; continuing to Supervisor wakeup", "task_id", task.ID, "handle", member.Handle, "err", postErr)
 			} else {
@@ -499,43 +507,41 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 
 	// Always notify the Swarm Supervisor when a worker finishes an initial spawn turn
 	// or a follow-up turn delegated by the Supervisor, unless the worker already woke
-	// the Supervisor or the swarm reached its turn limit.
+	// the Supervisor.
 	if member.SupervisorID != "" && member.DelegationID == "" {
 		if latestSwarm, serr := d.store.GetTaskSwarmInternal(postCtx, ev.OrgID, task.ID); serr == nil && !latestSwarm.Paused {
-			if latestSwarm.MaxTurns <= 0 || latestSwarm.TotalTurns < latestSwarm.MaxTurns {
-				for _, m := range latestSwarm.Members {
-					if m.ID != member.SupervisorID || m.ID == member.ID {
-						continue
-					}
-					wokeBySupervisor := ev.TriggerMessage == nil ||
-						(ev.TriggerMessage.SenderMemberID != nil && *ev.TriggerMessage.SenderMemberID == m.ID)
-					if !wokeBySupervisor {
-						break
-					}
-					if m.Status == SwarmStatusPaused || m.Status == SwarmStatusDone {
-						break
-					}
-					if d.store.HasMemberWokenPeerSince(postCtx, ev.OrgID, task.ID, member.ID, m.ID, m.Handle, runStartedAt) {
-						break // Already woken via @mention or DM in this turn.
-					}
-					parentID := m.ID
-					trigger := fmt.Sprintf("@%s finished a turn. Review any new findings in the task conversation.", member.Handle)
-					msgCopy := postedMsg
-					if msgCopy == nil {
-						msgCopy = d.store.LatestMemberCommentSince(postCtx, ev.OrgID, task.ID, member.ID, m.ID, runStartedAt)
-					}
-					go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
-						OrgID:          ev.OrgID,
-						TaskID:         task.ID,
-						MemberID:       parentID,
-						CallerUserID:   ev.CallerUserID,
-						CallerIsAdmin:  ev.CallerIsAdmin,
-						TriggerSummary: trigger,
-						TriggerMessage: msgCopy,
-						PostFinalText:  false,
-					})
+			for _, m := range latestSwarm.Members {
+				if m.ID != member.SupervisorID || m.ID == member.ID {
+					continue
+				}
+				wokeBySupervisor := ev.TriggerMessage == nil ||
+					(ev.TriggerMessage.SenderMemberID != nil && *ev.TriggerMessage.SenderMemberID == m.ID)
+				if !wokeBySupervisor {
 					break
 				}
+				if m.Status == SwarmStatusPaused || m.Status == SwarmStatusDone {
+					break
+				}
+				if d.store.HasMemberWokenPeerSince(postCtx, ev.OrgID, task.ID, member.ID, m.ID, m.Handle, runStartedAt) {
+					break // Already woken via @mention or DM in this turn.
+				}
+				parentID := m.ID
+				trigger := fmt.Sprintf("@%s finished a turn. Review any new findings in the task conversation.", member.Handle)
+				msgCopy := postedMsg
+				if msgCopy == nil {
+					msgCopy = d.store.LatestMemberCommentSince(postCtx, ev.OrgID, task.ID, member.ID, m.ID, runStartedAt)
+				}
+				go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
+					OrgID:          ev.OrgID,
+					TaskID:         task.ID,
+					MemberID:       parentID,
+					CallerUserID:   ev.CallerUserID,
+					CallerIsAdmin:  ev.CallerIsAdmin,
+					TriggerSummary: trigger,
+					TriggerMessage: msgCopy,
+					PostFinalText:  false,
+				})
+				break
 			}
 		}
 	}
@@ -544,29 +550,27 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 	// now that the member is idle (unless the swarm is paused/retired).
 	if hadPendingWakeup && updatedMember.Status == SwarmStatusIdle {
 		if latestSwarm, serr := d.store.GetTaskSwarmInternal(postCtx, ev.OrgID, task.ID); serr == nil && !latestSwarm.Paused {
-			if latestSwarm.MaxTurns <= 0 || latestSwarm.TotalTurns < latestSwarm.MaxTurns {
-				summary := strings.TrimSpace(pendingNote)
-				if summary == "" {
-					summary = "New swarm updates arrived while your previous turn was running. Review the latest Task Message Board messages and continue."
-				}
-				wakeupCallerUserID := ev.CallerUserID
-				wakeupCallerIsAdmin := ev.CallerIsAdmin
-				if crypto.IsUUID(pendingCallerUserID) {
-					wakeupCallerUserID = pendingCallerUserID
-					wakeupCallerIsAdmin = pendingCallerIsAdmin
-				}
-				go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
-					OrgID:          ev.OrgID,
-					TaskID:         task.ID,
-					MemberID:       member.ID,
-					CallerUserID:   wakeupCallerUserID,
-					CallerIsAdmin:  wakeupCallerIsAdmin,
-					TriggerSummary: summary,
-					// Never auto-echo coalesced wakeup replies to the public board
-					// because the coalesced trigger may include a private peer DM.
-					PostFinalText: false,
-				})
+			summary := strings.TrimSpace(pendingNote)
+			if summary == "" {
+				summary = "New swarm updates arrived while your previous turn was running. Review the latest swarm conversation messages and continue."
 			}
+			wakeupCallerUserID := ev.CallerUserID
+			wakeupCallerIsAdmin := ev.CallerIsAdmin
+			if crypto.IsUUID(pendingCallerUserID) {
+				wakeupCallerUserID = pendingCallerUserID
+				wakeupCallerIsAdmin = pendingCallerIsAdmin
+			}
+			go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
+				OrgID:          ev.OrgID,
+				TaskID:         task.ID,
+				MemberID:       member.ID,
+				CallerUserID:   wakeupCallerUserID,
+				CallerIsAdmin:  wakeupCallerIsAdmin,
+				TriggerSummary: summary,
+				// Never auto-echo coalesced wakeup replies to the public board
+				// because the coalesced trigger may include a private peer DM.
+				PostFinalText: false,
+			})
 		}
 	}
 }
@@ -656,9 +660,6 @@ func (d *AgentDispatcher) WakeSwarmPeersForMessage(ctx context.Context, orgID, t
 	if err != nil || swarm.Paused || len(swarm.Members) == 0 {
 		return
 	}
-	if swarm.MaxTurns > 0 && swarm.TotalTurns >= swarm.MaxTurns {
-		return
-	}
 
 	senderID := ""
 	if msg.SenderMemberID != nil {
@@ -674,19 +675,40 @@ func (d *AgentDispatcher) WakeSwarmPeersForMessage(ctx context.Context, orgID, t
 		if direct && (msg.RecipientMemberID == nil || *msg.RecipientMemberID != m.ID) {
 			continue
 		}
-		addressed := direct || bodyMentionsToken(body, m.Handle)
+		_, targeted := msg.Metadata["swarm_targets"]
+		if !msg.includesPeer(m.ID) {
+			continue
+		}
+		broadcast := msg.Metadata["swarm_broadcast"] == true
+		addressed := direct || targeted || broadcast || bodyMentionsToken(body, m.Handle)
 		if !addressed && m.Status != SwarmStatusWorking {
 			continue
 		}
 		go func(m TaskSwarmMember) {
 			if !addressed {
-				d.deliverLive(context.Background(), orgID, taskID, m, msg)
+				d.deliverLive(context.Background(), orgID, taskID, m, msg, swarm.Members)
 				return
 			}
-			d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{OrgID: orgID, TaskID: taskID, MemberID: m.ID, CallerUserID: callerUserID, CallerIsAdmin: callerIsAdmin, TriggerMessage: &msg, PostFinalText: !direct})
+			d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{OrgID: orgID, TaskID: taskID, MemberID: m.ID, CallerUserID: callerUserID, CallerIsAdmin: callerIsAdmin, TriggerMessage: &msg, PostFinalText: !direct && !targeted && !broadcast})
 		}(m)
 	}
 
+}
+
+func (c TaskComment) includesPeer(id string) bool {
+	targets, targeted := c.Metadata["swarm_targets"].(map[string]any)
+	return !targeted || targets[id] != nil
+}
+
+// Addressing is public. Private messages never enter the shared snapshot.
+func addressedHandles(body, sender string, members []TaskSwarmMember) []string {
+	var handles []string
+	for _, member := range matchSwarmMembersInBody(body, members) {
+		if !strings.EqualFold(sender, member.Handle) {
+			handles = append(handles, member.Handle)
+		}
+	}
+	return handles
 }
 
 // matchSwarmMembersInBody returns swarm members whose @handle is explicitly mentioned in body.
@@ -716,11 +738,22 @@ func (d *AgentDispatcher) WithPeerDelivery(send func(context.Context, string, st
 	return d
 }
 
-func (d *AgentDispatcher) deliverLive(ctx context.Context, org, task string, m TaskSwarmMember, msg TaskComment) bool {
+func taskHumanMessage(msg TaskComment, self string, members []TaskSwarmMember) string {
+	handles := make([]string, 0, len(members))
+	for _, m := range members {
+		handles = append(handles, "@"+m.Handle)
+	}
+	return humanSwarmMessage(msg.AuthorLabel, msg.Body, self, strings.Join(handles, ", "), msg.AddressedHandles)
+}
+
+func (d *AgentDispatcher) deliverLive(ctx context.Context, org, task string, m TaskSwarmMember, msg TaskComment, members []TaskSwarmMember) bool {
 	if d.steerPeer == nil || m.Status != SwarmStatusWorking || m.ChatID == nil || msg.TaskID != task || msg.Kind != "comment" {
 		return false
 	}
 	if msg.RecipientMemberID != nil && *msg.RecipientMemberID != m.ID || msg.RecipientHandle != "" && msg.RecipientMemberID == nil {
+		return false
+	}
+	if !msg.includesPeer(m.ID) {
 		return false
 	}
 	if msg.SenderMemberID != nil && *msg.SenderMemberID == m.ID {
@@ -738,5 +771,8 @@ func (d *AgentDispatcher) deliverLive(ctx context.Context, org, task string, m T
 		scope = "Direct message"
 	}
 	text := fmt.Sprintf("%s from %s [%s]: %s", scope, sender, msg.ID, msg.Body)
+	if msg.SwarmMessage && msg.AuthorUserID != nil {
+		text = taskHumanMessage(msg, m.Handle, members)
+	}
 	return d.steerPeer(ctx, *m.ChatID, text) == nil
 }

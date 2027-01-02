@@ -482,13 +482,14 @@ func (h *Handler) handlePostTaskComment(w http.ResponseWriter, r *http.Request) 
 	var body struct {
 		Body                 string `json:"body"`
 		ParentCommentID      string `json:"parent_comment_id,omitempty"`
+		SwarmMessage         bool   `json:"swarm_message,omitempty"`
 		DecisionAssignmentID string `json:"decision_assignment_id,omitempty"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, err)
 		return
 	}
-	comment, err := h.store.PostTaskReply(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID, body.Body, body.ParentCommentID, body.DecisionAssignmentID)
+	comment, err := h.store.postTaskReply(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID, body.Body, body.ParentCommentID, body.DecisionAssignmentID, body.SwarmMessage)
 	if err != nil {
 		writeError(w, err)
 		return

@@ -10,7 +10,7 @@ import (
 
 func strPtr(s string) *string { return &s }
 
-func TestSwarmTaskAssignmentMonotonicInstanceSlugAndMaxTurns(t *testing.T) {
+func TestSwarmTaskAssignmentMonotonicInstanceSlugIgnoresTurnLimit(t *testing.T) {
 	store, orgID, aliceID, _, _, profileID, channelID, _ := setupTasksFixture(t)
 	ctx := context.Background()
 
@@ -26,7 +26,11 @@ func TestSwarmTaskAssignmentMonotonicInstanceSlugAndMaxTurns(t *testing.T) {
 		t.Fatalf("CreateAgentSwarm: %v", err)
 	}
 
-	// 1. Create task assigned to swarm by slug -> allocates delivery-swarm-1 & max_turns=55.
+	if swarm.MaxTurns != 0 {
+		t.Fatalf("legacy turn limit survived creation: %d", swarm.MaxTurns)
+	}
+
+	// 1. Create task assigned to swarm by slug -> allocates delivery-swarm-1.
 	task1, err := store.CreateTask(ctx, orgID, aliceID, false, channelID, channels.CreateTaskInput{
 		Title:        "Ship billing webhook retry",
 		AssigneeType: strPtr("swarm"),
@@ -51,11 +55,11 @@ func TestSwarmTaskAssignmentMonotonicInstanceSlugAndMaxTurns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTaskSwarmInternal task1: %v", err)
 	}
-	if st1.MaxTurns != 55 {
-		t.Fatalf("expected task1 swarm_max_turns=55, got %d", st1.MaxTurns)
+	if st1.MaxTurns != 0 {
+		t.Fatalf("expected task1 swarm_max_turns=0, got %d", st1.MaxTurns)
 	}
 
-	// 2. Create unassigned task, then update with swarm UUID -> allocates delivery-swarm-2 & max_turns=55.
+	// 2. Create unassigned task, then update with swarm UUID -> allocates delivery-swarm-2.
 	task2, err := store.CreateTask(ctx, orgID, aliceID, false, channelID, channels.CreateTaskInput{
 		Title: "Harden OAuth PKCE flow",
 	})
@@ -83,8 +87,8 @@ func TestSwarmTaskAssignmentMonotonicInstanceSlugAndMaxTurns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTaskSwarmInternal task2: %v", err)
 	}
-	if st2.MaxTurns != 55 {
-		t.Fatalf("expected task2 swarm_max_turns=55, got %d", st2.MaxTurns)
+	if st2.MaxTurns != 0 {
+		t.Fatalf("expected task2 swarm_max_turns=0, got %d", st2.MaxTurns)
 	}
 
 	// 3. Updating non-assignee fields preserves existing swarm_instance_slug.

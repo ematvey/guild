@@ -11,6 +11,7 @@ import (
 
 // RegisterSwarmRoutes attaches top-level /api/v1/swarms CRUD endpoints.
 func (h *Handler) RegisterSwarmRoutes(mux *http.ServeMux) {
+	mux.Handle("GET /api/v1/swarm-instances/{instanceID}/file", h.requireUser(http.HandlerFunc(h.readSwarmFile)))
 	mux.Handle("POST /api/v1/swarms/{swarmID}/start", h.requireUser(http.HandlerFunc(h.startDirect)))
 	mux.Handle("POST /api/v1/swarm-instances/{instanceID}/messages", h.requireUser(http.HandlerFunc(h.messageDirect)))
 	mux.Handle("POST /api/v1/swarm-instances/{instanceID}/end", h.requireUser(http.HandlerFunc(h.endDirect)))

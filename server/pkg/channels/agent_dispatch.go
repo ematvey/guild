@@ -866,7 +866,10 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 	if failed {
 		d.store.RecordTaskEventWithMetadata(postCtx, ev.OrgID, ev.Task.ID, nil, &ev.Profile.ID, actorLabel, replyBody, commentMeta)
 	} else if !d.store.HasAgentCommentSince(postCtx, ev.OrgID, ev.Task.ID, ev.Profile.ID, executorMemberID, runStartedAt) {
-		if _, postErr := d.store.PostAgentTaskCommentWithSenderAndMetadata(postCtx, ev.OrgID, ev.Task.ID, ev.Profile.ID, actorLabel, executorMemberID, executorSenderHandle, replyBody, commentMeta); postErr != nil {
+		_, postErr := d.store.postParticipantReply(postCtx, ev.OrgID, ev.Task.ID, PostSwarmMessageInput{
+			ProfileID: ev.Profile.ID, ProfileLabel: actorLabel, SenderMemberID: executorMemberID, SenderHandle: executorSenderHandle, Body: replyBody,
+		}, commentMeta)
+		if postErr != nil {
 			d.logger.Warn("task post agent comment failed", "task_id", ev.Task.ID, "profile", ev.Profile.Slug, "err", postErr)
 		}
 	}
@@ -944,27 +947,25 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 
 	if executorMember != nil && executorHadPendingWakeup && !failed && executorFinalStatus == SwarmStatusIdle {
 		if latestSwarm, serr := d.store.GetTaskSwarmInternal(postCtx, ev.OrgID, ev.Task.ID); serr == nil && !latestSwarm.Paused {
-			if latestSwarm.MaxTurns <= 0 || latestSwarm.TotalTurns < latestSwarm.MaxTurns {
-				summary := strings.TrimSpace(executorPendingNote)
-				if summary == "" {
-					summary = "Worker or team updates arrived while your initial Executor turn was running. Review the latest Task Message Board messages and continue."
-				}
-				wakeupCallerUserID := ev.CallerUserID
-				wakeupCallerIsAdmin := ev.CallerIsAdmin
-				if crypto.IsUUID(executorPendingCallerUserID) {
-					wakeupCallerUserID = executorPendingCallerUserID
-					wakeupCallerIsAdmin = executorPendingCallerIsAdmin
-				}
-				go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
-					OrgID:          ev.OrgID,
-					TaskID:         ev.Task.ID,
-					MemberID:       executorMember.ID,
-					CallerUserID:   wakeupCallerUserID,
-					CallerIsAdmin:  wakeupCallerIsAdmin,
-					TriggerSummary: summary,
-					PostFinalText:  false,
-				})
+			summary := strings.TrimSpace(executorPendingNote)
+			if summary == "" {
+				summary = "Worker or team updates arrived while your initial Executor turn was running. Review the latest task and swarm messages and continue."
 			}
+			wakeupCallerUserID := ev.CallerUserID
+			wakeupCallerIsAdmin := ev.CallerIsAdmin
+			if crypto.IsUUID(executorPendingCallerUserID) {
+				wakeupCallerUserID = executorPendingCallerUserID
+				wakeupCallerIsAdmin = executorPendingCallerIsAdmin
+			}
+			go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
+				OrgID:          ev.OrgID,
+				TaskID:         ev.Task.ID,
+				MemberID:       executorMember.ID,
+				CallerUserID:   wakeupCallerUserID,
+				CallerIsAdmin:  wakeupCallerIsAdmin,
+				TriggerSummary: summary,
+				PostFinalText:  false,
+			})
 		}
 	}
 }
@@ -985,7 +986,19 @@ func (d *AgentDispatcher) HandleTaskCommentMention(ctx context.Context, ev TaskC
 	}
 	// Explicit mentions take precedence over general steering.
 	if swarm, err := d.store.GetTaskSwarmInternal(ctx, ev.OrgID, ev.TaskID); err == nil && len(swarm.Members) > 0 && !swarm.Paused {
-		if mentionedWorkers := matchSwarmMembersInBody(ev.Comment.Body, swarm.Members); len(mentionedWorkers) > 0 {
+		mentionedWorkers := matchSwarmMembersInBody(ev.Comment.Body, swarm.Members)
+		if _, targeted := ev.Comment.Metadata["swarm_targets"]; targeted {
+			mentionedWorkers = nil
+			for _, m := range swarm.Members {
+				if ev.Comment.includesPeer(m.ID) {
+					mentionedWorkers = append(mentionedWorkers, m)
+				}
+			}
+			if len(mentionedWorkers) == 0 {
+				return
+			}
+		}
+		if len(mentionedWorkers) > 0 {
 			dispatched := make(map[string]struct{}, len(mentionedWorkers))
 			for _, m := range mentionedWorkers {
 				if m.ProfileID != "" {
@@ -1009,7 +1022,7 @@ func (d *AgentDispatcher) HandleTaskCommentMention(ctx context.Context, ev TaskC
 		// No explicit swarm handle mentioned: if there is no external @Profile mention,
 		// deliver human instructions to the team.
 		externalMatch := false
-		if strings.Contains(ev.Comment.Body, "@") && d.listProfiles != nil {
+		if !ev.Comment.SwarmMessage && strings.Contains(ev.Comment.Body, "@") && d.listProfiles != nil {
 			if profiles, perr := d.listProfiles(ctx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin); perr == nil {
 				externalMatch = len(MatchMentionedProfiles(ev.Comment.Body, profiles)) > 0
 			}
@@ -1028,6 +1041,9 @@ func (d *AgentDispatcher) HandleTaskCommentMention(ctx context.Context, ev TaskC
 		}
 	}
 
+	if ev.Comment.SwarmMessage {
+		return
+	}
 	if d.listProfiles == nil || !strings.Contains(ev.Comment.Body, "@") {
 		d.dispatchCommentWorkflowRules(ctx, ev, nil)
 		return
@@ -1066,6 +1082,9 @@ func (d *AgentDispatcher) HandleTaskCommentMention(ctx context.Context, ev TaskC
 }
 
 func (d *AgentDispatcher) dispatchCommentWorkflowRules(ctx context.Context, ev TaskCommentTriggerEvent, alreadyDispatched map[string]struct{}) {
+	if ev.Comment.SwarmMessage {
+		return
+	}
 	task, err := d.store.GetTaskByID(ctx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin, ev.TaskID)
 	if err != nil || task == nil {
 		return

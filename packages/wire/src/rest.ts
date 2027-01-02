@@ -1369,6 +1369,7 @@ export interface ChannelTask {
   swarm_paused?: number;
   swarm_failed?: number;
   unread_mentions?: Array<{
+    swarm_message?: boolean;
     comment_id: string;
     author_label: string;
     excerpt: string;

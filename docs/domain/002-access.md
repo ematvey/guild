@@ -189,3 +189,5 @@ requirement. The owner or creator sees the review request for reassignment.
 ## Team swarms
 
 An administrator creates each Swarm in one Team. Administrators can manage definitions. Only current members of the owning Team can start, view, post to or end its direct conversations. A Task link neither adds conversation readers nor grants Task access. Guild checks the viewer’s Task access before including the link. An unassigned definition requires team selection before direct use.
+
+Each Swarm template owns its participant Profiles. Copying a global agent copies its configuration, including the prompt, model and tool policy. The copy has separate memory and per-task sessions. A Profile slug is unique within its template. Repeated instances of a participant share that definition and run in separate Threads. Only the owning Swarm may use a private Profile. The global agent directory, direct assignments, Routines and board membership selectors use global Profiles.

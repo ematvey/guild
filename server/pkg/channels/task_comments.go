@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -26,6 +27,7 @@ const (
 
 // TaskComment represents a human/agent comment, threaded reply, peer DM, or system activity event on a Task.
 type TaskComment struct {
+	SwarmMessage      bool           `json:"swarm_message,omitempty"`
 	ID                string         `json:"id"`
 	TaskID            string         `json:"task_id"`
 	Kind              string         `json:"kind"`
@@ -37,6 +39,8 @@ type TaskComment struct {
 	SenderMemberID    *string        `json:"sender_member_id,omitempty"`
 	RecipientMemberID *string        `json:"recipient_member_id,omitempty"`
 	SenderHandle      string         `json:"sender_handle,omitempty"`
+	HumanReply        bool           `json:"human_reply,omitempty"`
+	AddressedHandles  []string       `json:"addressed_handles,omitempty"`
 	RecipientHandle   string         `json:"recipient_handle,omitempty"`
 	Body              string         `json:"body"`
 	Metadata          map[string]any `json:"metadata,omitempty"`
@@ -46,7 +50,7 @@ type TaskComment struct {
 const taskCommentColumns = `
 	id::text,
 	task_id::text,
-	kind,
+	kind, swarm_message,
 	author_user_id::text,
 	author_profile_id::text,
 	author_label,
@@ -67,7 +71,7 @@ func scanTaskComment(row pgx.Row) (TaskComment, error) {
 	err := row.Scan(
 		&c.ID,
 		&c.TaskID,
-		&c.Kind,
+		&c.Kind, &c.SwarmMessage,
 		&c.AuthorUserID,
 		&c.AuthorProfileID,
 		&c.AuthorLabel,
@@ -88,6 +92,15 @@ func scanTaskComment(row pgx.Row) (TaskComment, error) {
 		var meta map[string]any
 		if jsonErr := json.Unmarshal(rawMeta, &meta); jsonErr == nil && len(meta) > 0 {
 			c.Metadata = meta
+			if recipients, ok := meta["swarm_targets"].(map[string]any); ok {
+				c.HumanReply = len(recipients) == 0
+				for _, value := range recipients {
+					if handle, ok := value.(string); ok {
+						c.AddressedHandles = append(c.AddressedHandles, handle)
+					}
+				}
+				sort.Strings(c.AddressedHandles)
+			}
 		}
 	}
 	return c, nil
@@ -113,7 +126,7 @@ func taskStatusDisplayLabel(status string) string {
 const taskCommentSelectColumns = `
 	ctc.id::text,
 	ctc.task_id::text,
-	ctc.kind,
+	ctc.kind, ctc.swarm_message,
 	ctc.author_user_id::text,
 	ctc.author_profile_id::text,
 	CASE
@@ -170,19 +183,20 @@ func (s *Store) ListTaskComments(ctx context.Context, orgID, userID string, isAd
 	return s.ListTaskCommentsFiltered(ctx, orgID, userID, isAdmin, taskID, false)
 }
 
-// ListTaskCommentsFiltered returns comments and activity events for taskID; when includeDMs is true,
-// peer-to-peer agent DMs inside the task swarm are included alongside public board messages.
-func (s *Store) ListTaskCommentsFiltered(ctx context.Context, orgID, userID string, isAdmin bool, taskID string, includeDMs bool) ([]TaskComment, error) {
+// ListTaskCommentsFiltered keeps the legacy includeDMs argument for callers.
+// Only card comments and events belong in either timeline projection.
+func (s *Store) ListTaskCommentsFiltered(ctx context.Context, orgID, userID string, isAdmin bool, taskID string, _ bool) ([]TaskComment, error) {
 	if _, err := s.GetTaskByID(ctx, orgID, userID, isAdmin, taskID); err != nil {
 		return nil, err
 	}
-	query := `SELECT ` + taskCommentSelectColumns + taskCommentJoinChats + `
-		 WHERE ctc.org_id = $1 AND ctc.task_id = $2`
-	if !includeDMs {
-		query += ` AND ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = ''`
-	}
-	query += ` ORDER BY ctc.created_at ASC, ctc.id ASC`
-	rows, err := s.pool.Query(ctx, query, orgID, taskID)
+	return s.listPublicTaskPosts(ctx, orgID, taskID, false)
+}
+
+func (s *Store) listPublicTaskPosts(ctx context.Context, orgID, taskID string, swarm bool) ([]TaskComment, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+taskCommentSelectColumns+taskCommentJoinChats+`
+ WHERE ctc.org_id = $1 AND ctc.task_id = $2 AND ctc.swarm_message = $3
+ AND ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = ''
+ ORDER BY ctc.created_at ASC, ctc.id ASC`, orgID, taskID, swarm)
 	if err != nil {
 		return nil, err
 	}
@@ -199,72 +213,27 @@ func (s *Store) ListTaskCommentsFiltered(ctx context.Context, orgID, userID stri
 	return out, rows.Err()
 }
 
-// ListSwarmMessagesInternal returns recent messages on a task's Message Board, a specific reply thread,
+// ListSwarmMessagesInternal returns recent messages on the card and in the swarm conversation, a specific reply thread,
 // or DMs involving memberID (for agent MCP reads and dispatch context).
 func (s *Store) ListSwarmMessagesInternal(ctx context.Context, orgID, taskID, parentCommentID, memberID string, includeDMs bool, limit int) ([]TaskComment, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 30
 	}
-	var rows pgx.Rows
-	var err error
-	switch {
-	case parentCommentID != "" && crypto.IsUUID(parentCommentID):
-		if includeDMs && memberID != "" && crypto.IsUUID(memberID) {
-			rows, err = s.pool.Query(ctx,
-				`SELECT `+taskCommentColumns+`
-				 FROM (
-					SELECT `+taskCommentSelectColumns+taskCommentJoinChats+`
-					WHERE ctc.org_id = $1 AND ctc.task_id = $2
-					  AND (ctc.id = $3 OR ctc.parent_comment_id = $3)
-					  AND ((ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = '') OR ctc.recipient_member_id = $4 OR ctc.sender_member_id = $4)
-					ORDER BY ctc.created_at DESC, ctc.id DESC
-					LIMIT $5
-				 ) sub
-				 ORDER BY created_at ASC, id ASC`,
-				orgID, taskID, parentCommentID, memberID, limit,
-			)
-		} else {
-			rows, err = s.pool.Query(ctx,
-				`SELECT `+taskCommentColumns+`
-				 FROM (
-					SELECT `+taskCommentSelectColumns+taskCommentJoinChats+`
-					WHERE ctc.org_id = $1 AND ctc.task_id = $2
-					  AND (ctc.id = $3 OR ctc.parent_comment_id = $3)
-					  AND ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = ''
-					ORDER BY ctc.created_at DESC, ctc.id DESC
-					LIMIT $4
-				 ) sub
-				 ORDER BY created_at ASC, id ASC`,
-				orgID, taskID, parentCommentID, limit,
-			)
-		}
-	case includeDMs && memberID != "" && crypto.IsUUID(memberID):
-		rows, err = s.pool.Query(ctx,
-			`SELECT `+taskCommentColumns+`
-			 FROM (
-				SELECT `+taskCommentSelectColumns+taskCommentJoinChats+`
-				WHERE ctc.org_id = $1 AND ctc.task_id = $2
-				  AND ((ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = '') OR ctc.recipient_member_id = $3 OR ctc.sender_member_id = $3)
-				ORDER BY ctc.created_at DESC, ctc.id DESC
-				LIMIT $4
-			 ) sub
-			 ORDER BY created_at ASC, id ASC`,
-			orgID, taskID, memberID, limit,
-		)
-	default:
-		rows, err = s.pool.Query(ctx,
-			`SELECT `+taskCommentColumns+`
-			 FROM (
-				SELECT `+taskCommentSelectColumns+taskCommentJoinChats+`
-				WHERE ctc.org_id = $1 AND ctc.task_id = $2
-				  AND ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = ''
-				ORDER BY ctc.created_at DESC, ctc.id DESC
-				LIMIT $3
-			 ) sub
-			 ORDER BY created_at ASC, id ASC`,
-			orgID, taskID, limit,
-		)
+	if !crypto.IsUUID(memberID) {
+		memberID = ""
 	}
+	if !crypto.IsUUID(parentCommentID) {
+		parentCommentID = ""
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+taskCommentColumns+`
+ FROM (SELECT `+taskCommentSelectColumns+taskCommentJoinChats+`
+ WHERE ctc.org_id=$1 AND ctc.task_id=$2
+ AND ($3::text='' OR ctc.id=NULLIF($3,'')::uuid OR ctc.parent_comment_id=NULLIF($3,'')::uuid)
+ AND ((ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle,'')='')
+ OR ($5 AND (ctc.recipient_member_id=NULLIF($4,'')::uuid OR ctc.sender_member_id=NULLIF($4,'')::uuid)))
+ AND (ctc.metadata->'swarm_targets' IS NULL OR ctc.metadata->'swarm_targets' ? $4 OR ctc.sender_member_id=NULLIF($4,'')::uuid)
+ ORDER BY ctc.created_at DESC, ctc.id DESC LIMIT $6) sub ORDER BY created_at ASC, id ASC`,
+		orgID, taskID, parentCommentID, memberID, includeDMs, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -282,7 +251,7 @@ func (s *Store) ListSwarmMessagesInternal(ctx context.Context, orgID, taskID, pa
 }
 
 // ListSwarmMessagesAfterInternal returns the next contiguous batch of unread
-// task board messages and DMs involving memberID strictly after the given
+// card and swarm messages and DMs involving memberID strictly after the given
 // watermark, ordered ascending by created_at. Ties on the batch's boundary
 // timestamp are included together so advancing the watermark to the last
 // returned message's created_at never skips a sibling message with the same
@@ -304,6 +273,7 @@ func (s *Store) ListSwarmMessagesAfterInternal(ctx context.Context, orgID, taskI
 				SELECT `+taskCommentSelectColumns+taskCommentJoinChats+`
 				WHERE ctc.org_id = $1 AND ctc.task_id = $2
 				  AND ctc.created_at > $4
+                  AND (ctc.metadata->'swarm_targets' IS NULL OR ctc.metadata->'swarm_targets' ? $3::uuid::text OR ctc.sender_member_id=$3)
 				  AND ((ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = '') OR ctc.recipient_member_id = $3 OR ctc.sender_member_id = $3)
 				ORDER BY ctc.created_at ASC
 				FETCH FIRST $5 ROWS WITH TIES
@@ -318,6 +288,7 @@ func (s *Store) ListSwarmMessagesAfterInternal(ctx context.Context, orgID, taskI
 				SELECT `+taskCommentSelectColumns+taskCommentJoinChats+`
 				WHERE ctc.org_id = $1 AND ctc.task_id = $2
 				  AND ctc.created_at > $3
+                  AND ctc.metadata->'swarm_targets' IS NULL
 				  AND ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = ''
 				ORDER BY ctc.created_at ASC
 				FETCH FIRST $4 ROWS WITH TIES
@@ -353,6 +324,7 @@ func (s *Store) ListSwarmMessagesAfterInternal(ctx context.Context, orgID, taskI
 				SELECT 1 FROM channel_task_comments ctc
 				WHERE ctc.org_id = $1 AND ctc.task_id = $2
 				  AND ctc.created_at > $4
+                  AND (ctc.metadata->'swarm_targets' IS NULL OR ctc.metadata->'swarm_targets' ? $3::uuid::text OR ctc.sender_member_id=$3)
 				  AND ((ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = '') OR ctc.recipient_member_id = $3 OR ctc.sender_member_id = $3)
 			)`,
 			orgID, taskID, memberID, lastAt,
@@ -363,6 +335,7 @@ func (s *Store) ListSwarmMessagesAfterInternal(ctx context.Context, orgID, taskI
 				SELECT 1 FROM channel_task_comments ctc
 				WHERE ctc.org_id = $1 AND ctc.task_id = $2
 				  AND ctc.created_at > $3
+                  AND ctc.metadata->'swarm_targets' IS NULL
 				  AND ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = ''
 			)`,
 			orgID, taskID, lastAt,
@@ -384,6 +357,13 @@ func (s *Store) PostTaskCommentThreaded(ctx context.Context, orgID, userID strin
 // PostTaskReply binds an explicit decision to the question the Member saw.
 // A competing answer or replacement question rolls back the entire comment.
 func (s *Store) PostTaskReply(ctx context.Context, orgID, userID string, isAdmin bool, taskID, body, parentCommentID, assignmentID string) (TaskComment, error) {
+	return s.postTaskReply(ctx, orgID, userID, isAdmin, taskID, body, parentCommentID, assignmentID, false)
+}
+
+func (s *Store) postTaskReply(ctx context.Context, orgID, userID string, isAdmin bool, taskID, body, parentCommentID, assignmentID string, swarm bool) (TaskComment, error) {
+	if swarm && assignmentID != "" {
+		return TaskComment{}, errBadRequest("Decision answers belong on the task.")
+	}
 	if assignmentID != "" && (!crypto.IsUUID(assignmentID) || strings.TrimSpace(parentCommentID) == "") {
 		return TaskComment{}, errBadRequest("a decision requires an assignment and question")
 	}
@@ -423,14 +403,23 @@ func (s *Store) PostTaskReply(ctx context.Context, orgID, userID string, isAdmin
 			return err
 		}
 
+		if swarm {
+			var exists bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM task_swarm_members WHERE org_id=$1 AND task_id=$2 OFFSET 1)`, orgID, taskID).Scan(&exists); err != nil {
+				return err
+			}
+			if !exists {
+				return errBadRequest("This task has no swarm.")
+			}
+		}
 		if parentPtr != nil {
 			var parentExists bool
 			if err := tx.QueryRow(ctx,
 				`SELECT EXISTS (
 					SELECT 1 FROM channel_task_comments
-					WHERE id = $1::uuid AND org_id = $2::uuid AND task_id = $3::uuid
+					WHERE id = $1::uuid AND org_id = $2::uuid AND task_id = $3::uuid AND swarm_message=$4 AND recipient_member_id IS NULL AND COALESCE(recipient_handle,'')=''
 				)`,
-				*parentPtr, orgID, task.ID,
+				*parentPtr, orgID, task.ID, swarm,
 			).Scan(&parentExists); err != nil {
 				return err
 			}
@@ -444,13 +433,37 @@ func (s *Store) PostTaskReply(ctx context.Context, orgID, userID string, isAdmin
 			return resolveErr
 		}
 		trimmed = resolved
+		metadata := map[string]any{}
+		if swarm {
+			rows, err := tx.Query(ctx, "SELECT id::text,handle FROM task_swarm_members WHERE org_id=$1 AND task_id=$2", orgID, taskID)
+			if err != nil {
+				return err
+			}
+			members, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (TaskSwarmMember, error) {
+				var m TaskSwarmMember
+				err := r.Scan(&m.ID, &m.Handle)
+				return m, err
+			})
+			if err != nil {
+				return err
+			}
+			targets := map[string]string{}
+			for _, m := range matchSwarmMembersInBody(trimmed, members) {
+				targets[m.ID] = m.Handle
+			}
+			if len(targets) > 0 {
+				metadata["swarm_targets"] = targets
+			} else {
+				metadata["swarm_broadcast"] = true
+			}
+		}
 		commentID := crypto.UUIDv7()
 		c, err := scanTaskComment(tx.QueryRow(ctx,
 			`INSERT INTO channel_task_comments (
-				id, org_id, task_id, kind, author_user_id, author_label, author_avatar_url, parent_comment_id, body
-			) VALUES ($1, $2, $3, 'comment', $4, $5, $6, $7, $8)
+				id, org_id, task_id, kind, author_user_id, author_label, author_avatar_url, parent_comment_id, body, swarm_message, metadata
+			) VALUES ($1, $2, $3, 'comment', $4, $5, $6, $7, $8, $9,$10)
 			RETURNING `+taskCommentColumns,
-			commentID, orgID, taskID, userID, authorLabel, authorAvatar, parentPtr, trimmed,
+			commentID, orgID, taskID, userID, authorLabel, authorAvatar, parentPtr, trimmed, swarm, metadata,
 		))
 		if err != nil {
 			return err
@@ -483,8 +496,10 @@ func (s *Store) PostTaskReply(ctx context.Context, orgID, userID string, isAdmin
 	return created, nil
 }
 
-// PostSwarmMessageInput describes an agent post, threaded reply, or peer-to-peer DM on a Task Message Board.
+// PostSwarmMessageInput describes an agent post, threaded reply, or peer-to-peer DM in a swarm conversation.
 type PostSwarmMessageInput struct {
+	Targets           map[string]string // Member ID to handle at send time.
+	Broadcast         bool
 	ProfileID         string
 	ProfileLabel      string
 	SenderMemberID    string
@@ -495,7 +510,24 @@ type PostSwarmMessageInput struct {
 	Body              string
 }
 
-// PostSwarmMessage inserts an agent-authored Task Message Board post, reply, or peer DM.
+// postParticipantReply routes automatic output using the roster at completion.
+// An individual may have added teammates during the turn.
+func (s *Store) postParticipantReply(ctx context.Context, orgID, taskID string, in PostSwarmMessageInput, meta map[string]any) (TaskComment, error) {
+	if in.SenderMemberID != "" {
+		var team bool
+		if err := s.pool.QueryRow(ctx, `SELECT coalesce(assignee_type='swarm',false) OR coalesce(swarm_instance_slug,'')<>'' OR EXISTS(SELECT 1 FROM task_swarm_members m WHERE m.task_id=t.id OFFSET 1) FROM channel_tasks t WHERE org_id=$1 AND id=$2`, orgID, taskID).Scan(&team); err != nil {
+			return TaskComment{}, err
+		}
+		if team {
+			// An automatic final reply is for the human reader. Peer delivery requires an explicit post.
+			in.Targets = map[string]string{}
+			return s.PostSwarmMessage(ctx, orgID, taskID, in)
+		}
+	}
+	return s.PostAgentTaskCommentWithSenderAndMetadata(ctx, orgID, taskID, in.ProfileID, in.ProfileLabel, in.SenderMemberID, in.SenderHandle, in.Body, meta)
+}
+
+// PostSwarmMessage inserts an agent-authored swarm conversation post, reply, or peer DM.
 func (s *Store) PostSwarmMessage(ctx context.Context, orgID, taskID string, in PostSwarmMessageInput) (TaskComment, error) {
 	trimmed := strings.TrimSpace(in.Body)
 	if trimmed == "" {
@@ -522,6 +554,13 @@ func (s *Store) PostSwarmMessage(ctx context.Context, orgID, taskID string, in P
 		recipMemPtr = &rid
 	}
 	label := strings.TrimSpace(in.ProfileLabel)
+	meta := map[string]any{}
+	if in.Targets != nil {
+		meta["swarm_targets"] = in.Targets
+	}
+	if in.Broadcast {
+		meta["swarm_broadcast"] = true
+	}
 
 	var created TaskComment
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
@@ -572,13 +611,13 @@ func (s *Store) PostSwarmMessage(ctx context.Context, orgID, taskID string, in P
 			`INSERT INTO channel_task_comments (
 				id, org_id, task_id, kind, author_profile_id, author_label,
 				parent_comment_id, sender_member_id, recipient_member_id,
-				sender_handle, recipient_handle, body
-			) VALUES ($1, $2, $3, 'comment', $4, $5, $6, $7, $8, $9, $10, $11)
+				sender_handle, recipient_handle, body, swarm_message, metadata
+			) VALUES ($1, $2, $3, 'comment', $4, $5, $6, $7, $8, $9, $10, $11, true,$12)
 			RETURNING `+taskCommentColumns,
 			commentID, orgID, taskID, profIDPtr, label,
 			parentPtr, senderMemPtr, recipMemPtr,
 			strings.TrimSpace(in.SenderHandle), strings.TrimSpace(in.RecipientHandle),
-			trimmed,
+			trimmed, meta,
 		))
 		if err != nil {
 			return err
@@ -875,14 +914,14 @@ func (s *Store) HasMemberWokenPeerSince(ctx context.Context, orgID, taskID, send
 		return false
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT recipient_member_id::text, body
+		SELECT recipient_member_id::text, body, metadata->'swarm_targets' ? $5, metadata->>'swarm_broadcast'='true'
 		FROM channel_task_comments
 		WHERE org_id = $1::uuid
 		  AND task_id = $2::uuid
 		  AND sender_member_id = $3::uuid
 		  AND kind = 'comment'
 		  AND created_at >= $4`,
-		orgID, taskID, senderMemberID, since,
+		orgID, taskID, senderMemberID, since, peerMemberID,
 	)
 	if err != nil {
 		return false
@@ -891,7 +930,17 @@ func (s *Store) HasMemberWokenPeerSince(ctx context.Context, orgID, taskID, send
 	for rows.Next() {
 		var recipID *string
 		var body string
-		if err := rows.Scan(&recipID, &body); err != nil {
+		var targeted, broadcast *bool
+		if err := rows.Scan(&recipID, &body, &targeted, &broadcast); err != nil {
+			continue
+		}
+		if broadcast != nil && *broadcast {
+			return true
+		}
+		if targeted != nil {
+			if *targeted {
+				return true
+			}
 			continue
 		}
 		if recipID != nil && *recipID != "" {
@@ -925,7 +974,8 @@ func (s *Store) LatestMemberCommentSince(ctx context.Context, orgID, taskID, sen
 		   AND ctc.sender_member_id = $3::uuid
 		   AND ctc.kind = 'comment'
 		   AND ctc.created_at >= $4
-		   AND (
+           AND (ctc.metadata->'swarm_targets' IS NULL OR ctc.metadata->'swarm_targets' ? $5::uuid::text)
+           AND (
 		     (ctc.recipient_member_id IS NULL AND COALESCE(ctc.recipient_handle, '') = '')
 		     OR ($5::uuid IS NOT NULL AND ctc.recipient_member_id = $5::uuid)
 		   )

@@ -147,7 +147,22 @@ and their status appear in the subagent tree.
 
 ## Direct swarm conversations
 
-A Team member can start a Swarm with a message and an optional Task link. The instance snapshots the roster, instructions and machine pool. Each participant receives a separate internal Thread and an instance-local handle. Human messages address the team or named peers. An agent reply enters the shared conversation and explicit mentions wake peers. Messages arriving during a Turn remain pending until the participant is idle. A Team member can end an idle conversation. Ending it leaves the linked Task unchanged.
+A Team member can start a Swarm with a message and an optional Task link. The instance snapshots the roster, instructions and machine pool. Each participant receives a separate internal Thread and an instance-local handle. Human messages address the team or named peers. Guild records the audience of each new post when it is sent. An agent reply enters the shared conversation and explicit mentions wake peers. Addressed posts enter only the named peers’ incoming context. A later roster addition receives the opening brief and shared history without other peers’ targeted exchanges. Messages arriving during a Turn remain pending until the participant is idle. A Team member can end an idle conversation. Ending it leaves the linked Task unchanged.
+
+Shared Swarm posts show the addressed peers or Everyone. For task_swarm_post the sender chooses recipients, broadcast=true, or a private to_handle. Guild resolves recipients to task member IDs. Targeted posts appear in the human conversation and only enter the sender’s and named peers’ agent histories. Body mentions do not change this audience. Human steering and direct-start conversations use @mentions outside code to address peers. Plain names leave the audience unchanged. Each participant receives shared conversation guidance and decides whether the human is addressing them. A normal final answer reaches the human. An exact NO_REPLY stays silent. Private peer messages stay out of the shared conversation. Participants keep updates brief and share detailed evidence by reference.
+
+## Swarm channels
+
+A direct start and a Task assignment both allocate a Swarm instance. A Task link does not transfer ownership. Guild retires an assigned instance on reassignment or Task deletion. Deleting an instance removes its channels and enqueues its Git archive for deletion.
+
+Participants use `swarm_channel` to publish to named topics without waking peers. All participants can discover, read and search these posts. Each Thread has its own read position per topic. Reading advances that position. Search leaves it unchanged. Subscriptions add unread counts to the next Turn without injecting the bodies. Directed requests and private messages remain in the main conversation and their existing audiences apply.
+
+## Shared swarm files
+
+An active participant uses `swarm_files` to publish, list or read text files during a Turn. Guild binds the internal Thread to its participant before admission. The authenticated Thread, Profile and current roster select the repository. Each direct instance and each Task assignment has its own repository. A Task link does not combine repositories. Private Profile memory stays separate.
+Run viewers see the shared file index, named topics, and live participant state over the member socket. Reading a file revision requires access to the assigned Task or membership in the direct instance Team. Both task-assigned and direct swarm participants report their live status, turn count, active turn start time, halt reason when paused, stopped or failed, and active claimed work focus when present. The run workspace surfaces this live posture above the stream alongside each peer’s latest shared update and published file. Activity combines shared exchanges, file updates, topics and Task events. Directed exchanges fold together. Large messages fold by omitting the middle while keeping the opening context and closing outcome visible. Unread mentions and unanswered human-addressed replies appear separately. Chat retains individual posts. The inspector reads revisions from the instance repository. Citations include the file path and revision.
+
+Each publication commits to the shared Git branch. Participants share a path and commit ID in conversation. Reads can select that exact revision. To update a file, supply the blob ID from its last read. A stale write returns a conflict so the participant can read and reconcile. Edits to different files preserve each other. Guild stores the compressed repository in object storage and serializes changes to its head in PostgreSQL.
 
 ## Supervision and assignments
 
@@ -168,7 +183,11 @@ can add persistent teammates from the configured Profiles. Authorized
 Members can also add participants. A participant can use native Subagents
 for temporary work within its authority. A child does not join the roster.
 
-Active swarms lists accessible teams with at least two instances, including those waiting for messages. Each entry opens the linked Task.
+Active swarms lists accessible conversations, including those waiting for messages. Each entry opens the conversation and live roster. The linked Task opens separately. Adding a participant starts one more instance with its own handle and Thread. The template count stays unchanged.
+
+Task-linked swarm messages belong to the swarm conversation. Public peer coordination appears there, while direct messages remain private. Human Task comments, explicit agent updates, decisions and Task events appear on the Task. A mention links to the message in its own conversation.
+
+A Swarm template owns its member Profiles. Each has its own prompt, model and tool policy. Adding a copy of a standalone Profile copies its configuration and leaves its memory and conversations separate. Each participant uses a session scoped to that swarm run. Only standalone agents offer a persistent session across requests. Swarm execution has no turn budget.
 
 An ordinary Turn ends in idle. A participant remains reachable. A direct
 message or explicit mention wakes its recipient. Active teammates receive

@@ -2017,7 +2017,7 @@ func (s *Store) CanUserAccessProfile(ctx context.Context, orgID, userID string, 
 		).Scan(&allowedTeams)
 	case profileSlug != "":
 		err = s.pool.QueryRow(ctx,
-			`SELECT COALESCE(allowed_teams, '{}') FROM profiles WHERE org_id = $1 AND slug = $2`,
+			`SELECT COALESCE(allowed_teams, '{}') FROM profiles WHERE org_id = $1 AND swarm_id IS NULL AND slug = $2`,
 			orgID, profileSlug,
 		).Scan(&allowedTeams)
 	default:

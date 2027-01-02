@@ -15,10 +15,11 @@ import (
 )
 
 type TaskMention struct {
-	CommentID   string    `json:"comment_id"`
-	AuthorLabel string    `json:"author_label"`
-	Excerpt     string    `json:"excerpt"`
-	CreatedAt   time.Time `json:"created_at"`
+	SwarmMessage bool      `json:"swarm_message,omitempty"`
+	CommentID    string    `json:"comment_id"`
+	AuthorLabel  string    `json:"author_label"`
+	Excerpt      string    `json:"excerpt"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 // Leave Markdown links and code intact. Only a unique, complete person name
@@ -143,7 +144,7 @@ func (s *Store) attachTaskMentions(ctx context.Context, org, user string, tasks 
 	for i := range tasks {
 		byID[tasks[i].ID] = &tasks[i]
 	}
-	rows, err := s.pool.Query(ctx, `SELECT c.task_id::text,c.id::text,c.author_label,left(c.body,240),c.created_at
+	rows, err := s.pool.Query(ctx, `SELECT c.task_id::text,c.id::text,c.author_label,left(c.body,240),c.created_at,c.swarm_message
  FROM task_comment_mentions m JOIN channel_task_comments c ON c.id=m.comment_id
  WHERE m.user_id=$1 AND m.read_at IS NULL AND c.org_id=$2 AND c.recipient_member_id IS NULL AND coalesce(c.recipient_handle,'')=''
  ORDER BY c.created_at DESC`, user, org)
@@ -154,7 +155,7 @@ func (s *Store) attachTaskMentions(ctx context.Context, org, user string, tasks 
 	for rows.Next() {
 		var task string
 		var m TaskMention
-		if err := rows.Scan(&task, &m.CommentID, &m.AuthorLabel, &m.Excerpt, &m.CreatedAt); err != nil {
+		if err := rows.Scan(&task, &m.CommentID, &m.AuthorLabel, &m.Excerpt, &m.CreatedAt, &m.SwarmMessage); err != nil {
 			return err
 		}
 		if t := byID[task]; t != nil {

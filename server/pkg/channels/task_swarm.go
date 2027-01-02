@@ -25,7 +25,6 @@ const (
 	SwarmStatusDone    = "done"
 	SwarmStatusFailed  = "failed"
 
-	defaultSwarmMaxTurns      = 0 // 0 = unbounded unless explicitly configured
 	maxSwarmThreadTitleRunes  = 160
 	swarmThreadTitleSeparator = " · "
 )
@@ -62,6 +61,9 @@ type TaskSwarmMember struct {
 	Harness               string     `json:"harness"`
 	MachineID             string     `json:"machine_id"`
 	TurnCount             int        `json:"turn_count"`
+	TurnStartedAt         *time.Time `json:"turn_started_at,omitempty"`
+	StatusReason          string     `json:"status_reason,omitempty"`
+	CurrentFocus          string     `json:"current_focus,omitempty"`
 	PendingWakeup         bool       `json:"pending_wakeup,omitempty"`
 	PendingWakeupNote     string     `json:"-"`
 	LastConsumedMessageAt *time.Time `json:"last_consumed_message_at,omitempty"`
@@ -72,14 +74,16 @@ type TaskSwarmMember struct {
 
 // TaskSwarmState is the full Swarm Roster + controls snapshot for a Task.
 type TaskSwarmState struct {
+	Workspace  json.RawMessage   `json:"workspace,omitempty"`
 	WorkItems  json.RawMessage   `json:"work_items"`
 	Artifacts  json.RawMessage   `json:"artifacts"`
 	Review     json.RawMessage   `json:"review,omitempty"`
 	TaskID     string            `json:"task_id"`
 	Paused     bool              `json:"paused"`
-	MaxTurns   int               `json:"max_turns"`
+	MaxTurns   int               `json:"max_turns"` // Deprecated: ignored on input, always zero on output.
 	TotalTurns int               `json:"total_turns"`
 	DMCount    int               `json:"dm_count"`
+	Messages   []TaskComment     `json:"messages"`
 	Members    []TaskSwarmMember `json:"members"`
 }
 
@@ -125,6 +129,9 @@ const taskSwarmMemberSelect = `
 	COALESCE(NULLIF(m.harness, ''), p.external_harness, ''),
 	COALESCE(NULLIF(m.machine_id, ''), (SELECT ces.machine_id FROM chat_external_sessions ces WHERE ces.chat_id = m.chat_id), ''),
 	m.turn_count,
+	m.turn_started_at,
+	COALESCE(m.status_reason, ''),
+	COALESCE((SELECT w.title FROM swarm_work w WHERE w.owner_id = m.id AND w.result IS NULL ORDER BY w.updated_at DESC LIMIT 1), ''),
 	COALESCE(m.pending_wakeup, false),
 	COALESCE(m.pending_wakeup_note, ''),
 	m.last_consumed_message_at,
@@ -190,6 +197,9 @@ func scanTaskSwarmMember(row pgx.Row) (TaskSwarmMember, error) {
 		&m.Harness,
 		&m.MachineID,
 		&m.TurnCount,
+		&m.TurnStartedAt,
+		&m.StatusReason,
+		&m.CurrentFocus,
 		&m.PendingWakeup,
 		&m.PendingWakeupNote,
 		&m.LastConsumedMessageAt,
@@ -245,6 +255,19 @@ func (s *Store) GetTaskSwarm(ctx context.Context, orgID, userID string, isAdmin 
 	if err != nil {
 		return TaskSwarmState{}, err
 	}
+	if err := s.pool.QueryRow(ctx, "SELECT (SELECT workspace FROM swarm_workspace WHERE task_id=$1 AND assigned)", taskID).Scan(&state.Workspace); err != nil {
+		return TaskSwarmState{}, err
+	}
+	state.Messages, err = s.listPublicTaskPosts(ctx, orgID, taskID, true)
+	if err != nil {
+		return TaskSwarmState{}, err
+	}
+	for i := range state.Messages {
+		msg := &state.Messages[i]
+		if msg.Metadata["swarm_targets"] == nil && msg.Metadata["swarm_broadcast"] != true {
+			msg.AddressedHandles = addressedHandles(msg.Body, msg.SenderHandle, state.Members)
+		}
+	}
 	if s.CheckTaskWritePermission(ctx, orgID, userID, isAdmin, task) == nil {
 		if err := s.loadSwarmReview(ctx, orgID, taskID, userID, &state); err != nil {
 			return TaskSwarmState{}, err
@@ -257,16 +280,15 @@ func (s *Store) GetTaskSwarm(ctx context.Context, orgID, userID string, isAdmin 
 // (for internal agent dispatch and MCP tools that already authorized the task).
 func (s *Store) GetTaskSwarmInternal(ctx context.Context, orgID, taskID string) (TaskSwarmState, error) {
 	state := TaskSwarmState{
-		TaskID:   taskID,
-		MaxTurns: defaultSwarmMaxTurns,
-		Members:  make([]TaskSwarmMember, 0),
+		TaskID:  taskID,
+		Members: make([]TaskSwarmMember, 0),
 	}
 	if err := s.pool.QueryRow(ctx,
-		`SELECT swarm_paused, swarm_max_turns, `+workSnapshotSQL+`, `+artifactSnapshotSQL+`
+		`SELECT swarm_paused, `+workSnapshotSQL+`, `+artifactSnapshotSQL+`
 		 FROM channel_tasks
 		 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
 		taskID, orgID,
-	).Scan(&state.Paused, &state.MaxTurns, &state.WorkItems, &state.Artifacts); err != nil {
+	).Scan(&state.Paused, &state.WorkItems, &state.Artifacts); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return TaskSwarmState{}, errNotFound("no such task")
 		}
@@ -485,6 +507,18 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 			return err
 		}
 
+		var validProfile bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (
+   SELECT FROM profiles p WHERE p.org_id=$1 AND p.id=$2 AND (
+    p.swarm_id IS NULL OR EXISTS (
+     SELECT FROM channel_tasks t JOIN agent_swarms sw ON sw.id=p.swarm_id
+     WHERE t.id=$3 AND t.assignee_type='swarm' AND t.assignee_id=sw.id AND p.id=ANY(sw.participant_profile_ids)
+    )))`, orgID, prof.ID, taskID).Scan(&validProfile); err != nil {
+			return err
+		}
+		if !validProfile {
+			return errBadRequest("Participant does not belong to this task's swarm.")
+		}
 		if in.initialTeam != nil {
 			if len(in.initialTeam.Participants) != len(in.initialTeam.ParticipantProfileIDs) {
 				return errBadRequest("missing swarm participant profile")
@@ -740,6 +774,8 @@ func (s *Store) claimMemberTurn(ctx context.Context, orgID, taskID, memberID, ca
 			`UPDATE task_swarm_members
 			 SET status = 'working',
 			     turn_count = turn_count + 1,
+			     turn_started_at = now(),
+			     status_reason = '',
 			     admission_pending = TRUE,
 			     active_caller_user_id = NULLIF($4, '')::uuid,
 			     active_caller_is_admin = CASE WHEN NULLIF($4, '') IS NOT NULL THEN $5 ELSE FALSE END,
@@ -945,6 +981,13 @@ func (s *Store) CompleteSwarmMemberTurnWithCaller(ctx context.Context, orgID, ta
 			`UPDATE task_swarm_members
 			 SET status = $4,
 			     chat_id = COALESCE($5, chat_id),
+			     turn_started_at = NULL,
+			     status_reason = CASE
+			       WHEN $4 = 'failed' THEN 'Turn failed'
+			       WHEN $4 = 'paused' THEN COALESCE(NULLIF(status_reason, ''), 'Paused')
+			       WHEN $4 = 'done' THEN COALESCE(NULLIF(status_reason, ''), 'Stopped')
+			       ELSE ''
+			     END,
 			     admission_pending = FALSE,
 			     pending_wakeup = CASE WHEN $4 = 'paused' THEN pending_wakeup ELSE FALSE END,
 			     pending_wakeup_note = CASE WHEN $4 = 'paused' THEN pending_wakeup_note ELSE '' END,
@@ -1056,6 +1099,8 @@ func (s *Store) UpdateSwarmMemberStateWithWakeups(ctx context.Context, orgID, ta
 				 SET status = 'paused',
 				     chat_id = COALESCE($4, chat_id),
 				     turn_count = turn_count + $5,
+				     turn_started_at = NULL,
+				     status_reason = CASE WHEN status = 'working' OR pending_wakeup THEN 'Paused with queued work' ELSE 'Paused' END,
 				     pending_wakeup = CASE WHEN status = 'working' OR pending_wakeup THEN TRUE ELSE FALSE END,
 				     pending_wakeup_note = CASE
 				       WHEN pending_wakeup AND pending_wakeup_note <> '' THEN pending_wakeup_note
@@ -1075,6 +1120,8 @@ func (s *Store) UpdateSwarmMemberStateWithWakeups(ctx context.Context, orgID, ta
 				 SET status = 'idle',
 				     chat_id = COALESCE($4, chat_id),
 				     turn_count = turn_count + $5,
+				     turn_started_at = NULL,
+				     status_reason = '',
 				     pending_wakeup = FALSE,
 				     pending_wakeup_note = '',
 				     last_activity_at = now(),
@@ -1097,6 +1144,8 @@ func (s *Store) UpdateSwarmMemberStateWithWakeups(ctx context.Context, orgID, ta
 				 SET status = CASE WHEN $4 <> '' THEN $4 ELSE status END,
 				     chat_id = COALESCE($5, chat_id),
 				     turn_count = turn_count + $6,
+				     turn_started_at = CASE WHEN $4 = 'working' THEN COALESCE(turn_started_at, now()) WHEN $4 <> '' THEN NULL ELSE turn_started_at END,
+				     status_reason = CASE WHEN $4 = 'done' THEN 'Stopped' WHEN $4 = 'failed' THEN 'Turn failed' WHEN $4 = 'working' THEN '' ELSE status_reason END,
 				     last_activity_at = now(),
 				     updated_at = now()
 				 WHERE id = $1 AND task_id = $2 AND org_id = $3`,
@@ -1116,6 +1165,8 @@ func (s *Store) UpdateSwarmMemberStateWithWakeups(ctx context.Context, orgID, ta
  UNION SELECT m.id FROM task_swarm_members m JOIN subtree s ON m.supervisor_id=s.id
  ) UPDATE task_swarm_members
  SET status='paused',
+     turn_started_at = NULL,
+     status_reason = CASE WHEN status = 'working' OR pending_wakeup THEN 'Paused with queued work' ELSE 'Paused' END,
      pending_wakeup = CASE WHEN status = 'working' OR pending_wakeup THEN TRUE ELSE FALSE END,
      pending_wakeup_note = CASE
        WHEN pending_wakeup AND pending_wakeup_note <> '' THEN pending_wakeup_note
@@ -1156,7 +1207,7 @@ func (s *Store) UpdateSwarmMemberStateWithWakeups(ctx context.Context, orgID, ta
  FOR UPDATE
  ), upd AS (
  UPDATE task_swarm_members m
- SET status='idle', pending_wakeup=false, pending_wakeup_note='',
+ SET status='idle', turn_started_at=NULL, status_reason='', pending_wakeup=false, pending_wakeup_note='',
      pending_wakeup_caller_user_id=NULL, pending_wakeup_caller_is_admin=false, updated_at=now()
  FROM prev
  WHERE m.id = prev.id
@@ -1188,7 +1239,9 @@ func (s *Store) UpdateSwarmMemberStateWithWakeups(ctx context.Context, orgID, ta
 				rows, err := tx.Query(ctx, `WITH RECURSIVE subtree(id) AS (
  SELECT id FROM task_swarm_members WHERE supervisor_id=$1 AND task_id=$2 AND org_id=$3
  UNION SELECT m.id FROM task_swarm_members m JOIN subtree s ON m.supervisor_id=s.id
- ) UPDATE task_swarm_members SET status=$4, pending_wakeup=false, pending_wakeup_note='',
+ ) UPDATE task_swarm_members SET status=$4, turn_started_at=NULL,
+     status_reason = CASE WHEN $4 = 'done' THEN 'Stopped' WHEN $4 = 'failed' THEN 'Turn failed' ELSE '' END,
+     pending_wakeup=false, pending_wakeup_note='',
      pending_wakeup_caller_user_id=NULL, pending_wakeup_caller_is_admin=false, updated_at=now()
  WHERE id IN (SELECT id FROM subtree) AND status NOT IN ('done','failed') RETURNING id::text, coalesce(chat_id::text,'')`, memberID, taskID, orgID, status)
 				if err != nil {
@@ -1381,6 +1434,8 @@ func (s *Store) SetTaskSwarmPausedWithWakeups(ctx context.Context, orgID, userID
 			if _, err := tx.Exec(ctx,
 				`UPDATE task_swarm_members
 				 SET status = 'paused',
+				     turn_started_at = NULL,
+				     status_reason = 'Swarm paused',
 				     pending_wakeup = CASE WHEN status = 'working' OR pending_wakeup THEN TRUE ELSE FALSE END,
 				     pending_wakeup_note = CASE
 				       WHEN pending_wakeup AND pending_wakeup_note <> '' THEN pending_wakeup_note
@@ -1435,6 +1490,8 @@ func (s *Store) SetTaskSwarmPausedWithWakeups(ctx context.Context, orgID, userID
 				 upd AS (
 				   UPDATE task_swarm_members m
 				   SET status = 'idle',
+				       turn_started_at = NULL,
+				       status_reason = '',
 				       pending_wakeup = FALSE,
 				       pending_wakeup_note = '',
 				       updated_at = now()
@@ -1491,7 +1548,7 @@ func (s *Store) SetTaskSwarmPausedWithWakeups(ctx context.Context, orgID, userID
 		}
 	}
 
-	state, err := s.GetTaskSwarmInternal(ctx, orgID, taskID)
+	state, err := s.GetTaskSwarm(ctx, orgID, userID, isAdmin, taskID)
 	return state, wakeups, err
 }
 
@@ -1538,6 +1595,8 @@ func (s *Store) MarkSwarmMemberFailedIfWorking(ctx context.Context, orgID, taskI
 		tag, err := tx.Exec(ctx,
 			`UPDATE task_swarm_members
 			 SET status = 'failed',
+			     turn_started_at = NULL,
+			     status_reason = 'Turn failed',
 			     pending_wakeup = FALSE,
 			     pending_wakeup_note = '',
 			     updated_at = now()

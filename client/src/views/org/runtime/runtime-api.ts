@@ -36,6 +36,7 @@ export interface SubagentPolicy {
 }
 
 export interface ProfileRow {
+  swarm_id?: string;
   sponsor_id?: string;
   sponsor_name?: string;
   id: string;

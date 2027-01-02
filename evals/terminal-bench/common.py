@@ -76,12 +76,31 @@ async def resolve_container_id(environment: Any) -> tuple[str, str]:
     return raw_host, workdir
 
 
+def submission_marker(container_id: str) -> str:
+    return f"SUBMIT {container_id}"
+
+
+def accepted_submission(task_id: str, container_id: str, swarm: dict, comments: list) -> dict | None:
+    """Accept only a roster member's explicit handoff for this trial after the swarm drains."""
+    members = swarm.get("members") or []
+    if swarm.get("task_id") != task_id or not members or any(
+        m.get("status") not in {"idle", "done", "paused", "failed"} or m.get("pending_wakeup")
+        for m in members
+    ):
+        return None
+    roster = {m["id"] for m in members if m.get("id")}
+    return next((c for c in comments if c.get("task_id") == task_id
+                 and c.get("sender_member_id") in roster
+                 and (c.get("body") or "").strip() == submission_marker(container_id)), None)
+
+
 def build_container_prompt(
     instruction: str,
     container_id: str,
     workdir: str,
     *,
     mode: str,
+    verification_id: str = "",
     harness: str = "pi",
     machine_id: str = "",
 ) -> str:
@@ -90,6 +109,12 @@ def build_container_prompt(
         "You are solving a Terminal-Bench task as a single autonomous agent."
         if mode == "single"
         else "You are solving a Terminal-Bench task as a Guild Swarm. Follow your configured swarm role."
+    )
+    submission = (
+        f"- Once the team has finished all changes and verification, a member with card posting rights must call "
+        f"`task_comment_post` on this task with the exact body `{submission_marker(container_id)}`. "
+        "This submits the container to Harbor. Board status does not submit. Stop editing after submission.\n"
+        if mode == "swarm" else ""
     )
     if harness == "guild":
         target_machine = f" on machine `{machine_id}`" if machine_id else ""
@@ -111,6 +136,19 @@ def build_container_prompt(
             "- ALL inspection, file edits, builds, and tests MUST be executed inside the container via:\n"
             f"  `docker exec {container_id} bash -lc '<command>'`\n"
         )
+    if verification_id:
+        exec_guidance += (
+            f"- Independent verification workspace: Docker container `{verification_id}` on the same VM, "
+            "created from the pristine trial image without runtime state or network access. Use this container "
+            "to reconstruct and test the submitted files with declared dependencies. Transfer only deliverables "
+            "directly between these two containers using docker exec pipes, never host files. "
+            "For changed dependencies, check portability before signing off. Use the primary container to "
+            "resolve binary distributions for the current and next minor runtime, unless the project fixes "
+            "the runtime. For Python, use pip download --only-binary=:all: --python-version for each target "
+            "in separate empty directories. Do not assume a compiler or the live package cache on deployment. "
+            "Report unsupported targets and missing artifacts to the team. "
+            f"Only the original container `{container_id}` is graded. Keep the second one disposable.\n"
+        )
     return (
         f"{role_note}\n\n"
         "## Execution Environment (CRITICAL)\n"
@@ -122,6 +160,7 @@ def build_container_prompt(
         "Keep memory usage bounded (avoid unbounded in-memory datasets, massive parallel compile jobs, or high-worker pools that could OOM the VM).\n"
         "- When finished, ensure all required files and services inside the container are left in the exact final state "
         "expected by the task verifier, then summarize your verified result.\n\n"
+        f"{submission}"
         "## Task Instruction\n\n"
         f"{instruction.strip()}\n"
     )

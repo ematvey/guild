@@ -159,6 +159,8 @@ pub struct TaskDecision {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TaskMention {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_message: Option<bool>,
     pub comment_id: Uuid,
     pub author_label: String,
     pub excerpt: String,

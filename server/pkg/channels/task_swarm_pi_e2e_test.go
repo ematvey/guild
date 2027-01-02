@@ -288,7 +288,7 @@ func TestRealPiExternalHarnessSwarm(t *testing.T) {
 		t.Fatalf("expected non-empty Lead synthesis text")
 	}
 
-	// Step 4: Verify public comments hide peer DMs while includeDMs=true exposes them,
+	// Step 4: Verify public comments exclude peer DMs,
 	// and Approve & Complete via HTTP retires the swarm cleanly.
 	publicMsgs, err := store.ListTaskCommentsFiltered(ctx, orgID, aliceID, false, task.ID, false)
 	if err != nil {
@@ -296,7 +296,7 @@ func TestRealPiExternalHarnessSwarm(t *testing.T) {
 	}
 	for _, m := range publicMsgs {
 		if m.ID == dm.ID {
-			t.Fatalf("peer DM leaked into public Task Message Board")
+			t.Fatalf("peer DM leaked into public swarm conversation")
 		}
 	}
 

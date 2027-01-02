@@ -24,9 +24,16 @@ from common import (
 
 
 def _profile_specs(general_harness_id: str, machine_pool: str) -> list[dict[str, Any]]:
+    contributor_policy = {"tool_denylist": [
+        "guild-tools:" + tool for tool in (
+            "channel_task_update", "channel_task_create", "channel_task_claim",
+            "task_comment_post", "task_swarm_spawn_worker", "task_swarm_set_status",
+        )
+    ]}
     lead_prompt = (
         "Coordinate the team on the shared task. Report the outcome and supporting evidence "
-        "with channel_task_update and a concise summary."
+        "with channel_task_update and a concise summary. You have card posting rights. "
+        "Submit the exact marker from the trial instructions after verification."
     )
     guild_exec_note = (
         "Call `machine_list` first to get the `root_id` of the connected Team Machine, then run ALL "
@@ -100,6 +107,7 @@ def _profile_specs(general_harness_id: str, machine_pool: str) -> list[dict[str,
         },
         {
             "slug": "eval-operator",
+            "mcp_policy": contributor_policy,
             "label": "Eval Operator (Pi)",
             "description": "DeepSeek-only Pi Operator executing Terminal-Bench edits and commands inside Docker.",
             "harness_id": general_harness_id,
@@ -119,6 +127,7 @@ def _profile_specs(general_harness_id: str, machine_pool: str) -> list[dict[str,
         },
         {
             "slug": "eval-verifier",
+            "mcp_policy": contributor_policy,
             "label": "Eval Verifier (Pi)",
             "description": "DeepSeek-only Pi independent Verifier auditing Terminal-Bench container state.",
             "harness_id": general_harness_id,
@@ -171,6 +180,7 @@ def _profile_specs(general_harness_id: str, machine_pool: str) -> list[dict[str,
         },
         {
             "slug": "eval-guild-operator",
+            "mcp_policy": contributor_policy,
             "label": "Eval Operator (Guild Harness)",
             "description": "DeepSeek-only Guild General Operator executing Terminal-Bench edits inside Docker.",
             "harness_id": general_harness_id,
@@ -188,6 +198,7 @@ def _profile_specs(general_harness_id: str, machine_pool: str) -> list[dict[str,
         },
         {
             "slug": "eval-guild-verifier",
+            "mcp_policy": contributor_policy,
             "label": "Eval Verifier (Guild Harness)",
             "description": "DeepSeek-only Guild General independent Verifier auditing Terminal-Bench container state.",
             "harness_id": general_harness_id,
@@ -200,7 +211,7 @@ def _profile_specs(general_harness_id: str, machine_pool: str) -> list[dict[str,
             "system_prompt": (
                 "You are the independent Eval Verifier on Guild's own harness for Terminal-Bench tasks. "
                 + guild_exec_note
-                + " Never trust unverified claims; run independent edge-case tests and report exact pass/fail evidence."
+                + " Reconstruct the deliverable in the disposable verification container where applicable. Run independent edge-case tests and report pass/fail evidence to the team."
             ),
         },
     ]
@@ -265,7 +276,6 @@ def provision(
                 "Solve Terminal-Bench tasks inside the provided Docker container using `docker exec`. "
                 "Work together on the shared task and communicate directly with teammates."
             ),
-            "max_turns": 0,
             "machine_pool": machine_pool,
         },
     )
@@ -283,7 +293,6 @@ def provision(
                 "Solve Terminal-Bench tasks inside the provided Docker container using `machine_list` + `machine_exec`. "
                 "Work together on the shared task and communicate directly with teammates."
             ),
-            "max_turns": 0,
             "machine_pool": machine_pool,
         },
     )

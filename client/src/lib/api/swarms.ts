@@ -1,5 +1,6 @@
 // Team Agent Swarms REST API client.
 
+import type { UpsertProfileInput } from "../../views/org/runtime/runtime-api";
 import { request } from "./request";
 
 export interface SwarmProfileSummary {
@@ -25,7 +26,6 @@ export interface AgentSwarm {
   participant_profile_ids: string[];
   participants: SwarmProfileSummary[];
   instructions: string;
-  max_turns: number;
   machine_pool?: string;
   next_instance_seq: number;
   created_at: string;
@@ -38,19 +38,20 @@ export interface CreateAgentSwarmInput {
   label: string;
   description?: string;
   participant_profile_ids?: string[];
+  new_participants?: UpsertProfileInput[];
   instructions?: string;
-  max_turns?: number;
   machine_pool?: string;
 }
 
 export interface UpdateAgentSwarmInput {
+  participant_updates?: Record<string, UpsertProfileInput>;
   team_id?: string;
   slug?: string;
   label?: string;
   description?: string;
   participant_profile_ids?: string[];
+  new_participants?: UpsertProfileInput[];
   instructions?: string;
-  max_turns?: number;
   machine_pool?: string;
 }
 
@@ -83,12 +84,28 @@ export async function deleteSwarm(swarmId: string): Promise<void> {
   await request<void>("DELETE", `/api/v1/swarms/${encodeURIComponent(swarmId)}`);
 }
 
+export interface SwarmWorkspace {
+  id: string;
+  files: { path: string; author: string; revision: string; time: string }[];
+  topics: { topic: string; author: string; body: string; time: string }[];
+}
 export interface SwarmInstance {
+  workspace?: SwarmWorkspace;
   id: string;
   slug: string;
   task_id?: string;
-  peers: { handle: string; working: boolean }[];
-  posts: { author: string; body: string; created_at: string }[];
+  peers: {
+    handle: string;
+    working: boolean;
+    status?: "idle" | "working" | "paused" | "done" | "failed";
+    profile_label?: string;
+    chat_id?: string | null;
+    turn_count?: number;
+    turn_started_at?: string | null;
+    last_activity_at?: string | null;
+    status_reason?: string;
+  }[];
+  posts: { addressed_handles?: string[]; author: string; body: string; created_at: string }[];
 }
 
 export function postToSwarm(swarmId: string, instanceId: string | undefined, body: string, taskId?: string) {

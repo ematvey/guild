@@ -4,7 +4,7 @@
 // `stick.current` truthful; scrolling up detaches into free scroll and
 // scrolling back to the last character re-attaches.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import type { RenderBlock } from "../../../lib/thread-reducer";
+import { useComposerHeight } from "./use-composer-height";
 
 /** Distance from the top of the scroll pane where older history starts
  *  prefetching so the reader does not hit the top edge mid-gesture. */
@@ -76,7 +76,7 @@ export function useScrollPin(input: {
    *  unmounts the "Load earlier messages" button. */
   prependVersion?: number;
   displayedChatId: string | null;
-  blocks: RenderBlock[];
+  blocks: readonly unknown[];
   /** State-only height changes with no block change (the subagent tree,
    *  compaction line, working indicator, banners, the older-page button). */
   repinKeys: readonly unknown[];
@@ -111,8 +111,7 @@ export function useScrollPin(input: {
   // the whole chat column out, so the composer remounts and an
   // observe-once effect would keep watching the detached node while the
   // padding froze at a stale height.
-  const [composerEl, setComposerEl] = useState<HTMLDivElement | null>(null);
-  const [composerH, setComposerH] = useState(128);
+  const { composerH, setComposerEl } = useComposerHeight();
   const [paneH, setPaneH] = useState(0);
   // The content column is observed together with the pane: any change in
   // either height re-pins the bottom while the reader is at the bottom.
@@ -172,17 +171,6 @@ export function useScrollPin(input: {
     },
     [cancelScrollAnim],
   );
-
-  useLayoutEffect(() => {
-    if (!composerEl) {
-      setComposerH(0);
-      return;
-    }
-    const ro = new ResizeObserver(() => setComposerH(composerEl.offsetHeight));
-    ro.observe(composerEl);
-    setComposerH(composerEl.offsetHeight);
-    return () => ro.disconnect();
-  }, [composerEl]);
 
   useEffect(
     () => () => {
@@ -342,7 +330,7 @@ export function useScrollPin(input: {
       paneEl.scrollTop = paneEl.scrollHeight;
     };
     const observer = new ResizeObserver(pin);
-    observer.observe(contentEl);
+    observer.observe(contentEl, { box: "border-box" });
     observer.observe(paneEl);
     return () => {
       observer.disconnect();

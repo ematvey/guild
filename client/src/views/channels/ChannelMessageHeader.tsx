@@ -2,7 +2,11 @@ import { FadeText } from "@guild/ui/components/fade-text";
 import type { ChannelMember, ChannelMessage } from "../../lib/api/channels";
 import { ChannelAuthorTrigger } from "./ChannelMentions";
 
-export function isSystemAuthor(msg: ChannelMessage): boolean {
+type MessageAuthor = Pick<
+  ChannelMessage,
+  "author_label" | "author_user_id" | "author_profile_id" | "author_avatar_url" | "created_at"
+>;
+export function isSystemAuthor(msg: MessageAuthor): boolean {
   return msg.author_user_id === null && (msg.author_profile_id ?? null) === null;
 }
 
@@ -24,18 +28,36 @@ export function formatMessageTime(iso: string): string {
 
 export function ChannelMessageHeader({
   message,
+  participantHandle,
+  participantLabel,
+  plainAuthor,
   members,
   onMention,
 }: {
-  message: ChannelMessage;
+  message: MessageAuthor;
+  participantHandle?: string;
+  participantLabel?: string;
+  plainAuthor?: boolean;
   members: ChannelMember[];
   onMention: (handle: string) => void;
 }) {
-  const system = isSystemAuthor(message);
+  const system = !participantHandle && !plainAuthor && isSystemAuthor(message);
   return (
     <div className="flex flex-wrap items-baseline gap-x-2">
       <FadeText title={message.author_label} className="max-w-full text-left text-sm">
-        {system ? (
+        {participantHandle ? (
+          <button
+            type="button"
+            title={`@${participantHandle}`}
+            aria-label={`@${participantHandle}`}
+            className="text-base font-semibold text-[color:var(--speaker,currentColor)] hover:underline"
+            onClick={() => onMention(participantHandle)}
+          >
+            @{participantLabel ?? participantHandle}
+          </button>
+        ) : plainAuthor ? (
+          <span className="font-semibold">{message.author_label}</span>
+        ) : system ? (
           <span className="font-medium text-muted-foreground">{message.author_label}</span>
         ) : (
           <ChannelAuthorTrigger
@@ -50,7 +72,7 @@ export function ChannelMessageHeader({
         )}
       </FadeText>
       <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
-        {system ? "System · " : message.author_profile_id ? "Agent · " : null}
+        {system ? "System · " : !participantHandle && message.author_profile_id ? "Agent · " : null}
         <time dateTime={message.created_at}>{formatMessageTime(message.created_at)}</time>
       </span>
     </div>

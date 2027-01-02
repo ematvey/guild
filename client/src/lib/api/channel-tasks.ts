@@ -166,6 +166,7 @@ export async function deleteBoardStatus(channelId: string, slug: string): Promis
 }
 
 export interface TaskComment {
+  swarm_message?: boolean;
   id: string;
   task_id: string;
   kind: "comment" | "event";
@@ -178,6 +179,8 @@ export interface TaskComment {
   recipient_member_id?: string | null;
   sender_handle?: string;
   recipient_handle?: string;
+  addressed_handles?: string[];
+  human_reply?: boolean;
   body: string;
   created_at: string;
 }
@@ -203,6 +206,9 @@ export interface TaskSwarmMember {
   harness: string;
   machine_id: string;
   turn_count: number;
+  turn_started_at?: string | null;
+  status_reason?: string;
+  current_focus?: string;
   last_activity_at: string;
   created_at: string;
   updated_at: string;
@@ -288,6 +294,8 @@ export interface SwarmArtifact extends SwarmArtifactVersion {
   }>;
 }
 export interface TaskSwarmState {
+  workspace?: import("./swarms").SwarmWorkspace;
+  messages?: TaskComment[];
   work_items?: SwarmWorkItem[];
   artifacts?: SwarmArtifact[];
   review?: SwarmReview;
@@ -455,4 +463,11 @@ export async function markTaskMentionRead(taskId: string, commentId: string): Pr
     `/api/v1/tasks/${encodeURIComponent(taskId)}/comments/${encodeURIComponent(commentId)}/read`,
     {},
   );
+}
+
+export function postTaskSwarmMessage(taskId: string, body: string) {
+  return request<TaskComment>("POST", `/api/v1/tasks/${encodeURIComponent(taskId)}/comments`, {
+    body,
+    swarm_message: true,
+  });
 }

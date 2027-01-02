@@ -196,14 +196,14 @@ func (h *Handler) resolveThreadProfile(ctx context.Context, user *auth.User, pro
 		err = h.store.Pool().QueryRow(ctx,
 			`SELECT id::text, slug, COALESCE(allowed_teams, '{}'), available_in_work
 			 FROM profiles
-			 WHERE org_id = $1::uuid AND id = $2::uuid`,
+			 WHERE swarm_id IS NULL AND org_id = $1::uuid AND id = $2::uuid`,
 			user.OrgID, pid,
 		).Scan(&foundID, &foundSlug, &allowedTeams, &availableInWork)
 	} else {
 		err = h.store.Pool().QueryRow(ctx,
 			`SELECT id::text, slug, COALESCE(allowed_teams, '{}'), available_in_work
 			 FROM profiles
-			 WHERE org_id = $1::uuid AND slug = $2`,
+			 WHERE swarm_id IS NULL AND org_id = $1::uuid AND slug = $2`,
 			user.OrgID, slug,
 		).Scan(&foundID, &foundSlug, &allowedTeams, &availableInWork)
 	}

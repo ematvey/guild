@@ -27,6 +27,13 @@ import { FileTypeIcon } from "../spaces/SpaceSidebar";
 
 const INLINE_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
+export function withAttachmentLinks(body: string, uploaded: ChannelAttachment[]) {
+  const attachmentLines = uploaded.map((att) =>
+    isInlineImageType(att.content_type) ? `![${att.filename}](${att.url})` : `[${att.filename}](${att.url})`,
+  );
+  return [body, ...attachmentLines].filter(Boolean).join("\n\n");
+}
+
 export function isInlineImageType(contentType: string): boolean {
   const normalized = contentType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
   return INLINE_IMAGE_TYPES.has(normalized);

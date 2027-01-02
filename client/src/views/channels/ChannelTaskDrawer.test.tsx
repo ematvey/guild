@@ -307,70 +307,25 @@ describe("ChannelTaskDrawer", () => {
     expect(getByText("Pushed directly over WebSocket")).toBeTruthy();
   });
 
-  it("restores the DM permalink on initial load without waiting for a socket change", async () => {
-    const task = makeTask();
-    mockGetTaskSwarm.mockResolvedValue({ ...SWARM_STATE, dm_count: 1 });
-    mockListTaskComments.mockImplementation(async (_id, includeDMs) =>
-      includeDMs
-        ? [
-            {
-              id: "seed-dm",
-              task_id: task.id,
-              kind: "comment",
-              body: "Finding",
-              author_label: "Worker",
-              recipient_handle: "builder",
-              created_at: "2026-01-01T18:10:00Z",
-            },
-          ]
-        : [],
-    );
-    Element.prototype.scrollIntoView = vi.fn();
-    window.history.replaceState(null, "", "#comment-seed-dm");
-    try {
-      const { container } = render(<ChannelTaskDrawer taskId={task.id} tasks={[task]} loaded onClose={() => {}} />);
-      await waitFor(() => expect(container.querySelector("#comment-seed-dm")).toBeTruthy());
-      expect(mockListTaskComments).toHaveBeenCalledTimes(1);
-    } finally {
-      window.history.replaceState(null, "", window.location.pathname);
-    }
-  });
-
-  it("opens a linked peer message from the live snapshot and aligns a long message at the top", async () => {
-    mockGetTaskSwarm.mockResolvedValue(SWARM_STATE);
+  it("keeps swarm conversation messages out of card activity on initial load and live delivery", async () => {
+    const task = makeTask({ assignee_type: "swarm", assignee_id: "template", swarm_instance_slug: "review-1" });
+    const message = {
+      id: "peer",
+      task_id: task.id,
+      kind: "comment",
+      body: "Peer finding",
+      author_label: "Worker",
+      created_at: "2026-01-01T18:10:00Z",
+    };
+    const swarm = { ...SWARM_STATE, messages: [message] };
+    mockGetTaskSwarm.mockResolvedValue(swarm);
     mockListTaskComments.mockResolvedValue([]);
-    const task = makeTask();
-    const scroll = vi.fn();
-    Element.prototype.scrollIntoView = scroll;
-    window.history.replaceState(null, "", "#comment-peer");
-    try {
-      const { container } = render(<ChannelTaskDrawer taskId={task.id} tasks={[task]} loaded onClose={() => {}} />);
-      applyWorkspaceSync("task_detail", task.id, {
-        task_id: task.id,
-        comments: [],
-        comments_with_dms: [
-          {
-            id: "peer",
-            task_id: task.id,
-            kind: "comment",
-            body: "Peer finding",
-            author_label: "Worker",
-            author_user_id: null,
-            author_profile_id: "prof-worker",
-            author_avatar_url: null,
-            recipient_handle: "builder",
-            created_at: "2026-01-01T18:10:00Z",
-          },
-        ],
-        swarm: { ...SWARM_STATE, dm_count: 1 },
-      });
-      await waitFor(() => expect(container.querySelector("#comment-peer")).toBeTruthy());
-      Object.defineProperty(container.querySelector("#comment-peer"), "offsetHeight", { value: 3000 });
-      window.dispatchEvent(new Event("hashchange"));
-      expect(scroll).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
-    } finally {
-      window.history.replaceState(null, "", window.location.pathname);
-    }
+    const view = render(<ChannelTaskDrawer taskId={task.id} tasks={[task]} loaded onClose={() => {}} />);
+    await waitFor(() => expect(mockListTaskComments).toHaveBeenCalledWith(task.id));
+    expect(view.queryByText("Peer finding")).toBeNull();
+    expect(view.getByText(/Open swarm conversation/)).toBeTruthy();
+    act(() => applyWorkspaceSync("task_detail", task.id, { task_id: task.id, comments: [], swarm }));
+    expect(view.queryByText("Peer finding")).toBeNull();
   });
 
   it("omits privileged callout and resolves participant comment thread via swarm.members", async () => {

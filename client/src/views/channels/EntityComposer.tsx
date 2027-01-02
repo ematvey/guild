@@ -20,6 +20,8 @@ import { ArrowUp02Icon, AtIcon, Attachment01Icon, HashtagIcon } from "@hugeicons
 import { Icon } from "@guild/ui/components/icon";
 import { Button } from "@guild/ui/components/button";
 import type { ChannelAttachment, ChannelMember } from "../../lib/api/channels";
+import { ComposerAddTrigger, AttachFilesItem } from "../thread/ComposerAddTrigger";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@guild/ui/components/dropdown-menu";
 import { isImeEnter } from "../thread/route";
 import { ChannelComposerAttachments, useChannelComposerAttachments } from "./ChannelAttachments";
 import {
@@ -71,13 +73,16 @@ export interface EntityComposerProps {
   /** Max auto-grow height of the `<textarea>` in pixels. */
   maxHeight?: number;
   /** Optional header slot rendered directly above the composer box (e.g. reply banner). */
-  headerSlot?: ReactNode;
+  headerSlot?: ReactNode | ((draft: string, replace: (next: string) => void) => ReactNode);
   /** Async send handler. Reject/throw on failure to restore `rawBody` & attachments on the same scope. */
   onSend: (payload: EntityComposerSendPayload) => Promise<void>;
   /** Invoked on send failure ONLY when the composer is still on the same `scopeKey`. */
   onSendError?: (error: unknown, scopeKey: string) => void;
   /** Receives loaded mention people so callers do not need a duplicate fetch. */
   onMembersChange?: (members: ChannelMember[]) => void;
+  addMenuItems?: ReactNode;
+  floatingColumnClassName?: string;
+  floatingRef?: (node: HTMLDivElement | null) => void;
   composerRef?: RefObject<EntityComposerHandle | null>;
 }
 
@@ -98,6 +103,9 @@ export function EntityComposer({
   onSendError,
   onMembersChange,
   composerRef,
+  floatingColumnClassName,
+  floatingRef,
+  addMenuItems,
 }: EntityComposerProps) {
   const [draft, setDraft] = useState("");
   const [cursorPos, setCursorPos] = useState(0);
@@ -389,7 +397,16 @@ export function EntityComposer({
 
   const innerContent = (
     <div className="pointer-events-auto relative w-full">
-      {headerSlot}
+      {typeof headerSlot === "function"
+        ? headerSlot(draft, (next) => {
+            setDraft(next);
+            setCursorPos(next.length);
+            requestAnimationFrame(() => {
+              textareaRef.current?.focus();
+              textareaRef.current?.setSelectionRange(next.length, next.length);
+            });
+          })
+        : headerSlot}
       <ChannelMentionPopover
         open={isMentionOpen}
         options={mergedOptions}
@@ -459,7 +476,25 @@ export function EntityComposer({
           }
         >
           <div className="flex items-center gap-0.5">
-            {attachmentsEnabled && (
+            {isFloating ? (
+              <DropdownMenu>
+                <ComposerAddTrigger
+                  label={attachmentsEnabled ? "Add files, mentions or references" : "Add mentions or references"}
+                />
+                <DropdownMenuContent align="start" side="top" onCloseAutoFocus={(event) => event.preventDefault()}>
+                  {addMenuItems}
+                  {attachmentsEnabled && <AttachFilesItem onSelect={() => attachments.openFilePicker()} />}
+                  <DropdownMenuItem onSelect={() => mentions.triggerMention()}>
+                    <Icon icon={AtIcon} aria-hidden="true" />
+                    Mention
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => mentions.triggerChannelReference()}>
+                    <Icon icon={HashtagIcon} aria-hidden="true" />
+                    Reference channel
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : attachmentsEnabled ? (
               <Button
                 type="button"
                 size="icon"
@@ -471,7 +506,7 @@ export function EntityComposer({
               >
                 <Icon icon={Attachment01Icon} className={iconSize} aria-hidden="true" />
               </Button>
-            )}
+            ) : null}
             <Button
               type="button"
               size="icon"
@@ -513,8 +548,11 @@ export function EntityComposer({
 
   if (isFloating) {
     return (
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-background via-background/95 to-transparent px-4 pt-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6">
-        {innerContent}
+      <div
+        ref={floatingRef}
+        className={`pointer-events-none absolute inset-x-0 bottom-0 z-30 pt-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] ${headerSlot ? "bg-[linear-gradient(to_bottom,transparent,var(--background)_1.5rem)]" : "bg-gradient-to-t from-background via-background/95 to-transparent"}`}
+      >
+        <div className={`px-4 sm:px-6 ${floatingColumnClassName ?? ""}`}>{innerContent}</div>
       </div>
     );
   }

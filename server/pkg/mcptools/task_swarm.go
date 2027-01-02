@@ -9,7 +9,7 @@ import (
 	"guild.dev/server/pkg/crypto"
 )
 
-// TaskSwarmStore is the narrow Design A Swarm Roster + Task Message Board boundary
+// TaskSwarmStore is the narrow Design A Swarm Roster + swarm conversation boundary
 // implemented by channels.Store.
 type TaskSwarmStore interface {
 	AskDecision(context.Context, string, string, string, string, string) (string, error)
@@ -96,7 +96,7 @@ func taskSwarmToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "task_swarm_post",
-			Description: "Post a message on a Task's Message Board, reply to a specific post (parent_comment_id), or send a direct peer-to-peer DM to another swarm member (to_handle). Automatically wakes @mentioned peers or the DM recipient.",
+			Description: "Choose exactly one audience: recipients (one or more peer handles), broadcast=true (all peers), or to_handle (private DM). Targeted posts stay visible to humans. Body mentions do not route delivery.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"task_id", "body"},
@@ -111,8 +111,10 @@ func taskSwarmToolDefinitions() []toolDefinition {
 					},
 					"parent_comment_id": map[string]any{
 						"type":        "string",
-						"description": "Optional comment UUID to reply in-thread on the Task Message Board.",
+						"description": "Optional comment UUID to reply in the swarm conversation.",
 					},
+					"recipients": map[string]any{"type": "array", "minItems": 1, "items": map[string]any{"type": "string"}, "description": "Peer handles to wake and include in context."},
+					"broadcast":  map[string]any{"type": "boolean", "description": "Set true only when all peers need this message."},
 					"to_handle": map[string]any{
 						"type":        "string",
 						"description": "Optional peer @handle for a direct agent-to-agent DM (quiet on the public board; wakes that peer).",
@@ -122,7 +124,7 @@ func taskSwarmToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "task_swarm_read",
-			Description: "Read recent messages from a Task's Message Board, a specific reply thread, or peer DMs involving you.",
+			Description: "Read recent messages from the task card and swarm conversation, a specific reply thread, or peer DMs involving you.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"task_id"},
@@ -324,6 +326,35 @@ func (h *Handler) callTaskSwarmPost(ctx context.Context, actor *ActorIdentity, a
 		senderHandle = callerMember.Handle
 	}
 
+	var targets map[string]string
+	broadcast, _ := args["broadcast"].(bool)
+	_, hasTargets := args["recipients"]
+	dm := strings.TrimSpace(strArg(args, "to_handle")) != ""
+	if !broadcast && !hasTargets && !dm || broadcast && (hasTargets || dm) || hasTargets && dm {
+		return toolError("Choose exactly one of recipients (nonempty list of peer handles), broadcast=true, or to_handle for a private DM.")
+	}
+	if hasTargets {
+		names, err := strSliceArg(args, "recipients")
+		if err != nil || len(names) == 0 {
+			return toolError("recipients must be a nonempty array of peer handles")
+		}
+		state, err := h.deps.TaskSwarm.GetTaskSwarmInternal(ctx, actor.OrgID, taskID)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		byName := make(map[string]channels.TaskSwarmMember)
+		for _, m := range state.Members {
+			byName[strings.ToLower(m.Handle)] = m
+		}
+		targets = make(map[string]string)
+		for _, name := range names {
+			m, ok := byName[strings.ToLower(strings.TrimPrefix(name, "@"))]
+			if !ok || m.ID == senderMemberID {
+				return toolError("Expected a peer handle from task_swarm_roster: " + name)
+			}
+			targets[m.ID] = m.Handle
+		}
+	}
 	var recipMemberID, recipHandle string
 	if toHandle := strings.TrimSpace(strArg(args, "to_handle")); toHandle != "" {
 		target, err := h.deps.TaskSwarm.LookupSwarmMemberByHandle(ctx, actor.OrgID, taskID, toHandle)
@@ -337,7 +368,7 @@ func (h *Handler) callTaskSwarmPost(ctx context.Context, actor *ActorIdentity, a
 		recipHandle = target.Handle
 	}
 
-	msg, err := h.deps.TaskSwarm.PostSwarmMessage(ctx, actor.OrgID, taskID, channels.PostSwarmMessageInput{
+	msg, err := h.deps.TaskSwarm.PostSwarmMessage(ctx, actor.OrgID, taskID, channels.PostSwarmMessageInput{Targets: targets, Broadcast: broadcast,
 		ProfileID:         actor.ProfileID,
 		ProfileLabel:      actor.ProfileLabel,
 		SenderMemberID:    senderMemberID,
