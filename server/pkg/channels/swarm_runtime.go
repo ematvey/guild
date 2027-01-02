@@ -135,6 +135,30 @@ type AddSwarmPeerInput struct {
 	Start               bool               `json:"-"`
 	InitialConsumedZero bool               `json:"-"`
 	SourceTemplateID    string             `json:"-"`
+	ExplicitFields      map[string]bool    `json:"-"`
+}
+
+func (in *AddSwarmPeerInput) UnmarshalJSON(data []byte) error {
+	type alias AddSwarmPeerInput
+	var aux alias
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*in = AddSwarmPeerInput(aux)
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err == nil && len(raw) > 0 {
+		in.ExplicitFields = make(map[string]bool, len(raw))
+		for k, v := range raw {
+			if strings.TrimSpace(string(v)) != "null" {
+				in.ExplicitFields[k] = true
+			}
+		}
+	}
+	return nil
+}
+
+func (in AddSwarmPeerInput) hasExplicitField(key string) bool {
+	return in.ExplicitFields != nil && in.ExplicitFields[key]
 }
 
 func (in AddSwarmPeerInput) hasProfileRef() bool {
@@ -151,7 +175,14 @@ func (in AddSwarmPeerInput) hasInlineConfig() bool {
 		strings.TrimSpace(in.ExternalHarness) != "" ||
 		strings.TrimSpace(in.MachinePool) != "" ||
 		strings.TrimSpace(in.HarnessID) != "" ||
-		in.MCPPolicy != nil
+		in.MCPPolicy != nil ||
+		in.hasExplicitField("role_summary") ||
+		in.hasExplicitField("description") ||
+		in.hasExplicitField("system_prompt") ||
+		in.hasExplicitField("model_route") ||
+		in.hasExplicitField("runtime_kind") ||
+		in.hasExplicitField("external_harness") ||
+		in.hasExplicitField("machine_pool")
 }
 
 // CreateAdHocSwarmInput creates a self-contained SwarmInstance with no template.
@@ -1490,30 +1521,36 @@ func (s *Store) insertSwarmPeerTx(ctx context.Context, tx pgx.Tx, orgID, instanc
 			if v := strings.TrimSpace(in.Label); v != "" {
 				patched.Label = v
 			}
-			roleSummary := strings.TrimSpace(in.RoleSummary)
-			if roleSummary == "" {
-				roleSummary = strings.TrimSpace(in.Description)
+			if in.hasExplicitField("role_summary") || strings.TrimSpace(in.RoleSummary) != "" {
+				patched.Description = strings.TrimSpace(in.RoleSummary)
+			} else if in.hasExplicitField("description") || strings.TrimSpace(in.Description) != "" {
+				patched.Description = strings.TrimSpace(in.Description)
 			}
-			if roleSummary != "" {
-				patched.Description = roleSummary
+			if in.hasExplicitField("system_prompt") || strings.TrimSpace(in.SystemPrompt) != "" {
+				patched.SystemPrompt = strings.TrimSpace(in.SystemPrompt)
 			}
-			if v := strings.TrimSpace(in.SystemPrompt); v != "" {
-				patched.SystemPrompt = v
+			if in.hasExplicitField("model_route") || strings.TrimSpace(in.ModelRoute) != "" {
+				patched.ModelRoute = strings.TrimSpace(in.ModelRoute)
 			}
-			if v := strings.TrimSpace(in.ModelRoute); v != "" {
-				patched.ModelRoute = v
+			if in.hasExplicitField("runtime_kind") || strings.TrimSpace(in.RuntimeKind) != "" {
+				rk := strings.TrimSpace(in.RuntimeKind)
+				if rk == "" {
+					rk = "guild"
+				}
+				patched.RuntimeKind = rk
+				if rk != "external_harness" {
+					patched.ExternalHarness = ""
+				}
 			}
-			if v := strings.TrimSpace(in.RuntimeKind); v != "" {
-				patched.RuntimeKind = v
-			}
-			if v := strings.TrimSpace(in.ExternalHarness); v != "" {
-				patched.ExternalHarness = v
-				if strings.TrimSpace(in.RuntimeKind) == "" {
+			if in.hasExplicitField("external_harness") || strings.TrimSpace(in.ExternalHarness) != "" {
+				eh := strings.TrimSpace(in.ExternalHarness)
+				patched.ExternalHarness = eh
+				if eh != "" && strings.TrimSpace(in.RuntimeKind) == "" && !in.hasExplicitField("runtime_kind") {
 					patched.RuntimeKind = "external_harness"
 				}
 			}
-			if v := strings.TrimSpace(in.MachinePool); v != "" {
-				patched.MachinePool = v
+			if in.hasExplicitField("machine_pool") || strings.TrimSpace(in.MachinePool) != "" {
+				patched.MachinePool = strings.TrimSpace(in.MachinePool)
 			}
 			if v := strings.TrimSpace(in.HarnessID); v != "" {
 				patched.HarnessID = v
@@ -1857,6 +1894,18 @@ func (s *Store) UpdateSwarmPeer(ctx context.Context, orgID, userID string, isAdm
 			if _, err := tx.Exec(ctx, `UPDATE swarm_peers SET handle = $2, updated_at = now() WHERE id = $1`, peerID, newHandle); err != nil {
 				return err
 			}
+			if _, err := tx.Exec(ctx, `
+				UPDATE swarm_posts
+				SET author = CASE WHEN sender_handle = $2 AND author = '@' || $2 THEN '@' || $3 ELSE author END,
+				    sender_handle = CASE WHEN sender_handle = $2 THEN $3 ELSE sender_handle END,
+				    recipient_handle = CASE WHEN recipient_handle = $2 THEN $3 ELSE recipient_handle END,
+				    addressed_handles = array_replace(addressed_handles, $2, $3)
+				WHERE instance_id = $1
+				  AND (sender_handle = $2 OR recipient_handle = $2 OR $2 = ANY(addressed_handles))`,
+				instanceID, prevHandle, newHandle,
+			); err != nil {
+				return err
+			}
 			configChanges = append(configChanges, fmt.Sprintf("renamed @%s to @%s", prevHandle, newHandle))
 			curHandle = newHandle
 		}
@@ -2157,8 +2206,8 @@ func (s *Store) SaveSwarmInstanceAsTemplate(ctx context.Context, orgID, userID s
 		row.IsDefaultRoutine = false
 		row.SessionMode = "per_task"
 		row.SingletonChatID = nil
-		if peer.ModelOverride != "" && row.ModelRoute == "" {
-			row.ModelRoute = peer.ModelOverride
+		if override := strings.TrimSpace(peer.ModelOverride); override != "" {
+			row.ModelRoute = override
 		}
 		base := normalizeSwarmHandle(peer.Handle)
 		if base == "" {
@@ -2439,7 +2488,14 @@ func resolveActivePeerTx(ctx context.Context, tx pgx.Tx, orgID, userID, chatID, 
 		FROM swarm_peers p
 		JOIN swarm_instances i ON i.id = p.instance_id
 		JOIN users u ON u.id = $2 AND u.org_id = i.org_id AND u.active
-		WHERE i.org_id = $1 AND p.chat_id = $3 AND p.profile_id = $4
+		WHERE i.org_id = $1 AND p.chat_id = $3
+		  AND (
+			p.profile_id = $4
+			OR (p.status = 'working' AND EXISTS (
+			  SELECT 1 FROM turn_commands tc
+			  WHERE tc.chat_id = $3 AND tc.org_id = $1 AND tc.profile_id = $4 AND tc.status = 'running'
+			))
+		  )
 		  AND p.status = 'working' AND NOT i.paused AND i.ended_at IS NULL
 		  AND (
 			(i.assigned AND EXISTS (

@@ -581,19 +581,27 @@ function AdHocSwarmLauncher({
     }
     setLaunching(true);
     try {
-      const specs: AddSwarmPeerInput[] = participants.map((item) => ({
-        profile_id: item.profileId,
-        handle: item.input.slug.trim() || undefined,
-        label: item.input.label.trim() || item.input.slug.trim() || "Agent",
-        role_summary: item.input.description.trim() || undefined,
-        system_prompt: item.input.system_prompt.trim() || undefined,
-        model_route: item.input.model_route.trim() || undefined,
-        runtime_kind: item.input.runtime_kind || undefined,
-        external_harness: item.input.external_harness?.trim() || undefined,
-        machine_pool: item.input.machine_pool?.trim() || undefined,
-        harness_id: item.input.harness_id || undefined,
-        mcp_policy: item.input.mcp_policy,
-      }));
+      const specs: AddSwarmPeerInput[] = participants.map((item) => {
+        const runtimeKind = item.input.runtime_kind || "guild";
+        const extHarness = runtimeKind === "external_harness" ? (item.input.external_harness?.trim() ?? "") : "";
+        return {
+          profile_id: item.profileId,
+          handle: item.input.slug.trim() || undefined,
+          label: item.input.label.trim() || item.input.slug.trim() || "Agent",
+          role_summary: item.profileId ? item.input.description.trim() : item.input.description.trim() || undefined,
+          system_prompt: item.profileId
+            ? item.input.system_prompt.trim()
+            : item.input.system_prompt.trim() || undefined,
+          model_route: item.profileId ? item.input.model_route.trim() : item.input.model_route.trim() || undefined,
+          runtime_kind: runtimeKind,
+          external_harness: item.profileId ? extHarness : extHarness || undefined,
+          machine_pool: item.profileId
+            ? (item.input.machine_pool?.trim() ?? "")
+            : item.input.machine_pool?.trim() || undefined,
+          harness_id: item.input.harness_id || undefined,
+          mcp_policy: item.input.mcp_policy,
+        };
+      });
       const created = await createAdHocSwarm({
         personal,
         team_id: personal ? undefined : teamId,

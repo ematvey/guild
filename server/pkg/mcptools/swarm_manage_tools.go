@@ -851,6 +851,12 @@ func decodeAddSwarmPeerArgs(args map[string]any) (channels.AddSwarmPeerInput, er
 	if err != nil {
 		return channels.AddSwarmPeerInput{}, err
 	}
+	explicit := make(map[string]bool, len(args))
+	for k, v := range args {
+		if v != nil {
+			explicit[k] = true
+		}
+	}
 	return channels.AddSwarmPeerInput{
 		ProfileID:       strings.TrimSpace(strArg(args, "profile_id")),
 		ProfileSlug:     strings.TrimSpace(strArg(args, "profile_slug")),
@@ -867,6 +873,7 @@ func decodeAddSwarmPeerArgs(args map[string]any) (channels.AddSwarmPeerInput, er
 		HarnessID:       strings.TrimSpace(strArg(args, "harness_id")),
 		MCPPolicy:       mp,
 		Brief:           strings.TrimSpace(strArg(args, "brief")),
+		ExplicitFields:  explicit,
 	}, nil
 }
 

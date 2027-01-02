@@ -299,9 +299,9 @@ func (d *AgentDispatcher) StartAssignedSwarm(ctx context.Context, ev TaskRunEven
 			}
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO swarm_peers(instance_id, handle, profile_id, status, brief, pending_by, pending_is_admin, last_activity_at)
-				VALUES($1, $2, $3, 'idle', $4, NULLIF($5,'')::uuid, $6, now())
+				VALUES($1, $2, $3, 'idle', '', NULLIF($4,'')::uuid, $5, now())
 				ON CONFLICT (instance_id, handle) DO NOTHING`,
-				instanceID, handle, cloned.ID, strings.TrimSpace(swarm.Instructions), ev.CallerUserID, ev.CallerIsAdmin,
+				instanceID, handle, cloned.ID, ev.CallerUserID, ev.CallerIsAdmin,
 			); err != nil {
 				return err
 			}

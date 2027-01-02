@@ -999,4 +999,142 @@ func TestMalleableSwarmsReviewRegressions(t *testing.T) {
 			t.Fatalf("expected Turn 2 prompt to contain edited brief %q, got:\n%s", newBrief, turn2Prompt)
 		}
 	})
+
+	t.Run("round2_dm_rename_empty_overrides_cow_model_override_and_brief", func(t *testing.T) {
+		// 1. Explicit empty overrides on JSON-decoded AddSwarmPeerInput clear cloned source fields.
+		srcProf, err := rtStore.UpsertProfile(ctx, runtime.ProfileRow{
+			OrgID:        orgID,
+			Slug:         "src-template-clear",
+			Label:        "Source Clear",
+			HarnessID:    generalHarnessID,
+			ModelRoute:   "gpt-source",
+			SystemPrompt: "Original source instructions",
+			MachinePool:  "pool-src",
+			Description:  "Source summary",
+		})
+		if err != nil {
+			t.Fatalf("UpsertProfile: %v", err)
+		}
+		rawReq := `{"profile_id":"` + srcProf.ID + `","handle":"cleared","label":"Cleared Peer","system_prompt":"","model_route":"","machine_pool":"","role_summary":""}`
+		var clearPeerIn channels.AddSwarmPeerInput
+		if err := json.Unmarshal([]byte(rawReq), &clearPeerIn); err != nil {
+			t.Fatalf("unmarshal AddSwarmPeerInput: %v", err)
+		}
+		personalTrue := true
+		inst, _, err := chStore.CreateAdHocSwarmInstance(ctx, orgID, aliceID, true, channels.CreateAdHocSwarmInput{
+			Personal:     &personalTrue,
+			Label:        "Round2 Swarm",
+			Participants: []channels.AddSwarmPeerInput{clearPeerIn, {Handle: "other", Label: "Other"}},
+		})
+		if err != nil {
+			t.Fatalf("CreateAdHocSwarmInstance: %v", err)
+		}
+		var clearedPeer, otherPeer channels.SwarmPeer
+		for _, p := range inst.Peers {
+			if p.Handle == "cleared" {
+				clearedPeer = p
+			} else {
+				otherPeer = p
+			}
+		}
+		if clearedPeer.SystemPrompt != "" || clearedPeer.ModelRoute != "" || clearedPeer.MachinePool != "" || clearedPeer.RoleSummary != "" {
+			t.Fatalf("expected explicit empty overrides to clear cloned fields, got prompt=%q model=%q pool=%q summary=%q",
+				clearedPeer.SystemPrompt, clearedPeer.ModelRoute, clearedPeer.MachinePool, clearedPeer.RoleSummary)
+		}
+
+		subExec := func(sql string, args ...any) {
+			t.Helper()
+			if _, err := pool.Exec(ctx, sql, args...); err != nil {
+				t.Fatalf("%s: %v", sql, err)
+			}
+		}
+
+		// 2. Rename peer preserves DM access and prevents new peer with old handle from reading old DMs.
+		chatCleared := crypto.UUIDv7()
+		chatOther := crypto.UUIDv7()
+		subExec(`INSERT INTO chats (id, org_id, user_id, title, internal, profile_id) VALUES ($1,$2,$3,'c1',true,$4)`, chatCleared, orgID, aliceID, clearedPeer.ProfileID)
+		subExec(`INSERT INTO chats (id, org_id, user_id, title, internal, profile_id) VALUES ($1,$2,$3,'c2',true,$4)`, chatOther, orgID, aliceID, otherPeer.ProfileID)
+		subExec(`UPDATE swarm_peers SET chat_id=$2, status='working', running=true WHERE id=$1`, clearedPeer.ID, chatCleared)
+		subExec(`UPDATE swarm_peers SET chat_id=$2, status='working', running=true WHERE id=$1`, otherPeer.ID, chatOther)
+
+		if _, _, err := chStore.PostAgentSwarmMessage(ctx, orgID, aliceID, true, chatOther, otherPeer.ProfileID, channels.SwarmPostInput{
+			Body:     "Secret DM for cleared",
+			ToHandle: "cleared",
+		}); err != nil {
+			t.Fatalf("PostAgentSwarmMessage DM: %v", err)
+		}
+		renamedHandle := "renamed-peer"
+		if _, _, err := chStore.UpdateSwarmPeer(ctx, orgID, aliceID, true, inst.ID, clearedPeer.ID, channels.UpdateSwarmPeerInput{
+			Handle: &renamedHandle,
+		}); err != nil {
+			t.Fatalf("UpdateSwarmPeer rename: %v", err)
+		}
+		postsAfterRename, err := chStore.ReadSwarmPosts(ctx, orgID, aliceID, chatCleared, clearedPeer.ProfileID, true, 0, 20)
+		if err != nil {
+			t.Fatalf("ReadSwarmPosts after rename: %v", err)
+		}
+		foundDM := false
+		for _, p := range postsAfterRename {
+			if p.Body == "Secret DM for cleared" && p.RecipientHandle == "renamed-peer" {
+				foundDM = true
+			}
+		}
+		if !foundDM {
+			t.Fatalf("expected renamed peer to retain migrated DM, got %+v", postsAfterRename)
+		}
+		// Reusing old handle must not expose the previous peer's private DM.
+		reusedPeer, err := chStore.AddSwarmPeer(ctx, orgID, inst.ID, channels.AddSwarmPeerInput{
+			Handle: "cleared", Label: "New Cleared", CallerUserID: aliceID, CallerIsAdmin: true,
+		})
+		if err != nil {
+			t.Fatalf("AddSwarmPeer reuse old handle: %v", err)
+		}
+		chatReused := crypto.UUIDv7()
+		subExec(`INSERT INTO chats (id, org_id, user_id, title, internal, profile_id) VALUES ($1,$2,$3,'c3',true,$4)`, chatReused, orgID, aliceID, reusedPeer.ProfileID)
+		subExec(`UPDATE swarm_peers SET chat_id=$2, status='working', running=true WHERE id=$1`, reusedPeer.ID, chatReused)
+		reusedPosts, err := chStore.ReadSwarmPosts(ctx, orgID, aliceID, chatReused, reusedPeer.ProfileID, true, 0, 20)
+		if err != nil {
+			t.Fatalf("ReadSwarmPosts reused: %v", err)
+		}
+		for _, p := range reusedPosts {
+			if p.Body == "Secret DM for cleared" {
+				t.Fatalf("reused handle leaked previous peer DM: %+v", p)
+			}
+		}
+
+		// 3. Legacy copy-on-write during an active working turn keeps running turn_command profile authorized.
+		subExec(`UPDATE swarm_peers SET profile_id=$2 WHERE id=$1`, otherPeer.ID, srcProf.ID)
+		subExec(`INSERT INTO turn_commands (id, org_id, user_id, chat_id, profile_id, status, payload, request) VALUES ($1,$2,$3,$4,$5,'running','{}'::jsonb,'{}'::jsonb)`,
+			crypto.UUIDv7(), orgID, aliceID, chatOther, srcProf.ID)
+		updatedPrompt := "Live COW prompt update"
+		if _, _, err := chStore.UpdateSwarmPeer(ctx, orgID, aliceID, true, inst.ID, otherPeer.ID, channels.UpdateSwarmPeerInput{
+			SystemPrompt: &updatedPrompt,
+		}); err != nil {
+			t.Fatalf("UpdateSwarmPeer legacy COW: %v", err)
+		}
+		if _, _, err := chStore.PostAgentSwarmMessage(ctx, orgID, aliceID, true, chatOther, srcProf.ID, channels.SwarmPostInput{
+			Body: "In-flight turn still posts after legacy COW",
+		}); err != nil {
+			t.Fatalf("expected active turn using pre-COW profile_id to remain authorized: %v", err)
+		}
+
+		// 4. SaveSwarmInstanceAsTemplate snapshots effective model_override even when profile has model_route.
+		subExec(`UPDATE profiles SET model_route='base-model' WHERE id=$1`, clearedPeer.ProfileID)
+		subExec(`UPDATE swarm_peers SET model_override='override-model' WHERE id=$1`, clearedPeer.ID)
+		savedTpl, err := chStore.SaveSwarmInstanceAsTemplate(ctx, orgID, aliceID, true, inst.ID, channels.SaveSwarmInstanceAsTemplateInput{
+			Label: "Saved Override Template",
+		})
+		if err != nil {
+			t.Fatalf("SaveSwarmInstanceAsTemplate: %v", err)
+		}
+		matchedOverride := false
+		for _, part := range savedTpl.Participants {
+			if part.Slug == "renamed-peer" && part.ModelRoute == "override-model" {
+				matchedOverride = true
+			}
+		}
+		if !matchedOverride {
+			t.Fatalf("expected saved template to capture effective model_override 'override-model', got %+v", savedTpl.Participants)
+		}
+	})
 }

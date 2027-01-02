@@ -241,29 +241,38 @@ func (h *Handler) handleAddSwarmInstancePeer(w http.ResponseWriter, r *http.Requ
 		writeError(w, err)
 		return
 	}
-	var body struct {
-		AddSwarmPeerInput
-		Start *bool `json:"start,omitempty"`
-	}
-	if err := decodeJSON(r, &body); err != nil {
+	var raw json.RawMessage
+	if err := decodeJSON(r, &raw); err != nil {
 		writeError(w, err)
 		return
 	}
-	if body.hasProfileRef() {
-		if err := h.store.CanUserAccessProfile(r.Context(), c.OrgID, c.UserID, c.IsAdmin, body.ProfileID, body.ProfileSlug); err != nil {
+	var in AddSwarmPeerInput
+	if err := json.Unmarshal(raw, &in); err != nil {
+		writeError(w, errBadRequest("invalid json body"))
+		return
+	}
+	var opts struct {
+		Start *bool `json:"start,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &opts); err != nil {
+		writeError(w, errBadRequest("invalid json body"))
+		return
+	}
+	if in.hasProfileRef() {
+		if err := h.store.CanUserAccessProfile(r.Context(), c.OrgID, c.UserID, c.IsAdmin, in.ProfileID, in.ProfileSlug); err != nil {
 			writeError(w, err)
 			return
 		}
 	}
-	shouldStart := strings.TrimSpace(body.Brief) != ""
-	if body.Start != nil {
-		shouldStart = *body.Start
+	shouldStart := strings.TrimSpace(in.Brief) != ""
+	if opts.Start != nil {
+		shouldStart = *opts.Start
 	}
-	body.CallerUserID = c.UserID
-	body.CallerIsAdmin = c.IsAdmin
-	body.AddSwarmPeerInput.Start = shouldStart
+	in.CallerUserID = c.UserID
+	in.CallerIsAdmin = c.IsAdmin
+	in.Start = shouldStart
 
-	peer, err := h.store.AddSwarmPeer(r.Context(), c.OrgID, instanceID, body.AddSwarmPeerInput)
+	peer, err := h.store.AddSwarmPeer(r.Context(), c.OrgID, instanceID, in)
 	if err != nil {
 		writeError(w, err)
 		return
