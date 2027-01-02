@@ -1136,5 +1136,79 @@ func TestMalleableSwarmsReviewRegressions(t *testing.T) {
 		if !matchedOverride {
 			t.Fatalf("expected saved template to capture effective model_override 'override-model', got %+v", savedTpl.Participants)
 		}
+
+		// 5. Deleting a template while a legacy pre-migration peer is actively working keeps its profile alive so settlement succeeds.
+		started := make(chan struct{}, 1)
+		release := make(chan struct{})
+		runner := &recordingSwarmRunner{replyFn: func(call swarmRunCall) channels.HeadlessRunResult {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-release
+			return channels.HeadlessRunResult{Status: "completed", FinalText: "Settled after template delete."}
+		}}
+		disp := channels.NewAgentDispatcher(chStore, nil, runner, nil)
+		delTpl, err := chStore.CreateAgentSwarm(ctx, orgID, aliceID, channels.CreateAgentSwarmInput{
+			Personal: true,
+			Slug:     "legacy-del-tpl",
+			Label:    "Legacy Delete Template",
+			NewParticipants: []runtime.ProfileRow{
+				{Slug: "alpha", Label: "Alpha", HarnessID: generalHarnessID, ModelRoute: "m1"},
+				{Slug: "beta", Label: "Beta", HarnessID: generalHarnessID, ModelRoute: "m1"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("CreateAgentSwarm: %v", err)
+		}
+		liveInstID, err := chStore.StartDirectSwarm(ctx, orgID, aliceID, true, delTpl.ID, "Go", "")
+		if err != nil {
+			t.Fatalf("StartDirectSwarm: %v", err)
+		}
+		liveInst, err := chStore.GetSwarmInstance(ctx, orgID, aliceID, true, liveInstID, channels.SwarmPeerQuery{IncludeDormant: true})
+		if err != nil {
+			t.Fatalf("GetSwarmInstance: %v", err)
+		}
+		// Simulate legacy pre-migration state where peer still points directly to the template-owned profile.
+		legacyPeerID := liveInst.Peers[0].ID
+		templateProfileID := delTpl.Participants[0].ID
+		subExec(`UPDATE swarm_peers SET profile_id=$2 WHERE id=$1`, legacyPeerID, templateProfileID)
+		subExec(`UPDATE swarm_peers SET pending_by=NULL WHERE instance_id=$1 AND id<>$2`, liveInst.ID, legacyPeerID)
+
+		go disp.RunPendingPeers(orgID, liveInst.ID)
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for working legacy peer turn")
+		}
+
+		// Delete template while the legacy peer is actively working.
+		if err := chStore.DeleteAgentSwarm(ctx, orgID, delTpl.ID); err != nil {
+			t.Fatalf("DeleteAgentSwarm while legacy peer working: %v", err)
+		}
+
+		close(release)
+		settled := false
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+			cur, err := chStore.GetSwarmInstance(ctx, orgID, aliceID, true, liveInst.ID, channels.SwarmPeerQuery{IncludeDormant: true})
+			if err == nil {
+				for _, p := range cur.Peers {
+					if p.ID == legacyPeerID && p.Status == channels.SwarmStatusIdle {
+						for _, post := range cur.Posts {
+							if strings.Contains(post.Body, "Settled after template delete.") {
+								settled = true
+							}
+						}
+					}
+				}
+			}
+			if settled {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if !settled {
+			t.Fatal("expected working legacy peer to settle and publish reply after template deletion")
+		}
 	})
 }

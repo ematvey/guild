@@ -799,17 +799,20 @@ func (s *Store) DeleteAgentSwarm(ctx context.Context, orgID, swarmID string) err
 	}
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		type legacyPeer struct {
-			peerID     string
-			instanceID string
-			profileID  string
-			handle     string
+			peerID      string
+			instanceID  string
+			profileID   string
+			profileSlug string
+			handle      string
+			status      string
 		}
 		rows, err := tx.Query(ctx, `
-			SELECT sp.id::text, sp.instance_id::text, sp.profile_id::text, sp.handle
+			SELECT sp.id::text, sp.instance_id::text, sp.profile_id::text, p.slug, sp.handle, sp.status
 			FROM swarm_peers sp
 			JOIN profiles p ON p.id = sp.profile_id
 			WHERE p.org_id = $1::uuid AND p.swarm_id = $2::uuid
-			FOR UPDATE OF sp`,
+			ORDER BY (sp.status = 'working') DESC, sp.id ASC
+			FOR UPDATE OF sp, p`,
 			orgID, swarmID,
 		)
 		if err != nil {
@@ -818,7 +821,7 @@ func (s *Store) DeleteAgentSwarm(ctx context.Context, orgID, swarmID string) err
 		var legacy []legacyPeer
 		for rows.Next() {
 			var lp legacyPeer
-			if sErr := rows.Scan(&lp.peerID, &lp.instanceID, &lp.profileID, &lp.handle); sErr != nil {
+			if sErr := rows.Scan(&lp.peerID, &lp.instanceID, &lp.profileID, &lp.profileSlug, &lp.handle, &lp.status); sErr != nil {
 				rows.Close()
 				return sErr
 			}
@@ -830,7 +833,52 @@ func (s *Store) DeleteAgentSwarm(ctx context.Context, orgID, swarmID string) err
 		}
 		if len(legacy) > 0 {
 			rtStore := runtime.NewStore(s.pool)
+			reparented := make(map[string]bool)
 			for _, lp := range legacy {
+				if !reparented[lp.profileID] {
+					// Re-parent the first peer's legacy profile in place (preferring working peers
+					// first) so its exact profile UUID stays alive for any in-flight turn.
+					baseSlug := normalizeSwarmHandle(lp.handle)
+					if baseSlug == "" {
+						baseSlug = normalizeSwarmHandle(lp.profileSlug)
+					}
+					if baseSlug == "" {
+						baseSlug = "peer"
+					}
+					slug := baseSlug
+					for n := 2; ; n++ {
+						var taken bool
+						if err := tx.QueryRow(ctx, `
+							SELECT EXISTS(
+								SELECT 1 FROM profiles
+								WHERE swarm_instance_id = $1::uuid AND slug = $2 AND id <> $3::uuid
+							)`, lp.instanceID, slug, lp.profileID).Scan(&taken); err != nil {
+							return err
+						}
+						if !taken {
+							break
+						}
+						tail := fmt.Sprintf("-%d", n)
+						prefix := baseSlug
+						if len(prefix)+len(tail) > 64 {
+							prefix = strings.TrimRight(prefix[:64-len(tail)], "-_")
+						}
+						slug = prefix + tail
+					}
+					if _, uErr := tx.Exec(ctx, `
+						UPDATE profiles
+						SET swarm_id = NULL, swarm_instance_id = $2::uuid, slug = $3, updated_at = now()
+						WHERE id = $1::uuid AND org_id = $4::uuid AND swarm_id = $5::uuid`,
+						lp.profileID, lp.instanceID, slug, orgID, swarmID,
+					); uErr != nil {
+						return uErr
+					}
+					reparented[lp.profileID] = true
+					continue
+				}
+				if lp.status == SwarmStatusWorking {
+					return errConflict("active_turn", "wait for active swarm turns using this template to settle before deleting it")
+				}
 				cloned, cErr := rtStore.CloneProfileForSwarmInstance(ctx, tx, orgID, lp.instanceID, lp.profileID, lp.handle)
 				if cErr != nil {
 					return cErr
@@ -839,6 +887,21 @@ func (s *Store) DeleteAgentSwarm(ctx context.Context, orgID, swarmID string) err
 					return uErr
 				}
 			}
+		}
+
+		// Guard against any other running turn still referencing a remaining template-owned profile.
+		var hasActiveTurn bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1
+				FROM turn_commands tc
+				JOIN profiles p ON p.id = tc.profile_id
+				WHERE p.org_id = $1::uuid AND p.swarm_id = $2::uuid AND tc.status = 'running'
+			)`, orgID, swarmID).Scan(&hasActiveTurn); err != nil {
+			return err
+		}
+		if hasActiveTurn {
+			return errConflict("active_turn", "wait for active swarm turns using this template to settle before deleting it")
 		}
 
 		tag, err := tx.Exec(ctx, `DELETE FROM agent_swarms WHERE org_id = $1::uuid AND id = $2::uuid`, orgID, swarmID)

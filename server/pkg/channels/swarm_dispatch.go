@@ -519,9 +519,9 @@ func (d *AgentDispatcher) runSwarmPeer(orgID, instanceID, peerID string) {
 		if _, err := tx.Exec(ctx, `SELECT id FROM swarm_instances WHERE id=$1 FOR UPDATE`, instanceID); err != nil {
 			return err
 		}
-		var curStatus, curHandle string
+		var curStatus, curHandle, curProfileID string
 		var curTurn int
-		if err := tx.QueryRow(ctx, `SELECT status, turn_count, handle FROM swarm_peers WHERE instance_id=$1 AND id=$2::uuid FOR UPDATE`, instanceID, peerID).Scan(&curStatus, &curTurn, &curHandle); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT status, turn_count, handle, profile_id::text FROM swarm_peers WHERE instance_id=$1 AND id=$2::uuid FOR UPDATE`, instanceID, peerID).Scan(&curStatus, &curTurn, &curHandle, &curProfileID); err != nil {
 			return err
 		}
 		if curTurn != turnCount {
@@ -559,7 +559,10 @@ func (d *AgentDispatcher) runSwarmPeer(orgID, instanceID, peerID string) {
 			return err
 		}
 		if body != "" && nextStatus == SwarmStatusIdle {
-			profPtr := profileID
+			profPtr := curProfileID
+			if profPtr == "" {
+				profPtr = profileID
+			}
 			p, err := postToPeersTx(ctx, tx, instanceID, "@"+curHandle, nil, &profPtr, curHandle, body, caller, callerIsAdmin, false)
 			if err != nil {
 				return err
