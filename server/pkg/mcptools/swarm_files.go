@@ -7,7 +7,7 @@ import (
 )
 
 func swarmFilesDefinition() toolDefinition {
-	return toolDefinition{Name: "swarm_files", Description: "Active swarm only. List or read shared text files, optionally at an exact Git revision. Publish a new path with content. To update, pass the blob returned by read as base. On conflict re-read and reconcile. Share the path and revision with peers. Private profile memory is separate.", InputSchema: map[string]any{
+	return toolDefinition{Name: "swarm_memory", Description: "Active swarm only. List or read shared swarm memory text files, optionally at an exact Git revision. Publish a new path with content. To update, pass the blob returned by read as base. On conflict re-read and reconcile. Share the path and revision with peers. Private profile memory is separate.", InputSchema: map[string]any{
 		"type": "object", "required": []string{"action"}, "additionalProperties": false, "properties": map[string]any{
 			"action": map[string]any{"type": "string", "enum": []string{"list", "read", "publish"}},
 			"path":   map[string]string{"type": "string"}, "content": map[string]string{"type": "string"},

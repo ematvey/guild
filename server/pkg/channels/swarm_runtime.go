@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -1462,8 +1463,8 @@ func (s *Store) PostAgentSwarmMessage(ctx context.Context, orgID, userID string,
 	if hasDM {
 		modes++
 	}
-	if modes != 1 {
-		return "", SwarmPost{}, errBadRequest("Choose exactly one of recipients (nonempty list of peer handles), broadcast=true, or to_handle for a private DM.")
+	if modes > 1 {
+		return "", SwarmPost{}, errBadRequest("Choose at most one of recipients, broadcast=true, or to_handle for a private DM.")
 	}
 
 	var instanceID string
@@ -1510,13 +1511,25 @@ func (s *Store) PostAgentSwarmMessage(ctx context.Context, orgID, userID string,
 				wakeTargets = append(wakeTargets, target.Handle)
 			}
 			sort.Strings(addressed)
-		} else {
+		} else if in.Broadcast {
 			// Broadcast to all non-paused peers except sender.
 			addressed = []string{}
 			for _, p := range allPeers {
 				if p.Handle != peer.Handle && p.Status != SwarmStatusPaused {
 					wakeTargets = append(wakeTargets, p.Handle)
 				}
+			}
+		} else {
+			// Unified addressing: parse body @mentions outside code spans/fences.
+			// Matched peers are addressed and woken; an unaddressed post enters
+			// the shared room history quietly without waking every peer.
+			targets := addressedPeerHandles(body, peer.Handle, allPeers)
+			if len(targets) > 0 {
+				sort.Strings(targets)
+				addressed = targets
+				wakeTargets = targets
+			} else {
+				addressed = []string{}
 			}
 		}
 
@@ -1577,11 +1590,7 @@ func (s *Store) ReadSwarmPosts(ctx context.Context, orgID, userID, chatID, profi
 				WHERE instance_id = $1 AND topic = ''
 				  AND ($2::bigint = 0 OR id < $2)
 				  AND (
-					(recipient_handle = '' AND (
-						COALESCE(cardinality(addressed_handles), 0) = 0
-						OR $3 = ANY(addressed_handles)
-						OR sender_handle = $3
-					))
+					recipient_handle = ''
 					OR ($4 AND recipient_handle <> '' AND (recipient_handle = $3 OR sender_handle = $3))
 				  )
 				ORDER BY id DESC
@@ -1723,6 +1732,106 @@ func (s *Store) IsActiveAssignedTaskSwarmPeer(ctx context.Context, orgID, taskID
 		orgID, taskID, chatID, strings.TrimSpace(profileID),
 	).Scan(&ok)
 	return err == nil && ok
+}
+
+// ValidateSwarmAdmissionTx checks that the claimed swarm peer and instance are
+// still active and on the expected turn count before admitting a Turn.
+func (s *Store) ValidateSwarmAdmissionTx(ctx context.Context, tx pgx.Tx, orgID, instanceID, peerID, expectedTurnCount string) error {
+	if !crypto.IsUUID(instanceID) || !crypto.IsUUID(peerID) {
+		return nil
+	}
+	var status string
+	var turnCount int
+	var swarmPaused bool
+	err := tx.QueryRow(ctx,
+		`SELECT p.status, p.turn_count, i.paused
+		 FROM swarm_peers p
+		 JOIN swarm_instances i ON i.id = p.instance_id
+		 WHERE p.id = $1::uuid AND p.instance_id = $2::uuid AND i.org_id = $3::uuid
+		   AND i.ended_at IS NULL
+		 FOR UPDATE OF p`,
+		peerID, instanceID, orgID,
+	).Scan(&status, &turnCount, &swarmPaused)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errConflict("swarm_peer_inactive", "swarm peer or instance is no longer active")
+	}
+	if err != nil {
+		return err
+	}
+	if swarmPaused || status != SwarmStatusWorking {
+		return errConflict("swarm_peer_paused", "swarm peer is paused or stopped")
+	}
+	if expectedTurnCount != "" {
+		if expected, pErr := strconv.Atoi(expectedTurnCount); pErr == nil && expected != turnCount {
+			return errConflict("swarm_turn_superseded", "swarm turn claim superseded")
+		}
+	}
+	return nil
+}
+
+// BindSwarmPeerChat binds an active working swarm peer to its internal execution
+// chat immediately before Turn admission so live inspection and first-turn MCP
+// tools resolve the peer from second zero.
+func (s *Store) BindSwarmPeerChat(ctx context.Context, orgID, instanceID, profileID, handle, chatID string) error {
+	if s == nil || s.pool == nil || !crypto.IsUUID(orgID) || !crypto.IsUUID(instanceID) || !crypto.IsUUID(profileID) || !crypto.IsUUID(chatID) {
+		return errForbidden("swarm peer unavailable")
+	}
+	tag, err := s.pool.Exec(ctx, `UPDATE swarm_peers p SET chat_id = $1, updated_at = now()
+		FROM swarm_instances i
+		WHERE p.instance_id = i.id AND i.id = $2::uuid AND i.org_id = $3::uuid
+		  AND p.profile_id = $4::uuid AND p.handle = $5
+		  AND p.status = 'working' AND NOT i.paused AND i.ended_at IS NULL
+		  AND (p.chat_id IS NULL OR p.chat_id = $1::uuid)`,
+		chatID, instanceID, orgID, profileID, handle)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errForbidden("swarm peer unavailable")
+	}
+	return nil
+}
+
+// ClearSwarmPeerAdmissionPending marks a claimed swarm peer's Turn as durably
+// admitted and advances its consumed post watermark only after admission succeeds.
+func (s *Store) ClearSwarmPeerAdmissionPending(ctx context.Context, peerID string, consumedSeq int64) error {
+	if s == nil || s.pool == nil || !crypto.IsUUID(peerID) {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE swarm_peers
+		SET admission_pending = FALSE,
+		    consumed = GREATEST(consumed, $2)
+		WHERE id = $1::uuid`,
+		peerID, consumedSeq,
+	)
+	return err
+}
+
+// BindSwarmPeerMachine records the Team Machine executing a swarm peer's
+// external-harness session so SwarmMonitor can probe live runner telemetry.
+func (s *Store) BindSwarmPeerMachine(ctx context.Context, orgID, peerID, chatID, machineID string) {
+	if s == nil || s.pool == nil || !crypto.IsUUID(orgID) || strings.TrimSpace(machineID) == "" {
+		return
+	}
+	machineID = strings.TrimSpace(machineID)
+	if crypto.IsUUID(peerID) {
+		_, _ = s.pool.Exec(ctx,
+			`UPDATE swarm_peers p SET machine_id = $2, updated_at = now()
+			 FROM swarm_instances i
+			 WHERE p.instance_id = i.id AND p.id = $1::uuid AND i.org_id = $3::uuid`,
+			peerID, machineID, orgID,
+		)
+		return
+	}
+	if crypto.IsUUID(chatID) {
+		_, _ = s.pool.Exec(ctx,
+			`UPDATE swarm_peers p SET machine_id = $2, updated_at = now()
+			 FROM swarm_instances i
+			 WHERE p.instance_id = i.id AND p.chat_id = $1::uuid AND i.org_id = $3::uuid`,
+			chatID, machineID, orgID,
+		)
+	}
 }
 
 // MarkSwarmPeerFailedIfWorking atomically marks a working peer failed if it is

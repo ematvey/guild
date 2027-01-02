@@ -25,6 +25,7 @@ import (
 	"guild.dev/server/assets"
 	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/bus"
+	"guild.dev/server/pkg/channels"
 	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/gateway"
@@ -99,6 +100,7 @@ func run(ctx context.Context) error {
 	defer unbindBus()
 
 	store := restateexec.NewPGStore(pool)
+	store.SwarmLifecycle = channels.NewStore(pool)
 	stops := restateexec.NewStopRegistry()
 	stopSub, err := restateexec.SubscribeTurnStops(natsBus, stops)
 	if err != nil {
@@ -150,6 +152,7 @@ func run(ctx context.Context) error {
 	if objectURL := baseURL("GUILD_S3_URL"); objectURL != "" {
 		objects = s3.NewClient(objectURL, os.Getenv("GUILD_S3_BUCKET"), os.Getenv("GUILD_S3_ACCESS_KEY_ID"), os.Getenv("GUILD_S3_SECRET_ACCESS_KEY"))
 		store.Objects = objects
+		store.Runtime.WithObjects(objects)
 		deps.HydrateAttachment = store.HydrateAttachment
 	}
 	spacesStore := spaces.NewStore(pool)

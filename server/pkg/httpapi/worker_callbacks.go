@@ -921,6 +921,10 @@ func isHeadlessExternalRun(ctx context.Context, pool *pgxpool.Pool, req restatee
 	return false
 }
 
+type swarmMachineBinder interface {
+	BindSwarmPeerMachine(ctx context.Context, orgID, peerID, chatID, machineID string)
+}
+
 func registerExternalHarnessCallbacks(
 	mux *http.ServeMux,
 	key string,
@@ -930,6 +934,7 @@ func registerExternalHarnessCallbacks(
 	execPolicy *machines.ExecPolicy,
 	natsBus *bus.Bus,
 	logger *slog.Logger,
+	swarmBinder swarmMachineBinder,
 ) func(ctx context.Context, chatID, turnID, text string) bool {
 	if logger == nil {
 		logger = slog.Default()
@@ -983,13 +988,8 @@ func registerExternalHarnessCallbacks(
 		if err != nil {
 			logger.Warn("persist chat_external_sessions failed", "chat_id", req.ChatID, "err", err)
 		}
-		if strings.TrimSpace(machineID) != "" {
-			_, _ = pool.Exec(ctx,
-				`UPDATE swarm_peers p SET machine_id = $2, updated_at = now()
-				 FROM swarm_instances i
-				 WHERE p.instance_id = i.id AND p.chat_id = $1::uuid AND i.org_id = $3::uuid`,
-				req.ChatID, strings.TrimSpace(machineID), req.OrgID,
-			)
+		if swarmBinder != nil && strings.TrimSpace(machineID) != "" {
+			swarmBinder.BindSwarmPeerMachine(ctx, req.OrgID, "", req.ChatID, strings.TrimSpace(machineID))
 		}
 	}
 
@@ -1444,31 +1444,12 @@ func registerExternalHarnessCallbacks(
 			return
 		}
 		defer releaseMachineSlot()
-		if pool != nil && strings.TrimSpace(machineID) != "" {
+		if swarmBinder != nil && strings.TrimSpace(machineID) != "" {
+			peerID := ""
 			if req.Metadata != nil {
-				if peerID := strings.TrimSpace(req.Metadata["swarm_peer_id"]); crypto.IsUUID(peerID) {
-					_, _ = pool.Exec(ctx,
-						`UPDATE swarm_peers p SET machine_id = $2, updated_at = now()
-						 FROM swarm_instances i
-						 WHERE p.instance_id = i.id AND p.id = $1::uuid AND i.org_id = $3::uuid`,
-						peerID, strings.TrimSpace(machineID), req.OrgID,
-					)
-				} else if crypto.IsUUID(req.ChatID) {
-					_, _ = pool.Exec(ctx,
-						`UPDATE swarm_peers p SET machine_id = $2, updated_at = now()
-						 FROM swarm_instances i
-						 WHERE p.instance_id = i.id AND p.chat_id = $1::uuid AND i.org_id = $3::uuid`,
-						req.ChatID, strings.TrimSpace(machineID), req.OrgID,
-					)
-				}
-			} else if crypto.IsUUID(req.ChatID) {
-				_, _ = pool.Exec(ctx,
-					`UPDATE swarm_peers p SET machine_id = $2, updated_at = now()
-					 FROM swarm_instances i
-					 WHERE p.instance_id = i.id AND p.chat_id = $1::uuid AND i.org_id = $3::uuid`,
-					req.ChatID, strings.TrimSpace(machineID), req.OrgID,
-				)
+				peerID = strings.TrimSpace(req.Metadata["swarm_peer_id"])
 			}
+			swarmBinder.BindSwarmPeerMachine(ctx, req.OrgID, peerID, req.ChatID, strings.TrimSpace(machineID))
 		}
 
 		requestID := crypto.UUIDv7()

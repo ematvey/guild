@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -29,12 +28,22 @@ import (
 	"guild.dev/server/pkg/threads"
 )
 
+// SwarmTurnLifecycle keeps swarm_peers and swarm_instances SQL ownership inside
+// pkg/channels while allowing restateexec to validate admission and bind
+// execution threads through a narrow domain boundary.
+type SwarmTurnLifecycle interface {
+	ValidateSwarmAdmissionTx(ctx context.Context, tx pgx.Tx, orgID, instanceID, peerID, expectedTurnCount string) error
+	BindSwarmPeerChat(ctx context.Context, orgID, instanceID, profileID, handle, chatID string) error
+	ClearSwarmPeerAdmissionPending(ctx context.Context, peerID string, consumedSeq int64) error
+}
+
 type PGStore struct {
-	Objects      s3.Store
-	Pool         *pgxpool.Pool
-	Runtime      *runtime.Store
-	Threads      *threads.Store
-	RoutineStore *routines.Store
+	Objects        s3.Store
+	Pool           *pgxpool.Pool
+	Runtime        *runtime.Store
+	Threads        *threads.Store
+	RoutineStore   *routines.Store
+	SwarmLifecycle SwarmTurnLifecycle
 }
 
 func NewPGStore(pool *pgxpool.Pool) *PGStore {
@@ -641,8 +650,8 @@ func (s *PGStore) prepareAdmit(ctx context.Context, in SubmitRequest) (runtime.R
 	}, in, nil
 }
 
-func validateSwarmAdmissionTx(ctx context.Context, tx pgx.Tx, in SubmitRequest) error {
-	if in.Metadata == nil {
+func (s *PGStore) validateSwarmAdmissionTx(ctx context.Context, tx pgx.Tx, in SubmitRequest) error {
+	if s.SwarmLifecycle == nil || in.Metadata == nil {
 		return nil
 	}
 	instanceID := strings.TrimSpace(in.Metadata["swarm_instance_id"])
@@ -650,31 +659,13 @@ func validateSwarmAdmissionTx(ctx context.Context, tx pgx.Tx, in SubmitRequest) 
 	if !crypto.IsUUID(instanceID) || !crypto.IsUUID(peerID) {
 		return nil
 	}
-	var status string
-	var turnCount int
-	var swarmPaused bool
-	err := tx.QueryRow(ctx,
-		`SELECT p.status, p.turn_count, i.paused
-		 FROM swarm_peers p
-		 JOIN swarm_instances i ON i.id = p.instance_id
-		 WHERE p.id = $1::uuid AND p.instance_id = $2::uuid AND i.org_id = $3::uuid
-		   AND i.ended_at IS NULL
-		 FOR UPDATE OF p`,
-		peerID, instanceID, in.OrgID,
-	).Scan(&status, &turnCount, &swarmPaused)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return badRequest("swarm peer or instance is no longer active", 409)
-	}
+	err := s.SwarmLifecycle.ValidateSwarmAdmissionTx(ctx, tx, in.OrgID, instanceID, peerID, strings.TrimSpace(in.Metadata["swarm_turn_count"]))
 	if err != nil {
-		return err
-	}
-	if swarmPaused || status != "working" {
-		return badRequest("swarm peer is paused or stopped", 409)
-	}
-	if expectedStr := strings.TrimSpace(in.Metadata["swarm_turn_count"]); expectedStr != "" {
-		if expected, pErr := strconv.Atoi(expectedStr); pErr == nil && expected != turnCount {
-			return badRequest("swarm turn claim superseded", 409)
+		var api interface{ HTTPStatus() int }
+		if errors.As(err, &api) {
+			return restate.ToTerminalError(err, restate.WithErrorCode(restate.Code(api.HTTPStatus())))
 		}
+		return err
 	}
 	return nil
 }
@@ -686,7 +677,7 @@ func (s *PGStore) Admit(ctx context.Context, in SubmitRequest) (threads.TurnComm
 	}
 	var out threads.TurnCommand
 	err = db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
-		if err := validateSwarmAdmissionTx(ctx, tx, in); err != nil {
+		if err := s.validateSwarmAdmissionTx(ctx, tx, in); err != nil {
 			return err
 		}
 		cmd, _, _, err := runtime.AcceptRuntimeTurnCommandTx(ctx, tx, rtIn)
@@ -715,7 +706,7 @@ func (s *PGStore) AdmitAndStart(ctx context.Context, in SubmitRequest, invocatio
 	var out threads.TurnCommand
 	var started bool
 	err = db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
-		if err := validateSwarmAdmissionTx(ctx, tx, in); err != nil {
+		if err := s.validateSwarmAdmissionTx(ctx, tx, in); err != nil {
 			return err
 		}
 		cmd, _, _, err := runtime.AcceptRuntimeTurnCommandTx(ctx, tx, rtIn)

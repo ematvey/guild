@@ -88,13 +88,16 @@ func (s *Store) UpdateReviewedMemory(ctx context.Context, orgID, profileID, file
 	var f AgentMemoryFile
 	err = s.pool.QueryRow(ctx, `UPDATE agent_memory_files SET content=$6,updated_by='user',updated_at=clock_timestamp()
  WHERE org_id=$1 AND profile_id=$2 AND id=$3 AND path=$4 AND updated_at=$5
- RETURNING id::text,org_id::text,profile_id::text,path,title,content,updated_by,created_at,updated_at`,
-		orgID, profileID, fileID, path, expected, content).Scan(&f.ID, &f.OrgID, &f.ProfileID, &f.Path, &f.Title, &f.Content, &f.UpdatedBy, &f.CreatedAt, &f.UpdatedAt)
+ RETURNING id::text,org_id::text,profile_id::text,path,title,content,revision,updated_by,created_at,updated_at`,
+		orgID, profileID, fileID, path, expected, content).Scan(&f.ID, &f.OrgID, &f.ProfileID, &f.Path, &f.Title, &f.Content, &f.Revision, &f.UpdatedBy, &f.CreatedAt, &f.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrConflict("memory_changed", "The note changed. Review the latest version before saving.")
 	}
 	if err != nil {
 		return nil, err
+	}
+	if rev := s.bestEffortCommitProfileMemoryGit(ctx, f.OrgID, f.ProfileID, "user", "Review "+f.Path, map[string]string{f.Path: f.Content}, nil); rev != "" {
+		f.Revision = rev
 	}
 	notifyProfileMemorySync(ctx, s.pool, f.OrgID, f.ProfileID)
 	return &f, nil

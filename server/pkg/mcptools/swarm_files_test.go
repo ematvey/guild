@@ -111,7 +111,7 @@ func TestSwarmFiles(t *testing.T) {
 
 	call := func(ok bool, args map[string]any) map[string]any {
 		t.Helper()
-		result := callRPC("tools/call", map[string]any{"name": "swarm_files", "arguments": args})["result"].(map[string]any)
+		result := callRPC("tools/call", map[string]any{"name": "swarm_memory", "arguments": args})["result"].(map[string]any)
 		if result["isError"] == ok {
 			t.Fatalf("unexpected result %+v", result)
 		}
@@ -159,6 +159,34 @@ func TestSwarmFiles(t *testing.T) {
 		t.Fatal(got)
 	}
 	call(false, write)
+	// Concurrent writes to distinct files compose cleanly via lock-free optimistic CAS.
+	disjointErrs := make(chan error, 2)
+	for _, tc := range []struct {
+		chat string
+		path string
+		body string
+	}{
+		{chat: chatID, path: "notes-a.md", body: "alpha"},
+		{chat: peer, path: "notes-b.md", body: "beta"},
+	} {
+		tc := tc
+		go func() {
+			_, err := service.Apply(ctx, orgID, aliceID, tc.chat, profileID, gitmemory.Request{
+				Action: "publish", Path: tc.path, Content: &tc.body,
+			})
+			disjointErrs <- err
+		}()
+	}
+	if err1, err2 := <-disjointErrs, <-disjointErrs; err1 != nil || err2 != nil {
+		t.Fatalf("expected concurrent distinct-file writes to compose via CAS, got %v and %v", err1, err2)
+	}
+	if gotA := call(true, map[string]any{"action": "read", "path": "notes-a.md"}); gotA["content"] != "alpha" {
+		t.Fatalf("notes-a.md missing after concurrent CAS: %+v", gotA)
+	}
+	if gotB := call(true, map[string]any{"action": "read", "path": "notes-b.md"}); gotB["content"] != "beta" {
+		t.Fatalf("notes-b.md missing after concurrent CAS: %+v", gotB)
+	}
+
 	// Race two edits based on the same read. Only one may advance main.
 	results := make(chan error, 2)
 	for _, id := range []string{chatID, peer} {

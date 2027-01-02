@@ -618,7 +618,7 @@ func NewApp(
 		}
 	}
 
-	rtStore := runtime.NewStore(pool)
+	rtStore := runtime.NewStore(pool).WithObjects(objects)
 	rtActorAuth := runtime.NewActorAuthenticator(actorVerifier, rtStore)
 	actorAuth := opt.actorAuth
 	if actorAuth == nil {
@@ -648,6 +648,9 @@ func NewApp(
 		if adapter.Store == nil {
 			adapter.Store = restateexec.NewPGStore(pool)
 			adapter.Store.Threads, adapter.Store.Runtime, adapter.Store.RoutineStore = threadsStore, rtStore, routinesStore
+		}
+		if adapter.Store.SwarmLifecycle == nil {
+			adapter.Store.SwarmLifecycle = channelsStore
 		}
 		if adapter.LiveView == nil {
 			adapter.LiveView = func(chatID string) threads.LiveBuffers {
@@ -762,7 +765,7 @@ func NewApp(
 			func(machineID string) bool {
 				return liveHub != nil && liveHub.MachineOnline(machineID)
 			},
-		)
+		).WithHostedTurnLookup(channelsStore)
 		swarmMonitor = channels.NewSwarmMonitor(channelsStore, prober, channelDispatcher, logger)
 	}
 
@@ -1368,7 +1371,7 @@ func NewApp(
 			clientToolTimeout = time.Duration(cfg.ClientToolTimeoutMs) * time.Millisecond
 		}
 		registerWorkerCallbacks(internalMux, internalKey, adapter.Ingress, pool, authStore, rtStore, machineTools, mcpToolsHandler, pushNotifier, logger, skillsSvc, projectsStore, mcpAgg, clientToolTimeout, dispatchWG, opt.bus)
-		adapter.TrySteerExternal = registerExternalHarnessCallbacks(internalMux, internalKey, cfg.APIURL, pool, liveHub, execPol, opt.bus, logger)
+		adapter.TrySteerExternal = registerExternalHarnessCallbacks(internalMux, internalKey, cfg.APIURL, pool, liveHub, execPol, opt.bus, logger, channelsStore)
 	}
 	root := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/internal/") {
@@ -1524,7 +1527,7 @@ func (a *App) Start(ctx context.Context) error {
 		a.bgWG.Add(1)
 		go func() {
 			defer a.bgWG.Done()
-			files := channels.SwarmWorkspace{Pool: a.Pool, Objects: a.Objects}
+			files := channels.SwarmWorkspace{Pool: a.Pool, Objects: a.Objects, CollectGrace: 5 * time.Minute}
 			for {
 				if err := files.Collect(bgCtx); err != nil && bgCtx.Err() == nil {
 					a.logger.Warn("collect swarm archives", "err", err)
@@ -2219,7 +2222,7 @@ var builtinOrchestrationGuildTools = []string{
 	"swarm_read",
 	"swarm_roster",
 	"swarm_add_peer",
-	"swarm_files",
+	"swarm_memory",
 	"swarm_channel",
 }
 

@@ -480,19 +480,6 @@ func mergeExternalSessionOptions(prevOpts, nextOpts json.RawMessage, instruction
 	return out
 }
 
-const externalHarnessNoSubagentsGuardrail = "System note: Native harness subagents are disabled and must never be invoked. Coordinate with existing teammates through swarm_post. Any participant can add a teammate via Guild's `swarm_add_peer` MCP tool."
-
-func injectExternalHarnessGuardrail(prompt string) string {
-	trimmed := strings.TrimSpace(prompt)
-	if trimmed == "" {
-		return externalHarnessNoSubagentsGuardrail
-	}
-	if strings.Contains(trimmed, externalHarnessNoSubagentsGuardrail) {
-		return prompt
-	}
-	return trimmed + "\n\n" + externalHarnessNoSubagentsGuardrail
-}
-
 func buildExternalHarnessPrompt(userText, systemPrompt, resumeSessionID string) string {
 	prompt := userText
 	if strings.TrimSpace(resumeSessionID) == "" {
@@ -504,7 +491,7 @@ func buildExternalHarnessPrompt(userText, systemPrompt, resumeSessionID string) 
 			}
 		}
 	}
-	return injectExternalHarnessGuardrail(prompt)
+	return prompt
 }
 
 // buildExternalHarnessFallbackPrompt constructs a self-contained prompt with
@@ -543,7 +530,7 @@ func buildExternalHarnessFallbackPrompt(userText, systemPrompt string, history [
 	if u := strings.TrimSpace(userText); u != "" {
 		b.WriteString(u)
 	}
-	return injectExternalHarnessGuardrail(b.String())
+	return b.String()
 }
 
 // runExternalHarness executes a Turn on an external ACP harness (agy, claude,

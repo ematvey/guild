@@ -19,6 +19,7 @@ import (
 
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/s3"
 	"guild.dev/server/pkg/substrate"
 	"guild.dev/server/pkg/threads"
 )
@@ -28,12 +29,22 @@ var reRuntimeSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 // Store manages PostgreSQL persistence for Harnesses, Profiles, Actor bindings,
 // Subagent runs, Dispatch approvals, and runtime-neutral Turn command state.
 type Store struct {
-	pool *pgxpool.Pool
+	pool    *pgxpool.Pool
+	objects s3.Store
 }
 
 // NewStore creates a runtime Store backed by pool.
 func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
+}
+
+// WithObjects attaches object storage so profile memory commits into the
+// unified memory_repos Git store via pkg/gitmemory.
+func (s *Store) WithObjects(objects s3.Store) *Store {
+	if s != nil {
+		s.objects = objects
+	}
+	return s
 }
 
 // Pool exposes the underlying pgxpool for coordinated transactions.
@@ -799,6 +810,7 @@ func (s *Store) upsertProfile(ctx context.Context, outer pgx.Tx, in ProfileRow) 
 	}
 
 	var out *ProfileRow
+	seededMemory := false
 	save := func(tx pgx.Tx) error {
 		var harnessEnabled bool
 		hErr := tx.QueryRow(ctx,
@@ -972,7 +984,7 @@ func (s *Store) upsertProfile(ctx context.Context, outer pgx.Tx, in ProfileRow) 
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `
+		if tag, err := tx.Exec(ctx, `
 			INSERT INTO agent_memory_files (id, org_id, profile_id, path, title, content, updated_by)
 			VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7)
 			ON CONFLICT (profile_id, path) DO NOTHING
@@ -984,6 +996,8 @@ func (s *Store) upsertProfile(ctx context.Context, outer pgx.Tx, in ProfileRow) 
 			"system",
 		); err != nil {
 			return err
+		} else if tag.RowsAffected() > 0 {
+			seededMemory = true
 		}
 		notifyPayload, _ := json.Marshal(map[string]string{"org_id": in.OrgID})
 		if in.SwarmID != nil {
@@ -998,6 +1012,9 @@ func (s *Store) upsertProfile(ctx context.Context, outer pgx.Tx, in ProfileRow) 
 	}
 	if err != nil {
 		return nil, err
+	}
+	if outer == nil && seededMemory && out != nil && s.objects != nil {
+		s.bestEffortCommitProfileMemoryGit(ctx, out.OrgID, out.ID, "system", "Initialize profile memory", nil, nil)
 	}
 	return out, nil
 }

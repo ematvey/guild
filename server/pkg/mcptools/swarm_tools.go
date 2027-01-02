@@ -28,7 +28,7 @@ func swarmToolDefinitions() []toolDefinition {
 	return []toolDefinition{
 		{
 			Name:        "swarm_post",
-			Description: "Active swarm only. Post to your swarm conversation. Choose exactly one audience: recipients (nonempty list of peer handles), broadcast=true (everyone), or to_handle (private DM). Targeted and broadcast posts are visible to humans; body mentions do not route delivery.",
+			Description: "Active swarm only. Post to your swarm conversation. Mention peers with @handle in the body (or pass explicit recipients) to wake them, set broadcast=true to wake everyone, or set to_handle for a private DM. All room posts stay visible in shared room history; addressing controls who wakes up.",
 			InputSchema: map[string]any{
 				"type":                 "object",
 				"required":             []string{"body"},

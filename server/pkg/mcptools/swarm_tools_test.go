@@ -156,6 +156,9 @@ func TestUnifiedSwarmMCPToolsInstanceBound(t *testing.T) {
 			t.Fatalf("expected tool %q in tools/list", want)
 		}
 	}
+	if toolNames["swarm_files"] {
+		t.Fatalf("retired tool name swarm_files must not be advertised")
+	}
 	for _, retired := range []string{"task_swarm_assignment", "task_swarm_roster", "task_swarm_spawn_worker", "task_swarm_post", "task_swarm_read", "task_swarm_set_status"} {
 		if toolNames[retired] {
 			t.Fatalf("retired tool %q must not be advertised", retired)
@@ -201,7 +204,23 @@ func TestUnifiedSwarmMCPToolsInstanceBound(t *testing.T) {
 		t.Fatal("expected swarm_post to notify dispatcher")
 	}
 
-	// 4. Private DM via swarm_post(to_handle) is visible to sender & recipient when include_dms=true.
+	// 4. Unified @mention addressing in swarm_post without explicit recipients.
+	mentionRes := callRPC("tools/call", map[string]any{
+		"name": "swarm_post",
+		"arguments": map[string]any{
+			"body": fmt.Sprintf("@%s please double check the latency histogram.", peerB.Handle),
+		},
+	})["result"].(map[string]any)
+	if mentionRes["isError"] == true {
+		t.Fatalf("swarm_post @mention error: %+v", mentionRes)
+	}
+	mentionPost := mentionRes["structuredContent"].(map[string]any)["post"].(map[string]any)
+	addressedRaw, _ := mentionPost["addressed_handles"].([]any)
+	if len(addressedRaw) != 1 || addressedRaw[0] != peerB.Handle {
+		t.Fatalf("expected body @mention to address %s, got %+v", peerB.Handle, mentionPost)
+	}
+
+	// 5. Private DM via swarm_post(to_handle) is visible to sender & recipient when include_dms=true.
 	dmRes := callRPC("tools/call", map[string]any{
 		"name": "swarm_post",
 		"arguments": map[string]any{
@@ -220,9 +239,52 @@ func TestUnifiedSwarmMCPToolsInstanceBound(t *testing.T) {
 		t.Fatalf("swarm_read error: %+v", readRes)
 	}
 	posts := readRes["structuredContent"].(map[string]any)["posts"].([]any)
-	if len(posts) < 3 {
-		t.Fatalf("expected opening + public post + DM in swarm_read, got %d", len(posts))
+	if len(posts) < 4 {
+		t.Fatalf("expected opening + targeted post + mention post + DM in swarm_read, got %d", len(posts))
 	}
+
+	// 6. Full room history visibility: a third peer sees room posts targeted at peerB,
+	// but does NOT see private DMs between peerA and peerB.
+	thirdChat := crypto.UUIDv7()
+	mustExec(`INSERT INTO chats (id, org_id, user_id, title, internal) VALUES ($1, $2, $3, 'third', true)`, thirdChat, orgID, aliceID)
+	thirdPeer, err := chStore.AddSwarmPeer(ctx, orgID, instID, channels.AddSwarmPeerInput{
+		ProfileID: sw.ParticipantProfileIDs[0],
+		Handle:    "observer-1",
+	})
+	if err != nil {
+		t.Fatalf("AddSwarmPeer observer-1: %v", err)
+	}
+	mustExec(`UPDATE swarm_peers SET chat_id = $1, status = 'working', running = true WHERE id = $2`, thirdChat, thirdPeer.ID)
+	activeChat = thirdChat
+	activeProfile = thirdPeer.ProfileID
+	obsRead := callRPC("tools/call", map[string]any{
+		"name":      "swarm_read",
+		"arguments": map[string]any{"include_dms": true},
+	})["result"].(map[string]any)
+	if obsRead["isError"] == true {
+		t.Fatalf("observer swarm_read error: %+v", obsRead)
+	}
+	obsPosts := obsRead["structuredContent"].(map[string]any)["posts"].([]any)
+	sawTargeted := false
+	sawDM := false
+	for _, raw := range obsPosts {
+		m := raw.(map[string]any)
+		body, _ := m["body"].(string)
+		if body == "Baseline numbers are ready." {
+			sawTargeted = true
+		}
+		if body == "Side note for you only." {
+			sawDM = true
+		}
+	}
+	if !sawTargeted {
+		t.Fatalf("expected third peer to see public room post addressed to another peer; posts=%+v", obsPosts)
+	}
+	if sawDM {
+		t.Fatalf("third peer must not see private DM between peerA and peerB")
+	}
+	activeChat = peerAChat
+	activeProfile = peerA.ProfileID
 
 	// 5. swarm_add_peer adds a new participant to the active swarm instance without task_id.
 	addRes := callRPC("tools/call", map[string]any{

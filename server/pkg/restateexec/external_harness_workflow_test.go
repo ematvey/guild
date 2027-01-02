@@ -2,7 +2,6 @@ package restateexec
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -15,32 +14,28 @@ func TestBuildExternalHarnessPromptSystemPromptInjection(t *testing.T) {
 
 	t.Run("injects system instructions on new session", func(t *testing.T) {
 		got := buildExternalHarnessPrompt(userPrompt, sysPrompt, "")
-		wantPrefix := "<system_instructions>\n" + sysPrompt + "\n</system_instructions>\n\n" + userPrompt
-		require.True(t, strings.HasPrefix(got, wantPrefix), "expected prompt to start with system instructions + user text, got:\n%s", got)
-		require.Contains(t, got, externalHarnessNoSubagentsGuardrail)
-		require.True(t, strings.HasSuffix(got, externalHarnessNoSubagentsGuardrail))
+		want := "<system_instructions>\n" + sysPrompt + "\n</system_instructions>\n\n" + userPrompt
+		require.Equal(t, want, got)
+		require.NotContains(t, got, "Native harness subagents are disabled")
 	})
 
 	t.Run("does not duplicate system instructions when resuming session", func(t *testing.T) {
 		got := buildExternalHarnessPrompt(userPrompt, sysPrompt, "acp-session-123")
 		require.NotContains(t, got, "<system_instructions>")
 		require.NotContains(t, got, sysPrompt)
-		require.True(t, strings.HasPrefix(got, userPrompt))
-		require.Contains(t, got, externalHarnessNoSubagentsGuardrail)
+		require.Equal(t, userPrompt, got)
 	})
 
 	t.Run("omits system instructions block when system prompt is blank", func(t *testing.T) {
 		got := buildExternalHarnessPrompt(userPrompt, "   \n\t  ", "")
 		require.NotContains(t, got, "<system_instructions>")
-		require.True(t, strings.HasPrefix(got, userPrompt))
-		require.Contains(t, got, externalHarnessNoSubagentsGuardrail)
+		require.Equal(t, userPrompt, got)
 	})
 
 	t.Run("handles empty user text with system prompt on new session", func(t *testing.T) {
 		got := buildExternalHarnessPrompt("   ", sysPrompt, "")
-		wantPrefix := "<system_instructions>\n" + sysPrompt + "\n</system_instructions>"
-		require.True(t, strings.HasPrefix(got, wantPrefix))
-		require.Contains(t, got, externalHarnessNoSubagentsGuardrail)
+		want := "<system_instructions>\n" + sysPrompt + "\n</system_instructions>"
+		require.Equal(t, want, got)
 	})
 }
 
@@ -164,7 +159,6 @@ func TestExecuteExternalHarnessStepEmitsLangfuseTrace(t *testing.T) {
 		require.Equal(t, "gemini-2.5-pro", tr.ResponseModel)
 		require.Equal(t, fullPrompt, tr.Prompt)
 		require.Contains(t, tr.Prompt, "<system_instructions>\n"+sysPrompt+"\n</system_instructions>")
-		require.Contains(t, tr.Prompt, externalHarnessNoSubagentsGuardrail)
 		require.Equal(t, sysPrompt, tr.SystemPrompt)
 		require.Equal(t, "All nodes are healthy.", tr.ResponseText)
 		require.Equal(t, "Checking df output across nodes.", tr.Thinking)

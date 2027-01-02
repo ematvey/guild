@@ -202,23 +202,13 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 		}
 	}
 	// Bind the execution thread immediately before admission so live UI clicks
-	// and first-turn MCP tools (swarm_post, swarm_files, swarm_channel, etc.)
+	// and first-turn MCP tools (swarm_post, swarm_memory, swarm_channel, etc.)
 	// resolve the peer-to-chat binding from second 0.
 	if isInternalRun && metadata != nil && crypto.IsUUID(chat) {
 		boundPeer := false
-		if instance := strings.TrimSpace(metadata["swarm_instance_id"]); crypto.IsUUID(instance) {
-			tag, err := a.Store.Pool.Exec(ctx, `UPDATE swarm_peers p SET chat_id = $1, updated_at = now()
-                FROM swarm_instances i
-                WHERE p.instance_id = i.id AND i.id = $2::uuid AND i.org_id = $3::uuid
-                  AND p.profile_id = $4::uuid AND p.handle = $5
-                  AND p.status = 'working' AND NOT i.paused AND i.ended_at IS NULL
-                  AND (p.chat_id IS NULL OR p.chat_id = $1::uuid)`,
-				chat, instance, org, profile.ID, metadata["swarm_handle"])
-			if err != nil {
+		if instance := strings.TrimSpace(metadata["swarm_instance_id"]); crypto.IsUUID(instance) && a.Store != nil && a.Store.SwarmLifecycle != nil {
+			if err := a.Store.SwarmLifecycle.BindSwarmPeerChat(ctx, org, instance, profile.ID, metadata["swarm_handle"], chat); err != nil {
 				return nil, nil, err
-			}
-			if tag.RowsAffected() != 1 {
-				return nil, nil, runtime.ErrForbidden("swarm peer unavailable")
 			}
 			boundPeer = true
 		}
@@ -347,12 +337,15 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 	if err != nil {
 		return nil, nil, apiError(err)
 	}
-	if metadata != nil && a.Store != nil && a.Store.Pool != nil {
+	if metadata != nil && a.Store != nil && a.Store.SwarmLifecycle != nil {
 		if peerID := strings.TrimSpace(metadata["swarm_peer_id"]); crypto.IsUUID(peerID) {
-			_, _ = a.Store.Pool.Exec(ctx,
-				`UPDATE swarm_peers SET admission_pending = FALSE WHERE id = $1::uuid`,
-				peerID,
-			)
+			var consumedSeq int64
+			if rawSeq := strings.TrimSpace(metadata["swarm_consumed_seq"]); rawSeq != "" {
+				if parsed, pErr := strconv.ParseInt(rawSeq, 10, 64); pErr == nil && parsed > 0 {
+					consumedSeq = parsed
+				}
+			}
+			_ = a.Store.SwarmLifecycle.ClearSwarmPeerAdmissionPending(ctx, peerID, consumedSeq)
 		}
 	}
 	return &command, profile, nil
