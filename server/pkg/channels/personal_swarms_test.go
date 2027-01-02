@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"guild.dev/server/pkg/channels"
@@ -17,16 +18,16 @@ import (
 )
 
 type noopSwarmDispatcher struct {
-	runCalls     int
-	deliverCalls int
+	runCalls     atomic.Int64
+	deliverCalls atomic.Int64
 }
 
 func (d *noopSwarmDispatcher) RunPendingPeers(_, _ string) {
-	d.runCalls++
+	d.runCalls.Add(1)
 }
 
 func (d *noopSwarmDispatcher) DeliverLivePeerPost(_ context.Context, _, _ string, _ channels.SwarmPost) {
-	d.deliverCalls++
+	d.deliverCalls.Add(1)
 }
 
 func TestPersonalSwarmsLifecyclePrivacyAndMCP(t *testing.T) {
