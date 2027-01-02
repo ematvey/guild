@@ -58,38 +58,42 @@ type MachineRoot struct {
 
 // MachineRow represents one durable paired-Machine registry record.
 type MachineRow struct {
-	MachineID           string        `json:"machine_id"`
-	OrgID               string        `json:"org_id"`
-	UserID              string        `json:"user_id"`
-	Label               *string       `json:"label"`
-	DeviceName          *string       `json:"device_name"`
-	HardwareFingerprint *string       `json:"hardware_fingerprint"`
-	OS                  *string       `json:"os"`
-	OSVersion           *string       `json:"os_version"`
-	AppVersion          *string       `json:"app_version"`
-	LastIP              *string       `json:"last_ip"`
-	FirstConnectedAt    string        `json:"first_connected_at"`
-	LastConnectedAt     string        `json:"last_connected_at"`
-	LastSeenAt          string        `json:"last_seen_at"`
-	RePairedAt          *string       `json:"re_paired_at"`
-	Online              bool          `json:"online"`
-	Roots               []MachineRoot `json:"roots,omitempty"`
+	MachineID           string          `json:"machine_id"`
+	OrgID               string          `json:"org_id"`
+	UserID              string          `json:"user_id"`
+	Label               *string         `json:"label"`
+	DeviceName          *string         `json:"device_name"`
+	HardwareFingerprint *string         `json:"hardware_fingerprint"`
+	OS                  *string         `json:"os"`
+	OSVersion           *string         `json:"os_version"`
+	AppVersion          *string         `json:"app_version"`
+	LastIP              *string         `json:"last_ip"`
+	FirstConnectedAt    string          `json:"first_connected_at"`
+	LastConnectedAt     string          `json:"last_connected_at"`
+	LastSeenAt          string          `json:"last_seen_at"`
+	RePairedAt          *string         `json:"re_paired_at"`
+	Online              bool            `json:"online"`
+	Roots               []MachineRoot   `json:"roots,omitempty"`
+	Harnesses           []HarnessHealth `json:"harnesses,omitempty"`
+	TelemetryUpdatedAt  *string         `json:"telemetry_updated_at,omitempty"`
 }
 
 // MachineInfo is the wire representation matching protocol/rest.schema.json#/$defs/MachineInfo.
 type MachineInfo struct {
-	MachineID        string        `json:"machine_id"`
-	Name             string        `json:"name"`
-	DeviceName       string        `json:"device_name,omitempty"`
-	OS               string        `json:"os,omitempty"`
-	OSVersion        string        `json:"os_version,omitempty"`
-	AppVersion       string        `json:"app_version,omitempty"`
-	LastIP           string        `json:"last_ip,omitempty"`
-	FirstConnectedAt string        `json:"first_connected_at"`
-	LastConnectedAt  string        `json:"last_connected_at"`
-	LastSeenAt       string        `json:"last_seen_at"`
-	Connected        bool          `json:"connected"`
-	Roots            []MachineRoot `json:"roots,omitempty"`
+	MachineID          string          `json:"machine_id"`
+	Name               string          `json:"name"`
+	DeviceName         string          `json:"device_name,omitempty"`
+	OS                 string          `json:"os,omitempty"`
+	OSVersion          string          `json:"os_version,omitempty"`
+	AppVersion         string          `json:"app_version,omitempty"`
+	LastIP             string          `json:"last_ip,omitempty"`
+	FirstConnectedAt   string          `json:"first_connected_at"`
+	LastConnectedAt    string          `json:"last_connected_at"`
+	LastSeenAt         string          `json:"last_seen_at"`
+	Connected          bool            `json:"connected"`
+	Roots              []MachineRoot   `json:"roots,omitempty"`
+	Harnesses          []HarnessHealth `json:"harnesses,omitempty"`
+	TelemetryUpdatedAt string          `json:"telemetry_updated_at,omitempty"`
 }
 
 // ToInfo projects a durable MachineRow into the wire MachineInfo contract.
@@ -125,6 +129,12 @@ func (r MachineRow) ToInfo() MachineInfo {
 	}
 	if len(r.Roots) > 0 {
 		info.Roots = r.Roots
+	}
+	if len(r.Harnesses) > 0 {
+		info.Harnesses = r.Harnesses
+	}
+	if r.TelemetryUpdatedAt != nil && *r.TelemetryUpdatedAt != "" {
+		info.TelemetryUpdatedAt = *r.TelemetryUpdatedAt
 	}
 	return info
 }
@@ -188,17 +198,20 @@ func NewStore(pool *pgxpool.Pool) *Store {
 const machineSelectColumns = `
 	machine_id, org_id::text, COALESCE(user_id::text, ''), label, device_name, hardware_fingerprint,
 	os, os_version, app_version, last_ip,
-	first_connected_at, last_connected_at, last_seen_at, re_paired_at
+	first_connected_at, last_connected_at, last_seen_at, re_paired_at,
+	COALESCE(harness_status_json, '[]'::jsonb), telemetry_updated_at
 `
 
 func scanMachine(row pgx.Row) (*MachineRow, error) {
 	var m MachineRow
 	var firstConn, lastConn, lastSeen time.Time
-	var rePaired *time.Time
+	var rePaired, telUpdated *time.Time
+	var harRaw []byte
 	err := row.Scan(
 		&m.MachineID, &m.OrgID, &m.UserID, &m.Label, &m.DeviceName, &m.HardwareFingerprint,
 		&m.OS, &m.OSVersion, &m.AppVersion, &m.LastIP,
 		&firstConn, &lastConn, &lastSeen, &rePaired,
+		&harRaw, &telUpdated,
 	)
 	if err != nil {
 		return nil, err
@@ -209,6 +222,13 @@ func scanMachine(row pgx.Row) (*MachineRow, error) {
 	if rePaired != nil {
 		s := rePaired.UTC().Format(time.RFC3339Nano)
 		m.RePairedAt = &s
+	}
+	if len(harRaw) > 0 && string(harRaw) != "null" {
+		_ = json.Unmarshal(harRaw, &m.Harnesses)
+	}
+	if telUpdated != nil {
+		s := telUpdated.UTC().Format(time.RFC3339Nano)
+		m.TelemetryUpdatedAt = &s
 	}
 	return &m, nil
 }

@@ -939,9 +939,6 @@ func serve(cfg runnerConfig) error {
 	defer ticker.Stop()
 
 	reportOnce := func() {
-		if cfg.Personal {
-			return
-		}
 		tel := machines.MachineTelemetry{
 			GPUs:             probeGPUs(ctx),
 			Disks:            probeDisks(cfg.DiskMounts),

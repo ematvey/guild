@@ -871,6 +871,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
                 />
                 <FadeText className="min-w-0 flex-1 whitespace-nowrap">{run.slug}</FadeText>
                 <span className="shrink-0 text-xs text-muted-foreground">
+                  {run.personal ? "Personal · " : ""}
                   {run.working ? run.working + " working" : run.idle}
                 </span>
               </button>
@@ -978,6 +979,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
                     aria-hidden="true"
                   />
                   <FadeText className="min-w-0 flex-1 whitespace-nowrap">{swarm.label}</FadeText>
+                  {swarm.personal && <span className="shrink-0 text-xs text-muted-foreground">Personal</span>}
                 </button>
               );
             })

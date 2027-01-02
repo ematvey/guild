@@ -226,7 +226,7 @@ function bumpParentReplyStats(
 
 function sanitizeChannelUnread(ch: ChannelSummary): ChannelSummary {
   if (ch.unread_count <= 0) return ch;
-  const hasLocalRead = Object.prototype.hasOwnProperty.call(localReadSeqByChannel, ch.id);
+  const hasLocalRead = Object.hasOwn(localReadSeqByChannel, ch.id);
   if (ch.id === activeChannelId || (hasLocalRead && localReadSeqByChannel[ch.id] >= ch.last_seq)) {
     return { ...ch, unread_count: 0 };
   }

@@ -98,6 +98,7 @@ func IsBuiltinOrchestrationTool(server, tool string) bool {
 	}
 	return strings.HasPrefix(tool, "channel_task_") ||
 		strings.HasPrefix(tool, "channel_tasks_") ||
+		strings.HasPrefix(tool, "swarm_") ||
 		strings.HasPrefix(tool, "task_swarm_") ||
 		strings.HasPrefix(tool, "channel_board_")
 }

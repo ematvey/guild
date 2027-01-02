@@ -303,10 +303,16 @@ func channelTaskToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "list_swarms",
-			Description: "List the organization's configured Agent Swarms (id, slug, label, description, participants) so you can discover available swarms and assign multi-step tasks with assignee_type='swarm'.",
+			Description: "List visible Agent Swarm templates (both org/team swarms and your own personal swarms) with their active instances and clickable Guild URLs (`/agents/swarm:<id>`, `/agents/swarm:run:<instance_id>`). Personal swarms (`personal: true`) run on your connected personal machines and cannot be assigned to shared board tasks; team swarms (`personal: false`) can be assigned to tasks or started directly.",
 			InputSchema: map[string]any{
-				"type":       "object",
-				"properties": map[string]any{},
+				"type": "object",
+				"properties": map[string]any{
+					"scope": map[string]any{
+						"type":        "string",
+						"enum":        []string{"all", "personal", "team"},
+						"description": "Optional filter: 'personal' for your personal swarms, 'team' for org/team swarms, or 'all' (default).",
+					},
+				},
 			},
 		},
 		{
@@ -710,7 +716,7 @@ func (h *Handler) callTaskCommentPost(ctx context.Context, actor *ActorIdentity,
 	return toolJSON(comment)
 }
 
-func (h *Handler) callListSwarms(ctx context.Context, actor *ActorIdentity) map[string]any {
+func (h *Handler) callListSwarms(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
 	if h.deps.ChannelTasks == nil {
 		return toolError("channel tasks store is not configured")
 	}
@@ -718,22 +724,66 @@ func (h *Handler) callListSwarms(ctx context.Context, actor *ActorIdentity) map[
 	if err != nil {
 		return toolError(err.Error())
 	}
+	scope := strings.ToLower(strings.TrimSpace(strArg(args, "scope")))
+	type instanceSummary struct {
+		ID         string `json:"id"`
+		Slug       string `json:"slug"`
+		URL        string `json:"url"`
+		Paused     bool   `json:"paused"`
+		Working    int    `json:"working"`
+		TotalPeers int    `json:"total_peers"`
+	}
 	type swarmSummary struct {
 		ID           string                         `json:"id"`
 		Slug         string                         `json:"slug"`
 		Label        string                         `json:"label"`
 		Description  string                         `json:"description"`
+		Personal     bool                           `json:"personal"`
+		TeamName     string                         `json:"team_name,omitempty"`
+		CanStart     bool                           `json:"can_start"`
+		MachinePool  string                         `json:"machine_pool,omitempty"`
+		URL          string                         `json:"url"`
 		Participants []channels.SwarmProfileSummary `json:"participants"`
+		Instances    []instanceSummary              `json:"instances,omitempty"`
 		MaxTurns     int                            `json:"max_turns"`
 	}
 	out := make([]swarmSummary, 0, len(swarms))
 	for _, sw := range swarms {
+		if scope == "personal" && !sw.Personal {
+			continue
+		}
+		if scope == "team" && sw.Personal {
+			continue
+		}
+		insts := make([]instanceSummary, 0, len(sw.Instances))
+		for _, inst := range sw.Instances {
+			working := 0
+			for _, p := range inst.Peers {
+				if p.Working || p.Status == channels.SwarmStatusWorking {
+					working++
+				}
+			}
+			insts = append(insts, instanceSummary{
+				ID:         inst.ID,
+				Slug:       inst.Slug,
+				URL:        swarmInstanceURL(inst.ID),
+				Paused:     inst.Paused,
+				Working:    working,
+				TotalPeers: inst.TotalPeers,
+			})
+		}
 		out = append(out, swarmSummary{
 			ID:           sw.ID,
 			Slug:         sw.Slug,
 			Label:        sw.Label,
 			Description:  sw.Description,
+			Personal:     sw.Personal,
+			TeamName:     sw.TeamName,
+			CanStart:     sw.CanStart,
+			MachinePool:  sw.MachinePool,
+			URL:          swarmTemplateURL(sw.ID),
 			Participants: sw.Participants,
+			Instances:    insts,
 			MaxTurns:     sw.MaxTurns,
 		})
 	}

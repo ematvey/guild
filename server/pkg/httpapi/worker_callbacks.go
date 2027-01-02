@@ -923,6 +923,7 @@ func isHeadlessExternalRun(ctx context.Context, pool *pgxpool.Pool, req restatee
 
 type swarmMachineBinder interface {
 	BindSwarmPeerMachine(ctx context.Context, orgID, peerID, chatID, machineID string)
+	IsPersonalSwarmRun(ctx context.Context, orgID, userID, instanceID, chatID string) bool
 }
 
 func registerExternalHarnessCallbacks(
@@ -993,7 +994,7 @@ func registerExternalHarnessCallbacks(
 		}
 	}
 
-	resolveAndReserveMachine := func(ctx context.Context, orgID, userID, preferredMachineID, poolName, harness, exactMachine string, headless bool) (string, int, func(), error) {
+	resolveAndReserveMachine := func(ctx context.Context, orgID, userID, preferredMachineID, poolName, harness, exactMachine string, headless, personalSwarm bool) (string, int, func(), error) {
 		noop := func() {}
 		if liveHub == nil {
 			return "", 0, noop, errors.New("live hub is unavailable")
@@ -1018,10 +1019,24 @@ func registerExternalHarnessCallbacks(
 		var query string
 		var args []any
 		hasUser := crypto.IsUUID(strings.TrimSpace(userID))
-		if headless {
+		if personalSwarm {
+			if !hasUser {
+				return "", 0, noop, errors.New("user_id is required for personal swarm machine resolution")
+			}
+			query = `
+				SELECT m.machine_id, COALESCE(m.label, ''), COALESCE(m.device_name, ''), COALESCE(m.pool, ''),
+				       COALESCE(m.max_concurrent_runs, 0),
+				       COALESCE(m.harness_status_json, '[]'::jsonb),
+				       COALESCE(m.telemetry_json, '{}'::jsonb)
+				FROM machines m
+				WHERE m.org_id = $1::uuid
+				  AND m.owner_kind = 'member' AND m.user_id = $2::uuid
+				ORDER BY m.last_seen_at DESC`
+			args = []any{orgID, strings.TrimSpace(userID)}
+		} else if headless {
 			if hasUser {
 				query = `
-					SELECT m.machine_id, COALESCE(m.label, ''), COALESCE(m.pool, ''),
+					SELECT m.machine_id, COALESCE(m.label, ''), COALESCE(m.device_name, ''), COALESCE(m.pool, ''),
 					       COALESCE(m.max_concurrent_runs, 0),
 					       COALESCE(m.harness_status_json, '[]'::jsonb),
 					       COALESCE(m.telemetry_json, '{}'::jsonb)
@@ -1033,7 +1048,7 @@ func registerExternalHarnessCallbacks(
 				args = []any{orgID, strings.TrimSpace(userID)}
 			} else {
 				query = `
-					SELECT m.machine_id, COALESCE(m.label, ''), COALESCE(m.pool, ''),
+					SELECT m.machine_id, COALESCE(m.label, ''), COALESCE(m.device_name, ''), COALESCE(m.pool, ''),
 					       COALESCE(m.max_concurrent_runs, 0),
 					       COALESCE(m.harness_status_json, '[]'::jsonb),
 					       COALESCE(m.telemetry_json, '{}'::jsonb)
@@ -1049,7 +1064,7 @@ func registerExternalHarnessCallbacks(
 				return "", 0, noop, errors.New("user_id is required for interactive machine resolution")
 			}
 			query = `
-				SELECT m.machine_id, COALESCE(m.label, ''), COALESCE(m.pool, ''),
+				SELECT m.machine_id, COALESCE(m.label, ''), COALESCE(m.device_name, ''), COALESCE(m.pool, ''),
 				       COALESCE(m.max_concurrent_runs, 0),
 				       COALESCE(m.harness_status_json, '[]'::jsonb),
 				       COALESCE(m.telemetry_json, '{}'::jsonb)
@@ -1073,7 +1088,7 @@ func registerExternalHarnessCallbacks(
 		for rows.Next() {
 			var c machines.MachineCandidate
 			var harRaw, telRaw []byte
-			if scanErr := rows.Scan(&c.MachineID, &c.Label, &c.Pool, &c.MaxConcurrentRuns, &harRaw, &telRaw); scanErr != nil {
+			if scanErr := rows.Scan(&c.MachineID, &c.Label, &c.DeviceName, &c.Pool, &c.MaxConcurrentRuns, &harRaw, &telRaw); scanErr != nil {
 				continue
 			}
 			if len(harRaw) > 0 && string(harRaw) != "null" {
@@ -1236,47 +1251,59 @@ func registerExternalHarnessCallbacks(
 			return
 		}
 
-		// 1b. Auto-approve headless/background runs on shared org machines (after execPolicy and explicit deny policy checks),
-		// persisting approval_request + approval_decision (auto_approved: true) to thread_events for auditability.
+		// 1b. Auto-approve headless/background runs on shared org machines, or personal
+		// swarm runs on the owning member's connected personal machine (after execPolicy
+		// and explicit deny policy checks), persisting approval_request + approval_decision
+		// (auto_approved: true) to thread_events for auditability.
 		if isHeadlessExternalRun(ctx, pool, req) && pool != nil && crypto.IsUUID(req.OrgID) {
-			var isSharedOrgMachine bool
+			var isSharedOrgMachine, isOwnedPersonalMachine bool
 			if qErr := pool.QueryRow(ctx,
-				`SELECT COALESCE(owner_kind = 'org' AND allow_channels = TRUE, false) FROM machines WHERE org_id = $1::uuid AND machine_id = $2`,
-				req.OrgID, machineID,
-			).Scan(&isSharedOrgMachine); qErr == nil && isSharedOrgMachine {
-				const reason = "auto-approved for headless run on shared org machine"
-				if crypto.IsUUID(req.ChatID) {
-					reqEventID := crypto.UUIDv7()
-					reqPayload, _ := json.Marshal(map[string]any{
-						"type":           "approval_request",
-						"call_id":        callID,
-						"name":           toolName,
-						"arguments":      canonicalArgs,
-						"args_hash":      argsHash,
-						"acp_kind":       permReq.ToolCall.Kind,
-						"acp_session_id": permReq.SessionID,
-						"summary":        fmt.Sprintf("External harness %s requests %s", req.Harness, toolName),
-					})
-					decPayload, _ := json.Marshal(map[string]any{
-						"type":          "approval_decision",
-						"call_id":       callID,
-						"approved":      true,
-						"auto_approved": true,
-						"reason":        reason,
-					})
-					if auditErr := db.WithTx(ctx, pool, func(tx pgx.Tx) error {
-						if _, _, err := threads.AppendEventWithTurnTx(ctx, tx, req.ChatID, reqEventID, "approval_request", req.TurnID, reqPayload); err != nil {
-							return err
-						}
-						decEventID := threads.KagentEventID("approval-decision:" + req.ChatID + ":" + callID)
-						_, _, err := threads.AppendEventWithTurnTx(ctx, tx, req.ChatID, decEventID, "approval_decision", req.TurnID, decPayload)
-						return err
-					}); auditErr != nil {
-						logger.Warn("persist headless auto-approval audit events failed", "chat_id", req.ChatID, "call_id", callID, "err", auditErr)
-					}
+				`SELECT COALESCE(owner_kind = 'org' AND allow_channels = TRUE, false),
+				        COALESCE(owner_kind = 'member' AND user_id = NULLIF($3, '')::uuid, false)
+				 FROM machines WHERE org_id = $1::uuid AND machine_id = $2`,
+				req.OrgID, machineID, strings.TrimSpace(req.UserID),
+			).Scan(&isSharedOrgMachine, &isOwnedPersonalMachine); qErr == nil {
+				var reason string
+				if isSharedOrgMachine {
+					reason = "auto-approved for headless run on shared org machine"
+				} else if isOwnedPersonalMachine && swarmBinder != nil &&
+					swarmBinder.IsPersonalSwarmRun(ctx, req.OrgID, req.UserID, strings.TrimSpace(req.Metadata["swarm_instance_id"]), req.ChatID) {
+					reason = "auto-approved for personal swarm on member's connected machine"
 				}
-				sendDecision(true, reason)
-				return
+				if reason != "" {
+					if crypto.IsUUID(req.ChatID) {
+						reqEventID := crypto.UUIDv7()
+						reqPayload, _ := json.Marshal(map[string]any{
+							"type":           "approval_request",
+							"call_id":        callID,
+							"name":           toolName,
+							"arguments":      canonicalArgs,
+							"args_hash":      argsHash,
+							"acp_kind":       permReq.ToolCall.Kind,
+							"acp_session_id": permReq.SessionID,
+							"summary":        fmt.Sprintf("External harness %s requests %s", req.Harness, toolName),
+						})
+						decPayload, _ := json.Marshal(map[string]any{
+							"type":          "approval_decision",
+							"call_id":       callID,
+							"approved":      true,
+							"auto_approved": true,
+							"reason":        reason,
+						})
+						if auditErr := db.WithTx(ctx, pool, func(tx pgx.Tx) error {
+							if _, _, err := threads.AppendEventWithTurnTx(ctx, tx, req.ChatID, reqEventID, "approval_request", req.TurnID, reqPayload); err != nil {
+								return err
+							}
+							decEventID := threads.KagentEventID("approval-decision:" + req.ChatID + ":" + callID)
+							_, _, err := threads.AppendEventWithTurnTx(ctx, tx, req.ChatID, decEventID, "approval_decision", req.TurnID, decPayload)
+							return err
+						}); auditErr != nil {
+							logger.Warn("persist headless auto-approval audit events failed", "chat_id", req.ChatID, "call_id", callID, "err", auditErr)
+						}
+					}
+					sendDecision(true, reason)
+					return
+				}
 			}
 		}
 
@@ -1418,6 +1445,14 @@ func registerExternalHarnessCallbacks(
 		}
 
 		headless := isHeadlessExternalRun(ctx, pool, req)
+		personalSwarm := false
+		if swarmBinder != nil {
+			instID := ""
+			if req.Metadata != nil {
+				instID = strings.TrimSpace(req.Metadata["swarm_instance_id"])
+			}
+			personalSwarm = swarmBinder.IsPersonalSwarmRun(ctx, req.OrgID, req.UserID, instID, req.ChatID)
+		}
 		exactMachine := req.Metadata["destination_machine"]
 		if req.Metadata["worktree_base"] != "" && req.MachineID != "" {
 			if exactMachine != "" && exactMachine != req.MachineID {
@@ -1430,7 +1465,7 @@ func registerExternalHarnessCallbacks(
 			WriteError(w, http.StatusBadRequest, "invalid_executor", "a team executor is required")
 			return
 		}
-		machineID, maxConcurrentRuns, releaseMachineSlot, err := resolveAndReserveMachine(ctx, req.OrgID, req.UserID, req.MachineID, req.Pool, req.Harness, exactMachine, headless)
+		machineID, maxConcurrentRuns, releaseMachineSlot, err := resolveAndReserveMachine(ctx, req.OrgID, req.UserID, req.MachineID, req.Pool, req.Harness, exactMachine, headless, personalSwarm)
 		if err != nil {
 			code := "machine_offline"
 			status := http.StatusServiceUnavailable

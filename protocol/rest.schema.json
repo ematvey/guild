@@ -2039,6 +2039,28 @@
         "created_at": { "$ref": "#/$defs/DateTime" }
       }
     },
+    "HarnessHealth": {
+      "description": "Discovered external CLI/ACP harness health and available models on a Machine.",
+      "type": "object",
+      "required": ["harness", "installed", "status", "signed_in"],
+      "additionalProperties": false,
+      "properties": {
+        "harness": { "type": "string" },
+        "display_name": { "type": "string" },
+        "installed": { "type": "boolean" },
+        "binary_path": { "type": "string" },
+        "status": { "type": "string" },
+        "signed_in": { "type": "boolean" },
+        "models": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "remaining_pct": { "type": "number" },
+        "reset_at": { "type": "string" },
+        "account_label": { "type": "string" },
+        "error": { "type": "string" }
+      }
+    },
     "MachineInfo": {
       "description": "One machine-registry row joined with the hub's live socket state.",
       "type": "object",
@@ -2079,6 +2101,15 @@
           "type": "array",
           "description": "Member-approved local folders accessible on this Machine. Omitted when empty.",
           "items": { "$ref": "#/$defs/MachineRoot" }
+        },
+        "harnesses": {
+          "type": "array",
+          "description": "External CLI/ACP harnesses discovered on this Machine. Omitted when empty.",
+          "items": { "$ref": "#/$defs/HarnessHealth" }
+        },
+        "telemetry_updated_at": {
+          "$ref": "#/$defs/DateTime",
+          "description": "Timestamp of the most recent harness/hardware telemetry report. Omitted when unset."
         }
       }
     },

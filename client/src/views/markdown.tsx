@@ -5,8 +5,25 @@
 // loading) and the Generated UI blocks.
 
 import type { ComponentPropsWithoutRef } from "react";
-import { Layers01Icon } from "@hugeicons/core-free-icons";
-import { Icon } from "@guild/ui/components/icon";
+import {
+  Activity01Icon,
+  BubbleChatIcon,
+  Calendar03Icon,
+  DashboardSquare01Icon,
+  File01Icon,
+  Folder01Icon,
+  HashtagIcon,
+  InboxIcon,
+  KanbanIcon,
+  Layers01Icon,
+  PackageIcon,
+  Plug01Icon,
+  Robot01Icon,
+  Settings01Icon,
+  Task01Icon,
+  UserGroupIcon,
+} from "@hugeicons/core-free-icons";
+import { Icon, type IconData } from "@guild/ui/components/icon";
 import { cn } from "@guild/ui/lib/utils";
 import Markdown, { defaultUrlTransform, type Components, type Options, type UrlTransform } from "react-markdown";
 import remarkBreaks from "remark-breaks";
@@ -154,6 +171,140 @@ export const chatUrlTransform: UrlTransform = (url, key) => {
   return defaultUrlTransform(url);
 };
 
+export type InternalGuildLinkKind =
+  | "project"
+  | "space"
+  | "space_doc"
+  | "channel"
+  | "app"
+  | "task"
+  | "board"
+  | "thread"
+  | "agent"
+  | "swarm"
+  | "swarm_instance"
+  | "skill"
+  | "routine"
+  | "attention"
+  | "connection"
+  | "activity"
+  | "settings";
+
+export interface InternalGuildLink {
+  path: string;
+  kind: InternalGuildLinkKind;
+}
+
+const SPACE_DOC_LINK_RE = /^\/spaces\/[^/]+\/doc\/[^/]+\/?$/i;
+const PROJECT_DOC_LINK_RE = /^\/project\/[^/]+\/workspace\/doc\/[^/]+\/?$/i;
+const PROJECT_THREAD_LINK_RE = /^\/project\/[^/]+\/thread\/[^/]+\/?$/i;
+const PROJECT_TASK_LINK_RE = /^\/project\/[^/]+\/tasks\/[^/]+\/?$/i;
+const SPACE_LINK_RE = /^\/spaces(?:\/.*)?$/i;
+const PROJECT_LINK_RE = /^\/project\/[^/]+(?:\/.*)?$/i;
+const PROJECTS_LINK_RE = /^\/projects(?:\/.*)?$/i;
+const CHANNEL_LINK_RE = /^\/channels(?:\/.*)?$/i;
+const APP_LINK_RE = /^\/apps(?:\/.*)?$/i;
+const BOARD_TASK_LINK_RE = /^\/boards\/[^/]+\/tasks\/[^/]+\/?$/i;
+const BOARD_LINK_RE = /^\/boards(?:\/.*)?$/i;
+const TASK_LINK_ENTITY_RE = /^\/(?:task\/[^/]+|tasks|work)(?:\/.*)?$/i;
+const THREAD_LINK_RE = /^\/(?:thread\/[^/]+|chats)(?:\/.*)?$/i;
+const SWARM_INSTANCE_LINK_RE = /^\/agents\/swarm(?::|%3a)(?:run|task|start)(?::|%3a)[^/?#]+(?:\/.*)?$/i;
+const SWARM_TEMPLATE_LINK_RE = /^\/agents\/swarm(?::|%3a)[^/?#]+(?:\/.*)?$/i;
+const AGENT_LINK_RE = /^\/agents(?:\/.*)?$/i;
+const SKILL_LINK_RE = /^\/skills(?:\/.*)?$/i;
+const ROUTINE_LINK_RE = /^\/routines(?:\/.*)?$/i;
+const ATTENTION_LINK_RE = /^\/(?:attention|inbox)(?:\/.*)?$/i;
+const CONNECTION_LINK_RE = /^\/connections(?:\/.*)?$/i;
+const ACTIVITY_LINK_RE = /^\/(?:activity|runs|traces)(?:\/.*)?$/i;
+
+/** Parses an internal Guild pathname or same-origin URL and classifies its entity kind for SPA navigation. */
+export function parseInternalGuildLink(href: string | undefined): InternalGuildLink | null {
+  const path = parseInternalGuildPath(href);
+  if (path === null) return null;
+  let pathname: string;
+  try {
+    pathname = new URL(path, "https://guild.invalid").pathname;
+  } catch {
+    return null;
+  }
+
+  if (SPACE_DOC_LINK_RE.test(pathname) || PROJECT_DOC_LINK_RE.test(pathname)) {
+    return { path, kind: "space_doc" };
+  }
+  if (PROJECT_THREAD_LINK_RE.test(pathname)) {
+    return { path, kind: "thread" };
+  }
+  if (PROJECT_TASK_LINK_RE.test(pathname)) {
+    return { path, kind: "task" };
+  }
+  if (SPACE_LINK_RE.test(pathname)) {
+    return { path, kind: "space" };
+  }
+  if (PROJECT_LINK_RE.test(pathname) || PROJECTS_LINK_RE.test(pathname)) {
+    return { path, kind: "project" };
+  }
+  if (CHANNEL_LINK_RE.test(pathname)) {
+    return { path, kind: "channel" };
+  }
+  if (APP_LINK_RE.test(pathname)) {
+    return { path, kind: "app" };
+  }
+  if (BOARD_TASK_LINK_RE.test(pathname) || TASK_LINK_ENTITY_RE.test(pathname)) {
+    return { path, kind: "task" };
+  }
+  if (BOARD_LINK_RE.test(pathname)) {
+    return { path, kind: "board" };
+  }
+  if (THREAD_LINK_RE.test(pathname)) {
+    return { path, kind: "thread" };
+  }
+  if (SWARM_INSTANCE_LINK_RE.test(pathname)) {
+    return { path, kind: "swarm_instance" };
+  }
+  if (SWARM_TEMPLATE_LINK_RE.test(pathname)) {
+    return { path, kind: "swarm" };
+  }
+  if (AGENT_LINK_RE.test(pathname)) {
+    return { path, kind: "agent" };
+  }
+  if (SKILL_LINK_RE.test(pathname)) {
+    return { path, kind: "skill" };
+  }
+  if (ROUTINE_LINK_RE.test(pathname)) {
+    return { path, kind: "routine" };
+  }
+  if (ATTENTION_LINK_RE.test(pathname)) {
+    return { path, kind: "attention" };
+  }
+  if (CONNECTION_LINK_RE.test(pathname)) {
+    return { path, kind: "connection" };
+  }
+  if (ACTIVITY_LINK_RE.test(pathname)) {
+    return { path, kind: "activity" };
+  }
+  return { path, kind: "settings" };
+}
+
+export const INTERNAL_GUILD_LINK_ICONS: Record<InternalGuildLinkKind, IconData> = {
+  project: Folder01Icon,
+  space: Layers01Icon,
+  space_doc: File01Icon,
+  channel: HashtagIcon,
+  app: DashboardSquare01Icon,
+  task: Task01Icon,
+  board: KanbanIcon,
+  thread: BubbleChatIcon,
+  agent: Robot01Icon,
+  swarm: UserGroupIcon,
+  swarm_instance: UserGroupIcon,
+  skill: PackageIcon,
+  routine: Calendar03Icon,
+  attention: InboxIcon,
+  connection: Plug01Icon,
+  activity: Activity01Icon,
+  settings: Settings01Icon,
+};
+
 /** Shared inline link styling for in-message entity widgets (task refs, doc citations, mentions, entity links).
  *  Uses `inline` flow with zero background/border/padding so long labels wrap naturally with surrounding prose
  *  and never offset line-height. */
@@ -166,13 +317,14 @@ export const INLINE_ENTITY_ICON_CLASS = "inline size-[0.95em] align-[-0.15em] mr
 function MarkdownAnchor({ node: _node, href, children, ...rest }: ComponentPropsWithoutRef<"a"> & { node?: unknown }) {
   const openPreview = useOptionalPreview();
   const citation = parseSpaceDocCitation(href);
-  const internalPath = parseInternalGuildPath(href);
+  const internal = parseInternalGuildLink(href);
   if (citation !== null) {
     return (
       <a
         {...rest}
-        href={internalPath ?? href}
+        href={internal?.path ?? href}
         data-space-citation="true"
+        data-internal-entity="space_doc"
         onClick={(e) => {
           if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
             if (openPreview) {
@@ -183,9 +335,9 @@ function MarkdownAnchor({ node: _node, href, children, ...rest }: ComponentProps
                 ...(citation.chunk !== undefined ? { chunk: citation.chunk } : {}),
                 ...(citation.page !== undefined ? { page: citation.page } : {}),
               });
-            } else if (internalPath !== null) {
+            } else if (internal !== null) {
               e.preventDefault();
-              navigateInternalGuildPath(internalPath);
+              navigateInternalGuildPath(internal.path);
             }
           }
         }}
@@ -196,18 +348,22 @@ function MarkdownAnchor({ node: _node, href, children, ...rest }: ComponentProps
       </a>
     );
   }
-  if (internalPath !== null) {
+  if (internal !== null) {
+    const icon = INTERNAL_GUILD_LINK_ICONS[internal.kind];
     return (
       <a
         {...rest}
-        href={internalPath}
+        href={internal.path}
+        data-internal-entity={internal.kind}
         onClick={(e) => {
           if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
             e.preventDefault();
-            navigateInternalGuildPath(internalPath);
+            navigateInternalGuildPath(internal.path);
           }
         }}
+        className={INLINE_ENTITY_LINK_CLASS}
       >
+        <Icon icon={icon} className={INLINE_ENTITY_ICON_CLASS} aria-hidden="true" />
         {children}
       </a>
     );

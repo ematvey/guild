@@ -9,6 +9,7 @@
         "MachineInfo",
         "MachineRoot",
         "MachineRow",
+        "HarnessHealth",
         "UpsertOutcome"
       ],
       "aliases": [

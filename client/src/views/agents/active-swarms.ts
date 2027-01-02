@@ -7,7 +7,11 @@ export function activeSwarmRows(templates: AgentSwarm[], tasks: ChannelTask[]) {
       (template.instances ?? []).map((instance) => ({
         route: "run:" + instance.id,
         slug: instance.slug,
-        detail: template.team_name + " · " + (instance.posts[0]?.body ?? template.label),
+        personal: Boolean(template.personal || instance.personal),
+        detail:
+          (template.personal || instance.personal ? "Personal" : template.team_name) +
+          " · " +
+          (instance.posts[0]?.body ?? template.label),
         working: instance.peers.filter((p) => p.working || p.status === "working").length,
         total: instance.total_peers ?? instance.peers.length,
         idle: instance.paused ? "Paused" : instance.peers.some((p) => p.status === "failed") ? "Failed" : "Idle",
@@ -19,6 +23,7 @@ export function activeSwarmRows(templates: AgentSwarm[], tasks: ChannelTask[]) {
             {
               route: "task:" + task.id,
               slug: task.swarm_instance_slug,
+              personal: false,
               detail: task.title,
               working: task.swarm_working ?? 0,
               total: task.swarm_total ?? 0,

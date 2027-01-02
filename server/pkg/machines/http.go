@@ -581,7 +581,9 @@ func (h *Handler) handleReportTelemetry(w http.ResponseWriter, r *http.Request) 
 		writeError(w, err)
 		return
 	}
-	notifyTeamExecutorsSync(r.Context(), h.store.pool, c.OrgID, machineID)
+	if !h.store.IsPersonalMachine(r.Context(), c.OrgID, machineID) {
+		notifyTeamExecutorsSync(r.Context(), h.store.pool, c.OrgID, machineID)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"transitions": transitions,

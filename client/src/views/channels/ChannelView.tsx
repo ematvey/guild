@@ -382,7 +382,7 @@ export function ChannelView({
   }, [channelId, hasMore, messages]);
 
   useEffect(() => {
-    if (!channelId || view !== "messages" || Boolean(threadRootId) || typeof window === "undefined") return;
+    if (!channelId || view !== "messages" || threadRootId || typeof window === "undefined") return;
     const applyHash = (force: boolean) => {
       const target = getActiveMsgTarget();
       if (!target) {

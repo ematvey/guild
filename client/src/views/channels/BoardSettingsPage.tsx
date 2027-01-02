@@ -852,54 +852,56 @@ export function BoardSettingsPage({
                         {boardDraft.member_swarm_ids.length}
                       </span>
                     </div>
-                    {swarms.length === 0 ? (
+                    {swarms.filter((s) => !s.personal).length === 0 ? (
                       <p className="py-1.5 text-xs text-muted-foreground/75">No swarms configured yet.</p>
                     ) : (
                       <div className="divide-y divide-border/35 border-t border-border/40">
-                        {swarms.map((s) => {
-                          const selected = boardDraft.member_swarm_ids.includes(s.id);
-                          return (
-                            <button
-                              key={s.id}
-                              type="button"
-                              disabled={boardSaving}
-                              onClick={() =>
-                                setBoardDraft((prev) => ({
-                                  ...prev,
-                                  member_swarm_ids: prev.member_swarm_ids.includes(s.id)
-                                    ? prev.member_swarm_ids.filter((id) => id !== s.id)
-                                    : [...prev.member_swarm_ids, s.id],
-                                }))
-                              }
-                              className="flex w-full items-center gap-2 py-2 text-left text-xs transition-colors hover:bg-accent/25"
-                            >
-                              <Icon
-                                icon={UserGroupIcon}
-                                className={`size-3.5 shrink-0 ${
-                                  selected ? "text-violet-600 dark:text-violet-400" : "text-muted-foreground/50"
-                                }`}
-                                aria-hidden="true"
-                              />
-                              <FadeText
-                                className={`min-w-0 flex-1 ${
-                                  selected ? "font-medium text-foreground" : "text-muted-foreground"
-                                }`}
+                        {swarms
+                          .filter((s) => !s.personal)
+                          .map((s) => {
+                            const selected = boardDraft.member_swarm_ids.includes(s.id);
+                            return (
+                              <button
+                                key={s.id}
+                                type="button"
+                                disabled={boardSaving}
+                                onClick={() =>
+                                  setBoardDraft((prev) => ({
+                                    ...prev,
+                                    member_swarm_ids: prev.member_swarm_ids.includes(s.id)
+                                      ? prev.member_swarm_ids.filter((id) => id !== s.id)
+                                      : [...prev.member_swarm_ids, s.id],
+                                  }))
+                                }
+                                className="flex w-full items-center gap-2 py-2 text-left text-xs transition-colors hover:bg-accent/25"
                               >
-                                {s.label}
-                              </FadeText>
-                              <span className="shrink-0 font-mono text-2xs text-muted-foreground/65">@{s.slug}</span>
-                              <span className="w-4 shrink-0 text-right">
-                                {selected && (
-                                  <Icon
-                                    icon={Tick02Icon}
-                                    className="inline size-3.5 text-foreground"
-                                    aria-hidden="true"
-                                  />
-                                )}
-                              </span>
-                            </button>
-                          );
-                        })}
+                                <Icon
+                                  icon={UserGroupIcon}
+                                  className={`size-3.5 shrink-0 ${
+                                    selected ? "text-violet-600 dark:text-violet-400" : "text-muted-foreground/50"
+                                  }`}
+                                  aria-hidden="true"
+                                />
+                                <FadeText
+                                  className={`min-w-0 flex-1 ${
+                                    selected ? "font-medium text-foreground" : "text-muted-foreground"
+                                  }`}
+                                >
+                                  {s.label}
+                                </FadeText>
+                                <span className="shrink-0 font-mono text-2xs text-muted-foreground/65">@{s.slug}</span>
+                                <span className="w-4 shrink-0 text-right">
+                                  {selected && (
+                                    <Icon
+                                      icon={Tick02Icon}
+                                      className="inline size-3.5 text-foreground"
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                </span>
+                              </button>
+                            );
+                          })}
                       </div>
                     )}
                   </div>

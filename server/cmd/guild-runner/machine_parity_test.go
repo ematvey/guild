@@ -253,12 +253,12 @@ func TestPersonalMachineSocketSession(t *testing.T) {
 		return result
 	}
 	result := request(wsMachineFrame{Type: "machine_request", RequestID: "req", Op: "capabilities"})
-	if result.OK == nil || !*result.OK || !strings.Contains(string(result.Payload), "skills.sync_v1") || strings.Contains(string(result.Payload), "harness_run") {
+	if result.OK == nil || !*result.OK || !strings.Contains(string(result.Payload), "skills.sync_v1") || !strings.Contains(string(result.Payload), "harness_run") || !strings.Contains(string(result.Payload), "harness_acp_start") {
 		t.Fatal(result)
 	}
-	result = request(wsMachineFrame{Type: "machine_request", RequestID: "req", Op: "harness_acp_start"})
+	result = request(wsMachineFrame{Type: "machine_request", RequestID: "req", Op: "harness_acp_start_worktree"})
 	if result.OK == nil || *result.OK {
-		t.Fatal("personal machine accepted harness request")
+		t.Fatal("personal machine accepted isolated worktree harness request")
 	}
 	result = request(wsMachineFrame{Type: "tool_dispatch", Name: "project_write", Arguments: `{"path":"test","content":"hello"}`, Workdir: dir, CallID: "call"})
 	if result.IsError == nil || *result.IsError || result.CallID != "call" {

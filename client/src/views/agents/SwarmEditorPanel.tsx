@@ -50,6 +50,8 @@ import { toast } from "sonner";
 import { HarnessIcon, formatHarnessName } from "../../components/HarnessIcon";
 import { trackDrag } from "../../lib/drag";
 import { listTeamExecutors, type HarnessHealthInfo, type TeamExecutor } from "../../lib/api/executors";
+import { listMachines, personalMachineToExecutor, type MachineInfo } from "../../lib/api/machines";
+import { applyMachineList, useMachines } from "../../lib/machines-store";
 import { setSyncedTeamExecutors, useSyncedTeamExecutors } from "../../lib/workspace-sync-store";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { listAccessTeams } from "../access/access-api";
@@ -85,6 +87,7 @@ function slugify(input: string): string {
 }
 
 interface SwarmDraft {
+  personal: boolean;
   team_id: string;
   label: string;
   slug: string;
@@ -95,8 +98,9 @@ interface SwarmDraft {
   machine_pool: string;
 }
 
-function emptySwarmDraft(): SwarmDraft {
+function emptySwarmDraft(personal = false): SwarmDraft {
   return {
+    personal,
     team_id: "",
     label: "",
     slug: "",
@@ -110,6 +114,7 @@ function emptySwarmDraft(): SwarmDraft {
 
 function draftFromSwarm(s: AgentSwarm): SwarmDraft {
   return {
+    personal: Boolean(s.personal),
     team_id: s.team_id ?? "",
     label: s.label ?? "",
     slug: s.slug ?? "",
@@ -119,6 +124,16 @@ function draftFromSwarm(s: AgentSwarm): SwarmDraft {
     edits: {},
     machine_pool: s.machine_pool ?? "",
   };
+}
+
+function formatExecutorHarnessesMeta(ex: TeamExecutor): string {
+  const harnesses = ex.harnesses ?? ex.harness_status ?? [];
+  const healthy = harnesses
+    .filter((h) => h.installed !== false && h.status === "healthy" && (h.models?.length ?? 0) > 0)
+    .map((h) => formatHarnessName(h.harness));
+  const base = ex.online ? "Online" : "Offline";
+  if (healthy.length === 0) return base;
+  return `${base} · ${healthy.join(", ")}`;
 }
 
 function formatSwarmHarnessReason(h: HarnessHealthInfo): string {
@@ -244,20 +259,21 @@ export function SwarmEditorPanel({
   onSaved: (saved: AgentSwarm) => void;
   onDeleted: (deletedId: string) => void;
 }) {
+  const canEdit = isAdmin || isCreating || Boolean(swarm?.personal);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [draft, setDraft] = useState<SwarmDraft>(() =>
-    isCreating || !swarm ? emptySwarmDraft() : draftFromSwarm(swarm),
+    isCreating || !swarm ? emptySwarmDraft(!isAdmin) : draftFromSwarm(swarm),
   );
   const [savedDraft, setSavedDraft] = useState<SwarmDraft>(() =>
-    isCreating || !swarm ? emptySwarmDraft() : draftFromSwarm(swarm),
+    isCreating || !swarm ? emptySwarmDraft(!isAdmin) : draftFromSwarm(swarm),
   );
   const [teams, setTeams] = useState<{ id: string; label: string }[]>([]);
   useEffect(() => {
-    if (isAdmin && !swarm?.team_id)
+    if (isAdmin && !swarm?.team_id && !swarm?.personal)
       void listAccessTeams()
         .then(setTeams)
         .catch(() => toast.error("Could not load teams."));
-  }, [isAdmin, swarm?.team_id]);
+  }, [isAdmin, swarm?.team_id, swarm?.personal]);
   const [slugTouched, setSlugTouched] = useState(!isCreating);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(saving);
@@ -267,14 +283,17 @@ export function SwarmEditorPanel({
   const [deleting, setDeleting] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const syncedExecutors = useSyncedTeamExecutors();
-  const [executors, setExecutors] = useState<TeamExecutor[]>(() => syncedExecutors ?? []);
-  const [executorsLoaded, setExecutorsLoaded] = useState(() => syncedExecutors !== null);
+  const [teamExecutors, setTeamExecutors] = useState<TeamExecutor[]>(() => syncedExecutors ?? []);
+  const [teamExecutorsLoaded, setTeamExecutorsLoaded] = useState(() => syncedExecutors !== null);
+  const syncedMachines = useMachines();
+  const [personalMachines, setPersonalMachines] = useState<MachineInfo[]>(() => syncedMachines ?? []);
+  const [personalMachinesLoaded, setPersonalMachinesLoaded] = useState(() => syncedMachines !== null);
 
   useEffect(() => {
-    if (!isAdmin) return;
+    if (!isAdmin || draft.personal) return;
     if (syncedExecutors !== null) {
-      setExecutors(syncedExecutors);
-      setExecutorsLoaded(true);
+      setTeamExecutors(syncedExecutors);
+      setTeamExecutorsLoaded(true);
       return;
     }
     let cancelled = false;
@@ -283,19 +302,52 @@ export function SwarmEditorPanel({
         if (!cancelled) {
           const list = rows ?? [];
           setSyncedTeamExecutors(list);
-          setExecutors(list);
+          setTeamExecutors(list);
         }
       })
       .catch(() => {
         /* ignore */
       })
       .finally(() => {
-        if (!cancelled) setExecutorsLoaded(true);
+        if (!cancelled) setTeamExecutorsLoaded(true);
       });
     return () => {
       cancelled = true;
     };
-  }, [isAdmin, syncedExecutors]);
+  }, [isAdmin, draft.personal, syncedExecutors]);
+
+  useEffect(() => {
+    if (!draft.personal) return;
+    if (syncedMachines !== null) {
+      setPersonalMachines(syncedMachines);
+      setPersonalMachinesLoaded(true);
+      return;
+    }
+    let cancelled = false;
+    void listMachines()
+      .then((rows) => {
+        if (!cancelled) {
+          const list = rows ?? [];
+          applyMachineList(list);
+          setPersonalMachines(list);
+        }
+      })
+      .catch(() => {
+        /* ignore */
+      })
+      .finally(() => {
+        if (!cancelled) setPersonalMachinesLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [draft.personal, syncedMachines]);
+
+  const executors = useMemo(
+    () => (draft.personal ? personalMachines.map(personalMachineToExecutor) : teamExecutors),
+    [draft.personal, personalMachines, teamExecutors],
+  );
+  const executorsLoaded = draft.personal ? personalMachinesLoaded : teamExecutorsLoaded;
 
   const labelRef = useRef<HTMLTextAreaElement | null>(null);
   const descriptionRef = useRef<HTMLTextAreaElement | null>(null);
@@ -347,7 +399,7 @@ export function SwarmEditorPanel({
     if (isCreating) {
       if (!switchedSwarm && isDirtyRef.current) return;
       loadedSwarmKeyRef.current = nextKey;
-      const fresh = emptySwarmDraft();
+      const fresh = emptySwarmDraft(!isAdmin);
       setDraft(fresh);
       setSavedDraft(fresh);
       setSlugTouched(false);
@@ -413,7 +465,9 @@ export function SwarmEditorPanel({
 
   const selectedMachineLabel = draft.machine_pool.trim()
     ? selectedExecutor?.label || selectedExecutor?.device_name || draft.machine_pool
-    : "Any compatible machine";
+    : draft.personal
+      ? "Any of your connected machines"
+      : "Any compatible machine";
 
   const incompatibleMembers = useMemo(() => {
     if (!draft.machine_pool.trim() || !executorsLoaded) return [];
@@ -466,7 +520,7 @@ export function SwarmEditorPanel({
 
   const persistDraft = useCallback(
     async (nextDraft: SwarmDraft) => {
-      if (!isAdmin || savingRef.current) return;
+      if (!canEdit || savingRef.current) return;
       const label = nextDraft.label.trim();
       const slug = (nextDraft.slug.trim() || slugify(label)).trim();
       if (!label) {
@@ -477,8 +531,8 @@ export function SwarmEditorPanel({
         toast.error("Add at least two participants.");
         return;
       }
-      if (!nextDraft.team_id) {
-        toast.error("Select a team.");
+      if (!nextDraft.personal && !nextDraft.team_id) {
+        toast.error("Select a team or mark this swarm as Personal.");
         return;
       }
       const localIds = new Set(swarm?.participant_profile_ids);
@@ -514,7 +568,8 @@ export function SwarmEditorPanel({
             label,
             slug: slug || undefined,
             description: nextDraft.description.trim(),
-            team_id: nextDraft.team_id,
+            personal: nextDraft.personal,
+            ...(nextDraft.personal ? {} : { team_id: nextDraft.team_id }),
             participant_profile_ids,
             new_participants,
             instructions: nextDraft.instructions,
@@ -531,7 +586,7 @@ export function SwarmEditorPanel({
             participant_updates: Object.fromEntries(updates),
             label,
             description: nextDraft.description.trim(),
-            team_id: nextDraft.team_id,
+            ...(nextDraft.personal ? {} : { team_id: nextDraft.team_id }),
             participant_profile_ids,
             new_participants,
             instructions: nextDraft.instructions,
@@ -551,11 +606,11 @@ export function SwarmEditorPanel({
         setSaving(false);
       }
     },
-    [isAdmin, isCreating, swarm, onSaved, agentLookup],
+    [canEdit, isCreating, swarm, onSaved, agentLookup],
   );
 
   useEffect(() => {
-    if (!isAdmin) return;
+    if (!canEdit) return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.code === "KeyS") {
         e.preventDefault();
@@ -566,10 +621,10 @@ export function SwarmEditorPanel({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [isAdmin, isCreating, isDirty, draft, persistDraft]);
+  }, [canEdit, isCreating, isDirty, draft, persistDraft]);
 
   const handleConfirmDelete = async () => {
-    if (!isAdmin || !swarm || deleting) return;
+    if (!canEdit || !swarm || deleting) return;
     setDeleting(true);
     try {
       await deleteSwarm(swarm.id);
@@ -640,7 +695,7 @@ export function SwarmEditorPanel({
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start" className="w-48">
-                {isAdmin && (
+                {canEdit && (
                   <DropdownMenuItem
                     disabled={deleting}
                     className="text-destructive focus:text-destructive"
@@ -653,7 +708,9 @@ export function SwarmEditorPanel({
               </DropdownMenuContent>
             </DropdownMenu>
           ) : (
-            <span className="font-semibold text-foreground">New swarm template</span>
+            <span className="font-semibold text-foreground">
+              {draft.personal ? "New personal swarm" : "New swarm template"}
+            </span>
           )}
         </div>
 
@@ -664,7 +721,7 @@ export function SwarmEditorPanel({
               Saving…
             </span>
           )}
-          {!saving && !isCreating && isDirty && isAdmin && (
+          {!saving && !isCreating && isDirty && canEdit && (
             <>
               <Button
                 type="button"
@@ -678,7 +735,9 @@ export function SwarmEditorPanel({
               <Button
                 type="button"
                 size="sm"
-                disabled={!draft.team_id || !draft.label.trim() || draft.participant_profile_ids.length < 2}
+                disabled={
+                  (!draft.personal && !draft.team_id) || !draft.label.trim() || draft.participant_profile_ids.length < 2
+                }
                 onClick={() => void persistDraft(draft)}
                 className="h-7 px-3 text-xs"
               >
@@ -686,7 +745,7 @@ export function SwarmEditorPanel({
               </Button>
             </>
           )}
-          {isCreating && isAdmin && (
+          {isCreating && canEdit && (
             <>
               {isDirty && (
                 <Button
@@ -703,11 +762,16 @@ export function SwarmEditorPanel({
               <Button
                 type="button"
                 size="sm"
-                disabled={saving || !draft.team_id || !draft.label.trim() || draft.participant_profile_ids.length < 2}
+                disabled={
+                  saving ||
+                  (!draft.personal && !draft.team_id) ||
+                  !draft.label.trim() ||
+                  draft.participant_profile_ids.length < 2
+                }
                 onClick={() => void persistDraft(draft)}
                 className="h-7 px-3 text-xs"
               >
-                Create swarm template
+                {draft.personal ? "Create personal swarm" : "Create swarm template"}
               </Button>
             </>
           )}
@@ -723,19 +787,39 @@ export function SwarmEditorPanel({
         <div data-scrollable className="px-6 py-7 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:overscroll-none lg:px-10">
           <div className="mx-auto max-w-3xl space-y-6">
             <div className="flex items-center justify-between gap-3 text-sm">
-              {swarm?.team_id ? (
-                <span className="text-muted-foreground">{swarm.team_name}</span>
+              {!isCreating && swarm ? (
+                <span className="text-muted-foreground">{swarm.personal ? "Personal" : swarm.team_name}</span>
+              ) : !isAdmin ? (
+                <span className="text-muted-foreground">Personal</span>
               ) : (
                 <select
-                  aria-label="Team"
-                  className="min-w-0 bg-background text-sm"
-                  value={draft.team_id}
-                  onChange={(e) => setDraft({ ...draft, team_id: e.target.value })}
+                  aria-label="Scope"
+                  className="min-w-0 bg-background text-sm text-muted-foreground"
+                  value={draft.personal ? "__personal__" : draft.team_id}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === "__personal__") {
+                      setDraft((prev) => ({
+                        ...prev,
+                        personal: true,
+                        team_id: "",
+                        machine_pool: prev.personal ? prev.machine_pool : "",
+                      }));
+                    } else {
+                      setDraft((prev) => ({
+                        ...prev,
+                        personal: false,
+                        team_id: val,
+                        machine_pool: prev.personal ? "" : prev.machine_pool,
+                      }));
+                    }
+                  }}
                 >
-                  <option value="">Select team</option>
+                  <option value="">Select scope</option>
+                  <option value="__personal__">Personal (only you · your machines)</option>
                   {teams.map((t) => (
                     <option key={t.id} value={t.id}>
-                      {t.label}
+                      Team · {t.label}
                     </option>
                   ))}
                 </select>
@@ -752,7 +836,7 @@ export function SwarmEditorPanel({
                 ref={labelRef}
                 rows={1}
                 value={draft.label}
-                disabled={!isAdmin}
+                disabled={!canEdit}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") e.preventDefault();
                 }}
@@ -772,7 +856,7 @@ export function SwarmEditorPanel({
                 ref={descriptionRef}
                 rows={1}
                 value={draft.description}
-                disabled={!isAdmin}
+                disabled={!canEdit}
                 onChange={(e) => {
                   setDraft((prev) => ({ ...prev, description: e.target.value }));
                 }}
@@ -799,7 +883,7 @@ export function SwarmEditorPanel({
                   </span>
                 </div>
 
-                {isAdmin && (
+                {canEdit && (
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button
@@ -879,7 +963,7 @@ export function SwarmEditorPanel({
 
               {selectedParticipants.length === 0 ? (
                 <p className="py-1.5 text-sm text-muted-foreground">
-                  {!isAdmin ? "No agents." : "Add at least two agents. Each agent belongs to this template."}
+                  {!canEdit ? "No agents." : "Add at least two agents. Each agent belongs to this template."}
                 </p>
               ) : (
                 <div className="divide-y divide-border/35">
@@ -892,12 +976,12 @@ export function SwarmEditorPanel({
                         <div className="flex items-center gap-2.5 py-2">
                           <button
                             type="button"
-                            disabled={!isAdmin || saving}
+                            disabled={!canEdit || saving}
                             aria-expanded={expanded === agent.id}
                             onClick={() => setExpanded(expanded === agent.id ? null : agent.id)}
                             className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md text-left enabled:hover:bg-accent/25"
                           >
-                            {isAdmin && (
+                            {canEdit && (
                               <Icon
                                 icon={ArrowDown01Icon}
                                 className={`size-3.5 shrink-0 text-muted-foreground ${expanded === agent.id ? "" : "-rotate-90"}`}
@@ -919,7 +1003,7 @@ export function SwarmEditorPanel({
                             onClick={(event) => event.stopPropagation()}
                             onKeyDown={(event) => event.stopPropagation()}
                           >
-                            {isAdmin && (
+                            {canEdit && (
                               <Button
                                 type="button"
                                 variant="ghost"
@@ -944,7 +1028,7 @@ export function SwarmEditorPanel({
                             >
                               {count}
                             </span>
-                            {isAdmin && (
+                            {canEdit && (
                               <Button
                                 type="button"
                                 variant="ghost"
@@ -963,12 +1047,13 @@ export function SwarmEditorPanel({
                             )}
                           </div>
                         </div>
-                        {expanded === agent.id && isAdmin && (
+                        {expanded === agent.id && canEdit && (
                           <SwarmMemberEditor
                             id={agent.id}
                             templateId={swarm?.id}
                             existing={Boolean(swarm?.participant_profile_ids.includes(agent.id))}
                             initial={swarm?.participants?.find((p) => p.id === agent.id)}
+                            initialProfile={profiles.find((p) => p.id === agent.id)}
                             value={draft.edits[agent.id]}
                             onChange={(input) =>
                               setDraft((prev) => ({ ...prev, edits: { ...prev.edits, [agent.id]: input } }))
@@ -996,12 +1081,12 @@ export function SwarmEditorPanel({
               <CompactMarkdownEditor
                 docKey={`swarm:${isCreating ? "new" : (swarm?.id ?? "unknown")}`}
                 value={draft.instructions}
-                editable={isAdmin}
+                editable={canEdit}
                 onChange={(md) => {
                   setDraft((prev) => ({ ...prev, instructions: md }));
                 }}
                 onSaveImmediate={(md) => {
-                  if (!isAdmin) return;
+                  if (!canEdit) return;
                   const nextDraft = { ...draft, instructions: md };
                   setDraft(nextDraft);
                   if (isCreating || JSON.stringify(nextDraft) !== JSON.stringify(savedDraft)) {
@@ -1034,6 +1119,16 @@ export function SwarmEditorPanel({
             style={{ "--inspector-w": `${inspectorWidth - 40}px` } as React.CSSProperties}
           >
             <div className="space-y-0.5">
+              <PropertyRow label="Scope">
+                <div className="px-1.5 py-1 text-xs text-foreground">
+                  <FadeText>
+                    {draft.personal
+                      ? "Personal"
+                      : swarm?.team_name || teams.find((t) => t.id === draft.team_id)?.label || "Select team"}
+                  </FadeText>
+                </div>
+              </PropertyRow>
+
               <PropertyRow label="Slug" title="Unique swarm handle used for @mentions and routing">
                 {isCreating ? (
                   <div className="flex items-center gap-0.5 rounded-md px-1.5 py-1 font-mono text-xs text-foreground hover:bg-accent/30">
@@ -1041,7 +1136,7 @@ export function SwarmEditorPanel({
                     <input
                       type="text"
                       value={draft.slug}
-                      disabled={!isAdmin}
+                      disabled={!canEdit}
                       onChange={(e) => {
                         setSlugTouched(true);
                         setDraft((prev) => ({ ...prev, slug: slugify(e.target.value) }));
@@ -1064,12 +1159,19 @@ export function SwarmEditorPanel({
                 </div>
               </PropertyRow>
 
-              <PropertyRow label="Machine" title="Pin this swarm to a specific Team Machine or let Guild auto-route">
+              <PropertyRow
+                label="Machine"
+                title={
+                  draft.personal
+                    ? "Pin this personal swarm to one of your connected machines or auto-route across them"
+                    : "Pin this swarm to a specific Team Machine or let Guild auto-route"
+                }
+              >
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <button
                       type="button"
-                      disabled={!isAdmin}
+                      disabled={!canEdit}
                       className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50 disabled:opacity-70"
                     >
                       {draft.machine_pool.trim() !== "" && selectedExecutor && (
@@ -1089,23 +1191,29 @@ export function SwarmEditorPanel({
                   <DropdownMenuContent
                     data-scrollable
                     align="start"
-                    className="max-h-72 w-64 overflow-y-auto overscroll-none"
+                    className="max-h-72 w-72 overflow-y-auto overscroll-none"
                   >
                     <DropdownMenuLabel className="text-2xs font-normal text-muted-foreground">
-                      Machine placement
+                      {draft.personal ? "Your connected machines" : "Machine placement"}
                     </DropdownMenuLabel>
                     <DropdownMenuItem onSelect={() => setDraft((prev) => ({ ...prev, machine_pool: "" }))}>
                       <div className="min-w-0 flex-1">
-                        <div className="text-xs font-medium">Any compatible machine</div>
+                        <div className="text-xs font-medium">
+                          {draft.personal ? "Any of your connected machines" : "Any compatible machine"}
+                        </div>
                         <div className="text-2xs text-muted-foreground">
-                          Auto-route to any online compatible machine
+                          {draft.personal
+                            ? "Auto-route across your online personal machines"
+                            : "Auto-route to any online compatible machine"}
                         </div>
                       </div>
                       {draft.machine_pool.trim() === "" && <Icon icon={Tick02Icon} className="size-3.5 shrink-0" />}
                     </DropdownMenuItem>
                     <DropdownMenuSeparator />
                     {executors.length === 0 ? (
-                      <DropdownMenuItem disabled>No Team Machines enrolled</DropdownMenuItem>
+                      <DropdownMenuItem disabled>
+                        {draft.personal ? "No personal machines connected" : "No Team Machines enrolled"}
+                      </DropdownMenuItem>
                     ) : (
                       executors.map((ex) => {
                         const exKey = ex.pool || ex.machine_id;
@@ -1124,7 +1232,9 @@ export function SwarmEditorPanel({
                             />
                             <div className="min-w-0 flex-1">
                               <FadeText className="text-xs font-medium">{exName}</FadeText>
-                              <div className="text-2xs text-muted-foreground">{ex.online ? "Online" : "Offline"}</div>
+                              <FadeText className="text-2xs text-muted-foreground">
+                                {formatExecutorHarnessesMeta(ex)}
+                              </FadeText>
                             </div>
                             {isSelected && <Icon icon={Tick02Icon} className="size-3.5 shrink-0" />}
                           </DropdownMenuItem>
