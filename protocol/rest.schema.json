@@ -112,6 +112,7 @@
     "UpdateChatRequest": { "$ref": "#/$defs/UpdateChatRequest" },
     "UpdateProjectRequest": { "$ref": "#/$defs/UpdateProjectRequest" },
     "MachineRoot": { "$ref": "#/$defs/MachineRoot" },
+    "HarnessHealth": { "$ref": "#/$defs/HarnessHealth" },
     "MachineInfo": { "$ref": "#/$defs/MachineInfo" },
     "ChatCompletionRequest": { "$ref": "#/$defs/ChatCompletionRequest" }
   },
