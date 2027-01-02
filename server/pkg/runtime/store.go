@@ -810,6 +810,7 @@ func (s *Store) upsertProfile(ctx context.Context, outer pgx.Tx, in ProfileRow) 
 	}
 
 	var out *ProfileRow
+	seededMemory := false
 	save := func(tx pgx.Tx) error {
 		var harnessEnabled bool
 		hErr := tx.QueryRow(ctx,
@@ -983,7 +984,7 @@ func (s *Store) upsertProfile(ctx context.Context, outer pgx.Tx, in ProfileRow) 
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `
+		if tag, err := tx.Exec(ctx, `
 			INSERT INTO agent_memory_files (id, org_id, profile_id, path, title, content, updated_by)
 			VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7)
 			ON CONFLICT (profile_id, path) DO NOTHING
@@ -995,6 +996,8 @@ func (s *Store) upsertProfile(ctx context.Context, outer pgx.Tx, in ProfileRow) 
 			"system",
 		); err != nil {
 			return err
+		} else if tag.RowsAffected() > 0 {
+			seededMemory = true
 		}
 		notifyPayload, _ := json.Marshal(map[string]string{"org_id": in.OrgID})
 		if in.SwarmID != nil {
@@ -1010,10 +1013,8 @@ func (s *Store) upsertProfile(ctx context.Context, outer pgx.Tx, in ProfileRow) 
 	if err != nil {
 		return nil, err
 	}
-	if outer == nil && out != nil && s.objects != nil {
-		s.bestEffortCommitProfileMemoryGit(ctx, out.OrgID, out.ID, "system", "Initialize profile memory", map[string]string{
-			MemoryIndexPath: "# Memory\n\nDurable notes, conventions, and lessons learned across tasks.\n",
-		}, nil)
+	if outer == nil && seededMemory && out != nil && s.objects != nil {
+		s.bestEffortCommitProfileMemoryGit(ctx, out.OrgID, out.ID, "system", "Initialize profile memory", nil, nil)
 	}
 	return out, nil
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -16,10 +17,11 @@ import (
 )
 
 type SwarmWorkspace struct {
-	Pool       *pgxpool.Pool
-	Objects    s3.Store
-	Store      *Store
-	Dispatcher SwarmDispatcher
+	Pool         *pgxpool.Pool
+	Objects      s3.Store
+	Store        *Store
+	Dispatcher   SwarmDispatcher
+	CollectGrace time.Duration
 }
 
 const maxMemoryRepoCASRetries = 6
@@ -57,6 +59,11 @@ func (s *SwarmWorkspace) Apply(ctx context.Context, org, user, chat, profile str
 		if oldKey != "" {
 			data, err = s.Objects.Get(ctx, oldKey)
 			if err != nil {
+				// Retry if a concurrent write rotated and GC retired oldKey.
+				var latestKey string
+				if qErr := s.Pool.QueryRow(ctx, `SELECT bundle_s3_key FROM memory_repos WHERE id=$1`, id).Scan(&latestKey); qErr == nil && latestKey != oldKey {
+					continue
+				}
 				return result, fmt.Errorf("load shared repository: %w", err)
 			}
 		}
@@ -171,7 +178,16 @@ func activePeer(ctx context.Context, tx pgx.Tx, org, user, chat, profile string)
 }
 
 func (s *SwarmWorkspace) Collect(ctx context.Context) error {
-	rows, err := s.Pool.Query(ctx, "SELECT object_key FROM swarm_archive_gc")
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if s.CollectGrace > 0 {
+		cutoff := time.Now().UTC().Add(-s.CollectGrace)
+		rows, err = s.Pool.Query(ctx, "SELECT object_key FROM swarm_archive_gc WHERE retired_at <= $1", cutoff)
+	} else {
+		rows, err = s.Pool.Query(ctx, "SELECT object_key FROM swarm_archive_gc")
+	}
 	if err != nil {
 		return err
 	}
@@ -225,20 +241,28 @@ func (h *Handler) readSwarmFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	var head, key string
-	if err := h.store.pool.QueryRow(ctx, `SELECT head_sha, bundle_s3_key FROM memory_repos WHERE org_id=$1 AND owner_id=$2 AND scope='swarm' AND slug='files'`, c.OrgID, id).Scan(&head, &key); err != nil || key == "" {
-		writeError(w, errNotFound("File unavailable"))
+	for attempt := 0; attempt < 3; attempt++ {
+		var head, key string
+		if err := h.store.pool.QueryRow(ctx, `SELECT head_sha, bundle_s3_key FROM memory_repos WHERE org_id=$1 AND owner_id=$2 AND scope='swarm' AND slug='files'`, c.OrgID, id).Scan(&head, &key); err != nil || key == "" {
+			writeError(w, errNotFound("File unavailable"))
+			return
+		}
+		data, err := h.objects.Get(ctx, key)
+		if err != nil {
+			var latestKey string
+			if qErr := h.store.pool.QueryRow(ctx, `SELECT bundle_s3_key FROM memory_repos WHERE org_id=$1 AND owner_id=$2 AND scope='swarm' AND slug='files'`, c.OrgID, id).Scan(&latestKey); qErr == nil && latestKey != key {
+				continue
+			}
+			writeError(w, errNotFound("File unavailable"))
+			return
+		}
+		result, _, err := gitmemory.Apply(data, head, "", gitmemory.Request{Action: "read", IncludeHistory: true, Path: r.URL.Query().Get("path"), Revision: r.URL.Query().Get("revision")})
+		if err != nil {
+			writeError(w, errNotFound("File unavailable"))
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
 		return
 	}
-	data, err := h.objects.Get(ctx, key)
-	if err != nil {
-		writeError(w, errNotFound("File unavailable"))
-		return
-	}
-	result, _, err := gitmemory.Apply(data, head, "", gitmemory.Request{Action: "read", IncludeHistory: true, Path: r.URL.Query().Get("path"), Revision: r.URL.Query().Get("revision")})
-	if err != nil {
-		writeError(w, errNotFound("File unavailable"))
-		return
-	}
-	writeJSON(w, http.StatusOK, result)
+	writeError(w, errNotFound("File unavailable"))
 }

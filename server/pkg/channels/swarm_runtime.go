@@ -1792,12 +1792,19 @@ func (s *Store) BindSwarmPeerChat(ctx context.Context, orgID, instanceID, profil
 	return nil
 }
 
-// ClearSwarmPeerAdmissionPending marks a claimed swarm peer's Turn as admitted.
-func (s *Store) ClearSwarmPeerAdmissionPending(ctx context.Context, peerID string) error {
+// ClearSwarmPeerAdmissionPending marks a claimed swarm peer's Turn as durably
+// admitted and advances its consumed post watermark only after admission succeeds.
+func (s *Store) ClearSwarmPeerAdmissionPending(ctx context.Context, peerID string, consumedSeq int64) error {
 	if s == nil || s.pool == nil || !crypto.IsUUID(peerID) {
 		return nil
 	}
-	_, err := s.pool.Exec(ctx, `UPDATE swarm_peers SET admission_pending = FALSE WHERE id = $1::uuid`, peerID)
+	_, err := s.pool.Exec(ctx, `
+		UPDATE swarm_peers
+		SET admission_pending = FALSE,
+		    consumed = GREATEST(consumed, $2)
+		WHERE id = $1::uuid`,
+		peerID, consumedSeq,
+	)
 	return err
 }
 

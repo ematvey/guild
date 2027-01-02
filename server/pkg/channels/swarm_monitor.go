@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/machines"
 )
 
@@ -470,77 +471,84 @@ func (m *SwarmMonitor) checkPingPongAdvisories(ctx context.Context) {
 	rows.Close()
 
 	for _, inst := range active {
-		postRows, qErr := m.store.pool.Query(ctx, `
-			SELECT sender_handle, created_at
-			FROM swarm_posts
-			WHERE instance_id = $1 AND topic = '' AND recipient_handle = ''
-			ORDER BY id DESC
-			LIMIT $2`,
-			inst.id, threshold,
-		)
-		if qErr != nil {
-			continue
-		}
-		type streakPost struct {
-			sender    string
-			createdAt time.Time
-		}
-		var recent []streakPost
-		for postRows.Next() {
-			var sp streakPost
-			if sErr := postRows.Scan(&sp.sender, &sp.createdAt); sErr == nil {
-				recent = append(recent, sp)
+		var posted *SwarmPost
+		err := db.WithTx(ctx, m.store.pool, func(tx pgx.Tx) error {
+			// Serialize streak detection and advisory insertion across server replicas.
+			if _, lErr := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('swarm_ping_pong:' || $1))`, inst.id); lErr != nil {
+				return lErr
 			}
-		}
-		postRows.Close()
-		if len(recent) < threshold {
-			continue
-		}
-		h0, h1 := strings.TrimSpace(recent[0].sender), strings.TrimSpace(recent[1].sender)
-		if h0 == "" || h1 == "" || strings.EqualFold(h0, h1) {
-			continue
-		}
-		alternating := true
-		for i, sp := range recent {
-			want := h0
-			if i%2 == 1 {
-				want = h1
+			var stillActive bool
+			if aErr := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM swarm_instances WHERE id = $1 AND ended_at IS NULL AND NOT paused)`, inst.id).Scan(&stillActive); aErr != nil || !stillActive {
+				return aErr
 			}
-			if !strings.EqualFold(strings.TrimSpace(sp.sender), want) {
-				alternating = false
-				break
+			postRows, qErr := tx.Query(ctx, `
+				SELECT sender_handle, created_at
+				FROM swarm_posts
+				WHERE instance_id = $1 AND topic = '' AND recipient_handle = ''
+				ORDER BY id DESC
+				LIMIT $2`,
+				inst.id, threshold,
+			)
+			if qErr != nil {
+				return qErr
 			}
-		}
-		if !alternating {
-			continue
-		}
-		streakStart := recent[len(recent)-1].createdAt
-		var hasFileProgress bool
-		_ = m.store.pool.QueryRow(ctx, `
-			SELECT EXISTS (
-				SELECT 1 FROM swarm_files
-				WHERE instance_id = $1 AND updated_at > $2
-			)`,
-			inst.id, streakStart,
-		).Scan(&hasFileProgress)
-		if hasFileProgress {
-			continue
-		}
+			type streakPost struct {
+				sender    string
+				createdAt time.Time
+			}
+			var recent []streakPost
+			for postRows.Next() {
+				var sp streakPost
+				if sErr := postRows.Scan(&sp.sender, &sp.createdAt); sErr == nil {
+					recent = append(recent, sp)
+				}
+			}
+			postRows.Close()
+			if len(recent) < threshold {
+				return nil
+			}
+			h0, h1 := strings.TrimSpace(recent[0].sender), strings.TrimSpace(recent[1].sender)
+			if h0 == "" || h1 == "" || strings.EqualFold(h0, h1) {
+				return nil
+			}
+			for i, sp := range recent {
+				want := h0
+				if i%2 == 1 {
+					want = h1
+				}
+				if !strings.EqualFold(strings.TrimSpace(sp.sender), want) {
+					return nil
+				}
+			}
+			streakStart := recent[len(recent)-1].createdAt
+			var hasFileProgress bool
+			if fErr := tx.QueryRow(ctx, `
+				SELECT EXISTS (
+					SELECT 1 FROM swarm_files
+					WHERE instance_id = $1 AND updated_at > $2
+				)`,
+				inst.id, streakStart,
+			).Scan(&hasFileProgress); fErr != nil || hasFileProgress {
+				return fErr
+			}
 
-		handles := []string{h0, h1}
-		sort.Strings(handles)
-		body := fmt.Sprintf("[Swarm advisory] @%s and @%s have exchanged %d consecutive messages without a shared memory update or human input. Converge on a decision, publish concrete results to swarm_memory, or ask the human if blocked.", handles[0], handles[1], threshold)
-		var posted SwarmPost
-		if insErr := m.store.pool.QueryRow(ctx, `
-			INSERT INTO swarm_posts(instance_id, author, sender_handle, addressed_handles, human_reply, body)
-			VALUES($1, 'Swarm monitor', '', $2, false, $3)
-			RETURNING id, author, sender_handle, addressed_handles, human_reply, body, created_at`,
-			inst.id, handles, body,
-		).Scan(&posted.ID, &posted.Author, &posted.SenderHandle, &posted.AddressedHandles, &posted.HumanReply, &posted.Body, &posted.CreatedAt); insErr == nil {
-			_ = notifySwarmInstanceChanged(ctx, m.store.pool, inst.orgID, inst.id)
-			if m.dispatcher != nil {
-				m.dispatcher.DeliverLivePeerPost(ctx, inst.orgID, inst.id, posted)
+			handles := []string{h0, h1}
+			sort.Strings(handles)
+			body := fmt.Sprintf("[Swarm advisory] @%s and @%s have exchanged %d consecutive messages without a shared memory update or human input. Converge on a decision, publish concrete results to swarm_memory, or ask the human if blocked.", handles[0], handles[1], threshold)
+			var p SwarmPost
+			if insErr := tx.QueryRow(ctx, `
+				INSERT INTO swarm_posts(instance_id, author, sender_handle, addressed_handles, human_reply, body)
+				VALUES($1, 'Swarm monitor', '', $2, false, $3)
+				RETURNING id, author, sender_handle, addressed_handles, human_reply, body, created_at`,
+				inst.id, handles, body,
+			).Scan(&p.ID, &p.Author, &p.SenderHandle, &p.AddressedHandles, &p.HumanReply, &p.Body, &p.CreatedAt); insErr != nil {
+				return insErr
 			}
+			posted = &p
+			return notifySwarmInstanceChanged(ctx, tx, inst.orgID, inst.id)
+		})
+		if err == nil && posted != nil && m.dispatcher != nil {
+			m.dispatcher.DeliverLivePeerPost(ctx, inst.orgID, inst.id, *posted)
 		}
 	}
 }

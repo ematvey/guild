@@ -339,7 +339,13 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 	}
 	if metadata != nil && a.Store != nil && a.Store.SwarmLifecycle != nil {
 		if peerID := strings.TrimSpace(metadata["swarm_peer_id"]); crypto.IsUUID(peerID) {
-			_ = a.Store.SwarmLifecycle.ClearSwarmPeerAdmissionPending(ctx, peerID)
+			var consumedSeq int64
+			if rawSeq := strings.TrimSpace(metadata["swarm_consumed_seq"]); rawSeq != "" {
+				if parsed, pErr := strconv.ParseInt(rawSeq, 10, 64); pErr == nil && parsed > 0 {
+					consumedSeq = parsed
+				}
+			}
+			_ = a.Store.SwarmLifecycle.ClearSwarmPeerAdmissionPending(ctx, peerID, consumedSeq)
 		}
 	}
 	return &command, profile, nil

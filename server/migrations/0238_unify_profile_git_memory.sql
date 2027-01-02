@@ -4,11 +4,16 @@
 ALTER TABLE agent_memory_files
     ADD COLUMN IF NOT EXISTS revision TEXT NOT NULL DEFAULT '';
 
+ALTER TABLE swarm_archive_gc
+    ADD COLUMN IF NOT EXISTS retired_at TIMESTAMPTZ NOT NULL DEFAULT now();
+
 CREATE OR REPLACE FUNCTION retire_swarm_archive() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF OLD.bundle_s3_key <> '' AND
        (TG_OP = 'DELETE' OR OLD.bundle_s3_key IS DISTINCT FROM NEW.bundle_s3_key) THEN
-        INSERT INTO swarm_archive_gc VALUES (OLD.bundle_s3_key) ON CONFLICT DO NOTHING;
+        INSERT INTO swarm_archive_gc (object_key, retired_at)
+        VALUES (OLD.bundle_s3_key, now())
+        ON CONFLICT (object_key) DO NOTHING;
     END IF;
     RETURN NULL;
 END $$;

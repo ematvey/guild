@@ -194,4 +194,14 @@ func TestProfileMemoryUnifiedGitRepoAndCAS(t *testing.T) {
 	if err != nil || memIdx.Content == nil || *memIdx.Content != "# Memory\n\nConsolidated index." {
 		t.Fatalf("expected updated MEMORY.md in git repo, got %+v err=%v", memIdx, err)
 	}
+
+	// Updating an existing profile's metadata must NOT overwrite its customized MEMORY.md in Git.
+	profile.Label = "Git Memory Agent Renamed"
+	if _, err := store.UpsertProfile(ctx, *profile); err != nil {
+		t.Fatalf("UpsertProfile rename: %v", err)
+	}
+	memAfterRename, err := store.ReadProfileMemoryGit(ctx, orgID, profile.ID, "MEMORY.md", "", false)
+	if err != nil || memAfterRename.Content == nil || *memAfterRename.Content != "# Memory\n\nConsolidated index." {
+		t.Fatalf("expected MEMORY.md preserved in git repo after profile update, got %+v err=%v", memAfterRename, err)
+	}
 }

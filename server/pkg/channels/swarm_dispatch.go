@@ -89,35 +89,44 @@ func (d *AgentDispatcher) DeliverLivePeerPost(ctx context.Context, orgID, instan
 			continue
 		}
 
-		// Collect any unseen intermediate room posts between this peer's
+		// Collect the complete unseen intermediate backlog between this peer's
 		// consumed cursor and post.ID so advancing consumed to post.ID never
-		// skips context.
+		// discards intervening posts. Only advance consumed if the peer's turn
+		// is durably admitted and the entire backlog was fetched and delivered.
 		var b strings.Builder
+		backlogComplete := true
 		if post.ID > 0 {
 			rows, qErr := d.store.pool.Query(ctx, `
 				SELECT m.author, m.recipient_handle, m.body
 				FROM swarm_posts m
 				JOIN swarm_peers sp ON sp.instance_id = m.instance_id AND sp.handle = $2
 				WHERE m.instance_id = $1 AND m.topic = ''
+				  AND NOT sp.admission_pending
 				  AND m.id > sp.consumed AND m.id < $3
 				  AND (
 				    m.recipient_handle = ''
 				    OR (m.recipient_handle <> '' AND (m.recipient_handle = $2 OR m.sender_handle = $2))
 				  )
-				ORDER BY m.id ASC
-				LIMIT 20`,
+				ORDER BY m.id ASC`,
 				instanceID, p.Handle, post.ID,
 			)
-			if qErr == nil {
+			if qErr != nil {
+				backlogComplete = false
+			} else {
 				for rows.Next() {
 					var auth, recip, body string
-					if sErr := rows.Scan(&auth, &recip, &body); sErr == nil {
-						if recip != "" {
-							fmt.Fprintf(&b, "[DM %s -> @%s]: %s\n", auth, recip, body)
-						} else {
-							fmt.Fprintf(&b, "Swarm message from %s: %s\n", auth, body)
-						}
+					if sErr := rows.Scan(&auth, &recip, &body); sErr != nil {
+						backlogComplete = false
+						break
 					}
+					if recip != "" {
+						fmt.Fprintf(&b, "[DM %s -> @%s]: %s\n", auth, recip, body)
+					} else {
+						fmt.Fprintf(&b, "Swarm message from %s: %s\n", auth, body)
+					}
+				}
+				if rows.Err() != nil {
+					backlogComplete = false
 				}
 				rows.Close()
 			}
@@ -127,9 +136,9 @@ func (d *AgentDispatcher) DeliverLivePeerPost(ctx context.Context, orgID, instan
 			scope = "Direct message"
 		}
 		fmt.Fprintf(&b, "%s from %s: %s", scope, post.Author, post.Body)
-		if err := d.steerPeer(ctx, *p.ChatID, b.String()); err == nil && post.ID > 0 {
-			// Advance consumed watermark and clear pending_by if no newer post
-			// already requires a follow-up turn.
+		if err := d.steerPeer(ctx, *p.ChatID, b.String()); err == nil && post.ID > 0 && backlogComplete {
+			// Advance consumed watermark (only if durably admitted) and clear
+			// pending_by if no newer post already requires a follow-up turn.
 			_, _ = d.store.pool.Exec(ctx, `
 				UPDATE swarm_peers
 				SET consumed = GREATEST(consumed, $3),
@@ -145,7 +154,7 @@ func (d *AgentDispatcher) DeliverLivePeerPost(ctx context.Context, orgID, instan
 				      ELSE NULL
 				    END,
 				    updated_at = now()
-				WHERE instance_id = $1 AND handle = $2 AND status = 'working'`,
+				WHERE instance_id = $1 AND handle = $2 AND status = 'working' AND NOT admission_pending`,
 				instanceID, p.Handle, post.ID,
 			)
 		}
@@ -338,7 +347,6 @@ func (d *AgentDispatcher) runSwarmPeer(orgID, instanceID, handle string) {
 			    pending_is_admin = false,
 			    active_caller_user_id = $3::uuid,
 			    active_caller_is_admin = $4,
-			    consumed = GREATEST(consumed, $5),
 			    admission_pending = true,
 			    turn_count = turn_count + 1,
 			    turn_started_at = now(),
@@ -347,7 +355,7 @@ func (d *AgentDispatcher) runSwarmPeer(orgID, instanceID, handle string) {
 			    status_reason = '',
 			    updated_at = now()
 			WHERE instance_id = $1 AND handle = $2`,
-			instanceID, handle, caller, callerIsAdmin, seq,
+			instanceID, handle, caller, callerIsAdmin,
 		); err != nil {
 			return err
 		}
@@ -374,6 +382,7 @@ func (d *AgentDispatcher) runSwarmPeer(orgID, instanceID, handle string) {
 		"swarm_instance_slug": instanceSlug,
 		"swarm_peer_id":       peerID,
 		"swarm_turn_count":    fmt.Sprintf("%d", turnCount),
+		"swarm_consumed_seq":  fmt.Sprintf("%d", seq),
 	}
 	if pool != "" {
 		meta["machine_pool"] = pool

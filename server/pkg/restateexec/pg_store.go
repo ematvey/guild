@@ -34,7 +34,7 @@ import (
 type SwarmTurnLifecycle interface {
 	ValidateSwarmAdmissionTx(ctx context.Context, tx pgx.Tx, orgID, instanceID, peerID, expectedTurnCount string) error
 	BindSwarmPeerChat(ctx context.Context, orgID, instanceID, profileID, handle, chatID string) error
-	ClearSwarmPeerAdmissionPending(ctx context.Context, peerID string) error
+	ClearSwarmPeerAdmissionPending(ctx context.Context, peerID string, consumedSeq int64) error
 }
 
 type PGStore struct {

@@ -1527,7 +1527,7 @@ func (a *App) Start(ctx context.Context) error {
 		a.bgWG.Add(1)
 		go func() {
 			defer a.bgWG.Done()
-			files := channels.SwarmWorkspace{Pool: a.Pool, Objects: a.Objects}
+			files := channels.SwarmWorkspace{Pool: a.Pool, Objects: a.Objects, CollectGrace: 5 * time.Minute}
 			for {
 				if err := files.Collect(bgCtx); err != nil && bgCtx.Err() == nil {
 					a.logger.Warn("collect swarm archives", "err", err)
