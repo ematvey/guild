@@ -2140,12 +2140,19 @@ func (r *channelHeadlessRunner) RunProfile(ctx context.Context, orgID, callerUse
 		OIDCRoles:     append([]string(nil), u.OIDCRoles...),
 	}
 
+	idle := metadata["swarm_event"] == "swarm.idle" && metadata["source"] == "task_coordinator_feedback"
+	if idle {
+		ctx = restateexec.WithControllerEvent(ctx, metadata["swarm_event_id"])
+	}
 	resumeChatID := strings.TrimSpace(metadata["chat_id"])
 	cmd, _, err := r.execution.CreateRun(ctx, orgID, callerUserID, resumeChatID, profileSlug, prompt, nil, true, metadata, principal)
 	if err != nil {
 		return channels.HeadlessRunResult{}, err
 	}
 
+	if idle {
+		return channels.HeadlessRunResult{ChatID: cmd.ChatID, Status: cmd.Status}, nil
+	}
 	sub := r.execution.StreamRunEvents(ctx, orgID, cmd.ID, "", 0, false)
 	if sub.Found && sub.Events != nil {
 		defer sub.Close()

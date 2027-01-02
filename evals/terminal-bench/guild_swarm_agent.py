@@ -188,7 +188,13 @@ class GuildSwarmAgent(BaseAgent):
                 final_task = await asyncio.to_thread(client.get_task, task_id)
                 comments = await asyncio.to_thread(client.get_task_comments, task_id)
                 final_swarm = await asyncio.to_thread(client.get_task_swarm, task_id)
-                submission = accepted_submission(task_id, container_id, final_swarm, comments)
+                instance_id = (final_swarm.get("workspace") or {}).get("id")
+                idle = await asyncio.to_thread(
+                    client.request, "GET", f"/api/v1/swarm-instances/{instance_id}/idle"
+                ) if instance_id else {}
+                submission = accepted_submission(
+                    task_id, root_msg_id, coord_id, final_task, final_swarm, idle, comments
+                )
                 if submission:
                     break
 
@@ -267,8 +273,9 @@ class GuildSwarmAgent(BaseAgent):
             "comment_count": len(comments),
             "shared_message_count": len(messages),
             "dm_count": final_swarm.get("dm_count"),
+            "idle_event_id": idle["id"] if submission else None,
             "submission_comment_id": submission.get("id") if submission else None,
-            "submitted_by": submission.get("sender_member_id") if submission else None,
+            "submitted_by": submission.get("author_profile_id") if submission else None,
             "members": member_breakdown,
             "thread_links": thread_links,
             "langfuse_url": langfuse_link,

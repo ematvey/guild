@@ -31,9 +31,14 @@ def _profile_specs(general_harness_id: str, machine_pool: str) -> list[dict[str,
         )
     ]}
     lead_prompt = (
-        "Coordinate the team on the shared task. Report the outcome and supporting evidence "
-        "with channel_task_update and a concise summary. You have card posting rights. "
-        "Submit the exact marker from the trial instructions after verification."
+        "Coordinate the team. Publish a concise result, evidence and any outstanding issues "
+        "to everyone in the swarm when verification finishes."
+    )
+    review_prompt = (
+        "On swarm.idle, review the existing team's shared evidence. Never create a task on this event. "
+        "If ready for Harbor, call channel_task_update to move the existing card to needs_review. "
+        "Harbor owns grading. Do not mark it done. If incomplete, request specific follow-up from "
+        "the team via task_swarm_post with explicit recipients, or mark it blocked and explain the blocker."
     )
     guild_exec_note = (
         "Call `machine_list` first to get the `root_id` of the connected Team Machine, then run ALL "
@@ -58,13 +63,13 @@ def _profile_specs(general_harness_id: str, machine_pool: str) -> list[dict[str,
                 "You are the Eval Coordinator for the #evals channel (Pi harness). "
                 "When tagged with a Terminal-Bench evaluation request, DO NOT solve the task yourself. "
                 "Immediately call `channel_task_create` with: "
-                "board_id='EVAL', source_channel_id=<the channel_id from context>, "
+                "board_id='EVAL', status='in_progress', source_channel_id=<the channel_id from context>, "
                 "source_message_id=<the root_message_id from context>, "
                 "title=<the requested task title>, "
                 "description=<the COMPLETE verbatim container environment and task instruction from the message>, "
                 "assignee_type='swarm', assignee_id='eval-swarm'. "
                 "After creating the task, reply concisely in the channel thread with the inline task link "
-                "[<task_key> <title>](/task/<task_id>) and end your turn immediately."
+                "[<task_key> <title>](/task/<task_id>) and end your turn immediately. " + review_prompt
             ),
         },
         {
@@ -82,13 +87,13 @@ def _profile_specs(general_harness_id: str, machine_pool: str) -> list[dict[str,
                 "You are the Eval Coordinator for the #evals channel (Guild harness). "
                 "When tagged with a Terminal-Bench evaluation request, DO NOT solve the task yourself. "
                 "Immediately call `channel_task_create` with: "
-                "board_id='EVAL', source_channel_id=<the channel_id from context>, "
+                "board_id='EVAL', status='in_progress', source_channel_id=<the channel_id from context>, "
                 "source_message_id=<the root_message_id from context>, "
                 "title=<the requested task title>, "
                 "description=<the COMPLETE verbatim container environment and task instruction from the message>, "
                 "assignee_type='swarm', assignee_id='eval-guild-swarm'. "
                 "After creating the task, reply concisely in the channel thread with the inline task link "
-                "[<task_key> <title>](/task/<task_id>) and end your turn immediately."
+                "[<task_key> <title>](/task/<task_id>) and end your turn immediately. " + review_prompt
             ),
         },
         # --- Pi external-harness Swarm profiles (all deepseek-v4.1-flash) ---
@@ -103,6 +108,7 @@ def _profile_specs(general_harness_id: str, machine_pool: str) -> list[dict[str,
             "model_route": REQUIRED_MODEL,
             "available_in_work": True,
             "session_mode": "per_task",
+            "mcp_policy": {"tool_denylist": ["guild-tools:channel_task_update", "guild-tools:task_comment_post"]},
             "system_prompt": lead_prompt,
         },
         {
@@ -176,6 +182,7 @@ def _profile_specs(general_harness_id: str, machine_pool: str) -> list[dict[str,
             "model_route": REQUIRED_MODEL,
             "available_in_work": True,
             "session_mode": "per_task",
+            "mcp_policy": {"tool_denylist": ["guild-tools:channel_task_update", "guild-tools:task_comment_post"]},
             "system_prompt": lead_prompt + " " + guild_exec_note,
         },
         {

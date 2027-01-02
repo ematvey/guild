@@ -307,7 +307,7 @@ func (d *AgentDispatcher) DispatchSwarmMember(ctx context.Context, ev SwarmDispa
 		b.WriteString("\nCoordination rules:\n")
 		b.WriteString("- Humans can see targeted and broadcast swarm posts. Use task_comment_post(task_id, body) for updates intended for the task card.\n")
 		b.WriteString("- Use task_swarm_read(task_id) and task_swarm_roster(task_id) to inspect peer updates.\n")
-		b.WriteString("- Use task_swarm_spawn_worker to add a teammate, spawn_subagent for temporary help when available, and channel_task_update to report progress.\n")
+		b.WriteString("- Use task_swarm_spawn_worker to add a teammate and spawn_subagent for temporary help when available. Share outcomes and evidence in the swarm. The delegating controller evaluates the result when the team becomes idle.\n")
 		b.WriteString("- If no further action is needed, stay concise and do not spam the board.\n")
 	}
 

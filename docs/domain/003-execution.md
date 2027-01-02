@@ -194,7 +194,25 @@ message or explicit mention wakes its recipient. Active teammates receive
 public messages at the next available steering boundary. Idle participants
 read the accumulated timeline on their next Turn. An unaddressed human
 comment wakes the team. A direct message stays within its conversation.
-Task status describes the outcome and does not retire the roster.
+Task status describes the outcome and does not retire the roster. Starting a
+roster and finishing a Turn leave card status unchanged.
+
+### Swarm idle and controller decisions
+
+Each Swarm instance records its activity independently of Task status.
+Two consecutive quiet observations establish one durable `swarm.idle`
+event. Running Turns, admissions, pending peer messages and queued
+steering or delegation work prevent idle. Pause suspends the handoff.
+Further activity supersedes the event. An idle instance stays reachable.
+
+For a Task assignment the originating coordinator receives an internal
+Turn under the creator's current access. Its command ID is the event ID,
+so recovery can retry admission without repeating the Turn. The controller
+can inspect shared evidence, address peers or change the card under normal
+review rules. Guild rejects a status change from a superseded idle Turn.
+The corresponding status event identifies the idle cycle. A standalone
+instance has no implicit coordinator. Linking a Task grants no new access
+and does not subscribe its coordinator.
 
 Explicit structured assignments carry a brief, result contract and
 acknowledgement. Their lifecycle is separate from Task status. Public

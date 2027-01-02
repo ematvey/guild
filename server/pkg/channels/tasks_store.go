@@ -108,6 +108,7 @@ type CreateTaskInput struct {
 
 // UpdateTaskPatch holds optional fields for updating a Task.
 type UpdateTaskPatch struct {
+	ActorChatID          string   `json:"-"`
 	AgentInitiated       bool     `json:"-"`
 	ReviewRevision       *int64   `json:"-"`
 	ReviewAssignmentID   string   `json:"-"`
@@ -1706,7 +1707,33 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			}
 		}
 		if existing.Status != t.Status {
-			if err := recordEventTx(fmt.Sprintf("moved to %s", taskStatusDisplayLabel(t.Status))); err != nil {
+			body := fmt.Sprintf("moved to %s", taskStatusDisplayLabel(t.Status))
+			if crypto.IsUUID(patch.ActorChatID) && patch.ActorProfileID != "" {
+				meta := map[string]any{"status": t.Status}
+				var event string
+				err := tx.QueryRow(ctx, `SELECT id::text FROM turn_commands WHERE chat_id=$1 AND org_id=$2 AND profile_id=$3
+       AND status='running' AND request->'metadata'->>'swarm_event'='swarm.idle'
+       AND request->'metadata'->>'task_id'=$4`, patch.ActorChatID, orgID, patch.ActorProfileID, t.ID).Scan(&event)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				if event != "" {
+					var current string
+					err = tx.QueryRow(ctx, `SELECT a.event_id::text FROM swarm_activity a JOIN channel_tasks t ON t.swarm_instance_id=a.instance_id
+         WHERE t.id=$1 AND t.coordinator_profile_id=$2 AND NOT t.swarm_paused AND a.idle_at IS NOT NULL
+         AND a.event_id=$3 FOR UPDATE OF a`, t.ID, patch.ActorProfileID, event).Scan(&current)
+					if errors.Is(err, pgx.ErrNoRows) {
+						return errConflict("swarm_resumed", "The swarm or assignment changed. Review the current activity.")
+					}
+					if err != nil {
+						return err
+					}
+					meta["swarm_event_id"] = event
+				}
+				if err := s.recordTaskEventTx(ctx, tx, orgID, t.ID, nil, &patch.ActorProfileID, patch.ActorProfileLabel, body, meta); err != nil {
+					return err
+				}
+			} else if err := recordEventTx(body); err != nil {
 				return err
 			}
 		}

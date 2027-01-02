@@ -625,9 +625,6 @@ func (s *Store) AddSwarmMember(ctx context.Context, orgID, taskID string, in Add
 		}
 
 		if in.initialTeam != nil {
-			if _, err := tx.Exec(ctx, "UPDATE channel_tasks SET status='in_progress' WHERE id=$1 AND status='queued'", taskID); err != nil {
-				return err
-			}
 			*in.initialIDs = append(*in.initialIDs, memberID)
 			for _, participant := range in.initialTeam.Participants[1:] {
 				id := crypto.UUIDv7()

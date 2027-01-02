@@ -76,22 +76,22 @@ async def resolve_container_id(environment: Any) -> tuple[str, str]:
     return raw_host, workdir
 
 
-def submission_marker(container_id: str) -> str:
-    return f"SUBMIT {container_id}"
-
-
-def accepted_submission(task_id: str, container_id: str, swarm: dict, comments: list) -> dict | None:
-    """Accept only a roster member's explicit handoff for this trial after the swarm drains."""
-    members = swarm.get("members") or []
-    if swarm.get("task_id") != task_id or not members or any(
-        m.get("status") not in {"idle", "done", "paused", "failed"} or m.get("pending_wakeup")
-        for m in members
-    ):
+def accepted_submission(task_id: str, root_id: str, coordinator_id: str, task: dict,
+                        swarm: dict, idle: dict, comments: list) -> dict | None:
+    """Only the original controller's decision for this idle cycle can release a trial."""
+    if not (task_id and root_id and coordinator_id and idle.get("id")
+            and task.get("id") == swarm.get("task_id") == idle.get("task_id") == task_id
+            and task.get("source_message_id") == root_id
+            and task.get("coordinator_profile_id") == coordinator_id
+            and idle.get("instance_id") == (swarm.get("workspace") or {}).get("id")
+            and idle.get("instance_id") and idle.get("event") == "swarm.idle"
+            and idle.get("controller_status") == "completed"
+            and idle.get("task_status") == task.get("status") == "needs_review"):
         return None
-    roster = {m["id"] for m in members if m.get("id")}
     return next((c for c in comments if c.get("task_id") == task_id
-                 and c.get("sender_member_id") in roster
-                 and (c.get("body") or "").strip() == submission_marker(container_id)), None)
+                 and c.get("kind") == "event" and c.get("author_profile_id") == coordinator_id
+                 and (c.get("metadata") or {}).get("swarm_event_id") == idle["id"]
+                 and (c.get("metadata") or {}).get("status") == "needs_review"), None)
 
 
 def build_container_prompt(
@@ -109,12 +109,6 @@ def build_container_prompt(
         "You are solving a Terminal-Bench task as a single autonomous agent."
         if mode == "single"
         else "You are solving a Terminal-Bench task as a Guild Swarm. Follow your configured swarm role."
-    )
-    submission = (
-        f"- Once the team has finished all changes and verification, a member with card posting rights must call "
-        f"`task_comment_post` on this task with the exact body `{submission_marker(container_id)}`. "
-        "This submits the container to Harbor. Board status does not submit. Stop editing after submission.\n"
-        if mode == "swarm" else ""
     )
     if harness == "guild":
         target_machine = f" on machine `{machine_id}`" if machine_id else ""
@@ -160,7 +154,6 @@ def build_container_prompt(
         "Keep memory usage bounded (avoid unbounded in-memory datasets, massive parallel compile jobs, or high-worker pools that could OOM the VM).\n"
         "- When finished, ensure all required files and services inside the container are left in the exact final state "
         "expected by the task verifier, then summarize your verified result.\n\n"
-        f"{submission}"
         "## Task Instruction\n\n"
         f"{instruction.strip()}\n"
     )
