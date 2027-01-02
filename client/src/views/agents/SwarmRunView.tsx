@@ -127,7 +127,10 @@ function FileBody({
           ))}
         </select>
       ) : null}
-      <pre data-scrollable className="overflow-auto rounded-lg bg-muted/40 p-3 text-xs leading-relaxed">
+      <pre
+        data-scrollable
+        className="overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg bg-muted/40 p-3 text-xs leading-relaxed"
+      >
         {result === null ? "File unavailable" : (result?.content ?? "Opening file…")}
       </pre>
     </div>
@@ -179,7 +182,10 @@ export function SwarmRunView(props: Props) {
   const files = w?.files ?? [];
   const file = files.find((f) => f.path === key);
   const topics = groupBy(w?.topics ?? [], (p) => p.topic);
-  const byAuthor = groupBy(posts, (p) => p.sender_handle);
+  const byAuthor = groupBy(
+    posts.filter((p) => !task?.unread_mentions?.some((m) => m.comment_id === p.id)),
+    (p) => p.sender_handle,
+  );
   const handles = Array.from(
     new Set([...posts.flatMap((p) => (p.sender_handle ? [p.sender_handle] : [])), ...peers.map((p) => p.handle)]),
   );
@@ -247,13 +253,16 @@ export function SwarmRunView(props: Props) {
         </div>
       );
     return (
-      <section key={h} className="min-w-0 flex-1 basis-48 shrink-0 border-t-2 py-1" style={{ borderColor: color(h) }}>
+      <section key={h} className="min-w-0 flex-[1_0_12rem] border-t-2 py-1" style={{ borderColor: color(h) }}>
         <div className="flex items-center justify-between gap-2">
           {name}
           <button
             className="px-2 text-muted-foreground hover:text-foreground"
             aria-label={`Address ${display(h)}`}
-            onClick={() => mention(h)}
+            onClick={() => {
+              if (narrow()) change(view);
+              mention(h);
+            }}
           >
             @
           </button>
@@ -264,7 +273,7 @@ export function SwarmRunView(props: Props) {
           {latest && ` · ${clock(latest.created_at)}`}
         </div>
         <div className="my-1 max-h-[3em] overflow-hidden text-xs leading-normal [overflow-wrap:anywhere] [mask-image:linear-gradient(black_80%,transparent)]">
-          {latest ? excerpt(latest.body) : "No updates yet"}
+          {latest ? excerpt(latest.body) : published ? "Shared a file" : "No shared messages"}
         </div>
         {published && (
           <button
@@ -466,7 +475,7 @@ export function SwarmRunView(props: Props) {
           <button className="text-left font-medium" onClick={() => onTask(task.id)}>
             {task.task_key} · {task.title} →
           </button>
-          <p className={label}>{task.status}</p>
+          <p className={label}>{task.status.replaceAll("_", " ")}</p>
           {work.slice().reverse().map(update)}
         </>
       )}

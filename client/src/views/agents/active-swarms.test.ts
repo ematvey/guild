@@ -1,8 +1,7 @@
-import { swarmDraftRecipients } from "./active-swarms";
 import { expect, it } from "vitest";
 import type { ChannelTask } from "../../lib/api/channel-tasks";
 import type { AgentSwarm } from "../../lib/api/swarms";
-import { activeSwarmRows, templateMembers, swarmDisplayHandle } from "./active-swarms";
+import { swarmDraftRecipients, activeSwarmRows, templateMembers, swarmDisplayHandle } from "./active-swarms";
 
 it("keeps a linked direct conversation distinct from its task's own peers", () => {
   const template = {

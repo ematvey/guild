@@ -29,6 +29,7 @@ import { useIsMobile } from "@guild/ui/hooks/use-mobile";
 
 import {
   getTaskSwarm,
+  listTaskComments,
   markTaskMentionRead,
   postTaskSwarmMessage,
   type ChannelTask,
@@ -56,16 +57,16 @@ export function TaskConversation({
 }: Navigation & { task: ChannelTask; template?: AgentSwarm; onChat: (id: string) => void }) {
   const snapshot = useSyncedTaskDetail(task.id);
   const epoch = useTaskDetailReconnectEpoch();
-  const [seed, setSeed] = useState<TaskSwarmState | null>(null);
+  const [seed, setSeed] = useState<{ swarm: TaskSwarmState; comments: TaskComment[] } | null>(null);
   const [error, setError] = useState(false);
   useEffect(() => {
     if (snapshot) return;
     let cancelled = false;
     setSeed(null);
     setError(false);
-    getTaskSwarm(task.id)
-      .then((swarm) => {
-        if (!cancelled) setSeed(swarm);
+    Promise.all([getTaskSwarm(task.id), listTaskComments(task.id)])
+      .then(([swarm, comments]) => {
+        if (!cancelled) setSeed({ swarm, comments });
       })
       .catch(() => {
         if (!cancelled) setError(true);
@@ -74,7 +75,7 @@ export function TaskConversation({
       cancelled = true;
     };
   }, [task.id, epoch, snapshot]);
-  const detail = snapshot?.swarm ?? seed;
+  const detail = snapshot?.swarm ?? seed?.swarm;
   if (!detail)
     return (
       <div className="p-6 text-sm text-muted-foreground">
@@ -88,7 +89,7 @@ export function TaskConversation({
       task={task}
       roster={detail}
       comments={detail.messages}
-      activity={snapshot?.comments}
+      activity={snapshot?.comments ?? seed?.comments}
       onChat={onChat}
     />
   );
