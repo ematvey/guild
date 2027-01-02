@@ -523,7 +523,7 @@ func (s *Store) LookupProfile(ctx context.Context, orgID, profileID, profileSlug
 		).Scan(&p.ID, &p.Slug, &p.Label, &p.SessionMode, &p.SingletonChatID)
 	case profileSlug != "":
 		err = s.pool.QueryRow(ctx,
-			`SELECT id::text, slug, label, COALESCE(session_mode, 'per_task'), COALESCE(singleton_chat_id::text, '') FROM profiles WHERE org_id = $1 AND swarm_id IS NULL AND slug = $2`,
+			`SELECT id::text, slug, label, COALESCE(session_mode, 'per_task'), COALESCE(singleton_chat_id::text, '') FROM profiles WHERE org_id = $1 AND swarm_id IS NULL AND swarm_instance_id IS NULL AND slug = $2`,
 			orgID, profileSlug,
 		).Scan(&p.ID, &p.Slug, &p.Label, &p.SessionMode, &p.SingletonChatID)
 	default:

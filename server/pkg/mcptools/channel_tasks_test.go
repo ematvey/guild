@@ -778,7 +778,7 @@ func TestChannelReadPostAndTaskCommentACLs(t *testing.T) {
 	aliceActor := &mcptools.ActorIdentity{OrgID: orgAID, UserID: aliceID, Role: "member", Email: "alice@example.com"}
 	bobActor := &mcptools.ActorIdentity{OrgID: orgAID, UserID: bobID, Role: "member", Email: "bob@example.com"}
 	adminActor := &mcptools.ActorIdentity{OrgID: orgAID, UserID: adminAID, Role: "admin", Email: "admin@example.com"}
-	swarmWorkerActor := &mcptools.ActorIdentity{OrgID: orgAID, UserID: bobID, ChatID: swarmChatID, ProfileID: profileID, ProfileLabel: "Worker", Role: "member"}
+	swarmWorkerActor := &mcptools.ActorIdentity{OrgID: orgAID, UserID: bobID, ChatID: swarmChatID, ProfileID: privPeer.ProfileID, ProfileLabel: "Worker", Role: "member"}
 
 	// 1. Cross-org channel_read_messages MUST fail (even for Org A admin) on top-level and thread replies.
 	if isErr, _ := callTool(adminActor, "channel_read_messages", map[string]any{"channel_id": orgBCh.ID}); !isErr {

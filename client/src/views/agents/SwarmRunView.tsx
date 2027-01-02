@@ -1,14 +1,36 @@
 import { ResizeHandle, useResizableWidth } from "../../components/ResizeHandle";
-import { useEffect, useRef, useState, type ReactNode, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type CSSProperties } from "react";
 import { FadeText } from "@guild/ui/components/fade-text";
+import { Tick02Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@guild/ui/components/dropdown-menu";
 import type { ChannelTask, TaskComment } from "../../lib/api/channel-tasks";
-import type { SwarmInstance, SwarmPeer, SwarmStatus, SwarmWorkspace } from "../../lib/api/swarms";
+import type {
+  AddSwarmPeerInput,
+  SaveSwarmTemplateInput,
+  SwarmInstance,
+  SwarmPeer,
+  SwarmStatus,
+  SwarmWorkspace,
+  UpdateSwarmInstanceInput,
+  UpdateSwarmPeerInput,
+} from "../../lib/api/swarms";
+import type { TeamExecutor } from "../../lib/api/executors";
 import type { ChannelMember } from "../../lib/api/channels";
+import type { ProfileRow, UpsertProfileInput } from "../org/runtime/runtime-api";
 import { request } from "../../lib/api/request";
 import { formatTurnElapsed } from "./active-swarms";
 import { SwarmFoldedBody } from "./SwarmConversation";
+import { SwarmMemberEditor, memberInputFromPeer, type Choice } from "./SwarmMemberEditor";
+import { CompactMarkdownEditor } from "../spaces/editor/CompactMarkdownEditor";
 
-const panels = ["files", "team", "topics", "task", "closed"] as const;
+const panels = ["files", "team", "topics", "settings", "task", "closed"] as const;
+const ADD_PARTICIPANT_ROUTE_KEY = "+add";
 type View = "activity" | "chat";
 export function resolveView(value?: string): View {
   return value?.split(":")[0] === "chat" ? "chat" : "activity";
@@ -39,7 +61,18 @@ type Peer = Pick<
   SwarmPeer,
   | "handle"
   | "working"
+  | "profile_id"
+  | "profile_slug"
   | "profile_label"
+  | "role_summary"
+  | "system_prompt"
+  | "machine_pool"
+  | "harness_id"
+  | "mcp_policy"
+  | "model_override"
+  | "model_route"
+  | "runtime_kind"
+  | "harness"
   | "chat_id"
   | "turn_count"
   | "turn_started_at"
@@ -71,10 +104,20 @@ type Props = {
   workspace?: SwarmWorkspace;
   instance?: SwarmInstance | null;
   paused?: boolean;
+  isAdmin?: boolean;
+  profiles?: Pick<ProfileRow, "id" | "slug" | "label" | "description">[];
+  modelChoices?: Choice[];
+  integrations?: Choice[];
+  executors?: TeamExecutor[];
   onToggleSwarmPause?: () => void;
   onOpenParticipants?: () => void;
   onChat?: (id: string) => void;
   onTogglePeerPause?: (peerId: string, nextPaused: boolean) => void;
+  onUpdatePeer?: (peerId: string, patch: UpdateSwarmPeerInput) => Promise<void>;
+  onRetirePeer?: (peerId: string) => Promise<void>;
+  onAddPeer?: (input: AddSwarmPeerInput) => Promise<void>;
+  onUpdateInstance?: (patch: UpdateSwarmInstanceInput) => Promise<void>;
+  onSaveAsTemplate?: (input?: SaveSwarmTemplateInput) => Promise<void>;
   composerHeight: number;
   members: ChannelMember[];
   mention: (handle: string) => void;
@@ -228,6 +271,497 @@ function groupBy<T, K>(rows: T[], key: (row: T) => K) {
   }
   return groups;
 }
+function emptyCustomPeerDraft(): UpsertProfileInput {
+  return {
+    label: "",
+    slug: "",
+    description: "",
+    system_prompt: "",
+    model_route: "",
+    runtime_kind: "guild",
+    external_harness: "",
+    machine_pool: "",
+    mcp_policy: {
+      mode: "all_allowed",
+      include_machine_tools: true,
+      include_space_tools: true,
+      include_guild_history_tools: true,
+    },
+    subagent_policy: { enabled: false },
+    session_mode: "per_task",
+    available_in_work: false,
+    allowed_teams: [],
+    is_default_thread: false,
+    is_default_routine: false,
+  };
+}
+
+function LivePeerDetailPanel({
+  peer,
+  display,
+  color,
+  isPaused,
+  modelChoices,
+  integrations,
+  executors,
+  onBack,
+  onMention,
+  onChat,
+  onTogglePeerPause,
+  onUpdatePeer,
+  onRetirePeer,
+  postsNode,
+}: {
+  peer: Peer;
+  display: (h: string) => string;
+  color: string;
+  isPaused: boolean;
+  modelChoices: Choice[];
+  integrations: Choice[];
+  executors: TeamExecutor[];
+  onBack: () => void;
+  onMention: () => void;
+  onChat?: (id: string) => void;
+  onTogglePeerPause?: (peerId: string, nextPaused: boolean) => void;
+  onUpdatePeer?: (peerId: string, patch: UpdateSwarmPeerInput) => Promise<void>;
+  onRetirePeer?: (peerId: string) => Promise<void>;
+  postsNode: ReactNode;
+}) {
+  const peerKey = peer.id || peer.handle;
+  const status: SwarmStatus = peer.status ?? (peer.working ? "working" : "idle");
+  const mcpPolicyKey = JSON.stringify(peer.mcp_policy ?? null);
+  const initialDraft = useMemo(
+    () =>
+      memberInputFromPeer({
+        id: peerKey,
+        handle: peer.handle,
+        working: false,
+        status: "idle",
+        profile_id: peer.profile_id,
+        profile_slug: peer.profile_slug,
+        profile_label: peer.profile_label,
+        role_summary: peer.role_summary,
+        system_prompt: peer.system_prompt,
+        machine_pool: peer.machine_pool,
+        harness_id: peer.harness_id,
+        mcp_policy: mcpPolicyKey === "null" ? undefined : JSON.parse(mcpPolicyKey),
+        model_override: peer.model_override,
+        model_route: peer.model_route,
+        runtime_kind: peer.runtime_kind,
+        harness: peer.harness,
+      }),
+    [
+      peerKey,
+      peer.handle,
+      peer.profile_id,
+      peer.profile_slug,
+      peer.profile_label,
+      peer.role_summary,
+      peer.system_prompt,
+      peer.machine_pool,
+      peer.harness_id,
+      mcpPolicyKey,
+      peer.model_override,
+      peer.model_route,
+      peer.runtime_kind,
+      peer.harness,
+    ],
+  );
+  const initialSig = useMemo(() => JSON.stringify(initialDraft), [initialDraft]);
+  const [baseDraft, setBaseDraft] = useState<UpsertProfileInput>(initialDraft);
+  const [draft, setDraft] = useState<UpsertProfileInput>(initialDraft);
+  const [saving, setSaving] = useState(false);
+  const prevPeerKeyRef = useRef(peerKey);
+  const draftSigRef = useRef(initialSig);
+  const baseSigRef = useRef(initialSig);
+  draftSigRef.current = JSON.stringify(draft);
+  baseSigRef.current = JSON.stringify(baseDraft);
+
+  useEffect(() => {
+    if (prevPeerKeyRef.current !== peerKey) {
+      prevPeerKeyRef.current = peerKey;
+      setBaseDraft(initialDraft);
+      setDraft(initialDraft);
+      return;
+    }
+    // Same peer: preserve unsaved edits across incoming live snapshots.
+    if (draftSigRef.current === baseSigRef.current && initialSig !== baseSigRef.current) {
+      setBaseDraft(initialDraft);
+      setDraft(initialDraft);
+    }
+  }, [peerKey, initialDraft, initialSig]);
+
+  const isDirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(baseDraft), [draft, baseDraft]);
+
+  async function savePeer() {
+    if (!onUpdatePeer || saving) return;
+    setSaving(true);
+    try {
+      const patch: UpdateSwarmPeerInput = {
+        label: draft.label,
+        role_summary: draft.description,
+        system_prompt: draft.system_prompt,
+        model_route: draft.model_route,
+        runtime_kind: draft.runtime_kind,
+        external_harness: draft.external_harness,
+        machine_pool: draft.machine_pool,
+        harness_id: draft.harness_id,
+        mcp_policy: draft.mcp_policy,
+      };
+      if (draft.slug && draft.slug !== peer.handle) {
+        patch.handle = draft.slug;
+      }
+      await onUpdatePeer(peerKey, patch);
+      setBaseDraft(draft);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function reactivatePeer() {
+    if (!onUpdatePeer || saving) return;
+    setSaving(true);
+    try {
+      await onUpdatePeer(peerKey, { status: "idle" });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function retirePeer() {
+    if (!onRetirePeer || saving) return;
+    setSaving(true);
+    try {
+      await onRetirePeer(peerKey);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const canPauseToggle = Boolean(onTogglePeerPause && !isPaused && (status === "working" || status === "paused"));
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <button type="button" className="text-muted-foreground hover:text-foreground" onClick={onBack}>
+          ← Team
+        </button>
+        <div className="flex items-center gap-2.5">
+          {canPauseToggle && (
+            <button
+              type="button"
+              disabled={saving}
+              className="text-muted-foreground hover:text-foreground"
+              onClick={() => onTogglePeerPause?.(peerKey, status === "working")}
+            >
+              {status === "paused" ? "Resume" : "Pause"}
+            </button>
+          )}
+          {status === "done" && onUpdatePeer && (
+            <button
+              type="button"
+              disabled={saving}
+              className="text-blue-500 hover:underline"
+              onClick={() => void reactivatePeer()}
+            >
+              Re-activate
+            </button>
+          )}
+          {status !== "done" && onRetirePeer && (
+            <button
+              type="button"
+              disabled={saving}
+              className="text-destructive/80 hover:text-destructive"
+              onClick={() => void retirePeer()}
+            >
+              Retire
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className={`size-1.5 shrink-0 rounded-full ${peerDotClass(status)}`} />
+          <FadeText className="min-w-0 font-semibold" style={{ color }}>
+            @{display(peer.handle)}
+          </FadeText>
+          <span className={`shrink-0 text-xs ${peerStatusTextClass(status)}`}>{peerStatusLabel(status)}</span>
+        </div>
+        <div className="flex shrink-0 items-center gap-2.5 text-xs text-blue-500">
+          <button type="button" onClick={onMention}>
+            Address
+          </button>
+          {peer.chat_id && onChat && (
+            <button type="button" onClick={() => onChat(peer.chat_id!)}>
+              Thread →
+            </button>
+          )}
+        </div>
+      </div>
+
+      {onUpdatePeer && (
+        <div className="border-t border-border/50 pt-2">
+          <SwarmMemberEditor
+            id={peerKey}
+            value={draft}
+            existing={true}
+            compact
+            showMachinePool
+            instructionsHint="Applies on next turn"
+            onChange={setDraft}
+            modelChoices={modelChoices}
+            integrations={integrations}
+            executors={executors}
+          />
+          {isDirty && (
+            <div className="mt-2 flex items-center justify-end gap-2 border-t border-border/40 pt-2 text-xs">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => {
+                  setBaseDraft(initialDraft);
+                  setDraft(initialDraft);
+                }}
+                className="px-2 py-1 text-muted-foreground hover:text-foreground"
+              >
+                Revert
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void savePeer()}
+                className="rounded-md bg-foreground px-2.5 py-1 font-medium text-background hover:opacity-90 disabled:opacity-50"
+              >
+                {saving ? "Saving…" : "Save changes"}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {postsNode && (
+        <div className="border-t border-border/50 pt-3">
+          <div className="mb-1 text-xs font-medium text-muted-foreground">Messages</div>
+          {postsNode}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function LiveSwarmSettingsPanel({
+  instance,
+  executors,
+  isAdmin,
+  onUpdateInstance,
+  onSaveAsTemplate,
+}: {
+  instance: SwarmInstance;
+  executors: TeamExecutor[];
+  isAdmin: boolean;
+  onUpdateInstance?: (patch: UpdateSwarmInstanceInput) => Promise<void>;
+  onSaveAsTemplate?: (input?: SaveSwarmTemplateInput) => Promise<void>;
+}) {
+  const initialName = instance.label || instance.slug || "";
+  const initialInstructions = instance.instructions ?? "";
+  const initialPool = instance.machine_pool ?? "";
+  const [baseSettings, setBaseSettings] = useState({
+    name: initialName,
+    instructions: initialInstructions,
+    machinePool: initialPool,
+  });
+  const [name, setName] = useState(initialName);
+  const [instructions, setInstructions] = useState(initialInstructions);
+  const [machinePool, setMachinePool] = useState(initialPool);
+  const [saving, setSaving] = useState(false);
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [templateName, setTemplateName] = useState("");
+  const prevInstanceIdRef = useRef(instance.id);
+  const dirtySettingsRef = useRef(false);
+  dirtySettingsRef.current =
+    name.trim() !== baseSettings.name.trim() ||
+    instructions.trim() !== baseSettings.instructions.trim() ||
+    machinePool.trim() !== baseSettings.machinePool.trim();
+
+  useEffect(() => {
+    const next = { name: initialName, instructions: initialInstructions, machinePool: initialPool };
+    if (prevInstanceIdRef.current !== instance.id) {
+      prevInstanceIdRef.current = instance.id;
+      setBaseSettings(next);
+      setName(next.name);
+      setInstructions(next.instructions);
+      setMachinePool(next.machinePool);
+      return;
+    }
+    if (!dirtySettingsRef.current) {
+      setBaseSettings(next);
+      setName(next.name);
+      setInstructions(next.instructions);
+      setMachinePool(next.machinePool);
+    }
+  }, [instance.id, initialName, initialInstructions, initialPool]);
+
+  const isDirty =
+    name.trim() !== baseSettings.name.trim() ||
+    instructions.trim() !== baseSettings.instructions.trim() ||
+    machinePool.trim() !== baseSettings.machinePool.trim();
+
+  async function saveSettings() {
+    if (!onUpdateInstance || saving) return;
+    setSaving(true);
+    try {
+      await onUpdateInstance({
+        label: name.trim(),
+        instructions,
+        machine_pool: machinePool.trim(),
+      });
+      setBaseSettings({ name: name.trim(), instructions, machinePool: machinePool.trim() });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveTemplate() {
+    if (!onSaveAsTemplate || savingTemplate) return;
+    setSavingTemplate(true);
+    try {
+      await onSaveAsTemplate({
+        label: templateName.trim() || name.trim() || instance.slug,
+      });
+      setTemplateName("");
+    } finally {
+      setSavingTemplate(false);
+    }
+  }
+
+  const canSaveTemplate = Boolean(onSaveAsTemplate && (instance.personal || isAdmin));
+  const selectedMachineLabel = machinePool.trim()
+    ? executors.find((ex) => ex.machine_id === machinePool || ex.pool === machinePool)?.label || machinePool
+    : "Any compatible machine";
+
+  return (
+    <div className="space-y-4">
+      <div className="space-y-1">
+        <span className="text-xs font-medium text-muted-foreground">Swarm name</span>
+        <input
+          type="text"
+          aria-label="Swarm name"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="Swarm name"
+          className="w-full border-0 bg-transparent text-base font-semibold text-foreground placeholder:text-muted-foreground/45 shadow-none outline-none"
+        />
+        <div className="font-mono text-xs text-muted-foreground/75">{instance.slug}</div>
+      </div>
+
+      <div className="h-px bg-border/40" />
+
+      <div className="space-y-1.5">
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="text-xs font-medium text-muted-foreground">Shared instructions</span>
+          <span className="text-2xs text-muted-foreground/65">Applies on next turn</span>
+        </div>
+        <CompactMarkdownEditor
+          docKey={"live-swarm-instructions:" + instance.id}
+          ariaLabel="Shared instructions"
+          value={instructions}
+          editable={Boolean(onUpdateInstance)}
+          onChange={setInstructions}
+          placeholder="Shared coordination instructions for every participant in this swarm…"
+          minHeightClassName="min-h-[6rem]"
+        />
+      </div>
+
+      <div className="h-px bg-border/40" />
+
+      <div className="grid grid-cols-[104px_minmax(0,1fr)] items-center gap-2 text-xs">
+        <span className="text-muted-foreground">Machine pool</span>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              aria-label="Machine pool"
+              className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50"
+            >
+              <FadeText className="flex-1">{selectedMachineLabel}</FadeText>
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-60">
+            <DropdownMenuItem onSelect={() => setMachinePool("")}>
+              <span className="flex-1 text-xs">Any compatible machine</span>
+              {!machinePool && <Icon icon={Tick02Icon} className="size-3.5" />}
+            </DropdownMenuItem>
+            {executors.map((ex) => (
+              <DropdownMenuItem key={ex.machine_id} onSelect={() => setMachinePool(ex.machine_id)}>
+                <FadeText className="flex-1 text-xs">{ex.label || ex.device_name || ex.machine_id}</FadeText>
+                {machinePool === ex.machine_id && <Icon icon={Tick02Icon} className="size-3.5" />}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+
+      {onUpdateInstance && isDirty && (
+        <div className="flex items-center justify-end gap-2 border-t border-border/40 pt-2 text-xs">
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => {
+              const next = { name: initialName, instructions: initialInstructions, machinePool: initialPool };
+              setBaseSettings(next);
+              setName(next.name);
+              setInstructions(next.instructions);
+              setMachinePool(next.machinePool);
+            }}
+            className="px-2 py-1 text-muted-foreground hover:text-foreground"
+          >
+            Revert
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void saveSettings()}
+            className="rounded-md bg-foreground px-2.5 py-1 font-medium text-background hover:opacity-90 disabled:opacity-50"
+          >
+            {saving ? "Saving…" : "Save settings"}
+          </button>
+        </div>
+      )}
+
+      {canSaveTemplate && (
+        <>
+          <div className="h-px bg-border/40" />
+          <div className="space-y-2">
+            <div className="text-xs font-medium text-muted-foreground">Reusable template</div>
+            <p className="text-xs text-muted-foreground/80">
+              Snapshot this swarm&apos;s current settings and active participants into a reusable template.
+            </p>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                aria-label="Template name"
+                value={templateName}
+                onChange={(e) => setTemplateName(e.target.value)}
+                placeholder={name.trim() || instance.slug}
+                className="min-w-0 flex-1 border-0 border-b border-border/60 bg-transparent py-1 text-xs text-foreground placeholder:text-muted-foreground/50 shadow-none outline-none"
+              />
+              <button
+                type="button"
+                disabled={savingTemplate}
+                onClick={() => void saveTemplate()}
+                className="shrink-0 rounded-md border border-border px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent/50 disabled:opacity-50"
+              >
+                {savingTemplate ? "Saving…" : "Save as template"}
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function SwarmRunView(props: Props) {
   const {
     view,
@@ -243,10 +777,20 @@ export function SwarmRunView(props: Props) {
     task,
     instance,
     paused: pausedProp,
+    isAdmin = false,
+    profiles = [],
+    modelChoices = [],
+    integrations = [],
+    executors = [],
     onToggleSwarmPause,
     onOpenParticipants,
     onChat,
     onTogglePeerPause,
+    onUpdatePeer,
+    onRetirePeer,
+    onAddPeer,
+    onUpdateInstance,
+    onSaveAsTemplate,
     composerHeight,
     members,
     mention,
@@ -258,8 +802,16 @@ export function SwarmRunView(props: Props) {
     composer,
     cite,
   } = props;
+  const [selectedProfileId, setSelectedProfileId] = useState("");
+  const [addHandle, setAddHandle] = useState("");
+  const [addBrief, setAddBrief] = useState("");
+  const [customDraft, setCustomDraft] = useState<UpsertProfileInput>(emptyCustomPeerDraft);
+  const [submittingAdd, setSubmittingAdd] = useState(false);
   const { panel, key, rev, expanded } = panelRoute(route);
   const tab = panel ?? "team";
+  const addingPeer = tab === "team" && key === ADD_PARTICIPANT_ROUTE_KEY;
+  const addMode: "existing" | "custom" = rev === "custom" || profiles.length === 0 ? "custom" : "existing";
+  const effectiveSelectedProfileId = selectedProfileId || profiles[0]?.id || "";
   const isPaused = Boolean(pausedProp ?? instance?.paused);
   const resize = useResizableWidth({
     storageKey: "guild.swarm.inspector",
@@ -528,12 +1080,18 @@ export function SwarmRunView(props: Props) {
       </button>
     ) : null;
 
-  const selectedPeer = orderedPeers.find((p) => p.handle === key);
+  const selectedPeer = !addingPeer ? orderedPeers.find((p) => p.handle === key) : undefined;
   const summaryItems = stateCountsSummary();
   const working = peers.filter((p) => p.working || p.status === "working").length;
   const effectiveTotal = totalPeers ?? peers.length;
   const inspectorOpen = !!panel && panel !== "closed";
-  const tabs = ["team", "files", "topics", ...(task ? ["task"] : [])];
+  const tabs = [
+    "team",
+    "files",
+    "topics",
+    ...(instance && (onUpdateInstance || onSaveAsTemplate) ? ["settings"] : []),
+    ...(task ? ["task"] : []),
+  ];
   const button = (v: string, active: boolean, click: () => void) => (
     <button
       key={v}
@@ -670,7 +1228,29 @@ export function SwarmRunView(props: Props) {
           </>
         ))}
       {tab === "team" &&
-        (key ? (
+        (key && !addingPeer && selectedPeer ? (
+          <LivePeerDetailPanel
+            peer={selectedPeer}
+            display={display}
+            color={color(selectedPeer.handle)}
+            isPaused={isPaused}
+            modelChoices={modelChoices}
+            integrations={integrations}
+            executors={executors}
+            onBack={() => go("team")}
+            onMention={() => {
+              if (narrow()) change(view);
+              mention(selectedPeer.handle);
+            }}
+            onChat={onChat}
+            onTogglePeerPause={onTogglePeerPause}
+            onUpdatePeer={onUpdatePeer}
+            onRetirePeer={onRetirePeer}
+            postsNode={
+              (byAuthor.get(key) ?? []).length > 0 ? (byAuthor.get(key) ?? []).slice().reverse().map(update) : null
+            }
+          />
+        ) : key && !addingPeer ? (
           <>
             <button className={label} onClick={() => go("team")}>
               ← Team
@@ -687,9 +1267,6 @@ export function SwarmRunView(props: Props) {
               >
                 Address @{display(key)}
               </button>
-              {selectedPeer?.chat_id && onChat && (
-                <button onClick={() => onChat(selectedPeer.chat_id!)}>Open thread →</button>
-              )}
             </div>
             {(byAuthor.get(key) ?? []).slice().reverse().map(update)}
           </>
@@ -715,15 +1292,158 @@ export function SwarmRunView(props: Props) {
                       {isPaused ? "Resume" : "Pause"}
                     </button>
                   )}
-                  {onOpenParticipants && (
+                  {(onAddPeer || onOpenParticipants) && (
                     <button
                       type="button"
                       className="text-muted-foreground hover:text-foreground"
-                      onClick={onOpenParticipants}
+                      onClick={() => {
+                        if (onAddPeer) {
+                          if (addingPeer) {
+                            go("team");
+                          } else {
+                            if (!selectedProfileId && profiles.length > 0) {
+                              setSelectedProfileId(profiles[0]!.id);
+                            }
+                            go("team", ADD_PARTICIPANT_ROUTE_KEY, profiles.length > 0 ? "existing" : "custom");
+                          }
+                        } else {
+                          onOpenParticipants?.();
+                        }
+                      }}
                     >
-                      + Add
+                      {addingPeer ? "Cancel" : "+ Add participant"}
                     </button>
                   )}
+                </div>
+              </div>
+            )}
+            {addingPeer && onAddPeer && (
+              <div className="mb-3 space-y-3 border-b border-border/60 pb-3 text-xs">
+                <div className="flex items-center gap-3 border-b border-border/40 pb-1.5">
+                  {profiles.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => go("team", ADD_PARTICIPANT_ROUTE_KEY, "existing")}
+                      className={
+                        addMode === "existing"
+                          ? "font-medium text-foreground underline underline-offset-4"
+                          : "text-muted-foreground hover:text-foreground"
+                      }
+                    >
+                      Existing agent
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => go("team", ADD_PARTICIPANT_ROUTE_KEY, "custom")}
+                    className={
+                      addMode === "custom"
+                        ? "font-medium text-foreground underline underline-offset-4"
+                        : "text-muted-foreground hover:text-foreground"
+                    }
+                  >
+                    Custom peer
+                  </button>
+                </div>
+                {addMode === "existing" && profiles.length > 0 ? (
+                  <div className="space-y-2">
+                    <select
+                      aria-label="Select agent"
+                      value={effectiveSelectedProfileId}
+                      onChange={(e) => setSelectedProfileId(e.target.value)}
+                      className="w-full rounded-md border border-border/60 bg-background px-2 py-1.5 text-xs text-foreground outline-none"
+                    >
+                      {profiles.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label} (@{p.slug})
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      aria-label="Participant handle"
+                      value={addHandle}
+                      onChange={(e) => setAddHandle(e.target.value)}
+                      placeholder="Handle (optional)"
+                      className="w-full border-0 border-b border-border/50 bg-transparent py-1 font-mono text-xs text-foreground placeholder:text-muted-foreground/50 shadow-none outline-none"
+                    />
+                  </div>
+                ) : (
+                  <SwarmMemberEditor
+                    id="add-live-custom-peer"
+                    value={customDraft}
+                    existing={false}
+                    compact
+                    showMachinePool
+                    instructionsHint="Initial instructions for this peer"
+                    onChange={setCustomDraft}
+                    modelChoices={modelChoices}
+                    integrations={integrations}
+                    executors={executors}
+                  />
+                )}
+                <textarea
+                  rows={2}
+                  aria-label="Opening brief"
+                  value={addBrief}
+                  onChange={(e) => setAddBrief(e.target.value)}
+                  placeholder="Optional opening brief (starts this peer immediately when provided)…"
+                  className="w-full resize-none border-0 border-b border-border/50 bg-transparent py-1 text-xs text-foreground placeholder:text-muted-foreground/50 shadow-none outline-none"
+                />
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={submittingAdd}
+                    onClick={() => go("team")}
+                    className="px-2 py-1 text-muted-foreground hover:text-foreground"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      submittingAdd ||
+                      (addMode === "existing"
+                        ? !effectiveSelectedProfileId
+                        : !customDraft.label.trim() && !customDraft.slug.trim())
+                    }
+                    onClick={async () => {
+                      setSubmittingAdd(true);
+                      try {
+                        if (addMode === "existing") {
+                          await onAddPeer({
+                            profile_id: effectiveSelectedProfileId,
+                            handle: addHandle.trim() || undefined,
+                            brief: addBrief.trim() || undefined,
+                            start: Boolean(addBrief.trim()),
+                          });
+                        } else {
+                          await onAddPeer({
+                            handle: customDraft.slug.trim() || undefined,
+                            label: customDraft.label.trim() || customDraft.slug.trim(),
+                            role_summary: customDraft.description.trim() || undefined,
+                            system_prompt: customDraft.system_prompt.trim() || undefined,
+                            model_route: customDraft.model_route.trim() || undefined,
+                            runtime_kind: customDraft.runtime_kind || undefined,
+                            external_harness: customDraft.external_harness?.trim() || undefined,
+                            machine_pool: customDraft.machine_pool?.trim() || undefined,
+                            mcp_policy: customDraft.mcp_policy,
+                            brief: addBrief.trim() || undefined,
+                            start: Boolean(addBrief.trim()),
+                          });
+                        }
+                        go("team");
+                        setAddHandle("");
+                        setAddBrief("");
+                        setCustomDraft(emptyCustomPeerDraft());
+                      } finally {
+                        setSubmittingAdd(false);
+                      }
+                    }}
+                    className="rounded-md bg-foreground px-2.5 py-1 font-medium text-background hover:opacity-90 disabled:opacity-50"
+                  >
+                    {submittingAdd ? "Adding…" : "Add participant"}
+                  </button>
                 </div>
               </div>
             )}
@@ -731,6 +1451,15 @@ export function SwarmRunView(props: Props) {
             {dormantControl && <div className="pt-2">{dormantControl}</div>}
           </div>
         ))}
+      {tab === "settings" && instance && (
+        <LiveSwarmSettingsPanel
+          instance={instance}
+          executors={executors}
+          isAdmin={isAdmin}
+          onUpdateInstance={onUpdateInstance}
+          onSaveAsTemplate={onSaveAsTemplate}
+        />
+      )}
       {tab === "topics" &&
         (!topics.size ? (
           <p className={label}>No topics yet</p>

@@ -9,15 +9,26 @@ import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { toast } from "sonner";
 import {
+  addSwarmPeer,
   endSwarm,
   getSwarmInstance,
   postToSwarm,
+  retireSwarmPeer,
+  saveSwarmInstanceAsTemplate,
   setSwarmInstancePaused,
+  updateSwarmInstance,
   updateSwarmPeer,
+  type AddSwarmPeerInput,
   type AgentSwarm,
+  type SaveSwarmTemplateInput,
   type SwarmInstance,
   type SwarmPeer,
+  type UpdateSwarmInstanceInput,
+  type UpdateSwarmPeerInput,
 } from "../../lib/api/swarms";
+import type { TeamExecutor } from "../../lib/api/executors";
+import type { ProfileRow } from "../org/runtime/runtime-api";
+import type { Choice } from "./SwarmMemberEditor";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { MobileShellHeaderLeading } from "../thread/surfaces/mobile-shell-context";
 import { useAllTasks } from "../channels/channel-tasks-store";
@@ -54,6 +65,12 @@ type Navigation = {
   onBack: () => void;
   onTask: (id: string) => void;
   onEdit?: () => void;
+  isAdmin?: boolean;
+  profiles?: Pick<ProfileRow, "id" | "slug" | "label" | "description">[];
+  modelChoices?: Choice[];
+  integrations?: Choice[];
+  executors?: TeamExecutor[];
+  onSavedTemplate?: (template: AgentSwarm) => void;
 };
 
 export function TaskConversation({
@@ -118,6 +135,12 @@ export function SwarmConversation({
   onBack,
   onStarted,
   onTask,
+  isAdmin = false,
+  profiles = [],
+  modelChoices = [],
+  integrations = [],
+  executors = [],
+  onSavedTemplate,
 }: Navigation & {
   swarm?: AgentSwarm;
   task?: ChannelTask;
@@ -185,6 +208,65 @@ export function SwarmConversation({
       toast.success(instance.paused ? "Swarm resumed" : "Swarm paused");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not update swarm state");
+    }
+  }
+
+  async function handleUpdatePeer(peerId: string, patch: UpdateSwarmPeerInput) {
+    if (!instance?.id) return;
+    try {
+      const updated = await updateSwarmPeer(instance.id, peerId, patch);
+      if (patch.handle && updated.handle && changeView) {
+        changeView(`${view}:team:${encodeURIComponent(updated.handle)}`);
+      }
+      toast.success("Participant updated");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not update participant");
+      throw err;
+    }
+  }
+
+  async function handleRetirePeer(peerId: string) {
+    if (!instance?.id) return;
+    try {
+      await retireSwarmPeer(instance.id, peerId);
+      toast.success("Participant retired");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not retire participant");
+      throw err;
+    }
+  }
+
+  async function handleAddPeer(input: AddSwarmPeerInput) {
+    if (!instance?.id) return;
+    try {
+      const added = await addSwarmPeer(instance.id, input);
+      toast.success(`Added @${added.handle}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not add participant");
+      throw err;
+    }
+  }
+
+  async function handleUpdateInstance(patch: UpdateSwarmInstanceInput) {
+    if (!instance?.id) return;
+    try {
+      await updateSwarmInstance(instance.id, patch);
+      toast.success("Swarm settings saved");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not update swarm settings");
+      throw err;
+    }
+  }
+
+  async function handleSaveAsTemplate(input?: SaveSwarmTemplateInput) {
+    if (!instance?.id) return;
+    try {
+      const saved = await saveSwarmInstanceAsTemplate(instance.id, input);
+      toast.success(`Saved template "${saved.label}"`);
+      onSavedTemplate?.(saved);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not save swarm as template");
+      throw err;
     }
   }
 
@@ -274,7 +356,7 @@ export function SwarmConversation({
     toast.error(err instanceof Error ? err.message : "Could not send message.");
   }
 
-  const title = instance?.slug ?? task?.swarm_instance_slug ?? swarm?.label;
+  const title = instance?.label || instance?.slug || task?.swarm_instance_slug || swarm?.label;
   const isPersonal = Boolean(swarm?.personal || instance?.personal);
   const active = Boolean(instance);
 
@@ -587,10 +669,20 @@ export function SwarmConversation({
           workspace={instance?.workspace}
           instance={instance}
           paused={instance?.paused}
+          isAdmin={isAdmin}
+          profiles={profiles}
+          modelChoices={modelChoices}
+          integrations={integrations}
+          executors={executors}
           onToggleSwarmPause={() => void toggleSwarmPause()}
           onOpenParticipants={() => setOpen(true)}
           onChat={onChat}
           onTogglePeerPause={togglePeerPause}
+          onUpdatePeer={handleUpdatePeer}
+          onRetirePeer={handleRetirePeer}
+          onAddPeer={handleAddPeer}
+          onUpdateInstance={handleUpdateInstance}
+          onSaveAsTemplate={handleSaveAsTemplate}
           composerHeight={scroll.composerH}
           members={members}
           mention={mention}

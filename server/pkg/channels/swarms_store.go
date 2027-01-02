@@ -212,7 +212,7 @@ func (s *Store) verifyOrgProfilesExist(ctx context.Context, orgID string, profil
 	if err := s.pool.QueryRow(ctx, `
 		SELECT COUNT(*)
 		FROM profiles
-		WHERE org_id = $1::uuid AND swarm_id IS NULL AND id = ANY($2::uuid[])
+		WHERE org_id = $1::uuid AND swarm_id IS NULL AND swarm_instance_id IS NULL AND id = ANY($2::uuid[])
 	`, orgID, list).Scan(&count); err != nil {
 		return err
 	}
@@ -538,7 +538,7 @@ func (s *Store) bindParticipants(ctx context.Context, tx pgx.Tx, sw *AgentSwarm,
 			continue
 		}
 		var id string
-		err := tx.QueryRow(ctx, `SELECT CASE WHEN swarm_id IS NULL THEN copy_swarm_profile($1,id) ELSE id END::text FROM profiles WHERE org_id=$2 AND id=$3 AND (swarm_id IS NULL OR swarm_id=$1)`, sw.ID, sw.OrgID, pid).Scan(&id)
+		err := tx.QueryRow(ctx, `SELECT CASE WHEN swarm_id IS NULL THEN copy_swarm_profile($1,id) ELSE id END::text FROM profiles WHERE org_id=$2 AND id=$3 AND swarm_instance_id IS NULL AND (swarm_id IS NULL OR swarm_id=$1)`, sw.ID, sw.OrgID, pid).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errBadRequest("Choose a global agent or one belonging to this swarm.")
 		}
@@ -788,30 +788,133 @@ func (s *Store) UpdateAgentSwarm(ctx context.Context, orgID, swarmID string, in 
 	return &slice[0], nil
 }
 
-// DeleteAgentSwarm deletes an org-level Agent Swarm.
+// DeleteAgentSwarm deletes an Agent Swarm template. Running and historical
+// swarm instances are decoupled (swarm_instances.swarm_id ON DELETE SET NULL);
+// any legacy pre-migration peers still pointing at a template-owned profile are
+// cloned into their owning swarm_instance_id first so deletion never destroys
+// running or historical swarm peers.
 func (s *Store) DeleteAgentSwarm(ctx context.Context, orgID, swarmID string) error {
 	if !crypto.IsUUID(orgID) || !crypto.IsUUID(swarmID) {
 		return errBadRequest("invalid org or swarm id")
 	}
-	tag, err := s.pool.Exec(ctx, `
-		DELETE FROM agent_swarms
-		WHERE org_id = $1::uuid AND id = $2::uuid
-		  AND NOT EXISTS (
-			SELECT 1 FROM swarm_instances
-			WHERE swarm_id = $2::uuid AND NOT assigned AND ended_at IS NULL
-		  )
-		  AND NOT EXISTS (
-			SELECT 1 FROM swarm_peers sp
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		type legacyPeer struct {
+			peerID      string
+			instanceID  string
+			profileID   string
+			profileSlug string
+			handle      string
+			status      string
+		}
+		rows, err := tx.Query(ctx, `
+			SELECT sp.id::text, sp.instance_id::text, sp.profile_id::text, p.slug, sp.handle, sp.status
+			FROM swarm_peers sp
 			JOIN profiles p ON p.id = sp.profile_id
-			JOIN swarm_instances si ON si.id = sp.instance_id
-			WHERE p.swarm_id = $2::uuid AND si.ended_at IS NULL
-		  )
-	`, orgID, swarmID)
+			WHERE p.org_id = $1::uuid AND p.swarm_id = $2::uuid
+			ORDER BY (sp.status = 'working') DESC, sp.id ASC
+			FOR UPDATE OF sp, p`,
+			orgID, swarmID,
+		)
+		if err != nil {
+			return err
+		}
+		var legacy []legacyPeer
+		for rows.Next() {
+			var lp legacyPeer
+			if sErr := rows.Scan(&lp.peerID, &lp.instanceID, &lp.profileID, &lp.profileSlug, &lp.handle, &lp.status); sErr != nil {
+				rows.Close()
+				return sErr
+			}
+			legacy = append(legacy, lp)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(legacy) > 0 {
+			rtStore := runtime.NewStore(s.pool)
+			reparented := make(map[string]bool)
+			for _, lp := range legacy {
+				if !reparented[lp.profileID] {
+					// Re-parent the first peer's legacy profile in place (preferring working peers
+					// first) so its exact profile UUID stays alive for any in-flight turn.
+					baseSlug := normalizeSwarmHandle(lp.handle)
+					if baseSlug == "" {
+						baseSlug = normalizeSwarmHandle(lp.profileSlug)
+					}
+					if baseSlug == "" {
+						baseSlug = "peer"
+					}
+					slug := baseSlug
+					for n := 2; ; n++ {
+						var taken bool
+						if err := tx.QueryRow(ctx, `
+							SELECT EXISTS(
+								SELECT 1 FROM profiles
+								WHERE swarm_instance_id = $1::uuid AND slug = $2 AND id <> $3::uuid
+							)`, lp.instanceID, slug, lp.profileID).Scan(&taken); err != nil {
+							return err
+						}
+						if !taken {
+							break
+						}
+						tail := fmt.Sprintf("-%d", n)
+						prefix := baseSlug
+						if len(prefix)+len(tail) > 64 {
+							prefix = strings.TrimRight(prefix[:64-len(tail)], "-_")
+						}
+						slug = prefix + tail
+					}
+					if _, uErr := tx.Exec(ctx, `
+						UPDATE profiles
+						SET swarm_id = NULL, swarm_instance_id = $2::uuid, slug = $3, updated_at = now()
+						WHERE id = $1::uuid AND org_id = $4::uuid AND swarm_id = $5::uuid`,
+						lp.profileID, lp.instanceID, slug, orgID, swarmID,
+					); uErr != nil {
+						return uErr
+					}
+					reparented[lp.profileID] = true
+					continue
+				}
+				if lp.status == SwarmStatusWorking {
+					return errConflict("active_turn", "wait for active swarm turns using this template to settle before deleting it")
+				}
+				cloned, cErr := rtStore.CloneProfileForSwarmInstance(ctx, tx, orgID, lp.instanceID, lp.profileID, lp.handle)
+				if cErr != nil {
+					return cErr
+				}
+				if _, uErr := tx.Exec(ctx, `UPDATE swarm_peers SET profile_id = $2::uuid, updated_at = now() WHERE id = $1::uuid`, lp.peerID, cloned.ID); uErr != nil {
+					return uErr
+				}
+			}
+		}
+
+		// Guard against any other running turn still referencing a remaining template-owned profile.
+		var hasActiveTurn bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1
+				FROM turn_commands tc
+				JOIN profiles p ON p.id = tc.profile_id
+				WHERE p.org_id = $1::uuid AND p.swarm_id = $2::uuid AND tc.status = 'running'
+			)`, orgID, swarmID).Scan(&hasActiveTurn); err != nil {
+			return err
+		}
+		if hasActiveTurn {
+			return errConflict("active_turn", "wait for active swarm turns using this template to settle before deleting it")
+		}
+
+		tag, err := tx.Exec(ctx, `DELETE FROM agent_swarms WHERE org_id = $1::uuid AND id = $2::uuid`, orgID, swarmID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errNotFound("swarm not found")
+		}
+		return nil
+	})
 	if err != nil {
 		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return errConflict("active_swarm", "End active conversations and remove linked task rosters before deleting the swarm.")
 	}
 	notifyWorkspaceSync(ctx, s.pool, orgID, "swarms", swarmID)
 	return nil

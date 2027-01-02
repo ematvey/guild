@@ -2000,12 +2000,13 @@ func (s *Store) ListAllThreadReplies(ctx context.Context, orgID, channelID, pare
 }
 
 // CanUserAccessProfile verifies that (userID, isAdmin) in orgID is permitted to use
-// the target Work Profile (enforcing org scoping and profiles.allowed_teams).
+// the target Work Profile (enforcing org scoping, swarm/instance ownership, and profiles.allowed_teams).
 func (s *Store) CanUserAccessProfile(ctx context.Context, orgID, userID string, isAdmin bool, profileID, profileSlug string) error {
 	profileID = strings.TrimSpace(profileID)
 	profileSlug = strings.TrimSpace(profileSlug)
 	var allowedTeams []string
 	var swarmOwner string
+	var swarmInstanceID string
 	var err error
 	switch {
 	case profileID != "":
@@ -2013,17 +2014,17 @@ func (s *Store) CanUserAccessProfile(ctx context.Context, orgID, userID string, 
 			return errBadRequest("invalid profile id")
 		}
 		err = s.pool.QueryRow(ctx,
-			`SELECT COALESCE(p.allowed_teams, '{}'), COALESCE(sw.owner_user_id::text, '')
+			`SELECT COALESCE(p.allowed_teams, '{}'), COALESCE(sw.owner_user_id::text, ''), COALESCE(p.swarm_instance_id::text, '')
 			 FROM profiles p
 			 LEFT JOIN agent_swarms sw ON sw.id = p.swarm_id
 			 WHERE p.org_id = $1 AND p.id = $2`,
 			orgID, profileID,
-		).Scan(&allowedTeams, &swarmOwner)
+		).Scan(&allowedTeams, &swarmOwner, &swarmInstanceID)
 	case profileSlug != "":
 		err = s.pool.QueryRow(ctx,
-			`SELECT COALESCE(allowed_teams, '{}'), '' FROM profiles WHERE org_id = $1 AND swarm_id IS NULL AND slug = $2`,
+			`SELECT COALESCE(allowed_teams, '{}'), '', '' FROM profiles WHERE org_id = $1 AND swarm_id IS NULL AND swarm_instance_id IS NULL AND slug = $2`,
 			orgID, profileSlug,
-		).Scan(&allowedTeams, &swarmOwner)
+		).Scan(&allowedTeams, &swarmOwner, &swarmInstanceID)
 	default:
 		return errBadRequest("profile id or slug is required")
 	}
@@ -2032,6 +2033,10 @@ func (s *Store) CanUserAccessProfile(ctx context.Context, orgID, userID string, 
 	}
 	if err != nil {
 		return err
+	}
+	if swarmInstanceID != "" {
+		_, aErr := s.CheckSwarmInstanceAccess(ctx, orgID, userID, isAdmin, swarmInstanceID, false)
+		return aErr
 	}
 	if swarmOwner != "" && swarmOwner != userID {
 		return errNotFound("no such profile")

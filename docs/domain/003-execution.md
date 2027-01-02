@@ -160,42 +160,62 @@ on demand via `GET /api/v1/threads/:id/subagents` with pagination (`limit`,
 
 Direct Team swarms, Personal swarms, and Task-assigned swarms run on one
 unified runtime backed by `swarm_instances`, `swarm_peers`, `swarm_posts`, and
-`swarm_files`. Any active Member can create, edit, delete, and launch private
-Personal swarms (`owner_user_id = caller`) using their own connected personal
-Machines; Org admins manage Team swarm templates, and Team members can start
-direct Team swarms with a message and an optional Task link. Assigning a Team
-swarm to a Task allocates an assigned Swarm instance and links
-`channel_tasks.swarm_instance_id` and `swarm_instances.task_id`; Personal
-swarms cannot be assigned to shared Tasks. Linking a Task and assigning a Swarm
-remain distinct in access and ownership: a Personal swarm’s access stays private
-to its owner, a direct Team swarm’s access follows its Team, an assigned
-Swarm’s access follows its Task, and ending a direct conversation leaves any
-linked Task unchanged.
+`swarm_files`. A Swarm instance (`swarm_instances`) is the primary
+self-contained entity: it owns its display label, shared instructions, machine
+pool, and each participant’s isolated Profile (`profiles.swarm_instance_id`),
+while a Swarm template (`agent_swarms`) is a reusable blueprint. Any active
+Member can launch ad-hoc Personal swarms directly (`POST /api/v1/swarm-instances`,
+with `swarm_id = NULL`) or create, edit, delete, and launch Personal templates
+(`owner_user_id = caller`) using their own connected personal Machines; Org
+admins manage Team swarm templates, and Team members can launch direct or
+ad-hoc Team swarms with a message and an optional Task link. Deleting a
+template sets `swarm_instances.swarm_id = NULL` and leaves running and
+historical swarms intact. Assigning a Team swarm to a Task allocates an
+assigned Swarm instance and links `channel_tasks.swarm_instance_id` and
+`swarm_instances.task_id`; Personal swarms cannot be assigned to shared Tasks.
+Linking a Task and assigning a Swarm remain distinct in access and ownership: a
+Personal swarm’s access stays private to its owner, a direct Team swarm’s
+access follows its Team, an assigned Swarm’s access follows its Task, and
+ending a direct conversation leaves any linked Task unchanged.
 
 Interactive Member chats also expose MCP tools for managing Swarm templates and
 live instances (`list_swarms`, `swarm_get`, `swarm_create`, `swarm_update`,
-`swarm_delete`, `swarm_start`, `swarm_instance_get`, `swarm_instance_message`,
-`swarm_instance_control`) alongside `list_machines` (covering both personal and
-Team Machines and their discovered harnesses). Returned clickable Guild paths
-(`/agents/swarm:<id>`, `/agents/swarm:run:<instance_id>`, `/thread/<chat_id>`,
-`/task/<id>`, `/boards/<id>`, `/channels/<id>`, `/spaces/<id>/doc/<doc_id>`,
-`/project/<id>`) render as inline entity links with SPA navigation across
-personal chats, channels, and swarm conversations.
+`swarm_delete`, `swarm_start` from a template or ad-hoc, `swarm_instance_get`,
+`swarm_instance_update`, `swarm_instance_add_peer`,
+`swarm_instance_update_peer`, `swarm_instance_save_template`,
+`swarm_instance_message`, `swarm_instance_control`) alongside `list_machines`
+(covering both personal and Team Machines and their discovered harnesses).
+Returned clickable Guild paths (`/agents/swarm:<id>`,
+`/agents/swarm:run:<instance_id>`, `/thread/<chat_id>`, `/task/<id>`,
+`/boards/<id>`, `/channels/<id>`, `/spaces/<id>/doc/<doc_id>`, `/project/<id>`)
+render as inline entity links with SPA navigation across personal chats,
+channels, and swarm conversations.
 
-Each instance snapshots its roster, instructions, and machine pool. Each
-participant receives a separate internal Thread and an instance-local handle
-derived from its role slug (stripping any shared swarm prefix, starting at
-`<role>-1`). Both direct and Task-assigned runs support whole-swarm
-pause/resume, per-peer pause/resume, and live participant addition without
-changing the underlying Swarm template. Messages arriving while a peer is
-working deliver at the next durable steering boundary or remain pending until the
-peer settles.
+On launch from a template, Guild snapshots the template’s label, shared
+instructions, and machine pool onto `swarm_instances` and clones each
+participant’s Profile into `profiles.swarm_instance_id` so the running swarm is
+completely decoupled from its source template. Each participant receives a
+separate internal Thread and an instance-local handle derived from its role
+slug (stripping any shared swarm prefix, starting at `<role>-1`). Both direct
+and Task-assigned runs support live editing of swarm settings (label,
+instructions, machine pool), live editing of individual peer configurations
+(handle, display name, role summary, system prompt, model route, runtime,
+external harness, machine pool, MCP policy, and brief — reloaded from
+PostgreSQL on the peer’s next Turn), whole-swarm pause/resume, per-peer
+pause/resume, live participant addition (from an accessible Profile or a pure
+inline custom peer spec), live peer retirement (`status = 'done'`, excluding
+retired peers from broadcasts and automatic dispatch while keeping their
+history inspectable and allowing explicit `status = 'idle'` re-activation), and
+saving any live swarm snapshot back into a reusable template. Messages arriving
+while a peer is working deliver at the next durable steering boundary or remain
+pending until the peer settles.
 
 Participants interact with their active Swarm through one instance-bound MCP
 toolset (`swarm_post`, `swarm_read`, `swarm_roster`, `swarm_add_peer`,
 `swarm_memory`, `swarm_channel`) scoped automatically by the caller’s
-authenticated `swarm_instance_id` without requiring a `task_id`. For
-`swarm_post`, the sender can mention `@handles` in the body, pass explicit
+authenticated `swarm_instance_id` without requiring a `task_id`. `swarm_add_peer`
+accepts an existing `profile_slug`/`profile_id` or an inline custom peer spec.
+For `swarm_post`, the sender can mention `@handles` in the body, pass explicit
 `recipients`, set `broadcast=true`, or pass `to_handle` for a private DM. All
 public room posts remain visible in every participant’s room history; addressing
 controls wakeup routing rather than hiding room messages. Human messages use
@@ -277,11 +297,15 @@ participants are persistent peers; peer messages carry information and grant no
 control rights. A participant can use native Subagents for temporary work within
 its authority, and a child does not join the swarm roster.
 
-A Swarm template owns its member Profiles. Each has its own prompt, model and
-tool policy. Adding a copy of a standalone Profile copies its configuration and
-leaves its memory and conversations separate. Each participant uses a session
-scoped to that swarm run. Only standalone agents offer a persistent session
-across requests. Swarm execution has no turn budget.
+A Swarm template owns its blueprint member Profiles (`profiles.swarm_id`), and
+each running Swarm instance owns its isolated participant Profiles
+(`profiles.swarm_instance_id`). A Profile belongs to at most one owner (global,
+one template, or one instance) and private Swarm Profiles never appear in
+standalone Work listings, default Thread/Routine resolution, or background
+memory dreaming. Adding a copy of a standalone Profile copies its configuration
+and leaves its memory and conversations separate. Each participant uses a
+session scoped to that swarm run. Only standalone agents offer a persistent
+session across requests. Swarm execution has no turn budget.
 
 Active swarms lists accessible direct and task-assigned conversations, including
 those waiting for messages. Each entry opens the unified conversation, live

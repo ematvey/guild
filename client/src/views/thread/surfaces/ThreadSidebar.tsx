@@ -38,7 +38,7 @@ import { useAgentList } from "../../agents/agents-store";
 import { listBoards, type Board } from "../../../lib/api/boards";
 import type { ChannelTask } from "../../../lib/api/channel-tasks";
 import { activeSwarmRows } from "../../agents/active-swarms";
-import { listSwarms, type AgentSwarm } from "../../../lib/api/swarms";
+import { listSwarmsWithInstances, type AgentSwarm, type SwarmInstance } from "../../../lib/api/swarms";
 import { useAdminProfiles } from "../../org/runtime/profiles-store";
 import { useWorkProfiles } from "../work-profiles-store";
 import { useChannelList } from "../../channels/channels-store";
@@ -52,7 +52,14 @@ import {
 } from "../../attention/AttentionPage";
 import { decisionTarget, taskInboxItems } from "../../attention/task-inbox";
 import { useUnreadMentionCount } from "../../attention/inbox-mentions-store";
-import { setSyncedBoards, setSyncedSwarms, useSyncedBoards, useSyncedSwarms } from "../../../lib/workspace-sync-store";
+import {
+  setSyncedBoards,
+  setSyncedSwarmInstances,
+  setSyncedSwarms,
+  useSyncedBoards,
+  useSyncedSwarmInstances,
+  useSyncedSwarms,
+} from "../../../lib/workspace-sync-store";
 import { useMemberConnections } from "../../connections/connections-store";
 import { useSpaces } from "../../spaces/spaces-store";
 import { ActiveSpaceSidebarPanel, type SpaceWorkspaceNavigateTarget } from "../../spaces/SpacesPage";
@@ -488,30 +495,40 @@ export const ThreadSidebar = memo(function ThreadSidebar({
     });
   }, [onNewBoard, pushRoute, isMobile, onMobileOpenChange]);
 
+  const syncedSwarmInstances = useSyncedSwarmInstances();
   const [sidebarSwarms, setSidebarSwarms] = useState<AgentSwarm[]>(() => syncedSwarms ?? []);
+  const [sidebarSwarmInstances, setSidebarSwarmInstances] = useState<SwarmInstance[]>(() => syncedSwarmInstances ?? []);
   useEffect(() => {
     if (syncedSwarms !== null) {
       setSidebarSwarms(syncedSwarms);
     }
   }, [syncedSwarms]);
+  useEffect(() => {
+    if (syncedSwarmInstances !== null) {
+      setSidebarSwarmInstances(syncedSwarmInstances);
+    }
+  }, [syncedSwarmInstances]);
 
   useEffect(() => {
     if (panelMode !== "agents") return;
     let cancelled = false;
     const load = () => {
-      void listSwarms()
-        .then((rows) => {
+      void listSwarmsWithInstances()
+        .then(({ swarms: rows, instances: insts }) => {
           if (!cancelled) {
             const list = Array.isArray(rows) ? rows : [];
+            const instList = Array.isArray(insts) ? insts : [];
             setSyncedSwarms(list);
+            setSyncedSwarmInstances(instList);
             setSidebarSwarms(list);
+            setSidebarSwarmInstances(instList);
           }
         })
         .catch(() => {
           /* ignore */
         });
     };
-    if (syncedSwarms === null) {
+    if (syncedSwarms === null || syncedSwarmInstances === null) {
       load();
     }
     window.addEventListener("guild:swarms-changed", load);
@@ -519,8 +536,8 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       cancelled = true;
       window.removeEventListener("guild:swarms-changed", load);
     };
-  }, [panelMode, syncedSwarms === null]);
-  const runs = panelMode === "agents" ? activeSwarmRows(sidebarSwarms, tasks) : [];
+  }, [panelMode, syncedSwarms === null, syncedSwarmInstances === null]);
+  const runs = panelMode === "agents" ? activeSwarmRows(sidebarSwarms, tasks, sidebarSwarmInstances) : [];
 
   const renderSidebarSurface = (mode: "chats" | "channels" | "projects") => (
     <SidebarSurface

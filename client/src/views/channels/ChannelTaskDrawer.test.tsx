@@ -158,6 +158,7 @@ afterEach(() => {
   workspaceSyncStore.set({
     boards: null,
     swarms: null,
+    swarmInstances: null,
     teamExecutors: null,
     profileMemory: {},
     taskDetails: {},

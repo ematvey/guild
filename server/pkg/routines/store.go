@@ -351,7 +351,7 @@ func resolveRoutineProfileTx(
 		dErr := tx.QueryRow(ctx,
 			`SELECT COALESCE(allowed_teams, '{}')
 			 FROM profiles
-			 WHERE swarm_id IS NULL AND org_id = $1::uuid
+			 WHERE swarm_id IS NULL AND swarm_instance_id IS NULL AND org_id = $1::uuid
 			 ORDER BY is_default_routine DESC, is_default_thread DESC, created_at ASC
 			 LIMIT 1`,
 			orgID,
@@ -400,14 +400,14 @@ func resolveRoutineProfileTx(
 		err = tx.QueryRow(ctx,
 			`SELECT id::text, slug, COALESCE(allowed_teams, '{}')
 			 FROM profiles
-			 WHERE swarm_id IS NULL AND org_id = $1::uuid AND id = $2::uuid`,
+			 WHERE swarm_id IS NULL AND swarm_instance_id IS NULL AND org_id = $1::uuid AND id = $2::uuid`,
 			orgID, pid,
 		).Scan(&foundID, &foundSlug, &allowedTeams)
 	} else {
 		err = tx.QueryRow(ctx,
 			`SELECT id::text, slug, COALESCE(allowed_teams, '{}')
 			 FROM profiles
-			 WHERE swarm_id IS NULL AND org_id = $1::uuid AND slug = $2`,
+			 WHERE swarm_id IS NULL AND swarm_instance_id IS NULL AND org_id = $1::uuid AND slug = $2`,
 			orgID, slug,
 		).Scan(&foundID, &foundSlug, &allowedTeams)
 	}
@@ -984,7 +984,7 @@ func (s *Store) ResolveRoutineExecutionTarget(ctx context.Context, r Routine, fa
 		}
 		var profileSlug string
 		err := s.pool.QueryRow(ctx,
-			`SELECT slug FROM profiles WHERE swarm_id IS NULL AND id = $1::uuid AND org_id = $2::uuid`,
+			`SELECT slug FROM profiles WHERE swarm_id IS NULL AND swarm_instance_id IS NULL AND id = $1::uuid AND org_id = $2::uuid`,
 			pid, r.OrgID,
 		).Scan(&profileSlug)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -1008,7 +1008,7 @@ func (s *Store) ResolveDefaultRoutineProfile(ctx context.Context, orgID, fallbac
 	var profileSlug string
 	err := s.pool.QueryRow(ctx,
 		`SELECT slug FROM profiles
-		 WHERE swarm_id IS NULL AND org_id = $1::uuid
+		 WHERE swarm_id IS NULL AND swarm_instance_id IS NULL AND org_id = $1::uuid
 		 ORDER BY is_default_routine DESC, is_default_thread DESC, created_at ASC
 		 LIMIT 1`,
 		orgID,

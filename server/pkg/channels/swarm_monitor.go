@@ -374,9 +374,12 @@ func (m *SwarmMonitor) SweepOnce(ctx context.Context) (reaped int, err error) {
 	var candidates []workingPeerCandidate
 	for rows.Next() {
 		var c workingPeerCandidate
+		var mcpRaw []byte
 		if err := rows.Scan(
 			&c.peer.ID, &c.peer.InstanceID, &c.peer.Handle, &c.peer.ProfileID,
-			&c.peer.ProfileSlug, &c.peer.ProfileLabel, &c.peer.Working, &c.peer.Status,
+			&c.peer.ProfileSlug, &c.peer.ProfileLabel,
+			&c.peer.RoleSummary, &c.peer.SystemPrompt, &c.peer.MachinePool, &c.peer.HarnessID, &mcpRaw,
+			&c.peer.Working, &c.peer.Status,
 			&c.peer.ChatID, &c.peer.Brief, &c.peer.ModelOverride, &c.peer.ModelRoute,
 			&c.peer.RuntimeKind, &c.peer.Harness, &c.peer.MachineID, &c.peer.TurnCount,
 			&c.peer.TurnStartedAt, &c.peer.LastActivityAt, &c.peer.StatusReason,

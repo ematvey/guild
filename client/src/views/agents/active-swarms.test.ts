@@ -82,3 +82,45 @@ it("formats live turn elapsed duration concisely", () => {
   expect(formatTurnElapsed("2027-01-02T08:45:00Z", base)).toBe("1h 15m");
   expect(formatTurnElapsed(null, base)).toBe("");
 });
+
+it("includes ad-hoc and template-detached direct instances alongside template instances without duplicates", () => {
+  const template = {
+    id: "tpl-1",
+    label: "Review",
+    team_name: "Core",
+    participants: [],
+    instances: [
+      {
+        id: "inst-tpl",
+        swarm_id: "tpl-1",
+        slug: "review-1",
+        label: "Review Run",
+        posts: [],
+        peers: [{ working: true, status: "working" }],
+      },
+    ],
+  } as unknown as AgentSwarm;
+  const directInstances = [
+    {
+      id: "inst-tpl",
+      swarm_id: "tpl-1",
+      slug: "review-1",
+      label: "Review Run",
+      posts: [],
+      peers: [{ working: true, status: "working" }],
+    },
+    {
+      id: "inst-adhoc",
+      slug: "triage",
+      label: "Ad-Hoc Triage",
+      personal: true,
+      posts: [],
+      peers: [{ working: false, status: "idle" }],
+    },
+  ] as unknown as AgentSwarm["instances"];
+  const rows = activeSwarmRows([template], [], directInstances);
+  expect(rows.map((r) => [r.route, r.slug, r.personal])).toEqual([
+    ["run:inst-tpl", "Review Run", false],
+    ["run:inst-adhoc", "Ad-Hoc Triage", true],
+  ]);
+});

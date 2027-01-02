@@ -1,22 +1,47 @@
 import type { ChannelTask } from "../../lib/api/channel-tasks";
-import type { AgentSwarm } from "../../lib/api/swarms";
+import type { AgentSwarm, SwarmInstance } from "../../lib/api/swarms";
 
-export function activeSwarmRows(templates: AgentSwarm[], tasks: ChannelTask[]) {
+export function activeSwarmRows(templates: AgentSwarm[], tasks: ChannelTask[], directInstances: SwarmInstance[] = []) {
+  const templateById = new Map(templates.map((t) => [t.id, t]));
+  const seenInstanceIds = new Set<string>();
+  const directRows: {
+    route: string;
+    slug: string;
+    personal: boolean;
+    detail: string;
+    working: number;
+    total: number;
+    idle: string;
+  }[] = [];
+
+  const pushInstance = (instance: SwarmInstance, template?: AgentSwarm) => {
+    if (seenInstanceIds.has(instance.id)) return;
+    seenInstanceIds.add(instance.id);
+    const isPersonal = Boolean(template?.personal || instance.personal);
+    const scopeLabel = isPersonal ? "Personal" : template?.team_name || "Team";
+    const summary = instance.posts[0]?.body ?? instance.label ?? template?.label ?? instance.slug;
+    directRows.push({
+      route: "run:" + instance.id,
+      slug: instance.label || instance.slug,
+      personal: isPersonal,
+      detail: `${scopeLabel} · ${summary}`,
+      working: instance.peers.filter((p) => p.working || p.status === "working").length,
+      total: instance.total_peers ?? instance.peers.length,
+      idle: instance.paused ? "Paused" : instance.peers.some((p) => p.status === "failed") ? "Failed" : "Idle",
+    });
+  };
+
+  for (const instance of directInstances) {
+    pushInstance(instance, instance.swarm_id ? templateById.get(instance.swarm_id) : undefined);
+  }
+  for (const template of templates) {
+    for (const instance of template.instances ?? []) {
+      pushInstance(instance, template);
+    }
+  }
+
   return [
-    ...templates.flatMap((template) =>
-      (template.instances ?? []).map((instance) => ({
-        route: "run:" + instance.id,
-        slug: instance.slug,
-        personal: Boolean(template.personal || instance.personal),
-        detail:
-          (template.personal || instance.personal ? "Personal" : template.team_name) +
-          " · " +
-          (instance.posts[0]?.body ?? template.label),
-        working: instance.peers.filter((p) => p.working || p.status === "working").length,
-        total: instance.total_peers ?? instance.peers.length,
-        idle: instance.paused ? "Paused" : instance.peers.some((p) => p.status === "failed") ? "Failed" : "Idle",
-      })),
-    ),
+    ...directRows,
     ...tasks.flatMap((task) =>
       task.assignee_type === "swarm" && task.swarm_instance_slug && (task.swarm_total ?? 0) >= 2
         ? [

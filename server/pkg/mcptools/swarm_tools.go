@@ -97,7 +97,7 @@ func swarmToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "swarm_add_peer",
-			Description: "Active swarm only. Add another persistent teammate to your current swarm and start them with a brief.",
+			Description: "Active swarm only. Add another persistent teammate to your current swarm and start them with a brief. Specify profile_slug/profile_id (cloned into this swarm with optional overrides) OR an inline custom peer spec (handle, label, role_summary, system_prompt, model_route, runtime_kind, external_harness, machine_pool, mcp_policy).",
 			InputSchema: map[string]any{
 				"type":                 "object",
 				"required":             []string{"brief"},
@@ -105,15 +105,48 @@ func swarmToolDefinitions() []toolDefinition {
 				"properties": map[string]any{
 					"profile_slug": map[string]any{
 						"type":        "string",
-						"description": "Slug of the Work Profile to add (defaults to your own profile if both profile_slug and profile_id are omitted).",
+						"description": "Slug of the Work Profile to clone (defaults to your own profile if neither profile nor inline spec is supplied).",
 					},
 					"profile_id": map[string]any{
 						"type":        "string",
-						"description": "Optional UUID of the Work Profile to add.",
+						"description": "Optional UUID of the Work Profile to clone.",
 					},
 					"handle": map[string]any{
 						"type":        "string",
 						"description": "Optional handle for the new peer (auto-numbered if omitted or taken).",
+					},
+					"label": map[string]any{
+						"type":        "string",
+						"description": "Optional display name for a custom inline peer (or override).",
+					},
+					"role_summary": map[string]any{
+						"type":        "string",
+						"description": "Optional short role summary for a custom inline peer (or override).",
+					},
+					"system_prompt": map[string]any{
+						"type":        "string",
+						"description": "Optional system instructions for a custom inline peer (or override).",
+					},
+					"model_route": map[string]any{
+						"type":        "string",
+						"description": "Optional model name/route for this peer.",
+					},
+					"runtime_kind": map[string]any{
+						"type":        "string",
+						"enum":        []string{"guild", "external_harness"},
+						"description": "Optional execution runtime ('guild' or 'external_harness').",
+					},
+					"external_harness": map[string]any{
+						"type":        "string",
+						"description": "Optional external harness name when runtime_kind='external_harness'.",
+					},
+					"machine_pool": map[string]any{
+						"type":        "string",
+						"description": "Optional machine ID or pool override for this peer.",
+					},
+					"mcp_policy": map[string]any{
+						"type":        "object",
+						"description": "Optional MCP tool policy object for this peer.",
 					},
 					"brief": map[string]any{
 						"type":        "string",
@@ -223,14 +256,12 @@ func (h *Handler) callSwarmAddPeer(ctx context.Context, actor *ActorIdentity, ar
 	if rt == nil {
 		return toolError("swarm tools are not enabled on this server")
 	}
+	in, err := decodeAddSwarmPeerArgs(args)
+	if err != nil {
+		return toolError(err.Error())
+	}
 	isAdmin := strings.EqualFold(strings.TrimSpace(actor.Role), "admin")
-	instanceID, peer, err := rt.AddSwarmPeerFromAgent(ctx, actor.OrgID, actor.UserID, isAdmin, actor.ChatID, actor.ProfileID, channels.AddSwarmPeerInput{
-		ProfileID:     strings.TrimSpace(strArg(args, "profile_id")),
-		ProfileSlug:   strings.TrimSpace(strArg(args, "profile_slug")),
-		Handle:        strings.TrimSpace(strArg(args, "handle")),
-		Brief:         strings.TrimSpace(strArg(args, "brief")),
-		ModelOverride: strings.TrimSpace(strArg(args, "model_override")),
-	})
+	instanceID, peer, err := rt.AddSwarmPeerFromAgent(ctx, actor.OrgID, actor.UserID, isAdmin, actor.ChatID, actor.ProfileID, in)
 	if err != nil {
 		return toolError(err.Error())
 	}

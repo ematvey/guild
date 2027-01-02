@@ -81,6 +81,21 @@ export async function listSwarms(): Promise<AgentSwarm[]> {
   return res?.swarms ?? [];
 }
 
+/** Lists both Agent Swarm templates and all active direct SwarmInstances (including ad-hoc). */
+export async function listSwarmsWithInstances(): Promise<{ swarms: AgentSwarm[]; instances: SwarmInstance[] }> {
+  const res = await request<{ swarms?: AgentSwarm[]; instances?: SwarmInstance[] }>("GET", "/api/v1/swarms");
+  return {
+    swarms: res?.swarms ?? [],
+    instances: res?.instances ?? [],
+  };
+}
+
+/** Lists all active direct SwarmInstances visible to the caller. */
+export async function listSwarmInstances(): Promise<SwarmInstance[]> {
+  const res = await request<{ instances?: SwarmInstance[] }>("GET", "/api/v1/swarm-instances");
+  return res?.instances ?? [];
+}
+
 /** Fetches a single Agent Swarm by ID (or slug). */
 export async function getSwarm(swarmId: string): Promise<AgentSwarm> {
   const res = await request<{ swarm: AgentSwarm }>("GET", `/api/v1/swarms/${encodeURIComponent(swarmId)}`);
@@ -117,6 +132,11 @@ export interface SwarmPeer {
   profile_id?: string;
   profile_slug?: string;
   profile_label?: string;
+  role_summary?: string;
+  system_prompt?: string;
+  machine_pool?: string;
+  harness_id?: string;
+  mcp_policy?: MCPPolicy;
   working: boolean;
   status: SwarmStatus;
   chat_id?: string | null;
@@ -156,6 +176,9 @@ export interface SwarmInstance {
   owner_user_id?: string;
   personal?: boolean;
   slug: string;
+  label?: string;
+  instructions?: string;
+  machine_pool?: string;
   task_id?: string;
   assigned?: boolean;
   paused?: boolean;
@@ -174,9 +197,67 @@ export interface AddSwarmPeerInput {
   profile_id?: string;
   profile_slug?: string;
   handle?: string;
-  brief?: string;
+  label?: string;
+  role_summary?: string;
+  system_prompt?: string;
+  model_route?: string;
   model_override?: string;
+  runtime_kind?: string;
+  external_harness?: string;
+  machine_pool?: string;
+  harness_id?: string;
+  mcp_policy?: MCPPolicy;
+  brief?: string;
   start?: boolean;
+}
+
+export interface CreateAdHocSwarmInput {
+  personal?: boolean;
+  team_id?: string;
+  template_swarm_id?: string;
+  label: string;
+  slug?: string;
+  instructions?: string;
+  machine_pool?: string;
+  task_id?: string;
+  message?: string;
+  participants: AddSwarmPeerInput[];
+}
+
+export interface UpdateSwarmInstanceInput {
+  label?: string;
+  instructions?: string;
+  machine_pool?: string;
+}
+
+export interface UpdateSwarmPeerInput {
+  status?: SwarmStatus;
+  handle?: string;
+  brief?: string;
+  label?: string;
+  role_summary?: string;
+  system_prompt?: string;
+  model_route?: string;
+  runtime_kind?: string;
+  external_harness?: string;
+  machine_pool?: string;
+  harness_id?: string;
+  mcp_policy?: MCPPolicy;
+}
+
+export interface SaveSwarmTemplateInput {
+  label?: string;
+  slug?: string;
+  description?: string;
+  team_id?: string;
+}
+
+export async function createAdHocSwarm(input: CreateAdHocSwarmInput): Promise<SwarmInstance> {
+  return request<SwarmInstance>("POST", "/api/v1/swarm-instances", input);
+}
+
+export async function updateSwarmInstance(instanceId: string, patch: UpdateSwarmInstanceInput): Promise<SwarmInstance> {
+  return request<SwarmInstance>("PATCH", `/api/v1/swarm-instances/${encodeURIComponent(instanceId)}`, patch);
 }
 
 export async function getSwarmInstance(
@@ -210,12 +291,36 @@ export function addSwarmPeer(instanceId: string, input: AddSwarmPeerInput): Prom
   return request<SwarmPeer>("POST", `/api/v1/swarm-instances/${encodeURIComponent(instanceId)}/peers`, input);
 }
 
-export function updateSwarmPeer(instanceId: string, peerId: string, status: SwarmStatus): Promise<SwarmPeer> {
+export function updateSwarmPeer(
+  instanceId: string,
+  peerId: string,
+  patch: SwarmStatus | UpdateSwarmPeerInput,
+): Promise<SwarmPeer> {
+  const body = typeof patch === "string" ? { status: patch } : patch;
   return request<SwarmPeer>(
     "PATCH",
     `/api/v1/swarm-instances/${encodeURIComponent(instanceId)}/peers/${encodeURIComponent(peerId)}`,
-    { status },
+    body,
   );
+}
+
+export function retireSwarmPeer(instanceId: string, peerId: string): Promise<SwarmPeer> {
+  return request<SwarmPeer>(
+    "DELETE",
+    `/api/v1/swarm-instances/${encodeURIComponent(instanceId)}/peers/${encodeURIComponent(peerId)}`,
+  );
+}
+
+export async function saveSwarmInstanceAsTemplate(
+  instanceId: string,
+  input: SaveSwarmTemplateInput = {},
+): Promise<AgentSwarm> {
+  const res = await request<{ swarm: AgentSwarm }>(
+    "POST",
+    `/api/v1/swarm-instances/${encodeURIComponent(instanceId)}/save-template`,
+    input,
+  );
+  return res.swarm;
 }
 
 export function setSwarmInstancePaused(instanceId: string, paused: boolean): Promise<SwarmInstance> {

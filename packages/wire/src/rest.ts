@@ -1524,3 +1524,75 @@ export interface GlobalSearchResponse {
   counts: Partial<Record<GlobalSearchKind, number>>;
   truncated: boolean;
 }
+
+/** One live participant inside a SwarmInstance. */
+export interface SwarmPeer {
+  id: string;
+  instance_id?: string;
+  handle: string;
+  profile_id?: string;
+  profile_slug?: string;
+  profile_label?: string;
+  role_summary?: string;
+  system_prompt?: string;
+  machine_pool?: string;
+  harness_id?: string;
+  mcp_policy?: Record<string, unknown>;
+  working: boolean;
+  status: "idle" | "working" | "paused" | "done" | "failed";
+  chat_id?: string | null;
+  brief?: string;
+  model_override?: string;
+  model_route?: string;
+  runtime_kind?: string;
+  harness?: string;
+  machine_id?: string;
+  turn_count?: number;
+  turn_started_at?: string | null;
+  last_activity_at?: string | null;
+  status_reason?: string;
+  current_focus?: string;
+  dormant?: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+/** One message in a SwarmInstance conversation or private peer DM. */
+export interface SwarmPost {
+  id: number;
+  author: string;
+  author_user_id?: string | null;
+  author_profile_id?: string | null;
+  sender_handle?: string;
+  recipient_handle?: string;
+  addressed_handles?: string[];
+  human_reply?: boolean;
+  body: string;
+  created_at: string;
+}
+
+/** A live or historical direct, personal, or task-assigned Swarm instance. */
+export interface SwarmInstance {
+  id: string;
+  org_id?: string;
+  swarm_id?: string;
+  team_id?: string;
+  owner_user_id?: string;
+  personal?: boolean;
+  slug: string;
+  label?: string;
+  instructions?: string;
+  machine_pool?: string;
+  task_id?: string;
+  assigned?: boolean;
+  paused?: boolean;
+  total_turns?: number;
+  total_peers?: number;
+  dormant_count?: number;
+  dm_count?: number;
+  workspace?: Json;
+  peers: SwarmPeer[];
+  posts: SwarmPost[];
+  created_at?: string;
+  ended_at?: string | null;
+}

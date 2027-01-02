@@ -58,6 +58,7 @@ type SnapshotProviders struct {
 	ChannelMentions      func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Boards               func(ctx context.Context, orgID string) (json.RawMessage, error)
 	Swarms               func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
+	SwarmInstances       func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	TeamExecutors        func(ctx context.Context, orgID string) (json.RawMessage, error)
 	ProfileMemory        func(ctx context.Context, orgID, userID, userRole, profileID string) (json.RawMessage, bool, error)
 	TaskDetail           func(ctx context.Context, orgID, userID string, isAdmin bool, taskID string) (json.RawMessage, bool, error)
@@ -1483,7 +1484,7 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 		}
 		if json.Unmarshal([]byte(payload), &msg) == nil && msg.OrgID != "" {
 			switch msg.Resource {
-			case "boards", "swarms", "team_executors", "profile_memory", "board_statuses":
+			case "boards", "swarms", "swarm_instances", "team_executors", "profile_memory", "board_statuses":
 				f.broadcastWorkspaceSync(ctx, msg.OrgID, msg.Resource, msg.EntityID)
 			}
 		}
@@ -2032,22 +2033,50 @@ func (f *FeedForwarder) broadcastWorkspaceSync(ctx context.Context, orgID, resou
 		}
 
 	case "swarms":
-		if f.providers.Swarms == nil {
+		for _, m := range members {
+			if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "workspace_sync") {
+				continue
+			}
+			if f.providers.Swarms != nil {
+				raw, err := f.providers.Swarms(pctx, orgID, m.UserID)
+				if err != nil {
+					f.logger.Warn("swarm snapshot failed", "err", err)
+				} else {
+					if len(raw) == 0 {
+						raw = json.RawMessage("[]")
+					}
+					m.Sink.Send(ServerFrame{Type: "workspace_sync", Resource: "swarms", Data: raw})
+				}
+			}
+			if f.providers.SwarmInstances != nil {
+				raw, err := f.providers.SwarmInstances(pctx, orgID, m.UserID)
+				if err != nil {
+					f.logger.Warn("swarm instances snapshot failed", "err", err)
+				} else {
+					if len(raw) == 0 {
+						raw = json.RawMessage("[]")
+					}
+					m.Sink.Send(ServerFrame{Type: "workspace_sync", Resource: "swarm_instances", Data: raw})
+				}
+			}
+		}
+	case "swarm_instances":
+		if f.providers.SwarmInstances == nil {
 			return
 		}
 		for _, m := range members {
 			if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "workspace_sync") {
 				continue
 			}
-			raw, err := f.providers.Swarms(pctx, orgID, m.UserID)
+			raw, err := f.providers.SwarmInstances(pctx, orgID, m.UserID)
 			if err != nil {
-				f.logger.Warn("swarm snapshot failed", "err", err)
+				f.logger.Warn("swarm instances snapshot failed", "err", err)
 				continue
 			}
 			if len(raw) == 0 {
 				raw = json.RawMessage("[]")
 			}
-			m.Sink.Send(ServerFrame{Type: "workspace_sync", Resource: "swarms", Data: raw})
+			m.Sink.Send(ServerFrame{Type: "workspace_sync", Resource: "swarm_instances", Data: raw})
 		}
 	case "team_executors":
 		if f.providers.TeamExecutors == nil {
@@ -2514,6 +2543,19 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 					raw = json.RawMessage("[]")
 				}
 				sink.Send(ServerFrame{Type: "workspace_sync", Resource: "swarms", Data: raw})
+				return nil
+			})
+		}
+		if f.providers.SwarmInstances != nil {
+			run("workspace_sync_swarm_instances", func(pctx context.Context) error {
+				raw, err := f.providers.SwarmInstances(pctx, orgID, userID)
+				if err != nil {
+					return err
+				}
+				if len(raw) == 0 {
+					raw = json.RawMessage("[]")
+				}
+				sink.Send(ServerFrame{Type: "workspace_sync", Resource: "swarm_instances", Data: raw})
 				return nil
 			})
 		}

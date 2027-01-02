@@ -270,6 +270,7 @@ pub struct ChannelMention {
 pub enum WorkspaceSyncResource {
     Boards,
     Swarms,
+    SwarmInstances,
     TeamExecutors,
     ProfileMemory,
     TaskDetail,
