@@ -57,6 +57,12 @@ export interface ChatProvenanceTask {
   project_id?: string | null;
 }
 
+export interface ChatProvenanceSwarm {
+  id: string;
+  slug: string;
+  label?: string;
+}
+
 export interface ChatProvenanceNode {
   id: string;
   label: string;
@@ -66,6 +72,7 @@ export interface ChatProvenanceNode {
 export interface ChatProvenanceResponse {
   board?: ChatProvenanceBoard | null;
   task?: ChatProvenanceTask | null;
+  swarm?: ChatProvenanceSwarm | null;
   swarm_instance_slug?: string;
   ancestors: ChatProvenanceNode[];
   current: ChatProvenanceNode;

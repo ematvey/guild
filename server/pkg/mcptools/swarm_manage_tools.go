@@ -1032,7 +1032,7 @@ func (h *Handler) callSwarmInstanceAddPeer(ctx context.Context, actor *ActorIden
 			return toolError(err.Error())
 		}
 	}
-	shouldStart := in.Brief != ""
+	shouldStart := false
 	if raw, ok := args["start"].(bool); ok {
 		shouldStart = raw
 	}

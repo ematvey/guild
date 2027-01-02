@@ -163,54 +163,77 @@ func TestGetChatProvenanceEndpoint(t *testing.T) {
 		return out
 	}
 
-	// Case 1: Task lead thread -> Board (RES) / Task (RES-1) / Swarm (research-swarm-4) / Current (research-lead-1).
+	// Case 1: Swarm peer thread -> rooted at clickable Swarm (research-swarm-4), NOT nested under Board/Task.
 	leadProv := fetchProvenance(leadChatID)
-	if leadProv.Board == nil || leadProv.Board.ID != boardID || leadProv.Board.BoardKey != "RES" || leadProv.Board.Name != "Research" {
-		t.Fatalf("unexpected lead board: %+v", leadProv.Board)
+	if leadProv.Board != nil || leadProv.Task != nil {
+		t.Fatalf("expected swarm peer provenance not to nest under board/task, got board=%+v task=%+v", leadProv.Board, leadProv.Task)
 	}
-	if leadProv.Task == nil || leadProv.Task.ID != taskID || leadProv.Task.TaskKey != "RES-1" || leadProv.Task.TaskNumber != 1 {
-		t.Fatalf("unexpected lead task: %+v", leadProv.Task)
+	if leadProv.Swarm == nil || leadProv.Swarm.ID != swarmInstID || leadProv.Swarm.Slug != "research-swarm-4" {
+		t.Fatalf("unexpected lead swarm: %+v", leadProv.Swarm)
 	}
 	if leadProv.SwarmInstanceSlug != "research-swarm-4" {
 		t.Fatalf("unexpected lead swarm_instance_slug: %q", leadProv.SwarmInstanceSlug)
 	}
-	if len(leadProv.Ancestors) != 1 || leadProv.Ancestors[0].ID != "" || leadProv.Ancestors[0].Label != "research-swarm-4" {
-		t.Fatalf("expected lead ancestors=[swarm research-swarm-4], got %+v", leadProv.Ancestors)
+	if len(leadProv.Ancestors) != 0 {
+		t.Fatalf("expected no fake swarm ancestor for direct peer, got %+v", leadProv.Ancestors)
 	}
 	if leadProv.Current.ID != leadChatID || leadProv.Current.Label != "research-lead-1" || leadProv.Current.Subtitle != "Benchmark memory footprints" {
 		t.Fatalf("unexpected lead current: %+v", leadProv.Current)
 	}
 
-	// Peer threads share the swarm ancestor, even when another peer owns the task chat.
+	// Case 2: Sibling peer thread also roots directly at the clickable Swarm instance.
 	workerProv := fetchProvenance(workerChatID)
-	if workerProv.Board == nil || workerProv.Board.BoardKey != "RES" {
-		t.Fatalf("unexpected worker board: %+v", workerProv.Board)
+	if workerProv.Board != nil || workerProv.Task != nil {
+		t.Fatalf("expected worker peer not to nest under board/task, got board=%+v task=%+v", workerProv.Board, workerProv.Task)
 	}
-	if workerProv.Task == nil || workerProv.Task.TaskKey != "RES-1" {
-		t.Fatalf("unexpected worker task: %+v", workerProv.Task)
+	if workerProv.Swarm == nil || workerProv.Swarm.ID != swarmInstID || workerProv.Swarm.Slug != "research-swarm-4" {
+		t.Fatalf("unexpected worker swarm: %+v", workerProv.Swarm)
 	}
-	if len(workerProv.Ancestors) != 1 || workerProv.Ancestors[0].ID != "" || workerProv.Ancestors[0].Label != "research-swarm-4" {
-		t.Fatalf("expected only the swarm as peer ancestor, got %+v", workerProv.Ancestors)
+	if len(workerProv.Ancestors) != 0 {
+		t.Fatalf("expected no fake swarm ancestor for worker peer, got %+v", workerProv.Ancestors)
 	}
 	if workerProv.Current.ID != workerChatID || workerProv.Current.Label != "fm-implementer-2" || workerProv.Current.Subtitle != "Implement provenance" {
 		t.Fatalf("unexpected worker current: %+v", workerProv.Current)
 	}
 
-	// Case 3: Nested subagent thread -> walks parent_chat_id to worker and resolves task + board + swarm instance.
+	// Case 3: Nested subagent thread -> walks parent_chat_id to worker and roots at clickable Swarm / worker / subagent.
 	subProv := fetchProvenance(subagentChatID)
-	if subProv.Board == nil || subProv.Board.BoardKey != "RES" {
-		t.Fatalf("unexpected subagent board: %+v", subProv.Board)
+	if subProv.Board != nil || subProv.Task != nil {
+		t.Fatalf("expected swarm subagent not to nest under board/task, got board=%+v task=%+v", subProv.Board, subProv.Task)
 	}
-	if subProv.Task == nil || subProv.Task.TaskKey != "RES-1" {
-		t.Fatalf("unexpected subagent task: %+v", subProv.Task)
+	if subProv.Swarm == nil || subProv.Swarm.ID != swarmInstID || subProv.Swarm.Slug != "research-swarm-4" {
+		t.Fatalf("unexpected subagent swarm: %+v", subProv.Swarm)
 	}
-	if len(subProv.Ancestors) != 2 ||
-		subProv.Ancestors[0].ID != "" || subProv.Ancestors[0].Label != "research-swarm-4" ||
-		subProv.Ancestors[1].ID != workerChatID || subProv.Ancestors[1].Label != "fm-implementer-2" {
-		t.Fatalf("expected subagent ancestors=[swarm research-swarm-4, worker fm-implementer-2], got %+v", subProv.Ancestors)
+	if len(subProv.Ancestors) != 1 || subProv.Ancestors[0].ID != workerChatID || subProv.Ancestors[0].Label != "fm-implementer-2" {
+		t.Fatalf("expected subagent ancestors=[worker fm-implementer-2], got %+v", subProv.Ancestors)
 	}
 	if subProv.Current.ID != subagentChatID || subProv.Current.Label != "code-reviewer-1" || subProv.Current.Subtitle != "Review diff" {
 		t.Fatalf("unexpected subagent current: %+v", subProv.Current)
+	}
+
+	// Case 3b: Standalone non-swarm task thread still roots at Board (RES) / Task (RES-2) / Current.
+	soloChatID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO chats (id, org_id, user_id, title, internal, type, profile_id)
+		 VALUES ($1, $2, $3, 'fm-implementer · Standalone task', true, 'user', $4)`,
+		soloChatID, f.orgID, f.alice.ID, profileID,
+	); err != nil {
+		t.Fatalf("insert solo chat: %v", err)
+	}
+	soloTaskID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO channel_tasks (id, org_id, board_id, task_number, task_key, title, chat_id)
+		 VALUES ($1, $2, $3, 2, 'RES-2', 'Standalone task', $4)`,
+		soloTaskID, f.orgID, boardID, soloChatID,
+	); err != nil {
+		t.Fatalf("insert solo task: %v", err)
+	}
+	soloProv := fetchProvenance(soloChatID)
+	if soloProv.Swarm != nil {
+		t.Fatalf("expected no swarm on standalone task thread, got %+v", soloProv.Swarm)
+	}
+	if soloProv.Board == nil || soloProv.Board.BoardKey != "RES" || soloProv.Task == nil || soloProv.Task.TaskKey != "RES-2" {
+		t.Fatalf("expected RES / RES-2 on standalone task thread, got board=%+v task=%+v", soloProv.Board, soloProv.Task)
 	}
 
 	// Case 4: Regular user chat -> no board, no task, no ancestors, current label = title.

@@ -26,9 +26,16 @@ export interface ThreadLinkedTask {
   projectId: string | null;
 }
 
+export interface ThreadLinkedSwarm {
+  id: string;
+  slug: string;
+  label: string;
+}
+
 export interface ThreadProvenance {
   board?: ThreadLinkedBoard | null;
   task: ThreadLinkedTask | null;
+  swarm?: ThreadLinkedSwarm | null;
   ancestors: ThreadAncestor[];
   currentLabel: string;
   subtitle: string | null;
@@ -184,7 +191,6 @@ function findLinkedTask(
   chatId: string,
   ancestors: readonly ThreadAncestor[],
   childTree: ChatTree | null,
-  currentTitle: string,
   tasks: readonly ChannelTask[] | undefined,
 ): ChannelTask | null {
   if (!tasks || tasks.length === 0) return null;
@@ -196,33 +202,9 @@ function findLinkedTask(
   }
   if (!chainIds.includes(chatId)) chainIds.push(chatId);
 
-  const idSet = new Set(chainIds);
   for (const cid of chainIds) {
     const exact = tasks.find((t) => t.chat_id === cid);
     if (exact) return exact;
-  }
-
-  // Fallback: match by swarm_instance_slug against any chat title (or its handle prefix) in the chain.
-  const candidateTitles = new Set<string>();
-  for (const anc of ancestors) {
-    const n = anc.label.trim().toLowerCase();
-    if (n) candidateTitles.add(n);
-    const split = splitInstanceTitle(anc.label).label.toLowerCase();
-    if (split) candidateTitles.add(split);
-  }
-  const curLower = currentTitle.trim().toLowerCase();
-  if (curLower) candidateTitles.add(curLower);
-  const curSplit = splitInstanceTitle(currentTitle).label.toLowerCase();
-  if (curSplit) candidateTitles.add(curSplit);
-
-  for (const task of tasks) {
-    const slug = task.swarm_instance_slug?.trim().toLowerCase();
-    if (slug && candidateTitles.has(slug)) {
-      return task;
-    }
-    if (task.chat_id && idSet.has(task.chat_id)) {
-      return task;
-    }
   }
 
   return null;
@@ -243,21 +225,13 @@ export function buildThreadProvenance(input: BuildThreadProvenanceInput): Thread
   const treeTitle = cleanText(childTree?.title);
   const directTitle = cleanText(title);
   const rawTitle = treeTitle || directTitle;
-  const linkedTask = findLinkedTask(chatId, ancestors, childTree, rawTitle, tasks);
+  const linkedTask = findLinkedTask(chatId, ancestors, childTree, tasks);
 
   if (ancestors.length === 0 && !linkedTask) {
     return null;
   }
 
-  // Match server/pkg/threads/provenance.go: when the linked task belongs to a
-  // Swarm instance, include a separate non-clickable swarmSlug container
-  // segment before the Lead/Worker chat ancestors, and keep each chat ancestor
-  // at its own clean instance handle.
-  const swarmSlug = linkedTask?.swarm_instance_slug?.trim() || "";
   const normalizedAncestors: ThreadAncestor[] = [];
-  if (swarmSlug) {
-    normalizedAncestors.push({ chatId: "", label: swarmSlug });
-  }
   for (const anc of ancestors) {
     const split = splitInstanceTitle(anc.label);
     const label = split.label || anc.label || "Parent thread";
@@ -323,18 +297,29 @@ export function buildThreadProvenance(input: BuildThreadProvenanceInput): Thread
     }
   }
 
-  return {
-    board,
-    task: linkedTask
+  const swarm: ThreadLinkedSwarm | null =
+    linkedTask?.swarm_instance_id && linkedTask.swarm_instance_slug?.trim()
       ? {
-          id: linkedTask.id,
-          identifier: taskIdentifierOf(linkedTask),
-          title: linkedTask.title,
-          boardId: linkedTask.board_id ?? null,
-          channelId: linkedTask.channel_id,
-          projectId: linkedTask.project_id,
+          id: linkedTask.swarm_instance_id,
+          slug: linkedTask.swarm_instance_slug.trim(),
+          label: linkedTask.swarm_instance_slug.trim(),
         }
-      : null,
+      : null;
+
+  return {
+    board: swarm ? null : board,
+    task:
+      swarm || !linkedTask
+        ? null
+        : {
+            id: linkedTask.id,
+            identifier: taskIdentifierOf(linkedTask),
+            title: linkedTask.title,
+            boardId: linkedTask.board_id ?? null,
+            channelId: linkedTask.channel_id,
+            projectId: linkedTask.project_id,
+          },
+    swarm,
     ancestors: normalizedAncestors,
     currentLabel,
     subtitle,
@@ -342,42 +327,52 @@ export function buildThreadProvenance(input: BuildThreadProvenanceInput): Thread
 }
 
 /** Converts an authoritative server-side `GET /api/v1/chats/{id}/provenance`
- *  response into a `ThreadProvenance`, or null when the thread has no board,
- *  task, or ancestor chain (i.e. a plain root user chat). */
+ *  response into a `ThreadProvenance`, or null when the thread has no swarm,
+ *  board, task, or ancestor chain (i.e. a plain root user chat). */
 export function provenanceFromServer(res: ChatProvenanceResponse | null): ThreadProvenance | null {
   if (!res) return null;
-  const board: ThreadLinkedBoard | null = res.board
+  const swarm: ThreadLinkedSwarm | null = res.swarm?.id
     ? {
-        id: res.board.id,
-        boardKey: res.board.board_key,
-        name: res.board.name,
+        id: res.swarm.id,
+        slug: cleanText(res.swarm.slug) || cleanText(res.swarm.label) || "Swarm",
+        label: cleanText(res.swarm.label) || cleanText(res.swarm.slug) || "Swarm",
       }
     : null;
-  const task: ThreadLinkedTask | null = res.task
-    ? {
-        id: res.task.id,
-        identifier: taskIdentifierOf({
-          task_key: res.task.task_key,
-          task_number: res.task.task_number,
-        }),
-        title: res.task.title,
-        boardId: res.task.board_id ?? null,
-        channelId: res.task.channel_id ?? null,
-        projectId: res.task.project_id ?? null,
-      }
-    : null;
+  const board: ThreadLinkedBoard | null =
+    !swarm && res.board
+      ? {
+          id: res.board.id,
+          boardKey: res.board.board_key,
+          name: res.board.name,
+        }
+      : null;
+  const task: ThreadLinkedTask | null =
+    !swarm && res.task
+      ? {
+          id: res.task.id,
+          identifier: taskIdentifierOf({
+            task_key: res.task.task_key,
+            task_number: res.task.task_number,
+          }),
+          title: res.task.title,
+          boardId: res.task.board_id ?? null,
+          channelId: res.task.channel_id ?? null,
+          projectId: res.task.project_id ?? null,
+        }
+      : null;
   const ancestors: ThreadAncestor[] = (res.ancestors ?? []).map((a) => ({
     chatId: a.id,
     label: cleanText(a.label) || "Parent thread",
   }));
 
-  if (!board && !task && ancestors.length === 0) {
+  if (!swarm && !board && !task && ancestors.length === 0) {
     return null;
   }
 
   return {
     board,
     task,
+    swarm,
     ancestors,
     currentLabel: cleanText(res.current?.label) || "Subagent thread",
     subtitle: cleanText(res.current?.subtitle) || null,

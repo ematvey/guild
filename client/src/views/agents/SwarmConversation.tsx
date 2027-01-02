@@ -411,9 +411,7 @@ export function SwarmConversation({
                 onMention={mention}
               />
               <div className="text-xs leading-5">
-                {p.human_reply ? (
-                  <span className="text-muted-foreground">Reply to user</span>
-                ) : p.addressed_handles?.length ? (
+                {p.addressed_handles?.length ? (
                   <span className="font-medium text-foreground [overflow-wrap:anywhere]">
                     To{" "}
                     {p.addressed_handles.map((handle, i) => (

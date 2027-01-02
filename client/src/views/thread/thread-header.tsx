@@ -37,7 +37,7 @@ import {
 } from "@guild/ui/components/dropdown-menu";
 import { CAPTION_BUTTONS_INSET, OVERLAY_TITLE_BAR, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { ChildThreadHeader } from "../agents/ChildThreadHeader";
-import type { ThreadLinkedBoard, ThreadLinkedTask, ThreadProvenance } from "./provenance";
+import type { ThreadLinkedBoard, ThreadLinkedSwarm, ThreadLinkedTask, ThreadProvenance } from "./provenance";
 import { shareableUrl } from "../../lib/session";
 import { FadeTitle } from "../sidebar/chrome";
 import { ThreadTitle } from "./blocks";
@@ -61,6 +61,7 @@ export function ThreadHeader({
   provenance,
   onOpenBoard,
   onOpenTask,
+  onOpenSwarm,
   showMenu,
   foreign,
   archived,
@@ -88,6 +89,7 @@ export function ThreadHeader({
   provenance?: ThreadProvenance | null;
   onOpenBoard?: (board: ThreadLinkedBoard) => void;
   onOpenTask?: (task: ThreadLinkedTask) => void;
+  onOpenSwarm?: (swarm: ThreadLinkedSwarm) => void;
   /** The chat menu: a user thread that still exists. */
   showMenu: boolean;
   /** Another member's chat: every write is the owner's. */
@@ -201,12 +203,16 @@ export function ThreadHeader({
         )
       )}
       {quiet ? null : provenance &&
-        (provenance.ancestors.length > 0 || provenance.task !== null || Boolean(provenance.board)) ? (
+        (provenance.ancestors.length > 0 ||
+          provenance.task !== null ||
+          Boolean(provenance.board) ||
+          Boolean(provenance.swarm)) ? (
         <ChildThreadHeader
           provenance={provenance}
           onOpenChat={onOpenChat}
           onOpenBoard={onOpenBoard}
           onOpenTask={onOpenTask}
+          onOpenSwarm={onOpenSwarm}
         />
       ) : (
         <div className="flex min-w-0 items-center gap-2">

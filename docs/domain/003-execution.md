@@ -235,10 +235,9 @@ behind an expansion control, while their Threads remain inspectable and
 addressing any `@handle` wakes that peer.
 
 `SwarmMonitor` reconciles working peers across both direct and Task-assigned
-instances without imposing wall-clock turn deadlines: it probes external-harness
-processes via Team Machine telemetry, probes hosted peers against active
-`turn_commands`, and emits a single non-destructive advisory message when two
-peers alternate in the room without a shared memory commit or human input.
+instances without imposing wall-clock turn deadlines or heuristic advisories: it
+probes external-harness processes via Team Machine telemetry and probes hosted
+peers against active `turn_commands`.
 
 ## Swarm channels
 
@@ -276,9 +275,10 @@ aggregate status and an action to open the Swarm workspace rather than exposing
 internal participants inline. Activity combines shared exchanges, file updates,
 channels and Task events. Directed exchanges fold together. Large messages fold by
 omitting the middle while keeping the opening context and closing outcome
-visible. Unread mentions and unanswered human-addressed replies appear
-separately. Chat retains individual posts. The inspector reads revisions from
-the instance repository. Citations include the file path and revision.
+visible. Explicit unread mentions of the human appear separately. Chat retains
+individual posts. Peer thread provenance roots directly at the clickable Swarm
+instance rather than nesting under a Board or Task. The inspector reads revisions
+from the instance repository. Citations include the file path and revision.
 
 Each publication commits to the shared Git branch. Participants share a path and
 commit ID in conversation. Reads can select that exact revision. To update a

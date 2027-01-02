@@ -806,6 +806,7 @@ export function SwarmRunView(props: Props) {
   const [selectedProfileId, setSelectedProfileId] = useState("");
   const [addHandle, setAddHandle] = useState("");
   const [addBrief, setAddBrief] = useState("");
+  const [addStartNow, setAddStartNow] = useState(false);
   const [customDraft, setCustomDraft] = useState<UpsertProfileInput>(emptyCustomPeerDraft);
   const [submittingAdd, setSubmittingAdd] = useState(false);
   const { panel, key, rev, expanded } = panelRoute(route);
@@ -842,14 +843,8 @@ export function SwarmRunView(props: Props) {
   const files = w?.files ?? [];
   const file = files.find((f) => f.path === key);
   const topics = groupBy(w?.topics ?? [], (p) => p.topic);
-  const lastHumanAt = posts.reduce(
-    (max, p) => (!p.sender_handle ? Math.max(max, Date.parse(p.created_at) || 0) : max),
-    0,
-  );
   const pending = new Set(task?.unread_mentions?.map((m) => m.comment_id));
-  const alerts = posts.filter(
-    (p) => pending.has(p.id) || (Boolean(p.human_reply) && (Date.parse(p.created_at) || 0) > lastHumanAt),
-  );
+  const alerts = posts.filter((p) => pending.has(p.id));
   const alertIds = new Set(alerts.map((p) => p.id));
   const byAuthor = groupBy(
     posts.filter((p) => !alertIds.has(p.id)),
@@ -881,11 +876,7 @@ export function SwarmRunView(props: Props) {
             {h ? display(h) : p.author_label}
           </span>
           <FadeText className="min-w-0 flex-1 text-muted-foreground">
-            {p.human_reply
-              ? "→ You"
-              : p.addressed_handles?.length
-                ? `→ ${p.addressed_handles.map(display).join(", ")}`
-                : "Everyone"}
+            {p.addressed_handles?.length ? `→ ${p.addressed_handles.map(display).join(", ")}` : "Everyone"}
           </FadeText>
           <time className="shrink-0 tabular-nums text-muted-foreground">{clock(p.created_at)}</time>
         </div>
@@ -1123,9 +1114,7 @@ export function SwarmRunView(props: Props) {
       </div>
       {alerts.map((p) => (
         <section key={p.id} className="mb-3 border-l-2 border-amber-500 pl-3">
-          <div className={label}>
-            {pending.has(p.id) ? "Mentioned you" : "Needs human reply"} · {clock(p.created_at)}
-          </div>
+          <div className={label}>Mentioned you · {clock(p.created_at)}</div>
           {update(p)}
           {p.sender_handle && (
             <button
@@ -1388,9 +1377,18 @@ export function SwarmRunView(props: Props) {
                   aria-label="Opening brief"
                   value={addBrief}
                   onChange={(e) => setAddBrief(e.target.value)}
-                  placeholder="Optional opening brief (starts this peer immediately when provided)…"
+                  placeholder="Optional opening brief…"
                   className="w-full resize-none border-0 border-b border-border/50 bg-transparent py-1 text-xs text-foreground placeholder:text-muted-foreground/50 shadow-none outline-none"
                 />
+                <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    checked={addStartNow}
+                    onChange={(e) => setAddStartNow(e.target.checked)}
+                    className="size-3.5 accent-foreground"
+                  />
+                  Start immediately
+                </label>
                 <div className="flex items-center justify-end gap-2">
                   <button
                     type="button"
@@ -1416,7 +1414,7 @@ export function SwarmRunView(props: Props) {
                             profile_id: effectiveSelectedProfileId,
                             handle: addHandle.trim() || undefined,
                             brief: addBrief.trim() || undefined,
-                            start: Boolean(addBrief.trim()),
+                            start: addStartNow,
                           });
                         } else {
                           await onAddPeer({
@@ -1430,12 +1428,13 @@ export function SwarmRunView(props: Props) {
                             machine_pool: customDraft.machine_pool?.trim() || undefined,
                             mcp_policy: customDraft.mcp_policy,
                             brief: addBrief.trim() || undefined,
-                            start: Boolean(addBrief.trim()),
+                            start: addStartNow,
                           });
                         }
                         go("team");
                         setAddHandle("");
                         setAddBrief("");
+                        setAddStartNow(false);
                         setCustomDraft(emptyCustomPeerDraft());
                       } finally {
                         setSubmittingAdd(false);

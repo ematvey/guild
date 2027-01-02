@@ -60,6 +60,34 @@ describe("ChildThreadHeader", () => {
     expect(html).toContain('aria-label="Open board RES: Research"');
   });
 
+  it("renders a clickable swarm root without nesting under board or task", () => {
+    const html = renderToStaticMarkup(
+      <ChildThreadHeader
+        provenance={{
+          board: { id: "board-1", boardKey: "EVAL", name: "Eval" },
+          task: {
+            id: "task-2",
+            identifier: "EVAL-2",
+            title: "Cutover",
+            channelId: null,
+            projectId: null,
+          },
+          swarm: { id: "inst-2", slug: "eval-guild-swarm-2", label: "Eval Swarm" },
+          ancestors: [],
+          currentLabel: "operator-1",
+          subtitle: null,
+        }}
+        onOpenChat={() => {}}
+        onOpenSwarm={() => {}}
+      />,
+    );
+    expect(html).toContain("<button");
+    expect(html).toContain('aria-label="Open swarm eval-guild-swarm-2"');
+    expect(html).toContain("eval-guild-swarm-2");
+    expect(html).toContain("operator-1");
+    expect(html).not.toContain("EVAL-2");
+  });
+
   it("renders nothing when provenance is empty or null", () => {
     expect(
       renderToStaticMarkup(

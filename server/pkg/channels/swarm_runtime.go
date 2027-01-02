@@ -1367,7 +1367,7 @@ func postToPeersTx(ctx context.Context, tx pgx.Tx, instanceID, author string, au
 	if start || targets == nil {
 		targets = []string{}
 	}
-	humanReply := senderHandle != "" && len(targets) == 0
+	humanReply := false
 
 	var created SwarmPost
 	err = tx.QueryRow(ctx, `

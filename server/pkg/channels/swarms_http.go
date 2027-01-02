@@ -264,10 +264,7 @@ func (h *Handler) handleAddSwarmInstancePeer(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
-	shouldStart := strings.TrimSpace(in.Brief) != ""
-	if opts.Start != nil {
-		shouldStart = *opts.Start
-	}
+	shouldStart := opts.Start != nil && *opts.Start
 	in.CallerUserID = c.UserID
 	in.CallerIsAdmin = c.IsAdmin
 	in.Start = shouldStart
