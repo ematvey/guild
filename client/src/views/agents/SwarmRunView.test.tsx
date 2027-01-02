@@ -306,3 +306,40 @@ it("keeps workspace_sync swarms as an array and applies additive swarm_instances
   applyWorkspaceSync("swarms", undefined, { swarms: [], instances: [] });
   expect(workspaceSyncStore.get().swarms?.map((s) => s.id)).toEqual(["tpl-1"]);
 });
+
+it("encodes Add participant panel and mode tabs in swarm URL route", () => {
+  const routes: string[] = [];
+  const profiles = [{ id: "prof-1", slug: "analyst", label: "Analyst", description: "Checks metrics" }];
+  const baseProps = {
+    view: "activity" as const,
+    peers: [{ id: "peer-1", handle: "lead-1", working: false, status: "idle" as const, turn_count: 1 }],
+    posts: [],
+    profiles,
+    display: (h: string) => h,
+    members: [],
+    composerHeight: 80,
+    mention: () => {},
+    onTask: () => {},
+    onAddPeer: async () => {},
+    change: (next: string) => routes.push(next),
+  };
+
+  const { getByText, getAllByText, queryByLabelText, rerender } = render(
+    <SwarmRunView {...baseProps} route="activity:team" />,
+  );
+  fireEvent.click(getByText("+ Add participant"));
+  expect(routes.at(-1)).toBe("activity:team:%2Badd:existing");
+
+  rerender(<SwarmRunView {...baseProps} route={routes.at(-1)} />);
+  expect(queryByLabelText("Select agent")).not.toBeNull();
+
+  fireEvent.click(getByText("Custom peer"));
+  expect(routes.at(-1)).toBe("activity:team:%2Badd:custom");
+
+  rerender(<SwarmRunView {...baseProps} route={routes.at(-1)} />);
+  expect(queryByLabelText("Select agent")).toBeNull();
+  expect(queryByLabelText("Opening brief")).not.toBeNull();
+
+  fireEvent.click(getAllByText("Cancel")[0]!);
+  expect(routes.at(-1)).toBe("activity:team");
+});

@@ -30,6 +30,7 @@ import { SwarmMemberEditor, memberInputFromPeer, type Choice } from "./SwarmMemb
 import { CompactMarkdownEditor } from "../spaces/editor/CompactMarkdownEditor";
 
 const panels = ["files", "team", "topics", "settings", "task", "closed"] as const;
+const ADD_PARTICIPANT_ROUTE_KEY = "+add";
 type View = "activity" | "chat";
 export function resolveView(value?: string): View {
   return value?.split(":")[0] === "chat" ? "chat" : "activity";
@@ -801,8 +802,6 @@ export function SwarmRunView(props: Props) {
     composer,
     cite,
   } = props;
-  const [addingPeer, setAddingPeer] = useState(false);
-  const [addMode, setAddMode] = useState<"existing" | "custom">("existing");
   const [selectedProfileId, setSelectedProfileId] = useState("");
   const [addHandle, setAddHandle] = useState("");
   const [addBrief, setAddBrief] = useState("");
@@ -810,6 +809,9 @@ export function SwarmRunView(props: Props) {
   const [submittingAdd, setSubmittingAdd] = useState(false);
   const { panel, key, rev, expanded } = panelRoute(route);
   const tab = panel ?? "team";
+  const addingPeer = tab === "team" && key === ADD_PARTICIPANT_ROUTE_KEY;
+  const addMode: "existing" | "custom" = rev === "custom" || profiles.length === 0 ? "custom" : "existing";
+  const effectiveSelectedProfileId = selectedProfileId || profiles[0]?.id || "";
   const isPaused = Boolean(pausedProp ?? instance?.paused);
   const resize = useResizableWidth({
     storageKey: "guild.swarm.inspector",
@@ -1078,7 +1080,7 @@ export function SwarmRunView(props: Props) {
       </button>
     ) : null;
 
-  const selectedPeer = orderedPeers.find((p) => p.handle === key);
+  const selectedPeer = !addingPeer ? orderedPeers.find((p) => p.handle === key) : undefined;
   const summaryItems = stateCountsSummary();
   const working = peers.filter((p) => p.working || p.status === "working").length;
   const effectiveTotal = totalPeers ?? peers.length;
@@ -1226,7 +1228,7 @@ export function SwarmRunView(props: Props) {
           </>
         ))}
       {tab === "team" &&
-        (key && selectedPeer ? (
+        (key && !addingPeer && selectedPeer ? (
           <LivePeerDetailPanel
             peer={selectedPeer}
             display={display}
@@ -1248,7 +1250,7 @@ export function SwarmRunView(props: Props) {
               (byAuthor.get(key) ?? []).length > 0 ? (byAuthor.get(key) ?? []).slice().reverse().map(update) : null
             }
           />
-        ) : key ? (
+        ) : key && !addingPeer ? (
           <>
             <button className={label} onClick={() => go("team")}>
               ← Team
@@ -1296,12 +1298,13 @@ export function SwarmRunView(props: Props) {
                       className="text-muted-foreground hover:text-foreground"
                       onClick={() => {
                         if (onAddPeer) {
-                          setAddingPeer((prev) => !prev);
-                          if (!selectedProfileId && profiles.length > 0) {
-                            setSelectedProfileId(profiles[0]!.id);
-                          }
-                          if (profiles.length === 0) {
-                            setAddMode("custom");
+                          if (addingPeer) {
+                            go("team");
+                          } else {
+                            if (!selectedProfileId && profiles.length > 0) {
+                              setSelectedProfileId(profiles[0]!.id);
+                            }
+                            go("team", ADD_PARTICIPANT_ROUTE_KEY, profiles.length > 0 ? "existing" : "custom");
                           }
                         } else {
                           onOpenParticipants?.();
@@ -1320,7 +1323,7 @@ export function SwarmRunView(props: Props) {
                   {profiles.length > 0 && (
                     <button
                       type="button"
-                      onClick={() => setAddMode("existing")}
+                      onClick={() => go("team", ADD_PARTICIPANT_ROUTE_KEY, "existing")}
                       className={
                         addMode === "existing"
                           ? "font-medium text-foreground underline underline-offset-4"
@@ -1332,7 +1335,7 @@ export function SwarmRunView(props: Props) {
                   )}
                   <button
                     type="button"
-                    onClick={() => setAddMode("custom")}
+                    onClick={() => go("team", ADD_PARTICIPANT_ROUTE_KEY, "custom")}
                     className={
                       addMode === "custom"
                         ? "font-medium text-foreground underline underline-offset-4"
@@ -1346,7 +1349,7 @@ export function SwarmRunView(props: Props) {
                   <div className="space-y-2">
                     <select
                       aria-label="Select agent"
-                      value={selectedProfileId}
+                      value={effectiveSelectedProfileId}
                       onChange={(e) => setSelectedProfileId(e.target.value)}
                       className="w-full rounded-md border border-border/60 bg-background px-2 py-1.5 text-xs text-foreground outline-none"
                     >
@@ -1391,7 +1394,7 @@ export function SwarmRunView(props: Props) {
                   <button
                     type="button"
                     disabled={submittingAdd}
-                    onClick={() => setAddingPeer(false)}
+                    onClick={() => go("team")}
                     className="px-2 py-1 text-muted-foreground hover:text-foreground"
                   >
                     Cancel
@@ -1401,7 +1404,7 @@ export function SwarmRunView(props: Props) {
                     disabled={
                       submittingAdd ||
                       (addMode === "existing"
-                        ? !selectedProfileId
+                        ? !effectiveSelectedProfileId
                         : !customDraft.label.trim() && !customDraft.slug.trim())
                     }
                     onClick={async () => {
@@ -1409,7 +1412,7 @@ export function SwarmRunView(props: Props) {
                       try {
                         if (addMode === "existing") {
                           await onAddPeer({
-                            profile_id: selectedProfileId,
+                            profile_id: effectiveSelectedProfileId,
                             handle: addHandle.trim() || undefined,
                             brief: addBrief.trim() || undefined,
                             start: Boolean(addBrief.trim()),
@@ -1429,7 +1432,7 @@ export function SwarmRunView(props: Props) {
                             start: Boolean(addBrief.trim()),
                           });
                         }
-                        setAddingPeer(false);
+                        go("team");
                         setAddHandle("");
                         setAddBrief("");
                         setCustomDraft(emptyCustomPeerDraft());
