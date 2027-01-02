@@ -3,7 +3,7 @@ import { ChatTranscript } from "../thread/ChatTranscript";
 import { CHAT_COLUMN_CLASS } from "../thread/blocks";
 import { Avatar } from "@guild/ui/components/avatar";
 import { withAttachmentLinks } from "../channels/ChannelAttachments";
-import { splitMiddleDrop, swarmDraftRecipients, templateMembers, swarmDisplayHandle } from "./active-swarms";
+import { splitMiddleDrop, swarmDraftRecipients, templateMembers } from "./active-swarms";
 import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
@@ -207,9 +207,9 @@ export function SwarmConversation({
   for (const { sender_handle: handle } of posts) {
     if (handle && !speakers.has(handle)) speakers.set(handle, `var(--chart-${1 + (speakers.size % 6)})`);
   }
-  const displayHandle = swarmDisplayHandle(
-    Array.from(new Set([...peers.map((peer) => peer.handle), ...speakers.keys()])),
-  );
+  // Display the canonical peer handle everywhere so sidebar, message headers,
+  // composer recipient pills, and inserted @mentions never diverge.
+  const displayHandle = (handle: string) => handle;
   const view = window.location.hash.startsWith("#comment-") ? "chat" : resolveView(runView);
   const follow = useRef(true);
   const mention = (handle: string) => composer.current?.insertMentionHandle(handle);
@@ -583,6 +583,7 @@ export function SwarmConversation({
           instance={instance}
           paused={instance?.paused}
           onToggleSwarmPause={() => void toggleSwarmPause()}
+          onOpenParticipants={() => setOpen(true)}
           onChat={onChat}
           onTogglePeerPause={togglePeerPause}
           composerHeight={scroll.composerH}

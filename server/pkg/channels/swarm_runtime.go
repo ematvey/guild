@@ -167,6 +167,70 @@ func normalizeSwarmHandle(raw string) string {
 	return s
 }
 
+// swarmPeerBaseHandles derives clean, instance-local base handles for a swarm's
+// participants by stripping any shared hyphen-delimited template/swarm prefix
+// while keeping at least the trailing role segment (e.g.
+// ["eval-guild-lead", "eval-guild-operator", "eval-guild-verifier"] ->
+// ["lead", "operator", "verifier"]).
+func swarmPeerBaseHandles(slugs []string, swarmSlug string) []string {
+	if len(slugs) == 0 {
+		return nil
+	}
+	norm := make([]string, len(slugs))
+	parts := make([][]string, len(slugs))
+	for i, raw := range slugs {
+		n := normalizeSwarmHandle(raw)
+		if n == "" {
+			n = "peer"
+		}
+		norm[i] = n
+		parts[i] = strings.Split(n, "-")
+	}
+	compare := make([][]string, 0, len(parts)+1)
+	seen := make(map[string]struct{}, len(parts))
+	for i, n := range norm {
+		if _, dup := seen[n]; dup {
+			continue
+		}
+		seen[n] = struct{}{}
+		compare = append(compare, parts[i])
+	}
+	if len(compare) == 1 {
+		if sw := normalizeSwarmHandle(swarmSlug); sw != "" {
+			compare = append(compare, strings.Split(sw, "-"))
+		}
+	}
+	prefix := 0
+	if len(compare) > 1 {
+		for {
+			if len(compare[0]) <= prefix+1 {
+				break
+			}
+			tok := compare[0][prefix]
+			allMatch := true
+			for _, p := range compare[1:] {
+				if len(p) <= prefix+1 || p[prefix] != tok {
+					allMatch = false
+					break
+				}
+			}
+			if !allMatch {
+				break
+			}
+			prefix++
+		}
+	}
+	out := make([]string, len(norm))
+	for i, p := range parts {
+		if prefix > 0 && len(p) > prefix {
+			out[i] = strings.Join(p[prefix:], "-")
+		} else {
+			out[i] = norm[i]
+		}
+	}
+	return out
+}
+
 func isValidSwarmStatus(status string) bool {
 	switch status {
 	case SwarmStatusIdle, SwarmStatusWorking, SwarmStatusPaused, SwarmStatusDone, SwarmStatusFailed:
@@ -664,12 +728,14 @@ func (s *Store) StartDirectSwarm(ctx context.Context, orgID, userID string, isAd
 		if _, err := tx.Exec(ctx, `INSERT INTO swarm_instances(id,org_id,swarm_id,team_id,slug,instructions,machine_pool,task_id,assigned) VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'')::uuid,false)`, id, orgID, sw.ID, sw.TeamID, slug, sw.Instructions, sw.MachinePool, taskID); err != nil {
 			return err
 		}
+		participantSlugs := make([]string, len(sw.Participants))
+		for i, p := range sw.Participants {
+			participantSlugs[i] = p.Slug
+		}
+		bases := swarmPeerBaseHandles(participantSlugs, sw.Slug)
 		counts := map[string]int{}
-		for _, p := range sw.Participants {
-			base := normalizeSwarmHandle(p.Slug)
-			if base == "" {
-				base = "peer"
-			}
+		for i, p := range sw.Participants {
+			base := bases[i]
 			counts[base]++
 			if _, err := tx.Exec(ctx, `INSERT INTO swarm_peers(instance_id,handle,profile_id,status) VALUES($1,$2,$3,'idle')`, id, fmt.Sprintf("%s-%d", base, counts[base]), p.ID); err != nil {
 				return err
@@ -915,7 +981,24 @@ func (s *Store) insertSwarmPeerTx(ctx context.Context, tx pgx.Tx, orgID, instanc
 	explicit := normalizeSwarmHandle(in.Handle)
 	base := explicit
 	if base == "" {
-		base = normalizeSwarmHandle(prof.Slug)
+		var swarmSlug string
+		var templateSlugs []string
+		_ = tx.QueryRow(ctx, `
+			SELECT COALESCE(sw.slug, ''),
+			       COALESCE(ARRAY(
+			         SELECT pr.slug FROM profiles pr
+			         WHERE pr.id = ANY(sw.participant_profile_ids)
+			       ), ARRAY[]::text[])
+			FROM swarm_instances i
+			LEFT JOIN agent_swarms sw ON sw.id = i.swarm_id
+			WHERE i.id = $1`,
+			instanceID,
+		).Scan(&swarmSlug, &templateSlugs)
+		slugs := append([]string{prof.Slug}, templateSlugs...)
+		bases := swarmPeerBaseHandles(slugs, swarmSlug)
+		if len(bases) > 0 {
+			base = bases[0]
+		}
 	}
 	if base == "" {
 		base = "peer"

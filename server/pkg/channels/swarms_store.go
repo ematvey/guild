@@ -2,6 +2,7 @@ package channels
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"guild.dev/server/pkg/db"
@@ -24,15 +25,30 @@ const (
 
 var reSwarmSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
-// SwarmProfileSummary is a compact profile representation hydrated onto an AgentSwarm.
+// SwarmProfileSummary is the participant profile representation hydrated onto an AgentSwarm.
 type SwarmProfileSummary struct {
-	ID          string `json:"id"`
-	Slug        string `json:"slug"`
-	Label       string `json:"label"`
-	RoleSummary string `json:"role_summary"`
-	RuntimeKind string `json:"runtime_kind"`
-	Harness     string `json:"harness"`
-	ModelRoute  string `json:"model_route"`
+	ID                 string                  `json:"id"`
+	Slug               string                  `json:"slug"`
+	Label              string                  `json:"label"`
+	RoleSummary        string                  `json:"role_summary"`
+	RuntimeKind        string                  `json:"runtime_kind"`
+	Harness            string                  `json:"harness"`
+	ModelRoute         string                  `json:"model_route"`
+	SwarmID            *string                 `json:"swarm_id,omitempty"`
+	HarnessID          string                  `json:"harness_id,omitempty"`
+	ExternalHarness    string                  `json:"external_harness,omitempty"`
+	MachinePool        string                  `json:"machine_pool,omitempty"`
+	SystemPrompt       string                  `json:"system_prompt,omitempty"`
+	MCPPolicy          *runtime.MCPPolicy      `json:"mcp_policy,omitempty"`
+	EgressProfile      *runtime.EgressProfileConfig `json:"egress_profile,omitempty"`
+	SubagentPolicy     *runtime.SubagentPolicy `json:"subagent_policy,omitempty"`
+	DefaultSpaceIDs    []string                `json:"default_space_ids,omitempty"`
+	CanInvoke          []string                `json:"can_invoke,omitempty"`
+	SponsorID          *string                 `json:"sponsor_id,omitempty"`
+	AllowedTeams       []string                `json:"allowed_teams,omitempty"`
+	DreamEnabled       bool                    `json:"dream_enabled,omitempty"`
+	DreamIntervalHours int                     `json:"dream_interval_hours,omitempty"`
+	DreamMinEvents     int                     `json:"dream_min_events,omitempty"`
 }
 
 // AgentSwarm describes the configured instances that start together.
@@ -228,7 +244,22 @@ func (s *Store) hydrateAgentSwarms(ctx context.Context, orgID string, swarms []A
 			COALESCE(p.description, ''),
 			COALESCE(p.runtime_kind, 'guild'),
 			COALESCE(NULLIF(p.external_harness, ''), h.slug, ''),
-			COALESCE(p.model_route, '')
+			COALESCE(p.model_route, ''),
+			p.swarm_id::text,
+			COALESCE(p.harness_id::text, ''),
+			COALESCE(p.external_harness, ''),
+			COALESCE(p.machine_pool, ''),
+			COALESCE(p.system_prompt, ''),
+			p.mcp_policy,
+			p.egress_profile,
+			p.subagent_policy,
+			COALESCE(p.default_space_ids, '{}'::uuid[])::text[],
+			COALESCE(p.can_invoke, '{}'::text[]),
+			p.sponsor_id::text,
+			COALESCE(p.allowed_teams, '{}'::text[]),
+			p.dream_enabled,
+			p.dream_interval_hours,
+			p.dream_min_events
 		FROM profiles p
 		LEFT JOIN harnesses h ON h.id = p.harness_id
 		WHERE p.org_id = $1::uuid AND p.id = ANY($2::uuid[])
@@ -241,6 +272,7 @@ func (s *Store) hydrateAgentSwarms(ctx context.Context, orgID string, swarms []A
 	byID := make(map[string]SwarmProfileSummary, len(ids))
 	for rows.Next() {
 		var ps SwarmProfileSummary
+		var mcpRaw, egressRaw, subRaw []byte
 		if err := rows.Scan(
 			&ps.ID,
 			&ps.Slug,
@@ -249,8 +281,41 @@ func (s *Store) hydrateAgentSwarms(ctx context.Context, orgID string, swarms []A
 			&ps.RuntimeKind,
 			&ps.Harness,
 			&ps.ModelRoute,
+			&ps.SwarmID,
+			&ps.HarnessID,
+			&ps.ExternalHarness,
+			&ps.MachinePool,
+			&ps.SystemPrompt,
+			&mcpRaw,
+			&egressRaw,
+			&subRaw,
+			&ps.DefaultSpaceIDs,
+			&ps.CanInvoke,
+			&ps.SponsorID,
+			&ps.AllowedTeams,
+			&ps.DreamEnabled,
+			&ps.DreamIntervalHours,
+			&ps.DreamMinEvents,
 		); err != nil {
 			return err
+		}
+		if len(mcpRaw) > 0 && string(mcpRaw) != "null" {
+			var mp runtime.MCPPolicy
+			if json.Unmarshal(mcpRaw, &mp) == nil {
+				ps.MCPPolicy = &mp
+			}
+		}
+		if len(egressRaw) > 0 && string(egressRaw) != "null" {
+			var ep runtime.EgressProfileConfig
+			if json.Unmarshal(egressRaw, &ep) == nil {
+				ps.EgressProfile = &ep
+			}
+		}
+		if len(subRaw) > 0 && string(subRaw) != "null" {
+			var sp runtime.SubagentPolicy
+			if json.Unmarshal(subRaw, &sp) == nil {
+				ps.SubagentPolicy = &sp
+			}
 		}
 		byID[ps.ID] = ps
 	}

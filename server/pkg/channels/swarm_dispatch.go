@@ -213,12 +213,14 @@ func (d *AgentDispatcher) StartAssignedSwarm(ctx context.Context, ev TaskRunEven
 		if len(swarm.Participants) != len(swarm.ParticipantProfileIDs) {
 			return errBadRequest("missing swarm participant profile")
 		}
+		participantSlugs := make([]string, len(swarm.Participants))
+		for i, p := range swarm.Participants {
+			participantSlugs[i] = p.Slug
+		}
+		bases := swarmPeerBaseHandles(participantSlugs, swarm.Slug)
 		counts := map[string]int{}
-		for _, p := range swarm.Participants {
-			base := normalizeSwarmHandle(p.Slug)
-			if base == "" {
-				base = "peer"
-			}
+		for i, p := range swarm.Participants {
+			base := bases[i]
 			counts[base]++
 			handle := fmt.Sprintf("%s-%d", base, counts[base])
 			if _, err := tx.Exec(ctx, `

@@ -66,11 +66,9 @@ import {
 } from "../../lib/api/channel-tasks";
 import { TaskResponsibility } from "./TaskResponsibility";
 import type { ChannelMember } from "../../lib/api/channels";
-import { templateMembers } from "../agents/active-swarms";
 import { listSwarms, type AgentSwarm, type SwarmInstance } from "../../lib/api/swarms";
 import { ResizeHandle, useResizableWidth } from "../../components/ResizeHandle";
-import { RememberAnswer } from "./RememberAnswer";
-import { TaskReviewBar, TaskSwarmRoster } from "./TaskSwarmPanel";
+import { TaskReviewBar } from "./TaskSwarmPanel";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import {
   setSyncedBoardStatuses,
@@ -89,12 +87,7 @@ import { CHANNEL_TASK_COLUMNS, TaskStatusIcon, formatTaskIdentifier, getTaskStat
 import { withAttachmentLinks } from "./ChannelAttachments";
 import { ChannelAuthorTrigger, ChannelMessageBody, navigateInternalPath } from "./ChannelMentions";
 import type { DeepLinkHashTarget } from "./ChannelThreadDrawer";
-import {
-  EntityComposer,
-  type EntityComposerHandle,
-  type EntityComposerSendPayload,
-  type ExtraMentionCandidate,
-} from "./EntityComposer";
+import { EntityComposer, type EntityComposerHandle, type EntityComposerSendPayload } from "./EntityComposer";
 import { useChannelList } from "./channels-store";
 import { channelTasksStore, removeChannelTask, upsertChannelTask } from "./channel-tasks-store";
 import { CompactMarkdownEditor } from "../spaces/editor/CompactMarkdownEditor";
@@ -516,7 +509,6 @@ export function ChannelTaskDrawer({
   const [fetchedSwarms, setFetchedSwarms] = useState<AgentSwarm[]>([]);
   const [members, setMembers] = useState<ChannelMember[]>([]);
   const [swarm, setSwarm] = useState<SwarmInstance | null>(null);
-  const [swarmReloadTick, setSwarmReloadTick] = useState(0);
   const syncedTaskDetail = useSyncedTaskDetail(task?.id);
   const [replyingTo, setReplyingTo] = useState<ReplyTarget | null>(null);
 
@@ -848,14 +840,14 @@ export function ChannelTaskDrawer({
     }
   }, [task?.id, syncedTaskDetail]);
 
-  // Seed Design A Swarm Roster once on initial mount (or manual reload / socket reconnect) if not yet pushed.
+  // Seed swarm aggregate state once on initial mount (or socket reconnect) if not yet pushed.
   useEffect(() => {
     if (!task?.id) return;
     if (syncedTaskDetail) return;
     let cancelled = false;
     void getTaskSwarm(task.id)
       .then((state) => {
-        if (cancelled || (swarmReloadTick === 0 && hasLiveTaskDetailRef.current)) return;
+        if (cancelled || hasLiveTaskDetailRef.current) return;
         setSwarm(state);
       })
       .catch(() => {
@@ -864,16 +856,16 @@ export function ChannelTaskDrawer({
     return () => {
       cancelled = true;
     };
-  }, [task?.id, swarmReloadTick, taskDetailReconnectEpoch, syncedTaskDetail]);
+  }, [task?.id, taskDetailReconnectEpoch, syncedTaskDetail]);
 
-  // Seed activity events & comments once on initial mount (or manual reload / socket reconnect) if not yet pushed.
+  // Seed activity events & comments once on initial mount (or socket reconnect) if not yet pushed.
   useEffect(() => {
     if (!task?.id) return;
     if (syncedTaskDetail) return;
     let cancelled = false;
     void listTaskComments(task.id)
       .then((list) => {
-        if (cancelled || (swarmReloadTick === 0 && hasLiveTaskDetailRef.current)) return;
+        if (cancelled || hasLiveTaskDetailRef.current) return;
         setComments(list);
         setCommentsLoaded(true);
       })
@@ -883,7 +875,7 @@ export function ChannelTaskDrawer({
     return () => {
       cancelled = true;
     };
-  }, [task?.id, swarmReloadTick, taskDetailReconnectEpoch, syncedTaskDetail]);
+  }, [task?.id, taskDetailReconnectEpoch, syncedTaskDetail]);
 
   const handleSendComment = useCallback(
     async ({ body, attachments: uploaded }: EntityComposerSendPayload) => {
@@ -1055,7 +1047,9 @@ export function ChannelTaskDrawer({
       const updated = await updateTask(task.id, { assignee_type, assignee_id });
       upsertChannelTask(updated);
       if (assignee_type === "swarm") {
-        setSwarmReloadTick((n) => n + 1);
+        void getTaskSwarm(task.id)
+          .then(setSwarm)
+          .catch(() => {});
       }
     } catch (err) {
       upsertChannelTask(prev);
@@ -1146,17 +1140,18 @@ export function ChannelTaskDrawer({
     task &&
       ((task.swarm_working ?? 0) > 0 || hasWorkingSwarmMember || (task.assignee_type === "swarm" && isAgentWorking)),
   );
-  const swarmMentionCandidates = useMemo<ExtraMentionCandidate[]>(() => {
-    if (!swarm?.peers?.length) return [];
-    return swarm.peers
-      .filter((m) => Boolean(m.handle?.trim()))
-      .map((m) => ({
-        id: m.id || m.handle,
-        handle: m.handle,
-        label: `@${m.handle}`,
-        secondary: [m.profile_label].filter(Boolean).join(" · "),
-      }));
-  }, [swarm?.peers]);
+  const swarmFailed = Boolean(
+    task &&
+      !isSwarmRunning &&
+      ((task.swarm_failed ?? 0) > 0 || (swarm?.peers.some((p) => p.status === "failed") ?? false)),
+  );
+  const swarmPaused = Boolean(
+    task && !isSwarmRunning && (swarm?.paused || ((task.swarm_paused ?? 0) > 0 && !swarmFailed)),
+  );
+  const openAssignedSwarm = useCallback(() => {
+    if (!task) return;
+    navigateInternalPath("/agents/" + encodeURIComponent("swarm:task:" + task.id));
+  }, [task, navigateInternalPath]);
   const parentTask = useMemo(
     () => (task?.parent_task_id ? (tasks.find((t) => t.id === task.parent_task_id) ?? null) : null),
     [tasks, task?.parent_task_id],
@@ -1234,23 +1229,31 @@ export function ChannelTaskDrawer({
           className={`inline-flex shrink-0 items-center gap-1 text-xs font-medium whitespace-nowrap ${
             isAgentWorking
               ? "text-blue-600 dark:text-blue-400"
-              : swarm?.paused
-                ? "text-amber-600 dark:text-amber-400"
-                : "text-muted-foreground/75"
+              : swarmFailed
+                ? "text-destructive"
+                : swarmPaused
+                  ? "text-amber-600 dark:text-amber-400"
+                  : "text-muted-foreground/75"
           }`}
         >
           <span
             className={`size-1.5 rounded-full ${
-              isAgentWorking ? "animate-pulse bg-blue-500" : swarm?.paused ? "bg-amber-500" : "bg-muted-foreground/45"
+              isAgentWorking
+                ? "animate-pulse bg-blue-500"
+                : swarmFailed
+                  ? "bg-destructive"
+                  : swarmPaused
+                    ? "bg-amber-500"
+                    : "bg-muted-foreground/45"
             }`}
           />
-          {isAgentWorking ? "Working…" : swarm?.paused ? "Paused" : "Idle"}
+          {isAgentWorking ? "Working…" : swarmFailed ? "Failed" : swarmPaused ? "Paused" : "Idle"}
         </span>
       </div>
       <p className="text-xs leading-snug text-muted-foreground">
         {isSwarmAssignee
           ? task.swarm_instance_slug && task.assignee_label && task.swarm_instance_slug !== task.assignee_label
-            ? `${task.assignee_label} · swarm instance`
+            ? `${task.assignee_label} · assigned swarm`
             : "Assigned swarm"
           : agentInstanceLabel !== task.assignee_label && task.assignee_label
             ? `${task.assignee_label} · execution thread linked`
@@ -1258,22 +1261,30 @@ export function ChannelTaskDrawer({
               ? "Assigned agent · execution thread linked"
               : "Assigned agent"}
       </p>
-      {(() => {
-        const calloutChatId = isSwarmAssignee ? null : task.chat_id;
-        if (!calloutChatId || !onOpenChat) return null;
-        return (
-          <div className="pt-0.5">
-            <button
-              type="button"
-              onClick={() => openLinkedThread(calloutChatId)}
-              className="inline-flex h-6 items-center gap-1.5 -ml-1.5 rounded-md px-1.5 text-left text-xs font-medium text-blue-600 whitespace-nowrap transition-colors hover:bg-accent/50 dark:text-blue-400"
-            >
-              <Icon icon={Message01Icon} className="size-3.5 shrink-0" aria-hidden="true" />
-              <span>Open thread</span>
-            </button>
-          </div>
-        );
-      })()}
+      {isSwarmAssignee ? (
+        <div className="pt-0.5">
+          <button
+            type="button"
+            onClick={openAssignedSwarm}
+            className="inline-flex h-6 items-center gap-1.5 -ml-1.5 rounded-md px-1.5 text-left text-xs font-medium text-blue-600 whitespace-nowrap transition-colors hover:bg-accent/50 dark:text-blue-400"
+          >
+            <Icon icon={UserGroupIcon} className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>Open swarm</span>
+            <Icon icon={ArrowRight02Icon} className="size-3 shrink-0" aria-hidden="true" />
+          </button>
+        </div>
+      ) : task.chat_id && onOpenChat ? (
+        <div className="pt-0.5">
+          <button
+            type="button"
+            onClick={() => openLinkedThread(task.chat_id!)}
+            className="inline-flex h-6 items-center gap-1.5 -ml-1.5 rounded-md px-1.5 text-left text-xs font-medium text-blue-600 whitespace-nowrap transition-colors hover:bg-accent/50 dark:text-blue-400"
+          >
+            <Icon icon={Message01Icon} className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>Open thread</span>
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 
@@ -1718,48 +1729,12 @@ export function ChannelTaskDrawer({
     [task?.chat_id, comments],
   );
 
-  const handleSteerSwarmHandle = useCallback((handle: string) => {
-    commentComposerRef.current?.prependToken(`@${handle} `);
-  }, []);
-
-  const swarmSection = task && (
-    <>
-      <TaskReviewBar key={task.id} task={task} swarm={swarm} />
-      <TaskSwarmRoster
-        taskId={task.id}
-        instanceId={task.swarm_instance_id ?? swarm?.id ?? null}
-        swarm={swarm}
-        swarmInstanceSlug={task.swarm_instance_slug ?? null}
-        profiles={isSwarmAssignee ? templateMembers(swarms.find((s) => s.id === task.assignee_id)) : profiles}
-        assignedAgentLabel={
-          isProfileAssignee
-            ? agentInstanceLabel || task.assignee_label
-            : task.chat_id
-              ? task.chat_title?.trim() || linkedChat?.title?.trim() || undefined
-              : undefined
-        }
-        assignedChatId={isProfileAssignee || task.chat_id ? task.chat_id : null}
-        isAssignedWorking={isAgentWorking}
-        onReload={() => setSwarmReloadTick((n) => n + 1)}
-        onOpenChat={openLinkedThread}
-        onSteerHandle={handleSteerSwarmHandle}
-      />
-    </>
-  );
+  const swarmSection = task && <TaskReviewBar key={task.id} task={task} swarm={swarm} />;
 
   const activitySection = task && (
     <section aria-label="Activity" className="border-t border-border/50 pt-4">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-xs font-medium text-muted-foreground">Activity</h3>
-        {isSwarmAssignee && task.swarm_instance_slug && (
-          <button
-            type="button"
-            onClick={() => navigateInternalPath("/agents/" + encodeURIComponent("swarm:task:" + task.id))}
-            className="text-xs text-blue-500 hover:underline"
-          >
-            Open swarm conversation →
-          </button>
-        )}
       </div>
       {!commentsLoaded && comments.length === 0 ? (
         <div className="flex items-center justify-center py-6 text-muted-foreground">
@@ -1795,16 +1770,18 @@ export function ChannelTaskDrawer({
                 );
               }
               const runKind = classifyAgentRunEvent(item);
-              const matchedEventMember = swarm?.peers.find(
-                (m) =>
-                  (item.sender_handle && m.handle === item.sender_handle) ||
-                  (!item.sender_handle && item.author_profile_id && m.profile_id === item.author_profile_id),
+              const isSwarmEventActor = Boolean(
+                isSwarmAssignee && (item.author_profile_id || item.sender_handle || runKind),
               );
-              const linkedThreadId = itemThreadId ?? matchedEventMember?.chat_id ?? (runKind ? task.chat_id : null);
-              const linkedSeq = itemThreadId ? itemMessageSeq : null;
-              const showOriginLink = Boolean(
-                originLink && (originLink.chatId !== linkedThreadId || originLink.messageSeq !== linkedSeq),
-              );
+              const singleThreadLink = isSwarmEventActor
+                ? null
+                : (originLink ??
+                  (itemThreadId
+                    ? { chatId: itemThreadId, messageSeq: itemMessageSeq }
+                    : runKind && task.chat_id
+                      ? { chatId: task.chat_id, messageSeq: null }
+                      : null));
+              const eventAuthorLabel = isSwarmEventActor ? displayAssigneeLabel : item.author_label;
               const isEventHighlighted = highlightedCommentId === item.id;
               return (
                 <div
@@ -1826,6 +1803,12 @@ export function ChannelTaskDrawer({
                       />
                     ) : runKind === "failed" ? (
                       <Icon icon={AlertCircleIcon} className="size-3.5 text-destructive" aria-hidden="true" />
+                    ) : isSwarmEventActor ? (
+                      <Icon
+                        icon={UserGroupIcon}
+                        className="size-3.5 text-violet-600 dark:text-violet-400"
+                        aria-hidden="true"
+                      />
                     ) : item.author_profile_id ? (
                       <Icon
                         icon={Robot01Icon}
@@ -1843,9 +1826,7 @@ export function ChannelTaskDrawer({
                     )}
                   </span>
                   <p className="min-w-0 flex-1 leading-relaxed">
-                    {item.author_label && (
-                      <strong className="font-medium text-foreground/80">{item.author_label}</strong>
-                    )}{" "}
+                    {eventAuthorLabel && <strong className="font-medium text-foreground/80">{eventAuthorLabel}</strong>}{" "}
                     {item.body.startsWith("moved to ") ? (
                       <>
                         <span>moved to </span>
@@ -1882,52 +1863,49 @@ export function ChannelTaskDrawer({
                         </a>
                       </span>
                     )}
-                    {linkedThreadId && (
+                    {isSwarmEventActor ? (
                       <>
                         <span className="text-muted-foreground/75">{" · "}</span>
                         <button
                           type="button"
-                          onClick={() => openLinkedThread(linkedThreadId, linkedSeq)}
+                          onClick={openAssignedSwarm}
+                          className="inline-flex items-center gap-0.5 align-baseline font-medium text-blue-600 transition-colors hover:underline dark:text-blue-400"
+                        >
+                          <span>Open swarm</span>
+                          <Icon icon={ArrowRight02Icon} className="size-3 shrink-0" aria-hidden="true" />
+                        </button>
+                      </>
+                    ) : singleThreadLink ? (
+                      <>
+                        <span className="text-muted-foreground/75">{" · "}</span>
+                        <button
+                          type="button"
+                          onClick={() => openLinkedThread(singleThreadLink.chatId, singleThreadLink.messageSeq)}
                           className="inline-flex items-center gap-0.5 align-baseline font-medium text-blue-600 transition-colors hover:underline dark:text-blue-400"
                         >
                           <span>Open thread</span>
                           <Icon icon={ArrowRight02Icon} className="size-3 shrink-0" aria-hidden="true" />
                         </button>
                       </>
-                    )}
-                    {showOriginLink && originLink && (
-                      <>
-                        <span className="text-muted-foreground/75">{" · "}</span>
-                        <button
-                          type="button"
-                          onClick={() => openLinkedThread(originLink.chatId, originLink.messageSeq)}
-                          className="inline-flex items-center gap-0.5 align-baseline font-medium text-blue-600 transition-colors hover:underline dark:text-blue-400"
-                        >
-                          <span>Open thread</span>
-                          <Icon icon={ArrowRight02Icon} className="size-3 shrink-0" aria-hidden="true" />
-                        </button>
-                      </>
-                    )}
+                    ) : null}
                   </p>
                 </div>
               );
             }
 
-            const matchedCommentMember = swarm?.peers.find(
-              (m) =>
-                (item.sender_handle && m.handle === item.sender_handle) ||
-                (!item.sender_handle && item.author_profile_id && m.profile_id === item.author_profile_id),
-            );
-            const commentLinkedThreadId =
-              itemThreadId ?? matchedCommentMember?.chat_id ?? (item.author_profile_id ? task.chat_id : null);
+            const isSwarmCommentActor = Boolean(isSwarmAssignee && (item.author_profile_id || item.sender_handle));
+            const singleCommentLink = isSwarmCommentActor
+              ? null
+              : (originLink ??
+                (itemThreadId
+                  ? { chatId: itemThreadId, messageSeq: itemMessageSeq }
+                  : item.author_profile_id && task.chat_id
+                    ? { chatId: task.chat_id, messageSeq: null }
+                    : null));
             const isReply = Boolean(item.parent_comment_id);
             const parentComment = item.parent_comment_id
               ? (comments.find((c) => c.id === item.parent_comment_id) ?? null)
               : null;
-            const answeredWorker =
-              item.author_user_id && parentComment?.sender_handle
-                ? swarm?.peers.find((m) => m.handle === parentComment.sender_handle)
-                : null;
             const parentSnippet = parentComment ? parentComment.body.replace(/\s+/g, " ").trim().slice(0, 48) : "";
             const isHighlighted = highlightedCommentId === item.id;
             return (
@@ -1939,7 +1917,13 @@ export function ChannelTaskDrawer({
               >
                 <div className="flex items-start gap-2 text-xs text-muted-foreground">
                   <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
-                    {item.author_profile_id ? (
+                    {isSwarmCommentActor ? (
+                      <Icon
+                        icon={UserGroupIcon}
+                        className="size-3.5 text-violet-600 dark:text-violet-400"
+                        aria-hidden="true"
+                      />
+                    ) : item.author_profile_id ? (
                       <Icon
                         icon={Robot01Icon}
                         className="size-3.5 text-blue-500 dark:text-blue-400"
@@ -1954,14 +1938,8 @@ export function ChannelTaskDrawer({
                     )}
                   </span>
                   <p className="min-w-0 flex-1 leading-relaxed">
-                    {item.sender_handle ? (
-                      <button
-                        type="button"
-                        onClick={() => handleSteerSwarmHandle(item.sender_handle!)}
-                        className="text-xs font-medium text-foreground/85 hover:underline"
-                      >
-                        @{item.sender_handle}
-                      </button>
+                    {isSwarmCommentActor ? (
+                      <strong className="text-xs font-medium text-foreground/85">{displayAssigneeLabel}</strong>
                     ) : (
                       <ChannelAuthorTrigger
                         authorLabel={item.author_label}
@@ -2015,37 +1993,31 @@ export function ChannelTaskDrawer({
                         Reply
                       </button>
                     </>
-                    {answeredWorker && !item.id.startsWith("temp-") && (
-                      <RememberAnswer worker={answeredWorker} answer={item.body} />
-                    )}
-                    {commentLinkedThreadId && (
+                    {isSwarmCommentActor ? (
                       <>
                         <span className="text-muted-foreground/75">{" · "}</span>
                         <button
                           type="button"
-                          onClick={() => openLinkedThread(commentLinkedThreadId, itemThreadId ? itemMessageSeq : null)}
+                          onClick={openAssignedSwarm}
+                          className="inline-flex items-center gap-0.5 align-baseline font-medium text-blue-600 transition-colors hover:underline dark:text-blue-400"
+                        >
+                          <span>Open swarm</span>
+                          <Icon icon={ArrowRight02Icon} className="size-3 shrink-0" aria-hidden="true" />
+                        </button>
+                      </>
+                    ) : singleCommentLink ? (
+                      <>
+                        <span className="text-muted-foreground/75">{" · "}</span>
+                        <button
+                          type="button"
+                          onClick={() => openLinkedThread(singleCommentLink.chatId, singleCommentLink.messageSeq)}
                           className="inline-flex items-center gap-0.5 align-baseline font-medium text-blue-600 transition-colors hover:underline dark:text-blue-400"
                         >
                           <span>Open thread</span>
                           <Icon icon={ArrowRight02Icon} className="size-3 shrink-0" aria-hidden="true" />
                         </button>
                       </>
-                    )}
-                    {originLink &&
-                      (originLink.chatId !== commentLinkedThreadId ||
-                        originLink.messageSeq !== (itemThreadId ? itemMessageSeq : null)) && (
-                        <>
-                          <span className="text-muted-foreground/75">{" · "}</span>
-                          <button
-                            type="button"
-                            onClick={() => openLinkedThread(originLink.chatId, originLink.messageSeq)}
-                            className="inline-flex items-center gap-0.5 align-baseline font-medium text-blue-600 transition-colors hover:underline dark:text-blue-400"
-                          >
-                            <span>Open thread</span>
-                            <Icon icon={ArrowRight02Icon} className="size-3 shrink-0" aria-hidden="true" />
-                          </button>
-                        </>
-                      )}
+                    ) : null}
                   </p>
                 </div>
                 <div className="ml-6 border-l-2 border-border/60 pl-3 py-0.5">
@@ -2121,7 +2093,6 @@ export function ChannelTaskDrawer({
       scopeKey={`task:${task.id}`}
       channelId={effectiveChannelId}
       enableAttachments={Boolean(effectiveChannelId)}
-      extraMentionCandidates={swarmMentionCandidates}
       variant="inline"
       placeholder="Comment or @mention an agent…"
       ariaLabel="Add task comment"
@@ -2263,12 +2234,17 @@ export function ChannelTaskDrawer({
                     Claim task
                   </DropdownMenuItem>
                 )}
-                {task.chat_id && onOpenChat && (
+                {isSwarmAssignee ? (
+                  <DropdownMenuItem onSelect={openAssignedSwarm}>
+                    <Icon icon={UserGroupIcon} className="size-4" aria-hidden="true" />
+                    Open swarm
+                  </DropdownMenuItem>
+                ) : task.chat_id && onOpenChat ? (
                   <DropdownMenuItem onSelect={() => onOpenChat(task.chat_id!)}>
                     <Icon icon={Message01Icon} className="size-4" aria-hidden="true" />
                     Open thread
                   </DropdownMenuItem>
-                )}
+                ) : null}
                 {task.source_message_id && onOpenSourceMessage && (
                   <DropdownMenuItem onSelect={() => onOpenSourceMessage(task.source_message_id!)}>
                     <Icon icon={LinkSquare01Icon} className="size-4" aria-hidden="true" />

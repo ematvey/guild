@@ -1,6 +1,6 @@
 // Team Agent Swarms and unified SwarmInstance REST API client.
 
-import type { UpsertProfileInput } from "../../views/org/runtime/runtime-api";
+import type { MCPPolicy, ProfileRow, SubagentPolicy, UpsertProfileInput } from "../../views/org/runtime/runtime-api";
 import { request } from "./request";
 
 export type SwarmStatus = "idle" | "working" | "paused" | "done" | "failed";
@@ -13,6 +13,21 @@ export interface SwarmProfileSummary {
   runtime_kind: string;
   harness: string;
   model_route?: string;
+  swarm_id?: string | null;
+  harness_id?: string;
+  external_harness?: string;
+  machine_pool?: string;
+  system_prompt?: string;
+  mcp_policy?: MCPPolicy;
+  egress_profile?: ProfileRow["egress_profile"];
+  subagent_policy?: SubagentPolicy;
+  default_space_ids?: string[];
+  can_invoke?: string[];
+  sponsor_id?: string | null;
+  allowed_teams?: string[];
+  dream_enabled?: boolean;
+  dream_interval_hours?: number;
+  dream_min_events?: number;
 }
 
 export interface AgentSwarm {

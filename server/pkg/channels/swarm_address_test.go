@@ -82,3 +82,44 @@ func TestSharedHumanContextAndTaskBridge(t *testing.T) {
 		t.Fatal("silence must be an exact response")
 	}
 }
+
+func TestSwarmPeerBaseHandles(t *testing.T) {
+	tests := []struct {
+		name      string
+		slugs     []string
+		swarmSlug string
+		want      []string
+	}{
+		{
+			name:      "strips shared template prefix across distinct roles",
+			slugs:     []string{"eval-guild-lead", "eval-guild-operator", "eval-guild-verifier"},
+			swarmSlug: "eval-guild-swarm",
+			want:      []string{"lead", "operator", "verifier"},
+		},
+		{
+			name:      "strips shared prefix against swarm slug for identical roles",
+			slugs:     []string{"eval-guild-worker", "eval-guild-worker"},
+			swarmSlug: "eval-guild-swarm",
+			want:      []string{"worker", "worker"},
+		},
+		{
+			name:      "preserves distinct prefixes when not shared",
+			slugs:     []string{"alpha-lead", "beta-verifier"},
+			swarmSlug: "mixed-swarm",
+			want:      []string{"alpha-lead", "beta-verifier"},
+		},
+		{
+			name:      "keeps single-segment slugs intact",
+			slugs:     []string{"worker", "worker"},
+			swarmSlug: "team-pair",
+			want:      []string{"worker", "worker"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := swarmPeerBaseHandles(tc.slugs, tc.swarmSlug); !slices.Equal(got, tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
