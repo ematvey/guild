@@ -310,7 +310,7 @@ func swarmManagementToolDefinitions() []toolDefinition {
 					}
 					props["start"] = map[string]any{
 						"type":        "boolean",
-						"description": "Whether to start the added peer immediately (defaults to true when brief is non-empty).",
+						"description": "Whether to start the added peer immediately (defaults to false; pass true to wake and start immediately).",
 					}
 					return props
 				}(),
@@ -463,7 +463,7 @@ func swarmManagementToolDefinitions() []toolDefinition {
 					},
 					"start": map[string]any{
 						"type":        "boolean",
-						"description": "Whether to start the added peer immediately (defaults to true when brief is non-empty).",
+						"description": "Whether to start the added peer immediately (defaults to false; pass true to wake and start immediately).",
 					},
 				},
 			},
