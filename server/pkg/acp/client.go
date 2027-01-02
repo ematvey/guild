@@ -425,7 +425,7 @@ func (c *Client) dispatchInbound(msg rpcMessage) {
 
 // IsNativeSubagentTool reports whether an ACP tool title or name refers to a
 // harness-native subagent or workflow delegation tool that must be blocked so
-// all delegation goes through Guild's task_swarm_spawn_worker.
+// all delegation goes through Guild's swarm_add_peer.
 func IsNativeSubagentTool(titleOrName string) bool {
 	s := strings.TrimSpace(titleOrName)
 	if s == "" {
@@ -435,7 +435,7 @@ func IsNativeSubagentTool(titleOrName string) bool {
 	// Never block Guild's own MCP tools.
 	if strings.HasPrefix(lower, "guild-tools:") ||
 		strings.HasPrefix(lower, "channel_task_") ||
-		strings.HasPrefix(lower, "task_swarm_") {
+		strings.HasPrefix(lower, "swarm_") {
 		return false
 	}
 
@@ -483,7 +483,7 @@ func (c *Client) handleAgentRequest(msg rpcMessage) {
 		if IsNativeSubagentTool(req.ToolCall.Title) || IsNativeSubagentTool(req.ToolCall.Kind) {
 			outcome := buildPermissionOutcome(req.Options, PermissionDecision{
 				Approved: false,
-				Reason:   "native harness subagent tools are disabled; use Guild's task_swarm_spawn_worker",
+				Reason:   "native harness subagent tools are disabled; use Guild's swarm_add_peer",
 			})
 			rawResult, _ := json.Marshal(map[string]any{"outcome": outcome})
 			_ = c.writeMessage(rpcMessage{

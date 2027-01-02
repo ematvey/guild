@@ -1084,7 +1084,9 @@
         "error_message": { "type": "string" },
         "started_at": { "$ref": "#/$defs/DateTime" },
         "finished_at": { "$ref": "#/$defs/DateTime" },
-        "created_at": { "$ref": "#/$defs/DateTime" }
+        "created_at": { "$ref": "#/$defs/DateTime" },
+        "total_children": { "type": "integer", "minimum": 0 },
+        "hidden_completed_count": { "type": "integer", "minimum": 0 }
       }
     },
     "EventRow": {
@@ -2305,6 +2307,7 @@
         "board_id": { "type": ["string", "null"], "format": "uuid" },
         "coordinator_profile_id": { "type": ["string", "null"], "format": "uuid" },
         "source_channel_id": { "type": ["string", "null"], "format": "uuid" },
+        "swarm_instance_id": { "type": ["string", "null"], "format": "uuid" },
         "swarm_instance_slug": { "type": "string" },
         "chat_title": { "type": "string" },
         "swarm_total": { "type": "integer", "minimum": 0 },

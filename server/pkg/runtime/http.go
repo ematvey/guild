@@ -425,12 +425,48 @@ func (h *Handler) handleListThreadSubagents(w http.ResponseWriter, r *http.Reque
 		writeErr(w, mapThreadsErr(err))
 		return
 	}
+	q := r.URL.Query()
+	limit := DefaultCompletedSubagentWindow
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	offset := 0
+	if raw := strings.TrimSpace(q.Get("offset")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
+			offset = n
+		}
+	}
+	includeAll := false
+	for _, key := range []string{"include_all", "include_completed"} {
+		switch strings.ToLower(strings.TrimSpace(q.Get(key))) {
+		case "1", "true", "yes":
+			includeAll = true
+		}
+	}
+	if h.store != nil && h.store.pool != nil {
+		page, err := h.store.ListSubagentRunsByParentChatBounded(r.Context(), chatID, limit, offset, includeAll)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, page)
+		return
+	}
 	rows, err := h.runtime.ListSubagents(r.Context(), chatID)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"subagents": rows})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"subagents":              rows,
+		"active_count":           0,
+		"completed_count":        len(rows),
+		"total_count":            len(rows),
+		"hidden_completed_count": 0,
+		"has_more_completed":     false,
+	})
 }
 
 func (h *Handler) handleSteerSubagent(w http.ResponseWriter, r *http.Request) {

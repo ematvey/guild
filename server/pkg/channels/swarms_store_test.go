@@ -458,7 +458,7 @@ func TestDirectSwarmTeamBoundary(t *testing.T) {
 	if err != nil || len(liveList) != 1 || len(liveList[0].Instances) != 1 {
 		t.Fatalf("visible swarms: %+v %v", liveList, err)
 	}
-	var lead2 *channels.DirectPeer
+	var lead2 *channels.SwarmPeer
 	for i := range liveList[0].Instances[0].Peers {
 		if liveList[0].Instances[0].Peers[i].Handle == "swarm-lead-2" {
 			lead2 = &liveList[0].Instances[0].Peers[i]
@@ -482,11 +482,11 @@ func TestDirectSwarmTeamBoundary(t *testing.T) {
 		t.Fatal("live addition changed the template")
 	}
 	exec("DELETE FROM team_members WHERE team_id=$1", team)
-	post("swarm-instances/"+id+"/messages", add, 404)
+	post("swarm-instances/"+id+"/messages", add, 403)
 	list, e := store.VisibleSwarms(ctx, org, user)
 	if e != nil || len(list) != 1 || len(list[0].Instances) != 0 {
 		t.Fatal("revoked team conversation visible")
 	}
-	post("swarm-instances/"+id+"/messages", `{"body":"test"}`, 404)
+	post("swarm-instances/"+id+"/messages", `{"body":"test"}`, 403)
 	post("swarms/"+sw.ID+"/start", `{"body":"test"}`, 403)
 }

@@ -11,9 +11,9 @@ import {
 } from "@guild/ui/components/alert-dialog";
 import { useMemberProfile } from "../../lib/profile-store";
 import { upsertProfileMemoryFile } from "../org/runtime/runtime-api";
-import type { TaskSwarmMember } from "../../lib/api/channel-tasks";
+import type { SwarmPeer } from "../../lib/api/swarms";
 
-export function RememberAnswer({ worker, answer }: { worker: TaskSwarmMember; answer: string }) {
+export function RememberAnswer({ worker, answer }: { worker: SwarmPeer; answer: string }) {
   const me = useMemberProfile();
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
@@ -24,6 +24,7 @@ export function RememberAnswer({ worker, answer }: { worker: TaskSwarmMember; an
     if (!text.trim() || saving || tooLong) return;
     setSaving(true);
     try {
+      if (!worker.profile_id) return;
       await upsertProfileMemoryFile(worker.profile_id, {
         path: `guidance-${crypto.randomUUID()}.md`,
         title: text.trim().split("\n")[0]!.slice(0, 100),

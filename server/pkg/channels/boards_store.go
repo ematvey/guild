@@ -691,15 +691,15 @@ func (s *Store) DeleteBoard(ctx context.Context, orgID, idOrKey string) error {
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		rows, qErr := tx.Query(ctx, `
 			WITH board_tasks AS (
-				SELECT id, chat_id
+				SELECT id, chat_id, swarm_instance_id
 				FROM channel_tasks
 				WHERE org_id = $1::uuid AND board_id = $2::uuid
 			),
 			board_chats AS (
-				SELECT DISTINCT tsm.chat_id
-				FROM task_swarm_members tsm
-				JOIN board_tasks bt ON bt.id = tsm.task_id
-				WHERE tsm.org_id = $1::uuid AND tsm.chat_id IS NOT NULL
+				SELECT DISTINCT sp.chat_id
+				FROM swarm_peers sp
+				JOIN board_tasks bt ON bt.swarm_instance_id = sp.instance_id
+				WHERE sp.chat_id IS NOT NULL
 				UNION
 				SELECT DISTINCT bt.chat_id
 				FROM board_tasks bt
@@ -713,14 +713,9 @@ func (s *Store) DeleteBoard(ctx context.Context, orgID, idOrKey string) error {
 			  AND tc.chat_id IN (SELECT chat_id FROM board_chats)
 			  AND (
 			    tc.request->'metadata'->>'task_id' IN (SELECT id::text FROM board_tasks)
+			    OR tc.request->'metadata'->>'swarm_instance_id' IN (SELECT swarm_instance_id::text FROM board_tasks WHERE swarm_instance_id IS NOT NULL)
 			    OR (
 			      COALESCE(tc.request->'metadata'->>'task_id', '') = ''
-			      AND NOT EXISTS (
-			        SELECT 1 FROM task_swarm_members other
-			        WHERE other.org_id = $1::uuid
-			          AND other.chat_id = tc.chat_id
-			          AND other.task_id NOT IN (SELECT id FROM board_tasks)
-			      )
 			      AND NOT EXISTS (
 			        SELECT 1 FROM channel_tasks other_t
 			        WHERE other_t.org_id = $1::uuid

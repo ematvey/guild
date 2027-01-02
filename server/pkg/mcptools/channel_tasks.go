@@ -500,15 +500,6 @@ func (h *Handler) callChannelTaskUpdate(ctx context.Context, actor *ActorIdentit
 	if err != nil {
 		return toolError(err.Error())
 	}
-	if h.deps.TaskSwarm != nil && actor.ChatID != "" {
-		m, err := h.deps.TaskSwarm.LookupSwarmMemberByTaskAndChatID(ctx, actor.OrgID, taskID, actor.ChatID)
-		if err != nil {
-			return toolError(err.Error())
-		}
-		if m != nil && m.SupervisorID != "" {
-			return toolError("report task changes to your supervisor")
-		}
-	}
 	patch := channels.UpdateTaskPatch{
 		AgentInitiated:    true,
 		ActorProfileID:    actor.ProfileID,
@@ -693,32 +684,13 @@ func (h *Handler) callTaskCommentPost(ctx context.Context, actor *ActorIdentity,
 	if label == "" {
 		label = "Agent"
 	}
-	var senderMemberID, senderHandle string
-	isActiveSwarmMember := false
-	if cid := strings.TrimSpace(actor.ChatID); crypto.IsUUID(cid) {
-		var member *channels.TaskSwarmMember
-		if h.deps.TaskSwarm != nil {
-			member, _ = h.deps.TaskSwarm.LookupSwarmMemberByTaskAndChatID(ctx, actor.OrgID, taskID, cid)
-		} else if lookup, ok := h.deps.ChannelTasks.(interface {
-			LookupSwarmMemberByTaskAndChatID(ctx context.Context, orgID, taskID, chatID string) (*channels.TaskSwarmMember, error)
-		}); ok {
-			member, _ = lookup.LookupSwarmMemberByTaskAndChatID(ctx, actor.OrgID, taskID, cid)
-		}
-		if member != nil {
-			senderMemberID = member.ID
-			senderHandle = member.Handle
-			isActiveSwarmMember = true
-		}
-	}
-	if !isActiveSwarmMember {
-		isAdmin := strings.EqualFold(strings.TrimSpace(actor.Role), "admin")
-		task, gerr := h.deps.ChannelTasks.GetTaskByID(ctx, actor.OrgID, actor.UserID, isAdmin, taskID)
-		if gerr != nil {
-			return toolError(gerr.Error())
-		}
-		if werr := h.deps.ChannelTasks.CheckTaskWritePermission(ctx, actor.OrgID, actor.UserID, isAdmin, task); werr != nil {
+	isAdmin := strings.EqualFold(strings.TrimSpace(actor.Role), "admin")
+	if task, gerr := h.deps.ChannelTasks.GetTaskByID(ctx, actor.OrgID, actor.UserID, isAdmin, taskID); gerr == nil {
+		if werr := h.deps.ChannelTasks.CheckTaskWritePermission(ctx, actor.OrgID, actor.UserID, isAdmin, task); werr != nil && !h.isActiveAssignedTaskSwarmPeer(ctx, actor, taskID) {
 			return toolError(werr.Error())
 		}
+	} else if !h.isActiveAssignedTaskSwarmPeer(ctx, actor, taskID) {
+		return toolError(gerr.Error())
 	}
 	var comment channels.TaskComment
 	if originStore, ok := h.deps.ChannelTasks.(taskOriginMetadataStore); ok {
@@ -727,7 +699,7 @@ func (h *Handler) callTaskCommentPost(ctx context.Context, actor *ActorIdentity,
 			meta = buildActorChatOriginMetadata(ctx, originStore, actor.ChatID)
 		}
 		comment, err = originStore.PostAgentTaskCommentWithSenderAndMetadata(
-			ctx, actor.OrgID, taskID, actor.ProfileID, label, senderMemberID, senderHandle, body, meta,
+			ctx, actor.OrgID, taskID, actor.ProfileID, label, "", "", body, meta,
 		)
 	} else {
 		comment, err = h.deps.ChannelTasks.PostAgentTaskComment(ctx, actor.OrgID, taskID, actor.ProfileID, label, body)

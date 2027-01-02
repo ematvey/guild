@@ -145,117 +145,139 @@ the parent settles, then enqueue a result Turn for that parent Thread.
 Restate enforces the Profile’s execution deadline for both modes. Child Runs
 and their status appear in the subagent tree.
 
-## Direct swarm conversations
+Default subagent listings and `subagent_tree` projections keep all active
+(`spawning`, `running`, `waiting_approval`) children (and their ancestor chain)
+plus the 10 most recently completed children, along with `total_children` and
+`hidden_completed_count`. Older completed runs remain persisted and inspectable
+on demand via `GET /api/v1/threads/:id/subagents` with pagination (`limit`,
+`offset`) or `include_all=1`.
 
-A Team member can start a Swarm with a message and an optional Task link. The instance snapshots the roster, instructions and machine pool. Each participant receives a separate internal Thread and an instance-local handle. Human messages address the team or named peers. Guild records the audience of each new post when it is sent. An agent reply enters the shared conversation and explicit mentions wake peers. Addressed posts enter only the named peers’ incoming context. A later roster addition receives the opening brief and shared history without other peers’ targeted exchanges. Messages arriving during a Turn remain pending until the participant is idle. A Team member can end an idle conversation. Ending it leaves the linked Task unchanged.
+## Swarm conversations
 
-Shared Swarm posts show the addressed peers or Everyone. For task_swarm_post the sender chooses recipients, broadcast=true, or a private to_handle. Guild resolves recipients to task member IDs. Targeted posts appear in the human conversation and only enter the sender’s and named peers’ agent histories. Body mentions do not change this audience. Human steering and direct-start conversations use @mentions outside code to address peers. Plain names leave the audience unchanged. Each participant receives shared conversation guidance and decides whether the human is addressing them. A normal final answer reaches the human. An exact NO_REPLY stays silent. Private peer messages stay out of the shared conversation. Participants keep updates brief and share detailed evidence by reference.
+Direct Team swarms and Task-assigned swarms run on one unified runtime backed by
+`swarm_instances`, `swarm_peers`, `swarm_posts`, and `swarm_files`. A Team member
+can start a direct Swarm with a message and an optional Task link; assigning a
+Swarm to a Task allocates an assigned Swarm instance and links `channel_tasks.swarm_instance_id`
+and `swarm_instances.task_id`. Linking a Task and assigning a Swarm remain
+distinct in access and ownership: a direct Swarm’s access follows its Team, while
+an assigned Swarm’s access follows its Task, and ending a direct conversation
+leaves any linked Task unchanged.
+
+Each instance snapshots its roster, instructions, and machine pool. Each
+participant receives a separate internal Thread and an instance-local handle
+starting at `<profile-slug>-1`. Both direct and Task-assigned runs support
+whole-swarm pause/resume, per-peer pause/resume, and live participant addition
+without changing the underlying Swarm template. Messages arriving while a peer is
+working deliver at the next durable steering boundary or remain pending until the
+peer settles.
+
+Participants interact with their active Swarm through one instance-bound MCP
+toolset (`swarm_post`, `swarm_read`, `swarm_roster`, `swarm_add_peer`,
+`swarm_files`, `swarm_channel`) scoped automatically by the caller’s
+authenticated `swarm_instance_id` without requiring a `task_id`. For
+`swarm_post`, the sender chooses `recipients`, `broadcast=true`, or a private
+`to_handle` DM. Targeted and broadcast posts appear in the shared swarm
+conversation and only enter the sender’s and named peers’ agent histories; body
+mentions do not override explicit MCP audiences. Human messages use `@handle`
+mentions outside code to address specific peers, or address the active team when
+unaddressed. Each participant receives shared conversation guidance and decides
+whether the human is addressing them: a normal final answer reaches the
+conversation, an exact `NO_REPLY` stays silent, and private peer DMs stay out of
+the shared conversation.
+
+Swarm peers are never permanently deleted; instead, `swarm_roster`, HTTP/socket
+snapshots, prompt context, and the UI apply bounded obsolescence listing. By
+default, listings surface all active/attention peers (`working`, `paused`,
+`failed`) plus the 12 most recently active `idle` peers (configurable via
+`limit` and `include_dormant`), along with `total_peers` and `dormant_count`.
+Older dormant peers age out of default prompt summaries and collapse in the UI
+behind `+ K dormant · Show all`, while their Threads remain inspectable and
+addressing any dormant `@handle` wakes that peer.
 
 ## Swarm channels
 
-A direct start and a Task assignment both allocate a Swarm instance. A Task link does not transfer ownership. Guild retires an assigned instance on reassignment or Task deletion. Deleting an instance removes its channels and enqueues its Git archive for deletion.
+A direct start and a Task assignment both allocate a Swarm instance. A Task link
+does not transfer ownership. Guild retires an assigned instance on reassignment
+or Task deletion. Deleting an instance removes its channels and enqueues its Git
+archive for deletion.
 
-Participants use `swarm_channel` to publish to named topics without waking peers. All participants can discover, read and search these posts. Each Thread has its own read position per topic. Reading advances that position. Search leaves it unchanged. Subscriptions add unread counts to the next Turn without injecting the bodies. Directed requests and private messages remain in the main conversation and their existing audiences apply.
+Participants use `swarm_channel` to publish to named topics without waking peers.
+All participants can discover, read and search these posts. Each Thread has its
+own read position per topic. Reading advances that position. Search leaves it
+unchanged. Subscriptions add unread counts to the next Turn without injecting the
+bodies. Directed requests and private messages remain in the main conversation
+and their existing audiences apply.
 
 ## Shared swarm files
 
-An active participant uses `swarm_files` to publish, list or read text files during a Turn. Guild binds the internal Thread to its participant before admission. The authenticated Thread, Profile and current roster select the repository. Each direct instance and each Task assignment has its own repository. A Task link does not combine repositories. Private Profile memory stays separate.
-Run viewers see the shared file index, named topics, and live participant state over the member socket. Reading a file revision requires access to the assigned Task or membership in the direct instance Team. Both task-assigned and direct swarm participants report their live status, turn count, active turn start time, halt reason when paused, stopped or failed, and active claimed work focus when present. The run workspace surfaces this live posture above the stream alongside each peer’s latest shared update and published file. Activity combines shared exchanges, file updates, topics and Task events. Directed exchanges fold together. Large messages fold by omitting the middle while keeping the opening context and closing outcome visible. Unread mentions and unanswered human-addressed replies appear separately. Chat retains individual posts. The inspector reads revisions from the instance repository. Citations include the file path and revision.
+An active participant uses `swarm_files` to publish, list or read text files
+during a Turn. Guild binds the internal Thread to its participant before
+admission. The authenticated Thread, Profile and current roster select the
+repository. Each direct instance and each Task assignment has its own repository.
+A Task link does not combine repositories. Private Profile memory stays separate.
+Run viewers see the shared file index, named topics, and live participant state
+over the member socket. Reading a file revision requires access to the assigned
+Task or membership in the direct instance Team. Both task-assigned and direct
+swarm participants report their live status, profile label, Thread ID, turn
+count, active turn start time, last activity time, halt reason when paused,
+stopped or failed, and active focus when present. The run workspace surfaces this
+live posture above the stream alongside each peer’s latest shared update and
+published file. Activity combines shared exchanges, file updates, topics and Task
+events. Directed exchanges fold together. Large messages fold by omitting the
+middle while keeping the opening context and closing outcome visible. Unread
+mentions and unanswered human-addressed replies appear separately. Chat retains
+individual posts. The inspector reads revisions from the instance repository.
+Citations include the file path and revision.
 
-Each publication commits to the shared Git branch. Participants share a path and commit ID in conversation. Reads can select that exact revision. To update a file, supply the blob ID from its last read. A stale write returns a conflict so the participant can read and reconcile. Edits to different files preserve each other. Guild stores the compressed repository in object storage and serializes changes to its head in PostgreSQL.
+Each publication commits to the shared Git branch. Participants share a path and
+commit ID in conversation. Reads can select that exact revision. To update a
+file, supply the blob ID from its last read. A stale write returns a conflict so
+the participant can read and reconcile. Edits to different files preserve each
+other. Guild stores the compressed repository in object storage and serializes
+changes to its head in PostgreSQL.
 
-## Supervision and assignments
+## Supervision and Task integration
 
 A Thread has one ownership kind. Personal Chats contains user roots. A Profile,
-Routine, native Subagent, or Task Swarm owns its execution Threads. The
-supervisor of a native child is its parent Thread. Persistent participants
-are peers. Only an explicit delegation establishes supervision.
-Peer messages carry information and grant no control rights.
+Routine, native Subagent, or Swarm (`owner_kind = 'swarm'`) owns its execution
+Threads. The supervisor of a native child is its parent Thread. Swarm
+participants are persistent peers; peer messages carry information and grant no
+control rights. A participant can use native Subagents for temporary work within
+its authority, and a child does not join the swarm roster.
 
-A Task is the shared outcome. Each configured participant instance has its
-own handle and internal Thread. Guild registers the entire roster atomically
-and starts all participants concurrently with the original Task.
-Repeated participant profile IDs designate separate instances. Default
-handles start at `<profile-slug>-1` in each Task. The roster, execution
-Thread and mentions use the same handle. Explicit handles remain unique
-within the Task. Each participant
-can add persistent teammates from the configured Profiles. Authorized
-Members can also add participants. A participant can use native Subagents
-for temporary work within its authority. A child does not join the roster.
+A Swarm template owns its member Profiles. Each has its own prompt, model and
+tool policy. Adding a copy of a standalone Profile copies its configuration and
+leaves its memory and conversations separate. Each participant uses a session
+scoped to that swarm run. Only standalone agents offer a persistent session
+across requests. Swarm execution has no turn budget.
 
-Active swarms lists accessible conversations, including those waiting for messages. Each entry opens the conversation and live roster. The linked Task opens separately. Adding a participant starts one more instance with its own handle and Thread. The template count stays unchanged.
+Active swarms lists accessible direct and task-assigned conversations, including
+those waiting for messages. Each entry opens the unified conversation, live
+roster, shared files, and `#topics` workspace; any linked Task opens separately.
 
-Task-linked swarm messages belong to the swarm conversation. Public peer coordination appears there, while direct messages remain private. Human Task comments, explicit agent updates, decisions and Task events appear on the Task. A mention links to the message in its own conversation.
+When a Swarm instance is linked or assigned to a Task, Guild injects the Task
+summary (key, title, brief, and card-writing rights) into the peer’s prompt
+context. All Task card mutations (status changes, updates, card comments) go
+strictly through the existing narrow Task MCP tools governed by the caller’s
+normal permissions. Swarm coordination lives in the swarm conversation rather
+than on the Task card, while one thin hook wakes a Task’s assigned
+`swarm_instance_id` when a human comments on that Task (addressing `@mentioned`
+peers or the active team) regardless of Task status. Task status describes the
+outcome and does not retire the roster; explicit pause, end, reassignment, and
+deletion control execution.
 
-A Swarm template owns its member Profiles. Each has its own prompt, model and tool policy. Adding a copy of a standalone Profile copies its configuration and leaves its memory and conversations separate. Each participant uses a session scoped to that swarm run. Only standalone agents offer a persistent session across requests. Swarm execution has no turn budget.
+A Task can go directly to an individual Profile or to a Swarm (which has at
+least two configured instances). A Task keeps a single chronological timeline of
+comments and events, including human comments, explicit agent card updates,
+assignment changes, and status changes. An administrator can review and edit a
+public reply before saving it as a shared topic note; only the approved text
+enters Profile memory.
 
-An ordinary Turn ends in idle. A participant remains reachable. A direct
-message or explicit mention wakes its recipient. Active teammates receive
-public messages at the next available steering boundary. Idle participants
-read the accumulated timeline on their next Turn. An unaddressed human
-comment wakes the team. A direct message stays within its conversation.
-Task status describes the outcome and does not retire the roster.
-
-Explicit structured assignments carry a brief, result contract and
-acknowledgement. Their lifecycle is separate from Task status. Public
-questions accept a human reply and wake the requesting participant.
-
-A new worker can receive a completed result selected by its supervisor
-from the same Task. The recipient reads it through the assignment tool.
-A fresh external worker may target an authorized Team Machine and request
-an isolated Git worktree at a full commit ID in the runner's configured
-repository. An isolated request cannot select another directory.
-The runner keeps the branch and checkout for the Thread across Turns.
-A handoff to a fresh worker carries the selected result and commit reference.
-Local edits and provider sessions remain on the originating Machine.
-
-### Task assignment and activity
-
-A Task can go directly to an individual Profile or to a Swarm. A Swarm has
-at least two instances. Profile prompts and capabilities define their work. A Task keeps a single chronological
-timeline of comments and events, including agent messages, decisions,
-assignment changes and status changes. A human comment can wake the team in any
-column, including Done, without reopening the Task. Mentions, direct messages,
-and results reach their recipients regardless of Task status. Explicit pause,
-retirement, reassignment and deletion control execution.
-
-A Member can read a decision on the Task without changing the Profile.
-An administrator can review and edit a public reply to a worker before saving
-it as a shared topic note. Only the approved text enters Profile memory.
-
-### Collaboration inside a Task
-
-Participants coordinate through the Task timeline, threads and direct
-messages. Ownership and disagreements can be discussed in ordinary
-messages. No work claim, assignment acknowledgement or dispute resolution
-is required for Task review or completion.
-
-After a server restart, the Swarm monitor reconciles a hosted member only when the latest run for the same chat, profile and user started after the member claimed its Turn and finished successfully. The Turn number guards against a concurrent resume. Pending direct messages wake the member without publishing their contents on the Task board.
-
-### Steering and human review
-
-A Member with Task write access can address one participant, or
-the entire Task. Each instruction records the author, text, scope, revision,
-and intended recipients. A paused recipient keeps its queued instruction.
-The next Turn claim takes queued instructions in revision order. Its Turn
-number records that handoff. It does not assert compliance. A worker cannot
-submit a result while a new instruction waits for its next Turn. A new
-worker inherits Task-wide instructions on its first Turn.
-
-The Task detail snapshot shows writers each assignment, its supervisor,
-source assignment, result, acknowledgement and applicable revisions. The
-peer roster excludes this review data. Task-wide steering marks earlier
-completed results stale. Worker steering affects that worker's earlier
-results. A request for changes can identify one completed assignment for
-the team to revisit. A stale result stays available for comparison. The
-reviewer requests fresh work or records why the earlier evidence still
-applies. Independent verification requirements still apply.
-
-Agents can keep working during review. Changes to shared work or artifacts advance the review revision. Review uses the revision of the evidence displayed to the reviewer. A
-concurrent submission, acknowledgement or instruction invalidates that
-version. The review comment and Task state change commit together.
-An acknowledgement records receipt by a supervisor. A human decision
-and an approval to execute a Tool remain separate.
+After a server restart, the Swarm monitor reconciles a hosted peer only when the
+latest run for the same chat, profile, and user started after the peer claimed
+its Turn and finished successfully. The Turn number guards against a concurrent
+resume. Pending wakeups dispatch cleanly without leaking private swarm messages
+onto the Task board.
 
 ## Routines
 

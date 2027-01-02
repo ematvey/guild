@@ -985,7 +985,9 @@ func registerExternalHarnessCallbacks(
 		}
 		if strings.TrimSpace(machineID) != "" {
 			_, _ = pool.Exec(ctx,
-				`UPDATE task_swarm_members SET machine_id = $2, updated_at = now() WHERE chat_id = $1::uuid AND org_id = $3::uuid`,
+				`UPDATE swarm_peers p SET machine_id = $2, updated_at = now()
+				 FROM swarm_instances i
+				 WHERE p.instance_id = i.id AND p.chat_id = $1::uuid AND i.org_id = $3::uuid`,
 				req.ChatID, strings.TrimSpace(machineID), req.OrgID,
 			)
 		}
@@ -1444,25 +1446,26 @@ func registerExternalHarnessCallbacks(
 		defer releaseMachineSlot()
 		if pool != nil && strings.TrimSpace(machineID) != "" {
 			if req.Metadata != nil {
-				if memberID := strings.TrimSpace(req.Metadata["swarm_member_id"]); crypto.IsUUID(memberID) {
-					tag, bindErr := pool.Exec(ctx,
-						`UPDATE task_swarm_members SET machine_id = $2, updated_at = now()
-						 WHERE id = $1::uuid AND org_id = $3::uuid AND (worktree_base='' OR machine_id='' OR machine_id=$2)`,
-						memberID, strings.TrimSpace(machineID), req.OrgID,
+				if peerID := strings.TrimSpace(req.Metadata["swarm_peer_id"]); crypto.IsUUID(peerID) {
+					_, _ = pool.Exec(ctx,
+						`UPDATE swarm_peers p SET machine_id = $2, updated_at = now()
+						 FROM swarm_instances i
+						 WHERE p.instance_id = i.id AND p.id = $1::uuid AND i.org_id = $3::uuid`,
+						peerID, strings.TrimSpace(machineID), req.OrgID,
 					)
-					if bindErr != nil || tag.RowsAffected() != 1 {
-						WriteError(w, http.StatusConflict, "executor_binding_failed", "cannot bind swarm member to executor")
-						return
-					}
 				} else if crypto.IsUUID(req.ChatID) {
 					_, _ = pool.Exec(ctx,
-						`UPDATE task_swarm_members SET machine_id = $2, updated_at = now() WHERE chat_id = $1::uuid AND org_id = $3::uuid`,
+						`UPDATE swarm_peers p SET machine_id = $2, updated_at = now()
+						 FROM swarm_instances i
+						 WHERE p.instance_id = i.id AND p.chat_id = $1::uuid AND i.org_id = $3::uuid`,
 						req.ChatID, strings.TrimSpace(machineID), req.OrgID,
 					)
 				}
 			} else if crypto.IsUUID(req.ChatID) {
 				_, _ = pool.Exec(ctx,
-					`UPDATE task_swarm_members SET machine_id = $2, updated_at = now() WHERE chat_id = $1::uuid AND org_id = $3::uuid`,
+					`UPDATE swarm_peers p SET machine_id = $2, updated_at = now()
+					 FROM swarm_instances i
+					 WHERE p.instance_id = i.id AND p.chat_id = $1::uuid AND i.org_id = $3::uuid`,
 					req.ChatID, strings.TrimSpace(machineID), req.OrgID,
 				)
 			}

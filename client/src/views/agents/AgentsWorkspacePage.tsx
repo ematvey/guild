@@ -1127,6 +1127,7 @@ export function AgentsWorkspacePage({
         changeView={(view) => onSelectAgent("swarm:" + swarmIdFromRoute + "~" + view)}
         swarm={team}
         instance={active?.instance}
+        onChat={onOpenChat}
         onEdit={isAdmin ? () => handleSelectSwarm(team.id) : undefined}
         onBack={() => handleSelectSwarm(null)}
         onStarted={(id) => handleSelectSwarm("run:" + id)}

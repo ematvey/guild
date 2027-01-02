@@ -934,7 +934,7 @@ func NewApp(
 		return id, nil
 	})
 	mcpToolsHandler := mcptools.NewHandler(mcptools.Deps{
-		SwarmWorkspace: &channels.SwarmWorkspace{Pool: pool, Objects: objects},
+		SwarmWorkspace: &channels.SwarmWorkspace{Pool: pool, Objects: objects, Store: channelsStore, Dispatcher: channelDispatcher},
 		Resolver:       guildToolsResolver,
 		History:        &threadHistoryAdapter{store: threadsStore},
 		Apps:           appsSvc,
@@ -951,7 +951,7 @@ func NewApp(
 	}
 	mcpToolsHandler.WithRoutines(&orchestratedRoutineService{store: routinesStore, orchestrator: orchestrator})
 	mcpToolsHandler.WithChannelTasks(channelsStore)
-	mcpToolsHandler.WithTaskSwarm(channelsStore, channelDispatcher)
+	mcpToolsHandler.WithSwarmRuntime(channelsStore, channelDispatcher)
 	mcpToolsHandler.WithAgentMemory(rtStore)
 	mcpToolsHandler.WithMachines(machinesStore, func(machineID string) bool {
 		return liveHub != nil && liveHub.MachineOnline(machineID)
@@ -1147,7 +1147,7 @@ func NewApp(
 		if err != nil {
 			return nil, false, err
 		}
-		swarmState, err := channelsStore.GetTaskSwarm(ctx, orgID, userID, isAdmin, taskID)
+		swarmState, err := channelsStore.GetTaskSwarmInstance(ctx, orgID, userID, isAdmin, taskID, channels.SwarmPeerQuery{})
 		if err != nil {
 			return nil, false, err
 		}
@@ -2215,14 +2215,12 @@ var builtinOrchestrationGuildTools = []string{
 	"channel_task_create",
 	"channel_task_claim",
 	"channel_task_update",
-	"task_swarm_roster",
-	"task_swarm_assignment", "task_swarm_collaborate",
-	"task_swarm_spawn_worker",
+	"swarm_post",
+	"swarm_read",
+	"swarm_roster",
+	"swarm_add_peer",
 	"swarm_files",
 	"swarm_channel",
-	"task_swarm_post",
-	"task_swarm_read",
-	"task_swarm_set_status",
 }
 
 // applyProfileMCPPolicyToActor projects a Work Profile's MCPPolicy (Mode, Integrations,

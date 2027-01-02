@@ -1104,8 +1104,12 @@ func TestTaskChatLinkOwnershipAndSwarmMemberChatStrip(t *testing.T) {
 		t.Fatalf("expected Admin CreateTask linking Alice chat to succeed, got task=%+v err=%v", adminTask, err)
 	}
 
-	// 6. POST /api/v1/tasks/{task_id}/swarm/members strips chat_id from HTTP input
+	// 6. POST /api/v1/swarm-instances/{id}/peers ignores any chat_id in HTTP input
 	//    and MUST NOT attach Alice's chat or overwrite chats.title.
+	instID, err := store.EnsureTaskSwarmInstance(ctx, orgID, bobTask.ID, nil)
+	if err != nil {
+		t.Fatalf("EnsureTaskSwarmInstance: %v", err)
+	}
 	handler := channels.NewHandler(
 		store,
 		func(next http.Handler) http.Handler { return next },
@@ -1115,6 +1119,7 @@ func TestTaskChatLinkOwnershipAndSwarmMemberChatStrip(t *testing.T) {
 	)
 	mux := http.NewServeMux()
 	handler.RegisterRoutes(mux)
+	handler.RegisterSwarmRoutes(mux)
 
 	body, _ := json.Marshal(map[string]any{
 		"profile_id": profileID,
@@ -1124,17 +1129,17 @@ func TestTaskChatLinkOwnershipAndSwarmMemberChatStrip(t *testing.T) {
 		"start":      false,
 	})
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/"+bobTask.ID+"/swarm/members", bytes.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/swarm-instances/"+instID+"/peers", bytes.NewReader(body))
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/v1/tasks/{id}/swarm/members status=%d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("POST /api/v1/swarm-instances/{id}/peers status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var member channels.TaskSwarmMember
-	if err := json.Unmarshal(rec.Body.Bytes(), &member); err != nil {
-		t.Fatalf("decode member: %v", err)
+	var peer channels.SwarmPeer
+	if err := json.Unmarshal(rec.Body.Bytes(), &peer); err != nil {
+		t.Fatalf("decode peer: %v", err)
 	}
-	if member.ChatID != nil {
-		t.Fatalf("expected chat_id to be stripped from HTTP input, got %q", *member.ChatID)
+	if peer.ChatID != nil {
+		t.Fatalf("expected chat_id to be stripped from HTTP input, got %q", *peer.ChatID)
 	}
 	var aliceTitle string
 	if err := pool.QueryRow(ctx, `SELECT title FROM chats WHERE id = $1`, aliceChatID).Scan(&aliceTitle); err != nil {

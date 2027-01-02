@@ -129,7 +129,13 @@ func TestSwarmProfilesMigrationPreservesRunningTask(t *testing.T) {
 		t.Fatal("template was not converted")
 	}
 	var retained bool
-	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM task_swarm_members WHERE task_id=$1 AND profile_id=$2 AND status='working')`, task, profile).Scan(&retained); err != nil || !retained {
+	if err := pool.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1
+			FROM swarm_peers p
+			JOIN swarm_instances i ON i.id = p.instance_id
+			WHERE i.task_id = $1 AND p.profile_id = $2 AND p.status = 'working'
+		)`, task, profile).Scan(&retained); err != nil || !retained {
 		t.Fatalf("running participant changed: %v", err)
 	}
 }

@@ -183,7 +183,7 @@ type Deps struct {
 	Projects       *projects.Store
 	ChannelTasks   ChannelTasksStore
 	SwarmWorkspace *channels.SwarmWorkspace
-	TaskSwarm      TaskSwarmStore
+	SwarmRuntime   SwarmRuntimeStore
 	SwarmDispatch  channels.SwarmDispatcher
 	AgentMemory    AgentMemoryService
 	Machines       TeamMachinesLister
@@ -230,9 +230,9 @@ func (h *Handler) WithChannelTasks(store ChannelTasksStore) *Handler {
 	return h
 }
 
-// WithTaskSwarm attaches Design A Task Swarm tools and async peer dispatcher to the Handler.
-func (h *Handler) WithTaskSwarm(store TaskSwarmStore, dispatch channels.SwarmDispatcher) *Handler {
-	h.deps.TaskSwarm = store
+// WithSwarmRuntime attaches the unified instance-bound swarm tools and async peer dispatcher.
+func (h *Handler) WithSwarmRuntime(store SwarmRuntimeStore, dispatch channels.SwarmDispatcher) *Handler {
+	h.deps.SwarmRuntime = store
 	h.deps.SwarmDispatch = dispatch
 	return h
 }
@@ -644,8 +644,8 @@ func (h *Handler) toolDefinitions(includeHistory, includeApps, includeSpaces boo
 	if h.deps.SwarmWorkspace != nil && actor.ChatID != "" && actor.ProfileID != "" {
 		all = append(all, swarmFilesDefinition(), swarmChannelDefinition())
 	}
-	if h.deps.TaskSwarm != nil {
-		all = append(all, taskSwarmToolDefinitions()...)
+	if h.swarmRuntime() != nil && actor.ChatID != "" && actor.ProfileID != "" {
+		all = append(all, swarmToolDefinitions()...)
 	}
 	if h.deps.AgentMemory != nil && strings.TrimSpace(actor.ProfileID) != "" {
 		all = append(all, agentMemoryToolDefinitions()...)
@@ -748,24 +748,18 @@ func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name s
 		return h.callListSwarms(ctx, actor), nil
 	case "list_boards":
 		return h.callListBoards(ctx, actor, args), nil
-	case "task_swarm_collaborate":
-		return h.callCollaboration(ctx, actor, args), nil
-	case "task_swarm_assignment":
-		return h.callSwarmAssignment(ctx, actor, args), nil
-	case "task_swarm_roster":
-		return h.callTaskSwarmRoster(ctx, actor, args), nil
-	case "task_swarm_spawn_worker":
-		return h.callTaskSwarmSpawnWorker(ctx, actor, args), nil
+	case "swarm_post":
+		return h.callSwarmPost(ctx, actor, args), nil
+	case "swarm_read":
+		return h.callSwarmRead(ctx, actor, args), nil
+	case "swarm_roster":
+		return h.callSwarmRoster(ctx, actor, args), nil
+	case "swarm_add_peer":
+		return h.callSwarmAddPeer(ctx, actor, args), nil
 	case "swarm_channel":
 		return h.callSwarmChannel(ctx, actor, args), nil
 	case "swarm_files":
 		return h.callSwarmFiles(ctx, actor, args), nil
-	case "task_swarm_post":
-		return h.callTaskSwarmPost(ctx, actor, args), nil
-	case "task_swarm_read":
-		return h.callTaskSwarmRead(ctx, actor, args), nil
-	case "task_swarm_set_status":
-		return h.callTaskSwarmSetStatus(ctx, actor, args), nil
 	case "memory_list":
 		return h.callMemoryList(ctx, actor), nil
 	case "memory_read":

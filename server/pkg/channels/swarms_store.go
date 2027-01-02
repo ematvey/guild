@@ -601,9 +601,17 @@ func (s *Store) DeleteAgentSwarm(ctx context.Context, orgID, swarmID string) err
 	}
 	tag, err := s.pool.Exec(ctx, `
 		DELETE FROM agent_swarms
-		WHERE org_id = $1::uuid AND id = $2::uuid AND NOT EXISTS (SELECT FROM swarm_instances WHERE swarm_id=$2 AND NOT assigned AND ended_at IS NULL)
-          AND NOT EXISTS (SELECT FROM task_swarm_members m JOIN profiles p ON p.id=m.profile_id
-               JOIN channel_tasks t ON t.id=m.task_id WHERE p.swarm_id=$2 AND t.deleted_at IS NULL)
+		WHERE org_id = $1::uuid AND id = $2::uuid
+		  AND NOT EXISTS (
+			SELECT 1 FROM swarm_instances
+			WHERE swarm_id = $2::uuid AND NOT assigned AND ended_at IS NULL
+		  )
+		  AND NOT EXISTS (
+			SELECT 1 FROM swarm_peers sp
+			JOIN profiles p ON p.id = sp.profile_id
+			JOIN swarm_instances si ON si.id = sp.instance_id
+			WHERE p.swarm_id = $2::uuid AND si.ended_at IS NULL
+		  )
 	`, orgID, swarmID)
 	if err != nil {
 		return err

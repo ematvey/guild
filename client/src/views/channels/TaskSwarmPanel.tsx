@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Add01Icon,
-  ArrowDown01Icon,
   ArrowRight02Icon,
   AtIcon,
   Cancel01Icon,
@@ -21,17 +20,16 @@ import {
   DropdownMenuTrigger,
 } from "@guild/ui/components/dropdown-menu";
 import { toast } from "sonner";
+import { reviewTask, type ChannelTask } from "../../lib/api/channel-tasks";
 import {
-  addTaskSwarmMember,
-  reviewTask,
-  steerTaskSwarm,
-  setTaskSwarmPaused,
-  updateTaskSwarmMember,
-  type ChannelTask,
-  type TaskSwarmMember,
-  type TaskSwarmState,
-  type TaskSwarmStatus,
-} from "../../lib/api/channel-tasks";
+  addSwarmPeer,
+  getSwarmInstance,
+  setSwarmInstancePaused,
+  updateSwarmPeer,
+  type SwarmInstance,
+  type SwarmPeer,
+  type SwarmStatus,
+} from "../../lib/api/swarms";
 
 interface ProfileOption {
   id: string;
@@ -39,7 +37,7 @@ interface ProfileOption {
   label: string;
 }
 
-function swarmStatusDotClass(status: TaskSwarmStatus): string {
+function swarmStatusDotClass(status: SwarmStatus): string {
   switch (status) {
     case "working":
       return "bg-blue-500 animate-pulse";
@@ -54,14 +52,14 @@ function swarmStatusDotClass(status: TaskSwarmStatus): string {
   }
 }
 
-function swarmStatusLabel(status: TaskSwarmStatus): string {
+function swarmStatusLabel(status: SwarmStatus): string {
   switch (status) {
     case "working":
       return "working";
     case "paused":
       return "paused";
     case "done":
-      return "done";
+      return "stopped";
     case "failed":
       return "failed";
     default:
@@ -69,325 +67,80 @@ function swarmStatusLabel(status: TaskSwarmStatus): string {
   }
 }
 
-export function TaskReviewBar({ task, swarm }: { task: ChannelTask; swarm: TaskSwarmState | null }) {
+export function TaskReviewBar({ task }: { task: ChannelTask; swarm?: SwarmInstance | null }) {
   const [busy, setBusy] = useState(false);
-  const [recipient, setRecipient] = useState("task");
-  const [draft, setDraft] = useState("");
   const [requesting, setRequesting] = useState(false);
-  const [target, setTarget] = useState("");
   const [feedback, setFeedback] = useState("");
-  const [base, setBase] = useState<number | null>(null);
   const feedbackRef = useRef<HTMLTextAreaElement>(null);
+
   useEffect(() => {
     if (requesting) feedbackRef.current?.focus();
-  }, [requesting, target]);
+  }, [requesting]);
 
-  const review = swarm?.review;
-  if (!review) return null;
-  const { assignments, revisions, revision } = review;
-  const eligible = swarm.members.filter((m) => m.status !== "done" && m.status !== "failed");
-  const active = eligible.filter((m) => recipient === "task" || m.id === recipient);
-  const results = assignments.filter((a) => a.state === "completed");
-  const outdated = results.filter(
-    (a) => a.stale_since !== null && !results.some((n) => n.worker === a.worker && n.stale_since === null),
-  );
-  const queued = revisions.some((r) =>
-    r.recipients.some((m) => m.turn === null && m.status !== "done" && m.status !== "failed"),
-  );
-  const changed = base !== null && revision !== base;
-  const steering = eligible.length > 0;
-  const scopes = [
-    { id: "task", label: "Entire task" },
-    ...eligible.map((m) => ({ id: m.id, label: `Participant · @${m.handle}` })),
-  ];
-  const reviewable = task.status === "needs_review";
-  if (!steering && !reviewable && !assignments.length && !revisions.length) return null;
-  async function submit(action: "steer" | "approve" | "request_changes") {
-    if (busy || changed) return;
+  if (task.status !== "needs_review") return null;
+
+  async function submit(action: "approve" | "request_changes") {
+    if (busy) return;
     setBusy(true);
     try {
-      if (action === "steer") {
-        const worker = recipient !== "task";
-        await steerTaskSwarm(
-          task.id,
-          worker ? "worker" : "task",
-          worker ? recipient : undefined,
-          draft.trim(),
-          revision,
-        );
-        setDraft("");
-        toast.success("Instruction queued");
-      } else {
-        await reviewTask(
-          task.id,
-          action,
-          feedback.trim(),
-          revision,
-          action === "request_changes" && target ? target : undefined,
-        );
-        toast.success(action === "approve" ? "Approved and completed" : "Changes requested");
-        setFeedback("");
-        setTarget("");
-        setRequesting(false);
-      }
-      setBase(null);
+      await reviewTask(task.id, action, feedback.trim());
+      toast.success(action === "approve" ? "Approved and completed" : "Changes requested");
+      setFeedback("");
+      setRequesting(false);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Could not update task");
     } finally {
       setBusy(false);
     }
   }
-  const input = "w-full rounded-md border-0 bg-muted/50 px-2.5 py-2 text-xs text-foreground outline-none";
+
   return (
     <section
-      aria-label="Task direction and evidence"
-      className="min-w-0 space-y-3 border-t border-border/50 pt-3 text-xs [overflow-wrap:anywhere]"
+      aria-label="Review sign-off"
+      className="min-w-0 space-y-2 border-t border-border/50 pt-3 text-xs [overflow-wrap:anywhere]"
     >
-      {assignments.length > 0 && (
-        <details open={reviewable} className="space-y-1.5">
-          <summary className="cursor-pointer font-medium">
-            Assignments and evidence{" "}
-            <span className="font-normal tabular-nums text-muted-foreground">
-              · {results.length} of {assignments.length} complete
-            </span>
-          </summary>
-          {assignments.map((a) => {
-            const source = assignments.find((x) => x.id === a.source_assignment);
-            return (
-              <details key={a.id} className="group/assignment border-b border-border/40 py-1.5">
-                <summary className="flex cursor-pointer list-none items-start gap-1.5 [&::-webkit-details-marker]:hidden">
-                  <Icon
-                    icon={ArrowRight02Icon}
-                    className="mt-0.5 size-3 shrink-0 text-muted-foreground transition-transform group-open/assignment:rotate-90"
-                    aria-hidden="true"
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-baseline gap-2">
-                      <FadeText className="font-medium" title={`@${a.worker}`}>
-                        @{a.worker}
-                      </FadeText>
-                      <span className="shrink-0 text-muted-foreground">{a.state.replaceAll("_", " ")}</span>
-                    </span>
-                    <FadeText className="text-muted-foreground group-open/assignment:whitespace-pre-wrap group-open/assignment:text-foreground">
-                      {a.brief}
-                    </FadeText>
-                    {a.stale_since !== null && (
-                      <span className="text-amber-700 dark:text-amber-400">Predates revision {a.stale_since}</span>
-                    )}
-                  </span>
-                </summary>
-                <div className="mt-2 space-y-1.5 pl-4 leading-relaxed">
-                  <p className="text-muted-foreground" title={`Assignment ${a.id}`}>
-                    Reports to @{a.supervisor}
-                    {source && ` · checks @${source.worker}’s result`}
-                    {a.acknowledged && " · acknowledged"}
-                  </p>
-                  {a.state === "completed" &&
-                    a.result != null &&
-                    (typeof a.result === "string" ? (
-                      <p className="whitespace-pre-wrap">{a.result}</p>
-                    ) : (
-                      <pre className="whitespace-pre-wrap font-mono text-xs">{JSON.stringify(a.result, null, 2)}</pre>
-                    ))}
-                  {a.state === "completed" && reviewable && review.can_review && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="-ml-2 h-auto max-w-full whitespace-normal px-2 text-left text-xs"
-                      disabled={busy}
-                      onClick={() => {
-                        setTarget(a.id);
-                        setRequesting(true);
-                        setBase(revision);
-                      }}
-                    >
-                      Request changes to this result
-                    </Button>
-                  )}
-                </div>
-              </details>
-            );
-          })}
-        </details>
+      <p className="font-medium">Ready for review</p>
+      {requesting && (
+        <textarea
+          ref={feedbackRef}
+          aria-label="Review feedback"
+          rows={2}
+          className="w-full rounded-md border-0 bg-muted/50 px-2.5 py-2 text-xs text-foreground outline-none"
+          disabled={busy}
+          value={feedback}
+          onChange={(e) => setFeedback(e.target.value)}
+          placeholder="Describe the changes needed…"
+        />
       )}
-      {revisions.length > 0 && (
-        <details className="space-y-2">
-          <summary className="cursor-pointer font-medium">
-            Direction history{" "}
-            <span className="font-normal tabular-nums text-muted-foreground">
-              · {revisions.length}
-              {queued && " · Delivery pending"}
-            </span>
-          </summary>
-          {revisions.map((r) => (
-            <details key={r.revision} className="space-y-1">
-              <summary className="cursor-pointer text-muted-foreground">
-                {r.author} ·{" "}
-                {
-                  { worker: "Participant", lead: "Participant", task: "Entire task", changes: "Changes requested" }[
-                    r.scope
-                  ]
-                }{" "}
-                · Revision {r.revision} · {new Date(r.created_at).toLocaleString()}
-              </summary>
-              <p className="whitespace-pre-wrap break-words leading-relaxed">{r.message}</p>
-              <p className="text-muted-foreground">
-                {r.recipients
-                  .map(
-                    (m) =>
-                      `@${m.handle} · ${m.turn === null ? (m.status === "paused" ? "paused, queued" : m.status === "failed" || m.status === "done" ? "not delivered" : "queued") : `claimed for turn ${m.turn}`}`,
-                  )
-                  .join(" / ")}
-              </p>
-            </details>
-          ))}
-        </details>
-      )}
-      {steering && (
-        <details className="space-y-2">
-          <summary className="cursor-pointer font-medium">Steer work</summary>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="-ml-1.5 h-7 max-w-full gap-1 px-1.5 text-xs"
-                aria-label="Instruction scope"
-                disabled={busy}
-              >
-                <FadeText>{scopes.find((scope) => scope.id === recipient)?.label ?? "Choose recipient"}</FadeText>
-                <Icon icon={ArrowDown01Icon} className="size-3 text-muted-foreground" aria-hidden="true" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="max-h-64 w-56 overflow-y-auto">
-              {scopes.map((scope) => (
-                <DropdownMenuItem key={scope.id} onSelect={() => setRecipient(scope.id)}>
-                  <FadeText title={scope.label}>{scope.label}</FadeText>
-                  {recipient === scope.id && (
-                    <Icon
-                      icon={CheckmarkCircle02Icon}
-                      className="ml-auto size-3.5 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                  )}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <p className="text-muted-foreground">
-            {active.length
-              ? active.map((m) => `@${m.handle}${m.status === "paused" ? " (paused)" : ""}`).join(", ")
-              : "No active recipient"}
-            {recipient === "task"
-              ? " · Future workers inherit this change. Earlier results will need review."
-              : " · Applies to this recipient’s next turn."}
-          </p>
-          <textarea
-            rows={2}
-            className={input}
-            disabled={busy}
-            value={draft}
-            aria-label="Steering instruction"
-            placeholder="What should change?"
-            onChange={(e) => {
-              setBase(base ?? revision);
-              setDraft(e.target.value);
-            }}
-          />
-          <Button
-            size="sm"
-            disabled={busy || !draft.trim() || !active.length || changed || requesting}
-            onClick={() => void submit("steer")}
-          >
-            Send instruction
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={busy}
+          onClick={() => {
+            setRequesting(!requesting);
+            setFeedback("");
+          }}
+        >
+          {requesting ? "Cancel" : "Request changes"}
+        </Button>
+        {requesting ? (
+          <Button size="sm" disabled={busy || !feedback.trim()} onClick={() => void submit("request_changes")}>
+            Send feedback
           </Button>
-        </details>
-      )}
-      {changed && (
-        <p role="alert" className="text-amber-700 dark:text-amber-400">
-          The evidence changed. Review the latest version.{" "}
-          <button type="button" className="underline" onClick={() => setBase(revision)}>
-            Use latest version
-          </button>
-        </p>
-      )}
-      {reviewable && (
-        <section aria-label="Review sign-off" className="space-y-2 border-t border-border/50 pt-3">
-          <p className="font-medium">
-            {review.can_review ? "Ready for review" : "Waiting for the designated reviewer"}
-          </p>
-          {review.can_review && (
-            <>
-              {queued && <p>Waiting for queued instructions to reach the team.</p>}
-              {requesting && (
-                <p>
-                  {target
-                    ? `Requesting changes to @${results.find((a) => a.id === target)?.worker}’s result`
-                    : "Requesting changes to the task"}
-                </p>
-              )}
-              {(requesting || outdated.length > 0) && (
-                <textarea
-                  ref={feedbackRef}
-                  aria-label="Review feedback"
-                  rows={2}
-                  className={input}
-                  disabled={busy}
-                  value={feedback}
-                  onChange={(e) => {
-                    setBase(base ?? revision);
-                    setFeedback(e.target.value);
-                  }}
-                  placeholder={
-                    requesting
-                      ? "Describe the changes needed"
-                      : "Explain why earlier evidence still applies, or request changes."
-                  }
-                />
-              )}
-              <div className="flex flex-wrap justify-end gap-2">
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() => {
-                    setRequesting(!requesting);
-                    setBase(requesting ? null : revision);
-                    setFeedback("");
-                    setTarget("");
-                  }}
-                >
-                  {requesting ? "Cancel" : "Request changes"}
-                </Button>
-                {requesting ? (
-                  <Button
-                    size="sm"
-                    disabled={busy || !feedback.trim() || changed}
-                    onClick={() => void submit("request_changes")}
-                  >
-                    Send feedback
-                  </Button>
-                ) : (
-                  <Button
-                    size="sm"
-                    disabled={busy || queued || changed || Boolean(outdated.length && !feedback.trim())}
-                    onClick={() => void submit("approve")}
-                  >
-                    <Icon icon={CheckmarkCircle02Icon} className="size-3.5" aria-hidden="true" />
-                    Approve &amp; complete
-                  </Button>
-                )}
-              </div>
-            </>
-          )}
-        </section>
-      )}
+        ) : (
+          <Button size="sm" disabled={busy} onClick={() => void submit("approve")}>
+            <Icon icon={CheckmarkCircle02Icon} className="size-3.5" aria-hidden="true" />
+            Approve &amp; complete
+          </Button>
+        )}
+      </div>
     </section>
   );
 }
 
 export function TaskSwarmRoster({
-  taskId,
+  instanceId,
   swarm,
   swarmInstanceSlug,
   profiles,
@@ -396,11 +149,11 @@ export function TaskSwarmRoster({
   isAssignedWorking,
   onReload,
   onOpenChat,
-  openDecisions,
   onSteerHandle,
 }: {
-  taskId: string;
-  swarm: TaskSwarmState | null;
+  taskId?: string;
+  instanceId?: string | null;
+  swarm: SwarmInstance | null;
   swarmInstanceSlug?: string | null;
   profiles: ProfileOption[];
   assignedAgentLabel?: string;
@@ -408,22 +161,52 @@ export function TaskSwarmRoster({
   isAssignedWorking?: boolean;
   onReload: () => void;
   onOpenChat: (chatId: string) => void;
-  openDecisions?: ChannelTask["open_decisions"];
   onSteerHandle: (handle: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [addingProfile, setAddingProfile] = useState<ProfileOption | null>(null);
   const [workerHandle, setWorkerHandle] = useState("");
   const [workerBrief, setWorkerBrief] = useState("");
+  const [showAllDormant, setShowAllDormant] = useState(false);
+  const [expandedPeers, setExpandedPeers] = useState<SwarmPeer[] | null>(null);
+  const [loadingDormant, setLoadingDormant] = useState(false);
 
-  const members = swarm?.members ?? [];
-  const workingCount = members.filter((m) => m.status === "working").length;
+  const resolvedInstanceId = swarm?.id || instanceId || "";
+
+  useEffect(() => {
+    setShowAllDormant(false);
+    setExpandedPeers(null);
+  }, [resolvedInstanceId]);
+
+  const basePeers = swarm?.peers ?? [];
+  const peers = showAllDormant && expandedPeers ? expandedPeers : basePeers;
+  const totalPeers = swarm?.total_peers ?? basePeers.length;
+  const dormantCount = swarm?.dormant_count ?? 0;
+  const workingCount = peers.filter((p) => p.status === "working" || p.working).length;
+
+  const handleToggleDormant = async () => {
+    if (!resolvedInstanceId || loadingDormant) return;
+    if (showAllDormant) {
+      setShowAllDormant(false);
+      return;
+    }
+    setLoadingDormant(true);
+    try {
+      const full = await getSwarmInstance(resolvedInstanceId, { includeDormant: true });
+      setExpandedPeers(full.peers);
+      setShowAllDormant(true);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not load dormant participants");
+    } finally {
+      setLoadingDormant(false);
+    }
+  };
 
   const handleToggleSwarmPause = async () => {
-    if (!swarm || busy) return;
+    if (!swarm || !resolvedInstanceId || busy) return;
     setBusy(true);
     try {
-      await setTaskSwarmPaused(taskId, !swarm.paused);
+      await setSwarmInstancePaused(resolvedInstanceId, !swarm.paused);
       onReload();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not update swarm state");
@@ -432,28 +215,27 @@ export function TaskSwarmRoster({
     }
   };
 
-  const handleToggleMemberPause = async (m: TaskSwarmMember) => {
-    if (busy) return;
+  const handleTogglePeerPause = async (p: SwarmPeer) => {
+    if (!resolvedInstanceId || busy) return;
     setBusy(true);
     try {
-      const next: TaskSwarmStatus = m.status === "paused" ? "idle" : "paused";
-      await updateTaskSwarmMember(taskId, m.id, next);
+      const next: SwarmStatus = p.status === "paused" ? "idle" : "paused";
+      await updateSwarmPeer(resolvedInstanceId, p.id || p.handle, next);
       onReload();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not update worker");
+      toast.error(err instanceof Error ? err.message : "Could not update participant");
     } finally {
       setBusy(false);
     }
   };
 
-  const handleSpawnWorker = async () => {
-    if (!addingProfile || busy) return;
+  const handleSpawnPeer = async () => {
+    if (!addingProfile || !resolvedInstanceId || busy) return;
     setBusy(true);
     try {
-      await addTaskSwarmMember(taskId, {
+      await addSwarmPeer(resolvedInstanceId, {
         profile_id: addingProfile.id,
         handle: workerHandle.trim() || undefined,
-        role: "worker",
         brief: workerBrief.trim(),
         start: true,
       });
@@ -468,9 +250,9 @@ export function TaskSwarmRoster({
     }
   };
 
-  const resolvedSwarmTitle = swarmInstanceSlug?.trim() || "";
+  const resolvedSwarmTitle = swarm?.slug?.trim() || swarmInstanceSlug?.trim() || "";
 
-  if (members.length === 0 && !assignedAgentLabel && !resolvedSwarmTitle && profiles.length === 0) return null;
+  if (peers.length === 0 && !assignedAgentLabel && !resolvedSwarmTitle) return null;
 
   return (
     <section aria-label="Swarm roster" className="border-t border-border/50 pt-3">
@@ -483,7 +265,7 @@ export function TaskSwarmRoster({
           >
             {resolvedSwarmTitle || "Swarm"}
           </FadeText>
-          {members.length > 0 ? (
+          {totalPeers > 0 ? (
             <span className="shrink-0 tabular-nums text-muted-foreground/75">
               {" · "}
               {swarm?.paused ? "paused" : `${workingCount} working`}
@@ -497,7 +279,7 @@ export function TaskSwarmRoster({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          {members.length > 0 && swarm && (
+          {resolvedInstanceId && swarm && totalPeers > 0 && (
             <Button
               type="button"
               size="sm"
@@ -510,7 +292,7 @@ export function TaskSwarmRoster({
               <span>{swarm.paused ? "Resume" : "Pause"}</span>
             </Button>
           )}
-          {profiles.length > 0 && (
+          {resolvedInstanceId && profiles.length > 0 && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
@@ -585,16 +367,16 @@ export function TaskSwarmRoster({
               type="button"
               size="sm"
               disabled={busy}
-              onClick={() => void handleSpawnWorker()}
+              onClick={() => void handleSpawnPeer()}
               className="h-6 px-2.5 text-xs"
             >
-              Add to task
+              Add participant
             </Button>
           </div>
         </div>
       )}
 
-      {members.length === 0 && assignedAgentLabel && (
+      {peers.length === 0 && assignedAgentLabel && (
         <ul className="mt-2 divide-y divide-border/40">
           <li className="group flex items-center justify-between gap-2 py-1.5 text-xs">
             <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -624,30 +406,29 @@ export function TaskSwarmRoster({
         </ul>
       )}
 
-      {members.length === 0 && !assignedAgentLabel && !addingProfile && (
+      {peers.length === 0 && !assignedAgentLabel && !addingProfile && (
         <p className="mt-2 text-xs text-muted-foreground/75">No participants yet.</p>
       )}
 
-      {members.length > 0 && (
+      {peers.length > 0 && (
         <ul className="mt-2 divide-y divide-border/40">
-          {members.map((m) => {
-            const question = openDecisions?.find((decision) => decision.worker_handle === m.handle);
-            const metaParts = [
-              question ? "Awaiting decision" : swarmStatusLabel(m.status),
-              question && m.status === "paused" ? "paused" : null,
-              m.model_override || m.model_route,
-              m.harness,
-            ].filter(Boolean);
+          {peers.map((p) => {
+            const metaParts = [swarmStatusLabel(p.status), p.model_override || p.model_route, p.harness].filter(
+              Boolean,
+            );
             return (
-              <li key={m.id} className="group flex flex-wrap items-center justify-between gap-x-2 py-1.5 text-xs">
+              <li
+                key={p.id || p.handle}
+                className={`group flex flex-wrap items-center justify-between gap-x-2 py-1.5 text-xs ${p.dormant ? "opacity-70" : ""}`}
+              >
                 <div className="flex min-w-0 flex-[1_1_13rem] items-center gap-2">
                   <span
                     aria-hidden="true"
-                    className={`size-1.5 shrink-0 rounded-full ${question ? "bg-amber-500" : swarmStatusDotClass(m.status)}`}
+                    className={`size-1.5 shrink-0 rounded-full ${swarmStatusDotClass(p.status)}`}
                   />
                   <div className="min-w-0 flex-1">
-                    <FadeText className="font-medium text-foreground" title={`@${m.handle}`}>
-                      @{m.handle}
+                    <FadeText className="font-medium text-foreground" title={`@${p.handle}`}>
+                      @{p.handle}
                     </FadeText>
                     <FadeText className="text-muted-foreground" title={metaParts.join(" · ")}>
                       {metaParts.join(" · ")}
@@ -656,33 +437,33 @@ export function TaskSwarmRoster({
                 </div>
 
                 <div className="ml-auto flex shrink-0 items-center gap-1">
-                  {m.status !== "done" && m.status !== "failed" && (
+                  {p.status !== "done" && p.status !== "failed" && (
                     <button
                       type="button"
-                      title={`Steer @${m.handle}`}
-                      aria-label={`Steer @${m.handle}`}
-                      onClick={() => onSteerHandle(m.handle)}
+                      title={`Steer @${p.handle}`}
+                      aria-label={`Steer @${p.handle}`}
+                      onClick={() => onSteerHandle(p.handle)}
                       className="inline-flex size-8 sm:size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
                     >
                       <Icon icon={AtIcon} className="size-3" aria-hidden="true" />
                     </button>
                   )}
-                  {m.status !== "done" && (
+                  {p.status !== "done" && (
                     <button
                       type="button"
                       disabled={busy}
-                      title={m.status === "paused" ? `Resume @${m.handle}` : `Pause @${m.handle}`}
-                      aria-label={m.status === "paused" ? `Resume @${m.handle}` : `Pause @${m.handle}`}
-                      onClick={() => void handleToggleMemberPause(m)}
+                      title={p.status === "paused" ? `Resume @${p.handle}` : `Pause @${p.handle}`}
+                      aria-label={p.status === "paused" ? `Resume @${p.handle}` : `Pause @${p.handle}`}
+                      onClick={() => void handleTogglePeerPause(p)}
                       className="inline-flex size-8 sm:size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
                     >
-                      <Icon icon={m.status === "paused" ? PlayIcon : PauseIcon} className="size-3" aria-hidden="true" />
+                      <Icon icon={p.status === "paused" ? PlayIcon : PauseIcon} className="size-3" aria-hidden="true" />
                     </button>
                   )}
-                  {m.chat_id && (
+                  {p.chat_id && (
                     <button
                       type="button"
-                      onClick={() => onOpenChat(m.chat_id!)}
+                      onClick={() => onOpenChat(p.chat_id!)}
                       className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 font-medium text-blue-600 transition-colors hover:bg-accent/60 dark:text-blue-400"
                     >
                       <span>Thread</span>
@@ -694,6 +475,21 @@ export function TaskSwarmRoster({
             );
           })}
         </ul>
+      )}
+
+      {dormantCount > 0 && resolvedInstanceId && (
+        <button
+          type="button"
+          disabled={loadingDormant}
+          onClick={() => void handleToggleDormant()}
+          className="mt-2 text-xs text-muted-foreground hover:text-foreground"
+        >
+          {loadingDormant
+            ? "Loading dormant participants…"
+            : showAllDormant
+              ? "Hide dormant"
+              : `+ ${dormantCount} dormant · Show all`}
+        </button>
       )}
     </section>
   );

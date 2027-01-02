@@ -180,8 +180,9 @@ func (s *Store) isLinkedInternalChat(ctx context.Context, orgID, chatID string) 
 					WHERE ct.org_id = $2::uuid AND ct.chat_id IN (SELECT id FROM ancestry)
 				)
 				OR EXISTS (
-					SELECT 1 FROM task_swarm_members tsm
-					WHERE tsm.org_id = $2::uuid AND tsm.chat_id IN (SELECT id FROM ancestry)
+					SELECT 1 FROM swarm_peers sp
+					JOIN swarm_instances si ON si.id = sp.instance_id
+					WHERE si.org_id = $2::uuid AND sp.chat_id IN (SELECT id FROM ancestry)
 				)
 				OR EXISTS (
 					SELECT 1 FROM task_execution_chats tec
@@ -233,8 +234,11 @@ func (s *Store) canReadLinkedInternalChat(ctx context.Context, orgID, chatID, us
 					  AND (
 					    ct.chat_id IN (SELECT id FROM ancestry)
 					    OR EXISTS (
-					      SELECT 1 FROM task_swarm_members tsm
-					      WHERE tsm.org_id = $2::uuid AND tsm.task_id = ct.id AND tsm.chat_id IN (SELECT id FROM ancestry)
+					      SELECT 1 FROM swarm_peers sp
+					      JOIN swarm_instances si ON si.id = sp.instance_id
+					      WHERE si.org_id = $2::uuid
+					        AND (si.id = ct.swarm_instance_id OR si.task_id = ct.id)
+					        AND sp.chat_id IN (SELECT id FROM ancestry)
 					    )
 					    OR EXISTS (
 					      SELECT 1 FROM task_execution_chats tec
@@ -285,6 +289,18 @@ func (s *Store) canReadLinkedInternalChat(ctx context.Context, orgID, chatID, us
 					        OR (ct.assignee_type = 'member' AND ct.assignee_id = $3::uuid)
 					      )
 					    END
+					  )
+				)
+				OR EXISTS (
+					SELECT 1
+					FROM swarm_peers sp
+					JOIN swarm_instances si ON si.id = sp.instance_id
+					WHERE si.org_id = $2::uuid
+					  AND NOT si.assigned
+					  AND si.team_id IS NOT NULL
+					  AND sp.chat_id IN (SELECT id FROM ancestry)
+					  AND EXISTS (
+					    SELECT 1 FROM team_members tm WHERE tm.team_id = si.team_id AND tm.user_id = $3::uuid
 					  )
 				)
 				OR EXISTS (

@@ -7,34 +7,76 @@ import (
 )
 
 func TestSharedSwarmAddresses(t *testing.T) {
-	members := []TaskSwarmMember{{ID: "1", Handle: "builder-1"}, {ID: "2", Handle: "reviewer-1"}, {ID: "3", Handle: "builder-10"}}
+	peers := []SwarmPeer{{ID: "1", Handle: "builder-1"}, {ID: "2", Handle: "reviewer-1"}, {ID: "3", Handle: "builder-10"}}
 	for body, want := range map[string][]string{
 		"ready":                               nil,
 		"@builder-1 `@reviewer-1`":            nil,
 		"check @builder-10":                   {"builder-10"},
 		"@REVIEWER-1 @builder-10 @reviewer-1": {"reviewer-1", "builder-10"},
 	} {
-		if got := addressedHandles(body, "builder-1", members); !slices.Equal(got, want) {
+		if got := addressedPeerHandles(body, "builder-1", peers); !slices.Equal(got, want) {
 			t.Errorf("%q: got %v, want %v", body, got, want)
 		}
 	}
 }
 
-func TestSharedHumanContext(t *testing.T) {
-	members := []TaskSwarmMember{{ID: "1", Handle: "team-lead-1"}, {ID: "2", Handle: "team-builder-1"}}
+func TestSharedHumanContextAndTaskBridge(t *testing.T) {
+	peers := []SwarmPeer{
+		{ID: "1", Handle: "team-lead-1", Status: SwarmStatusIdle},
+		{ID: "2", Handle: "team-builder-1", Status: SwarmStatusWorking},
+	}
 	body := "lead why is this open?"
-	if got := matchSwarmMembersInBody(body, members); len(got) != 0 {
+	if got := addressedPeerHandles(body, "", peers); len(got) != 0 {
 		t.Fatalf("plain name routed: %v", got)
 	}
-	for _, prompt := range []string{
-		taskHumanMessage(TaskComment{AuthorLabel: "Alice", Body: body}, "team-builder-1", members),
-		directSwarmPrompt("team-builder-1", []string{"team-lead-1", "team-builder-1"}, "", []DirectPost{{Author: "Alice", Body: body}}, false),
+	task := &ChannelTask{
+		ID:          "task-1",
+		TaskKey:     "ENG-42",
+		Title:       "Harden retry budget",
+		Description: "Verify backoff behavior.",
+		Status:      "in_progress",
+	}
+	prompt := buildSwarmPeerPrompt(
+		"team-builder-1",
+		peers,
+		3,
+		"Coordinate across peers.",
+		"",
+		"",
+		&swarmTaskContext{Task: task, CanWrite: true},
+		[]SwarmPost{{Author: "Alice", Body: body}},
+		true,
+	)
+	for _, want := range []string{
+		"Alice (human)",
+		"Audience: Everyone",
+		"@team-builder-1",
+		"@team-lead-1",
+		"+ 3 dormant peers",
+		"ENG-42",
+		"Harden retry budget",
+		"Verify backoff behavior.",
+		"Card rights: writable",
+		"NO_REPLY",
+		body,
 	} {
-		for _, want := range []string{"Alice (human)", "Audience: Everyone", "@team-builder-1", "@team-lead-1", "NO_REPLY", body} {
-			if !strings.Contains(prompt, want) {
-				t.Errorf("missing %s in %s", want, prompt)
-			}
+		if !strings.Contains(prompt, want) {
+			t.Errorf("missing %q in:\n%s", want, prompt)
 		}
+	}
+	roPrompt := buildSwarmPeerPrompt(
+		"team-builder-1",
+		peers,
+		0,
+		"",
+		"",
+		"",
+		&swarmTaskContext{Task: task, CanWrite: false},
+		nil,
+		false,
+	)
+	if !strings.Contains(roPrompt, "Card rights: read-only") {
+		t.Errorf("expected read-only card rights in:\n%s", roPrompt)
 	}
 	if swarmReply(" `NO_REPLY` ") != "" || swarmReply("I saw NO_REPLY") != "I saw NO_REPLY" {
 		t.Fatal("silence must be an exact response")

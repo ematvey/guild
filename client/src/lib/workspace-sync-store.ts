@@ -5,9 +5,9 @@
 
 import type { WorkspaceSyncResource } from "@guild/wire/types";
 import type { Board } from "./api/boards";
-import type { BoardStatus, TaskComment, TaskSwarmState } from "./api/channel-tasks";
+import type { BoardStatus, TaskComment } from "./api/channel-tasks";
 import type { TeamExecutor } from "./api/executors";
-import type { AgentSwarm } from "./api/swarms";
+import type { AgentSwarm, SwarmInstance } from "./api/swarms";
 import type { AgentMemorySnapshot } from "../views/org/runtime/runtime-api";
 import { registerSessionReset } from "./session-reset";
 import { createStore } from "./store";
@@ -18,7 +18,7 @@ export interface TaskDetailSnapshot {
   task_id: string;
   comments: TaskComment[];
   comments_with_dms: TaskComment[];
-  swarm: TaskSwarmState | null;
+  swarm: SwarmInstance | null;
 }
 
 export interface WorkspaceSyncState {

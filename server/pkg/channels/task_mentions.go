@@ -15,11 +15,10 @@ import (
 )
 
 type TaskMention struct {
-	SwarmMessage bool      `json:"swarm_message,omitempty"`
-	CommentID    string    `json:"comment_id"`
-	AuthorLabel  string    `json:"author_label"`
-	Excerpt      string    `json:"excerpt"`
-	CreatedAt    time.Time `json:"created_at"`
+	CommentID   string    `json:"comment_id"`
+	AuthorLabel string    `json:"author_label"`
+	Excerpt     string    `json:"excerpt"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 // Leave Markdown links and code intact. Only a unique, complete person name
@@ -59,7 +58,7 @@ func resolveTaskPeople(ctx context.Context, tx pgx.Tx, org, task, body string) (
 	if len(names) == 0 {
 		return body, nil
 	}
-	peers, err := tx.Query(ctx, "SELECT lower(handle) FROM task_swarm_members WHERE task_id=$1", task)
+	peers, err := tx.Query(ctx, "SELECT lower(sp.handle) FROM swarm_peers sp JOIN channel_tasks ct ON ct.swarm_instance_id = sp.instance_id WHERE ct.id=$1", task)
 	if err != nil {
 		return "", err
 	}
@@ -120,9 +119,6 @@ func resolveTaskPeople(ctx context.Context, tx pgx.Tx, org, task, body string) (
 }
 
 func recordTaskMentions(ctx context.Context, tx pgx.Tx, org string, c TaskComment) error {
-	if c.RecipientMemberID != nil || c.RecipientHandle != "" {
-		return nil
-	}
 	for id := range extractStructuredMentionIDs(stripMarkdownCode(c.Body), "person") {
 		if !crypto.IsUUID(id) || (c.AuthorUserID != nil && *c.AuthorUserID == id) {
 			continue
@@ -144,9 +140,9 @@ func (s *Store) attachTaskMentions(ctx context.Context, org, user string, tasks 
 	for i := range tasks {
 		byID[tasks[i].ID] = &tasks[i]
 	}
-	rows, err := s.pool.Query(ctx, `SELECT c.task_id::text,c.id::text,c.author_label,left(c.body,240),c.created_at,c.swarm_message
+	rows, err := s.pool.Query(ctx, `SELECT c.task_id::text,c.id::text,c.author_label,left(c.body,240),c.created_at
  FROM task_comment_mentions m JOIN channel_task_comments c ON c.id=m.comment_id
- WHERE m.user_id=$1 AND m.read_at IS NULL AND c.org_id=$2 AND c.recipient_member_id IS NULL AND coalesce(c.recipient_handle,'')=''
+ WHERE m.user_id=$1 AND m.read_at IS NULL AND c.org_id=$2
  ORDER BY c.created_at DESC`, user, org)
 	if err != nil {
 		return err
@@ -155,7 +151,7 @@ func (s *Store) attachTaskMentions(ctx context.Context, org, user string, tasks 
 	for rows.Next() {
 		var task string
 		var m TaskMention
-		if err := rows.Scan(&task, &m.CommentID, &m.AuthorLabel, &m.Excerpt, &m.CreatedAt, &m.SwarmMessage); err != nil {
+		if err := rows.Scan(&task, &m.CommentID, &m.AuthorLabel, &m.Excerpt, &m.CreatedAt); err != nil {
 			return err
 		}
 		if t := byID[task]; t != nil {

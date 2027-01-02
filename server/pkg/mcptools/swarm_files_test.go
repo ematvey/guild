@@ -59,7 +59,6 @@ func TestSwarmFiles(t *testing.T) {
 		t.Fatalf("create task: %v", err)
 	}
 	actorChat := chatID
-	spy := &spySwarmDispatcher{}
 	service := &channels.SwarmWorkspace{Pool: pool, Objects: s3.NewMemoryStore()}
 	h := mcptools.NewHandler(mcptools.Deps{
 		SwarmWorkspace: service,
@@ -75,7 +74,7 @@ func TestSwarmFiles(t *testing.T) {
 				Label:        "Alice",
 			}, nil
 		}),
-	}).WithChannelTasks(chStore).WithTaskSwarm(chStore, spy)
+	}).WithChannelTasks(chStore).WithSwarmRuntime(chStore, nil)
 
 	callRPC := func(method string, params any) map[string]any {
 		t.Helper()
@@ -94,17 +93,22 @@ func TestSwarmFiles(t *testing.T) {
 		return out
 	}
 
-	team, sw, instance, peer, direct := crypto.UUIDv7(), crypto.UUIDv7(), crypto.UUIDv7(), crypto.UUIDv7(), crypto.UUIDv7()
+	team, sw, directInst, peer, direct := crypto.UUIDv7(), crypto.UUIDv7(), crypto.UUIDv7(), crypto.UUIDv7(), crypto.UUIDv7()
 	mustExec("INSERT INTO teams(id,org_id,name) VALUES($1,$2,'Example')", team, orgID)
 	mustExec("INSERT INTO team_members(team_id,user_id) VALUES($1,$2)", team, aliceID)
 	mustExec("INSERT INTO agent_swarms(id,org_id,team_id,slug,label) VALUES($1,$2,$3,'pair','Pair')", sw, orgID, team)
-	mustExec("UPDATE channel_tasks SET assignee_type='swarm',assignee_id=$2,swarm_instance_slug='pair-1' WHERE id=$1", task.ID, sw)
 	for _, id := range []string{peer, direct} {
 		mustExec("INSERT INTO chats (id,org_id,user_id,title) VALUES($1,$2,$3,'Peer')", id, orgID, aliceID)
 	}
-	mustExec("INSERT INTO task_swarm_members(org_id,task_id,profile_id,chat_id,handle,status) VALUES($1,$2,$3,$4,'a','working'),($1,$2,$3,$5,'b','working')", orgID, task.ID, profileID, chatID, peer)
-	mustExec("INSERT INTO swarm_instances(id,swarm_id,team_id,slug,instructions,machine_pool,task_id) VALUES($1,$2,$3,'pair-2','','',$4)", instance, sw, team, task.ID)
-	mustExec("INSERT INTO swarm_peers(instance_id,profile_id,chat_id,handle,running) VALUES($1,$2,$3,'c',true)", instance, profileID, direct)
+	mustExec("UPDATE channel_tasks SET assignee_type='swarm',assignee_id=$2,swarm_instance_slug='pair-1' WHERE id=$1", task.ID, sw)
+	var taskInst string
+	if err := pool.QueryRow(ctx, "SELECT swarm_instance_id::text FROM channel_tasks WHERE id=$1", task.ID).Scan(&taskInst); err != nil {
+		t.Fatalf("read task swarm_instance_id: %v", err)
+	}
+	mustExec("INSERT INTO swarm_peers(id,instance_id,profile_id,chat_id,handle,status,running) VALUES($1,$2,$3,$4,'a','working',true),($5,$2,$3,$6,'b','working',true)", crypto.UUIDv7(), taskInst, profileID, chatID, crypto.UUIDv7(), peer)
+	mustExec("INSERT INTO swarm_instances(id,org_id,swarm_id,team_id,slug,instructions,machine_pool,task_id,assigned) VALUES($1,$2,$3,$4,'pair-2','','',$5,false)", directInst, orgID, sw, team, task.ID)
+	mustExec("INSERT INTO swarm_peers(id,instance_id,profile_id,chat_id,handle,status,running) VALUES($1,$2,$3,$4,'c','working',true)", crypto.UUIDv7(), directInst, profileID, direct)
+
 	call := func(ok bool, args map[string]any) map[string]any {
 		t.Helper()
 		result := callRPC("tools/call", map[string]any{"name": "swarm_files", "arguments": args})["result"].(map[string]any)
@@ -145,15 +149,11 @@ func TestSwarmFiles(t *testing.T) {
 			t.Fatal(rr.Code, rr.Body.String())
 		}
 	}
-	state, err := chStore.GetTaskSwarm(ctx, orgID, aliceID, false, task.ID)
-	if err != nil || !strings.Contains(string(state.Workspace), "plan.md") || !strings.Contains(string(state.Workspace), "independent result") {
-		t.Fatal(err, string(state.Workspace))
+	state, err := chStore.GetTaskSwarmInstance(ctx, orgID, aliceID, false, task.ID, channels.SwarmPeerQuery{IncludeDormant: true})
+	if err != nil || state == nil || !strings.Contains(string(state.Workspace), "plan.md") || !strings.Contains(string(state.Workspace), "independent result") {
+		t.Fatal(err, state)
 	}
-	var manifest struct{ ID string }
-	if err := json.Unmarshal(state.Workspace, &manifest); err != nil {
-		t.Fatal(err)
-	}
-	checkFile(manifest.ID, 200)
+	checkFile(taskInst, 200)
 	actorChat = peer
 	if got := call(true, read); got["content"] != "test" || got["revision"] != first["revision"] {
 		t.Fatal(got)
@@ -184,20 +184,20 @@ func TestSwarmFiles(t *testing.T) {
 	if _, err := service.Apply(ctx, orgID, aliceID, peer, crypto.UUIDv7(), gitmemory.Request{Action: "list"}); err == nil {
 		t.Fatal("accepted wrong profile")
 	}
-	mustExec("UPDATE task_swarm_members SET status='paused' WHERE chat_id=$1", peer)
+	mustExec("UPDATE swarm_peers SET status='paused', running=false WHERE chat_id=$1", peer)
 	call(false, read)
 	actorChat = direct
 	call(false, read)
 	call(true, write)
-	checkFile(instance, 200)
+	checkFile(directInst, 200)
 	mustExec("DELETE FROM team_members WHERE team_id=$1", team)
-	checkFile(instance, 403)
+	checkFile(directInst, 403)
 	call(false, read)
 	actorChat = chatID
-	mustExec("UPDATE channel_tasks SET swarm_instance_slug='pair-3' WHERE id=$1", task.ID)
+	mustExec("UPDATE channel_tasks SET swarm_instance_id=NULL, swarm_instance_slug='' WHERE id=$1", task.ID)
 	call(false, read)
-	if topic(chatID, "list") != "[]" {
-		t.Fatal("old channels visible after reassignment")
+	if _, err := service.Channel(ctx, orgID, aliceID, chatID, profileID, "list", "", "", ""); err == nil {
+		t.Fatal("old peer channel access survived task unassignment")
 	}
 	if err := service.Collect(ctx); err != nil {
 		t.Fatal(err)
