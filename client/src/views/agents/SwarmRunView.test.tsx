@@ -1,5 +1,6 @@
+import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import { exchanges, excerpt, resolveView } from "./SwarmRunView";
+import { exchanges, excerpt, resolveView, SwarmRunView } from "./SwarmRunView";
 it("keeps human requests and broadcasts visible between directed exchanges", () => {
   const peer = {
     id: "1",
@@ -19,4 +20,21 @@ it("uses the brief on entry and folds code in previews", () => {
   expect(resolveView("unknown")).toBe("brief");
   expect(resolveView("timeline")).toBe("timeline");
   expect(excerpt("Test\n```json\n{}\n``` done")).toBe("Test [code] done");
+});
+
+it.each(["brief", "team", "timeline"] as const)("allows mobile swipes in %s", (view) => {
+  const html = renderToStaticMarkup(
+    <SwarmRunView
+      view={view}
+      peers={[]}
+      posts={[]}
+      display={(h) => h}
+      members={[]}
+      composerHeight={80}
+      mention={() => {}}
+      change={() => {}}
+      onTask={() => {}}
+    />,
+  );
+  expect(html).toMatch(/^<div [^>]*data-scrollable/);
 });

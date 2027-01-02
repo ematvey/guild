@@ -88,7 +88,11 @@ function FileBody({ id, file }: { id: string; file: SwarmWorkspace["files"][numb
       live = false;
     };
   }, [id, file.path, file.revision]);
-  return <pre className="max-h-80 overflow-auto whitespace-pre-wrap py-3 text-xs">{text}</pre>;
+  return (
+    <pre data-scrollable className="max-h-80 overflow-auto whitespace-pre-wrap py-3 text-xs">
+      {text}
+    </pre>
+  );
 }
 function FileRow({ id, file }: { id: string; file: SwarmWorkspace["files"][number] }) {
   const [open, setOpen] = useState(false);
@@ -220,6 +224,7 @@ export function SwarmRunView(props: Props) {
   const team = view === "team";
   return (
     <div
+      data-scrollable
       className="@container min-h-0 flex-1 overflow-y-auto overscroll-contain"
       style={{ paddingBottom: composerHeight + 20 }}
     >
