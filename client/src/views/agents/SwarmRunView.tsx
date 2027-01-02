@@ -116,7 +116,7 @@ function FileBody({
       {result?.history?.length ? (
         <select
           aria-label="File revision"
-          className="w-full bg-background text-xs text-muted-foreground"
+          className="w-full bg-transparent text-xs text-muted-foreground"
           value={revision}
           onChange={(e) => select(e.target.value)}
         >
@@ -129,7 +129,7 @@ function FileBody({
       ) : null}
       <pre
         data-scrollable
-        className="overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg bg-muted/40 p-3 text-xs leading-relaxed"
+        className="overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] border-t border-border/60 pt-3 text-xs leading-relaxed"
       >
         {result === null ? "File unavailable" : (result?.content ?? "Opening file…")}
       </pre>
@@ -221,15 +221,13 @@ export function SwarmRunView(props: Props) {
               ›
             </span>
           </div>
-          <p className="mt-1 max-h-[3em] overflow-hidden leading-normal group-open:hidden [mask-image:linear-gradient(black_72%,transparent_110%)]">
-            {excerpt(p.body)}
-          </p>
+          <p className="mt-1 max-h-[3em] overflow-hidden leading-normal group-open:hidden">{excerpt(p.body)}</p>
         </summary>
         <ChannelMessageBody body={p.body} members={members} onMention={mention} onOpenTask={onTask} />
       </details>
     );
   }
-  function lane({ handle: h, working }: Peer, compact = false) {
+  function lane({ handle: h, working }: Peer, compact = false, stacked = false) {
     const m = roster?.members.find((m) => m.handle === h);
     const latest = byAuthor.get(h)?.at(-1);
     const published = files.find((f) => f.author.replace(/^@/, "") === h);
@@ -253,7 +251,15 @@ export function SwarmRunView(props: Props) {
         </div>
       );
     return (
-      <section key={h} className="min-w-0 flex-[1_0_12rem] border-t-2 py-1" style={{ borderColor: color(h) }}>
+      <section
+        key={h}
+        className={
+          stacked
+            ? "min-w-0 border-b border-border/60 py-3 first:pt-0 last:border-0"
+            : "min-w-0 flex-[1_0_12rem] border-t-2 py-1"
+        }
+        style={stacked ? undefined : { borderColor: color(h) }}
+      >
         <div className="flex items-center justify-between gap-2">
           {name}
           <button
@@ -272,7 +278,7 @@ export function SwarmRunView(props: Props) {
           {m && ` · ${countLabel(m.turn_count, "turn")}`}
           {latest && ` · ${clock(latest.created_at)}`}
         </div>
-        <div className="my-1 max-h-[3em] overflow-hidden text-xs leading-normal [overflow-wrap:anywhere] [mask-image:linear-gradient(black_80%,transparent)]">
+        <div className="my-1 max-h-[3em] overflow-hidden text-xs leading-normal [overflow-wrap:anywhere]">
           {latest ? excerpt(latest.body) : published ? "Shared a file" : "No shared messages"}
         </div>
         {published && (
@@ -446,7 +452,7 @@ export function SwarmRunView(props: Props) {
             {(byAuthor.get(key) ?? []).slice().reverse().map(update)}
           </>
         ) : (
-          peers.map((p) => lane(p))
+          peers.map((p) => lane(p, false, true))
         ))}
       {tab === "topics" &&
         (!topics.size ? (
@@ -525,7 +531,7 @@ export function SwarmRunView(props: Props) {
           {tab !== "closed" && (
             <aside
               aria-label="Swarm inspector"
-              className={`relative min-h-0 w-full shrink-0 flex-col border-border bg-muted/10 @3xl:flex @3xl:max-w-[60%] @3xl:border-l @3xl:w-[var(--inspector)] ${inspectorOpen ? "flex" : "hidden"}`}
+              className={`relative min-h-0 w-full shrink-0 flex-col border-border bg-background @3xl:flex @3xl:max-w-[60%] @3xl:border-l @3xl:w-[var(--inspector)] ${inspectorOpen ? "flex" : "hidden"}`}
               style={{ "--inspector": expanded ? "58%" : `${resize.width}px` } as CSSProperties}
             >
               {!expanded && (

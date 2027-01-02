@@ -307,86 +307,85 @@ export function SwarmConversation({
     </ChatTranscript>
   );
   const composerPane = (
-    <div className={`absolute inset-x-0 bottom-0 ${CHAT_COLUMN_CLASS}`}>
-      <EntityComposer
-        composerRef={composer}
-        scopeKey={"swarm:" + (task?.id ?? instance?.id ?? swarm?.id)}
-        channelId={linked?.channel_id ?? null}
-        enableAttachments
-        floatingRef={scroll.setComposerEl}
-        addMenuItems={
-          active ? (
-            <DropdownMenuItem onSelect={() => setOpen(true)}>
-              <Icon icon={UserGroupIcon} aria-hidden="true" />
-              Participants
-            </DropdownMenuItem>
-          ) : undefined
-        }
-        variant="floating"
-        placeholder={active ? "Message swarm…" : "What should the team work on?"}
-        ariaLabel="Message swarm"
-        sendAriaLabel={active ? "Send" : "Start swarm"}
-        extraMentionCandidates={peers.map((p) => ({
-          id: p.handle,
-          handle: p.handle,
-          secondary: p.working ? "Working" : "Idle",
-        }))}
-        onMembersChange={setMembers}
-        onSend={send}
-        onSendError={failed}
-        headerSlot={
-          !task && (!instance || linking) ? (
-            <select
-              aria-label="Link task"
-              className="mb-1 max-w-full bg-background py-1 text-xs text-muted-foreground"
-              value={taskId}
-              onChange={(e) => setTaskId(e.target.value)}
-            >
-              <option value="">Link task (optional)</option>
-              {tasks.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.task_key} {t.title}
-                </option>
-              ))}
-            </select>
-          ) : active ? (
-            (draft, replace) => {
-              const { handles } = swarmDraftRecipients(draft);
-              const addressed = peers.filter((p) => handles.has(p.handle.toLowerCase()));
-              const without = (remove: string[]) => swarmDraftRecipients(draft, remove).text;
-              return (
-                <div
-                  data-scrollable
-                  className="mb-1 flex items-center gap-3 overflow-x-auto whitespace-nowrap text-xs text-muted-foreground"
+    <EntityComposer
+      floatingColumnClassName={CHAT_COLUMN_CLASS}
+      composerRef={composer}
+      scopeKey={"swarm:" + (task?.id ?? instance?.id ?? swarm?.id)}
+      channelId={linked?.channel_id ?? null}
+      enableAttachments
+      floatingRef={scroll.setComposerEl}
+      addMenuItems={
+        active ? (
+          <DropdownMenuItem onSelect={() => setOpen(true)}>
+            <Icon icon={UserGroupIcon} aria-hidden="true" />
+            Participants
+          </DropdownMenuItem>
+        ) : undefined
+      }
+      variant="floating"
+      placeholder={active ? "Message swarm…" : "What should the team work on?"}
+      ariaLabel="Message swarm"
+      sendAriaLabel={active ? "Send" : "Start swarm"}
+      extraMentionCandidates={peers.map((p) => ({
+        id: p.handle,
+        handle: p.handle,
+        secondary: p.working ? "Working" : "Idle",
+      }))}
+      onMembersChange={setMembers}
+      onSend={send}
+      onSendError={failed}
+      headerSlot={
+        !task && (!instance || linking) ? (
+          <select
+            aria-label="Link task"
+            className="mb-1 max-w-full bg-background py-1 text-xs text-muted-foreground"
+            value={taskId}
+            onChange={(e) => setTaskId(e.target.value)}
+          >
+            <option value="">Link task (optional)</option>
+            {tasks.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.task_key} {t.title}
+              </option>
+            ))}
+          </select>
+        ) : active ? (
+          (draft, replace) => {
+            const { handles } = swarmDraftRecipients(draft);
+            const addressed = peers.filter((p) => handles.has(p.handle.toLowerCase()));
+            const without = (remove: string[]) => swarmDraftRecipients(draft, remove).text;
+            return (
+              <div
+                data-scrollable
+                className="mb-1 flex items-center gap-3 overflow-x-auto whitespace-nowrap text-xs text-muted-foreground"
+              >
+                <button
+                  type="button"
+                  aria-pressed={!addressed.length}
+                  className="py-1 aria-pressed:text-foreground aria-pressed:underline underline-offset-4"
+                  onClick={() => replace(without(addressed.map((p) => p.handle.toLowerCase())))}
                 >
+                  Everyone
+                </button>
+                {peers.map((p) => (
                   <button
+                    key={p.handle}
                     type="button"
-                    aria-pressed={!addressed.length}
-                    className="py-1 aria-pressed:text-foreground aria-pressed:underline underline-offset-4"
-                    onClick={() => replace(without(addressed.map((p) => p.handle.toLowerCase())))}
+                    aria-pressed={addressed.includes(p)}
+                    className="py-1 aria-pressed:text-blue-500 aria-pressed:underline underline-offset-4"
+                    onClick={() =>
+                      replace(addressed.includes(p) ? without([p.handle.toLowerCase()]) : `@${p.handle} ${draft}`)
+                    }
                   >
-                    Everyone
+                    @{displayHandle(p.handle)}
                   </button>
-                  {peers.map((p) => (
-                    <button
-                      key={p.handle}
-                      type="button"
-                      aria-pressed={addressed.includes(p)}
-                      className="py-1 aria-pressed:text-blue-500 aria-pressed:underline underline-offset-4"
-                      onClick={() =>
-                        replace(addressed.includes(p) ? without([p.handle.toLowerCase()]) : `@${p.handle} ${draft}`)
-                      }
-                    >
-                      @{displayHandle(p.handle)}
-                    </button>
-                  ))}
-                </div>
-              );
-            }
-          ) : undefined
-        }
-      />
-    </div>
+                ))}
+              </div>
+            );
+          }
+        ) : undefined
+      }
+    />
   );
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -601,7 +600,7 @@ function SwarmMessagePreview({ children, onToggle }: { children: ReactNode; onTo
     <div>
       <div
         id={id}
-        className={clipped ? "relative max-h-[8lh] overflow-clip text-base" : "text-base"}
+        className={clipped ? "max-h-[8lh] overflow-clip text-base" : "text-base"}
         onFocusCapture={() => {
           if (clipped) setExpanded(true);
         }}
@@ -609,12 +608,6 @@ function SwarmMessagePreview({ children, onToggle }: { children: ReactNode; onTo
         <div ref={body} className="flow-root">
           {children}
         </div>
-        {clipped && (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-background"
-          />
-        )}
       </div>
       {long && (
         <Button

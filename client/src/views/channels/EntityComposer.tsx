@@ -81,6 +81,7 @@ export interface EntityComposerProps {
   /** Receives loaded mention people so callers do not need a duplicate fetch. */
   onMembersChange?: (members: ChannelMember[]) => void;
   addMenuItems?: ReactNode;
+  floatingColumnClassName?: string;
   floatingRef?: (node: HTMLDivElement | null) => void;
   composerRef?: RefObject<EntityComposerHandle | null>;
 }
@@ -102,6 +103,7 @@ export function EntityComposer({
   onSendError,
   onMembersChange,
   composerRef,
+  floatingColumnClassName,
   floatingRef,
   addMenuItems,
 }: EntityComposerProps) {
@@ -548,9 +550,9 @@ export function EntityComposer({
     return (
       <div
         ref={floatingRef}
-        className="pointer-events-none absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-background via-background/95 to-transparent px-4 pt-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6"
+        className={`pointer-events-none absolute inset-x-0 bottom-0 z-30 pt-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] ${headerSlot ? "bg-[linear-gradient(to_bottom,transparent,var(--background)_1.5rem)]" : "bg-gradient-to-t from-background via-background/95 to-transparent"}`}
       >
-        {innerContent}
+        <div className={`px-4 sm:px-6 ${floatingColumnClassName ?? ""}`}>{innerContent}</div>
       </div>
     );
   }
