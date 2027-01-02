@@ -170,10 +170,15 @@ func (s *Store) ReadProfileMemoryGit(ctx context.Context, orgID, profileID, rawP
 	return result, err
 }
 
+var logSanitizer = strings.NewReplacer("\r", "", "\n", " ")
+
 func (s *Store) bestEffortCommitProfileMemoryGit(ctx context.Context, orgID, profileID, author, message string, upserts map[string]string, deletes []string) string {
 	rev, err := s.commitProfileMemoryGit(ctx, orgID, profileID, author, message, upserts, deletes)
 	if err != nil {
-		slog.Warn("commit profile git memory failed", "profile_id", profileID, "err", err)
+		slog.Warn("commit profile git memory failed",
+			"profile_id", logSanitizer.Replace(profileID),
+			"err", logSanitizer.Replace(err.Error()),
+		)
 		return ""
 	}
 	return rev
