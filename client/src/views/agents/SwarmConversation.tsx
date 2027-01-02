@@ -581,26 +581,45 @@ export function SwarmConversation({
   );
 }
 
+// Markdown paragraphs, list items and code have different line heights.
+// Keep a collapsed preview from cutting through a line at its lower edge.
+function previewHeight(body: HTMLElement) {
+  const limit = parseFloat(getComputedStyle(body).lineHeight) * 8;
+  if (body.scrollHeight <= limit + 1) return undefined;
+  const top = body.getBoundingClientRect().top;
+  const range = document.createRange();
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    range.selectNodeContents(walker.currentNode);
+    for (const rect of range.getClientRects()) {
+      if (rect.bottom <= top + limit) continue;
+      return Math.min(limit, Math.floor(rect.top - top));
+    }
+  }
+  return limit;
+}
+
 function SwarmMessagePreview({ children, onToggle }: { children: ReactNode; onToggle: () => void }) {
   const id = useId();
   const body = useRef<HTMLDivElement>(null);
-  const [long, setLong] = useState(false);
+  const [height, setHeight] = useState<number>();
   const [expanded, setExpanded] = useState(false);
   useLayoutEffect(() => {
     const node = body.current;
     if (!node) return;
-    const measure = () => setLong(node.scrollHeight > parseFloat(getComputedStyle(node).lineHeight) * 8 + 1);
+    const measure = () => setHeight(previewHeight(node));
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
-  const clipped = long && !expanded;
+  const clipped = height !== undefined && !expanded;
   return (
     <div>
       <div
         id={id}
-        className={clipped ? "max-h-[8lh] overflow-clip text-base" : "text-base"}
+        className={clipped ? "overflow-clip text-base" : "text-base"}
+        style={clipped ? { maxHeight: height } : undefined}
         onFocusCapture={() => {
           if (clipped) setExpanded(true);
         }}
@@ -609,7 +628,7 @@ function SwarmMessagePreview({ children, onToggle }: { children: ReactNode; onTo
           {children}
         </div>
       </div>
-      {long && (
+      {height !== undefined && (
         <Button
           type="button"
           variant="ghost"
