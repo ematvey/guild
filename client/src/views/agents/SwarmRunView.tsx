@@ -1,5 +1,5 @@
 import { ResizeHandle, useResizableWidth } from "../../components/ResizeHandle";
-import { useEffect, useRef, useState, type ReactNode, type CSSProperties } from "react";
+import { useId, useEffect, useRef, useState, type ReactNode, type CSSProperties } from "react";
 import { FadeText } from "@guild/ui/components/fade-text";
 import type { ChannelTask, TaskComment, TaskSwarmState } from "../../lib/api/channel-tasks";
 import type { SwarmWorkspace } from "../../lib/api/swarms";
@@ -50,6 +50,42 @@ type Props = {
 };
 const clock = (stamp: string) => new Date(stamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const label = "text-xs font-medium text-muted-foreground";
+function FoldedMessage({
+  children,
+  body,
+  members,
+  mention,
+  onTask,
+}: Pick<Props, "members" | "mention" | "onTask"> & { children: ReactNode; body: string }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return (
+    <div className="relative min-w-0 border-b border-border/50 py-3">
+      <button
+        type="button"
+        className="flex w-full items-baseline gap-2 text-left text-xs aria-[expanded=false]:after:absolute aria-[expanded=false]:after:inset-0 aria-[expanded=false]:after:z-10"
+        aria-expanded={open}
+        aria-controls={id}
+        aria-description={open ? undefined : excerpt(body)}
+        onClick={() => setOpen(!open)}
+      >
+        {children}
+        <span aria-hidden className={open ? "rotate-90 text-muted-foreground" : "text-muted-foreground"}>
+          ›
+        </span>
+      </button>
+      <div id={id} inert={!open} className="mt-1">
+        <ChannelMessageBody
+          body={body}
+          members={members}
+          onMention={mention}
+          onOpenTask={onTask}
+          className={`[&>:first-child]:mt-0 [&>:last-child]:mb-0 ${open ? "" : "max-h-[2lh] overflow-clip"}`}
+        />
+      </div>
+    </div>
+  );
+}
 export function exchanges(posts: Post[]) {
   const groups: Post[][] = [];
   for (const p of posts) {
@@ -207,24 +243,15 @@ export function SwarmRunView(props: Props) {
   function update(p: Post) {
     const h = p.sender_handle;
     return (
-      <details key={p.id} className="group min-w-0 border-b border-border/50 py-3">
-        <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden">
-          <div className="flex items-baseline gap-2 text-xs">
-            <span className="font-semibold" style={{ color: h ? color(h) : undefined }}>
-              {h ? display(h) : p.author_label}
-            </span>
-            <FadeText className="min-w-0 flex-1 text-muted-foreground">
-              {p.addressed_handles?.length ? `→ ${p.addressed_handles.map(display).join(", ")}` : "Everyone"}
-            </FadeText>
-            <time className="shrink-0 tabular-nums text-muted-foreground">{clock(p.created_at)}</time>
-            <span aria-hidden className="text-muted-foreground group-open:rotate-90">
-              ›
-            </span>
-          </div>
-          <p className="mt-1 max-h-[3em] overflow-hidden leading-normal group-open:hidden">{excerpt(p.body)}</p>
-        </summary>
-        <ChannelMessageBody body={p.body} members={members} onMention={mention} onOpenTask={onTask} />
-      </details>
+      <FoldedMessage key={p.id} body={p.body} members={members} mention={mention} onTask={onTask}>
+        <span className="font-semibold" style={{ color: h ? color(h) : undefined }}>
+          {h ? display(h) : p.author_label}
+        </span>
+        <FadeText className="min-w-0 flex-1 text-muted-foreground">
+          {p.addressed_handles?.length ? `→ ${p.addressed_handles.map(display).join(", ")}` : "Everyone"}
+        </FadeText>
+        <time className="shrink-0 tabular-nums text-muted-foreground">{clock(p.created_at)}</time>
+      </FoldedMessage>
     );
   }
   function lane({ handle: h, working }: Peer, compact = false, stacked = false) {
@@ -465,13 +492,10 @@ export function SwarmRunView(props: Props) {
               </button>
               {key === name &&
                 items.map((p, i) => (
-                  <details className="mt-2" key={p.time + i}>
-                    <summary className="cursor-pointer text-xs">
-                      {p.author} · {clock(p.time)}
-                      <FadeText>{excerpt(p.body)}</FadeText>
-                    </summary>
-                    <p className="whitespace-pre-wrap py-2">{p.body}</p>
-                  </details>
+                  <FoldedMessage key={p.time + i} body={p.body} members={members} mention={mention} onTask={onTask}>
+                    <FadeText className="min-w-0 flex-1">{p.author}</FadeText>
+                    <time className="shrink-0 tabular-nums text-muted-foreground">{clock(p.time)}</time>
+                  </FoldedMessage>
                 ))}
             </section>
           ))
