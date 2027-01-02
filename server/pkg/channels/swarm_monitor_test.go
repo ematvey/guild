@@ -2,7 +2,6 @@ package channels_test
 
 import (
 	"context"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -404,7 +403,7 @@ func TestRecoverCompletedHostedTurnWithPendingWakeup(t *testing.T) {
 	}
 }
 
-func TestHostedTurnProbingAndPingPongAdvisory(t *testing.T) {
+func TestHostedTurnProbing(t *testing.T) {
 	s, org, user, profile, _, _, exec := setupSwarmsFixture(t)
 	ctx := context.Background()
 	check := func(err error) {
@@ -437,19 +436,6 @@ func TestHostedTurnProbingAndPingPongAdvisory(t *testing.T) {
 		VALUES ($1,$2,$3,$4,jsonb_build_object('metadata',jsonb_build_object('swarm_instance_id',$5::text,'swarm_peer_id',$6::text,'swarm_turn_count','1')), '{}','running')`,
 		runID, org, user, activeChat, instID, peerA.ID)
 
-	// Insert 6 alternating room posts between peer-a and peer-b with no file updates.
-	for i := 0; i < 6; i++ {
-		sender := "peer-a"
-		target := "peer-b"
-		if i%2 == 1 {
-			sender = "peer-b"
-			target = "peer-a"
-		}
-		exec(`INSERT INTO swarm_posts(instance_id, author, sender_handle, addressed_handles, body)
-			VALUES ($1, $2, $3, ARRAY[$4::text], $5)`,
-			instID, "@"+sender, sender, target, "ping-pong message")
-	}
-
 	futureNow := time.Now().UTC().Add(5 * time.Minute)
 	prober := channels.NewMachineTelemetryRunProber(nil, nil).
 		WithHostedTurnLookup(s).
@@ -458,7 +444,6 @@ func TestHostedTurnProbingAndPingPongAdvisory(t *testing.T) {
 	disp := &recordingSwarmWakeDispatcher{}
 	mon := channels.NewSwarmMonitor(s, prober, disp, nil).
 		WithGraceWindow(90 * time.Second).
-		WithPingPongThreshold(6).
 		WithClock(func() time.Time { return futureNow })
 
 	reaped, err := mon.SweepOnce(ctx)
@@ -479,30 +464,9 @@ func TestHostedTurnProbingAndPingPongAdvisory(t *testing.T) {
 	if byHandle["peer-b"].Status != channels.SwarmStatusFailed || byHandle["peer-b"].StatusReason != "hosted turn missing from runtime" {
 		t.Fatalf("expected orphaned hosted peer-b to fail with hosted turn reason, got %+v", byHandle["peer-b"])
 	}
-
-	// Verify exactly one non-destructive ping-pong advisory was posted.
-	advisories := 0
 	for _, post := range inst.Posts {
-		if post.Author == "Swarm monitor" && strings.Contains(post.Body, "[Swarm advisory]") {
-			advisories++
+		if post.Author == "Swarm monitor" {
+			t.Fatalf("expected no synthetic heuristic monitor posts, got %+v", post)
 		}
-	}
-	if advisories != 1 {
-		t.Fatalf("expected 1 ping-pong advisory post, got %d (posts=%+v)", advisories, inst.Posts)
-	}
-
-	// Second sweep must not duplicate the advisory because the advisory breaks the agent-only streak.
-	_, err = mon.SweepOnce(ctx)
-	check(err)
-	inst2, err := s.GetSwarmInstance(ctx, org, user, true, instID, channels.SwarmPeerQuery{IncludeDormant: true})
-	check(err)
-	advisories2 := 0
-	for _, post := range inst2.Posts {
-		if post.Author == "Swarm monitor" && strings.Contains(post.Body, "[Swarm advisory]") {
-			advisories2++
-		}
-	}
-	if advisories2 != 1 {
-		t.Fatalf("expected advisory not to duplicate on second sweep, got %d", advisories2)
 	}
 }

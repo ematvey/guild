@@ -13,10 +13,10 @@ function makeTask(over: Partial<ChannelTask> = {}): ChannelTask {
     title: "Benchmark memory footprints",
     description: "",
     status: "in_progress",
-    assignee_type: "swarm",
-    assignee_id: "swarm-1",
-    assignee_label: "Research Swarm",
-    swarm_instance_slug: "research-swarm-3",
+    assignee_type: "profile",
+    assignee_id: "prof-1",
+    assignee_label: "Research Lead",
+    swarm_instance_slug: "",
     claimed_by_type: null,
     claimed_by_id: null,
     claimed_by_label: "",
@@ -110,8 +110,8 @@ describe("buildThreadProvenance", () => {
         channelId: "ch-1",
         projectId: null,
       },
+      swarm: null,
       ancestors: [
-        { chatId: "", label: "research-swarm-3" },
         { chatId: "root-chat", label: "Research Swarm" },
         { chatId: "lead-chat", label: "research-lead-4" },
       ],
@@ -130,20 +130,33 @@ describe("buildThreadProvenance", () => {
 
     expect(prov?.currentLabel).toBe("research-lead-4");
     expect(prov?.subtitle).toBeNull();
-    expect(prov?.ancestors).toEqual([
-      { chatId: "", label: "research-swarm-3" },
-      { chatId: "root-chat", label: "Research Swarm" },
-    ]);
+    expect(prov?.ancestors).toEqual([{ chatId: "root-chat", label: "Research Swarm" }]);
   });
 
-  it("separates non-clickable swarmSlug container segment from Lead handle and distinct subtitle", () => {
+  it("roots swarm-linked threads directly at the clickable swarm without nesting under board/task", () => {
+    const swarmTask = makeTask({
+      board_id: "board-res",
+      assignee_type: "swarm",
+      assignee_id: "swarm-1",
+      assignee_label: "Research Swarm",
+      swarm_instance_id: "inst-3",
+      swarm_instance_slug: "research-swarm-3",
+    });
     const withDistinct = buildThreadProvenance({
       chatId: "root-chat",
       title: "research-lead-1 · Q3 revenue analysis",
       childTree: null,
-      tasks: [makeTask()],
+      tasks: [swarmTask],
+      boards: [{ id: "board-res", board_key: "RES", name: "Research" }],
     });
-    expect(withDistinct?.ancestors).toEqual([{ chatId: "", label: "research-swarm-3" }]);
+    expect(withDistinct?.board).toBeNull();
+    expect(withDistinct?.task).toBeNull();
+    expect(withDistinct?.swarm).toEqual({
+      id: "inst-3",
+      slug: "research-swarm-3",
+      label: "research-swarm-3",
+    });
+    expect(withDistinct?.ancestors).toEqual([]);
     expect(withDistinct?.currentLabel).toBe("research-lead-1");
     expect(withDistinct?.subtitle).toBe("Q3 revenue analysis");
 
@@ -151,9 +164,9 @@ describe("buildThreadProvenance", () => {
       chatId: "root-chat",
       title: "research-lead-1 · Research Swarm",
       childTree: null,
-      tasks: [makeTask()],
+      tasks: [swarmTask],
     });
-    expect(withGeneric?.ancestors).toEqual([{ chatId: "", label: "research-swarm-3" }]);
+    expect(withGeneric?.ancestors).toEqual([]);
     expect(withGeneric?.currentLabel).toBe("research-lead-1");
     expect(withGeneric?.subtitle).toBeNull();
   });
@@ -170,7 +183,7 @@ describe("buildThreadProvenance", () => {
 });
 
 describe("provenanceFromServer", () => {
-  it("maps board, task, ancestors, and current node from server response", () => {
+  it("maps clickable swarm root without nesting under board or task", () => {
     const prov = provenanceFromServer({
       board: { id: "board-1", board_key: "RES", name: "Research" },
       task: {
@@ -182,8 +195,35 @@ describe("provenanceFromServer", () => {
         channel_id: null,
         project_id: null,
       },
+      swarm: { id: "inst-4", slug: "research-swarm-4", label: "Research Swarm" },
       swarm_instance_slug: "research-swarm-4",
-      ancestors: [{ id: "lead-chat", label: "research-swarm-4" }],
+      ancestors: [{ id: "worker-chat", label: "fm-implementer-2" }],
+      current: { id: "sub-chat", label: "code-reviewer-1", subtitle: "Review diff" },
+    });
+
+    expect(prov).toEqual({
+      board: null,
+      task: null,
+      swarm: { id: "inst-4", slug: "research-swarm-4", label: "Research Swarm" },
+      ancestors: [{ chatId: "worker-chat", label: "fm-implementer-2" }],
+      currentLabel: "code-reviewer-1",
+      subtitle: "Review diff",
+    });
+  });
+
+  it("maps board, task, ancestors, and current node for non-swarm task threads", () => {
+    const prov = provenanceFromServer({
+      board: { id: "board-1", board_key: "RES", name: "Research" },
+      task: {
+        id: "task-1",
+        task_key: "RES-1",
+        task_number: 1,
+        title: "Benchmark memory footprints",
+        board_id: "board-1",
+        channel_id: null,
+        project_id: null,
+      },
+      ancestors: [{ id: "lead-chat", label: "research-lead-1" }],
       current: { id: "worker-chat", label: "fm-implementer-2", subtitle: "Implement provenance" },
     });
 
@@ -197,7 +237,8 @@ describe("provenanceFromServer", () => {
         channelId: null,
         projectId: null,
       },
-      ancestors: [{ chatId: "lead-chat", label: "research-swarm-4" }],
+      swarm: null,
+      ancestors: [{ chatId: "lead-chat", label: "research-lead-1" }],
       currentLabel: "fm-implementer-2",
       subtitle: "Implement provenance",
     });

@@ -34,6 +34,13 @@ type ProvenanceTask struct {
 	ProjectID  *string `json:"project_id,omitempty"`
 }
 
+// ProvenanceSwarm identifies the Swarm instance owning a peer thread or its ancestor chain.
+type ProvenanceSwarm struct {
+	ID    string `json:"id"`
+	Slug  string `json:"slug"`
+	Label string `json:"label,omitempty"`
+}
+
 // ProvenanceNode is one breadcrumb segment (an ancestor or the current thread).
 type ProvenanceNode struct {
 	ID       string `json:"id"`
@@ -45,6 +52,7 @@ type ProvenanceNode struct {
 type ChatProvenance struct {
 	Board             *ProvenanceBoard `json:"board,omitempty"`
 	Task              *ProvenanceTask  `json:"task,omitempty"`
+	Swarm             *ProvenanceSwarm `json:"swarm,omitempty"`
 	SwarmInstanceSlug string           `json:"swarm_instance_slug,omitempty"`
 	Ancestors         []ProvenanceNode `json:"ancestors"`
 	Current           ProvenanceNode   `json:"current"`
@@ -60,11 +68,13 @@ type chatChainRow struct {
 }
 
 type swarmMemberMatch struct {
-	TaskID            string
-	SwarmInstanceSlug string
-	ChatID            string
-	Handle            string
-	ChatTitle         string
+	InstanceID         string
+	TaskID             string
+	SwarmInstanceSlug  string
+	SwarmInstanceLabel string
+	ChatID             string
+	Handle             string
+	ChatTitle          string
 }
 
 type taskMatch struct {
@@ -154,12 +164,13 @@ func (s *Store) GetChatProvenance(ctx context.Context, orgID, chatID string) (*C
 	chainIDs = append(chainIDs, currentChat.ID)
 
 	// 2. Look up swarm_peers matching chat_id = ANY(chainIDs).
+	// A Swarm is a primary entity; peer threads and their native subagents root
+	// at the Swarm instance rather than nesting under a Board or Task.
 	tsmByChat := make(map[string]swarmMemberMatch)
-	tsmTaskIDs := make([]string, 0)
-	tsmTaskSeen := make(map[string]bool)
+	var matchedSwarm *ProvenanceSwarm
 	tsmRows, err := s.pool.Query(ctx,
-		`SELECT COALESCE(i.task_id::text, ''), COALESCE(i.slug, ''), p.chat_id::text, p.handle,
-		        COALESCE(c.title, '')
+		`SELECT i.id::text, COALESCE(i.task_id::text, ''), COALESCE(i.slug, ''), COALESCE(i.label, ''),
+		        p.chat_id::text, p.handle, COALESCE(c.title, '')
 		 FROM swarm_peers p
 		 JOIN swarm_instances i ON i.id = p.instance_id
 		 LEFT JOIN chats c ON c.id = p.chat_id
@@ -171,14 +182,17 @@ func (s *Store) GetChatProvenance(ctx context.Context, orgID, chatID string) (*C
 	}
 	for tsmRows.Next() {
 		var m swarmMemberMatch
-		if err := tsmRows.Scan(&m.TaskID, &m.SwarmInstanceSlug, &m.ChatID, &m.Handle, &m.ChatTitle); err != nil {
+		if err := tsmRows.Scan(&m.InstanceID, &m.TaskID, &m.SwarmInstanceSlug, &m.SwarmInstanceLabel, &m.ChatID, &m.Handle, &m.ChatTitle); err != nil {
 			tsmRows.Close()
 			return nil, err
 		}
 		tsmByChat[m.ChatID] = m
-		if m.TaskID != "" && !tsmTaskSeen[m.TaskID] {
-			tsmTaskSeen[m.TaskID] = true
-			tsmTaskIDs = append(tsmTaskIDs, m.TaskID)
+		if matchedSwarm == nil || m.ChatID == currentChat.ID {
+			matchedSwarm = &ProvenanceSwarm{
+				ID:    m.InstanceID,
+				Slug:  strings.TrimSpace(m.SwarmInstanceSlug),
+				Label: strings.TrimSpace(m.SwarmInstanceLabel),
+			}
 		}
 	}
 	if err := tsmRows.Err(); err != nil {
@@ -187,80 +201,69 @@ func (s *Store) GetChatProvenance(ctx context.Context, orgID, chatID string) (*C
 	}
 	tsmRows.Close()
 
-	// Look up channel_tasks matching id = ANY(tsmTaskIDs) OR chat_id = ANY(chainIDs).
-	var matchedTask *taskMatch
-	taskRows, err := s.pool.Query(ctx,
-		`SELECT id::text, COALESCE(task_key, ''), COALESCE(task_number, 0), title,
-		        board_id::text, channel_id::text, project_id::text,
-		        COALESCE(swarm_instance_slug, ''), COALESCE(chat_id::text, '')
-		 FROM channel_tasks
-		 WHERE org_id = $1::uuid AND deleted_at IS NULL
-		   AND (id = ANY($2::uuid[]) OR chat_id = ANY($3::uuid[]))`,
-		orgID, tsmTaskIDs, chainIDs,
-	)
-	if err != nil {
-		return nil, err
-	}
 	currentTSM, hasCurrentTSM := tsmByChat[currentChat.ID]
-	for taskRows.Next() {
-		var tm taskMatch
-		if err := taskRows.Scan(
-			&tm.ID, &tm.TaskKey, &tm.TaskNumber, &tm.Title,
-			&tm.BoardID, &tm.ChannelID, &tm.ProjectID,
-			&tm.SwarmInstanceSlug, &tm.ChatID,
-		); err != nil {
+
+	// Look up channel_tasks only for non-swarm threads directly linked via chat_id.
+	var matchedTask *taskMatch
+	var board *ProvenanceBoard
+	if matchedSwarm == nil {
+		taskRows, err := s.pool.Query(ctx,
+			`SELECT id::text, COALESCE(task_key, ''), COALESCE(task_number, 0), title,
+			        board_id::text, channel_id::text, project_id::text,
+			        COALESCE(swarm_instance_slug, ''), COALESCE(chat_id::text, '')
+			 FROM channel_tasks
+			 WHERE org_id = $1::uuid AND deleted_at IS NULL
+			   AND chat_id = ANY($2::uuid[])`,
+			orgID, chainIDs,
+		)
+		if err != nil {
+			return nil, err
+		}
+		for taskRows.Next() {
+			var tm taskMatch
+			if err := taskRows.Scan(
+				&tm.ID, &tm.TaskKey, &tm.TaskNumber, &tm.Title,
+				&tm.BoardID, &tm.ChannelID, &tm.ProjectID,
+				&tm.SwarmInstanceSlug, &tm.ChatID,
+			); err != nil {
+				taskRows.Close()
+				return nil, err
+			}
+			if matchedTask == nil {
+				c := tm
+				matchedTask = &c
+			}
+		}
+		if err := taskRows.Err(); err != nil {
 			taskRows.Close()
 			return nil, err
 		}
-		if matchedTask == nil {
-			c := tm
-			matchedTask = &c
-		} else if hasCurrentTSM && tm.ID == currentTSM.TaskID {
-			c := tm
-			matchedTask = &c
-		}
-	}
-	if err := taskRows.Err(); err != nil {
 		taskRows.Close()
-		return nil, err
-	}
-	taskRows.Close()
 
-	// 3. If task.board_id is set, look up boards (id, board_key, name).
-	var board *ProvenanceBoard
-	if matchedTask != nil && matchedTask.BoardID != nil && *matchedTask.BoardID != "" {
-		var b ProvenanceBoard
-		err := s.pool.QueryRow(ctx,
-			`SELECT id::text, board_key, name
-			 FROM boards
-			 WHERE id = $1::uuid AND org_id = $2::uuid`,
-			*matchedTask.BoardID, orgID,
-		).Scan(&b.ID, &b.BoardKey, &b.Name)
-		if err == nil {
-			board = &b
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
+		// 3. If task.board_id is set, look up boards (id, board_key, name).
+		if matchedTask != nil && matchedTask.BoardID != nil && *matchedTask.BoardID != "" {
+			var b ProvenanceBoard
+			err := s.pool.QueryRow(ctx,
+				`SELECT id::text, board_key, name
+				 FROM boards
+				 WHERE id = $1::uuid AND org_id = $2::uuid`,
+				*matchedTask.BoardID, orgID,
+			).Scan(&b.ID, &b.BoardKey, &b.Name)
+			if err == nil {
+				board = &b
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return nil, err
+			}
 		}
 	}
 
 	swarmSlug := ""
-	if matchedTask != nil {
-		swarmSlug = strings.TrimSpace(matchedTask.SwarmInstanceSlug)
-	}
-	if swarmSlug == "" && hasCurrentTSM {
-		swarmSlug = strings.TrimSpace(currentTSM.SwarmInstanceSlug)
+	if matchedSwarm != nil {
+		swarmSlug = matchedSwarm.Slug
 	}
 
 	// Build normalized ancestors slice (oldest/root first).
-	// When the linked task belongs to a Swarm instance, include the Swarm instance
-	// as a collective container segment between Task and the participant threads.
-	ancestors := make([]ProvenanceNode, 0, len(ancestorChats)+1)
-	if swarmSlug != "" {
-		ancestors = append(ancestors, ProvenanceNode{
-			ID:    "",
-			Label: swarmSlug,
-		})
-	}
+	ancestors := make([]ProvenanceNode, 0, len(ancestorChats))
 	for _, anc := range ancestorChats {
 		var label string
 		tsm, hasTSM := tsmByChat[anc.ID]
@@ -313,6 +316,7 @@ func (s *Store) GetChatProvenance(ctx context.Context, orgID, chatID string) (*C
 
 	out := &ChatProvenance{
 		Board:             board,
+		Swarm:             matchedSwarm,
 		SwarmInstanceSlug: swarmSlug,
 		Ancestors:         ancestors,
 		Current: ProvenanceNode{

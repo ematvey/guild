@@ -42,6 +42,7 @@ import {
   buildThreadProvenance,
   provenanceFromServer,
   type ThreadLinkedBoard,
+  type ThreadLinkedSwarm,
   type ThreadLinkedTask,
 } from "./provenance";
 import { getChatProvenance, type ChatProvenanceResponse } from "../../lib/api/chats";
@@ -562,6 +563,16 @@ export const ChatPanel = memo(function ChatPanel({
     },
     [pushRoute],
   );
+  const handleOpenProvenanceSwarm = useCallback(
+    (swarm: ThreadLinkedSwarm) => {
+      pushRoute({
+        ...CHAT_ROOT,
+        agentsPage: true,
+        agentsProfileId: `swarm:run:${swarm.id}`,
+      });
+    },
+    [pushRoute],
+  );
   const handleNavigateMentionPath = useCallback(
     (href: string) => {
       const parsed = parseChatRoute(href);
@@ -831,6 +842,7 @@ export const ChatPanel = memo(function ChatPanel({
                 provenance={threadProvenance}
                 onOpenBoard={handleOpenProvenanceBoard}
                 onOpenTask={handleOpenProvenanceTask}
+                onOpenSwarm={handleOpenProvenanceSwarm}
                 showMenu={
                   !!viewChatId &&
                   !facts.deleted &&

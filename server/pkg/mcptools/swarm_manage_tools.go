@@ -310,7 +310,7 @@ func swarmManagementToolDefinitions() []toolDefinition {
 					}
 					props["start"] = map[string]any{
 						"type":        "boolean",
-						"description": "Whether to start the added peer immediately (defaults to true when brief is non-empty).",
+						"description": "Whether to start the added peer immediately (defaults to false; pass true to wake and start immediately).",
 					}
 					return props
 				}(),
@@ -463,7 +463,7 @@ func swarmManagementToolDefinitions() []toolDefinition {
 					},
 					"start": map[string]any{
 						"type":        "boolean",
-						"description": "Whether to start the added peer immediately (defaults to true when brief is non-empty).",
+						"description": "Whether to start the added peer immediately (defaults to false; pass true to wake and start immediately).",
 					},
 				},
 			},
@@ -1032,7 +1032,7 @@ func (h *Handler) callSwarmInstanceAddPeer(ctx context.Context, actor *ActorIden
 			return toolError(err.Error())
 		}
 	}
-	shouldStart := in.Brief != ""
+	shouldStart := false
 	if raw, ok := args["start"].(bool); ok {
 		shouldStart = raw
 	}

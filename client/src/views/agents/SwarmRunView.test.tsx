@@ -125,7 +125,9 @@ it("renders current state posture, focus, halt reasons, and middle-dropped messa
   expect(html).toContain("1 idle");
   expect(html).toContain("Reviewing parity report before cutover");
   expect(html).toContain("Paused with queued work");
-  expect(html).toContain("Needs human reply");
+  expect(html).not.toContain("Needs human reply");
+  expect(html).not.toContain("→ You");
+  expect(html).toContain("Everyone");
   expect(html).toContain("lines omitted · Show middle");
   expect(html).toContain("Ready for live cutover confirmation.");
   // Active working peer appears before paused and idle peers.
